@@ -1,0 +1,118 @@
+# Dev stack: Platform (management) + Postgres + the engines + PI, built from the monorepo root.
+# Keys below are local-only defaults. LLM keys come from the shell or deploy/.env.local.
+# Start: docker compose -f deploy/docker-compose.dev.yml up -d --build
+name: logos-dev
+
+x-keys: &keys
+  I2H_SERVICE_KEY: ${I2H_SERVICE_KEY:-local-only-i2h-service-key-0123456789}
+  EXD_SERVICE_KEY: ${EXD_SERVICE_KEY:-local-only-exd-service-key-0123456789}
+  PI_SERVICE_KEY: ${PI_SERVICE_KEY:-local-only-pi-service-key-01234567890}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: platform
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: platform-local-only
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - logos_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U platform -d platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  management:
+    build:
+      context: ..
+      dockerfile: services/management/Dockerfile
+    command: ["sh", "-c", "alembic upgrade head && uvicorn management.main:app --host 0.0.0.0 --port 8080"]
+    environment:
+      <<: *keys
+      APP_ENV: local
+      DEBUG: "true"
+      DATABASE_URL: postgresql+asyncpg://platform:platform-local-only@db:5432/platform
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173
+      SESSION_SIGNING_SECRET: local-only-session-secret-change-me-32
+      COOKIE_SECURE: "false"
+      STORAGE_BACKEND: local
+      STORAGE_LOCAL_ROOT: /app/var/storage
+      PUBLIC_BASE_URL: http://management:8080
+      APP_URL: http://localhost:3000
+      DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@gmail.com}
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-12345@Abc}
+      CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
+      ENGINES: >-
+        {"i2h":{"base_url":"http://i2h:8000/v1","service_key":"${I2H_SERVICE_KEY:-local-only-i2h-service-key-0123456789}","timeout_seconds":30},
+         "exd":{"base_url":"http://exd:8000","service_key":"${EXD_SERVICE_KEY:-local-only-exd-service-key-0123456789}","timeout_seconds":30}}
+      PIPELINES: >-
+        {"default":[{"stage_key":"hypothesis","engine":"i2h"},{"stage_key":"experiment_plan","engine":"exd"}]}
+      PI_SERVICE: >-
+        {"base_url":"http://pi:8003","service_key":"${PI_SERVICE_KEY:-local-only-pi-service-key-01234567890}","timeout_seconds":30}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    volumes:
+      - logos_storage:/app/var/storage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  i2h:
+    build:
+      context: ..
+      dockerfile: stages/idea2hypothesis/Dockerfile
+    environment:
+      <<: *keys
+      I2H_CONFIG: configs/platform-local.yaml
+      I2H_LLM_API_KEY: ${I2H_LLM_API_KEY:-}
+    ports:
+      - "127.0.0.1:${I2H_PORT:-8001}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  exd:
+    build:
+      context: ..
+      dockerfile: stages/experiment-design/Dockerfile
+    environment:
+      <<: *keys
+      EXD_CONFIG: exd.example.yaml
+      EXD_PORT: "8000"
+    ports:
+      - "127.0.0.1:${EXD_PORT:-8002}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  pi:
+    build:
+      context: ..
+      dockerfile: services/principal-investigator/Dockerfile
+    environment:
+      <<: *keys
+      PI_HOST: 0.0.0.0
+      PI_PORT: "8003"
+    ports:
+      - "127.0.0.1:${PI_PORT:-8003}:8003"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  logos_db_data:
+  logos_storage:

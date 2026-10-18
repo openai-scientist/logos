@@ -1,0 +1,46 @@
+# uv workspace root. No code lives here.
+[project]
+name = "logos-workspace"
+version = "1.0.0"
+description = "Logos monorepo workspace root"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+# M0: pin each library to the newest version any original uv.lock used, so the import does not
+# silently upgrade behaviour. pytest stays 8.x because management requires <9. Revisit after cutover.
+constraint-dependencies = [
+    "asyncpg==0.31.0",
+    "boto3==1.43.113",
+    "botocore==1.43.113",
+    "dnspython==2.8.0",
+    "fastapi==0.143.1",
+    "google-api-core==2.41.0",
+    "google-auth==2.60.0",
+    "google-cloud-bigquery==3.46.1",
+    "httptools==0.8.0",
+    "markupsafe==3.0.3",
+    "moto==5.2.3",
+    "numpy==2.5.3",
+    "pluggy==1.6.0",
+    "pycparser==3.0",
+    "pydantic-settings==2.15.0",
+    "ruff==0.17.0",
+    "sqlalchemy==2.1.1",
+    "truststore==0.10.4",
+    "typesafe-sdk==0.7.4",
+    "websockets==17.1",
+]
+
+[tool.uv.workspace]
+members = ["packages/*", "services/*", "stages/*"]
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.1,<3",
+    "pytest>=8,<9",
+    "pytest-asyncio>=0.24,<2",
+    "pytest-xdist>=3.6,<4",
+    "ruff>=0.8,<1",
+]

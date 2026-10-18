@@ -1,0 +1,17 @@
+; Rules between the projects of the workspace (monorepo spec 4.3). Each project keeps its own
+; internal rules (management: services/management/pyproject.toml). Run: uv run lint-imports
+[importlinter]
+root_packages =
+    management
+    idea2hypothesis
+    experiment_design
+    principal_investigator
+
+[importlinter:contract:projects-independent]
+name = Services and stages never import each other (they talk over HTTP)
+type = independence
+modules =
+    management
+    idea2hypothesis
+    experiment_design
+    principal_investigator

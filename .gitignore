@@ -1,0 +1,14 @@
+.venv/
+.ruff_cache/
+.import_linter_cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.env.local
+var/
+.logos/
+node_modules/
+dist/
+build/
+*.egg-info/

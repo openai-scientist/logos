@@ -1,0 +1,64 @@
+version: '3'
+
+# Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
+vars:
+  PROJECTS: management principal-investigator idea2hypothesis experiment-design
+  DIR_management: services/management
+  DIR_principal-investigator: services/principal-investigator
+  DIR_idea2hypothesis: stages/idea2hypothesis
+  DIR_experiment-design: stages/experiment-design
+
+includes:
+  platform:
+    taskfile: services/management/Taskfile.yml
+    dir: services/management
+
+tasks:
+  default:
+    cmds:
+      - task --list
+
+  lint-imports:
+    desc: Import rules between projects (root .importlinter) and inside management
+    cmds:
+      - uv run lint-imports
+      - cd services/management && uv run lint-imports
+
+  ruff:
+    desc: Ruff on every project (each file uses its project's ruff config)
+    cmds:
+      - uv run ruff check services stages {{if .HAS_PACKAGES}}packages{{end}}
+    vars:
+      HAS_PACKAGES:
+        sh: test -d packages && echo 1 || true
+
+  test:
+    desc: "Tests of one project: task test P=<project> (extra pytest args after --)"
+    requires:
+      vars: [P]
+    vars:
+      D:
+        sh: "case {{.P}} in management) echo services/management;; principal-investigator) echo services/principal-investigator;; idea2hypothesis) echo stages/idea2hypothesis;; experiment-design) echo stages/experiment-design;; logos-*) echo packages/${P#logos-};; *) echo stages/{{.P}};; esac"
+    dir: '{{.D}}'
+    cmds:
+      - uv run --package {{.P}} pytest -q -n 8 -p no:cacheprovider {{.CLI_ARGS}}
+
+  verify:fast:
+    desc: "lint-imports + ruff + tests of the project you changed: task verify:fast P=<project>"
+    requires:
+      vars: [P]
+    cmds:
+      - task: lint-imports
+      - task: ruff
+      - task: test
+        vars: {P: '{{.P}}'}
+
+  verify:full:
+    desc: Every project's tests (run it in the background; it is slow). Runs all, fails at the end.
+    cmds:
+      - task: lint-imports
+      - task: ruff
+      - |
+        failed=""
+        for p in {{.PROJECTS}}; do task test P=$p || failed="$failed $p"; done
+        if [ -n "$failed" ]; then echo "FAILED projects:$failed"; exit 1; fi

@@ -7,7 +7,7 @@ name = "idea2hypothesis"
 version = "0.1.0"
 description = "Idea to hypothesis research engine: topic scoping, real literature retrieval, screening, synthesis and falsifiable hypotheses."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
     "pyyaml>=6.0",
