@@ -1,0 +1,24 @@
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Local logs
+*.log
+/plans/
+/docs/*
+!/docs/test-audit.md
+.[e]nv
+.[e]nv.*
+!.[e]nv.example
+[.]venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+.mypy_cache/
+docker/prod.env.local
+/var/
