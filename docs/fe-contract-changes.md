@@ -9,6 +9,16 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-20: `charter_status` may be `skipped` (auto mode)
+
+Additive. In an `auto` run, a failed charter consultation is retried once by the Platform (about 30 s
+later, run by the PI sweep). If the retry fails too, the run goes on without a charter: `charter_status`
+is `"skipped"` (was `none | pending | settled`), `charter` stays `null`, and the first stage starts.
+New run event `pi.charter_skipped` and a non-blocking `attention.required` with `reason:
+"charter_skipped"` and `blocking: false` (no gate, no notification). Alembic revision `20261020_0036`.
+`light` mode is unchanged: it waits for the researcher. Frontend: treat `skipped` like `settled`
+for gating (nothing waits); `PUT .../pi/charter` still works on a skipped run and stores charter v1.
+
 ## 2026-10-20: finding locator `item:` replaces `hypothesis:` (contract 2.0.0)
 
 A finding's `anchor.locator` that points at one item of a stage artifact now reads `item:<id>[/field]`

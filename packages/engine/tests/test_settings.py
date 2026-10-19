@@ -30,5 +30,23 @@ def test_registered_secrets_are_removed_from_text_and_log_records(caplog):
     assert "super-secret-value" not in caplog.text and "leak ***" in caplog.text
 
 
+def test_scrubbing_keeps_the_args_a_formatter_unpacks():
+    # uvicorn's access formatter unpacks a 5-tuple and formats status_code with %d.
+    register("super-secret-value")
+    install_log_scrubbing()
+    record = logging.getLogRecordFactory()(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("1.2.3.4:5", "GET", "/x?k=super-secret-value", "1.1", 200),
+        None,
+    )
+    client, method, path, version, status = record.args
+    assert (path, status) == ("/x?k=***", 200)
+    assert record.getMessage() == '1.2.3.4:5 - "GET /x?k=*** HTTP/1.1" 200'
+
+
 def test_env_settings_keep_only_infrastructure():
     assert set(Settings.model_fields) == {"service_key", "runs_root", "port"}

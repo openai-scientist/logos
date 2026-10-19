@@ -302,17 +302,18 @@ def _plan_rule_findings(
             finding.severity = severity
             findings.append(finding)
     if revised and (rules := _frozen_rule_changes(store, plan)):
-        findings.append(
-            _code_finding(
-                "rules-1",
-                "control",
-                "Decision rules",
-                "The revision changed decision rules that no objection asked to change: "
-                + ", ".join(rules[:5])
-                + ".",
-                "Restore the frozen rule, or answer an objection that names it.",
-            )
+        # MINOR: the check compares Markdown sections, so a renamed or regrouped section looks
+        # like a changed rule (live run 3, 2026-10-20). It is shown, not revised in a loop.
+        finding = _code_finding(
+            "rules-1",
+            "control",
+            "Decision rules",
+            "The revision changed or moved decision-rule sections that no objection asked to "
+            "change: " + ", ".join(rules[:5]) + ".",
+            "Restore the frozen rule, or answer an objection that names it.",
         )
+        finding.severity = "MINOR"
+        findings.append(finding)
     if resources.get("resources") and (named := unapproved_resources(index, resources)):
         findings.append(
             _code_finding(

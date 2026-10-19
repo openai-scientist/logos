@@ -136,8 +136,12 @@ researcher must own the answer; `decide` is never a gate and never blocks a run.
 ```python
 from logos_engine import Question, decide, decide_blocking
 
-ROUTE = Question("Edit the plan or redo the framing?", {"REVISE": "...", "REFRAME": "..."}, safe="REVISE")
-out = decide_blocking(ctx, "route", {"findings": findings}, {"next": ROUTE})  # async: await decide(...)
+ROUTE = Question(
+    "Edit the plan or redo the framing?", {"REVISE": "...", "REFRAME": "..."}, safe="REVISE"
+)
+out = decide_blocking(
+    ctx, "route", {"findings": findings}, {"next": ROUTE}
+)  # async: await decide(...)
 out["next"].choice  # "REVISE" | "REFRAME"; also .probabilities, .confidence, .source
 ```
 

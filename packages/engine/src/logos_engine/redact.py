@@ -25,6 +25,14 @@ def scrub(text: str) -> str:
     return text
 
 
+def _scrub_arg(value):
+    """One log argument scrubbed; a value that holds no secret keeps its type (uvicorn formats
+    ``status_code`` with %d)."""
+    text = str(value)
+    clean = scrub(text)
+    return clean if clean != text else value
+
+
 def install_log_scrubbing() -> None:
     """Scrub every log record's message, whatever logger made it. Idempotent."""
     global _installed
@@ -36,8 +44,13 @@ def install_log_scrubbing() -> None:
     def factory(*args, **kwargs):
         record = previous(*args, **kwargs)
         if _secrets:
-            record.msg = scrub(record.getMessage())
-            record.args = None
+            # Keep the shape of args: uvicorn's access formatter unpacks them, and args=None
+            # raised "cannot unpack non-iterable NoneType" on every access line.
+            record.msg = scrub(str(record.msg))
+            if isinstance(record.args, tuple):
+                record.args = tuple(_scrub_arg(a) for a in record.args)
+            elif isinstance(record.args, dict):
+                record.args = {k: _scrub_arg(v) for k, v in record.args.items()}
         return record
 
     logging.setLogRecordFactory(factory)

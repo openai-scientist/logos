@@ -60,7 +60,7 @@ def test_validator_rejects_its_defect_and_accepts_valid_design(name, category):
     elif name == "equal_compute":
         experiment.compute_budget = None
     elif name == "split_overlap":
-        resources["resources"][0]["splits"] = ["train"]
+        resources["resources"][0]["splits"] = ["train", "test", "test"]
     elif name == "benchmark_contamination":
         experiment.controls = ["flaky test reruns"]
     elif name == "flaky_tests":
@@ -123,8 +123,9 @@ def test_attached_dataset_without_splits_is_asked_for_them_not_accused_of_leakag
     (finding,) = VALIDATORS["split_overlap"](index, resources)
     assert (finding.severity, finding.kind) == ("MINOR", "needs_evidence")
     assert "splits" in finding.suggestion
-    # A hub dataset whose card lists no test split, and declared splits without test, still leak.
-    resources["resources"][0] |= {"origin": "hf_hub", "splits": []}
-    assert VALIDATORS["split_overlap"](index, resources)[0].severity == "MAJOR"
-    resources["resources"][0] |= {"origin": "researcher", "splits": ["train"]}
-    assert VALIDATORS["split_overlap"](index, resources)[0].severity == "MAJOR"
+    # A hub dataset with no test split (BEIR keeps judgments apart) is asked the same, not accused;
+    # only overlapping split names are leakage.
+    for extra in ({"origin": "hf_hub", "splits": []}, {"origin": "hf_hub", "splits": ["train"]}):
+        resources["resources"][0] |= extra
+        (finding,) = VALIDATORS["split_overlap"](index, resources)
+        assert (finding.severity, finding.kind) == ("MINOR", "needs_evidence")

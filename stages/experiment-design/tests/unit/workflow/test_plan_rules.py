@@ -126,7 +126,8 @@ def test_a_revision_that_changes_a_rule_without_an_objection_is_a_major_finding(
     store.event("revision.pending", {"attempt": 1, "plan": old, "objections": {}})
     store.update(attempt=2, plan_stage=4, plan_name="revised_plan.md")
     found = {f.id: f for f in deterministic_findings(store)}
-    assert found["rules-1"].severity == "MAJOR" and found["rules-1"].kind == "fix"
+    # MINOR: a moved or renamed section looks the same to this check, so it never forces a loop.
+    assert found["rules-1"].severity == "MINOR" and found["rules-1"].kind == "fix"
     # The same change answering an objection about the rule is allowed.
     store.write(
         4,
@@ -134,3 +135,8 @@ def test_a_revision_that_changes_a_rule_without_an_objection_is_a_major_finding(
         json.dumps([{"finding_id": "F1-1", "issue": "The decision rule is too strict"}]),
     )
     assert "rules-1" not in {f.id for f in deterministic_findings(store)}
+
+
+def test_conventional_interval_endpoints_need_no_provenance():
+    plan = "# Plan\n\n## Decision rules\n\nTake the 2.5th and 97.5th percentiles as endpoints.\n"
+    assert unmatched_numbers(plan, [], []) == {"rule": [], "other": []}

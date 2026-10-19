@@ -1,5 +1,6 @@
 """The AI PI in the Platform: charter, routing by authority, applying, overriding."""
 
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
@@ -16,6 +17,7 @@ from management.research.models import (
     StageRun,
 )
 from management.research.orchestrator import first_stage_inputs
+from management.research.pi import service as pi_service
 from management.research.pi.apply import _risk_stated, check_decision
 from management.research.pi.guidance import build_guidance
 from tests.helpers.identity import login
@@ -339,6 +341,68 @@ async def test_pi_unavailable_escalates(tmp_path):
         assert env.pi.last.consultation_id == new_id
         rows = {str(c.id): c.status for c in await env.consultations()}
         assert rows[str(row.id)] == "failed" and rows[new_id] == "sent"
+
+
+async def _charter_unavailable_start(env, mode):
+    env.pi.unreachable = True
+    await env.start_run(mode)
+
+
+async def test_auto_charter_failure_is_retried_once_then_settles(tmp_path, monkeypatch):
+    monkeypatch.setattr(pi_service, "CHARTER_RETRY_DELAY", timedelta(0))
+    async with pi_env(tmp_path, "auto", start=False) as env:
+        await _charter_unavailable_start(env, "auto")
+        (row,) = await env.consultations()
+        assert row.status == "failed"
+        assert await env.events("attention.required") == []  # nobody is asked in auto
+        env.pi.unreachable = False
+        await pi_service.sweep(env.harness.app.state)
+        rows = await env.consultations()
+        assert sorted(c.status for c in rows) == ["failed", "sent"]
+        await env.settle_charter()
+        async with env.harness.factory() as db:
+            run = await db.get(ResearchRun, env.run_id)
+        assert run.charter_status == "settled" and len(env.fakes["hypothesis"].requests) == 1
+
+
+async def test_auto_charter_failing_twice_skips_it_and_starts_the_first_stage(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(pi_service, "CHARTER_RETRY_DELAY", timedelta(0))
+    async with pi_env(tmp_path, "auto", start=False) as env:
+        await _charter_unavailable_start(env, "auto")
+        await pi_service.sweep(env.harness.app.state)  # the retry fails as well
+        charters = [c for c in await env.consultations() if c.kind == "charter"]
+        assert [c.status for c in charters] == ["failed", "failed"]
+        await pi_service.sweep(env.harness.app.state)  # no third try
+        assert len([c for c in await env.consultations() if c.kind == "charter"]) == 2
+        async with env.harness.factory() as db:
+            run = await db.get(ResearchRun, env.run_id)
+        assert run.charter_status == "skipped" and run.charter is None
+        assert len(env.fakes["hypothesis"].requests) == 1
+        assert len(await env.events("pi.charter_skipped")) == 1
+        (attention,) = [
+            e
+            for e in await env.events("attention.required")
+            if e.payload.get("reason") == "charter_skipped"
+        ]
+        assert attention.payload["blocking"] is False
+        # The first stage runs and finishes without a charter.
+        assert (await env.current())["status"] == "COMPLETED"
+
+
+async def test_light_charter_failure_waits_for_the_researcher(tmp_path, monkeypatch):
+    monkeypatch.setattr(pi_service, "CHARTER_RETRY_DELAY", timedelta(0))
+    async with pi_env(tmp_path, "light", start=False) as env:
+        await _charter_unavailable_start(env, "light")
+        await pi_service.sweep(env.harness.app.state)
+        (row,) = await env.consultations()
+        assert row.status == "failed"
+        reasons = [e.payload.get("reason") for e in await env.events("attention.required")]
+        assert reasons == ["researcher_decision", "pi_failed"]
+        async with env.harness.factory() as db:
+            assert (await db.get(ResearchRun, env.run_id)).charter_status == "pending"
+        assert env.fakes["hypothesis"].requests == []
 
 
 async def test_override_recorded_in_notebook(tmp_path):

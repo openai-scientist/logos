@@ -106,7 +106,7 @@ _CODE_RULES = (
     "heading with a one-line justification; an undeclared one is a MAJOR finding in a decision "
     "rule and a MINOR one elsewhere. Name only datasets and "
     "baselines that the approved resources list, by id or name. A revision changes a decision "
-    "rule only to answer an objection that names it. "
+    "rule only to answer an objection that names it (a change without one is a MINOR finding). "
 )
 _DUE = (
     " Set due to 'later' on a finding whose subject exists only when the plan is executed "

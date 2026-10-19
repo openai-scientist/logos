@@ -21,6 +21,9 @@ _IDENTIFIER = re.compile(r"\b[A-Za-z]{1,3}\d+[A-Za-z]?\b")
 _LIST_MARKER = re.compile(r"^\s*(?:\d+[.)]|[-*+])\s+")
 _NUMBER = re.compile(r"(?<![\w.])(\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(%?)")
 _TRIVIAL = {0.0, 1.0}
+# Percentile endpoints of 95% and 99% intervals follow from the declared level (alpha itself
+# is a chosen value and must be declared).
+_CONVENTIONAL = {2.5, 97.5, 0.5, 99.5, 0.025, 0.975}
 
 
 def _parse(text: str) -> list[tuple[str, float, int, bool]]:
@@ -92,9 +95,10 @@ def unmatched_numbers(
 
     Provenance is one of: calculated (matches an accepted ``calculate`` result), source (a
     number a supplied source states) or chosen (declared with a justification in the plan's
-    assumptions section). Identifiers (H1, E2), list markers and the values 0 and 1 are
-    exempt. Returns the unsupported numbers as written, under ``rule`` (decision-rule sections)
-    and ``other`` (power and sample-size sections).
+    assumptions section). Identifiers (H1, E2), list markers, the values 0 and 1 and
+    interval percentile endpoints (2.5/97.5, 0.5/99.5) are exempt. Returns the unsupported
+    numbers as written, under ``rule`` (decision-rule sections) and ``other`` (power and
+    sample-size sections).
     """
     candidates = _candidates(sources, calculations) | _declared(plan)
     missing: dict[str, dict[str, None]] = {"rule": {}, "other": {}}
@@ -109,7 +113,7 @@ def unmatched_numbers(
                     continue
                 cleaned = _IDENTIFIER.sub(" ", _LIST_MARKER.sub("", line))
                 for written, value, decimals, percent in _parse(cleaned):
-                    if value in _TRIVIAL:
+                    if value in _TRIVIAL or value in _CONVENTIONAL:
                         continue
                     if not _supported(value, decimals, candidates) and not (
                         percent and _supported(value / 100, decimals + 2, candidates)

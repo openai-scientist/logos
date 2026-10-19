@@ -239,6 +239,21 @@ def run_obligations(run, kind, stage_run) -> list[Obligation]:
     return load(run) if kind in {"stage_outcome", "close"} else []
 
 
+def charter_for(run) -> Charter | None:
+    """The charter the PI sees. A skipped charter becomes a stand-in built from the topic: the
+    contract requires a charter on every kind except `charter`. It is not stored on the run."""
+    if run.charter:
+        return Charter.model_validate(run.charter)
+    if run.charter_status != "skipped":
+        return None
+    return Charter(
+        question=run.topic or "Research question not stated",
+        motivation="No charter exists: the PI could not write one. Only the topic is known.",
+        objectives=["Answer the question as the topic states it"],
+        success_criteria=["The stage results answer the question and no review point is serious"],
+    )
+
+
 async def build_request(
     db, app_state, run, kind, *, consultation_id, authority, models, stage_run=None
 ) -> ConsultationRequest:
@@ -270,7 +285,7 @@ async def build_request(
         interaction_mode=run.interaction_mode or "light",
         authority="decide" if authority == "pi" and kind != "stage_review" else "advise",
         topic=run.topic or "",
-        charter=Charter.model_validate(run.charter) if run.charter and kind != "charter" else None,
+        charter=charter_for(run) if kind != "charter" else None,
         situation=situation,
         allowed=allowed_actions(
             app_state,

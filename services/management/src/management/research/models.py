@@ -70,7 +70,8 @@ class ResearchRun(Base):
             name="ck_research_runs_interaction_mode",
         ),
         CheckConstraint(
-            "charter_status IN ('none','pending','settled')", name="ck_research_runs_charter_status"
+            "charter_status IN ('none','pending','settled','skipped')",
+            name="ck_research_runs_charter_status",
         ),
         # A project works on one run at a time.
         Index(

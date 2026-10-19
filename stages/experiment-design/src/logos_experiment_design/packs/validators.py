@@ -65,28 +65,31 @@ def split_overlap(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[
         if resource.get("kind") != "dataset":
             continue
         splits = resource.get("splits") or []
-        if not splits and resource.get("origin") == "researcher":
-            # The researcher attached the data and no card declares splits: ask, do not accuse.
+        if len(splits) != len(set(splits)):
             findings.append(
                 _finding(
                     "split",
                     str(position),
                     "leakage",
-                    "The attached dataset declares no train/validation/test splits.",
-                    "State the splits of the attached dataset and how they are separated.",
-                    "needs_evidence",
-                    "MINOR",
-                )
-            )
-        elif "test" not in splits or len(splits) != len(set(splits)):
-            findings.append(
-                _finding(
-                    "split",
-                    str(position),
-                    "leakage",
-                    "Test split missing or split names overlap.",
+                    "Split names overlap.",
                     "Declare distinct train/validation/test splits and verify "
                     "sample-level separation.",
+                )
+            )
+        elif "test" not in splits:
+            # A missing test split is a question, not leakage: BEIR-style hub datasets keep their
+            # relevance judgments in a separate repo (live run 3, 2026-10-20), and a revision
+            # cannot add a split to a card.
+            findings.append(
+                _finding(
+                    "split",
+                    str(position),
+                    "leakage",
+                    "The dataset declares no test split.",
+                    "State the splits: which data the evaluation uses (a test split, separate "
+                    "relevance judgments or held-out data) and how it is kept apart from tuning.",
+                    "needs_evidence",
+                    "MINOR",
                 )
             )
     return findings

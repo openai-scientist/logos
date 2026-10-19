@@ -7,7 +7,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from logos_contract import ConsultationRequest, PIModels
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
@@ -23,7 +23,7 @@ from management.research.models import (
     StageRun,
 )
 from management.research.pi import context
-from management.research.pi.authority import authority_for
+from management.research.pi.authority import authority_for, run_mode
 from management.research.pi.client import PIError, PIUnavailable
 from management.research.stage_runs import append_run_event
 
@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 
 #: A Critic that has not answered after this long is treated as unavailable.
 STAGE_REVIEW_TIMEOUT = timedelta(minutes=20)
+#: Auto mode asks the PI for the charter this many times, then goes on without one.
+CHARTER_ATTEMPTS = 2
+#: The wait before the retry. The sweep runs the retry, so it starts within one sweep interval.
+CHARTER_RETRY_DELAY = timedelta(seconds=30)
 
 
 def pi_active(app_state, run) -> bool:
@@ -247,6 +251,7 @@ async def sweep(app_state) -> None:
                 await flush_consultations(db, app_state, run_id)
         except Exception:  # noqa: BLE001 - one run must not stop the sweep of the others
             logger.exception("PI sweep failed for run %s", run_id)
+    await retry_failed_charters(app_state)
 
 
 async def sweep_forever(app_state, interval: float = 60.0) -> None:
@@ -337,6 +342,13 @@ async def fail_consultation(db, consultation, code, message, *, app_state=None) 
     if consultation.kind == "stage_review":
         await critic_unavailable(db, app_state, run, stage_run, message)
         return
+    if _auto_charter_pending(run, consultation):
+        # Nobody answers in auto: the first failure is retried by the sweep, the second is skipped.
+        if await _charter_failures(db, run.id) >= CHARTER_ATTEMPTS:
+            from management.research.pi.apply import skip_charter  # noqa: PLC0415
+
+            await skip_charter(db, app_state, run, consultation)
+        return
     await emit_attention(
         db,
         run,
@@ -348,6 +360,67 @@ async def fail_consultation(db, consultation, code, message, *, app_state=None) 
             "code": code,
         },
     )
+
+
+def _auto_charter_pending(run, consultation) -> bool:
+    return (
+        consultation.kind == "charter"
+        and run_mode(run) == "auto"
+        and run.charter_status == "pending"
+        and run_active(run)
+    )
+
+
+async def _charter_failures(db, run_id) -> int:
+    await db.flush()
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(PiConsultation)
+            .where(
+                PiConsultation.research_run_id == run_id,
+                PiConsultation.kind == "charter",
+                PiConsultation.status == "failed",
+            )
+        )
+        or 0
+    )
+
+
+async def retry_failed_charters(app_state) -> None:
+    """Auto mode: ask again once, `CHARTER_RETRY_DELAY` after the first charter failure."""
+    from management.research.pi.apply import retry  # noqa: PLC0415
+
+    cutoff = datetime.now(UTC) - CHARTER_RETRY_DELAY
+    async with app_state.session_factory() as db:
+        failed = list(
+            await db.execute(
+                select(PiConsultation.id, PiConsultation.research_run_id, ResearchRun.project_id)
+                .join(ResearchRun, ResearchRun.id == PiConsultation.research_run_id)
+                .where(
+                    PiConsultation.kind == "charter",
+                    PiConsultation.status == "failed",
+                    PiConsultation.resolved_at < cutoff,
+                    ResearchRun.charter_status == "pending",
+                    ResearchRun.interaction_mode == "auto",
+                )
+            )
+        )
+    for consultation_id, run_id, project_id in failed:
+        try:
+            async with app_state.session_factory() as db:
+                app_state.notification_hub.bind(db)
+                app_state.run_event_hub.bind(db)
+                run = await db.get(ResearchRun, run_id)
+                if (
+                    await _charter_failures(db, run_id) != 1
+                    or await open_consultation(db, run, "charter", None) is not None
+                ):
+                    continue  # already retried, or a retry is in flight
+                await retry(db, app_state, consultation_id, project_id=project_id)
+                await flush_consultations(db, app_state, run_id)
+        except Exception:  # noqa: BLE001 - one run must not stop the others
+            logger.exception("Charter retry failed for run %s", run_id)
 
 
 async def critic_unavailable(db, app_state, run, stage_run, reason) -> None:

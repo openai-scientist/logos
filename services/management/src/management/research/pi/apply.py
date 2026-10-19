@@ -223,6 +223,54 @@ async def settle_charter(
         )
 
 
+async def skip_charter(db, app_state, run, consultation) -> None:
+    """Auto mode: the PI could not write a charter. Go on without one and start the first stage.
+
+    The researcher may still write a charter later (`PUT .../pi/charter`).
+    """
+    run.charter_status = "skipped"
+    failure = consultation.failure or {}
+    reason = f"The PI could not write the charter ({failure.get('code') or 'failed'}) after a retry"
+    append_run_event(
+        db,
+        run,
+        None,
+        "pi.charter_skipped",
+        {"consultation_id": str(consultation.id), "code": failure.get("code")},
+        actor="system",
+    )
+    add_note(
+        db,
+        run,
+        "observation",
+        f"{reason}. The run goes on without a charter.",
+        "pi",
+        consultation_id=consultation.id,
+    )
+    # Non-blocking: the run goes on, so no gate id and no notification.
+    append_run_event(
+        db,
+        run,
+        None,
+        "attention.required",
+        {
+            "stage_run_id": None,
+            "gate_id": None,
+            "consultation_id": str(consultation.id),
+            "kind": "charter",
+            "reason": "charter_skipped",
+            "blocking": False,
+        },
+    )
+    await start_stage(
+        db,
+        app_state,
+        run,
+        app_state.settings.pipelines[run.pipeline_key][0],
+        inputs=first_stage_inputs(run),
+    )
+
+
 async def apply_decision(
     db, app_state, run, consultation, stage_run, result, *, actor, user_id, reason=None
 ):
