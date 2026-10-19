@@ -104,3 +104,11 @@ async def test_a_transient_error_is_retried(monkeypatch):
 
 def test_the_engine_declares_typesafe() -> None:
     assert "typesafe" in build_spec(Kit()).optional_integrations
+
+
+def test_the_typesafe_sdk_is_installed_with_the_engine():
+    # Live run 7: the engine declared typesafe but its image lacked the SDK, so decide never
+    # reached TypeSafe ("No module named 'typesafe_sdk'").
+    import importlib.util
+
+    assert importlib.util.find_spec("typesafe_sdk") is not None
