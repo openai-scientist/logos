@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import date
 from typing import Any
 
 import httpx
@@ -20,7 +21,7 @@ from logos_hypothesis.literature.providers.http import (
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
-FIELDS = "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url"
+FIELDS = "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url,publicationDate"
 MAX_PER_REQUEST = 100
 
 
@@ -47,7 +48,9 @@ class SemanticScholarProvider:
         self._spacer = RateSpacer(interval, sleep)
         self.breaker = breaker or CircuitBreaker("semantic_scholar")
 
-    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+    async def search(
+        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
+    ) -> list[Paper]:
         params: dict[str, Any] = {
             "query": query,
             "limit": str(min(limit, MAX_PER_REQUEST)),
@@ -55,6 +58,8 @@ class SemanticScholarProvider:
         }
         if year_min > 0:
             params["year"] = f"{year_min}-"
+        if published_before is not None:
+            params["publicationDateOrYear"] = f":{published_before.isoformat()}"
         headers = {"Accept": "application/json"}
         if self._api_key:
             headers["x-api-key"] = self._api_key
@@ -99,6 +104,7 @@ def parse_paper(item: dict[str, Any]) -> Paper:
         title=str(item.get("title") or "").strip(),
         authors=authors,
         year=int(item.get("year") or 0),
+        published=str(item.get("publicationDate") or ""),
         abstract=str(item.get("abstract") or "").strip(),
         venue=str(item.get("venue") or "").strip(),
         citation_count=int(item.get("citationCount") or 0),

@@ -6,7 +6,7 @@ import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Protocol, runtime_checkable
 
 _STOPWORDS = frozenset(
@@ -38,6 +38,14 @@ def normalise_doi(doi: str) -> str:
         if value.startswith(prefix):
             value = value[len(prefix) :]
     return value.strip()
+
+
+def parse_date(value: str) -> date | None:
+    """The calendar date of an ISO date or datetime string; None when it is not one."""
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        return None
 
 
 def normalise_arxiv_id(arxiv_id: str) -> str:
@@ -116,6 +124,16 @@ class Paper:
     url: str = ""
     source_records: tuple[SourceRecord, ...] = ()
     bib_key: str = ""
+    #: ISO publication date when the source gives one (``year`` alone otherwise).
+    published: str = ""
+
+    def is_published_by(self, cutoff: date) -> bool:
+        """False when the paper is known to be dated after ``cutoff`` (the day itself counts as
+        before). A paper with a year only is kept in the cutoff year; one with no date is kept."""
+        when = parse_date(self.published)
+        if when is not None:
+            return when <= cutoff
+        return not (self.year and self.year > cutoff.year)
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -182,6 +200,7 @@ class Paper:
             "arxiv_id": self.arxiv_id,
             "url": self.url,
             "cite_key": self.cite_key,
+            "published": self.published,
             "source_records": [r.to_dict() for r in self.source_records],
         }
 
@@ -217,6 +236,7 @@ class Paper:
             url=str(data.get("url", "")),
             source_records=records,
             bib_key=str(data.get("cite_key", "")),
+            published=str(data.get("published", "")),
         )
 
 

@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -39,21 +40,29 @@ _MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provi
 class Provider(Protocol):
     name: str
 
-    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]: ...
+    async def search(
+        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
+    ) -> list[Paper]: ...
 
 
 class FileCache:
-    """Small JSON cache keyed by (provider, query, limit, year_min); used on provider failure."""
+    """Small JSON cache keyed by (provider, query, limit, year_min, published_before)."""
 
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
 
-    def _path(self, provider: str, query: str, limit: int, year_min: int) -> Path:
+    def _path(
+        self, provider: str, query: str, limit: int, year_min: int, before: date | None
+    ) -> Path:
         raw = f"{provider}|{query.strip().lower()}|{limit}|{year_min}"
+        if before is not None:  # a run without the filter keeps its old key
+            raw += f"|{before.isoformat()}"
         return self._root / f"{hashlib.sha256(raw.encode()).hexdigest()[:20]}.json"
 
-    def get(self, provider: str, query: str, limit: int, year_min: int) -> list[Paper] | None:
-        path = self._path(provider, query, limit, year_min)
+    def get(
+        self, provider: str, query: str, limit: int, year_min: int, before: date | None = None
+    ) -> list[Paper] | None:
+        path = self._path(provider, query, limit, year_min, before)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -63,9 +72,15 @@ class FileCache:
         return [Paper.from_dict(p) for p in data.get("papers", []) if isinstance(p, dict)]
 
     def put(
-        self, provider: str, query: str, limit: int, year_min: int, papers: list[Paper]
+        self,
+        provider: str,
+        query: str,
+        limit: int,
+        year_min: int,
+        papers: list[Paper],
+        before: date | None = None,
     ) -> None:
-        path = self._path(provider, query, limit, year_min)
+        path = self._path(provider, query, limit, year_min, before)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             payload = {"timestamp": time.time(), "papers": [p.to_dict() for p in papers]}
@@ -84,6 +99,7 @@ class MultiSourceSearch:
         inter_query_delay: float = 1.0,
         cache: FileCache | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        published_before: date | None = None,
     ) -> None:
         if not providers:
             raise ValueError("at least one literature provider is required")
@@ -91,8 +107,19 @@ class MultiSourceSearch:
         self._delay = inter_query_delay
         self._cache = cache
         self._sleep = sleep
+        self._published_before = published_before
 
-    async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
+    async def search(
+        self,
+        queries: list[str],
+        *,
+        limit: int,
+        year_min: int = 0,
+        published_before: date | None = None,
+    ) -> SearchReport:
+        """``published_before`` (inclusive) keeps papers dated on or before it; it defaults to the
+        value the search was built with."""
+        before = published_before or self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
         collected: list[Paper] = []
         for index, query in enumerate(queries):
@@ -100,7 +127,9 @@ class MultiSourceSearch:
                 await self._sleep(self._delay)
             counts = report.per_query.setdefault(query, {})
             for provider in self._providers:
-                papers = await self._query_provider(provider, query, limit, year_min, report)
+                papers = await self._query_provider(
+                    provider, query, limit, year_min, before, report
+                )
                 counts[provider.name] = len(papers)
                 collected.extend(papers)
         report.raw_count = len(collected)
@@ -113,15 +142,29 @@ class MultiSourceSearch:
         return report
 
     async def _query_provider(
-        self, provider: Provider, query: str, limit: int, year_min: int, report: SearchReport
+        self,
+        provider: Provider,
+        query: str,
+        limit: int,
+        year_min: int,
+        before: date | None,
+        report: SearchReport,
     ) -> list[Paper]:
         stats = report.per_source[provider.name]
         stats.requests += 1
         try:
-            papers = await provider.search(query, limit=limit, year_min=year_min)
+            # Only a dated search passes the argument, so a provider written without it still works.
+            extra = {"published_before": before} if before else {}
+            papers = await provider.search(query, limit=limit, year_min=year_min, **extra)
+            if before:
+                papers = [p for p in papers if p.is_published_by(before)]
         except ProviderError as exc:
             stats.errors.append(f"{query!r}: {exc}")
-            cached = self._cache.get(provider.name, query, limit, year_min) if self._cache else None
+            cached = (
+                self._cache.get(provider.name, query, limit, year_min, before)
+                if self._cache
+                else None
+            )
             if cached:
                 stats.served_from_cache += len(cached)
                 stats.papers += len(cached)
@@ -132,7 +175,7 @@ class MultiSourceSearch:
             return []
         stats.papers += len(papers)
         if self._cache:
-            self._cache.put(provider.name, query, limit, year_min, papers)
+            self._cache.put(provider.name, query, limit, year_min, papers, before)
         return papers
 
 
@@ -186,4 +229,5 @@ def build_literature(
         inter_query_delay=settings.literature_inter_query_delay_sec,
         cache=cache,
         sleep=sleep,
+        published_before=settings.literature_published_before,
     )

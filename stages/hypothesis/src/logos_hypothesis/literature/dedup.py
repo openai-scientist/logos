@@ -47,6 +47,7 @@ def _merge(primary: Paper, other: Paper) -> Paper:
         venue=primary.venue or other.venue,
         url=primary.url or other.url,
         year=primary.year or other.year,
+        published=primary.published or other.published,
         authors=primary.authors or other.authors,
         source_records=tuple(records),
     )

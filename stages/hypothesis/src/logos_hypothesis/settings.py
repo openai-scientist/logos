@@ -7,6 +7,7 @@ are request params, not settings.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -54,5 +55,7 @@ class HypothesisSettings(BaseModel):
     literature_cache: bool = True
     literature_cache_dir: str = ".cache"
     literature_default_year_min: int = Field(0, ge=0)
+    #: Keep only papers dated on or before this day (the evaluation bench replays a past day).
+    literature_published_before: date | None = None
     #: Contact address for the OpenAlex polite pool.
     openalex_email: str = ""

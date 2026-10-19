@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import xml.etree.ElementTree as ET  # noqa: S405 - responses come from the arXiv API
-from datetime import datetime
+from datetime import date, datetime
 
 import httpx
 
@@ -58,9 +58,15 @@ class ArxivProvider:
         self._spacer = RateSpacer(min_interval, sleep)
         self.breaker = breaker or CircuitBreaker("arxiv", cooldown_sec=180.0)
 
-    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+    async def search(
+        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
+    ) -> list[Paper]:
+        search_query = build_search_query(query)
+        if published_before is not None:
+            window = f"submittedDate:[190001010000 TO {published_before:%Y%m%d}2359]"
+            search_query = f"({search_query}) AND {window}"
         params = {
-            "search_query": build_search_query(query),
+            "search_query": search_query,
             "start": "0",
             "max_results": str(min(limit, MAX_RESULTS)),
             "sortBy": "relevance",
@@ -117,6 +123,7 @@ def parse_feed(xml_text: str) -> list[Paper]:
                 title=title.strip(),
                 authors=authors,
                 year=year,
+                published=published[:10],
                 abstract=abstract,
                 venue=venue,
                 doi=doi,

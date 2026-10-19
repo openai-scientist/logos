@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import date
 from typing import Any
 
 import httpx
@@ -29,7 +30,7 @@ BASE_URL = "https://api.openalex.org/works"
 MAX_PER_REQUEST = 50
 _SELECT = (
     "id,title,authorships,publication_year,primary_location,"
-    "cited_by_count,doi,ids,abstract_inverted_index,type"
+    "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date"
 )
 
 
@@ -57,7 +58,9 @@ class OpenAlexProvider:
         self._spacer = RateSpacer(min_interval, sleep)
         self.breaker = breaker or CircuitBreaker("openalex")
 
-    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+    async def search(
+        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
+    ) -> list[Paper]:
         params: dict[str, Any] = {
             "search": query,
             "per_page": str(min(limit, MAX_PER_REQUEST)),
@@ -67,8 +70,13 @@ class OpenAlexProvider:
             params["mailto"] = self._email
         if self._api_key:
             params["api_key"] = self._api_key
+        filters = []
         if year_min > 0:
-            params["filter"] = f"from_publication_date:{year_min}-01-01"
+            filters.append(f"from_publication_date:{year_min}-01-01")
+        if published_before is not None:
+            filters.append(f"to_publication_date:{published_before.isoformat()}")
+        if filters:
+            params["filter"] = ",".join(filters)
         agent = (
             f"logos-hypothesis/0.1 (mailto:{self._email})"
             if self._email
@@ -143,6 +151,7 @@ def parse_work(item: dict[str, Any]) -> Paper:
         title=title,
         authors=authors,
         year=int(item.get("publication_year") or 0),
+        published=str(item.get("publication_date") or ""),
         abstract=reconstruct_abstract(item.get("abstract_inverted_index")),
         venue=venue,
         citation_count=int(item.get("cited_by_count") or 0),

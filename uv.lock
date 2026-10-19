@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "logos-contract",
     "logos-engine",
+    "logos-eval",
     "logos-experiment-design",
     "logos-hypothesis",
     "logos-oversight",
@@ -1087,13 +1088,41 @@ dependencies = [
     { name = "uvicorn" },
 ]
 
+[package.optional-dependencies]
+typesafe = [
+    { name = "typesafe-sdk" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.110,<1" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "pydantic", specifier = ">=2.6,<3" },
+    { name = "typesafe-sdk", marker = "extra == 'typesafe'" },
     { name = "uvicorn", specifier = ">=0.30,<1" },
+]
+provides-extras = ["typesafe"]
+
+[[package]]
+name = "logos-eval"
+version = "0.1.0"
+source = { editable = "eval" }
+dependencies = [
+    { name = "httpx" },
+    { name = "logos-contract" },
+    { name = "logos-engine" },
+    { name = "logos-hypothesis" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-contract", editable = "packages/contract" },
+    { name = "logos-engine", editable = "packages/engine" },
+    { name = "logos-hypothesis", editable = "stages/hypothesis" },
+    { name = "pydantic", specifier = ">=2.6,<3" },
 ]
 
 [[package]]
@@ -1103,11 +1132,10 @@ source = { editable = "stages/experiment-design" }
 dependencies = [
     { name = "httpx" },
     { name = "logos-contract" },
-    { name = "logos-engine" },
+    { name = "logos-engine", extra = ["typesafe"] },
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "scipy" },
-    { name = "typesafe-sdk" },
 ]
 
 [package.dev-dependencies]
@@ -1122,11 +1150,10 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "logos-contract", editable = "packages/contract" },
-    { name = "logos-engine", editable = "packages/engine" },
+    { name = "logos-engine", extras = ["typesafe"], editable = "packages/engine" },
     { name = "pydantic", specifier = ">=2.6" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "scipy", specifier = ">=1.18.1" },
-    { name = "typesafe-sdk" },
 ]
 
 [package.metadata.requires-dev]

@@ -34,7 +34,7 @@ constraint-dependencies = [
 ]
 
 [tool.uv.workspace]
-members = ["packages/*", "services/*", "stages/*"]
+members = ["packages/*", "services/*", "stages/*", "eval"]
 
 [dependency-groups]
 dev = [
