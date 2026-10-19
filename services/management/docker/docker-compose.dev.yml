@@ -19,8 +19,8 @@ services:
 
   api:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile
+      context: ../../..
+      dockerfile: services/management/Dockerfile
     command: ["uvicorn", "management.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload", "--timeout-graceful-shutdown", "30"]
     stop_grace_period: 40s
     environment:
@@ -61,13 +61,7 @@ services:
       DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-12345@Abc}
       PROJECT_INVITE_TTL_HOURS: ${PROJECT_INVITE_TTL_HOURS:-24}
       INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
-      POPPER_BASE_URL: ${POPPER_BASE_URL:-}
-      POPPER_SERVICE_KEY: ${POPPER_SERVICE_KEY:-}
-      POPPER_CALLBACK_KEY: ${POPPER_CALLBACK_KEY:-}
-      POPPER_TIMEOUT_SECONDS: ${POPPER_TIMEOUT_SECONDS:-30}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
-      RUN_DEFAULT_BUDGET_USD: ${RUN_DEFAULT_BUDGET_USD:-5}
-      RUN_MAX_BUDGET_USD: ${RUN_MAX_BUDGET_USD:-20}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
       CONNECTION_ALLOW_PRIVATE_HOSTS: ${CONNECTION_ALLOW_PRIVATE_HOSTS:-false}
       CONNECTION_CONNECT_TIMEOUT_SECONDS: ${CONNECTION_CONNECT_TIMEOUT_SECONDS:-10}

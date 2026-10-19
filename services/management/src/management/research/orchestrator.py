@@ -1,9 +1,26 @@
-import json
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
+from logos_contract import (
+    CONTRACT_VERSION,
+    FAILURE_ENGINE_RUN_LOST,
+    ArtifactRef,
+    Decisions,
+    Gate,
+    GateAnswer,
+    Inputs,
+    PauseReason,
+    PipelineFeedback,
+    ResearchProfile,
+    RunCost,
+    RunCreateRequest,
+    RunResumeRequest,
+    parse_schema_id,
+    paths,
+)
 from sqlalchemy import select
 
 from management.access.service import ensure_writable_project, lock_project_scope
@@ -11,21 +28,6 @@ from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
 from management.projects.project_status import refresh_project_status
-from management.research.contracts import (
-    CONTRACT_VERSION,
-    SELECTION_HYPOTHESIS_IDS,
-    ArtifactRef,
-    Decisions,
-    Gate,
-    GateAnswer,
-    Inputs,
-    PipelineFeedback,
-    ResearchProfile,
-    RunCost,
-    RunCreateRequest,
-    parse_schema_id,
-    paths,
-)
 from management.research.engines.client import (
     EngineContractMismatch,
     EngineRejected,
@@ -48,10 +50,17 @@ from management.research.pi.service import (
     emit_attention,
     pi_active,
     request_consultation,
+    run_active,
     stage_config,
+)
+from management.research.platform_settings import (
+    effective_engine_settings,
+    load_platform_settings,
 )
 from management.research.reviews import validate_gate_action
 from management.research.stage_runs import append_run_event, recompute_run_cost, sync_run_status
+
+logger = logging.getLogger(__name__)
 
 Actor = Literal["user", "pi", "system"]
 
@@ -78,7 +87,7 @@ def transition(stage, action):
         stage.finished_at = datetime.now(UTC)
 
 
-async def _capabilities(app_state, engine_key):
+async def engine_capabilities(app_state, engine_key):
     try:
         return await app_state.engines.get(engine_key).capabilities()
     except EngineContractMismatch:
@@ -111,9 +120,9 @@ async def start_research_run(
     if await db.scalar(
         select(ResearchRun.id).where(ResearchRun.project_id == project.id, active_run_filter())
     ):
-        raise APIError(409, "PROJECT_HAS_ACTIVE_RUN", "Project already has an active run")
+        raise APIError(409, "RUN_ACTIVE", "Wait for the run in progress to finish first")
     for config in pipeline:
-        caps = await _capabilities(app_state, config.engine)
+        caps = await engine_capabilities(app_state, config.engine)
         if config.stage_key not in caps.stage_keys:
             raise APIError(
                 409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
@@ -130,7 +139,7 @@ async def start_research_run(
         iteration=1,
         budget_usd=Decimal(str(budget_usd)),
         started_at=datetime.now(UTC),
-        review_mode="auto" if interaction_mode == "auto" else "copilot",
+        review_mode="auto" if interaction_mode == "auto" else "light",
         charter_status="pending" if settings.pi_service else "none",
     )
     db.add(run)
@@ -160,15 +169,9 @@ def _engine_profile(run, caps) -> ResearchProfile:
     return ResearchProfile()
 
 
-async def start_stage(
-    db, app_state, run, stage, *, inputs: Inputs, prior_stage_run_id=None, origin_decision_id=None
-):
-    settings = app_state.settings
-    caps = await _capabilities(app_state, stage.engine)
+async def _engine_keys(db, app_state, caps):
+    """Models and integrations an engine gets: the same for a new stage and for a resume."""
     models = await load_models(db, app_state.secret_box)
-    pi = pi_active(app_state, run)
-    if pi:
-        inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
     if any(model.provider not in caps.providers for model in (models.stage, models.review)):
         raise APIError(
             422, "PROVIDER_NOT_SUPPORTED", "Engine does not support a configured model provider"
@@ -183,6 +186,33 @@ async def start_stage(
         for name, value in integrations.items()
         if name in {*caps.integrations, *caps.optional_integrations}
     }
+    return models, integrations
+
+
+async def build_resume_request(db, app_state, engine_key) -> RunResumeRequest:
+    caps = await engine_capabilities(app_state, engine_key)
+    models, integrations = await _engine_keys(db, app_state, caps)
+    return RunResumeRequest(models=models, integrations=integrations)
+
+
+async def start_stage(
+    db,
+    app_state,
+    run,
+    stage,
+    *,
+    inputs: Inputs,
+    prior_stage_run_id=None,
+    origin_decision_id=None,
+    pending_row=None,
+):
+    """Start a stage. `pending_row` stopped on budget before it reached the engine."""
+    settings = app_state.settings
+    caps = await engine_capabilities(app_state, stage.engine)
+    pi = pi_active(app_state, run)
+    if pi:
+        inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
+    models, integrations = await _engine_keys(db, app_state, caps)
     pricing = {
         profile.role: {
             "input": str(profile.input_usd_per_mtok)
@@ -193,20 +223,21 @@ async def start_stage(
             else None,
         }
         for profile in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
-        if profile.role in {"stage", "review"}  # the engine does not use the Critic model
     }
     if any(value is None for prices in pricing.values() for value in prices.values()):
         run.cost_unknown = True
-    enforced = settings.run_budget_enforced
+    platform = await load_platform_settings(db)
+    enforced = platform.run_budget_enforced
     remaining = Decimal(run.budget_usd) - Decimal(run.cost_usd or 0)
     # Not enforced: engines get a large nominal cap, so they never pause on their own.
     engine_budget = (
         (remaining if remaining > 0 else run.budget_usd)
         if enforced
-        else settings.run_max_budget_usd * 100
+        else platform.run_max_budget_usd * 100
     )
+    engine_settings = await effective_engine_settings(db, stage.engine, caps.settings_schema)
     profile = _engine_profile(run, caps)
-    row = StageRun(
+    row = pending_row or StageRun(
         research_run_id=run.id,
         iteration=run.iteration,
         stage_key=stage.stage_key,
@@ -226,14 +257,18 @@ async def start_stage(
             "pricing": pricing,
             "inputs": inputs.model_dump(mode="json", by_alias=True),
             "profile": profile.model_dump(mode="json"),
+            "settings": engine_settings,
         },
     )
-    db.add(row)
     run.current_stage_key = stage.stage_key
-    await db.flush()
-    append_run_event(
-        db, run, row, "stage.status_changed", {"status": "PENDING", "stage_run_id": str(row.id)}
-    )
+    if pending_row is None:
+        db.add(row)
+        await db.flush()
+        append_run_event(
+            db, run, row, "stage.status_changed", {"status": "PENDING", "stage_run_id": str(row.id)}
+        )
+    else:
+        row.phase = None
     if enforced and remaining <= 0 and not run.cost_unknown:
         run.status, row.phase = "budget_exceeded", "paused"
         await db.commit()
@@ -250,8 +285,9 @@ async def start_stage(
         integrations=integrations,
         inputs=inputs,
         profile=profile,
-        review_policy={"max_auto_revisions": settings.max_auto_revisions},
+        review_policy={"max_auto_revisions": platform.max_auto_revisions},
         budget_usd=engine_budget,
+        settings=engine_settings,
         callback_url=callback_base
         + settings.api_prefix
         + paths.PLATFORM_ENGINE_RUN_BASE.format(engine_key=stage.engine, stage_run_id=row.id),
@@ -303,9 +339,13 @@ async def _attention(db, run, stage_run) -> None:
     )
 
 
-async def apply_engine_event(db, stage_run, event, app_state=None):
+async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None:
+    """Apply one engine event. Returns what the caller must do after the commit, if anything:
+    `resume` (P2, an interrupted engine run) or `pause` (P3, the run reached its budget)."""
     run = await db.get(ResearchRun, stage_run.research_run_id)
     old_status = stage_run.status
+    old_run_status = run.status
+    after_commit = None
     opened_gate = None
     if event.step_key is not None:
         stage_run.step_key = event.step_key
@@ -313,11 +353,21 @@ async def apply_engine_event(db, stage_run, event, app_state=None):
         stage_run.phase = event.phase
         if stage_run.status == "PENDING":
             stage_run.status = "RUNNING"
+        if (
+            event.phase == "paused"
+            and event.payload.get("reason") == PauseReason.interrupted
+            and old_run_status == "running"
+        ):
+            after_commit = "resume"  # the researcher did not pause it, and the budget did not
     elif event.type == "run.gate_opened":
         gate = Gate.model_validate(event.payload)
         opened_gate = gate
         stage_run.open_gate = gate.model_dump(mode="json", by_alias=True)
         stage_run.waiting_input = True
+        if gate.selection is not None:  # the latest gate that offers a choice rules the accept
+            stage_run.config_snapshot = stage_run.config_snapshot | {
+                "selection": gate.selection.model_dump(mode="json")
+            }
         stored = await db.scalar(
             select(RunGate).where(
                 RunGate.stage_run_id == stage_run.id, RunGate.gate_key == gate.gate_id
@@ -380,6 +430,10 @@ async def apply_engine_event(db, stage_run, event, app_state=None):
         stage_run.config_snapshot = stage_run.config_snapshot | {
             "published_artifact_id": str(artifact.id)
         }
+        if event.payload.get("selection"):  # the final set replaces what the gates offered
+            stage_run.config_snapshot = stage_run.config_snapshot | {
+                "selection": event.payload["selection"]
+            }
     elif event.type == "run.failed":
         transition(stage_run, "fail")
         stage_run.phase, stage_run.failure = event.phase, event.payload
@@ -390,6 +444,16 @@ async def apply_engine_event(db, stage_run, event, app_state=None):
     if old_status != stage_run.status:
         append_run_event(db, run, stage_run, "stage.status_changed", {"status": stage_run.status})
     changed = old_status != stage_run.status
+    if (
+        event.type == "run.cost"
+        and stage_run.status == "RUNNING"
+        and run.status in {"running", "awaiting_review"}
+        and app_state is not None
+        and run_over_budget(await load_platform_settings(db), run)
+    ):
+        # P3: only the Platform prices a run. Stop the engine; a budget top-up (P1) continues it.
+        run.status = "budget_exceeded"
+        after_commit = "pause"
     if app_state is not None and pi_active(app_state, run):
         if opened_gate is not None:
             # The review-gate rule answers a review gate after this transaction commits; the
@@ -397,7 +461,11 @@ async def apply_engine_event(db, stage_run, event, app_state=None):
             if not review_gate_applies(run, opened_gate.kind):
                 await _attention(db, run, stage_run)
         elif changed and stage_run.status == "COMPLETED":
-            await request_consultation(db, app_state, run, "stage_review", stage_run=stage_run)
+            critic = (await load_platform_settings(db)).pi_critic_enabled
+            if critic:
+                await request_consultation(db, app_state, run, "stage_review", stage_run=stage_run)
+            else:
+                await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
             config = stage_config(app_state, run, stage_run.stage_key)
             if authority_for(run, "stage_outcome", config) == "researcher":
                 # The decision is the researcher's: say so now, the Critic report follows.
@@ -408,7 +476,9 @@ async def apply_engine_event(db, stage_run, event, app_state=None):
                     {
                         "kind": "stage_outcome",
                         "reason": "stage_completed",
-                        "text": "The stage is complete. The Critic report will follow.",
+                        "text": "The stage is complete. The Critic report will follow."
+                        if critic
+                        else "The stage is complete.",
                     },
                 )
         elif changed and stage_run.status == "FAILED":
@@ -416,6 +486,77 @@ async def apply_engine_event(db, stage_run, event, app_state=None):
     elif run.interaction_mode != "auto" and (
         event.type == "run.gate_opened" or (changed and stage_run.status in {"COMPLETED", "FAILED"})
     ):
+        await _attention(db, run, stage_run)
+    await db.flush()
+    return after_commit
+
+
+def run_over_budget(platform, run) -> bool:
+    return bool(
+        platform.run_budget_enforced
+        and not run.cost_unknown
+        and Decimal(run.cost_usd or 0) >= Decimal(run.budget_usd)
+    )
+
+
+async def _engine_action_after_commit(app_state, stage_id, action) -> None:
+    """P2 and P3 engine calls. They run after the callback committed, in their own session."""
+    async with app_state.session_factory() as db:
+        app_state.notification_hub.bind(db)
+        app_state.run_event_hub.bind(db)
+        stage = await db.get(StageRun, stage_id)
+        run = await db.get(ResearchRun, stage.research_run_id) if stage else None
+        if stage is None or stage.status != "RUNNING" or not stage.engine_run_id:
+            return
+        if action == "resume" and (stage.phase != "paused" or run.status != "paused"):
+            return  # the engine already went on, or the researcher paused it meanwhile
+        if action == "pause" and run.status != "budget_exceeded":
+            return
+        run_id, engine_run_id = run.id, stage.engine_run_id
+        try:
+            client = app_state.engines.get(stage.engine_key)
+            if action == "resume":
+                req = await build_resume_request(db, app_state, stage.engine_key)
+                await db.commit()  # the engine calls back while it resumes
+                await client.resume(engine_run_id, req)
+            else:
+                await db.commit()
+                await client.pause(engine_run_id)
+        except EngineRejected as exc:
+            if exc.status_code == 404:
+                await mark_engine_run_lost(db, app_state, run_id, stage_id)
+                await db.commit()
+            else:
+                logger.warning("Engine rejected %s: %s", action, exc)
+        except (APIError, EngineUnavailable, EngineContractMismatch) as exc:
+            # The engine stays paused. Resume it later by hand (P1 or /sync).
+            logger.warning("Could not %s the engine run: %s", action, exc)
+
+
+async def engine_action_safely(app_state, stage_id, action) -> None:
+    try:
+        await _engine_action_after_commit(app_state, stage_id, action)
+    except Exception:
+        logger.exception("Engine %s failed for stage run %s", action, stage_id)
+
+
+async def mark_engine_run_lost(db, app_state, run_id, stage_id) -> None:
+    """The engine has no record of an active stage run (it restarted without its state)."""
+    run = await _relock(db, ResearchRun, run_id)
+    stage_run = await _relock(db, StageRun, stage_id)
+    if stage_run.status not in {"PENDING", "RUNNING"}:
+        return
+    transition(stage_run, "fail")
+    stage_run.phase = "failed"
+    stage_run.failure = {
+        "code": FAILURE_ENGINE_RUN_LOST,
+        "message": "The engine no longer has this run. Start the stage again with rerun.",
+    }
+    append_run_event(db, run, stage_run, "stage.status_changed", {"status": "FAILED"})
+    await sync_run_status(db, run, stage=stage_run)
+    if pi_active(app_state, run):
+        await request_consultation(db, app_state, run, "failure", stage_run=stage_run)
+    elif run.interaction_mode != "auto":
         await _attention(db, run, stage_run)
     await db.flush()
 
@@ -465,7 +606,7 @@ async def accept_stage(
     if artifact is None or artifact.stage_run_id != stage_run.id:
         raise APIError(409, "ARTIFACT_NOT_READY", "Published primary artifact is missing")
     if next_config:
-        caps = await _capabilities(app_state, next_config.engine)
+        caps = await engine_capabilities(app_state, next_config.engine)
         if parse_schema_id(artifact.schema_id) not in [
             parse_schema_id(schema) for schema in caps.input_schemas
         ]:
@@ -521,7 +662,7 @@ async def _extra_input_refs(db, app_state, stage_run, primary, next_config) -> l
     """The latest version of each other artifact of the stage that the next engine accepts."""
     if next_config is None:
         return []
-    caps = await _capabilities(app_state, next_config.engine)
+    caps = await engine_capabilities(app_state, next_config.engine)
     accepted = {parse_schema_id(schema) for schema in caps.input_schemas}
     rows = await db.scalars(
         select(RunArtifact)
@@ -541,27 +682,18 @@ async def _extra_input_refs(db, app_state, stage_run, primary, next_config) -> l
     ]
 
 
-async def validate_selection(db, app_state, stage_run, selection):
-    """X4: a hypothesis stage is accepted with at least one id found in its primary artifact."""
-    if stage_run.stage_key != "hypothesis":
+def validate_selection(stage_run, selection):
+    """X4: the stage's final selection (else its last gate's) names the ids it accepts. The Platform
+    checks set membership only; it never opens the artifact."""
+    offered = stage_run.config_snapshot.get("selection")
+    if offered is None:
         return
-    ids = selection.get(SELECTION_HYPOTHESIS_IDS) or []
+    noun = offered["noun_singular"]
+    ids = selection.get(offered["key"]) or []
     if not ids:
-        raise APIError(422, "INVALID_SELECTION", "Select at least one hypothesis")
-    primary_id = stage_run.config_snapshot.get("published_artifact_id")
-    artifact = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
-    if artifact is None or artifact.stage_run_id != stage_run.id:
-        raise APIError(409, "ARTIFACT_NOT_READY", "Published primary artifact is missing")
-    store = app_state.file_store
-    try:
-        body = b"".join([chunk async for chunk in store.open(artifact.storage_key)])
-        known = {item["id"] for item in json.loads(body)["hypotheses"]}
-    except (OSError, ValueError, KeyError, TypeError):
-        raise APIError(
-            409, "ARTIFACT_NOT_READY", "Published primary artifact cannot be read"
-        ) from None
-    if not set(ids) <= known:
-        raise APIError(422, "INVALID_SELECTION", "Selection contains an unknown hypothesis id")
+        raise APIError(422, "INVALID_SELECTION", f"Select at least one {noun}")
+    if not set(ids) <= set(offered["valid_ids"]):
+        raise APIError(422, "INVALID_SELECTION", f"Selection contains an unknown {noun} id")
 
 
 async def _relock(db, model, key):
@@ -725,10 +857,10 @@ async def send_back(
     config, _, pipeline = _pipeline_config(app_state, run, stage_run.stage_key)
     if target_stage_key not in {*config.loop_back_to, stage_run.stage_key}:
         raise APIError(422, "LOOP_BACK_NOT_DECLARED", "Stage cannot loop back to that stage")
-    if run.iteration >= app_state.settings.max_iterations:
+    if run.iteration >= (await load_platform_settings(db)).max_iterations:
         raise APIError(409, "MAX_ITERATIONS_REACHED", "The run reached its maximum iterations")
     target, target_index, _ = _pipeline_config(app_state, run, target_stage_key)
-    caps = await _capabilities(app_state, target.engine)
+    caps = await engine_capabilities(app_state, target.engine)
     rows = await _stage_runs(db, run)
     same_target = [row for row in rows if row.stage_key == target_stage_key]
     last = same_target[-1]
@@ -833,9 +965,10 @@ async def rerun_stage(
     ):
         raise APIError(409, "PROJECT_HAS_ACTIVE_RUN", "Project already has an active run")
     config, _, _ = _pipeline_config(app_state, run, stage_run.stage_key)
-    caps = await _capabilities(app_state, config.engine)
+    caps = await engine_capabilities(app_state, config.engine)
     inputs = Inputs.model_validate(stage_run.config_snapshot["inputs"])
-    if caps.reuses_prior_run and stage_run.engine_run_id:
+    lost = (stage_run.failure or {}).get("code") == FAILURE_ENGINE_RUN_LOST
+    if caps.reuses_prior_run and stage_run.engine_run_id and not lost:
         inputs = inputs.model_copy(update={"prior_engine_run_id": stage_run.engine_run_id})
     decision = StageDecision(
         stage_run_id=stage_run.id,
@@ -917,3 +1050,141 @@ async def stop_research_run(
     _decision_event(db, run, stage, decision, actor=actor)
     await db.flush()
     return decision
+
+
+async def current_stage(db, run):
+    return await db.scalar(
+        select(StageRun)
+        .where(StageRun.research_run_id == run.id)
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+
+
+async def raise_run_budget(db, app_state, run, budget_usd) -> None:
+    """P1: raise the run's budget. A run stopped on budget goes on where it waits."""
+    if run.pipeline_key is None or not run_active(run):
+        raise APIError(409, "RUN_FINISHED", "This run has already finished")
+    budget = Decimal(str(budget_usd))
+    max_budget = (await load_platform_settings(db)).run_max_budget_usd
+    if budget <= Decimal(run.budget_usd) or budget > max_budget:
+        raise APIError(
+            422,
+            "BUDGET_OUT_OF_RANGE",
+            f"The budget must be above {run.budget_usd} and at most {max_budget} USD",
+        )
+    previous = run.budget_usd
+    stage = await current_stage(db, run)
+
+    def record():
+        append_run_event(
+            db,
+            run,
+            stage,
+            "budget.updated",
+            {"budget_usd": str(budget), "previous_usd": str(previous)},
+            actor="user",
+        )
+
+    if run.status != "budget_exceeded" or stage is None:
+        run.budget_usd = budget
+        record()
+        return
+    if stage.engine_run_id is None:
+        # The stage stopped before it reached the engine: start it now.
+        run.budget_usd, run.status = budget, "running"
+        record()
+        config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
+        inputs = Inputs.model_validate(stage.config_snapshot["inputs"])
+        await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
+        return
+    req = await build_resume_request(db, app_state, stage.engine_key)
+    run_id, stage_id = run.id, stage.id
+    engine_key, engine_run_id = stage.engine_key, stage.engine_run_id
+    run.budget_usd, run.status = budget, "running"
+    # The engine calls back while it resumes; commit first so the callback sees the new state.
+    await db.commit()
+    try:
+        await app_state.engines.get(engine_key).resume(engine_run_id, req)
+    except (EngineUnavailable, EngineRejected) as exc:
+        run = await _relock(db, ResearchRun, run_id)
+        if isinstance(exc, EngineRejected) and exc.status_code == 404:
+            run.budget_usd = budget
+            await mark_engine_run_lost(db, app_state, run_id, stage_id)
+            return
+        run.budget_usd, run.status = previous, "budget_exceeded"
+        await db.commit()
+        raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
+    run = await _relock(db, ResearchRun, run_id)
+    stage = await _relock(db, StageRun, stage_id)
+    record()
+
+
+async def sync_stage_with_engine(db, app_state, run, stage) -> bool:
+    """P4: ask the stage's engine about its run. Returns True when the stage was marked lost."""
+    if stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id:
+        return False
+    run_id, stage_id = run.id, stage.id
+    engine_key, engine_run_id = stage.engine_key, stage.engine_run_id
+    await db.commit()
+    try:
+        await app_state.engines.get(engine_key).get_run(engine_run_id)
+    except EngineUnavailable:
+        raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
+    except EngineRejected as exc:
+        if exc.status_code != 404:
+            raise APIError(502, "ENGINE_BAD_RESPONSE", "Engine rejected the request") from None
+        await mark_engine_run_lost(db, app_state, run_id, stage_id)
+        return True
+    except EngineContractMismatch:
+        raise APIError(
+            409, "ENGINE_CONTRACT_MISMATCH", "Engine contract major version does not match"
+        ) from None
+    return False
+
+
+async def engine_pause_resume(
+    db,
+    app_state,
+    run,
+    stage,
+    action: Literal["pause", "resume"],
+    *,
+    previous_status: str,
+    resume_request: RunResumeRequest | None = None,
+) -> bool:
+    """A researcher pause or resume reaches the engine of the current stage run.
+
+    The caller has already set the new run status. It commits here, before the engine call, as
+    the engine calls back while it pauses or resumes. Returns True when the engine no longer has
+    the run (the stage is marked lost). When the engine cannot do it, the run goes back to
+    `previous_status` and the caller gets 503 (unreachable) or 502 (refused)."""
+    run_id, stage_id = run.id, stage.id
+    engine_key, engine_run_id = stage.engine_key, stage.engine_run_id
+    await db.commit()
+    error = None
+    try:
+        client = app_state.engines.get(engine_key)
+        if action == "resume":
+            await client.resume(engine_run_id, resume_request)
+        else:
+            await client.pause(engine_run_id)
+    except EngineRejected as exc:
+        if exc.status_code == 404:
+            await mark_engine_run_lost(db, app_state, run_id, stage_id)
+            await db.commit()
+            return True
+        error = APIError(502, "ENGINE_BAD_RESPONSE", "Engine rejected the request")
+    except EngineUnavailable:
+        error = APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached")
+    except EngineContractMismatch:
+        error = APIError(
+            409, "ENGINE_CONTRACT_MISMATCH", "Engine contract major version does not match"
+        )
+    if error is not None:
+        run = await _relock(db, ResearchRun, run_id)
+        run.status = previous_status
+        append_run_event(db, run, None, "run.status", {"status": previous_status}, actor="user")
+        await db.commit()
+        raise error
+    return False

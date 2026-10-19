@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.4.0",
+  "contract_version": "2.0.0",
   "kinds": [
     "charter",
     "stage_outcome"

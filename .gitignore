@@ -12,3 +12,15 @@ node_modules/
 dist/
 build/
 *.egg-info/
+.DS_Store
+Thumbs.db
+*.log
+*.py[cod]
+.coverage
+htmlcov/
+.mypy_cache/
+.env.*
+!.env.example
+runs/
+.cache/
+services/management/docker/prod.env.local

@@ -7,12 +7,11 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
+from logos_contract import ConsultationResult, FindingKind, GateAnswer
 from sqlalchemy import select
 
-from management.research.contracts import ConsultationResult, FindingKind, GateAnswer
 from management.research.engines.client import EngineUnavailable
 from management.research.models import (
-    ModelProfile,
     PiConsultation,
     PiNote,
     ResearchRun,
@@ -33,12 +32,14 @@ from tests.helpers.pi_env import (
 )
 from tests.helpers.projects import PROJECTS
 
+pytestmark = pytest.mark.slow
+
 ACCEPT_H1 = {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}}
 RISK_LINE = "Known risk on H1: F1-1, no falsification criterion yet"
 
 
 def blocking_ids(*ids):
-    findings = blocking("hypothesis:H1", ids[0])
+    findings = blocking("item:H1", ids[0])
     findings.findings = [findings.findings[0].model_copy(update={"finding_id": fid}) for fid in ids]
     return findings
 
@@ -53,7 +54,7 @@ async def stage_snapshot(env):
 async def test_blocking_findings_are_sent_back_once_then_the_gate_is_approved(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         findings = blocking_ids("F1-1", "F1-2")
         await fake.open_review_gate(engine_run_id, findings=findings)
@@ -80,9 +81,9 @@ async def test_blocking_findings_are_sent_back_once_then_the_gate_is_approved(tm
 
 
 async def test_the_rule_comments_at_most_once_per_stage_run(tmp_path):
-    async with pi_env(tmp_path, "light", scripted=False) as env:
+    async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         for finding_id in ("F1-1", "F2-1"):
             await fake.open_review_gate(engine_run_id, findings=blocking_ids(finding_id))
@@ -93,9 +94,9 @@ async def test_the_rule_comments_at_most_once_per_stage_run(tmp_path):
 
 
 async def test_blocking_findings_that_need_evidence_are_approved_and_stay_in_the_ledger(tmp_path):
-    async with pi_env(tmp_path, "light", scripted=False) as env:
+    async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         findings = blocking_ids("F1-1")
         findings.findings = [
@@ -107,9 +108,9 @@ async def test_blocking_findings_that_need_evidence_are_approved_and_stay_in_the
 
 
 async def test_a_review_after_the_first_round_is_approved_at_once(tmp_path):
-    async with pi_env(tmp_path, "light", scripted=False) as env:
+    async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         findings = blocking_ids("F1-1").model_copy(update={"round": 2})
         await fake.open_review_gate(engine_run_id, findings=findings)
@@ -122,15 +123,15 @@ async def test_a_review_with_no_blocking_finding_is_approved_and_leaves_no_open_
 ):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        (answer,) = env.fakes["i2h"]._answers.values()
+        (answer,) = env.fakes["hypothesis"]._answers.values()
         assert answer.action == "approve"
         assert "open_blocking" not in await stage_snapshot(env)
 
 
-async def test_copilot_runs_have_no_rule(tmp_path):
-    async with pi_env(tmp_path, "copilot", scripted=False) as env:
+async def test_light_runs_have_no_rule(tmp_path):
+    async with pi_env(tmp_path, "light", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         await fake.open_review_gate(engine_run_id, findings=blocking_ids("F1-1"))
         assert fake._answers == {}
@@ -144,9 +145,9 @@ async def run_rule(env):
 async def test_the_counters_change_only_after_the_engine_accepted_the_answer(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
-        engine = env.harness.app.state.engines.get("i2h")
+        engine = env.harness.app.state.engines.get("hypothesis")
         real = engine.answer_gate
 
         async def down(*args, **kwargs):
@@ -165,9 +166,9 @@ async def test_the_counters_change_only_after_the_engine_accepted_the_answer(tmp
 async def test_a_stale_pending_answer_does_not_block_a_retry(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
-        engine = env.harness.app.state.engines.get("i2h")
+        engine = env.harness.app.state.engines.get("hypothesis")
         real = engine.answer_gate
 
         async def down(*args, **kwargs):
@@ -216,7 +217,7 @@ async def test_a_crash_in_the_background_rule_hands_the_gate_to_the_researcher(
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
         monkeypatch.setattr(review_gate, "answer_review_gates", boom)
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         gate = await fake.open_review_gate(engine_run_id)
         assert (await stage_snapshot(env))["review_gate_failed"] == gate.gate_id
@@ -229,6 +230,26 @@ async def test_a_crash_in_the_background_rule_hands_the_gate_to_the_researcher(
 
 
 # --- the Critic and the stage outcome -----------------------------------------------------
+
+
+async def test_with_the_critic_off_a_completed_stage_goes_straight_to_the_stage_outcome(tmp_path):
+    async with pi_env(tmp_path, "auto", pi_critic_enabled=False) as env:
+        await env.settle_charter()
+        assert env.pi.of_kind("stage_review") == []
+        assert [r.kind for r in env.pi.requests][-1] == "stage_outcome"
+        assert "stage_review" not in {c.kind for c in await env.consultations()}
+
+
+async def test_with_the_critic_off_the_researcher_is_not_promised_a_report(tmp_path):
+    async with pi_env(tmp_path, "light", pi_critic_enabled=False) as env:
+        await env.settle_charter()
+        assert (await env.gate(await env.current(), action="approve")).status_code == 200
+        (event,) = [
+            e
+            for e in await env.events("attention.required")
+            if e.payload.get("reason") == "stage_completed"
+        ]
+        assert event.payload["text"] == "The stage is complete."
 
 
 async def test_a_completed_stage_goes_to_the_critic_then_the_pi_sees_its_report(tmp_path):
@@ -257,7 +278,7 @@ async def test_a_completed_stage_goes_to_the_critic_then_the_pi_sees_its_report(
 
 
 async def test_the_researcher_is_told_at_once_when_the_stage_outcome_is_theirs(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
+    async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
         (event,) = [
@@ -347,7 +368,7 @@ async def test_the_sweep_expires_a_late_critic_without_any_other_event(tmp_path)
 
 
 async def test_a_researcher_decision_overrides_the_open_critic_review(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
+    async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
         review = env.pi.of_kind("stage_review")[-1]
@@ -368,7 +389,7 @@ async def test_a_researcher_decision_overrides_the_open_critic_review(tmp_path):
 
 async def test_a_send_back_note_is_kept_when_only_the_critic_review_was_open(tmp_path):
     # Live v11: the note of a send-back made while the Critic was reviewing was lost.
-    async with pi_env(tmp_path, "copilot") as env:
+    async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
         stage = await env.current()
@@ -407,7 +428,7 @@ async def test_a_failed_critic_leaves_the_outcome_without_a_critique(tmp_path):
 async def test_an_unreachable_pi_still_leaves_a_note_for_the_critic(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         env.pi.unreachable = True
         await fake.open_review_gate(engine_run_id)
@@ -444,7 +465,7 @@ async def test_a_pi_that_does_not_accept_every_serious_point_hands_over_even_in_
         await env.pi.respond(outcome, decided(outcome, ACCEPT_H1, critic_response=responses))
         assert (await env.consultation(outcome)).status == "awaiting_researcher"
         assert (await env.current())["status"] == "COMPLETED"
-        assert env.fakes["exd"].requests == []
+        assert env.fakes["experiment_design"].requests == []
         (event,) = await env.events("pi.recommendation")
         assert event.payload["consultation_id"] == outcome.consultation_id
         (attention,) = [
@@ -459,10 +480,14 @@ async def test_a_pi_that_accepts_the_serious_points_decides_as_usual(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         outcome = await next_outcome(env, verdict="serious", points=[serious_point()])
-        response = {"point_id": "C1", "response": "accepted", "reason": "Handed to exd"}
+        response = {
+            "point_id": "C1",
+            "response": "accepted",
+            "reason": "Handed to experiment_design",
+        }
         await env.pi.respond(outcome, decided(outcome, ACCEPT_H1, critic_response=[response]))
         assert (await env.consultation(outcome)).status == "applied"
-        assert len(env.fakes["exd"].requests) == 1
+        assert len(env.fakes["experiment_design"].requests) == 1
 
 
 async def test_minor_points_need_no_answer(tmp_path):
@@ -474,8 +499,8 @@ async def test_minor_points_need_no_answer(tmp_path):
         assert (await env.consultation(outcome)).status == "applied"
 
 
-async def test_the_override_is_visible_to_the_researcher_in_copilot_too(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
+async def test_the_override_is_visible_to_the_researcher_in_light_too(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
         outcome = await next_outcome(env, verdict="serious", points=[serious_point()])
@@ -488,46 +513,7 @@ async def test_the_override_is_visible_to_the_researcher_in_copilot_too(tmp_path
 # --- models and cost ----------------------------------------------------------------------
 
 
-async def seed_critic(env, model="critic-model"):
-    async with env.harness.factory() as db:
-        db.add(
-            ModelProfile(
-                role="critic",
-                scope="global",
-                provider="openai_compatible",
-                model=model,
-                api_key_encrypted=env.harness.app.state.secret_box.seal({"api_key": "critic-key"}),
-                extra={},
-                input_usd_per_mtok=3,
-                output_usd_per_mtok=0,
-            )
-        )
-        await db.commit()
-
-
-async def test_the_critic_runs_on_its_own_model_and_is_priced_by_it(tmp_path):
-    async with pi_env(tmp_path, "auto") as env:
-        await seed_critic(env)
-        await env.settle_charter()
-        review = env.pi.of_kind("stage_review")[0]
-        assert review.models.lead.model == "review"
-        assert review.models.critic.model == "critic-model"
-        assert env.pi.wire[-1]["models"]["critic"]["api_key"] == "critic-key"
-        snapshot = await stage_snapshot(env)
-        assert set(snapshot["pricing"]) == {"stage", "review"}
-        usage = {
-            "lead": {"input_tokens": 1_000_000, "output_tokens": 0},
-            "critic": {"input_tokens": 1_000_000, "output_tokens": 0},
-        }
-        await env.pi.respond(review, critic_result(review, usage=usage))
-        # Lead: review price $1/Mtok. Critic: its own profile at $3/Mtok.
-        assert (await env.consultation(review)).cost_usd == Decimal("4")
-        outcome = env.pi.of_kind("stage_outcome")[0]
-        assert outcome.models.critic.model == "stage"
-        await env.pi.respond(outcome, decided(outcome, ACCEPT_H1))
-
-
-async def test_the_critic_falls_back_to_the_review_model_and_its_price(tmp_path):
+async def test_the_critic_runs_on_the_review_model_and_is_priced_by_it(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         review = env.pi.of_kind("stage_review")[0]
@@ -546,7 +532,7 @@ def controlled():
 
 
 async def accept_over_the_risk(env):
-    outcome = await blocked_outcome(env, blocking("hypothesis:H1"))
+    outcome = await blocked_outcome(env, blocking("item:H1"))
     await env.pi.respond(
         outcome,
         decided(
@@ -572,13 +558,13 @@ async def test_an_accepted_blocking_finding_becomes_an_obligation_for_the_next_s
             "item_id": "H1",
             "finding_id": "F1-1",
             "text": "No falsification criterion",
-            "target_stage_key": "experiment_plan",
+            "target_stage_key": "experiment_design",
             "status": "open",
             "locator": None,
             "note": None,
             "checked_by": None,
         }
-        guidance = env.fakes["exd"].requests[0].inputs.params["guidance"]
+        guidance = env.fakes["experiment_design"].requests[0].inputs.params["guidance"]
         assert (
             "Known risk R1 (from hypothesis, H1, finding F1-1): No falsification criterion. "
             "State in your output how it is controlled."
@@ -589,23 +575,23 @@ async def test_an_accepted_blocking_finding_becomes_an_obligation_for_the_next_s
 
 async def test_a_clean_accept_creates_no_obligation(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
-        outcome = await blocked_outcome(env, blocking("hypothesis:H1"))
+        outcome = await blocked_outcome(env, blocking("item:H1"))
         await env.pi.respond(
             outcome, decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H2"]}})
         )
         assert await obligations(env) == []
-        guidance = env.fakes["exd"].requests[0].inputs.params["guidance"]
+        guidance = env.fakes["experiment_design"].requests[0].inputs.params["guidance"]
         assert not any(line.startswith("Known risk") for line in guidance)
 
 
 async def test_the_critic_report_sets_the_obligation_status(tmp_path, controlled):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await accept_over_the_risk(env)
-        fake = env.fakes["exd"]
+        fake = env.fakes["experiment_design"]
         (engine_run_id,) = fake.states
         await fake.open_review_gate(engine_run_id)
         review = env.pi.of_kind("stage_review")[-1]
-        assert review.situation.stage_key == "experiment_plan"
+        assert review.situation.stage_key == "experiment_design"
         assert [o.obligation_id for o in review.obligations] == ["R1"]
         await env.pi.respond(review, critic_result(review, obligations=[controlled]))
         (item,) = await obligations(env)
@@ -621,7 +607,7 @@ async def test_the_critic_report_sets_the_obligation_status(tmp_path, controlled
 async def test_an_unresolved_obligation_keeps_its_note(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await accept_over_the_risk(env)
-        fake = env.fakes["exd"]
+        fake = env.fakes["experiment_design"]
         (engine_run_id,) = fake.states
         await fake.open_review_gate(engine_run_id)
         check = {"obligation_id": "R1", "status": "unresolved", "note": "No baseline in the plan"}
@@ -643,27 +629,27 @@ async def test_obligations_for_other_stages_are_not_sent_to_the_critic(tmp_path)
 
 async def test_the_next_stage_gets_the_other_artifacts_its_engine_accepts(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False, start=False) as env:
-        exd = env.fakes["exd"]
-        exd.capabilities.input_schemas = [
-            "i2h.hypotheses/v1",
+        experiment_design = env.fakes["experiment_design"]
+        experiment_design.capabilities.input_schemas = [
+            "hypothesis.hypotheses/v1",
             "review.findings/v1",
-            "i2h.evidence/v1",
+            "hypothesis.evidence/v1",
         ]
         await env.start_run("auto")
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
-        body = json.dumps({"schema_version": "i2h.evidence/v1", "cards": []}).encode()
+        body = json.dumps({"schema_version": "hypothesis.evidence/v1", "cards": []}).encode()
         for _ in range(2):
-            await fake._upload(engine_run_id, "i2h.evidence/v1", body)
+            await fake._upload(engine_run_id, "hypothesis.evidence/v1", body)
         await fake._upload(engine_run_id, "pipeline.recommendation/v1", b"{}")
         await fake.open_review_gate(engine_run_id)
         outcome = await next_outcome(env)
         await env.pi.respond(outcome, decided(outcome, ACCEPT_H1))
-        refs = exd.requests[0].inputs.artifacts
+        refs = experiment_design.requests[0].inputs.artifacts
         assert [(r.schema_id, r.primary) for r in refs] == [
-            ("i2h.hypotheses/v1", True),
-            ("i2h.evidence/v1", False),
+            ("hypothesis.hypotheses/v1", True),
+            ("hypothesis.evidence/v1", False),
             ("review.findings/v1", False),
         ]
         assert refs[1].version == 2
@@ -718,9 +704,9 @@ async def test_every_user_directive_stays_in_the_notebook_however_old(tmp_path):
 async def test_an_accepted_serious_critic_point_becomes_an_obligation(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        (engine_run_id,) = env.fakes["i2h"].states
+        (engine_run_id,) = env.fakes["hypothesis"].states
         # A blocking finding on an unselected hypothesis creates no obligation.
-        await env.fakes["i2h"].open_review_gate(engine_run_id)
+        await env.fakes["hypothesis"].open_review_gate(engine_run_id)
         outcome = await next_outcome(
             env, verdict="serious", points=[serious_point(lens="integrity", ref="integrity:spin")]
         )
@@ -738,5 +724,5 @@ async def test_an_accepted_serious_critic_point_becomes_an_obligation(tmp_path):
             None,
             "hypothesis",
         )
-        assert item["target_stage_key"] == "experiment_plan"
+        assert item["target_stage_key"] == "experiment_design"
         assert item["text"] == "[integrity] The result does not address the objective"

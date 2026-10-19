@@ -2,10 +2,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
+from logos_contract import InteractionMode
 from pydantic import BaseModel, ConfigDict, Field
 
 from management.core.responses import ErrorResponse
-from management.research.contracts import InteractionMode
 
 RunStatus = Literal[
     "queued",
@@ -23,8 +23,8 @@ RUN_ERRORS = {
     403: {"model": ErrorResponse, "description": "Project Manager or Researcher role is required"},
     404: {"model": ErrorResponse, "description": "The project or run was not found"},
     409: {"model": ErrorResponse, "description": "The project is archived or already has a run"},
-    502: {"model": ErrorResponse, "description": "Popper could not be reached"},
-    503: {"model": ErrorResponse, "description": "Popper is not configured on this server"},
+    502: {"model": ErrorResponse, "description": "The engine could not be reached"},
+    503: {"model": ErrorResponse, "description": "No research engine is configured on this server"},
 }
 
 
@@ -40,9 +40,9 @@ class RunCreate(BaseModel):
         default_factory=list,
         description="List of academic/scientific domains",
     )
-    review_mode: Literal["copilot", "auto"] = Field(
-        default="copilot",
-        description="copilot requires review at gates; auto proceeds autonomously",
+    review_mode: Literal["light", "auto"] = Field(
+        default="light",
+        description="light requires the researcher at gates; auto proceeds autonomously",
     )
     interaction_mode: InteractionMode | None = Field(
         default=None,

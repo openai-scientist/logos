@@ -5,7 +5,7 @@ from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.notifications import NOTIFICATIONS, kinds, team, unread
 from tests.helpers.projects import PROJECTS, add_member
-from tests.helpers.research import INTERNAL, REVIEW, SERVICE, ready_project, report, start_run
+from tests.helpers.research import REVIEW, ready_project, report, seed_artifact, start_run
 
 
 @pytest.mark.asyncio
@@ -26,14 +26,7 @@ async def test_every_member_can_comment_and_only_authors_edit(harness: Harness) 
             "data"
         ]
         comments = f"{PROJECTS}/{project['id']}/runs/{run['id']}/comments"
-        artifact = (
-            await manager_client.post(
-                f"{INTERNAL}/{run['id']}/artifacts",
-                data={"kind": "results"},
-                files={"file": ("results.json", b"{}")},
-                headers=SERVICE,
-            )
-        ).json()["data"]
+        artifact = await seed_artifact(harness, run["id"], kind="results")
 
         async def post(client: AsyncClient, session: dict, **body: object):
             return await client.post(
@@ -223,12 +216,10 @@ async def test_a_failed_callback_leaves_no_notification(harness: Harness) -> Non
         store = harness.app.state.file_store
         working_put, store.put = store.put, broken_put
         try:
-            failed = await report(
-                manager_client, run["id"], status="awaiting_review", review=REVIEW
-            )
+            with pytest.raises(OSError):
+                await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
         finally:
             store.put = working_put
-        assert failed.status_code == 500
 
         assert await kinds(researcher_client) == []
         assert await kinds(manager_client) == ["invite_accepted"]
@@ -236,7 +227,6 @@ async def test_a_failed_callback_leaves_no_notification(harness: Harness) -> Non
             "status"
         ] == "running"
 
-        # Popper retries and this time everything is recorded once.
-        retried = await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
-        assert retried.status_code == 200
+        # The engine retries and this time everything is recorded once.
+        await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
         assert await kinds(manager_client) == ["run_awaiting_review", "invite_accepted"]

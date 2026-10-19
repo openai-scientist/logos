@@ -10,16 +10,19 @@ from sqlalchemy.pool import StaticPool
 from management.core.config import Settings
 from management.db.base import Base
 from management.main import create_app
+from management.research.platform_settings import (
+    PlatformSettings,
+    load_platform_settings,
+    save_platform_settings,
+)
 from tests.fakes import (
     FakeConnectorFactory,
     FakeEmailSender,
     FakeGoogleDriveOAuth,
     FakeGoogleOAuth,
-    FakePopperClient,
 )
 
 ORIGIN = "http://localhost:3000"
-CALLBACK_KEY = "test-popper-callback-key"
 APP_URL = "http://localhost:3000"
 GOOGLE_CLIENT_ID = "test-client.apps.googleusercontent.com"
 GOOGLE_CONNECTIONS_REDIRECT_URI = "http://localhost:8080/api/v1/connections/google/callback"
@@ -40,8 +43,6 @@ class Harness:
         self.factory = factory
         self.settings = settings
         self.engines = app.state.engines
-        self.popper = FakePopperClient()
-        app.state.popper_client = self.popper
         self.emails = FakeEmailSender()
         app.state.email_sender = self.emails
         self.google = FakeGoogleOAuth()
@@ -55,20 +56,29 @@ class Harness:
         app.state.connector_factory = self.connectors
         self.transport = ASGITransport(app=app, raise_app_exceptions=False)
 
+    async def set_platform(self, **values: Any) -> None:
+        """Change the saved Platform behaviour settings, as an admin would."""
+        async with self.factory() as db:
+            current = (await load_platform_settings(db)).model_dump()
+            await save_platform_settings(db, PlatformSettings(**(current | values)), None)
+            await db.commit()
+
     def client(self) -> AsyncClient:
         return AsyncClient(transport=self.transport, base_url=ORIGIN)
 
 
 @asynccontextmanager
 async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
+    # Behaviour settings live in the database; the rest are environment settings.
+    platform_values = {
+        k: overrides.pop(k) for k in list(overrides) if k in PlatformSettings.model_fields
+    }
     settings = Settings(
         # Never read the developer's settings file: it may point at real services.
         _env_file=None,
         storage_backend="local",
         app_env="test",
         storage_local_root=str(tmp_path / "storage"),
-        popper_callback_key=CALLBACK_KEY,
-        popper_timeout_seconds=1,
         connection_secret_key=CONNECTION_KEY,
         database_url="sqlite+aiosqlite:///:memory:",
         cors_allowed_origins=ORIGIN,
@@ -98,7 +108,10 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
     factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     app = create_app(settings, engine=engine, session_factory=factory)
     try:
-        yield Harness(app, factory, settings)
+        harness = Harness(app, factory, settings)
+        if platform_values:
+            await harness.set_platform(**platform_values)
+        yield harness
     finally:
         await app.state.notification_hub.close()
         await app.state.invite_candidates_hub.close()

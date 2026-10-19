@@ -2,11 +2,11 @@ import json
 
 import httpx
 import pytest
+from logos_contract import ModelConfig
 
-from experiment_design.api.contract_models import ModelConfig
-from experiment_design.config import ConfigError, ExdConfig, JevConfig, LLMConfig, llm_config_from
-from experiment_design.runtime.jev import TypeSafeJudge
-from experiment_design.runtime.llm import LLMClient, LLMError
+from logos_experiment_design.config import ConfigError, JevConfig, LLMConfig, llm_config_from
+from logos_experiment_design.runtime.jev import TypeSafeJudge
+from logos_experiment_design.runtime.llm import LLMClient, LLMError
 
 
 def _cfg(**kwargs):
@@ -45,14 +45,8 @@ def test_llm_config_from_request_model():
     assert "sk-x" not in cfg.model_dump_json()
 
 
-@pytest.mark.parametrize(
-    "model",
-    [
-        ModelConfig(provider="bedrock", model="m"),
-        ModelConfig(provider="openai_compatible", model="m"),
-    ],
-)
-def test_llm_config_rejects_unsupported_provider(model):
+def test_llm_config_rejects_a_model_without_base_url():
+    model = ModelConfig(provider="openai_compatible", model="m")
     with pytest.raises(ConfigError, match="unsupported model provider"):
         llm_config_from(model, LLMConfig(base_url="h", model="b"))
 
@@ -63,12 +57,6 @@ def test_llm_config_rejects_invalid_overrides():
     )
     with pytest.raises(ConfigError, match="max_tokens"):
         llm_config_from(model, LLMConfig(base_url="h", model="b"))
-
-
-def test_exd_config_carries_review_model_and_profile():
-    cfg = ExdConfig(llm=_cfg(), review_llm=_cfg(), profile={"domain": "ml"})
-    assert cfg.profile.domain == "ml" and cfg.review_llm is not None
-    assert ExdConfig(llm=_cfg()).review_llm is None
 
 
 def test_on_call_reports_usage_without_secret():
@@ -115,13 +103,13 @@ def test_on_call_reports_rejected_request_and_malformed_body():
     assert seen[-1]["outcome"] == "error" and seen[-1]["tokens_in"] is None
 
 
-def test_judge_uses_given_key_without_env(monkeypatch):
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+def test_judge_uses_the_given_key_and_ignores_the_environment(monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "env-key")
     judge = TypeSafeJudge(JevConfig(), api_key="k-1")
     assert judge.client is not None
 
 
-def test_judge_still_requires_a_key(monkeypatch):
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+def test_judge_requires_a_key_and_never_reads_the_environment(monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "env-key")
     with pytest.raises(ConfigError):
         TypeSafeJudge(JevConfig())

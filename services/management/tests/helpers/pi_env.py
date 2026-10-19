@@ -4,9 +4,9 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import UUID
 
+from logos_contract import Anchor, ConsultationResult, Finding, ReviewFindings
 from sqlalchemy import select
 
-from management.research.contracts import Anchor, ConsultationResult, Finding, ReviewFindings
 from management.research.models import PiConsultation, RunEvent
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.fakes.pi import FakePI, pi_overrides
@@ -107,10 +107,8 @@ class Env(SimpleNamespace):
 @asynccontextmanager
 async def pi_env(tmp_path, mode="light", *, scripted=True, start=True, enabled=True, **settings):
     overrides = engine_overrides()
-    if settings.pop("exd_free", False):
-        overrides["pipelines"]["default"][1]["checkpoint"] = False
     async with open_harness(
-        tmp_path, **overrides, **(pi_overrides() if enabled else {}), **settings
+        tmp_path, **overrides, **({**pi_overrides(), **settings} if enabled else settings)
     ) as harness:
         fakes = install_fake_engines(harness)
         if scripted:
@@ -214,7 +212,7 @@ async def blocked_outcome(env, findings):
     """The engine's review blocks twice with the same findings: the rule comments once, then
     approves with the findings still open. Returns the `stage_outcome` request."""
     await env.settle_charter()
-    (engine_run_id,) = env.fakes["i2h"].states
+    (engine_run_id,) = env.fakes["hypothesis"].states
     for _ in range(2):
-        await env.fakes["i2h"].open_review_gate(engine_run_id, findings=findings)
+        await env.fakes["hypothesis"].open_review_gate(engine_run_id, findings=findings)
     return await next_outcome(env)

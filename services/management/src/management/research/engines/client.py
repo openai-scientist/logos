@@ -1,23 +1,21 @@
-import asyncio
 import time
-from uuid import uuid4
 
 import httpx
-from pydantic import ValidationError
-
-from management.core.engine_settings import EngineSettings
-from management.core.responses import request_id_context, traceparent_context
-from management.research.contracts import (
+from logos_contract import (
     Capabilities,
     EventPage,
     GateAnswer,
     Health,
     RunCreateRequest,
     RunCreateResponse,
+    RunResumeRequest,
     RunState,
     is_compatible,
     paths,
 )
+
+from management.core.engine_settings import EngineSettings
+from management.core.service_client import ServiceClient
 
 
 class EngineError(Exception):
@@ -41,7 +39,9 @@ class EngineContractMismatch(EngineError):
     pass
 
 
-class EngineClient:
+class EngineClient(ServiceClient):
+    label = "Engine"
+
     def __init__(
         self,
         engine_key: str,
@@ -49,50 +49,28 @@ class EngineClient:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
+        super().__init__(settings, transport=transport)
         self.engine_key = engine_key
-        self.settings = settings
-        self.transport = transport
         self._capabilities: Capabilities | None = None
         self._capabilities_at = 0.0
 
-    async def _request(self, method, path, model, **kwargs):
-        headers = {
-            paths.SERVICE_KEY_HEADER: self.settings.service_key.get_secret_value(),
-            paths.REQUEST_ID_HEADER: request_id_context.get() or str(uuid4()),
-            paths.TRACEPARENT_HEADER: traceparent_context.get()
-            or f"00-{uuid4().hex}-{uuid4().hex[:16]}-01",
-        }
+    def _unavailable(self, message):
+        return EngineUnavailable(message)
+
+    def _rejected(self, response):
+        code, detail = "ENGINE_REJECTED", None
         try:
-            async with (
-                asyncio.timeout(self.settings.timeout_seconds),
-                httpx.AsyncClient(
-                    transport=self.transport,
-                    timeout=self.settings.timeout_seconds,
-                    headers=headers,
-                ) as client,
-            ):
-                response = await client.request(
-                    method, self.settings.base_url.rstrip("/") + path, **kwargs
-                )
-        except (httpx.RequestError, TimeoutError):
-            raise EngineUnavailable("Engine could not be reached") from None
-        if response.status_code >= 500:
-            raise EngineUnavailable("Engine is unavailable")
-        if response.status_code >= 400:
-            code, detail = "ENGINE_REJECTED", None
-            try:
-                body = response.json()
-                if isinstance(body, dict):
-                    code = body.get("code", code)
-                    message = body.get("message")
-                    detail = message[:300] if isinstance(message, str) and message else None
-            except ValueError:
-                pass
-            raise EngineRejected(response.status_code, code, detail)
-        try:
-            return model.model_validate(response.json())
-        except (ValueError, ValidationError):
-            raise EngineContractMismatch("Engine returned an invalid contract response") from None
+            body = response.json()
+            if isinstance(body, dict):
+                code = body.get("code", code)
+                message = body.get("message")
+                detail = message[:300] if isinstance(message, str) and message else None
+        except ValueError:
+            pass
+        return EngineRejected(response.status_code, code, detail)
+
+    def _invalid(self):
+        return EngineContractMismatch("Engine returned an invalid contract response")
 
     async def health(self) -> Health:
         return await self._request("GET", paths.ENGINE_HEALTH, Health)
@@ -135,9 +113,12 @@ class EngineClient:
             "POST", paths.ENGINE_RUN_PAUSE.format(engine_run_id=engine_run_id), RunState
         )
 
-    async def resume(self, engine_run_id: str) -> RunState:
+    async def resume(self, engine_run_id: str, req: RunResumeRequest | None = None) -> RunState:
         return await self._request(
-            "POST", paths.ENGINE_RUN_RESUME.format(engine_run_id=engine_run_id), RunState
+            "POST",
+            paths.ENGINE_RUN_RESUME.format(engine_run_id=engine_run_id),
+            RunState,
+            json=req.to_wire() if req is not None else None,
         )
 
     async def cancel(self, engine_run_id: str) -> RunState:

@@ -1,0 +1,40 @@
+{
+  "_comment": "Shape copied from hypothesis: ArtifactPublisher.push_hypotheses (stages/hypothesis/src/logos_hypothesis/api/contract/artifacts.py) over the hypotheses item built in stages/hypothesis/tests/fixtures/fixture_llm.py::_hypotheses.",
+  "schema": "hypothesis.hypotheses/v1",
+  "schema_version": 1,
+  "topic": "sleep and exam performance",
+  "hypotheses": [
+    {
+      "id": "H1",
+      "statement": "Hypothesis 1: sleep exposure 1 changes exam score",
+      "gap_id": "G1",
+      "sub_question_ids": ["SQ1"],
+      "evidence_refs": ["card-p-1", "card-p-2"],
+      "exposure": "hours of sleep per night",
+      "outcome": "standardized exam score in SD units",
+      "estimand": "within-subject regression coefficient",
+      "method": "fixed-effects panel regression",
+      "conditions": "university students",
+      "prediction": "positive",
+      "falsification_criteria": "Wrong if the 95% confidence interval of the coefficient includes zero",
+      "limitations": ["observational data"],
+      "rationale": "A mechanism explains the effect.",
+      "novelty": "This gap has not been tested in this setting.",
+      "risk": "medium",
+      "tension_ids": []
+    },
+    {
+      "id": "H2",
+      "statement": "Hypothesis 2: sleep exposure 2 changes exam score",
+      "evidence_refs": ["card-p-2"],
+      "tension_ids": ["X1"]
+    }
+  ],
+  "held_back": [],
+  "not_used": [],
+  "open_tensions": [],
+  "disagreements": [],
+  "perspectives": ["a", "b"],
+  "debate_rounds": 1,
+  "generated_at": "2026-10-19T00:00:00Z"
+}

@@ -1,24 +1,26 @@
+import hashlib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from httpx import AsyncClient
-from sqlalchemy import select
+from logos_contract import EventEnvelope
+from sqlalchemy import func, select
 
 from management.identity.models import User
+from management.infra.file_store import put_json
 from management.projects.models import Project
-from management.research.contracts import EventEnvelope
-from management.research.models import StageRun
+from management.research.models import FrameReview, ModelProfile, ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import start_research_run
+from management.research.service import apply_run_status, pending_frame_review
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.datasets import upload_dataset
-from tests.helpers.harness import CALLBACK_KEY, open_harness
+from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
 
-INTERNAL = "/api/v1/internal/popper/runs"
-SERVICE = {"X-Service-Key": CALLBACK_KEY}
 REVIEW = {
     "frame": "Exam performance",
     "items": {
@@ -37,10 +39,17 @@ async def ready_project(client: AsyncClient, session: dict) -> tuple[dict, dict]
 
 
 async def start_run(client: AsyncClient, session: dict, project_id: str, _version_id: str, **more):
+    """Start a run through the fake engines the `harness` fixture installs."""
+    app = client._transport.app  # noqa: SLF001 - the client was built by the harness
+    async with app.state.session_factory() as db:
+        if await db.scalar(select(ModelProfile.id).limit(1)) is None:
+            await seed_models(
+                SimpleNamespace(factory=app.state.session_factory, app=app), session["user"]["id"]
+            )
     body = {
         "topic": "Does study time affect exam performance?",
         "domains": ["education"],
-        "review_mode": "copilot",
+        "review_mode": "light",
         **more,
     }
     return await client.post(
@@ -50,8 +59,81 @@ async def start_run(client: AsyncClient, session: dict, project_id: str, _versio
     )
 
 
-async def report(client: AsyncClient, run_id: str, **body: object):
-    return await client.post(f"{INTERNAL}/{run_id}/status", json=body, headers=SERVICE)
+async def report(
+    client: AsyncClient,
+    run_id: str,
+    *,
+    status: str,
+    cost_usd: str | None = None,
+    message: str | None = None,
+    review: dict | None = None,
+    review_sequence: int | None = None,
+) -> None:
+    """Move a run to `status` the way an engine report would, without an engine.
+
+    `failed:<stage>` words the failure message; `review` opens a frame review request.
+    """
+    app = client._transport.app  # noqa: SLF001 - the client was built by the harness
+    state, _, stage = status.partition(":")
+    async with app.state.session_factory() as db:
+        run = await db.get(ResearchRun, UUID(run_id))
+        await apply_run_status(
+            db,
+            run,
+            state,
+            cost_usd=Decimal(cost_usd) if cost_usd is not None else None,
+            message=message or (f"Failed at stage: {stage}" if stage else None),
+        )
+        if (
+            state == "awaiting_review"
+            and review is not None
+            and await pending_frame_review(db, run.id) is None
+        ):
+            newest = await db.scalar(
+                select(func.max(FrameReview.sequence)).where(FrameReview.run_id == run.id)
+            )
+            review_id = uuid4()
+            key = f"projects/{run.project_id}/runs/{run.id}/reviews/{review_id}/request.json"
+            await put_json(app.state.file_store, key, review)
+            db.add(
+                FrameReview(
+                    id=review_id,
+                    run_id=run.id,
+                    sequence=review_sequence or int(newest or 0) + 1,
+                    request_storage_key=key,
+                )
+            )
+        await db.commit()
+
+
+async def seed_artifact(
+    harness,
+    run_id: str,
+    *,
+    kind: str = "other",
+    filename: str = "results.json",
+    body: bytes = b"{}",
+) -> dict:
+    """Store a result file for a run, as an engine delivery would leave it."""
+    key = f"projects/test/runs/{run_id}/artifacts/{uuid4().hex}/{filename}"
+
+    async def chunks():
+        yield body
+
+    stored = await harness.app.state.file_store.put(key, chunks())
+    async with harness.factory() as db:
+        artifact = RunArtifact(
+            run_id=UUID(run_id),
+            kind=kind,
+            filename=filename,
+            content_type="application/octet-stream",
+            storage_key=key,
+            size_bytes=stored.size_bytes,
+            sha256=hashlib.sha256(body).hexdigest(),
+        )
+        db.add(artifact)
+        await db.commit()
+        return {"id": str(artifact.id), "filename": filename}
 
 
 def lifecycle(kind, *, phase=None, payload=None, seq=1):
@@ -112,7 +194,7 @@ async def open_pipeline_api(tmp_path, *, scripted=False):
                 json={
                     "topic": "Compare two retrieval methods",
                     "domains": ["ml"],
-                    "interaction_mode": "copilot",
+                    "interaction_mode": "light",
                 },
                 headers=mutation_headers(session["csrf_token"]),
             )

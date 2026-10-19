@@ -4,7 +4,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-HYPOTHESES = [ROOT / "hypotheses.example.md", ROOT / "hypotheses.ml.example.md"]
+FIXTURES = ROOT / "tests" / "fixtures"
+HYPOTHESES = [FIXTURES / "hypotheses.example.md", FIXTURES / "hypotheses.ml.example.md"]
 
 
 def test_hypothesis_examples_have_two_hypotheses():

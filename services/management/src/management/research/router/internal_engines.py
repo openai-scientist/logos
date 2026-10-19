@@ -2,6 +2,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
+from logos_contract import ArtifactMeta, EventBatch
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -9,9 +10,8 @@ from management.core.errors import APIError
 from management.core.security import service_key_matches
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
-from management.research.contracts import ArtifactMeta, EventBatch
 from management.research.models import ResearchRun, RunArtifact, StageRun
-from management.research.orchestrator import apply_engine_event
+from management.research.orchestrator import apply_engine_event, engine_action_safely
 from management.research.pi.review_gate import answer_review_gates_safely
 from management.research.pi.service import flush_consultations, pi_active
 from management.research.stage_runs import append_run_event
@@ -67,7 +67,7 @@ async def events(
 ):
     run, stage = await locked_stage(db, engine_key, stage_run_id)
     delivered = stage.last_source_seq
-    accepted, skipped = [], 0
+    accepted, skipped, actions = [], 0, []
     for event in body.events:
         if event.source_seq <= delivered:
             skipped += 1
@@ -94,12 +94,18 @@ async def events(
             source_seq=event.source_seq,
             envelope=event,
         )
-        await apply_engine_event(db, stage, event, request.app.state)
+        action = await apply_engine_event(db, stage, event, request.app.state)
+        if action:
+            actions.append(action)
         stage.last_source_seq = event.source_seq
     await db.flush()
     if accepted and pi_active(request.app.state, run):
         await flush_consultations(db, request.app.state, run.id, answer_gates=False)
         background.add_task(answer_review_gates_safely, request.app.state, run.id)
+    if "pause" in actions:
+        background.add_task(engine_action_safely, request.app.state, stage.id, "pause")
+    elif "resume" in actions:
+        background.add_task(engine_action_safely, request.app.state, stage.id, "resume")
     return {"accepted": len(accepted), "skipped": skipped}
 
 

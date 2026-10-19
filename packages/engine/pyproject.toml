@@ -1,0 +1,34 @@
+[project]
+name = "logos-engine"
+version = "0.1.0"
+description = "One engine skeleton for every stage: step runner, run store and the engine HTTP runtime."
+requires-python = ">=3.12"
+dependencies = [
+    "logos-contract",
+    "fastapi>=0.110,<1",
+    "httpx>=0.27",
+    "pydantic>=2.6,<3",
+    "uvicorn>=0.30,<1",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "logos_engine"
+module-root = "src"
+
+[tool.uv.sources]
+logos-contract = { workspace = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

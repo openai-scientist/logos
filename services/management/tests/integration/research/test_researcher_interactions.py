@@ -1,10 +1,10 @@
 from uuid import UUID, uuid4
 
 import pytest
+from logos_contract import Phase
 from sqlalchemy import select
 
 from management.projects.models import Notification
-from management.research.contracts import Phase
 from management.research.engines.client import EngineRejected, EngineUnavailable
 from management.research.models import ResearchRun, RunArtifact, RunEvent, StageDecision, StageRun
 from tests.helpers.identity import login, mutation_headers
@@ -32,7 +32,7 @@ async def stage(state):
 
 async def question(state):
     row = await stage(state)
-    return await state[5]["i2h"].open_question_gate(
+    return await state[5]["hypothesis"].open_question_gate(
         row.engine_run_id, step_key="scope", options=["a", "b"], default="a"
     )
 
@@ -45,7 +45,7 @@ async def answer(state, gate, payload):
     )
 
 
-async def test_copilot_answers_question_gate(interaction):
+async def test_light_answers_question_gate(interaction):
     gate = await question(interaction)
     response = await answer(interaction, gate, {"action": "answer", "option_id": "b"})
     assert response.status_code == 200, response.text
@@ -57,7 +57,7 @@ async def test_copilot_answers_question_gate(interaction):
 
 async def test_invalid_option_422(interaction):
     gate = await question(interaction)
-    interaction[5]["i2h"].set_unreachable(True)
+    interaction[5]["hypothesis"].set_unreachable(True)
     response = await answer(interaction, gate, {"action": "answer", "option_id": "other"})
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "GATE_OPTION_INVALID"
@@ -67,7 +67,7 @@ async def test_invalid_option_422(interaction):
 
 async def test_question_rejects_approve_without_calling_engine(interaction):
     gate = await question(interaction)
-    interaction[5]["i2h"].set_unreachable(True)
+    interaction[5]["hypothesis"].set_unreachable(True)
     response = await answer(interaction, gate, {"action": "approve"})
     assert response.status_code == 422 and response.json()["error"]["code"] == "GATE_ACTION_INVALID"
 
@@ -75,8 +75,8 @@ async def test_question_rejects_approve_without_calling_engine(interaction):
 async def test_pending_gate_retry_keeps_original_decision_maker(interaction, monkeypatch):
     harness, client, manager, project, _, fakes = interaction
     row = await stage(interaction)
-    gate = await fakes["i2h"].open_review_gate(row.engine_run_id)
-    engine = harness.app.state.engines.get("i2h")
+    gate = await fakes["hypothesis"].open_review_gate(row.engine_run_id)
+    engine = harness.app.state.engines.get("hypothesis")
     original = engine.answer_gate
     first = True
 
@@ -120,7 +120,7 @@ def finding(artifact_id):
 
 async def test_comment_forwards_findings_to_engine(interaction):
     row = await stage(interaction)
-    gate = await interaction[5]["i2h"].open_review_gate(row.engine_run_id)
+    gate = await interaction[5]["hypothesis"].open_review_gate(row.engine_run_id)
     response = await answer(
         interaction, gate, {"action": "comment", "findings": [finding(gate.artifact_ids[0])]}
     )
@@ -141,8 +141,8 @@ async def test_comment_forwards_findings_to_engine(interaction):
 )
 async def test_comment_rejects_artifact_outside_stage(interaction, artifact_id):
     row = await stage(interaction)
-    gate = await interaction[5]["i2h"].open_review_gate(row.engine_run_id)
-    interaction[5]["i2h"].set_unreachable(True)
+    gate = await interaction[5]["hypothesis"].open_review_gate(row.engine_run_id)
+    interaction[5]["hypothesis"].set_unreachable(True)
     body = finding(artifact_id) | {"author": "researcher"}
     response = await answer(interaction, gate, {"action": "comment", "findings": [body]})
     assert response.status_code == 422, response.text
@@ -152,7 +152,7 @@ async def test_comment_rejects_artifact_outside_stage(interaction, artifact_id):
 
 async def test_comment_rejects_existing_artifact_not_owned_by_stage(interaction):
     row = await stage(interaction)
-    gate = await interaction[5]["i2h"].open_review_gate(row.engine_run_id)
+    gate = await interaction[5]["hypothesis"].open_review_gate(row.engine_run_id)
     async with interaction[0].factory() as db:
         artifact = RunArtifact(
             run_id=row.research_run_id,
@@ -175,7 +175,7 @@ async def test_comment_rejects_existing_artifact_not_owned_by_stage(interaction)
 
 async def test_review_history_lists_rounds(interaction):
     row = await stage(interaction)
-    fake = interaction[5]["i2h"]
+    fake = interaction[5]["hypothesis"]
     gate = await fake.open_review_gate(row.engine_run_id)
     fake.scripted()
     body = finding(gate.artifact_ids[0]) | {"author": "researcher"}
@@ -218,17 +218,17 @@ async def test_attention_notification_on_gate(interaction):
             )
         await add_member(client, manager, project["id"], f"{role}@example.com", role)
     row = await stage(interaction)
-    # A phase change alone must not ask for attention (i2h continues work in this phase).
-    await fakes["i2h"].to_phase(row.engine_run_id, Phase.awaiting_researcher)
+    # A phase change alone must not ask for attention (hypothesis continues work in this phase).
+    await fakes["hypothesis"].to_phase(row.engine_run_id, Phase.awaiting_researcher)
     async with harness.factory() as db:
         assert (
             await db.scalars(select(RunEvent).where(RunEvent.type == "attention.required"))
         ).all() == []
     await question(interaction)
     # A callback retry must not create a second attention event or duplicate notifications.
-    event = fakes["i2h"].events[row.engine_run_id][-1]
+    event = fakes["hypothesis"].events[row.engine_run_id][-1]
     retry = await client.post(
-        f"/api/v1/internal/engines/i2h/runs/{row.id}/events",
+        f"/api/v1/internal/engines/hypothesis/runs/{row.id}/events",
         headers={"X-Service-Key": "test-service-key"},
         json={"events": [event.model_dump(mode="json", by_alias=True)]},
     )
@@ -254,7 +254,7 @@ async def test_auto_does_not_send_manual_attention_in_s2(interaction):
         run = await db.get(ResearchRun, row.research_run_id)
         run.interaction_mode = "auto"
         await db.commit()
-    await interaction[5]["i2h"].open_review_gate(row.engine_run_id)
+    await interaction[5]["hypothesis"].open_review_gate(row.engine_run_id)
     async with interaction[0].factory() as db:
         assert (
             await db.scalars(select(RunEvent).where(RunEvent.type == "attention.required"))
@@ -264,7 +264,7 @@ async def test_auto_does_not_send_manual_attention_in_s2(interaction):
 @pytest.mark.parametrize("terminal", ["publish", "fail"])
 async def test_terminal_stage_asks_for_attention(interaction, terminal):
     row = await stage(interaction)
-    fake = interaction[5]["i2h"]
+    fake = interaction[5]["hypothesis"]
     if terminal == "publish":
         await fake.publish(row.engine_run_id)
     else:
@@ -283,12 +283,12 @@ async def test_terminal_stage_asks_for_attention(interaction, terminal):
 async def test_engine_rejection_reason_reaches_the_client(interaction, monkeypatch):
     harness, *_, fakes = interaction
     row = await stage(interaction)
-    gate = await fakes["i2h"].open_review_gate(row.engine_run_id)
+    gate = await fakes["hypothesis"].open_review_gate(row.engine_run_id)
 
     async def reject(*args, **kwargs):
         raise EngineRejected(422, "VALIDATION_ERROR", "token_allowance_exhausted")
 
-    monkeypatch.setattr(harness.app.state.engines.get("i2h"), "answer_gate", reject)
+    monkeypatch.setattr(harness.app.state.engines.get("hypothesis"), "answer_gate", reject)
     payload = {"action": "comment", "findings": [finding(gate.artifact_ids[0])]}
     response = await answer(interaction, gate, payload)
     assert response.status_code == 422

@@ -1,9 +1,9 @@
+from logos_contract import ModelConfig, Models
 from pydantic import SecretStr
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.infra.secret_box import SecretBox, SecretBoxError
-from management.research.contracts import ModelConfig, Models
 from management.research.models import IntegrationSecret, ModelProfile
 
 
@@ -50,15 +50,6 @@ async def load_models(db, box) -> Models:
     if not {"stage", "review"} <= set(profiles):
         raise APIError(409, "MODELS_NOT_CONFIGURED", "Configure both stage and review models")
     return Models(**{role: _config(profiles[role], box) for role in ("stage", "review")})
-
-
-async def load_critic_model(db, box) -> ModelConfig:
-    """The Critic model: the global `critic` profile, else the `review` profile."""
-    profiles = await _profiles(db)
-    row = profiles.get("critic") or profiles.get("review")
-    if row is None:
-        raise APIError(409, "MODELS_NOT_CONFIGURED", "Configure both stage and review models")
-    return _config(row, box)
 
 
 async def load_integrations(db, box) -> dict[str, SecretStr]:

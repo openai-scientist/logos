@@ -4,6 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
+from logos_contract import Charter
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +18,6 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.research.contracts import Charter
 from management.research.models import PI_OPEN_STATUSES, PiConsultation, PiNote
 from management.research.pi.apply import endorse, put_charter, retry
 from management.research.pi.authority import KINDS, authority_for

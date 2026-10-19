@@ -1,10 +1,10 @@
 from uuid import UUID
 
 import pytest
+from logos_contract import ResearchProfile
 from sqlalchemy import select
 
 from management.research import orchestrator
-from management.research.contracts import ResearchProfile
 from management.research.models import StageDecision, StageRun
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.harness import open_harness
@@ -65,9 +65,9 @@ async def get_run(client, project, run):
 
 async def test_engines_get_the_first_supported_run_domain_as_profile(api):
     harness, client, session, project, fakes = api
-    fakes["i2h"].capabilities.profiles = [ResearchProfile(), ResearchProfile(domain="se")]
+    fakes["hypothesis"].capabilities.profiles = [ResearchProfile(), ResearchProfile(domain="se")]
     run = await begin(client, session, project, domains=[" Bio ", "SE"])
-    assert fakes["i2h"].requests[0].profile == ResearchProfile(domain="se")
+    assert fakes["hypothesis"].requests[0].profile == ResearchProfile(domain="se")
     async with harness.factory() as db:
         snapshot = (await db.scalars(select(StageRun))).one().config_snapshot
     assert snapshot["profile"] == {"domain": "se", "research_type": None}
@@ -77,7 +77,7 @@ async def test_engines_get_the_first_supported_run_domain_as_profile(api):
 async def test_an_unsupported_domain_sends_the_base_profile(api):
     _, client, session, project, fakes = api
     await begin(client, session, project, domains=["se"])
-    assert fakes["i2h"].requests[0].profile == ResearchProfile()
+    assert fakes["hypothesis"].requests[0].profile == ResearchProfile()
 
 
 async def test_s1_flow_light_mode(api):
@@ -97,23 +97,23 @@ async def test_s1_flow_light_mode(api):
         headers=csrf(session),
     )
     assert accepted.status_code == 200, accepted.text
-    request = fakes["exd"].requests[0]
-    assert request.inputs.artifacts[0].schema_id == "i2h.hypotheses/v1"
+    request = fakes["experiment_design"].requests[0]
+    assert request.inputs.artifacts[0].schema_id == "hypothesis.hypotheses/v1"
     assert request.inputs.decisions.selection == {"hypothesis_ids": ["H1", "H2"]}
     artifacts_path = f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts"
     published = (
         await client.get(
-            f"{artifacts_path}?stage_run_id={stage['stage_run_id']}&schema=i2h.hypotheses/v1"
+            f"{artifacts_path}?stage_run_id={stage['stage_run_id']}&schema=hypothesis.hypotheses/v1"
         )
     ).json()["data"]
     assert request.inputs.artifacts[0].artifact_id == next(
         a["id"] for a in published if a["primary"]
     )
-    assert "/exd/artifacts/" in request.inputs.artifacts[0].download_url
+    assert "/experiment_design/artifacts/" in request.inputs.artifacts[0].download_url
 
     run = await get_run(client, project, run)
     second = run["current_stage"]
-    assert second["stage_key"] == "experiment_plan" and second["open_gate"]
+    assert second["stage_key"] == "experiment_design" and second["open_gate"]
     assert (await approve(client, session, project, run, second)).status_code == 200
     done = await client.post(
         stage_url(project, run, second["stage_run_id"], "/accept"),
@@ -131,7 +131,7 @@ async def test_s1_flow_light_mode(api):
     first = stages[0]["stage_run_id"]
     base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts"
     filtered = (
-        await client.get(f"{base}?stage_run_id={first}&schema=i2h.hypotheses/v1&version=1")
+        await client.get(f"{base}?stage_run_id={first}&schema=hypothesis.hypotheses/v1&version=1")
     ).json()["data"]
     assert filtered and all(a["stage_run_id"] == first for a in filtered)
     assert (await client.get(f"{base}?schema=other/v1")).json()["data"] == []
@@ -221,3 +221,34 @@ async def test_client_cannot_set_actor_system(api):
     async with harness.factory() as db:
         decision = (await db.scalars(select(StageDecision))).one()
     assert decision.actor == "user" and decision.decided_by_user_id == UUID(session["user"]["id"])
+
+
+async def test_the_final_selection_is_checked_even_when_no_gate_offered_one(api):
+    _, client, session, project, fakes = api
+    fakes["hypothesis"].offer_gate_selection = False
+    run = await begin(client, session, project)
+    stage = run["current_stage"]
+    assert (await approve(client, session, project, run, stage)).status_code == 200
+    url = stage_url(project, run, stage["stage_run_id"], "/accept")
+    for selection in ({}, {"hypothesis_ids": []}, {"hypothesis_ids": ["H9"]}):
+        bad = await client.post(url, json={"selection": selection}, headers=csrf(session))
+        assert bad.status_code == 422, bad.text
+        assert bad.json()["error"]["code"] == "INVALID_SELECTION"
+    good = await client.post(
+        url, json={"selection": {"hypothesis_ids": ["H1"]}}, headers=csrf(session)
+    )
+    assert good.status_code == 200, good.text
+
+
+async def test_a_candidate_added_at_lock_is_selectable_after_publication(api):
+    _, client, session, project, fakes = api
+    fakes["hypothesis"].final_ids = ["H1", "H3"]  # H3 joined the set after the gate
+    run = await begin(client, session, project)
+    stage = run["current_stage"]
+    assert (await approve(client, session, project, run, stage)).status_code == 200
+    accepted = await client.post(
+        stage_url(project, run, stage["stage_run_id"], "/accept"),
+        json={"selection": {"hypothesis_ids": ["H3"]}},
+        headers=csrf(session),
+    )
+    assert accepted.status_code == 200, accepted.text

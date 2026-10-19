@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 
-from experiment_design.publication.plan import _open_findings
+from logos_experiment_design.publication.plan import _open_findings
 
 
 class _Store:
@@ -41,7 +41,7 @@ def test_a_tampered_final_review_reports_no_open_findings(tmp_path):
 
 
 def test_the_open_findings_section_is_english():
-    from experiment_design.publication.plan import _open_findings_section
+    from logos_experiment_design.publication.plan import _open_findings_section
 
     finding = {
         "finding_id": "F1",

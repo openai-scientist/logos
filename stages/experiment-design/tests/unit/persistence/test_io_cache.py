@@ -1,26 +1,19 @@
 """Hash and log-read caches: faster, never stale."""
 
 import json
+import os
 
 import pytest
 
-from experiment_design.api.contract_models import EventClass
-from experiment_design.contracts import WorkflowError
-from experiment_design.persistence import store as store_module
-from experiment_design.persistence.envelope import EnvelopeLog
-from experiment_design.persistence.store import RunStore, _hash
+from logos_experiment_design.contracts import WorkflowError
+from logos_experiment_design.persistence import store as store_module
+from logos_experiment_design.persistence.store import RunStore, _hash
 
 
 def _store(tmp_path):
     source = tmp_path / "hypothesis.md"
     source.write_text("## H1: a claim\n", encoding="utf-8")
     return RunStore.create(tmp_path / "runs", [source], {}, {})
-
-
-def _envelope(log, n):
-    return log.append(
-        "run.note", EventClass.activity, phase=None, step_key="s", actor="a", summary=f"n{n}"
-    )
 
 
 def _full_events(path):
@@ -41,6 +34,8 @@ def test_hash_recomputed_after_change_of_same_size(tmp_path):
     path.write_bytes(b"one")
     first = _hash(path)
     path.write_bytes(b"two")
+    stamp = path.stat().st_mtime_ns + 1_000_000_000  # a coarse clock may repeat the mtime
+    os.utime(path, ns=(stamp, stamp))
     assert _hash(path) != first
 
 
@@ -114,41 +109,6 @@ def test_events_reset_when_file_is_truncated(tmp_path):
     assert [e["kind"] for e in store.events()] == ["a"]
     path.unlink()
     assert store.events() == []
-
-
-def test_envelope_incremental_equals_full_and_second_instance_sees_append(tmp_path):
-    one, two = EnvelopeLog(tmp_path), EnvelopeLog(tmp_path)
-    _envelope(one, 1)
-    assert one.last_seq == 1
-    _envelope(two, 2)
-    assert one.last_seq == 2
-    assert [e.source_seq for e in one.since(0)] == [1, 2]
-    assert [e.source_seq for e in EnvelopeLog(tmp_path).since(1)] == [2]
-    one.since(0)[0].summary = "mutated"
-    assert one.since(0)[0].summary == "n1"
-
-
-def test_envelope_torn_tail_and_corrupt_middle(tmp_path):
-    log = EnvelopeLog(tmp_path)
-    _envelope(log, 1)
-    with log.path.open("ab") as handle:
-        handle.write(b'{"source_seq": 2, "ty')
-    assert log.last_seq == 1
-    _envelope(log, 2)  # drops the torn bytes, appends cleanly
-    assert [e.source_seq for e in log.since(0)] == [1, 2]
-    with log.path.open("ab") as handle:
-        handle.write(b"garbage\n")
-    with pytest.raises(WorkflowError, match="Corrupt envelope log"):
-        _ = log.last_seq
-
-
-def test_envelope_reset_when_file_replaced(tmp_path):
-    log = EnvelopeLog(tmp_path)
-    _envelope(log, 1)
-    _envelope(log, 2)
-    assert log.last_seq == 2
-    log.path.write_bytes(log.path.read_bytes().splitlines(keepends=True)[0])
-    assert log.last_seq == 1
 
 
 def test_the_log_cache_keeps_the_most_recently_used_paths(tmp_path, monkeypatch):

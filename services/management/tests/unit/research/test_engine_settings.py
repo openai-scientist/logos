@@ -11,17 +11,20 @@ def config(**kwargs):
 def configured(**kwargs):
     return config(
         engines={
-            "i2h": {"base_url": "http://i2h:8000/v1", "service_key": "test-secret"},
-            "exd": {"base_url": "http://exd:8000", "service_key": "other-secret"},
+            "hypothesis": {"base_url": "http://hypothesis:8000/v1", "service_key": "test-secret"},
+            "experiment_design": {
+                "base_url": "http://experiment-design:8000",
+                "service_key": "other-secret",
+            },
         },
         pipelines=kwargs.pop(
             "pipelines",
             {
                 "default": [
-                    {"stage_key": "hypothesis", "engine": "i2h"},
+                    {"stage_key": "hypothesis", "engine": "hypothesis"},
                     {
-                        "stage_key": "experiment_plan",
-                        "engine": "exd",
+                        "stage_key": "experiment_design",
+                        "engine": "experiment_design",
                         "loop_back_to": ["hypothesis"],
                     },
                 ]
@@ -45,7 +48,11 @@ def test_loop_back_must_point_backwards():
         configured(
             pipelines={
                 "default": [
-                    {"stage_key": "hypothesis", "engine": "i2h", "loop_back_to": ["hypothesis"]}
+                    {
+                        "stage_key": "hypothesis",
+                        "engine": "hypothesis",
+                        "loop_back_to": ["hypothesis"],
+                    }
                 ]
             }
         )
@@ -58,7 +65,7 @@ def test_service_key_not_in_repr():
 def test_valid_default_pipeline_parses():
     settings = configured(engine_callback_base_url="http://api:8080")
     assert settings.pipelines["default"][1].loop_back_to == ["hypothesis"]
-    assert settings.engines["i2h"].base_url.endswith("/v1")
+    assert settings.engines["hypothesis"].base_url.endswith("/v1")
     assert settings.engine_callback_base_url == "http://api:8080"
 
 
@@ -69,8 +76,8 @@ def test_valid_default_pipeline_parses():
         {"default": []},
         {
             "default": [
-                {"stage_key": "same", "engine": "i2h"},
-                {"stage_key": "same", "engine": "exd"},
+                {"stage_key": "same", "engine": "hypothesis"},
+                {"stage_key": "same", "engine": "experiment_design"},
             ]
         },
     ],

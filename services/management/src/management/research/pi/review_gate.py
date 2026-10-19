@@ -1,6 +1,6 @@
 """The review-gate rule: the Platform answers an engine `artifact_review` gate by code.
 
-In auto and light a gate with no blocking finding is approved. The rule adds at most one revision
+In auto a gate with no blocking finding is approved. The rule adds at most one revision
 per stage run, and only when the engine has not revised yet: it comments only on the first review
 round (`round == 1`), and only with the blocking findings of kind `fix` (R2). Otherwise the gate
 is approved and the findings that still block (any kind) are kept in the stage run
@@ -11,10 +11,10 @@ the engine's event batch is committed, because answering a gate calls the engine
 import logging
 from datetime import UTC, datetime, timedelta
 
+from logos_contract import Finding, FindingKind, GateAnswer, ReviewFindings
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.research.contracts import Finding, FindingKind, GateAnswer, ReviewFindings
 from management.research.models import ResearchRun, StageDecision, StageRun
 from management.research.orchestrator import _relock, answer_stage_gate
 from management.research.pi.authority import review_gate_applies

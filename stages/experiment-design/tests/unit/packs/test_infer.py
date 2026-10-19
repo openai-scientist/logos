@@ -1,16 +1,16 @@
 import pytest
 
-from experiment_design.config import RunConfig
-from experiment_design.contracts import AgentOutput, Profile
-from experiment_design.packs.infer import infer_research_type
-from tests.integration.review.test_markdown_workflow import store_for
+from logos_experiment_design.config import RunConfig
+from logos_experiment_design.contracts import AgentOutput, Profile
+from logos_experiment_design.packs.infer import infer_research_type
 from tests.support.providers import Scripted
+from tests.support.stores import store_for
 
 
 @pytest.mark.parametrize(
     "choice", ["comparative_benchmark", "controlled_experiment", "ablation", "unclear"]
 )
-def test_stage_model_infers_type_without_jev_and_records_usage(tmp_path, choice):
+def test_stage_model_infers_type_without_jev(tmp_path, choice):
     store = store_for(tmp_path)
     store.update(profile=Profile(domain="se"))
     provider = Scripted([[("submit", {"research_type": choice})]])
@@ -18,9 +18,8 @@ def test_stage_model_infers_type_without_jev_and_records_usage(tmp_path, choice)
     assert inferred == (None if choice == "unclear" else choice)
     assert store.state.profile.research_type == inferred
     assert store.state.jev_calls == 0
-    assert store.state.llm_tokens == 5
     event = [e for e in store.events() if e["kind"] == "activity"][-1]
-    assert event["data"]["type"] == "exd.profile.inferred"
+    assert event["data"]["type"] == "experiment_design.profile.inferred"
     assert event["data"]["actor"] == "stage"
 
 

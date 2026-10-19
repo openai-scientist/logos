@@ -1,4 +1,4 @@
-from experiment_design.science.evidence import supports_number
+from logos_experiment_design.science.evidence import supports_number
 
 
 def test_numbers_do_not_match_digits_inside_other_numbers():

@@ -19,7 +19,7 @@ router = APIRouter(prefix="/admin", tags=["model configuration"])
 
 class ModelProfileIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    provider: Literal["openai_compatible", "bedrock"]
+    provider: Literal["openai_compatible"]
     base_url: str | None = None
     model: str = Field(min_length=1, max_length=200)
     api_key: SecretStr | None = None
@@ -65,21 +65,20 @@ async def get_models(principal: Principal = Depends(require_platform_admin), db=
         p.role: p
         for p in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
     }
-    return ok({role: profile_out(profiles.get(role)) for role in ("stage", "review", "critic")})
+    return ok({role: profile_out(profiles.get(role)) for role in ("stage", "review")})
 
 
 @router.put("/models/{role}", dependencies=[Depends(require_active_csrf)])
 async def put_model(
-    role: Literal["stage", "review", "critic"],
+    role: Literal["stage", "review"],
     body: ModelProfileIn,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db),
 ):
     box = require_secret_box(request.app.state.secret_box)
-    # Stage and review must differ. The Critic must differ from the stage model; it may share
-    # the review model (the lead).
-    other_roles = {"stage": ("review", "critic"), "review": ("stage",), "critic": ("stage",)}
+    # Stage and review must differ.
+    other_roles = {"stage": ("review",), "review": ("stage",)}
     others = await db.scalars(
         select(ModelProfile)
         .where(ModelProfile.role.in_(other_roles[role]), ModelProfile.scope == "global")
@@ -87,12 +86,6 @@ async def put_model(
     )
     clash = [o.role for o in others if (o.provider, o.model) == (body.provider, body.model)]
     if clash:
-        if "critic" in (role, *clash):
-            raise APIError(
-                422,
-                "CRITIC_MODEL_SAME_AS_STAGE",
-                "Critic model must differ from stage model",
-            )
         raise APIError(
             422, "REVIEW_MODEL_SAME_AS_STAGE", "Review model must differ from stage model"
         )

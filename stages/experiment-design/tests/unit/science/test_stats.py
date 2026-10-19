@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from experiment_design.contracts import CalculationRequest
-from experiment_design.science.stats import calculate
+from logos_experiment_design.contracts import CalculationRequest
+from logos_experiment_design.science.stats import calculate
 
 REFERENCE = json.loads(Path("tests/fixtures/stats_reference.json").read_text(encoding="utf-8"))
 

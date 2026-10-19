@@ -1,12 +1,12 @@
-# Dev stack: Platform (management) + Postgres + the engines + PI, built from the monorepo root.
-# Keys below are local-only defaults. LLM keys come from the shell or deploy/.env.local.
+# Dev stack: Platform (management) + Postgres + the engines + oversight, built from the monorepo root.
+# Keys below are local-only service keys. Model keys are set in the Platform (admin models), never here.
 # Start: docker compose -f deploy/docker-compose.dev.yml up -d --build
 name: logos-dev
 
 x-keys: &keys
-  I2H_SERVICE_KEY: ${I2H_SERVICE_KEY:-local-only-i2h-service-key-0123456789}
-  EXD_SERVICE_KEY: ${EXD_SERVICE_KEY:-local-only-exd-service-key-0123456789}
-  PI_SERVICE_KEY: ${PI_SERVICE_KEY:-local-only-pi-service-key-01234567890}
+  HYPOTHESIS_SERVICE_KEY: ${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}
+  EXPERIMENT_DESIGN_SERVICE_KEY: ${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}
+  OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}
 
 services:
   db:
@@ -46,12 +46,12 @@ services:
       DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-12345@Abc}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
       ENGINES: >-
-        {"i2h":{"base_url":"http://i2h:8000/v1","service_key":"${I2H_SERVICE_KEY:-local-only-i2h-service-key-0123456789}","timeout_seconds":30},
-         "exd":{"base_url":"http://exd:8000","service_key":"${EXD_SERVICE_KEY:-local-only-exd-service-key-0123456789}","timeout_seconds":30}}
+        {"hypothesis":{"base_url":"http://hypothesis:8000/v1","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
+         "experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}","timeout_seconds":30}}
       PIPELINES: >-
-        {"default":[{"stage_key":"hypothesis","engine":"i2h"},{"stage_key":"experiment_plan","engine":"exd"}]}
+        {"default":[{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design"}]}
       PI_SERVICE: >-
-        {"base_url":"http://pi:8003","service_key":"${PI_SERVICE_KEY:-local-only-pi-service-key-01234567890}","timeout_seconds":30}
+        {"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}","timeout_seconds":30}
     depends_on:
       db:
         condition: service_healthy
@@ -65,48 +65,45 @@ services:
       timeout: 3s
       retries: 20
 
-  i2h:
+  hypothesis:
     build:
       context: ..
-      dockerfile: stages/idea2hypothesis/Dockerfile
+      dockerfile: stages/hypothesis/Dockerfile
     environment:
       <<: *keys
-      I2H_CONFIG: configs/platform-local.yaml
-      I2H_LLM_API_KEY: ${I2H_LLM_API_KEY:-}
     ports:
-      - "127.0.0.1:${I2H_PORT:-8001}:8000"
+      - "127.0.0.1:${HYPOTHESIS_PORT:-8001}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=2)"]
       interval: 10s
       timeout: 3s
       retries: 20
 
-  exd:
+  experiment-design:
     build:
       context: ..
       dockerfile: stages/experiment-design/Dockerfile
     environment:
       <<: *keys
-      EXD_CONFIG: exd.example.yaml
-      EXD_PORT: "8000"
+      EXPERIMENT_DESIGN_PORT: "8000"
     ports:
-      - "127.0.0.1:${EXD_PORT:-8002}:8000"
+      - "127.0.0.1:${EXPERIMENT_DESIGN_PORT:-8002}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
       interval: 10s
       timeout: 3s
       retries: 20
 
-  pi:
+  oversight:
     build:
       context: ..
-      dockerfile: services/principal-investigator/Dockerfile
+      dockerfile: services/oversight/Dockerfile
     environment:
       <<: *keys
-      PI_HOST: 0.0.0.0
-      PI_PORT: "8003"
+      OVERSIGHT_HOST: 0.0.0.0
+      OVERSIGHT_PORT: "8003"
     ports:
-      - "127.0.0.1:${PI_PORT:-8003}:8003"
+      - "127.0.0.1:${OVERSIGHT_PORT:-8003}:8003"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2)"]
       interval: 10s

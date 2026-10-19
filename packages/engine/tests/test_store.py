@@ -1,0 +1,136 @@
+import json
+
+from logos_contract import RunCreateRequest
+
+from logos_engine.store import RunRecord, RunStore, StepManifest, sha256
+from logos_engine.testing.harness import MODEL_KEY, keys
+
+STEPS = ["a", "b"]
+
+
+def _store(tmp_path):
+    request = RunCreateRequest.model_validate(
+        {
+            "contract_version": "2.0.0",
+            "platform_run_id": "p",
+            "stage_run_id": "s",
+            "stage_key": "x",
+            "interaction_mode": "auto",
+            "budget_usd": "1",
+            "callback_url": "http://p/cb",
+            **keys(),
+        }
+    )
+    record = RunRecord(engine_run_id="run-1", stage_run_id="s", mode="auto")
+    return RunStore.create(tmp_path, request, record, STEPS)
+
+
+def test_request_is_stored_without_keys(tmp_path):
+    store = _store(tmp_path)
+    text = (store.path / "request.json").read_text()
+    assert MODEL_KEY not in text and "ts-secret-456" not in text
+    assert RunStore(store.path, STEPS).request.stage_run_id == "s"
+
+
+def test_manifest_is_valid_until_an_input_or_output_changes(tmp_path):
+    store = _store(tmp_path)
+    out_a = store.write_output("a", "x.json", {"v": 1})
+    store.write_manifest(StepManifest(step="a", attempt=1, outputs={"x.json": out_a}))
+    dep = sha256(store.read_output("a", "x.json"))
+    out_b = store.write_output("b", "y.md", "hello")
+    store.write_manifest(
+        StepManifest(step="b", attempt=1, inputs={"a/x.json": dep}, outputs={"y.md": out_b})
+    )
+    assert store.valid("a") and store.valid("b")
+    store.write_output("a", "x.json", {"v": 2})  # upstream output changed
+    assert store.valid("a") is None  # its own recorded hash no longer matches
+    store.write_manifest(
+        StepManifest(
+            step="a", attempt=1, outputs={"x.json": sha256(store.read_output("a", "x.json"))}
+        )
+    )
+    assert store.valid("a") and store.valid("b") is None  # b read the old a/x.json
+
+
+def test_atomic_write_leaves_no_temp_files(tmp_path):
+    store = _store(tmp_path)
+    store.write_output("a", "x.md", "text")
+    assert [p.name for p in store.step_dir("a").iterdir()] == ["x.md"]
+
+
+def test_archive_copies_and_invalidates(tmp_path):
+    store = _store(tmp_path)
+    digest = store.write_output("a", "x.md", "v1")
+    store.write_manifest(StepManifest(step="a", attempt=1, outputs={"x.md": digest}))
+    store.archive(["a"], 1)
+    assert (store.path / "attempts" / "1" / "steps" / "01-a" / "x.md").read_text() == "v1"
+    assert store.valid("a") is None and store.output_exists("a", "x.md")
+
+
+def test_event_sequence_is_monotonic_across_reopen(tmp_path):
+    store = _store(tmp_path)
+    seen = []
+    store.subscribe(seen.append)
+    store.append_event("run.cancelled", phase="cancelled")
+    store.append_event("run.cost", payload={})
+    reopened = RunStore(store.path, STEPS)
+    event = reopened.append_event("run.cost", payload={})
+    assert [e.source_seq for e in seen] == [1, 2] and event.source_seq == 3
+    assert [e.source_seq for e in reopened.events(1, 10)] == [2, 3]
+
+
+def test_a_torn_last_event_line_is_ignored(tmp_path):
+    store = _store(tmp_path)
+    store.append_event("run.cost", payload={})
+    with open(store.path / "events.jsonl", "ab") as f:
+        f.write(b'{"source_seq": 2, "ty')
+    assert [e.source_seq for e in RunStore(store.path, STEPS).events(0, 10)] == [1]
+    assert json.loads((store.path / "run.json").read_text())["engine_run_id"] == "run-1"
+
+
+def test_feedback_from_a_later_step_does_not_make_a_step_stale(tmp_path):
+    store = _store(tmp_path)
+    review = store.write_output("b", "findings.json", {"n": 1})
+    feedback = sha256(store.read_output("b", "findings.json"))
+    out = store.write_output("a", "x.md", "draft")
+    store.write_manifest(
+        StepManifest(
+            step="a", attempt=2, inputs={"b/findings.json": feedback}, outputs={"x.md": out}
+        )
+    )
+    store.write_output("b", "findings.json", {"n": 2})  # the review reran and wrote anew
+    assert review and store.valid("a")
+
+
+def test_write_atomic_retries_a_transient_permission_error(tmp_path, monkeypatch):
+    import os
+
+    from logos_engine import store as module
+
+    real, calls = os.replace, []
+
+    def flaky(source, target):
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError("held by reader")
+        real(source, target)
+
+    monkeypatch.setattr(module.os, "replace", flaky)
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    module.write_atomic(tmp_path / "a.json", b"{}")
+    assert (tmp_path / "a.json").read_bytes() == b"{}" and len(calls) == 3
+
+
+def test_write_atomic_gives_up_on_a_persistent_permission_error(tmp_path, monkeypatch):
+    import pytest
+
+    from logos_engine import store as module
+
+    def locked(source, target):
+        raise PermissionError("held by reader")
+
+    monkeypatch.setattr(module.os, "replace", locked)
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    with pytest.raises(PermissionError):
+        module.write_atomic(tmp_path / "a.json", b"{}")
+    assert not list(tmp_path.glob(".tmp-*"))

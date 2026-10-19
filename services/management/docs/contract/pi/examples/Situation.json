@@ -9,8 +9,7 @@
   "max_iterations": 3,
   "pipeline": [
     {
-      "checkpoint": false,
-      "engine": "i2h",
+      "engine": "hypothesis",
       "loop_back_to": [],
       "stage_key": "hypothesis",
       "status": "COMPLETED"

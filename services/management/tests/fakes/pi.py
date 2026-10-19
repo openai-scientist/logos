@@ -3,9 +3,7 @@
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-
-from management.core.engine_settings import EngineSettings
-from management.research.contracts import (
+from logos_contract import (
     CONTRACT_VERSION,
     ConsultationAccepted,
     ConsultationKind,
@@ -15,13 +13,18 @@ from management.research.contracts import (
     PICapabilities,
     PIHealth,
 )
+
+from management.core.engine_settings import EngineSettings
 from management.research.pi.client import PIClient
 
 PI_SERVICE_KEY = "test-pi-service-key-0123456789abcdef"
 
 
 def pi_overrides():
-    return {"pi_service": {"base_url": "http://pi.test", "service_key": PI_SERVICE_KEY}}
+    return {
+        "pi_service": {"base_url": "http://pi.test", "service_key": PI_SERVICE_KEY},
+        "pi_critic_enabled": True,
+    }
 
 
 class FakePI:

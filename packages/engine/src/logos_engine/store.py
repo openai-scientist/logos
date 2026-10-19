@@ -1,0 +1,364 @@
+"""Run store: one directory per run, atomic writes, per-step manifests, append-only events.
+
+runs_root/<engine_run_id>/
+    request.json          the create request, without any key
+    run.json              the mutable state of the run (RunRecord)
+    events.jsonl          contract events, one per line, source_seq 1, 2, 3, ...
+    assumptions.json      what the engine assumed instead of asking
+    delivery.json         outbox cursor
+    inputs/<artifact_id>  fetched input artifacts
+    steps/<nn>-<key>/     outputs of a step + manifest.json (sha256 of inputs read and outputs)
+    attempts/<n>/steps/   copies of the steps a back edge sent back, taken before they rerun
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Sequence
+from contextlib import suppress
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from logos_contract import (
+    EventClass,
+    EventEnvelope,
+    FailureInfo,
+    Gate,
+    GateAnswer,
+    InteractionMode,
+    PauseReason,
+    Phase,
+    RunCreateRequest,
+)
+from pydantic import BaseModel, Field
+
+from .spec import OUTPUT_NAME, OutputValue
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def encode(value: OutputValue) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, str):
+        return value.encode("utf-8")
+    if isinstance(value, dict | list):
+        return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    raise TypeError(f"output must be bytes, str, dict or list, not {type(value).__name__}")
+
+
+_REPLACE_TRIES = 5
+
+
+def _replace(source: str, target: Path) -> None:
+    """``os.replace``, retried for a moment: Windows refuses while a reader holds the target."""
+    for attempt in range(_REPLACE_TRIES):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_TRIES - 1:
+                raise
+            time.sleep(0.05 * 2**attempt)
+
+
+def write_atomic(path: Path, data: bytes) -> None:
+    """Write beside the target and ``os.replace`` it: a reader sees the old or the new file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _replace(tmp, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+class StepManifest(BaseModel):
+    step: str
+    attempt: int
+    inputs: dict[str, str] = Field(default_factory=dict)  # "<step>/<name>" -> sha256 when read
+    outputs: dict[str, str] = Field(default_factory=dict)  # name -> sha256
+    next: str | None = None
+    review_complete: bool | None = None
+    gaps: list[str] = Field(default_factory=list)
+    gates: dict[str, dict[str, Any]] = Field(default_factory=dict)  # gate key -> answer taken
+    completed_at: datetime = Field(default_factory=now)
+
+
+class Assumption(BaseModel):
+    step: str
+    attempt: int
+    question: str
+    options: list[str]
+    default: str
+    reason: str
+
+
+class RunRecord(BaseModel):
+    engine_run_id: str
+    stage_run_id: str
+    mode: InteractionMode
+    phase: Phase = Phase.drafting
+    step_key: str | None = None
+    attempt: int = 1
+    loops: dict[str, int] = Field(default_factory=dict)
+    pause_reason: PauseReason | None = None
+    failure: FailureInfo | None = None
+    open_gate: Gate | None = None
+    open_gate_key: str | None = None
+    gate_phase: Phase | None = None  # phase to return to when the gate closes
+    gate_seq: int = 0
+    pending_answer: GateAnswer | None = None
+    pending_gate_key: str | None = None
+    usage: dict[str, dict[str, int]] = Field(default_factory=dict)
+    uploaded: dict[str, str] = Field(default_factory=dict)  # "<name>@<sha>@<primary>" -> id
+    versions: dict[str, int] = Field(default_factory=dict)  # schema id -> last version
+    incomplete: bool = False  # a limit ended the run early (R1)
+    gaps: list[str] = Field(default_factory=list)
+    inputs_fetched: bool = False
+    created_at: datetime = Field(default_factory=now)
+
+
+class RunStore:
+    def __init__(self, path: Path, step_keys: Sequence[str]):
+        self.path = path
+        self.step_keys = list(step_keys)
+        self._lock = threading.RLock()
+        self._subscribers: list[Callable[[EventEnvelope], None]] = []
+        self.request = RunCreateRequest.model_validate_json((path / "request.json").read_bytes())
+        self.record = RunRecord.model_validate_json((path / "run.json").read_bytes())
+        self._last_seq = self._scan_last_seq()
+
+    # -- creation -----------------------------------------------------------------------
+
+    @classmethod
+    def create(
+        cls,
+        root: Path,
+        request: RunCreateRequest,
+        record: RunRecord,
+        step_keys: Sequence[str],
+    ) -> RunStore:
+        path = root / record.engine_run_id
+        wire = request.model_dump(mode="json", by_alias=True)
+        for role in ("stage", "review"):
+            wire["models"][role]["api_key"] = None  # keys live in memory only
+        wire["integrations"] = {}
+        write_atomic(path / "request.json", json.dumps(wire).encode())
+        write_atomic(path / "run.json", record.model_dump_json().encode())
+        return cls(path, step_keys)
+
+    def subscribe(self, callback: Callable[[EventEnvelope], None]) -> None:
+        self._subscribers.append(callback)
+
+    # -- run record ---------------------------------------------------------------------
+
+    def update(self, **changes: Any) -> RunRecord:
+        with self._lock:
+            self.record = self.record.model_copy(update=changes)
+            write_atomic(self.path / "run.json", self.record.model_dump_json().encode())
+            return self.record
+
+    # -- steps --------------------------------------------------------------------------
+
+    def step_dir(self, step_key: str) -> Path:
+        return self.path / "steps" / f"{self.step_keys.index(step_key) + 1:02d}-{step_key}"
+
+    def write_output(self, step_key: str, name: str, value: OutputValue) -> str:
+        if not OUTPUT_NAME.match(name) or ".." in name or name == "manifest.json":
+            raise ValueError(f"unsafe output name {name!r}")
+        data = encode(value)
+        write_atomic(self.step_dir(step_key) / name, data)
+        return sha256(data)
+
+    def read_output(self, step_key: str, name: str) -> bytes:
+        return (self.step_dir(step_key) / name).read_bytes()
+
+    def output_exists(self, step_key: str, name: str) -> bool:
+        return (self.step_dir(step_key) / name).is_file()
+
+    def manifest(self, step_key: str) -> StepManifest | None:
+        try:
+            return StepManifest.model_validate_json(
+                (self.step_dir(step_key) / "manifest.json").read_bytes()
+            )
+        except (OSError, ValueError):
+            return None
+
+    def write_manifest(self, manifest: StepManifest) -> None:
+        write_atomic(
+            self.step_dir(manifest.step) / "manifest.json", manifest.model_dump_json().encode()
+        )
+
+    def valid(self, step_key: str) -> StepManifest | None:
+        """The manifest when its outputs and its upstream inputs still have their recorded hashes.
+
+        An input read from the same or a later step is feedback of a loop (a review of this
+        step's own output): it explains why the step reran but must not make it stale."""
+        manifest = self.manifest(step_key)
+        if manifest is None or manifest.step != step_key:
+            return None
+        for name, digest in manifest.outputs.items():
+            if self._hash(self.step_dir(step_key) / name) != digest:
+                return None
+        position = self.step_keys.index(step_key)
+        for ref, digest in manifest.inputs.items():
+            step, name = ref.split("/", 1)
+            if self.step_keys.index(step) >= position:
+                continue
+            if self._hash(self.step_dir(step) / name) != digest:
+                return None
+        return manifest
+
+    @staticmethod
+    def _hash(path: Path) -> str | None:
+        try:
+            return sha256(path.read_bytes())
+        except OSError:
+            return None
+
+    def archive(self, step_keys: Sequence[str], attempt: int) -> None:
+        """Copy the steps to attempts/<attempt>/ and drop their manifests so they rerun."""
+        for key in step_keys:
+            source = self.step_dir(key)
+            if source.is_dir():
+                target = self.path / "attempts" / str(attempt) / "steps" / source.name
+                shutil.copytree(source, target, dirs_exist_ok=True)
+            with suppress(FileNotFoundError):
+                (source / "manifest.json").unlink()
+
+    def find_output(self, name: str) -> tuple[str, bytes] | None:
+        """The latest valid step output called ``name``: (step key, content)."""
+        for key in reversed(self.step_keys):
+            manifest = self.valid(key)
+            if manifest is not None and name in manifest.outputs:
+                return key, self.read_output(key, name)
+        return None
+
+    # -- events -------------------------------------------------------------------------
+
+    @property
+    def last_seq(self) -> int:
+        return self._last_seq
+
+    def _scan_last_seq(self) -> int:
+        events = self.events(0, 10**9)
+        return events[-1].source_seq if events else 0
+
+    def append_event(
+        self,
+        type: str,
+        *,
+        klass: EventClass = EventClass.lifecycle,
+        payload: dict[str, Any] | None = None,
+        phase: Phase | None = None,
+        step_key: str | None = None,
+        actor: str | None = None,
+        summary: str | None = None,
+        refs: list[str] | None = None,
+    ) -> EventEnvelope:
+        with self._lock:
+            event = EventEnvelope(
+                source_seq=self._last_seq + 1,
+                type=type,
+                event_class=klass,
+                phase=phase,
+                step_key=step_key,
+                actor=actor,
+                summary=summary,
+                refs=refs or [],
+                payload=payload or {},
+                occurred_at=now(),
+            )
+            line = json.dumps(event.model_dump(mode="json", by_alias=True)) + "\n"
+            with open(self.path / "events.jsonl", "ab") as handle:
+                handle.write(line.encode())
+                handle.flush()
+                os.fsync(handle.fileno())
+            self._last_seq = event.source_seq
+        for callback in self._subscribers:
+            callback(event)
+        return event
+
+    def events(self, after: int, limit: int) -> list[EventEnvelope]:
+        try:
+            raw = (self.path / "events.jsonl").read_bytes()
+        except OSError:
+            return []
+        found: list[EventEnvelope] = []
+        for line in raw.splitlines():
+            try:
+                event = EventEnvelope.model_validate_json(line)
+            except ValueError:
+                continue  # a torn last line from a crash
+            if event.source_seq > after:
+                found.append(event)
+                if len(found) >= limit:
+                    break
+        return found
+
+    # -- assumptions --------------------------------------------------------------------
+
+    def assumptions(self) -> list[Assumption]:
+        try:
+            return [
+                Assumption.model_validate(a)
+                for a in json.loads((self.path / "assumptions.json").read_bytes())
+            ]
+        except (OSError, ValueError):
+            return []
+
+    def add_assumption(self, item: Assumption) -> bool:
+        """Record once per (step, attempt, question); False when it was already there."""
+        with self._lock:
+            items = self.assumptions()
+            if any(
+                (a.step, a.attempt, a.question) == (item.step, item.attempt, item.question)
+                for a in items
+            ):
+                return False
+            self._write_assumptions([*items, item])
+            return True
+
+    def _write_assumptions(self, items: list[Assumption]) -> None:
+        data = json.dumps([a.model_dump(mode="json") for a in items], indent=2)
+        write_atomic(self.path / "assumptions.json", data.encode())
+
+    # -- outbox cursor ------------------------------------------------------------------
+
+    def delivery(self) -> dict[str, Any]:
+        try:
+            data = json.loads((self.path / "delivery.json").read_bytes())
+        except (OSError, ValueError):
+            data = {}
+        return {
+            "delivered_seq": int(data.get("delivered_seq", 0)),
+            "closed": bool(data.get("closed")),
+        }
+
+    def set_delivery(self, delivered_seq: int | None = None, closed: bool | None = None) -> None:
+        with self._lock:
+            state = self.delivery()
+            if delivered_seq is not None:
+                state["delivered_seq"] = delivered_seq
+            if closed is not None:
+                state["closed"] = closed
+            write_atomic(self.path / "delivery.json", json.dumps(state).encode())

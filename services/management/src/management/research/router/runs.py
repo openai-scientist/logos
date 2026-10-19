@@ -1,10 +1,12 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
+from logos_contract import InteractionMode
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,26 +28,25 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.infra.file_store import FileStore, get_file_store
-from management.projects.project_status import refresh_project_status
-from management.research.contracts import InteractionMode
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
     ResearchRun,
     RunEvent,
     RunGate,
+    StageRun,
 )
-from management.research.orchestrator import start_research_run, stop_research_run
+from management.research.orchestrator import (
+    build_resume_request,
+    current_stage,
+    engine_pause_resume,
+    raise_run_budget,
+    start_research_run,
+    stop_research_run,
+    sync_stage_with_engine,
+)
 from management.research.pi.service import flush_consultations, mark_overridden
-from management.research.popper_client import (
-    PopperClient,
-    PopperNotFound,
-    PopperRejected,
-    PopperUnavailable,
-    PopperUncertain,
-    get_popper_client,
-)
+from management.research.platform_settings import load_platform_settings
 from management.research.run_event_stream import RunEventHub, event_item, run_events_changed
 from management.research.schemas.runs import (
     RUN_ERRORS,
@@ -56,16 +57,12 @@ from management.research.schemas.runs import (
     RunStatus,
 )
 from management.research.service import (
-    _ensure_not_dispatching,
     _item,
-    _require_popper,
     _run_item,
     _run_query,
     apply_run_status,
     gate_answer_summary,
     get_run,
-    ingest_popper_state,
-    normalize_popper_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,6 +78,12 @@ class StopIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str | None = Field(default=None, max_length=2000)
+
+
+class BudgetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    budget_usd: Decimal = Field(gt=0)
 
 
 @router.get(
@@ -125,28 +128,24 @@ async def list_runs(
     status_code=201,
     summary="Start a run",
     description=(
-        "Starts a topic-to-hypothesis research run. Answers 202 with a queued run "
-        "when Popper did not confirm in time."
+        "Starts a topic-to-hypothesis research run on the configured engines. Answers "
+        "503 ENGINE_NOT_CONFIGURED when the server has none."
     ),
-    responses={
-        **RUN_ERRORS,
-        202: {"model": ApiResponse[RunItem], "description": "Popper has not confirmed yet"},
-    },
+    responses=RUN_ERRORS,
 )
 async def create_run(
     project_id: UUID,
     body: RunCreate,
     request: Request,
-    response: Response,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
-    popper: PopperClient | None = Depends(get_popper_client),
 ) -> ApiResponse[RunItem]:
     settings: Settings = request.app.state.settings
     request_id = getattr(request.state, "request_id", None)
-    pipeline_mode = bool(settings.engines)
-    if not pipeline_mode:
-        popper = _require_popper(popper)
+    if not settings.engines:
+        raise APIError(
+            503, "ENGINE_NOT_CONFIGURED", "No research engine is configured on this server"
+        )
 
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -154,21 +153,14 @@ async def create_run(
     if project.status == "completed":
         raise APIError(409, "PROJECT_COMPLETED", "Reopen the project before starting a run")
 
-    budget = body.budget_usd if body.budget_usd is not None else settings.run_default_budget_usd
-    if not 0 < budget <= settings.run_max_budget_usd:
+    platform = await load_platform_settings(db)
+    budget = body.budget_usd if body.budget_usd is not None else platform.run_default_budget_usd
+    if not 0 < budget <= platform.run_max_budget_usd:
         raise APIError(
             422,
             "BUDGET_OUT_OF_RANGE",
-            f"The budget must be above 0 and at most {settings.run_max_budget_usd} USD",
+            f"The budget must be above 0 and at most {platform.run_max_budget_usd} USD",
         )
-
-    active = await db.scalar(
-        select(ResearchRun.id).where(
-            ResearchRun.project_id == project_id, ResearchRun.status.in_(ACTIVE_RUN_STATUSES)
-        )
-    )
-    if active is not None and not pipeline_mode:
-        raise APIError(409, "RUN_ACTIVE", "This project already has a run in progress")
 
     topic = body.topic.strip()
     if len(topic) < 12:
@@ -183,50 +175,17 @@ async def create_run(
     if not cleaned_domains:
         raise APIError(422, "VALIDATION_ERROR", "At least one research domain is required")
 
-    if pipeline_mode:
-        interaction_mode = body.interaction_mode or InteractionMode(body.review_mode)
-        run = await start_research_run(
-            db,
-            request.app.state,
-            project=project,
-            principal=principal,
-            topic=topic,
-            interaction_mode=interaction_mode,
-            budget_usd=budget,
-            domains=cleaned_domains,
-        )
-        record_audit(
-            db,
-            actor_user_id=principal.user.id,
-            action="run.created",
-            resource_type="run",
-            resource_id=run.id,
-            project_id=project_id,
-            request_id=request_id,
-            details={
-                "topic": topic,
-                "domains": cleaned_domains,
-                "interaction_mode": str(interaction_mode),
-                "budget_usd": str(budget),
-            },
-        )
-        if run.charter_status == "pending":
-            await flush_consultations(db, request.app.state, run.id)
-        return ok(await _item(db, run), "Run started")
-
-    auto_review = body.review_mode == "auto"
-    run = ResearchRun(
-        project_id=project_id,
+    interaction_mode = body.interaction_mode or InteractionMode(body.review_mode)
+    run = await start_research_run(
+        db,
+        request.app.state,
+        project=project,
+        principal=principal,
         topic=topic,
-        domains=cleaned_domains,
-        review_mode=body.review_mode,
-        created_by_user_id=principal.user.id,
-        status="queued",
-        auto_review=auto_review,
+        interaction_mode=interaction_mode,
         budget_usd=budget,
+        domains=cleaned_domains,
     )
-    db.add(run)
-    await db.flush()
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -238,50 +197,12 @@ async def create_run(
         details={
             "topic": topic,
             "domains": cleaned_domains,
-            "review_mode": body.review_mode,
+            "interaction_mode": str(interaction_mode),
             "budget_usd": str(budget),
         },
     )
-    await refresh_project_status(db, project)
-    await db.commit()
-
-    failure: APIError | None = None
-    popper_run_id: str | None = None
-    callback_url = (
-        f"{settings.public_base_url.rstrip('/')}{settings.api_prefix.rstrip('/')}"
-        f"/internal/popper/runs/{run.id}"
-    )
-    try:
-        popper_run_id = await popper.start_run(
-            platform_run_id=run.id,
-            topic=topic,
-            domains=cleaned_domains,
-            review_mode=body.review_mode,
-            budget_usd=budget,
-            callback_url=callback_url,
-        )
-    except PopperUncertain:
-        response.status_code = 202
-        return ok(await _item(db, run), "Popper has not confirmed the run yet")
-    except PopperUnavailable:
-        failure = APIError(502, "POPPER_UNAVAILABLE", "Popper could not be reached")
-    except PopperRejected as exc:
-        failure = APIError(422, "POPPER_REJECTED", str(exc))
-    except Exception:
-        logger.exception("could not send run %s to Popper", run.id)
-        failure = APIError(500, "RUN_START_FAILED", "The run could not be sent to Popper")
-
-    await lock_project_scope(db, project_id)
-    run = await get_run(db, project_id, run.id, lock=True)
-    if failure is not None:
-        await apply_run_status(db, run, "failed", message=failure.message, request_id=request_id)
-        await db.commit()
-        raise failure
-    run.popper_run_id = popper_run_id
-    if run.status == "queued":
-        await apply_run_status(
-            db, run, "running", actor_user_id=principal.user.id, request_id=request_id
-        )
+    if run.charter_status == "pending":
+        await flush_consultations(db, request.app.state, run.id)
     return ok(await _item(db, run), "Run started")
 
 
@@ -464,10 +385,8 @@ async def answer_gate(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
-    popper: PopperClient | None = Depends(get_popper_client),
 ):
     request_id = getattr(request.state, "request_id", None)
-    popper = _require_popper(popper)
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
@@ -513,7 +432,7 @@ async def answer_gate(
         if len(set(body.dropped)) != len(body.dropped):
             raise APIError(422, "INVALID_DROP", "Duplicate items in dropped list")
         if len(body.dropped) >= len(droppable) and len(droppable) > 0 and not body.kept:
-            item = "paper" if gate.kind == "screen" else "hypothesis"
+            item = (spec.get("selection") or {}).get("noun_singular", "item")
             raise APIError(422, "DROP_ALL_NOT_ALLOWED", f"Keep at least one {item}")
     if body.option_id == "drop" and not (body.dropped or body.kept):
         raise APIError(422, "INVALID_DROP", "Choose at least one item to drop or keep")
@@ -528,26 +447,6 @@ async def answer_gate(
             raise APIError(422, "INVALID_KEEP", "Duplicate items in kept list")
 
     clean_note = body.note.strip() if body.note else None
-    # The engine hears the answer first: one it refuses (the gate moved on, an item it does not
-    # know) is not recorded, so the run never waits on an answer the engine never took. When the
-    # engine cannot be reached the answer is still recorded, as before.
-    try:
-        engine_run_id = run.popper_run_id or str(run.id)
-        await popper.answer_gate(
-            engine_run_id,
-            gate_id=gate.gate_key,
-            decision={
-                "option_id": body.option_id,
-                "dropped": body.dropped,
-                "kept": body.kept,
-                "note": clean_note,
-            },
-        )
-    except PopperRejected as exc:
-        raise APIError(422, "GATE_ANSWER_REJECTED", str(exc)) from exc
-    except Exception as exc:
-        logger.warning("Could not immediately notify engine of answered gate: %s", exc)
-
     now = datetime.now(UTC)
     gate.answer = {
         "option_id": body.option_id,
@@ -578,7 +477,9 @@ async def answer_gate(
             "kept": body.kept,
             "note": clean_note,
             "answer": dict(gate.answer),
-            "summary": gate_answer_summary(gate.kind, body.option_id, body.dropped, body.kept),
+            "summary": gate_answer_summary(
+                spec.get("selection"), body.option_id, body.dropped, body.kept
+            ),
         },
         created_at=now,
     )
@@ -625,21 +526,23 @@ async def pause_run(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
-    popper: PopperClient | None = Depends(get_popper_client),
 ) -> ApiResponse[RunItem]:
     request_id = getattr(request.state, "request_id", None)
-    popper = _require_popper(popper)
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     run = await get_run(db, project_id, run_id, lock=True)
     if run.status in FINISHED_RUN_STATUSES:
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
-    if run.status == "queued":
-        _ensure_not_dispatching(run, request.app.state.settings)
+    stage = await current_stage(db, run)
 
     if run.status == "paused":
         return ok(await _item(db, run), "Run already paused")
+    if stage is not None and (
+        stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id
+    ):
+        raise APIError(409, "STAGE_STATE_CONFLICT", "The stage is not running on an engine")
+    previous_status = run.status
 
     now = datetime.now(UTC)
     run.status = "paused"
@@ -665,12 +568,13 @@ async def pause_run(
         request_id=request_id,
     )
     run_events_changed(db, run.id)
+    if stage is not None:
+        await engine_pause_resume(
+            db, request.app.state, run, stage, "pause", previous_status=previous_status
+        )
+        run = await get_run(db, project_id, run_id)
+        return ok(await _item(db, run), "Run paused")
     await db.commit()
-
-    try:
-        await popper.pause(run.popper_run_id or str(run.id))
-    except Exception as exc:
-        logger.warning("Could not notify engine of pause: %s", exc)
 
     return ok(await _item(db, run), "Run paused")
 
@@ -686,19 +590,24 @@ async def resume_run(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
-    popper: PopperClient | None = Depends(get_popper_client),
 ) -> ApiResponse[RunItem]:
     request_id = getattr(request.state, "request_id", None)
-    popper = _require_popper(popper)
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     run = await get_run(db, project_id, run_id, lock=True)
     if run.status in FINISHED_RUN_STATUSES:
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
+    stage = await current_stage(db, run)
 
     if run.status != "paused":
         return ok(await _item(db, run), "Run not paused")
+    resume_request = None
+    if stage is not None:
+        if stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id:
+            raise APIError(409, "STAGE_STATE_CONFLICT", "The stage is not running on an engine")
+        # Keys first: when they are missing, nothing has changed yet.
+        resume_request = await build_resume_request(db, request.app.state, stage.engine_key)
 
     open_gate = await db.scalar(
         select(RunGate).where(RunGate.run_id == run.id, RunGate.answer.is_(None))
@@ -729,12 +638,19 @@ async def resume_run(
         request_id=request_id,
     )
     run_events_changed(db, run.id)
+    if stage is not None:
+        await engine_pause_resume(
+            db,
+            request.app.state,
+            run,
+            stage,
+            "resume",
+            previous_status="paused",
+            resume_request=resume_request,
+        )
+        run = await get_run(db, project_id, run_id)
+        return ok(await _item(db, run), "Run resumed")
     await db.commit()
-
-    try:
-        await popper.resume(run.popper_run_id or str(run.id))
-    except Exception as exc:
-        logger.warning("Could not notify engine of resume: %s", exc)
 
     return ok(await _item(db, run), "Run resumed")
 
@@ -785,13 +701,51 @@ async def stop_run(
 
 
 @router.post(
+    "/{run_id}/budget",
+    response_model=ApiResponse[RunItem],
+    summary="Raise the run's budget",
+    description=(
+        "The new budget must be above the current one and at most the maximum run budget. "
+        "A run that stopped on budget (`budget_exceeded`) goes on."
+    ),
+    responses=RUN_ERRORS,
+)
+async def raise_budget(
+    project_id: UUID,
+    run_id: UUID,
+    body: BudgetIn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[RunItem]:
+    await lock_project_scope(db, project_id)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    ensure_writable_project(project)
+    run = await get_run(db, project_id, run_id, lock=True)
+    previous = run.budget_usd
+    await raise_run_budget(db, request.app.state, run, body.budget_usd)
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="run.budget_raised",
+        resource_type="run",
+        resource_id=run.id,
+        project_id=project_id,
+        request_id=getattr(request.state, "request_id", None),
+        details={"from": str(previous), "to": str(body.budget_usd)},
+    )
+    run_events_changed(db, run.id)
+    return ok(await _item(db, run), "Budget raised")
+
+
+@router.post(
     "/{run_id}/sync",
     response_model=ApiResponse[RunItem],
-    summary="Ask Popper for the run's current state",
+    summary="Ask the run's engine for its current state",
     description=(
-        "Use when a run looks stuck. A run Popper no longer knows, or never received, "
-        "is marked failed so the project can start another. Answers 409 RUN_DISPATCHING "
-        "while a run that was just created may still be on its way to Popper."
+        "Use when a run looks stuck. A pipeline run asks the engine of its current stage; "
+        "a stage the engine no longer knows is marked failed with code `engine_run_lost`, "
+        "and rerun starts it again. A run without stage runs is returned unchanged."
     ),
     responses=RUN_ERRORS,
 )
@@ -801,66 +755,22 @@ async def sync_run(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
-    store: FileStore = Depends(get_file_store),
-    popper: PopperClient | None = Depends(get_popper_client),
 ) -> ApiResponse[RunItem]:
-    request_id = getattr(request.state, "request_id", None)
-    popper = _require_popper(popper)
     await require_project_access(db, principal, project_id, contribute=True)
     run = await get_run(db, project_id, run_id)
     if run.status not in ACTIVE_RUN_STATUSES:
         return ok(await _item(db, run))
-    _ensure_not_dispatching(run, request.app.state.settings)
-
-    try:
-        if run.popper_run_id is None:
-            state = await popper.find_run(run.id)
-        else:
-            try:
-                state = await popper.get_run(run.popper_run_id)
-            except PopperNotFound:
-                state = None
-    except (PopperUnavailable, PopperUncertain) as exc:
-        raise APIError(502, "POPPER_UNAVAILABLE", "Popper could not be reached") from exc
-
-    await lock_project_scope(db, project_id)
-    run = await get_run(db, project_id, run_id, lock=True)
-    if run.status not in ACTIVE_RUN_STATUSES:
-        return ok(await _item(db, run))
-    if state is None:
-        lost = (
-            "Popper never received this run"
-            if run.popper_run_id is None
-            else ("Popper no longer has this run")
-        )
-        await apply_run_status(db, run, "failed", message=lost, request_id=request_id)
-        return ok(await _item(db, run), "Run marked failed")
-
-    try:
-        status, stage = normalize_popper_status(state.status)
-    except ValueError as exc:
-        raise APIError(502, "POPPER_BAD_RESPONSE", "Popper reported an unknown status") from exc
-    if run.popper_run_id is None:
-        run.popper_run_id = state.popper_run_id
-    try:
-        await ingest_popper_state(
-            db,
-            store,
-            run,
-            status=status,
-            cost_usd=state.cost_usd,
-            message=state.message or stage,
-            review=state.review,
-            review_sequence=state.review_sequence,
-            request_id=request_id,
-        )
-    except APIError as exc:
-        if exc.code != "REVIEW_REQUIRED":
-            raise
-        raise APIError(
-            502, "POPPER_BAD_RESPONSE", "Popper did not include the frame to review"
-        ) from exc
-    return ok(await _item(db, run), "Run synchronized")
+    stage = await db.scalar(
+        select(StageRun)
+        .where(StageRun.research_run_id == run.id)
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+    if stage is not None:
+        lost = await sync_stage_with_engine(db, request.app.state, run, stage)
+        run = await get_run(db, project_id, run_id)
+        return ok(await _item(db, run), "Run marked failed" if lost else "Run synchronized")
+    return ok(await _item(db, run))
 
 
 @router.post(
@@ -869,7 +779,7 @@ async def sync_run(
     summary="Give up on a run that cannot finish",
     description=(
         "Project Manager only. Marks a run in progress as failed so the project can start "
-        "another. Also notifies Popper to cancel its background tasks."
+        "another. The engine is not told."
     ),
     responses={**RUN_ERRORS, 403: {"model": ErrorResponse, "description": "Project Manager only"}},
 )
@@ -879,7 +789,6 @@ async def abandon_run(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
-    popper: PopperClient | None = Depends(get_popper_client),
 ) -> ApiResponse[RunItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, manage=True)
@@ -887,7 +796,6 @@ async def abandon_run(
     run = await get_run(db, project_id, run_id, lock=True)
     if run.status not in ACTIVE_RUN_STATUSES:
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
-    _ensure_not_dispatching(run, request.app.state.settings)
     request_id = getattr(request.state, "request_id", None)
     await apply_run_status(
         db,
@@ -905,15 +813,8 @@ async def abandon_run(
         resource_id=run.id,
         project_id=project_id,
         request_id=request_id,
-        details={"popper_run_id": run.popper_run_id},
     )
     run_events_changed(db, run.id)
     await db.commit()
-
-    if popper and run.popper_run_id:
-        try:
-            await popper.cancel(run.popper_run_id)
-        except Exception as exc:
-            logger.warning("Could not notify Popper of cancel: %s", exc)
 
     return ok(await _item(db, run), "Run abandoned")

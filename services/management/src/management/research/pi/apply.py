@@ -4,17 +4,17 @@ import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
-
-from management.access.service import lock_project_scope
-from management.core.errors import APIError
-from management.research.contracts import (
+from logos_contract import (
     AllowedAction,
     Charter,
     ConsultationResult,
     Escalation,
     FindingKind,
 )
+from sqlalchemy import select
+
+from management.access.service import lock_project_scope
+from management.core.errors import APIError
 from management.research.models import (
     PiConsultation,
     ResearchRun,
@@ -239,7 +239,7 @@ async def apply_decision(
         )
         return None
     if action == "accept":
-        await validate_selection(db, app_state, stage_run, decision.selection)
+        validate_selection(stage_run, decision.selection)
         await accept_stage(
             db, app_state, stage_run, selection=decision.selection, note=decision.note, **common
         )

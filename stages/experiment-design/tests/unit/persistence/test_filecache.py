@@ -5,8 +5,8 @@ import os
 
 import pytest
 
-from experiment_design.persistence import filecache
-from experiment_design.persistence.store import _atomic
+from logos_experiment_design.persistence import filecache
+from logos_experiment_design.persistence.store import _atomic
 
 
 @pytest.fixture

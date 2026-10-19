@@ -1,9 +1,9 @@
 import pytest
 from pydantic import ValidationError
 
-from experiment_design.agents.prompts import prompt, snapshot
-from experiment_design.contracts import Finding, Profile
-from experiment_design.packs import load_pack
+from logos_experiment_design.agents.prompts import prompt, snapshot
+from logos_experiment_design.contracts import Finding, Profile
+from logos_experiment_design.packs import load_pack
 
 
 def test_pack_addenda_and_review_rubric_preserve_legacy_prompt():

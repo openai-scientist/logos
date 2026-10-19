@@ -18,8 +18,8 @@ services:
 
   api:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile
+      context: ../../..
+      dockerfile: services/management/Dockerfile
     restart: unless-stopped
     # A read from an external database can return a value of up to 1 GB. With a limit, only
     # this container is stopped and restarted; without one the whole host runs out of memory.
@@ -60,13 +60,7 @@ services:
       GOOGLE_PICKER_APP_ID: ${GOOGLE_PICKER_APP_ID:-}
       PROJECT_INVITE_TTL_HOURS: ${PROJECT_INVITE_TTL_HOURS:-24}
       INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
-      POPPER_BASE_URL: ${POPPER_BASE_URL:-}
-      POPPER_SERVICE_KEY: ${POPPER_SERVICE_KEY:-}
-      POPPER_CALLBACK_KEY: ${POPPER_CALLBACK_KEY:-}
-      POPPER_TIMEOUT_SECONDS: ${POPPER_TIMEOUT_SECONDS:-30}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set PUBLIC_BASE_URL in the production environment file}
-      RUN_DEFAULT_BUDGET_USD: ${RUN_DEFAULT_BUDGET_USD:-5}
-      RUN_MAX_BUDGET_USD: ${RUN_MAX_BUDGET_USD:-20}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
       CONNECTION_CONNECT_TIMEOUT_SECONDS: ${CONNECTION_CONNECT_TIMEOUT_SECONDS:-10}
       CONNECTION_QUERY_TIMEOUT_SECONDS: ${CONNECTION_QUERY_TIMEOUT_SECONDS:-60}

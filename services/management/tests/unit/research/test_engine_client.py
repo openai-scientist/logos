@@ -77,6 +77,6 @@ async def test_base_prefix_preserved_and_events_page():
 
 async def test_contract_major_mismatch_rejected():
     fake = FakeEngine()
-    fake.capabilities.contract_version = "2.0.0"
+    fake.capabilities.contract_version = "3.0.0"
     with pytest.raises(EngineContractMismatch):
         await client(fake).capabilities()

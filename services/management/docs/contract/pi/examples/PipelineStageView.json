@@ -1,6 +1,5 @@
 {
-  "checkpoint": false,
-  "engine": "i2h",
+  "engine": "hypothesis",
   "loop_back_to": [],
   "stage_key": "hypothesis",
   "status": null

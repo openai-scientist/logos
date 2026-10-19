@@ -1,4 +1,4 @@
-"""Check that a dataset is a CSV file Popper can read."""
+"""Check that a dataset is a CSV file engines can read."""
 
 import csv
 import io

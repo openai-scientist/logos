@@ -10,12 +10,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from management.identity.models import AuthSession, User
 from management.notifications.notification_stream import notifications_changed
-from management.research.popper_client import PopperUnavailable
 from tests.helpers.harness import ORIGIN, Harness
 from tests.helpers.identity import login, mutation_headers
-from tests.helpers.notifications import NOTIFICATIONS, STREAM, open_stream, team
-from tests.helpers.projects import PROJECTS, add_member, create_project, invite_member
-from tests.helpers.research import REVIEW, ready_project, report, start_run
+from tests.helpers.notifications import NOTIFICATIONS, STREAM, open_stream
+from tests.helpers.projects import PROJECTS, create_project, invite_member
 
 
 @pytest.mark.asyncio
@@ -99,46 +97,6 @@ async def test_read_all_reaches_every_tab_and_reconnect_restores_state(harness: 
             assert snapshot["unread_count"] == 0
             assert snapshot["items"][0]["read_at"] is not None
         assert not harness.app.state.notification_hub._subscribers
-
-
-@pytest.mark.asyncio
-async def test_failed_callback_never_pushes_a_rolled_back_notification(harness: Harness) -> None:
-    async with (
-        harness.client() as manager_client,
-        harness.client() as researcher_client,
-        harness.client() as reviewer_client,
-    ):
-        manager, _, _, project, version, _ = await team(
-            harness, manager_client, researcher_client, reviewer_client
-        )
-        run = (await start_run(manager_client, manager, project["id"], version["id"])).json()[
-            "data"
-        ]
-        async with open_stream(harness, researcher_client) as (_, stream):
-            assert (await stream.snapshot())["unread_count"] == 0
-
-            async def broken_put(_key, _chunks):
-                raise OSError("disk full")
-
-            store = harness.app.state.file_store
-            working_put, store.put = store.put, broken_put
-            try:
-                failed = await report(
-                    manager_client, run["id"], status="awaiting_review", review=REVIEW
-                )
-            finally:
-                store.put = working_put
-            assert failed.status_code == 500
-            with pytest.raises(TimeoutError):
-                await asyncio.wait_for(stream.frame(), timeout=0.05)
-
-            retried = await report(
-                manager_client, run["id"], status="awaiting_review", review=REVIEW
-            )
-            assert retried.status_code == 200
-            snapshot = await stream.snapshot()
-            assert snapshot["unread_count"] == 1
-            assert [item["kind"] for item in snapshot["items"]] == ["run_awaiting_review"]
 
 
 @pytest.mark.asyncio
@@ -253,27 +211,6 @@ async def test_stream_rejects_foreign_origins_and_invalid_limits(harness: Harnes
         for limit in (0, 101):
             invalid = await client.get(STREAM, params={"limit": limit}, headers={"Origin": ORIGIN})
             assert invalid.status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_stream_delivers_the_failure_committed_before_a_run_start_error(
-    harness: Harness,
-) -> None:
-    async with harness.client() as manager_client, harness.client() as member_client:
-        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        await login(harness, member_client, uid="member", email="member@example.com")
-        project, version = await ready_project(manager_client, manager)
-        await add_member(manager_client, manager, project["id"], "member@example.com", "researcher")
-        async with open_stream(harness, member_client) as (_, stream):
-            await stream.snapshot()
-            harness.popper.fail_with = PopperUnavailable("down")
-            failed = await start_run(manager_client, manager, project["id"], version["id"])
-            assert failed.status_code == 502
-            snapshot = await stream.snapshot()
-            assert [item["kind"] for item in snapshot["items"]] == ["run_finished"]
-            assert snapshot["unread_count"] == 1
-            with pytest.raises(TimeoutError):
-                await asyncio.wait_for(stream.frame(), timeout=0.05)
 
 
 @pytest.mark.asyncio

@@ -2,8 +2,8 @@
 
 import json
 
-from experiment_design.runtime.jev import Decision
-from experiment_design.runtime.llm import LLMResponse, ToolCall
+from logos_experiment_design.runtime.jev import Decision
+from logos_experiment_design.runtime.llm import LLMResponse, ToolCall
 
 
 def totals_of(task: dict, name: str) -> int:

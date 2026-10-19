@@ -129,9 +129,9 @@ Register and sign in
 
 `queued`, `running`, `paused`, `awaiting_review`, `completed`, `budget_exceeded`, `failed`, `stopped`
 
-`RUN_BUDGET_ENFORCED` (default `false`) switches the USD cap on: off, a run never ends as `budget_exceeded` and engines get a nominal cap of `RUN_MAX_BUDGET_USD` x 100.
+The admin setting `run_budget_enforced` (default `false`) switches the USD cap on: off, a run never ends as `budget_exceeded` and engines get a nominal cap of `run_max_budget_usd` x 100.
 
-`queued`, `running`, `paused` and `awaiting_review` are active. The other four are not. A Project Manager can abandon a stuck run: the Platform marks it `failed` and does not tell the engine, so check the engine side. `POST .../runs/{run}/sync` asks Popper for the current state; the Platform does not poll.
+`queued`, `running`, `paused` and `awaiting_review` are active. The other four are not. A Project Manager can abandon a stuck run: the Platform marks it `failed` and does not tell the engine, so check the engine side. `POST .../runs/{run}/sync` asks the engine of the current stage for its state; the Platform does not poll.
 
 **Rules that always hold.** A project keeps one active Project Manager (`LAST_PROJECT_MANAGER`). An archived project is read-only (`PROJECT_ARCHIVED`). Adding a member is an invitation: the user is a member only after accepting, and the project answers `404` until then. Every change goes to the audit log.
 
@@ -139,15 +139,13 @@ Register and sign in
 
 With `ENGINES` set, runs go through the engine pipeline:
 
-- `ENGINES` is JSON: engine key to `{base_url, service_key, timeout_seconds}`. `base_url` includes the engine prefix, for example `http://i2h:8000/v1`.
+- `ENGINES` is JSON: engine key to `{base_url, service_key, timeout_seconds}`. `base_url` includes the engine prefix, for example `http://hypothesis:8000/v1`.
 - `PIPELINES` is JSON: pipeline name to an ordered list of `{stage_key, engine, loop_back_to}`. `DEFAULT_PIPELINE` (default `default`) names the one a run uses. `loop_back_to` points to earlier stages. Settings fail to load if a pipeline names an unknown engine or repeats a stage key.
 - The Platform calls each engine with `X-Service-Key` set to that engine's `service_key`.
 - Engines call back at `{ENGINE_CALLBACK_BASE_URL}{API_PREFIX}/internal/engines/{engine_key}/runs/{stage_run_id}/events` and `.../artifacts`, and download input artifacts from `/internal/engines/{engine_key}/artifacts/{artifact_id}`. `ENGINE_CALLBACK_BASE_URL` falls back to `PUBLIC_BASE_URL`. A callback without a valid key gets `401 SERVICE_KEY_INVALID` before its body is read.
 - Users answer gates through `POST /projects/{id}/runs/{run}/gates/{gate_id}`. The Platform forwards the answer. Pause, resume and abandon work the same way.
 
 The wire contract (paths, models, error codes, versioning) is owned here: [docs/contract/README.md](docs/contract/README.md). Models live in `src/management/research/contracts/`. An engine with an incompatible major version is rejected with `ENGINE_CONTRACT_MISMATCH`.
-
-**Popper (legacy path).** When `ENGINES` is empty, runs go to Popper at `POPPER_BASE_URL`. Popper calls back at `/api/v1/internal/popper/runs/{run_id}/events`, `/status` and `/artifacts` with `POPPER_CALLBACK_KEY` in `X-Service-Key`. Without `POPPER_BASE_URL`, everything works except starting, syncing and reviewing a run, which answer `503 POPPER_NOT_CONFIGURED`.
 
 ## Roles and permissions
 
@@ -183,7 +181,7 @@ Someone who is not a member gets `404` for everything in a project. A member who
 
 ## API
 
-Swagger UI at `/docs` is the reference for every route, body and error. Route groups under `/api/v1`: `health`, `auth` (including `auth/google`), `users`, `audit`, `projects` (members, comments, project files, invite candidates), `invitations`, `connections` (including `connections/google`), `datasets`, `projects/{id}/runs` (events, gates, review, results, stages), `notifications`, `admin` (usage, overview, log monitoring, models) and `internal` (engine and Popper callbacks, service key only). Public routes answer in an envelope: `success`, `message`, `data` and `meta`, or `error` with a `code` on failure. Engine callbacks use bare bodies.
+Swagger UI at `/docs` is the reference for every route, body and error. Route groups under `/api/v1`: `health`, `auth` (including `auth/google`), `users`, `audit`, `projects` (members, comments, project files, invite candidates), `invitations`, `connections` (including `connections/google`), `datasets`, `projects/{id}/runs` (events, gates, review, results, stages), `notifications`, `admin` (usage, overview, log monitoring, models) and `internal` (engine callbacks, service key only). Public routes answer in an envelope: `success`, `message`, `data` and `meta`, or `error` with a `code` on failure. Engine callbacks use bare bodies.
 
 Four SSE streams push snapshots. Each event replaces the client's view; do not append.
 
@@ -198,6 +196,8 @@ Streams send a keep-alive every 15 seconds that rechecks the session without ext
 
 `.env.example` is the complete reference: every setting in `src/management/core/config.py`, with its default and a comment. Settings load from `.env.local` and the process environment. The Compose files forward a subset; `ENGINES`, `PIPELINES` and `ENGINE_CALLBACK_BASE_URL` are not forwarded yet, so add them to `api.environment` to use engines in Compose.
 
+**Admin settings, not environment.** Behaviour settings are stored in the database and set by an admin through `GET`/`PUT /admin/settings`: `pi_critic_enabled`, `max_auto_revisions`, `max_iterations`, `run_default_budget_usd`, `run_max_budget_usd`, `run_budget_enforced`, `oversight_llm_timeout_seconds`, `oversight_contact_email`. Engine settings are set the same way through `/admin/engines/{engine_key}/settings`. The Platform ignores any environment variable with these names (for example `RUN_DEFAULT_BUDGET_USD`, `RUN_MAX_BUDGET_USD`, `RUN_BUDGET_ENFORCED`). Remove them from your deploy files; a fresh database starts with the code defaults until an admin saves values. Model keys are also admin settings, never environment.
+
 Production (`APP_ENV=production`) must set:
 
 | Setting | Rule |
@@ -206,9 +206,8 @@ Production (`APP_ENV=production`) must set:
 | `DATABASE_URL` | PostgreSQL, `postgresql+asyncpg://...`; the same password as `POSTGRES_PASSWORD` |
 | `SESSION_SIGNING_SECRET` | 32+ characters, not starting with `local-only-` |
 | `CORS_ALLOWED_ORIGINS`, `APP_URL` | HTTPS only |
-| `PUBLIC_BASE_URL` | Address engines and Popper use to reach this API, without `/api/v1` |
+| `PUBLIC_BASE_URL` | Address engines use to reach this API, without `/api/v1` |
 | `RESEND_API_KEY` | Required in staging and production; no account can be verified without it |
-| `POPPER_SERVICE_KEY`, `POPPER_CALLBACK_KEY` | 32+ characters each, when `POPPER_BASE_URL` is set |
 | `STORAGE_BACKEND` | `local` (a volume) or `r2` |
 | `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | With `r2`, plus `R2_ACCOUNT_ID` or `R2_ENDPOINT_URL` (for buckets with a jurisdiction) |
 | `CONNECTION_SECRET_KEY` | A Fernet key; enables data connections |

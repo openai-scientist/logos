@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from experiment_design.publication import export, publish, render_review
+from logos_experiment_design.publication import export, publish, render_review
 
 
 class DocumentStore:
@@ -12,7 +12,7 @@ class DocumentStore:
         self.path = path
         self.document = "# Study\r\n\r\nTiếng Việt — exact.\r\n"
         self.state = SimpleNamespace(
-            run_id="exd-test",
+            run_id="experiment-design-test",
             attempt=1,
             plan_stage=4,
             plan_name="revised_plan.md",

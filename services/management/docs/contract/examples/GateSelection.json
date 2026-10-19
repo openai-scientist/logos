@@ -1,0 +1,9 @@
+{
+  "key": "hypothesis_ids",
+  "noun_plural": "hypotheses",
+  "noun_singular": "hypothesis",
+  "valid_ids": [
+    "H1",
+    "H2"
+  ]
+}

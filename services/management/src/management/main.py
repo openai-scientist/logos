@@ -59,12 +59,11 @@ from management.projects.router.settings import router as project_settings_route
 from management.research.engines.registry import build_engine_registry
 from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
-from management.research.popper_client import build_popper_client
 from management.research.router.admin_models import router as admin_models_router
+from management.research.router.admin_settings import router as admin_settings_router
 from management.research.router.frame_reviews import router as frame_reviews_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
-from management.research.router.internal_popper import router as internal_popper_router
 from management.research.router.run_artifacts import router as run_artifacts_router
 from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
@@ -100,7 +99,7 @@ v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_log_monitoring_router)
 v1_router.include_router(admin_models_router)
-v1_router.include_router(internal_popper_router)
+v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
@@ -189,7 +188,6 @@ def create_app(
     app.state.session_factory = app_session_factory
     app.state.get_db = get_db
     app.state.file_store = build_file_store(settings)
-    app.state.popper_client = build_popper_client(settings)
     app.state.engines = build_engine_registry(settings)
     app.state.pi_client = build_pi_client(settings)
     app.state.email_sender = build_email_sender(settings)

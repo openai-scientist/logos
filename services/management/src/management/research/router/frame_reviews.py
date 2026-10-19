@@ -18,14 +18,6 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.db.session import get_db
 from management.infra.file_store import FileStore, get_file_store, put_json, read_json
 from management.research.models import FrameReview
-from management.research.popper_client import (
-    PopperClient,
-    PopperNotFound,
-    PopperRejected,
-    PopperUnavailable,
-    PopperUncertain,
-    get_popper_client,
-)
 from management.research.service import (
     apply_run_status,
     complete_frame_review,
@@ -41,8 +33,6 @@ REVIEW_ERRORS = {
     404: {"model": ErrorResponse, "description": "The run or review was not found"},
     409: {"model": ErrorResponse, "description": "The run is not waiting for a review"},
     422: {"model": ErrorResponse, "description": "The decision names unknown items"},
-    502: {"model": ErrorResponse, "description": "Popper could not be reached"},
-    503: {"model": ErrorResponse, "description": "Popper is not configured on this server"},
 }
 
 
@@ -85,7 +75,7 @@ class FrameReviewItem(BaseModel):
         description="`closed`: the run moved on without a decision recorded here."
     )
     requested_at: datetime
-    request: dict[str, Any] = Field(description="The frame as Popper sent it, with `items`.")
+    request: dict[str, Any] = Field(description="The frame as the engine sent it, with `items`.")
     decision: dict[str, Any] | None
     submitted_by_user_id: str | None
     submitted_at: datetime | None
@@ -169,11 +159,7 @@ async def list_frame_reviews(
     "/frame-review",
     response_model=ApiResponse[FrameReviewItem],
     summary="Decide the pending frame review",
-    description=(
-        "Records who decided, sends the decision to Popper, and the run continues. "
-        "If Popper does not confirm, the review stays pending with your decision kept: "
-        "send it again, or it is confirmed when Popper reports the run moving on."
-    ),
+    description=("Records who decided, and the run continues."),
     responses=REVIEW_ERRORS,
 )
 async def submit_frame_review(
@@ -184,16 +170,13 @@ async def submit_frame_review(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
-    popper: PopperClient | None = Depends(get_popper_client),
 ) -> ApiResponse[FrameReviewItem]:
-    if popper is None:
-        raise APIError(503, "POPPER_NOT_CONFIGURED", "Popper is not configured on this server")
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     await lock_project_scope(db, project_id)
     run = await get_run(db, project_id, run_id, lock=True)
     review = await pending_frame_review(db, run.id, lock=True)
-    if run.status != "awaiting_review" or review is None or run.popper_run_id is None:
+    if run.status != "awaiting_review" or review is None:
         raise APIError(409, "REVIEW_NOT_PENDING", "This run is not waiting for a review")
 
     requested = review_items(await read_json(store, review.request_storage_key)) or {}
@@ -227,55 +210,17 @@ async def submit_frame_review(
         storage_key,
         {**decision, "review_sequence": review.sequence, "submitted_by": str(principal.user.id)},
     )
-    # The decision is saved before Popper is called and no lock is held during the call:
-    # if Popper applies it but its answer is lost, who decided is still on record.
     review.decision_storage_key = storage_key
     review.submitted_by_user_id = principal.user.id
-    popper_run_id, sequence = run.popper_run_id, review.sequence
-    await db.commit()
-
-    refusal: APIError | None = None
-    try:
-        await popper.submit_review(popper_run_id, review_sequence=sequence, decision=decision)
-    except PopperUncertain as exc:
-        raise APIError(
-            502,
-            "POPPER_UNAVAILABLE",
-            "Popper did not confirm the decision; it is kept, and you can send it again",
-        ) from exc
-    except (PopperUnavailable, PopperNotFound):
-        refusal = APIError(502, "POPPER_UNAVAILABLE", "Popper could not be reached")
-    except PopperRejected as exc:
-        refusal = APIError(422, "POPPER_REJECTED", str(exc))
-
-    await lock_project_scope(db, project_id)
-    run = await get_run(db, project_id, run_id, lock=True)
-    review = await db.scalar(
-        select(FrameReview)
-        .where(FrameReview.id == review.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    ours = review.submitted_at is None and review.decision_storage_key == storage_key
-    if refusal is not None:
-        # Popper certainly did not take the decision, so it must not look as if it was sent.
-        if ours:
-            review.decision_storage_key = None
-            review.submitted_by_user_id = None
-            await db.commit()
-            await store.delete(storage_key)
-        raise refusal
-    if ours:
-        complete_frame_review(
-            db, review, run, request_id=getattr(request.state, "request_id", None)
+    complete_frame_review(db, review, run, request_id=getattr(request.state, "request_id", None))
+    await db.flush()
+    if run.status == "awaiting_review":
+        await apply_run_status(
+            db,
+            run,
+            "running",
+            actor_user_id=principal.user.id,
+            request_id=getattr(request.state, "request_id", None),
         )
-        if run.status == "awaiting_review":
-            await apply_run_status(
-                db,
-                run,
-                "running",
-                actor_user_id=principal.user.id,
-                request_id=getattr(request.state, "request_id", None),
-            )
     await db.flush()
     return ok(await _item(store, review), "Frame review submitted")

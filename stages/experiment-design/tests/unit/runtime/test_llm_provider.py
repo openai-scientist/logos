@@ -3,8 +3,8 @@ import json
 import httpx
 import pytest
 
-from experiment_design.config import LLMConfig
-from experiment_design.runtime.llm import LLMClient, LLMError
+from logos_experiment_design.config import LLMConfig
+from logos_experiment_design.runtime.llm import LLMClient, LLMError
 
 
 def response():
@@ -83,7 +83,7 @@ def test_invalid_cached_token_accounting_is_rejected(cached):
 
 def test_complete_retries_429_then_succeeds(monkeypatch):
     sleeps, requests = [], []
-    monkeypatch.setattr("experiment_design.runtime.llm.time.sleep", sleeps.append)
+    monkeypatch.setattr("logos_experiment_design.runtime.llm.time.sleep", sleeps.append)
 
     def handler(request):
         requests.append(request)
@@ -100,7 +100,7 @@ def test_complete_retries_429_then_succeeds(monkeypatch):
 
 def test_complete_raises_after_max_retries(monkeypatch):
     requests = []
-    monkeypatch.setattr("experiment_design.runtime.llm.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_experiment_design.runtime.llm.time.sleep", lambda _: None)
 
     def handler(request):
         requests.append(request)
@@ -128,7 +128,7 @@ def test_negative_usage_is_rejected(field, value):
 
 
 def test_retry_attempt_telemetry_preserves_unknown_usage(monkeypatch):
-    monkeypatch.setattr("experiment_design.runtime.llm.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_experiment_design.runtime.llm.time.sleep", lambda _: None)
     calls = []
 
     def handler(_):
@@ -167,7 +167,7 @@ def test_missing_usage_is_recorded_and_rejected():
 
 
 def test_llm_retry_attempts_can_be_capped(monkeypatch):
-    monkeypatch.setattr("experiment_design.runtime.llm.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_experiment_design.runtime.llm.time.sleep", lambda _: None)
     calls = []
 
     def handler(_):
@@ -199,7 +199,7 @@ def test_llm_retry_attempts_can_be_capped(monkeypatch):
     ],
 )
 def test_only_timeouts_have_unknown_usage(monkeypatch, status, known):
-    monkeypatch.setattr("experiment_design.runtime.llm.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_experiment_design.runtime.llm.time.sleep", lambda _: None)
     llm = client(lambda _: httpx.Response(status), retries=0)
     try:
         with pytest.raises(LLMError):
@@ -232,7 +232,7 @@ def test_agent_request_requires_a_tool_call():
 
 
 def test_dropped_connection_is_retried_with_unknown_usage(monkeypatch):
-    monkeypatch.setattr("experiment_design.runtime.llm.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_experiment_design.runtime.llm.time.sleep", lambda _: None)
     requests = []
 
     def handler(request):
@@ -254,7 +254,7 @@ def test_dropped_connection_is_retried_with_unknown_usage(monkeypatch):
 @pytest.mark.parametrize("status", [500, 502, 503, 524])
 def test_http_5xx_status_backs_off_to_about_a_minute(monkeypatch, status):
     sleeps, calls = [], []
-    monkeypatch.setattr("experiment_design.runtime.llm.time.sleep", sleeps.append)
+    monkeypatch.setattr("logos_experiment_design.runtime.llm.time.sleep", sleeps.append)
 
     def handler(_):
         calls.append(1)
@@ -277,7 +277,7 @@ def test_http_5xx_status_backs_off_to_about_a_minute(monkeypatch, status):
 
 
 def test_timeout_keeps_usage_unknown(monkeypatch):
-    monkeypatch.setattr("experiment_design.runtime.llm.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_experiment_design.runtime.llm.time.sleep", lambda _: None)
 
     def handler(request):
         raise httpx.ReadTimeout("slow", request=request)

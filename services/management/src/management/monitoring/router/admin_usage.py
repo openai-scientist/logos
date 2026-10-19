@@ -23,7 +23,9 @@ class ProjectUsageItem(BaseModel):
     archived: bool
     run_count: int
     runs_by_status: dict[str, int] = Field(description="Only statuses that occur are listed.")
-    cost_usd: Decimal = Field(description="What the runs have cost so far, as Popper reported.")
+    cost_usd: Decimal = Field(
+        description="What the runs have cost so far, as the engines reported."
+    )
     budget_usd: Decimal = Field(description="The sum of the caps the runs were started with.")
     last_run_at: datetime | None
 

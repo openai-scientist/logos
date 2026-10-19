@@ -53,7 +53,7 @@ def racing_session(state):
 async def test_start_run_survives_callbacks_committing_after_the_create_response(tmp_path):
     async with open_harness(tmp_path, **engine_overrides()) as harness:
         fakes = install_fake_engines(harness)
-        fake = fakes["i2h"]
+        fake = fakes["hypothesis"]
         # Callbacks are held back; they land after the Platform has read the run state.
         fake.callback_transport = None
         state = {"armed": None, "deferred": None}
@@ -63,13 +63,13 @@ async def test_start_run_survives_callbacks_committing_after_the_create_response
             for engine_id in fake.states:
                 await fake._deliver(engine_id)
 
-        client_for_engine = harness.engines.get("i2h")
+        client_for_engine = harness.engines.get("hypothesis")
         create_run = client_for_engine.create_run
 
         async def create_run_with_events(request):
             response = await create_run(request)
             for index in range(EVENTS):
-                await fake.emit_activity(response.engine_run_id, "i2h.work", f"Step {index}")
+                await fake.emit_activity(response.engine_run_id, "hypothesis.work", f"Step {index}")
             state["armed"] = land
             return response
 
@@ -90,7 +90,7 @@ async def test_start_run_survives_callbacks_committing_after_the_create_response
                 json={
                     "topic": "Compare two retrieval methods",
                     "domains": ["ml"],
-                    "interaction_mode": "copilot",
+                    "interaction_mode": "light",
                 },
                 headers=mutation_headers(session["csrf_token"]),
             )

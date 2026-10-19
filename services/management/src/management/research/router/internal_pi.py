@@ -2,12 +2,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
+from logos_contract import ConsultationResult
 
 from management.core.errors import APIError
 from management.core.security import service_key_matches
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers
-from management.research.contracts import ConsultationResult
 from management.research.models import PiConsultation, RunArtifact
 from management.research.pi.apply import handle_result
 from management.research.pi.service import flush_consultations

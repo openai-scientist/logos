@@ -13,8 +13,18 @@
     "opened_at": "2026-10-14T00:00:00Z",
     "options": [],
     "prompt": "Review result",
+    "selection": {
+      "key": "hypothesis_ids",
+      "noun_plural": "hypotheses",
+      "noun_singular": "hypothesis",
+      "valid_ids": [
+        "H1",
+        "H2"
+      ]
+    },
     "step_key": "work"
   },
+  "pause_reason": null,
   "phase": "awaiting_researcher",
   "stage_run_id": "s1",
   "step_key": "work",

@@ -2,11 +2,11 @@ import json
 
 import pytest
 
-from experiment_design.agents.tools import run_specialist
-from experiment_design.config import RunConfig
-from experiment_design.contracts import AgentOutput, WorkflowError
-from tests.integration.review.test_markdown_workflow import store_for
+from logos_experiment_design.agents.tools import run_specialist
+from logos_experiment_design.config import RunConfig
+from logos_experiment_design.contracts import AgentOutput, WorkflowError
 from tests.support.providers import Provider
+from tests.support.stores import store_for
 
 
 def test_question_without_choices_retries_twice_then_stops(tmp_path):
@@ -15,8 +15,6 @@ def test_question_without_choices_retries_twice_then_stops(tmp_path):
     store = store_for(tmp_path)
     with pytest.raises(WorkflowError, match="question"):
         run_specialist("framing", store, provider, RunConfig(), {}, [])
-    assert store.state.llm_tokens == 15
-    assert not store.state.usage_unknown
 
 
 def test_question_preserves_explicit_default(tmp_path):
@@ -70,7 +68,7 @@ def test_revision_rebuttal_requires_grounds():
 
 
 def test_wire_revision_mapping_preserves_rebuttal(tmp_path):
-    from experiment_design.api.findings import revision_response
+    from logos_experiment_design.publication.findings import revision_response
 
     store = store_for(tmp_path)
     store.write(
@@ -88,9 +86,9 @@ def test_wire_revision_mapping_preserves_rebuttal(tmp_path):
             }
         ),
     )
-    response = revision_response(store, round=1, before_id="old", after_id="new")
-    assert response.items[0].outcome == "rebutted"
-    assert response.items[0].note == "Confirmed comparison retained"
+    (item,) = revision_response(store)
+    assert item.outcome == "rebutted"
+    assert item.note == "Confirmed comparison retained"
 
 
 def test_revision_feedback_names_unknown_and_repeated_finding_ids(tmp_path):

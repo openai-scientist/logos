@@ -21,7 +21,7 @@ FRONTEND_DEFAULTS = {
         "reviewers_see_data": True,
     },
     "runs": {
-        "mode": "copilot",
+        "mode": "light",
         "budget": "5",
         "fields": [],
         "starters": "researchers",

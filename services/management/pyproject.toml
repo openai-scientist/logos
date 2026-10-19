@@ -12,6 +12,8 @@ dependencies = [
     "fastapi>=0.115,<1",
     "google-cloud-bigquery>=3.30,<4",
     "httpx>=0.27,<1",
+    "jsonschema>=4.23,<5",
+    "logos-contract",
     "openpyxl>=3.1,<4",
     "pydantic>=2.6,<3",
     "pydantic-settings>=2.5,<3",
@@ -22,6 +24,9 @@ dependencies = [
     "tzdata>=2025.1; sys_platform == 'win32'",
     "uvicorn[standard]>=0.30,<1",
 ]
+
+[tool.uv.sources]
+logos-contract = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12.0"]
@@ -35,7 +40,6 @@ module-root = "src"
 dev = [
     "aiosqlite>=0.20,<1",
     "import-linter>=2.1,<3",
-    "jsonschema>=4.23,<5",
     "moto[s3]>=5.1,<6",
     "pytest>=8,<9",
     "pytest-asyncio>=0.24,<2",
@@ -49,7 +53,9 @@ markers = [
     "unit: no app, no database, no network",
     "integration: the app on SQLite, or fake and real servers",
     "e2e: flows across features over HTTP or real servers",
-    "live: needs an external service, skipped unless its environment variable is set",
+    "slow: more than a few seconds each; run before a merge, not on every edit",
+    "db: needs a database server (PLATFORM_POSTGRES_TEST_URL, PLATFORM_MYSQL_TEST_URL)",
+    "live: needs an external service or account, skipped unless its environment variable is set",
 ]
 
 [tool.ruff]

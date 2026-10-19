@@ -6,13 +6,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+from logos_contract import ConsultationRequest, PIModels
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
-from management.research.contracts import ConsultationRequest, PIModels
-from management.research.model_profiles import load_critic_model, load_models
+from management.research.model_profiles import load_models
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
     PI_OPEN_STATUSES,
@@ -107,12 +107,8 @@ async def open_consultation(db, run, kind, stage_run):
 
 
 async def pi_models(db, app_state, kind, models) -> PIModels:
-    """The lead is the review model. The Critic of a `stage_review` has its own profile."""
-    critic = (
-        await load_critic_model(db, app_state.secret_box)
-        if kind == "stage_review"
-        else models.stage
-    )
+    """The lead is the review model. The Critic of a `stage_review` uses the review model too."""
+    critic = models.review if kind == "stage_review" else models.stage
     return PIModels(lead=models.review, critic=critic)
 
 
@@ -372,7 +368,7 @@ async def critic_unavailable(db, app_state, run, stage_run, reason) -> None:
 async def result_cost(db, result, kind) -> tuple[Decimal, bool]:
     """Cost of a PI result: the lead ran the review model, the critic the stage model.
 
-    The Critic of a `stage_review` ran its own profile, else the review one. (usd, known).
+    The Critic of a `stage_review` ran the review profile. (usd, known).
     """
     profiles = {
         row.role: row
@@ -383,7 +379,7 @@ async def result_cost(db, result, kind) -> tuple[Decimal, bool]:
         if role == "lead":
             profile = profiles.get("review")
         elif kind == "stage_review":
-            profile = profiles.get("critic") or profiles.get("review")
+            profile = profiles.get("review")
         else:
             profile = profiles.get("stage")
         if (

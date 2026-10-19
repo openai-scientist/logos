@@ -13,7 +13,7 @@
       "download_url": "http://platform.test/internal/artifacts/a1",
       "primary": true,
       "role": "primary",
-      "schema": "i2h.hypotheses/v1",
+      "schema": "hypothesis.hypotheses/v1",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "size_bytes": 1024,
       "stage_key": "hypothesis",
@@ -43,7 +43,7 @@
     ]
   },
   "consultation_id": "c1",
-  "contract_version": "1.4.0",
+  "contract_version": "2.0.0",
   "critique": {
     "model": "openai_compatible/critic-example",
     "model_shared_with": null,
@@ -120,6 +120,10 @@
     "domain": null,
     "research_type": null
   },
+  "settings": {
+    "contact_email": "lab@example.org",
+    "llm_timeout_seconds": 180.0
+  },
   "situation": {
     "budget": {
       "cost_unknown": false,
@@ -131,8 +135,7 @@
     "max_iterations": 3,
     "pipeline": [
       {
-        "checkpoint": false,
-        "engine": "i2h",
+        "engine": "hypothesis",
         "loop_back_to": [],
         "stage_key": "hypothesis",
         "status": "COMPLETED"

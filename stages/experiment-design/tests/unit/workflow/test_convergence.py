@@ -1,5 +1,5 @@
-from experiment_design.contracts import AgentOutput, Finding, Resolution
-from experiment_design.workflow.convergence import (
+from logos_experiment_design.contracts import AgentOutput, Finding, Resolution
+from logos_experiment_design.workflow.convergence import (
     converge_final,
     due_later,
     previous_majors,
@@ -129,7 +129,7 @@ def test_design_flaws_are_not_deferred_to_execution():
 
 
 def test_a_comment_in_a_code_block_is_not_a_heading():
-    from experiment_design.workflow.convergence import _sections
+    from logos_experiment_design.workflow.convergence import _sections
 
     lines = ["# Plan", "## Method", "```python", "# set seed", "```", "after", "## Analysis", "x"]
     sections = _sections("\n".join(lines))

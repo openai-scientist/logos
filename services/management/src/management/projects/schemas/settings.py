@@ -82,7 +82,7 @@ class AccessSettings(_Section):
 
 
 class RunsSettings(_Section):
-    mode: Literal["auto", "light", "copilot", "full"] = "copilot"
+    mode: Literal["light", "auto"] = "light"
     budget: Annotated[str, AfterValidator(lambda v: _decimal_text(v, maximum=Decimal(20)))] = "5"
     fields: Tags = []
     starters: Literal["researchers", "managers"] = "researchers"

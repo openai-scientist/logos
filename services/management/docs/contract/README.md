@@ -1,6 +1,6 @@
 # Research engine HTTP contract
 
-Contract version: **1.4.0** (semantic versioning). This directory is the public
+Contract version: **2.0.0** (semantic versioning). This directory is the public
 contract; Python implementations belong to each service. Engines copy `schema/`,
 `examples/`, and this README into `tests/contract/vendor/`, with the management
 commit in `vendor/SOURCE`. The PI service copies `pi/` and this README the same way. No service imports code from another repository.
@@ -12,8 +12,7 @@ and an example. Every lifecycle event and one activity event has an example.
 Examples contain placeholder credentials only. Replace them when calling a service.
 
 Receivers ignore unknown fields, except secret-bearing models (`ModelConfig`,
-`Models`, `RunCreateRequest`) and telemetry (`LlmCall`, `TelemetryRecord`,
-`TelemetryBatch`), which reject them. Senders include all required fields.
+`Models`, `RunCreateRequest`), which reject them. Senders include all required fields.
 Different minor versions remain compatible; a different major version is rejected.
 Platform reports `ENGINE_CONTRACT_MISMATCH` for an incompatible engine.
 Additive contract changes increment the minor version; breaking changes require
@@ -21,20 +20,23 @@ user approval and a major-version decision.
 
 ## Names and constants
 
-`stage_key` is a pipeline stage: initially `hypothesis` or `experiment_plan`.
+`stage_key` is a pipeline stage: `hypothesis` or `experiment_design`. Since 2.0.0 an engine
+key equals its stage key, and its schema ids and activity types use that key as prefix
+(`hypothesis.hypotheses/v1`, `experiment_design.exp_plan/v1`, `experiment_design.note`).
+A consumer treats `stage_key` as an opaque string.
 `phase` is a shared engine lifecycle state. `step_key` is an engine-specific step
 declared in capabilities; Platform displays it without interpreting its science.
 
 Phases: `drafting`, `reviewing`, `revising`, `awaiting_researcher`, `published`,
 `failed`, `cancelled`, `paused`. Terminal phases are `published`, `failed`, `cancelled`.
-Modes: `auto`, `light`, `copilot`, `full`. Model roles: `stage`, `review`.
+Modes: `light`, `auto`. Model roles: `stage`, `review`.
 Gate kinds: `question`, `artifact_review`. Event classes: `lifecycle`, `activity`.
 Finding severity: `blocking`, `major`, `minor`; kind: `fix`, `needs_evidence`;
 categories: `leakage`, `baseline`, `control`, `statistics`, `reproducibility`,
 `evidence`, `other`.
 
-Schema IDs: `i2h.hypotheses/v1`, `exd.exp_plan/v1`, `platform.dataset/v1`,
-`exd.resources/v1`, `exd.experiment_index/v1`, `review.findings/v1`,
+Schema IDs: `hypothesis.hypotheses/v1`, `experiment_design.exp_plan/v1`, `platform.dataset/v1`,
+`experiment_design.resources/v1`, `experiment_design.experiment_index/v1`, `review.findings/v1`,
 `revision.response/v1`, `revision.diff/v1`, `pipeline.feedback/v1`,
 `pipeline.recommendation/v1`. Artifact versions are positive integers, distinct
 from the major version in a schema ID. Artifacts are immutable.
@@ -52,7 +54,7 @@ and ignores it when absent. It never changes the engine contract otherwise.
 
 ## HTTP
 
-An engine base URL includes its prefix (for example `http://i2h:8000/v1`). Append
+An engine base URL includes its prefix (for example `http://hypothesis:8000/v1`). Append
 these relative paths; never discard the base prefix. Return the model body directly,
 without a Platform public-API response wrapper. All routes except public Health
 require `X-Service-Key`. Requests also carry `X-Request-ID` and `traceparent`.
@@ -71,9 +73,8 @@ require `X-Service-Key`. Requests also carry `X-Request-ID` and `traceparent`.
 
 `callback_url` is Platform's full base for this stage run:
 `{platform_base}{api_prefix}/internal/engines/{engine_key}/runs/{stage_run_id}`.
-Append `/events` (`EventBatch` → `{accepted, skipped}`), `/artifacts`
-(multipart `meta` JSON `ArtifactMeta` plus `file` bytes → 201 `{artifact_id}`), or
-`/telemetry` (`TelemetryBatch`). Artifact input `download_url` is opaque; download
+Append `/events` (`EventBatch` → `{accepted, skipped}`) or `/artifacts`
+(multipart `meta` JSON `ArtifactMeta` plus `file` bytes → 201 `{artifact_id}`). Artifact input `download_url` is opaque; download
 it using the service key. Platform's current route is
 `/internal/engines/{engine_key}/artifacts/{artifact_id}`.
 
@@ -126,11 +127,10 @@ Non-primary artifacts may be uploaded in any phase before publication.
 
 Activity types use the engine prefix and must be declared in capabilities. Each
 activity requires a nonempty `step_key`, `actor`, and one-sentence `summary`.
-Do not include prompts, complete model responses, or credentials in activity or
-telemetry. Telemetry uses `platform_run_id`, not `research_run_id`.
+Do not include prompts, complete model responses, or credentials in activity events.
 
 Only phase `reviewing` must use `models.review`. Other phases use `models.stage`,
-although i2h's drafting debate judge may use the review model. The two models must
+although the hypothesis engine's drafting debate judge may use the review model. The two models must
 differ in `(provider, model)`. Credentials remain in memory; snapshots contain
 provider/model metadata only. Engine restart fails every unfinished run with
 `engine_restarted`, discards credentials, and requires researcher rerun. Platform
@@ -255,7 +255,6 @@ that directory is absent.
 | `test_approve_publishes_primary_artifact` | Approve reaches published; uploaded primary schema matches capabilities; run.published names that exact uploaded artifact ID. |
 | `test_cancel` | Cancel an unfinished run; state is cancelled and run.cancelled is delivered. |
 | `test_no_secret_leak` | A distinct test secret in both model keys and every integration appears in none of the callback bodies, state/events responses, captured logs, persisted checkpoints, or snapshots. |
-| `test_telemetry_well_formed` | Every telemetry record validates; every reviewing LLM record has role review; prompts/responses/secret fields are rejected. |
 | `test_restart_fails_open_runs` | Restart on the same persistence store: all unfinished runs fail with failure.code engine_restarted; terminal runs remain terminal; old credentials are discarded. Required once restart support lands in S4. |
 | `test_pause_then_resume_continues` | Pause an unfinished run gives phase paused; resume continues the same run to the review gate with earlier progress preserved. |
 | `test_error_body_shape` | Answer an unopened gate: 409 with code GATE_NOT_OPEN and message, without a wrapper. |

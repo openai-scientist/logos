@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/**']
+    tags: ['**']
+  merge_group:
+  release:
+    types: [published]
+  schedule:
+    - cron: '21 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: import rules, lint, contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - uses: go-task/setup-task@v1
+      - run: uv sync --locked --all-packages
+      - run: uv run lint-imports
+      - run: cd services/management && uv run lint-imports
+      - run: uv run ruff check services stages packages
+      - run: cd services/management && uv run ruff format --check src alembic tests scripts
+      - run: task verify:contract
+
+  test:
+    name: tests / ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {project: management, dir: services/management}
+          - {project: logos-oversight, dir: services/oversight}
+          - {project: logos-hypothesis, dir: stages/hypothesis}
+          - {project: logos-experiment-design, dir: stages/experiment-design}
+          - {project: logos-contract, dir: packages/contract}
+          - {project: logos-engine, dir: packages/engine}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: platform
+          POSTGRES_USER: platform
+          POSTGRES_PASSWORD: platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U platform -d platform"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+asyncpg://platform:platform@127.0.0.1:5432/platform
+      PLATFORM_POSTGRES_TEST_URL: postgresql+asyncpg://platform:platform@127.0.0.1:5432/platform
+      APP_ENV: test
+      FIREBASE_PROJECT_ID: ai-research-platform-4ceb9
+      SESSION_SIGNING_SECRET: ci-only-session-signing-secret-change-me
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - run: uv sync --locked --all-packages
+      - name: Migrations apply on a clean database
+        if: matrix.project == 'management'
+        working-directory: services/management
+        run: uv run alembic upgrade head
+      - name: Tests
+        working-directory: ${{ matrix.dir }}
+        run: uv run --package ${{ matrix.project }} pytest -q -n auto -p no:cacheprovider
+
+  images:
+    name: image / ${{ matrix.dockerfile }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dockerfile:
+          - services/management/Dockerfile
+          - services/oversight/Dockerfile
+          - stages/hypothesis/Dockerfile
+          - stages/experiment-design/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --file ${{ matrix.dockerfile }} --tag logos-ci:test .
+
+  wheel:
+    name: hypothesis wheel carries its prompts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv build --package logos-hypothesis --wheel --out-dir dist
+      - name: Audit wheel contents
+        run: |
+          python - <<'PY'
+          import glob
+          import zipfile
+
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, wheels
+          names = zipfile.ZipFile(wheels[0]).namelist()
+          forbidden = ("tests/", "runs/", ".github/")
+          bad = [n for n in names if n.startswith(forbidden) or ".env" in n.split("/")[-1]]
+          assert not bad, f"unexpected files in wheel: {bad}"
+          required = [
+              "logos_hypothesis/prompts/stages.yaml",
+              "logos_hypothesis/prompts/hypothesis_roles.yaml",
+              "logos_hypothesis/prompts/domains/hep.yaml",
+              "logos_hypothesis/prompts/domains/biology.yaml",
+          ]
+          missing = [r for r in required if r not in names]
+          assert not missing, f"prompt assets missing from wheel: {missing}"
+          print("wheel audit ok:", len(names), "files")
+          PY
+
+  gate:
+    if: always()
+    needs: [checks, test, images, wheel]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to succeed
+        env:
+          CHECK_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          bad = {k: v["result"] for k, v in json.loads(os.environ["CHECK_RESULTS"]).items() if v["result"] != "success"}
+          if bad:
+              sys.exit(f"jobs not successful: {bad}")
+          PY

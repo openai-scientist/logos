@@ -1,15 +1,5 @@
 {
   "$defs": {
-    "InteractionMode": {
-      "enum": [
-        "auto",
-        "light",
-        "copilot",
-        "full"
-      ],
-      "title": "InteractionMode",
-      "type": "string"
-    },
     "OutputDecl": {
       "properties": {
         "primary": {
@@ -83,7 +73,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:1.4.0:Capabilities",
+  "$id": "urn:research-contract:2.0.0:Capabilities",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "activity_types": {
@@ -154,32 +144,21 @@
     },
     "providers": {
       "items": {
-        "enum": [
-          "openai_compatible",
-          "bedrock"
-        ],
+        "const": "openai_compatible",
         "type": "string"
       },
       "title": "Providers",
       "type": "array"
     },
-    "question_gates": {
-      "additionalProperties": {
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
-      "propertyNames": {
-        "$ref": "#/$defs/InteractionMode"
-      },
-      "title": "Question Gates",
-      "type": "object"
-    },
     "reuses_prior_run": {
       "default": false,
       "title": "Reuses Prior Run",
       "type": "boolean"
+    },
+    "settings_schema": {
+      "additionalProperties": true,
+      "title": "Settings Schema",
+      "type": "object"
     },
     "stage_keys": {
       "items": {

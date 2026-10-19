@@ -48,15 +48,15 @@ string. Timestamps use ISO 8601. Unknown additional response fields can be ignor
 Start example:
 
 ```json
-{"topic":"Compare sparse and dense retrieval on a public ML benchmark","domains":["ml"],"interaction_mode":"copilot","budget_usd":"10.00"}
+{"topic":"Compare sparse and dense retrieval on a public ML benchmark","domains":["ml"],"interaction_mode":"light","budget_usd":"10.00"}
 ```
 
 `topic` is 12–2000 characters; `domains` must contain at least one nonempty value,
 with at most six values. `budget_usd` is optional and uses the server default.
-`interaction_mode` accepts `auto`, `light`, `copilot`, `full`. With configured
-engines it overrides the legacy `review_mode`; otherwise `review_mode` retains
-the legacy behavior. When omitted, mode comes from `review_mode` (`copilot` by
-default). Start uses the configured default pipeline; there is no client-supplied
+`interaction_mode` accepts `light` (the researcher decides at the key gates) and
+`auto` (no gate stops the run). With configured engines it overrides the legacy
+`review_mode`; otherwise `review_mode` retains the legacy behavior. When omitted,
+mode comes from `review_mode` (`light` by default). Start uses the configured default pipeline; there is no client-supplied
 pipeline or profile field in this request yet. An empty `ENGINES` setting uses
 the legacy Popper path. Check `pipeline_key` before showing stage actions.
 
@@ -64,7 +64,7 @@ RunItem retains the previous fields and adds `pipeline_key`, `iteration`,
 `interaction_mode`, `current_stage`. A current stage has this shape:
 
 ```json
-{"stage_run_id":"stage-uuid","stage_key":"hypothesis","engine_key":"i2h","status":"RUNNING","phase":"drafting","step_key":"literature_screen","waiting_input":true,"open_gate":{},"cost_usd":"0.0420"}
+{"stage_run_id":"stage-uuid","stage_key":"hypothesis","engine_key":"hypothesis","status":"RUNNING","phase":"drafting","step_key":"literature_screen","waiting_input":true,"open_gate":{},"cost_usd":"0.0420"}
 ```
 
 `open_gate` is the Gate object below or null. StageItem from the stages route also
@@ -99,7 +99,7 @@ An artifact review gate has `kind:"artifact_review"`, `options:[]` and one or mo
 or `approve`; they are not allowed for comments. A comment example:
 
 ```json
-{"action":"comment","findings":[{"finding_id":"researcher-1","anchor":{"artifact_id":"artifact-uuid","locator":"hypothesis:H1/falsification_criteria"},"severity":"major","kind":"fix","category":"baseline","issue":"Clarify the baseline","suggestion":"Name its configuration","author":"researcher","evidence_refs":[]}]}
+{"action":"comment","findings":[{"finding_id":"researcher-1","anchor":{"artifact_id":"artifact-uuid","locator":"item:H1/falsification_criteria"},"severity":"major","kind":"fix","category":"baseline","issue":"Clarify the baseline","suggestion":"Name its configuration","author":"researcher","evidence_refs":[]}]}
 ```
 
 Send at least one finding. Every `anchor.artifact_id` must belong to this stage;
@@ -116,7 +116,7 @@ already answered gate gets 409 `GATE_NOT_OPEN`. A temporary engine failure gets
 
 Approve and accept are separate actions. Wait for stage status `COMPLETED`
 after approval, then accept. A hypothesis acceptance selects one or more IDs
-that exist in the published `i2h.hypotheses/v1` artifact:
+that exist in the published `hypothesis.hypotheses/v1` artifact:
 
 ```json
 {"selection":{"hypothesis_ids":["H1","H2"]},"note":"Use both comparisons"}
@@ -155,7 +155,7 @@ GET and SSE return the same event fields. An SSE frame is:
 ```text
 event: run-event
 id: 17
-data: {"seq":17,"run_id":"run-uuid","ts":"2026-10-14T00:00:00Z","type":"i2h.screen.scored","stage_key":"hypothesis","stage_run_id":"stage-uuid","step_key":"literature_screen","iteration":1,"phase":"drafting","class":"activity","summary":"Scored two papers","refs":["paper-1"],"actor":"reader","payload":{}}
+data: {"seq":17,"run_id":"run-uuid","ts":"2026-10-14T00:00:00Z","type":"hypothesis.screen.scored","stage_key":"hypothesis","stage_run_id":"stage-uuid","step_key":"literature_screen","iteration":1,"phase":"drafting","class":"activity","summary":"Scored two papers","refs":["paper-1"],"actor":"reader","payload":{}}
 
 ```
 
@@ -245,7 +245,7 @@ These existing S1 routes require Platform Admin; writes also require CSRF.
 | PUT | `/api/v1/admin/integrations/{name}` | `{value:"credential"}`; returns metadata. |
 | DELETE | `/api/v1/admin/integrations/{name}` | Deletes that integration. |
 
-Model input: `provider` (`openai_compatible` or `bedrock`), `model`, optional
+Model input: `provider` (`openai_compatible`), `model`, optional
 `base_url`, `api_key`, `extra`, `input_usd_per_mtok`, `output_usd_per_mtok`.
 The review model must differ from the stage model by `(provider,model)`, otherwise
 422 `REVIEW_MODEL_SAME_AS_STAGE`. A blank or omitted key preserves the saved key.

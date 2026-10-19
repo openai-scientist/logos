@@ -1,0 +1,516 @@
+"""The run loop: one skeleton for every engine.
+
+Walks the steps of an EngineSpec, skips steps whose manifest is still valid, follows declared
+edges, bounds revision loops (R1), opens gates by mode (R2), records assumptions (R3), and ends
+in ``published``, ``failed``, ``cancelled`` or ``paused``. A limit never stops a run: it ends it
+early with ``review_complete=false`` and the gaps listed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+import re
+from typing import Any
+
+from logos_contract import (
+    TERMINAL_PHASES,
+    ArtifactMeta,
+    FailureInfo,
+    Gate,
+    GateKind,
+    GateOption,
+    ModelRole,
+    PauseReason,
+    Phase,
+    RunCost,
+    RunPublished,
+    TokenUsage,
+)
+
+from .context import (
+    ClientFactory,
+    InputFile,
+    Limits,
+    RunCancelled,
+    RunContext,
+    RunControl,
+    RunInterrupted,
+    RunPaused,
+    Secrets,
+    StepError,
+    UsageMeter,
+)
+from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
+from .redact import scrub
+from .spec import EngineSpec, GateSpec, Step, StepResult
+from .store import RunStore, StepManifest, now, sha256, write_atomic
+
+logger = logging.getLogger("logos_engine.runner")
+
+
+# -- phase changes, shared with the runtime when no runner is alive -------------------------
+
+
+def set_phase(store: RunStore, phase: Phase, reason: PauseReason | None = None) -> None:
+    """Move to a non-terminal phase and emit run.phase_changed (once per real change)."""
+    record = store.record
+    if record.phase in TERMINAL_PHASES:
+        return
+    new_reason = reason if phase == Phase.paused else None
+    if record.phase == phase and record.pause_reason == new_reason:
+        return
+    store.update(phase=phase, pause_reason=new_reason)
+    payload: dict[str, Any] = {"from": record.phase.value}
+    if new_reason is not None:
+        payload["reason"] = new_reason.value
+    store.append_event("run.phase_changed", payload=payload, phase=phase, step_key=record.step_key)
+
+
+def finish(store: RunStore, phase: Phase, failure: FailureInfo | None = None) -> None:
+    """End the run. A terminal phase travels only in its own event."""
+    record = store.record
+    if record.phase in TERMINAL_PHASES:
+        return
+    store.update(
+        phase=phase, failure=failure, pause_reason=None, open_gate=None, open_gate_key=None
+    )
+    event = {
+        Phase.failed: "run.failed",
+        Phase.cancelled: "run.cancelled",
+    }[phase]
+    payload = failure.model_dump(mode="json") if failure else {}
+    store.append_event(event, payload=payload, phase=phase, step_key=record.step_key)
+
+
+class Runner:
+    def __init__(
+        self,
+        *,
+        spec: EngineSpec,
+        store: RunStore,
+        secrets: Secrets,
+        client_factory: ClientFactory,
+        platform: PlatformClient,
+        control: RunControl,
+        wake: asyncio.Event,
+    ):
+        self.spec = spec
+        self.store = store
+        self.platform = platform
+        self.control = control
+        self.wake = wake
+        request = store.request
+        settings = spec.parse_settings(request.settings)
+        self.token_cap: int = settings.llm_token_cap
+        self.usage = UsageMeter(store.record.usage)
+        self._inputs_dir = store.path / "inputs"
+        inputs = [
+            InputFile(ref, self._inputs_dir / _file_name(ref.artifact_id))
+            for ref in request.inputs.artifacts
+        ]
+        self.ctx = RunContext(
+            engine_key=spec.engine_key,
+            store=store,
+            request=request,
+            secrets=secrets,
+            client_factory=client_factory,
+            control=control,
+            usage=self.usage,
+            settings=settings,
+            limits=Limits(
+                llm_token_cap=self.token_cap,
+                max_auto_revisions=request.review_policy.max_auto_revisions,
+                budget_usd=request.budget_usd,
+            ),
+            inputs=inputs,
+        )
+
+    # -- entry --------------------------------------------------------------------------
+
+    async def run(self) -> None:
+        """Drive the run until it ends or stops. Never raises except for task cancellation."""
+        try:
+            await self._drive()
+        except RunPaused as exc:
+            self._flush_usage()
+            set_phase(self.store, Phase.paused, exc.reason)
+        except RunCancelled:
+            self._end(Phase.cancelled)
+        except asyncio.CancelledError:
+            if self.control.cancelled:
+                self._end(Phase.cancelled)
+                return
+            raise  # the process is stopping: leave the run as it is, recovery handles it
+        except PlatformClosed:
+            self._end(Phase.cancelled)
+        except PlatformError as exc:
+            self._end(Phase.failed, "PLATFORM_ERROR", str(exc))
+        except StepError as exc:
+            self._end(Phase.failed, exc.code, str(exc))
+        except Exception as exc:  # noqa: BLE001 - the run must end in a recorded phase
+            logger.exception("run %s crashed", self.store.record.engine_run_id)
+            self._end(Phase.failed, "ENGINE_ERROR", f"{type(exc).__name__}: {exc}")
+
+    def _end(self, phase: Phase, code: str | None = None, message: str = "") -> None:
+        self._flush_usage()
+        failure = FailureInfo(code=code, message=scrub(message)[:500]) if code else None
+        finish(self.store, phase, failure)
+
+    # -- the walk -----------------------------------------------------------------------
+
+    async def _drive(self) -> None:
+        store, spec = self.store, self.spec
+        self.control.check()
+        self.ctx.bind_uploader(self._upload_for_step, asyncio.get_running_loop())
+        await self._fetch_inputs()
+        key: str | None = spec.steps[0].key
+        while key is not None:
+            self.control.check()
+            step = spec.step(key)
+            manifest = store.valid(key)
+            if manifest is None:
+                if self.token_cap and self.usage.total >= self.token_cap:
+                    self._limit(f"token cap {self.token_cap} reached before step {key}")
+                    break
+                manifest = await self._run_step(step)
+            override = await self._gates(step, manifest)
+            key = self._advance(step, manifest, override)
+        await self._publish()
+
+    def _limit(self, gap: str) -> None:
+        self.store.update(incomplete=True)
+        self._add_gaps([gap])
+
+    def _add_gaps(self, gaps: list[str]) -> None:
+        known = self.store.record.gaps
+        new = [g for g in gaps if g not in known]
+        if new:
+            self.store.update(gaps=[*known, *new])
+
+    def _advance(self, step: Step, manifest: StepManifest, override: str | None) -> str | None:
+        """The next step key. A back edge archives the steps it sends back and starts a new
+        attempt; an exhausted one continues forward (R1)."""
+        spec, store = self.spec, self.store
+        index = spec.index(step.key)
+        default = spec.steps[index + 1].key if index + 1 < len(spec.steps) else None
+        chosen = override or manifest.next
+        if chosen is None:
+            return default
+        self._check_edge(step.key, chosen)
+        if spec.index(chosen) > index:
+            return chosen
+        record = store.record
+        loop_key = f"{step.key}->{chosen}"
+        used, allowed = record.loops.get(loop_key, 0), spec.max_loops[(step.key, chosen)]
+        if used >= allowed:
+            self._limit(
+                f"revision loop {loop_key} used all {allowed} pass(es); "
+                "continuing with the current result"
+            )
+            return default
+        affected = [s.key for s in spec.steps[spec.index(chosen) : index + 1]]
+        store.archive(affected, record.attempt)
+        store.update(loops={**record.loops, loop_key: used + 1}, attempt=record.attempt + 1)
+        return chosen
+
+    def _check_edge(self, source: str, target: str) -> None:
+        if target not in self.spec.edges.get(source, ()):
+            raise StepError(
+                "INVALID_EDGE", f"step {source!r} chose {target!r}, which is not declared"
+            )
+
+    # -- one step -----------------------------------------------------------------------
+
+    async def _run_step(self, step: Step) -> StepManifest:
+        store, ctx = self.store, self.ctx
+        set_phase(store, step.phase)
+        previous = store.record.step_key
+        if previous != step.key:
+            store.update(step_key=step.key)
+            store.append_event(
+                "run.step_changed", payload={"from": previous}, phase=step.phase, step_key=step.key
+            )
+        ctx.begin(step.key)
+        result = None
+        for attempt in (1, 2):
+            try:
+                result = await self._call(step.run, ctx)
+                break
+            except RunInterrupted:
+                raise
+            except Exception as exc:  # noqa: BLE001 - reported as the step's failure
+                if step.retryable and attempt == 1:
+                    logger.warning("step %s failed once, retrying: %s", step.key, scrub(str(exc)))
+                    ctx.emit(
+                        f"{self.spec.engine_key}.step_retry",
+                        {"error": type(exc).__name__},
+                        summary=f"Step {step.key} failed, retrying once",
+                    )
+                    ctx.begin(step.key)
+                    continue
+                code = getattr(exc, "code", "STEP_FAILED")
+                raise StepError(
+                    code, f"step {step.key} failed: {type(exc).__name__}: {exc}"
+                ) from exc
+        if not isinstance(result, StepResult):
+            raise StepError("STEP_RESULT_INVALID", f"step {step.key} did not return a StepResult")
+        if result.next is not None:
+            self._check_edge(step.key, result.next)
+        outputs = dict(ctx.written)
+        try:
+            for name, value in result.outputs.items():
+                outputs[name] = store.write_output(step.key, name, value)
+        except (TypeError, ValueError) as exc:
+            raise StepError("STEP_OUTPUT_INVALID", f"step {step.key}: {exc}") from exc
+        manifest = StepManifest(
+            step=step.key,
+            attempt=store.record.attempt,
+            inputs=dict(ctx.dependencies),
+            outputs=outputs,
+            next=result.next,
+            review_complete=result.review_complete,
+            gaps=list(result.gaps),
+        )
+        self._flush_usage()
+        store.write_manifest(manifest)
+        self._add_gaps(result.gaps)
+        return manifest
+
+    @staticmethod
+    async def _call(fn: Any, *args: Any) -> Any:
+        if inspect.iscoroutinefunction(fn):
+            return await fn(*args)
+        result = await asyncio.to_thread(fn, *args)
+        return await result if inspect.isawaitable(result) else result
+
+    def _flush_usage(self) -> None:
+        """Persist token counts and tell the Platform (it computes the USD)."""
+        snapshot = self.usage.snapshot()
+        if snapshot == self.store.record.usage or self.store.record.phase in TERMINAL_PHASES:
+            return
+        self.store.update(usage=snapshot)
+        cost = RunCost(
+            usage={ModelRole(role): TokenUsage(**counts) for role, counts in snapshot.items()}
+        )
+        self.store.append_event(
+            "run.cost", payload=cost.model_dump(mode="json"), phase=self.store.record.phase
+        )
+
+    # -- gates --------------------------------------------------------------------------
+
+    async def _gates(self, step: Step, manifest: StepManifest) -> str | None:
+        """Open the gates declared after ``step`` for this mode. Returns a step key chosen by a
+        gate (or recorded from an earlier pass), else None."""
+        store = self.store
+        mode = store.record.mode
+        if self._takes_back_edge(step, manifest):
+            return None  # the step will run again: no gate on a pass that is revised
+        gates = [
+            g
+            for g in self.spec.gates_after(step.key)
+            if mode in g.modes and (g.when is None or g.when(self.ctx))
+        ]
+        chosen: str | None = None
+        for gate in gates:
+            if gate.key in manifest.gates:
+                chosen = manifest.gates[gate.key].get("next") or chosen
+                continue
+            answer_next = await self._run_gate(step, gate)
+            chosen = answer_next or chosen
+        return chosen
+
+    def _takes_back_edge(self, step: Step, manifest: StepManifest) -> bool:
+        """True when the step's own route is a back edge that still has passes left."""
+        chosen = manifest.next
+        if chosen is None or self.spec.index(chosen) > self.spec.index(step.key):
+            return False
+        used = self.store.record.loops.get(f"{step.key}->{chosen}", 0)
+        return used < self.spec.max_loops[(step.key, chosen)]
+
+    async def _run_gate(self, step: Step, gate: GateSpec) -> str | None:
+        store, ctx = self.store, self.ctx
+        record = store.record
+        if record.pending_answer is None or record.pending_gate_key != gate.key:
+            if record.open_gate is None or record.open_gate_key != gate.key:
+                await self._open_gate(step, gate)
+            else:  # the gate stayed open across a pause or a restart
+                set_phase(store, Phase.awaiting_researcher)
+        answer = await self._await_answer(gate.key)
+        ctx.begin(step.key)
+        chosen = gate.apply(ctx, answer)
+        if inspect.isawaitable(chosen):
+            chosen = await chosen
+        if chosen is not None:
+            self._check_edge(step.key, chosen)
+        manifest = store.manifest(step.key)
+        assert manifest is not None  # the step finished before its gates open
+        manifest.gates[gate.key] = {"action": answer.action, "next": chosen}
+        store.write_manifest(manifest)
+        store.update(pending_answer=None, pending_gate_key=None)
+        return chosen
+
+    async def _open_gate(self, step: Step, gate: GateSpec) -> None:
+        store = self.store
+        prompt, items = gate.payload(self.ctx)
+        selection = gate.selection(self.ctx) if gate.selection else None
+        seq = store.record.gate_seq + 1
+        if gate.kind == GateKind.question:
+            options = [o for o in items if isinstance(o, GateOption)]
+            model = Gate(
+                gate_id=f"{gate.key}-{seq}",
+                kind=gate.kind,
+                step_key=step.key,
+                prompt=prompt,
+                options=options,
+                default_option_id=options[0].option_id if options else None,
+                selection=selection,
+                opened_at=now(),
+            )
+        else:
+            ids = [await self._draft(str(name)) for name in items]
+            model = Gate(
+                gate_id=f"{gate.key}-{seq}",
+                kind=gate.kind,
+                step_key=step.key,
+                prompt=prompt,
+                artifact_ids=ids,
+                selection=selection,
+                opened_at=now(),
+            )
+        store.update(open_gate=model, open_gate_key=gate.key, gate_seq=seq, gate_phase=step.phase)
+        set_phase(store, Phase.awaiting_researcher)
+        store.append_event(
+            "run.gate_opened",
+            payload=model.model_dump(mode="json"),
+            phase=Phase.awaiting_researcher,
+            step_key=step.key,
+        )
+
+    async def _await_answer(self, gate_key: str):
+        while True:
+            self.wake.clear()
+            self.control.check()
+            record = self.store.record
+            if record.pending_answer is not None and record.pending_gate_key == gate_key:
+                return record.pending_answer
+            await self.wake.wait()
+
+    # -- inputs and artifacts -----------------------------------------------------------
+
+    async def _fetch_inputs(self) -> None:
+        if self.store.record.inputs_fetched:
+            return
+        for item in self.ctx.inputs:
+            if item.path.is_file() and sha256(item.path.read_bytes()) == item.ref.sha256.lower():
+                continue
+            data = await self.platform.download(item.ref.download_url, item.ref.sha256)
+            write_atomic(item.path, data)
+        self.store.update(inputs_fetched=True)
+
+    async def _draft(self, name: str) -> str:
+        found = self.store.find_output(name)
+        if found is None:
+            raise StepError("GATE_ARTIFACT_MISSING", f"gate draft {name!r} is not a step output")
+        return await self._upload(name, found[1], primary=False)
+
+    async def _upload_for_step(self, name: str, schema_id: str, data: bytes, primary: bool) -> str:
+        """``ctx.upload``: same path as every artifact; the cache makes a repeat return one id."""
+        if not self.spec.allows_schema(schema_id):
+            raise StepError(
+                "ARTIFACT_SCHEMA_INVALID", f"schema {schema_id!r} is not allowed for this engine"
+            )
+        return await self._upload(name, data, primary=primary, schema_id=schema_id)
+
+    async def _upload(
+        self,
+        name: str,
+        data: bytes,
+        *,
+        primary: bool,
+        metadata: dict | None = None,
+        schema_id: str | None = None,
+    ) -> str:
+        store = self.store
+        schema_id = schema_id or self.spec.output_schemas.get(name)
+        if schema_id is None:
+            raise StepError("ARTIFACT_UNDECLARED", f"output {name!r} is not in output_schemas")
+        record = store.record
+        cache_key = f"{name}@{sha256(data)}@{int(primary)}"
+        if cache_key in record.uploaded:
+            return record.uploaded[cache_key]
+        version = record.versions.get(schema_id, 0) + 1
+        meta = ArtifactMeta(
+            schema_id=schema_id,
+            version=version,
+            primary=primary,
+            filename=name,
+            media_type=media_type(name),
+            sha256=sha256(data),
+            review_round=record.attempt,
+            metadata=metadata or {},
+        )
+        artifact_id = await self.platform.push_artifact(meta, data)
+        store.update(
+            uploaded={**record.uploaded, cache_key: artifact_id},
+            versions={**record.versions, schema_id: version},
+        )
+        store.append_event(
+            "artifact.delivered",
+            payload={
+                "artifact_id": artifact_id,
+                "schema": schema_id,
+                "version": version,
+                "primary": primary,
+            },
+            phase=store.record.phase,
+            step_key=store.record.step_key,
+        )
+        return artifact_id
+
+    async def _publish(self) -> None:
+        store, spec = self.store, self.spec
+        self._flush_usage()
+        record = store.record
+        review_complete: bool | None = None
+        for step in spec.steps:
+            manifest = store.valid(step.key)
+            if manifest is not None and manifest.review_complete is not None:
+                review_complete = manifest.review_complete
+        if record.incomplete:
+            review_complete = False
+        for name in spec.output_schemas:
+            found = store.find_output(name)
+            if name != spec.primary_artifact and found is not None:
+                await self._upload(name, found[1], primary=False)
+        primary = store.find_output(spec.primary_artifact)
+        if primary is None:
+            raise StepError(
+                "PRIMARY_ARTIFACT_MISSING",
+                f"no step produced {spec.primary_artifact!r} before the run ended",
+            )
+        artifact_id = await self._upload(
+            spec.primary_artifact,
+            primary[1],
+            primary=True,
+            metadata={
+                "review_complete": review_complete,
+                "gaps": list(store.record.gaps),
+                "assumptions": [a.model_dump(mode="json") for a in store.assumptions()],
+            },
+        )
+        final = spec.final_selection(self.ctx) if spec.final_selection else None
+        store.update(phase=Phase.published, pause_reason=None, open_gate=None, open_gate_key=None)
+        store.append_event(
+            "run.published",
+            payload=RunPublished(artifact_id=artifact_id, selection=final).model_dump(
+                mode="json", exclude_none=True
+            ),
+            phase=Phase.published,
+            step_key=store.record.step_key,
+        )
+
+
+def _file_name(artifact_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", artifact_id).lstrip(".") or "input"

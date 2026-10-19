@@ -1,12 +1,9 @@
 """Build the ConsultationRequest: a situation summary and a catalogue of artifacts, not content."""
 
-from sqlalchemy import select
-
-from management.research.contracts import (
+from logos_contract import (
     CONTRACT_VERSION,
     PIPELINE_RECOMMENDATION,
     REVIEW_FINDINGS,
-    SELECTION_HYPOTHESIS_IDS,
     AllowedAction,
     BudgetView,
     Charter,
@@ -16,12 +13,16 @@ from management.research.contracts import (
     FailureInfo,
     NotebookEntry,
     Obligation,
+    OversightSettings,
     PipelineStageView,
     Situation,
     paths,
 )
+from sqlalchemy import select
+
 from management.research.models import PiConsultation, PiNote, RunArtifact, StageRun
 from management.research.pi.obligations import load, targeted_at
+from management.research.platform_settings import load_platform_settings
 
 NOTEBOOK_LIMIT = 40
 #: The PI may send a stage back to itself this many times per run; more is not offered.
@@ -50,7 +51,7 @@ def artifact_url(app_state, artifact_id) -> str:
 
 
 def allowed_actions(
-    app_state, run, kind, stage_run, *, same_stage_send_backs=0
+    app_state, run, kind, stage_run, *, max_iterations, same_stage_send_backs=0
 ) -> list[AllowedAction]:
     if kind == "charter":
         return [AllowedAction(action="charter")]
@@ -65,13 +66,9 @@ def allowed_actions(
         for c in app_state.settings.pipelines[run.pipeline_key]
         if c.stage_key == stage_run.stage_key
     )
-    actions = [
-        AllowedAction(
-            action="accept",
-            selection_key=SELECTION_HYPOTHESIS_IDS if stage_run.stage_key == "hypothesis" else None,
-        )
-    ]
-    if run.iteration < app_state.settings.max_iterations:
+    offered = stage_run.config_snapshot.get("selection")
+    actions = [AllowedAction(action="accept", selection_key=offered["key"] if offered else None)]
+    if run.iteration < max_iterations:
         targets = list(config.loop_back_to)
         if same_stage_send_backs < MAX_PI_SAME_STAGE_SEND_BACKS:
             targets.append(stage_run.stage_key)
@@ -93,7 +90,6 @@ async def pipeline_view(db, app_state, run) -> list[PipelineStageView]:
             stage_key=config.stage_key,
             engine=config.engine,
             status=latest.get(config.stage_key),
-            checkpoint=config.checkpoint,
             loop_back_to=config.loop_back_to,
         )
         for config in app_state.settings.pipelines[run.pipeline_key]
@@ -247,7 +243,8 @@ async def build_request(
     db, app_state, run, kind, *, consultation_id, authority, models, stage_run=None
 ) -> ConsultationRequest:
     """`models` is the `PIModels` pair for this kind. A `stage_review` only advises."""
-    settings = app_state.settings
+    platform = await load_platform_settings(db)
+    max_iterations = platform.max_iterations
     failure = None
     if kind == "failure" and stage_run is not None:
         info = stage_run.failure or {}
@@ -258,7 +255,7 @@ async def build_request(
         stage_key=stage_run.stage_key if stage_run else None,
         stage_run_id=str(stage_run.id) if stage_run else None,
         iteration=stage_run.iteration if stage_run else run.iteration,
-        max_iterations=settings.max_iterations,
+        max_iterations=max_iterations,
         pipeline=await pipeline_view(db, app_state, run),
         budget=BudgetView(
             limit_usd=run.budget_usd, spent_usd=run.cost_usd or 0, cost_unknown=run.cost_unknown
@@ -270,7 +267,7 @@ async def build_request(
         consultation_id=str(consultation_id),
         platform_run_id=str(run.id),
         kind=kind,
-        interaction_mode=run.interaction_mode or "copilot",
+        interaction_mode=run.interaction_mode or "light",
         authority="decide" if authority == "pi" and kind != "stage_review" else "advise",
         topic=run.topic or "",
         charter=Charter.model_validate(run.charter) if run.charter and kind != "charter" else None,
@@ -280,6 +277,7 @@ async def build_request(
             run,
             kind,
             stage_run,
+            max_iterations=max_iterations,
             same_stage_send_backs=await same_stage_send_backs(db, run, stage_run)
             if kind == "stage_outcome" and stage_run
             else 0,
@@ -292,5 +290,9 @@ async def build_request(
         if kind == "stage_review"
         else None,
         models=models,
+        settings=OversightSettings(
+            llm_timeout_seconds=platform.oversight_llm_timeout_seconds,
+            contact_email=platform.oversight_contact_email,
+        ),
         callback_url=result_url(app_state, consultation_id),
     )

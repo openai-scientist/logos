@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from experiment_design.publication.experiment_index import (
+from logos_experiment_design.publication.experiment_index import (
     ExperimentIndex,
     check_index,
     rebind_index,

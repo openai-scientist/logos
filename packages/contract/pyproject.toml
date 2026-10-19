@@ -1,0 +1,26 @@
+[project]
+name = "logos-contract"
+version = "2.0.0"
+description = "Wire contract between the Platform, the engines and the principal investigator."
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.6,<3",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "logos_contract"
+module-root = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

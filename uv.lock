@@ -8,11 +8,13 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "experiment-design",
-    "idea2hypothesis",
+    "logos-contract",
+    "logos-engine",
+    "logos-experiment-design",
+    "logos-hypothesis",
+    "logos-oversight",
     "logos-workspace",
     "management",
-    "principal-investigator",
 ]
 constraints = [
     { name = "asyncpg", specifier = "==0.31.0" },
@@ -529,58 +531,6 @@ wheels = [
 ]
 
 [[package]]
-name = "experiment-design"
-version = "0.1.0"
-source = { editable = "stages/experiment-design" }
-dependencies = [
-    { name = "httpx" },
-    { name = "pydantic" },
-    { name = "python-dotenv" },
-    { name = "pyyaml" },
-    { name = "scipy" },
-    { name = "typesafe-sdk" },
-]
-
-[package.optional-dependencies]
-api = [
-    { name = "fastapi" },
-    { name = "uvicorn" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "fastapi" },
-    { name = "jsonschema" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-    { name = "uvicorn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.110,<1" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "pydantic", specifier = ">=2.6" },
-    { name = "python-dotenv", specifier = ">=1.0" },
-    { name = "pyyaml", specifier = ">=6" },
-    { name = "scipy", specifier = ">=1.18.1" },
-    { name = "typesafe-sdk" },
-    { name = "uvicorn", marker = "extra == 'api'", specifier = ">=0.30,<1" },
-]
-provides-extras = ["api"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "fastapi", specifier = ">=0.110,<1" },
-    { name = "jsonschema", specifier = ">=4" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
-    { name = "ruff", specifier = ">=0.5" },
-    { name = "uvicorn", specifier = ">=0.30,<1" },
-]
-
-[[package]]
 name = "fastapi"
 version = "0.143.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1046,48 +996,6 @@ wheels = [
 ]
 
 [[package]]
-name = "idea2hypothesis"
-version = "0.1.0"
-source = { editable = "stages/idea2hypothesis" }
-dependencies = [
-    { name = "httpx" },
-    { name = "pyyaml" },
-]
-
-[package.optional-dependencies]
-api = [
-    { name = "fastapi" },
-    { name = "pydantic" },
-    { name = "uvicorn" },
-]
-bedrock = [
-    { name = "boto3" },
-]
-dev = [
-    { name = "build" },
-    { name = "jsonschema" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "boto3", marker = "extra == 'bedrock'", specifier = ">=1.34" },
-    { name = "build", marker = "extra == 'dev'", specifier = ">=1.2" },
-    { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.110" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.22" },
-    { name = "pydantic", marker = "extra == 'api'", specifier = ">=2.6" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5" },
-    { name = "uvicorn", marker = "extra == 'api'", specifier = ">=0.29" },
-]
-provides-extras = ["bedrock", "api", "dev"]
-
-[[package]]
 name = "idna"
 version = "3.20"
 source = { registry = "https://pypi.org/simple" }
@@ -1157,6 +1065,150 @@ wheels = [
 ]
 
 [[package]]
+name = "logos-contract"
+version = "2.0.0"
+source = { editable = "packages/contract" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.6,<3" }]
+
+[[package]]
+name = "logos-engine"
+version = "0.1.0"
+source = { editable = "packages/engine" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "logos-contract" },
+    { name = "pydantic" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.110,<1" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-contract", editable = "packages/contract" },
+    { name = "pydantic", specifier = ">=2.6,<3" },
+    { name = "uvicorn", specifier = ">=0.30,<1" },
+]
+
+[[package]]
+name = "logos-experiment-design"
+version = "0.1.0"
+source = { editable = "stages/experiment-design" }
+dependencies = [
+    { name = "httpx" },
+    { name = "logos-contract" },
+    { name = "logos-engine" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "scipy" },
+    { name = "typesafe-sdk" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "jsonschema" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-contract", editable = "packages/contract" },
+    { name = "logos-engine", editable = "packages/engine" },
+    { name = "pydantic", specifier = ">=2.6" },
+    { name = "pyyaml", specifier = ">=6" },
+    { name = "scipy", specifier = ">=1.18.1" },
+    { name = "typesafe-sdk" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "jsonschema", specifier = ">=4" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
+    { name = "ruff", specifier = ">=0.5" },
+]
+
+[[package]]
+name = "logos-hypothesis"
+version = "0.1.0"
+source = { editable = "stages/hypothesis" }
+dependencies = [
+    { name = "httpx" },
+    { name = "logos-contract" },
+    { name = "logos-engine" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "build" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "build", marker = "extra == 'dev'", specifier = ">=1.2" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-contract", editable = "packages/contract" },
+    { name = "logos-engine", editable = "packages/engine" },
+    { name = "pydantic", specifier = ">=2.6,<3" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
+    { name = "pyyaml", specifier = ">=6.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5" },
+]
+provides-extras = ["dev"]
+
+[[package]]
+name = "logos-oversight"
+version = "0.1.0"
+source = { editable = "services/oversight" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "logos-contract" },
+    { name = "pydantic" },
+    { name = "uvicorn" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "jsonschema" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.110,<1" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-contract", editable = "packages/contract" },
+    { name = "pydantic", specifier = ">=2.6" },
+    { name = "uvicorn", specifier = ">=0.30,<1" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "jsonschema", specifier = ">=4" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
+    { name = "ruff", specifier = ">=0.5" },
+]
+
+[[package]]
 name = "logos-workspace"
 version = "1.0.0"
 source = { virtual = "." }
@@ -1206,6 +1258,8 @@ dependencies = [
     { name = "fastapi" },
     { name = "google-cloud-bigquery" },
     { name = "httpx" },
+    { name = "jsonschema" },
+    { name = "logos-contract" },
     { name = "openpyxl" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -1220,7 +1274,6 @@ dependencies = [
 dev = [
     { name = "aiosqlite" },
     { name = "import-linter" },
-    { name = "jsonschema" },
     { name = "moto", extra = ["s3"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1237,6 +1290,8 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "google-cloud-bigquery", specifier = ">=3.30,<4" },
     { name = "httpx", specifier = ">=0.27,<1" },
+    { name = "jsonschema", specifier = ">=4.23,<5" },
+    { name = "logos-contract", editable = "packages/contract" },
     { name = "openpyxl", specifier = ">=3.1,<4" },
     { name = "pydantic", specifier = ">=2.6,<3" },
     { name = "pydantic-settings", specifier = ">=2.5,<3" },
@@ -1251,7 +1306,6 @@ requires-dist = [
 dev = [
     { name = "aiosqlite", specifier = ">=0.20,<1" },
     { name = "import-linter", specifier = ">=2.1,<3" },
-    { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "moto", extras = ["s3"], specifier = ">=5.1,<6" },
     { name = "pytest", specifier = ">=8,<9" },
     { name = "pytest-asyncio", specifier = ">=0.24,<2" },
@@ -1479,41 +1533,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f9/e2/3e91f31a7d2b083fe6ef3fa267035b518369d9511ffab804f839851d2779/pluggy-1.6.0.tar.gz", hash = "sha256:7dcc130b76258d33b90f61b658791dede3486c3e6bfb003ee5c9bfb396dd22f3", size = 69412, upload-time = "2025-05-15T12:30:07.975Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/54/20/4d324d65cc6d9205fabedc306948156824eb9f0ee1633355a8f7ec5c66bf/pluggy-1.6.0-py3-none-any.whl", hash = "sha256:e920276dd6813095e9377c0bc5566d94c932c33b27a3e3945d8389c374dd4746", size = 20538, upload-time = "2025-05-15T12:30:06.134Z" },
-]
-
-[[package]]
-name = "principal-investigator"
-version = "0.1.0"
-source = { editable = "services/principal-investigator" }
-dependencies = [
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "pydantic" },
-    { name = "uvicorn" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "jsonschema" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", specifier = ">=0.110,<1" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "pydantic", specifier = ">=2.6" },
-    { name = "uvicorn", specifier = ">=0.30,<1" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "jsonschema", specifier = ">=4" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
-    { name = "ruff", specifier = ">=0.5" },
 ]
 
 [[package]]

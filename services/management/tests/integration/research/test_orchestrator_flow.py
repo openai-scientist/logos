@@ -6,6 +6,7 @@ import pytest
 from management.core.errors import APIError
 from management.research.models import RunArtifact
 from management.research.orchestrator import accept_stage, apply_engine_event
+from management.research.platform_settings import CACHE_KEY
 from tests.helpers.research import lifecycle, open_pipeline
 
 
@@ -15,7 +16,7 @@ async def pipeline(tmp_path):
         yield state
 
 
-async def publish(db, run, stage, schema="i2h.hypotheses/v1"):
+async def publish(db, run, stage, schema="hypothesis.hypotheses/v1"):
     artifact = RunArtifact(
         id=uuid4(),
         run_id=run.id,
@@ -42,7 +43,7 @@ async def publish(db, run, stage, schema="i2h.hypotheses/v1"):
 
 async def test_start_creates_first_stage_with_request(pipeline):
     _, _, run, stage, fakes = pipeline
-    req = fakes["i2h"].requests[0]
+    req = fakes["hypothesis"].requests[0]
     assert stage.status == "RUNNING" and req.stage_key == "hypothesis"
     assert req.models.stage.identity != req.models.review.identity
     assert req.inputs.params == {"topic": run.topic, "domains": ["ml"]}
@@ -109,7 +110,8 @@ async def test_cost_priced_from_tokens_and_missing_price_keeps_prior_cost(pipeli
 
 async def accept_first_stage_with_spend(pipeline, enforced):
     harness, db, run, stage, fakes = pipeline
-    harness.app.state.settings.run_budget_enforced = enforced
+    await harness.set_platform(run_budget_enforced=enforced)
+    db.info.pop(CACHE_KEY, None)  # this session read the settings before the change
     await publish(db, run, stage)
     run.cost_usd = run.budget_usd
     run.cost_unknown = False

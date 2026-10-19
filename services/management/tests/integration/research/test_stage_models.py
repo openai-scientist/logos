@@ -32,7 +32,7 @@ async def stage_data(harness):
             research_run_id=run.id,
             iteration=1,
             stage_key="hypothesis",
-            engine_key="i2h",
+            engine_key="hypothesis",
             status="RUNNING",
         )
         db.add(stage)
@@ -98,8 +98,8 @@ async def test_two_stages_each_open_a_gate_and_source_sequences_reset(stage_data
     second = StageRun(
         research_run_id=run.id,
         iteration=1,
-        stage_key="experiment_plan",
-        engine_key="exd",
+        stage_key="experiment_design",
+        engine_key="experiment_design",
         status="RUNNING",
     )
     db.add(second)
@@ -151,7 +151,7 @@ async def test_artifact_versions_allow_same_filename_but_not_duplicate_version(s
     fields = dict(
         run_id=run.id,
         stage_run_id=stage.id,
-        schema_id="i2h.hypotheses/v1",
+        schema_id="hypothesis.hypotheses/v1",
         kind="other",
         filename="result.json",
         content_type="application/json",

@@ -14,7 +14,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:1.4.0:PICapabilities",
+  "$id": "urn:research-contract:2.0.0:PICapabilities",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "contract_version": {
@@ -31,10 +31,7 @@
     },
     "providers": {
       "items": {
-        "enum": [
-          "openai_compatible",
-          "bedrock"
-        ],
+        "const": "openai_compatible",
         "type": "string"
       },
       "title": "Providers",

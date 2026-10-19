@@ -3,7 +3,8 @@
   "class": "lifecycle",
   "occurred_at": "2026-10-14T00:00:00Z",
   "payload": {
-    "from": null
+    "from": "drafting",
+    "reason": "interrupted"
   },
   "phase": "drafting",
   "refs": [],

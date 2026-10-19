@@ -3,15 +3,39 @@
 [importlinter]
 root_packages =
     management
-    idea2hypothesis
-    experiment_design
-    principal_investigator
+    logos_hypothesis
+    logos_experiment_design
+    logos_oversight
+    logos_contract
+    logos_engine
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
 type = independence
 modules =
     management
-    idea2hypothesis
-    experiment_design
-    principal_investigator
+    logos_hypothesis
+    logos_experiment_design
+    logos_oversight
+
+[importlinter:contract:contract-is-a-leaf]
+name = The contract package imports no service or stage
+type = forbidden
+source_modules =
+    logos_contract
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_oversight
+
+[importlinter:contract:engine-is-a-leaf]
+name = The engine skeleton imports no service or stage
+type = forbidden
+source_modules =
+    logos_engine
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_oversight

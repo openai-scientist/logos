@@ -21,13 +21,13 @@ async def emit_activity(state):
     async with harness.factory() as db:
         stage = await db.get(StageRun, UUID(run["current_stage"]["stage_run_id"]))
     response = await client.post(
-        f"/api/v1/internal/engines/i2h/runs/{stage.id}/events",
+        f"/api/v1/internal/engines/hypothesis/runs/{stage.id}/events",
         headers={"X-Service-Key": "test-service-key"},
         json={
             "events": [
                 {
                     "source_seq": stage.last_source_seq + 1,
-                    "type": "i2h.work",
+                    "type": "hypothesis.work",
                     "class": "activity",
                     "summary": "Read two sources",
                     "actor": "reader",
@@ -52,7 +52,7 @@ async def test_event_fields_roundtrip(timeline):
     response = await client.get(events_url(timeline))
     assert response.status_code == 200
     items = response.json()["data"]
-    activity = next(item for item in items if item["type"] == "i2h.work")
+    activity = next(item for item in items if item["type"] == "hypothesis.work")
     assert activity["class"] == "activity"
     assert activity["summary"] == "Read two sources"
     assert activity["stage_key"] == "hypothesis"
@@ -64,7 +64,7 @@ async def test_event_fields_roundtrip(timeline):
     assert activity["refs"] == ["paper-1", "paper-2"]
     assert activity["ts"].startswith("2026-10-14T01:02:03")
     async with harness.factory() as db:
-        stored = await db.scalar(select(RunEvent).where(RunEvent.type == "i2h.work"))
+        stored = await db.scalar(select(RunEvent).where(RunEvent.type == "hypothesis.work"))
         assert stored.event_class == "activity" and stored.summary == "Read two sources"
     assert [item["seq"] for item in items] == list(range(1, len(items) + 1))
     assert next(item for item in items if item["type"] == "stage.status_changed")["class"] == (
@@ -103,7 +103,7 @@ async def test_activity_event_summary_in_stream(timeline):
         if line.startswith("data: ") and '"seq"' in line
     ]
     assert all(item["seq"] > 1 for item in items)
-    activity = next(item for item in items if item["type"] == "i2h.work")
+    activity = next(item for item in items if item["type"] == "hypothesis.work")
     assert activity["class"] == "activity" and activity["summary"] == "Read two sources"
     other = await client.get(
         events_url(timeline) + "/stream", params={"stage_run_id": str(uuid4())}
@@ -147,7 +147,7 @@ async def test_live_stream_filters_stage_and_keeps_global_cursor(timeline):
             frame = await stream.frame()
         assert frame.startswith("event: run-event")
         item = json.loads(frame.split("data: ", 1)[1])
-        assert item["type"] == "i2h.work" and item["seq"] == cursor + 2
+        assert item["type"] == "hypothesis.work" and item["seq"] == cursor + 2
         assert item["class"] == "activity" and item["refs"] == ["paper-1", "paper-2"]
 
 
@@ -166,7 +166,7 @@ async def test_stream_drains_terminal_events_before_ending(timeline, monkeypatch
         if descriptions and descriptions[0].get("entity") is RunEvent:
             count += 1
             if count == query_number:
-                await fakes["i2h"].fail(stage.engine_run_id, "internal_error", "Failed")
+                await fakes["hypothesis"].fail(stage.engine_run_id, "internal_error", "Failed")
         return result
 
     monkeypatch.setattr(AsyncSession, "execute", terminal_after_event_query)

@@ -9,8 +9,7 @@ import httpx
 from fastapi import FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-
-from management.research.contracts import (
+from logos_contract import (
     CONTRACT_VERSION,
     TERMINAL_PHASES,
     ArtifactMeta,
@@ -23,8 +22,10 @@ from management.research.contracts import (
     Gate,
     GateAnswer,
     GateOption,
+    GateSelection,
     Health,
     ModelRole,
+    PauseReason,
     Phase,
     PipelineRecommendation,
     ResearchProfile,
@@ -32,12 +33,11 @@ from management.research.contracts import (
     RunCost,
     RunCreateRequest,
     RunCreateResponse,
+    RunResumeRequest,
     RunState,
-    TelemetryBatch,
-    TelemetryRecord,
     TokenUsage,
 )
-from management.research.contracts.base import PIPELINE_RECOMMENDATION, REVIEW_FINDINGS
+from logos_contract.base import PIPELINE_RECOMMENDATION, REVIEW_FINDINGS
 
 
 class FakeEngine:
@@ -58,6 +58,7 @@ class FakeEngine:
         integrations: list[str] | None = None,
         optional_integrations: list[str] | None = None,
         providers: list[str] | None = None,
+        settings_schema: dict | None = None,
     ):
         self.engine_key = engine_key
         self.service_key = service_key
@@ -78,6 +79,7 @@ class FakeEngine:
             integrations=integrations or [],
             optional_integrations=optional_integrations or [],
             providers=providers if providers is not None else ["openai_compatible"],
+            settings_schema=settings_schema or {},
         )
         self.app = FastAPI()
         self.requests: list[RunCreateRequest] = []
@@ -86,6 +88,10 @@ class FakeEngine:
         self.events: dict[str, list[EventEnvelope]] = {}
         self.llm_calls: list[tuple[Phase, str]] = []
         self.primary_content = json.dumps({"hypotheses": [{"id": "H1"}, {"id": "H2"}]}).encode()
+        self.offer_gate_selection = True
+        self.final_ids: list[str] | None = (
+            None  # the published set, when it differs from the gate's
+        )
         self._by_stage: dict[str, str] = {}
         self._requests: dict[str, RunCreateRequest] = {}
         self._delivered: dict[str, int] = {}
@@ -94,6 +100,8 @@ class FakeEngine:
         self._versions: dict[tuple[str, str], int] = {}
         self._answers: dict[tuple[str, str], GateAnswer] = {}
         self._paused: dict[str, Phase] = {}
+        self.resumes: list[RunResumeRequest | None] = []
+        self.pauses: list[str] = []
         self._scripted = False
         self._unreachable = False
         self._health: Literal["ok", "degraded", "down"] = "ok"
@@ -234,16 +242,18 @@ class FakeEngine:
                 return self._error(404, "RUN_NOT_FOUND", "Run not found")
             if state.phase in TERMINAL_PHASES:
                 return self._error(409, "RUN_CLOSED", "Run has ended")
+            self.pauses.append(engine_run_id)
             if state.phase != Phase.paused:
                 self._paused[engine_run_id] = state.phase
                 await self.to_phase(engine_run_id, Phase.paused)
             return state
 
         @self.app.post("/runs/{engine_run_id}/resume")
-        async def resume(engine_run_id: str):
+        async def resume(engine_run_id: str, body: RunResumeRequest | None = None):
             state = self.states.get(engine_run_id)
             if state is None:
                 return self._error(404, "RUN_NOT_FOUND", "Run not found")
+            self.resumes.append(body)
             if state.phase == Phase.paused:
                 await self.to_phase(engine_run_id, self._paused.pop(engine_run_id))
                 if self._scripted and state.open_gate is None:
@@ -330,14 +340,30 @@ class FakeEngine:
                 self._delivered[engine_id] = response.json()["delivered_seq"]
 
     async def to_phase(
-        self, engine_run_id: str, phase: Phase, *, step_key: str | None = None
+        self,
+        engine_run_id: str,
+        phase: Phase,
+        *,
+        step_key: str | None = None,
+        reason: PauseReason | None = None,
     ) -> None:
         state = self.states[engine_run_id]
         before = state.phase
         state.phase = phase
+        state.pause_reason = reason if phase == Phase.paused else None
         if step_key:
             state.step_key = step_key
-        await self._emit(engine_run_id, "run.phase_changed", payload={"from": before})
+        payload = {"from": before} | ({"reason": reason} if reason else {})
+        await self._emit(engine_run_id, "run.phase_changed", payload=payload)
+
+    async def interrupt(self, engine_run_id: str) -> None:
+        """An engine restart that kept the run: paused with reason `interrupted`."""
+        self._paused[engine_run_id] = self.states[engine_run_id].phase
+        await self.to_phase(engine_run_id, Phase.paused, reason=PauseReason.interrupted)
+
+    def forget(self, engine_run_id: str) -> None:
+        """An engine restart that lost the run: it answers 404."""
+        del self.states[engine_run_id]
 
     async def _llm(self, engine_id: str) -> None:
         state = self.states[engine_id]
@@ -346,32 +372,6 @@ class FakeEngine:
         model = getattr(req.models, role)
         self.llm_calls.append((state.phase, model.model))
         await self.emit_activity(engine_id, f"{self.engine_key}.work", "Completed model task")
-        if self.callback_transport is not None:
-            record = TelemetryRecord(
-                occurred_at=datetime.now(UTC),
-                level="INFO",
-                message="Model call finished",
-                platform_run_id=req.platform_run_id,
-                stage_run_id=req.stage_run_id,
-                engine_run_id=engine_id,
-                phase=state.phase,
-                step_key=state.step_key,
-                llm=dict(
-                    role=role,
-                    provider=model.provider,
-                    model=model.model,
-                    input_tokens=10,
-                    output_tokens=2,
-                    latency_ms=1,
-                    outcome="ok",
-                ),
-            )
-            async with httpx.AsyncClient(transport=self.callback_transport) as client:
-                await client.post(
-                    req.callback_url + "/telemetry",
-                    headers={"X-Service-Key": self.service_key},
-                    json=TelemetryBatch(records=[record]).model_dump(mode="json", by_alias=True),
-                )
 
     async def _script(self, engine_id: str) -> None:
         await self._llm(engine_id)
@@ -418,6 +418,26 @@ class FakeEngine:
         )
         return artifact_id
 
+    @property
+    def selection(self) -> GateSelection | None:
+        """What the review gate offers: the hypotheses of the primary content, as the real
+        hypothesis engine does; None when ``offer_gate_selection`` is off."""
+        return self._selection(None) if self.offer_gate_selection else None
+
+    def _selection(self, ids: list[str] | None) -> GateSelection | None:
+        if self.engine_key != "hypothesis":
+            return None
+        if ids is None:
+            ids = [h["id"] for h in json.loads(self.primary_content).get("hypotheses", [])]
+        if not ids:
+            return None
+        return GateSelection(
+            key="hypothesis_ids",
+            noun_singular="hypothesis",
+            noun_plural="hypotheses",
+            valid_ids=ids,
+        )
+
     async def open_question_gate(
         self, engine_run_id: str, *, step_key: str, options: list[str], default: str
     ) -> Gate:
@@ -431,7 +451,7 @@ class FakeEngine:
             default_option_id=default,
             opened_at=datetime.now(UTC),
         )
-        if self._requests[engine_run_id].interaction_mode in {"auto", "light"}:
+        if self._requests[engine_run_id].interaction_mode == "auto":
             await self.emit_activity(
                 engine_run_id, f"{self.engine_key}.work", "Selected default option", actor="system"
             )
@@ -477,6 +497,7 @@ class FakeEngine:
             step_key="work",
             prompt="Review result",
             artifact_ids=[primary_id],
+            selection=self.selection,
             opened_at=datetime.now(UTC),
         )
         state = self.states[engine_run_id]
@@ -501,9 +522,11 @@ class FakeEngine:
         self.states[engine_run_id].open_gate = None
         self.states[engine_run_id].waiting_input = False
         await self.to_phase(engine_run_id, Phase.published)
-        await self._emit(
-            engine_run_id, "run.published", payload={"artifact_id": self._primary[engine_run_id]}
-        )
+        final = self._selection(self.final_ids)
+        payload = {"artifact_id": self._primary[engine_run_id]}
+        if final is not None:
+            payload["selection"] = final.model_dump(mode="json")
+        await self._emit(engine_run_id, "run.published", payload=payload)
 
     async def fail(self, engine_run_id: str, code: str, message: str) -> None:
         state = self.states[engine_run_id]

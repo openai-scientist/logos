@@ -10,7 +10,7 @@ KINDS = ("charter", "stage_review", "stage_outcome", "failure", "close")
 
 
 def run_mode(run) -> str:
-    return run.interaction_mode or "copilot"
+    return run.interaction_mode or "light"
 
 
 def authority_for(run, kind: str, stage_config=None) -> Authority:
@@ -26,12 +26,7 @@ def authority_for(run, kind: str, stage_config=None) -> Authority:
         # A report: nothing is applied.
         return "pi"
     if kind == "stage_outcome":
-        if mode == "auto":
-            return "pi"
-        if mode == "light":
-            checkpoint = True if stage_config is None else stage_config.checkpoint
-            return "researcher" if checkpoint else "pi"
-        return "researcher"
+        return "pi" if mode == "auto" else "researcher"
     raise ValueError(f"unknown consultation kind: {kind}")
 
 
@@ -41,8 +36,8 @@ def engine_mode(run) -> str:
 
 
 def review_gate_applies(run, gate_kind: str) -> bool:
-    """The deterministic review-gate rule answers `artifact_review` gates in auto and light."""
-    return gate_kind == "artifact_review" and run_mode(run) in {"auto", "light"}
+    """The deterministic review-gate rule answers `artifact_review` gates in auto only."""
+    return gate_kind == "artifact_review" and run_mode(run) == "auto"
 
 
 def escalation_stops(mode: str, reason_code: str) -> bool:

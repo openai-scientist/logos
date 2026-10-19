@@ -1,9 +1,9 @@
 import hashlib
 
 import pytest
+from logos_contract import ArtifactMeta, EventBatch
 from sqlalchemy import select
 
-from management.research.contracts import ArtifactMeta, EventBatch
 from management.research.models import RunArtifact, RunEvent, StageRun
 from tests.helpers.research import lifecycle, open_pipeline
 
@@ -32,7 +32,7 @@ async def send(client, stage, events, **kwargs):
 
 async def upload(client, stage, content=b"{}", version=1, sha=None):
     meta = ArtifactMeta(
-        schema="i2h.hypotheses/v1",
+        schema="hypothesis.hypotheses/v1",
         version=version,
         primary=True,
         filename="result.json",
@@ -55,7 +55,7 @@ async def test_wrong_key_and_other_engine_cannot_write_stage_run(pipeline):
         wrong = await send(client, stage, [event], headers={"X-Service-Key": "wrong"})
         assert wrong.status_code == 401 and set(wrong.json()) == {"code", "message"}
         other = await client.post(
-            path(stage, "exd") + "/events",
+            path(stage, "experiment_design") + "/events",
             json=EventBatch(events=[event]).model_dump(mode="json", by_alias=True),
             headers=KEY,
         )
@@ -85,8 +85,8 @@ async def test_seq_continuous_across_two_stage_runs(pipeline):
     second = StageRun(
         research_run_id=run.id,
         iteration=1,
-        stage_key="experiment_plan",
-        engine_key="exd",
+        stage_key="experiment_design",
+        engine_key="experiment_design",
         status="RUNNING",
     )
     db.add(second)
@@ -117,14 +117,14 @@ async def test_artifact_upload_hash_idempotence_and_download_scope(pipeline):
         assert (await upload(client, stage)).json()["artifact_id"] == artifact_id
         assert (await upload(client, stage, content=b"different")).status_code == 409
         assert (await upload(client, stage, content=b"second", version=2)).status_code == 201
-        url = f"/api/v1/internal/engines/exd/artifacts/{artifact_id}"
+        url = f"/api/v1/internal/engines/experiment_design/artifacts/{artifact_id}"
         assert (await client.get(url, headers=KEY)).status_code == 404
         db.add(
             StageRun(
                 research_run_id=run.id,
                 iteration=1,
-                stage_key="experiment_plan",
-                engine_key="exd",
+                stage_key="experiment_design",
+                engine_key="experiment_design",
                 status="PENDING",
             )
         )

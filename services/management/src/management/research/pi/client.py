@@ -1,12 +1,4 @@
-import asyncio
-from uuid import uuid4
-
-import httpx
-from pydantic import ValidationError
-
-from management.core.engine_settings import EngineSettings
-from management.core.responses import request_id_context, traceparent_context
-from management.research.contracts import (
+from logos_contract import (
     ConsultationAccepted,
     ConsultationRequest,
     ConsultationState,
@@ -14,6 +6,8 @@ from management.research.contracts import (
     is_compatible,
     paths,
 )
+
+from management.core.service_client import ServiceClient
 
 
 class PIError(Exception):
@@ -28,42 +22,17 @@ class PIRejected(PIError):
     """The PI refused the request, or answered with something that is not the contract."""
 
 
-class PIClient:
-    def __init__(
-        self, settings: EngineSettings, *, transport: httpx.AsyncBaseTransport | None = None
-    ):
-        self.settings = settings
-        self.transport = transport
+class PIClient(ServiceClient):
+    label = "PI"
 
-    async def _request(self, method, path, model, **kwargs):
-        headers = {
-            paths.SERVICE_KEY_HEADER: self.settings.service_key.get_secret_value(),
-            paths.REQUEST_ID_HEADER: request_id_context.get() or str(uuid4()),
-            paths.TRACEPARENT_HEADER: traceparent_context.get()
-            or f"00-{uuid4().hex}-{uuid4().hex[:16]}-01",
-        }
-        try:
-            async with (
-                asyncio.timeout(self.settings.timeout_seconds),
-                httpx.AsyncClient(
-                    transport=self.transport,
-                    timeout=self.settings.timeout_seconds,
-                    headers=headers,
-                ) as client,
-            ):
-                response = await client.request(
-                    method, self.settings.base_url.rstrip("/") + path, **kwargs
-                )
-        except (httpx.RequestError, TimeoutError):
-            raise PIUnavailable("PI could not be reached") from None
-        if response.status_code >= 500:
-            raise PIUnavailable("PI is unavailable")
-        if response.status_code >= 400:
-            raise PIRejected(f"PI rejected the request ({response.status_code})")
-        try:
-            return model.model_validate(response.json())
-        except (ValueError, ValidationError):
-            raise PIRejected("PI returned an invalid contract response") from None
+    def _unavailable(self, message):
+        return PIUnavailable(message)
+
+    def _rejected(self, response):
+        return PIRejected(f"PI rejected the request ({response.status_code})")
+
+    def _invalid(self):
+        return PIRejected("PI returned an invalid contract response")
 
     async def capabilities(self) -> PICapabilities:
         caps = await self._request("GET", paths.PI_CAPABILITIES, PICapabilities)

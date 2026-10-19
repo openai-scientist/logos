@@ -1,0 +1,114 @@
+"""The automatic review loop, and how a run ends when its input or evidence is unusable."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from logos_contract import REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE
+from logos_contract.paths import ENGINE_RUNS
+
+from logos_hypothesis import names
+from tests.conftest import params
+from tests.fixtures import FixtureLiterature, FixtureLLM
+from tests.support import choose, open_gate, published
+
+pytestmark = pytest.mark.slow
+
+
+def _blocking(hypothesis_id: str = "H1") -> dict:
+    return {"findings": [{
+        "hypothesis_id": hypothesis_id, "field": "prediction", "severity": "blocking",
+        "category": "baseline", "kind": "fix", "due": "now",
+        "issue": "the comparison condition is missing", "suggestion": "state the baseline",
+    }]}  # fmt: skip
+
+
+def _resolved() -> dict:
+    return {"findings": [], "resolutions": [
+        {"finding_id": "F1-1", "status": "resolved", "reason": "the baseline is now stated"}
+    ]}  # fmt: skip
+
+
+async def _failed(h, run_id) -> dict:
+    state = await h.wait_phase(run_id, "failed", timeout=60)
+    await h.wait_delivered(run_id)
+    return state["failure"]
+
+
+async def test_a_blocking_finding_revises_the_set_once_and_is_reported(make):
+    llm = FixtureLLM(overrides={"hypothesis_review": [_blocking(), _resolved()]})
+    h = await make(llm=llm)
+    run_id = await h.create("auto")
+    await published(h, run_id)
+    reviews = [c for c in llm.calls if c.key == "hypothesis_review"]
+    assert len(reviews) == 2
+    revisions = [c for c in llm.calls if c.key == "hypothesis_gen"]
+    assert len(revisions) == 2 and "the comparison condition is missing" in revisions[1].user
+    assert h.platform.of_type(names.REVIEW_FINDING)
+    # a revision round uploads its diff and response
+    findings = _uploaded(h, REVIEW_FINDINGS)
+    assert [doc["round"] for _, doc in findings] == [1, 2]
+    (_, diff), (_, answer) = _uploaded(h, REVISION_DIFF)[0], _uploaded(h, REVISION_RESPONSE)[0]
+    first, second = (doc["reviewed_artifact_id"] for _, doc in findings)
+    for doc in (diff, answer):
+        assert doc["round"] == 1
+        assert doc["artifact_before"] == first and doc["artifact_after"] == second
+    assert answer["items"] and answer["items"][0]["finding_id"] == "F1-1"
+
+
+async def test_a_topic_that_is_too_short_fails_with_invalid_params(make):
+    h = await make()
+    body = h.create_body("auto", inputs={"params": params(topic="sleep")})
+    response = await h.client.post(ENGINE_RUNS, json=body, headers=h.headers)
+    run_id = response.json()["engine_run_id"]
+    failure = await _failed(h, run_id)
+    assert failure["code"] == "INVALID_PARAMS" and "topic" in failure["message"]
+
+
+async def test_no_literature_fails_the_run_with_a_named_code(make):
+    h = await make(literature=FixtureLiterature(papers=[]))
+    run_id = await h.create("auto")
+    assert (await _failed(h, run_id))["code"] == "NO_LITERATURE"
+
+
+async def test_a_platform_setting_changes_the_run(make):
+    h = await make(min_topic_score=9.0)  # the fixture topic scores 7.3
+    run_id = await h.create("auto")
+    assert (await _failed(h, run_id))["code"] == "TOPIC_BELOW_THRESHOLD"
+
+
+async def test_dropping_every_paper_fails_the_run(make):
+    h = await make()
+    run_id = await h.create("light")
+    gate = await open_gate(h, run_id, "shortlist")
+    shortlist = [ln.split(":")[0] for ln in gate["prompt"].splitlines()[1:] if ": " in ln]
+    await choose(h, run_id, gate, "drop", params={"dropped": shortlist})
+    assert (await _failed(h, run_id))["code"] == "EMPTY_SHORTLIST"
+
+
+def _uploaded(h, schema: str) -> list[tuple[str, dict]]:
+    return [
+        (artifact_id, json.loads(content))
+        for artifact_id, (meta, content) in h.platform.artifacts.items()
+        if meta.schema_id == schema
+    ]
+
+
+async def test_a_review_that_never_passes_still_publishes_the_set(make):
+    h = await make(llm=FixtureLLM(overrides={"hypothesis_review": _blocking()}))
+    run_id = await h.create("auto")
+    await published(h, run_id)  # R1: an exhausted loop continues with the current set
+    meta = next(m for m, _ in h.platform.artifacts.values() if m.primary)
+    assert meta.metadata["review_complete"] is False and meta.metadata["gaps"]
+    # its findings name an uploaded draft and review.completed points at them
+    drafts = {i for i, (m, _) in h.platform.artifacts.items() if m.schema_id == names.HYPOTHESES}
+    findings = _uploaded(h, REVIEW_FINDINGS)
+    assert findings and all(doc["reviewed_artifact_id"] in drafts for _, doc in findings)
+    reviewed = {doc["reviewed_artifact_id"] for _, doc in findings}
+    assert not any(h.platform.artifacts[i][0].primary for i in reviewed)
+    completed = h.platform.of_type("review.completed")
+    assert [e.payload["artifact_id"] for e in completed] == [i for i, _ in findings]
+    assert [e.payload["round"] for e in completed] == [doc["round"] for _, doc in findings]
+    assert not any(e.payload["passed"] for e in completed)
+

@@ -1,0 +1,12 @@
+{
+  "_comment": "Shape copied from the hypothesis.evidence/v1 example in stages/hypothesis/README.md, as built by evidence_document in stages/hypothesis/src/logos_hypothesis/api/contract/artifacts.py.",
+  "schema_version": "hypothesis.evidence/v1",
+  "cards": [
+    {"card_id": "card-p-1", "paper_id": "p-1", "title": "Sleep and grades", "year": 2024, "venue": null,
+     "doi": null, "url": null, "data": "n=300 students", "metrics": "exam score", "findings": "positive link",
+     "limitations": "observational", "hypothesis_ids": ["H1"]},
+    {"card_id": "card-p-2", "paper_id": "p-2", "title": "Sleep deprivation trial", "year": null, "venue": null,
+     "doi": "10.1/x", "url": null, "data": null, "metrics": null, "findings": null,
+     "limitations": null, "hypothesis_ids": ["H1", "H2"]}
+  ]
+}

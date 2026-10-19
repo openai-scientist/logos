@@ -1,0 +1,133 @@
+"""The engine's side of the Platform callback: events, artifact upload, input download."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+from collections.abc import Awaitable, Callable
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+from logos_contract import ArtifactMeta, EventBatch, EventEnvelope
+from logos_contract.paths import CALLBACK_ARTIFACTS, CALLBACK_EVENTS, SERVICE_KEY_HEADER
+
+from .store import sha256
+
+STAGE_CLOSED = "STAGE_CLOSED"
+EVENT_GAP = "EVENT_GAP"
+
+
+class PlatformError(RuntimeError):
+    """The Platform could not be reached or refused a request."""
+
+
+class PlatformClosed(PlatformError):
+    """The Platform closed this stage run: stop delivering and cancel local work."""
+
+
+def media_type(name: str) -> str:
+    guessed, _ = mimetypes.guess_type(name)
+    if name.endswith(".md"):
+        return "text/markdown"
+    return guessed or "application/octet-stream"
+
+
+def _code(response: httpx.Response) -> str | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("code") if isinstance(body, dict) else None
+
+
+class PlatformClient:
+    def __init__(
+        self,
+        callback_url: str,
+        service_key: str,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        attempts: int = 4,
+        base_delay: float = 0.5,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ):
+        self.base = callback_url.rstrip("/")
+        self.attempts = attempts
+        self.base_delay = base_delay
+        self._sleep = sleep
+        self._key = service_key
+        self._client = httpx.AsyncClient(transport=transport, timeout=30)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    def __repr__(self) -> str:
+        return f"PlatformClient({self.base!r})"
+
+    async def _send(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """Retry network errors, 429 and 5xx with backoff; return any other response."""
+        headers = {}
+        if self._same_origin(url):  # the service key goes to the Platform only
+            headers[SERVICE_KEY_HEADER] = self._key
+        failure = "no attempt made"
+        for attempt in range(self.attempts):
+            try:
+                response = await self._client.request(method, url, headers=headers, **kwargs)
+            except httpx.HTTPError as exc:
+                failure = type(exc).__name__
+            else:
+                if response.status_code != 429 and response.status_code < 500:
+                    return response
+                failure = f"HTTP {response.status_code}"
+            if attempt < self.attempts - 1:
+                await self._sleep(self.base_delay * 2**attempt)
+        raise PlatformError(f"Platform request {method} {urlsplit(url).path} failed: {failure}")
+
+    def _same_origin(self, url: str) -> bool:
+        a, b = urlsplit(self.base), urlsplit(url)
+        return (a.scheme, a.netloc) == (b.scheme, b.netloc)
+
+    def _reject(self, path: str, response: httpx.Response) -> PlatformError:
+        code = _code(response)
+        if response.status_code == 409 and code == STAGE_CLOSED:
+            return PlatformClosed("Platform closed the stage run")
+        return PlatformError(f"Platform rejected {path}: HTTP {response.status_code} {code or ''}")
+
+    async def post_events(self, events: list[EventEnvelope]) -> int | None:
+        """Deliver one ordered batch. None when accepted; the Platform's ``delivered_seq`` when
+        it reports a gap (resend after that sequence)."""
+        body = EventBatch(events=events).model_dump(mode="json", by_alias=True)
+        response = await self._send("POST", self.base + CALLBACK_EVENTS, json=body)
+        if response.status_code == 200:
+            return None
+        if response.status_code == 409 and _code(response) == EVENT_GAP:
+            seq = response.json().get("delivered_seq")
+            if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
+                return seq
+        raise self._reject(CALLBACK_EVENTS, response)
+
+    async def push_artifact(self, meta: ArtifactMeta, content: bytes) -> str:
+        meta_json = json.dumps(meta.model_dump(mode="json", by_alias=True))
+        response = await self._send(
+            "POST",
+            self.base + CALLBACK_ARTIFACTS,
+            files={
+                "meta": (None, meta_json, "application/json"),
+                "file": (meta.filename, content, meta.media_type),
+            },
+        )
+        if response.status_code != 201:
+            raise self._reject(CALLBACK_ARTIFACTS, response)
+        try:
+            return str(response.json()["artifact_id"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PlatformError("Platform artifact response has no artifact_id") from exc
+
+    async def download(self, url: str, expected_sha256: str) -> bytes:
+        response = await self._send("GET", urljoin(self.base + "/", url))
+        if response.status_code != 200:
+            raise PlatformError(f"input artifact download failed: HTTP {response.status_code}")
+        if sha256(response.content) != expected_sha256.lower():
+            raise PlatformError("input artifact does not match its sha256")
+        return response.content

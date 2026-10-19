@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from experiment_design.config import JevConfig
-from experiment_design.runtime.jev import JudgeError, Question, TypeSafeJudge
+from logos_experiment_design.config import JevConfig
+from logos_experiment_design.runtime.jev import JudgeError, Question, TypeSafeJudge
 
 
 def questions():

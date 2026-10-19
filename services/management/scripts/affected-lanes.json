@@ -17,8 +17,17 @@
     "integration-research": "tests/integration/research",
     "e2e": "tests/e2e"
   },
+  "src_areas": {
+    "src/management/audit": ["integration-audit"],
+    "src/management/connections": ["unit-connections", "integration-connections"],
+    "src/management/datasets": ["unit-datasets", "integration-datasets"],
+    "src/management/monitoring": ["integration-monitoring"],
+    "src/management/notifications": ["integration-notifications"],
+    "src/management/projects": ["integration-projects"],
+    "src/management/research": ["unit-research", "integration-research"]
+  },
   "shared_prefixes": [
-    "src/", "alembic/", "docker/", ".github/", "scripts/",
+    "alembic/", "docker/", ".github/", "scripts/",
     "tests/helpers/", "tests/fakes/", "docs/contract/"
   ],
   "shared_files": [

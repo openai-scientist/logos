@@ -1,14 +1,14 @@
 from types import SimpleNamespace
 
 import pytest
-
-from management.research.contracts import (
+from logos_contract import (
     Anchor,
     CriticReport,
     Finding,
     Obligation,
     ReviewFindings,
 )
+
 from management.research.pi import obligations as obligations_module
 from management.research.pi.guidance import build_guidance
 from management.research.pi.obligations import apply_checks, carry_forward, guidance_line, load
@@ -16,7 +16,7 @@ from management.research.pi.obligations import apply_checks, carry_forward, guid
 pytestmark = pytest.mark.unit
 
 
-def item(obligation_id="R1", target="experiment_plan", status="open", **fields):
+def item(obligation_id="R1", target="experiment_design", status="open", **fields):
     return Obligation(
         obligation_id=obligation_id,
         source_stage_key="hypothesis",
@@ -115,12 +115,12 @@ async def test_uncontrolled_obligations_of_the_accepted_stage_move_on_with_their
         item("R3", status="open"),
         item("R4", target="reproduction"),
     )
-    stage = SimpleNamespace(stage_key="experiment_plan", id=1)
+    stage = SimpleNamespace(stage_key="experiment_design", id=1, config_snapshot={})
     await carry_forward(FakeDb(), None, run, stage, {}, SimpleNamespace(stage_key="reproduction"))
     state = {o.obligation_id: (o.target_stage_key, o.status, o.note) for o in load(run)}
     assert state == {
         "R1": ("reproduction", "open", "No baseline"),
-        "R2": ("experiment_plan", "controlled", None),
+        "R2": ("experiment_design", "controlled", None),
         "R3": ("reproduction", "open", None),
         "R4": ("reproduction", "open", None),
     }
@@ -128,9 +128,9 @@ async def test_uncontrolled_obligations_of_the_accepted_stage_move_on_with_their
 
 async def test_the_last_stage_leaves_obligations_where_they_are():
     run = run_with(item("R1", status="unresolved", note="n"))
-    stage = SimpleNamespace(stage_key="experiment_plan", id=1)
+    stage = SimpleNamespace(stage_key="experiment_design", id=1, config_snapshot={})
     await carry_forward(FakeDb(), None, run, stage, {}, None)
-    assert load(run)[0].target_stage_key == "experiment_plan"
+    assert load(run)[0].target_stage_key == "experiment_design"
 
 
 def test_the_critic_report_sets_status_locator_note_and_checker():
@@ -146,7 +146,7 @@ def test_the_critic_report_sets_status_locator_note_and_checker():
             ],
         }
     )
-    apply_checks(run, report, "c-1", "experiment_plan")
+    apply_checks(run, report, "c-1", "experiment_design")
     first, second = load(run)
     assert (first.status, first.locator, first.checked_by) == ("controlled", "plan:b", "c-1")
     assert (second.status, second.note, second.checked_by) == ("unresolved", "missing", "c-1")
@@ -164,7 +164,7 @@ async def test_obligation_lines_come_after_the_capped_lines():
         async def scalars(self, query):
             return iter([])
 
-    lines = await build_guidance(Db(), run, "experiment_plan")
+    lines = await build_guidance(Db(), run, "experiment_design")
     risks = [line for line in lines if line.startswith("Known risk")]
     assert risks == lines[-5:] and len(risks) == 5
 
@@ -178,7 +178,7 @@ def test_a_check_applies_only_to_an_obligation_targeted_at_the_reviewed_stage():
             "obligations": [{"obligation_id": "R1", "status": "controlled", "locator": "x"}],
         }
     )
-    apply_checks(run, report, "c-1", "experiment_plan")
+    apply_checks(run, report, "c-1", "experiment_design")
     assert load(run)[0].status == "open" and load(run)[0].checked_by is None
 
 
@@ -191,7 +191,7 @@ def test_controlled_without_a_locator_leaves_the_obligation_unchanged():
             "obligations": [{"obligation_id": "R1", "status": "controlled"}],
         }
     )
-    apply_checks(run, report, "c-1", "experiment_plan")
+    apply_checks(run, report, "c-1", "experiment_design")
     assert load(run)[0].status == "open" and load(run)[0].checked_by is None
 
 
@@ -210,12 +210,23 @@ async def test_an_unresolved_obligation_stays_in_the_guidance():
         async def scalars(self, query):
             return iter([])
 
-    lines = await build_guidance(Db(), run, "experiment_plan")
+    lines = await build_guidance(Db(), run, "experiment_design")
     assert [line[:17] for line in lines if line.startswith("Known risk")] == ["Known risk R1 (fr"]
 
 
-STAGE = SimpleNamespace(stage_key="hypothesis", id=1)
-NEXT = SimpleNamespace(stage_key="experiment_plan")
+STAGE = SimpleNamespace(
+    stage_key="hypothesis",
+    id=1,
+    config_snapshot={
+        "selection": {
+            "key": "hypothesis_ids",
+            "noun_singular": "hypothesis",
+            "noun_plural": "hypotheses",
+            "valid_ids": ["H1", "H2"],
+        }
+    },
+)
+NEXT = SimpleNamespace(stage_key="experiment_design")
 
 
 def summary(run):
@@ -227,34 +238,34 @@ async def test_open_blocking_findings_become_obligations_for_selected_and_whole_
 ):
     with_review(
         monkeypatch,
-        ("F1", "hypothesis:H1", "blocking"),
-        ("F2", "hypothesis:H2", "blocking"),
+        ("F1", "item:H1", "blocking"),
+        ("F2", "item:H2", "blocking"),
         ("F3", "artifact", "blocking"),
-        ("F4", "hypothesis:H1", "major"),
+        ("F4", "hypothesis:H1", "major"),  # the older locator form is still read
     )
     run = run_with()
     await carry_forward(FakeDb(), None, run, STAGE, {"hypothesis_ids": ["H1"]}, NEXT)
-    assert summary(run) == [("F1", "H1", "experiment_plan"), ("F3", None, "experiment_plan")]
+    assert summary(run) == [("F1", "H1", "experiment_design"), ("F3", None, "experiment_design")]
 
 
 async def test_major_findings_that_are_not_fixes_become_obligations(monkeypatch):
     with_review(
         monkeypatch,
-        ("F1", "hypothesis:H1", "major", "needs_evidence"),
-        ("F2", "hypothesis:H1", "major", "fix"),
-        ("F3", "hypothesis:H1", "minor", "needs_evidence"),
+        ("F1", "item:H1", "major", "needs_evidence"),
+        ("F2", "item:H1", "major", "fix"),
+        ("F3", "item:H1", "minor", "needs_evidence"),
         ("F4", "artifact", "major", "needs_evidence"),
     )
     run = run_with()
     await carry_forward(FakeDb(), None, run, STAGE, {"hypothesis_ids": ["H1"]}, NEXT)
-    assert summary(run) == [("F1", "H1", "experiment_plan"), ("F4", None, "experiment_plan")]
+    assert summary(run) == [("F1", "H1", "experiment_design"), ("F4", None, "experiment_design")]
 
 
 async def test_serious_critic_points_become_obligations_without_duplicates():
     run = run_with()
     db = FakeDb(critic_result("serious", "minor", "serious"))
     await carry_forward(db, None, run, STAGE, {}, NEXT)
-    assert summary(run) == [("C1", None, "experiment_plan"), ("C3", None, "experiment_plan")]
+    assert summary(run) == [("C1", None, "experiment_design"), ("C3", None, "experiment_design")]
     assert load(run)[0].text == "[integrity] Point 1"
     assert len({o.obligation_id for o in load(run)}) == 2
 
@@ -286,7 +297,7 @@ async def test_the_points_the_outcome_rejected_do_not_become_obligations():
         FakeDb(critic_result("serious", "serious", "serious"), outcome), None, run, STAGE, {}, NEXT
     )
     # C3 has no answer: the researcher decided over it, so it is carried.
-    assert summary(run) == [("C1", None, "experiment_plan"), ("C3", None, "experiment_plan")]
+    assert summary(run) == [("C1", None, "experiment_design"), ("C3", None, "experiment_design")]
 
 
 async def test_the_last_stage_targets_close():

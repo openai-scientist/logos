@@ -1,5 +1,4 @@
 # Build context: the logos repo root (the uv workspace needs packages/ and the root lock).
-# docker/Dockerfile is the pre-monorepo image; it stays for the old deploy until cutover.
 FROM python:3.12-slim-bookworm AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.11.8 /uv /uvx /bin/
 WORKDIR /app

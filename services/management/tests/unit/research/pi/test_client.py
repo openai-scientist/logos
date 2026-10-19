@@ -1,8 +1,8 @@
 import httpx
 import pytest
+from logos_contract import CONTRACT_VERSION
 
 from management.core.engine_settings import EngineSettings
-from management.research.contracts import CONTRACT_VERSION
 from management.research.pi.client import PIClient, PIRejected, PIUnavailable
 
 pytestmark = pytest.mark.unit
@@ -41,7 +41,7 @@ async def test_capabilities_reject_another_major_version():
 
     with pytest.raises(PIRejected):
         await client(handler).capabilities()
-    assert CONTRACT_VERSION.startswith("1.")
+    assert CONTRACT_VERSION.startswith("2.")
 
 
 @pytest.mark.parametrize("status", [500, 503])

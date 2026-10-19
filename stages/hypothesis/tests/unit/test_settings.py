@@ -1,0 +1,31 @@
+import pytest
+from pydantic import ValidationError
+
+from logos_hypothesis.engine import build_spec
+from logos_hypothesis.kit import Kit
+from logos_hypothesis.settings import HypothesisSettings
+
+
+def test_defaults_are_the_deployed_values() -> None:
+    s = HypothesisSettings()
+    assert (s.min_relevance, s.min_quality, s.min_topic_score) == (0.7, 0.5, 5.0)
+    assert (s.max_shortlist, s.min_hypotheses, s.max_hypotheses, s.debate_rounds) == (20, 3, 6, 1)
+    assert (s.stage_max_retries, s.stage_retry_delay_sec, s.concurrency) == (2, 30.0, 4)
+    assert (s.llm_max_retries, s.llm_retry_base_delay_sec, s.llm_timeout_sec) == (6, 5.0, 120.0)
+    assert s.literature_sources == ["openalex", "semantic_scholar", "arxiv"]
+    assert s.literature_cache is True
+
+
+def test_the_engine_parses_platform_settings_and_rejects_bad_ones() -> None:
+    spec = build_spec(Kit())
+    parsed = spec.parse_settings({"min_relevance": 0.9, "literature_sources": ["arxiv"]})
+    assert parsed.min_relevance == 0.9 and parsed.literature_sources == ["arxiv"]
+    with pytest.raises(ValueError, match="unknown settings"):
+        spec.parse_settings({"min_relevence": 0.9})
+    with pytest.raises(ValueError, match="invalid settings"):
+        spec.parse_settings({"literature_sources": []})
+
+
+def test_a_bad_value_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        HypothesisSettings(prompt_domain="chemistry")

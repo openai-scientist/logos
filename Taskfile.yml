@@ -2,11 +2,13 @@ version: '3'
 
 # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
 vars:
-  PROJECTS: management principal-investigator idea2hypothesis experiment-design
+  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-contract logos-engine
   DIR_management: services/management
-  DIR_principal-investigator: services/principal-investigator
-  DIR_idea2hypothesis: stages/idea2hypothesis
-  DIR_experiment-design: stages/experiment-design
+  DIR_logos-oversight: services/oversight
+  DIR_logos-hypothesis: stages/hypothesis
+  DIR_logos-experiment-design: stages/experiment-design
+  DIR_logos-contract: packages/contract
+  DIR_logos-engine: packages/engine
 
 includes:
   platform:
@@ -27,21 +29,29 @@ tasks:
   ruff:
     desc: Ruff on every project (each file uses its project's ruff config)
     cmds:
-      - uv run ruff check services stages {{if .HAS_PACKAGES}}packages{{end}}
-    vars:
-      HAS_PACKAGES:
-        sh: test -d packages && echo 1 || true
+      - uv run ruff check services stages packages
 
   test:
-    desc: "Tests of one project: task test P=<project> (extra pytest args after --)"
+    desc: "Fast lane of one project (not slow, db or live): task test P=<project> (extra pytest args after --)"
     requires:
       vars: [P]
     vars:
       D:
-        sh: "case {{.P}} in management) echo services/management;; principal-investigator) echo services/principal-investigator;; idea2hypothesis) echo stages/idea2hypothesis;; experiment-design) echo stages/experiment-design;; logos-*) echo packages/${P#logos-};; *) echo stages/{{.P}};; esac"
+        sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
     dir: '{{.D}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n 8 -p no:cacheprovider {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n 8 -p no:cacheprovider -m "not slow and not db and not live" {{.CLI_ARGS}}
+
+  test:all:
+    desc: "Every test of one project, slow and db ones too, never live (db tests skip without their server): task test:all P=<project>"
+    requires:
+      vars: [P]
+    vars:
+      D:
+        sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
+    dir: '{{.D}}'
+    cmds:
+      - uv run --package {{.P}} pytest -q -n 8 -p no:cacheprovider -m "not live" {{.CLI_ARGS}}
 
   verify:fast:
     desc: "lint-imports + ruff + tests of the project you changed: task verify:fast P=<project>"
@@ -53,6 +63,24 @@ tasks:
       - task: test
         vars: {P: '{{.P}}'}
 
+  verify:contract:
+    desc: Contract check after a contract change (import rules, contract package, management re-export, engine contract tests)
+    cmds:
+      - uv run lint-imports
+      - uv run --package logos-contract pytest -q -n 4 -p no:cacheprovider packages/contract/tests
+      - cd services/management && uv run --package management pytest -q -p no:cacheprovider tests/unit/research/contracts
+      - |
+        failed=""
+        for d in stages/experiment-design stages/hypothesis services/oversight; do
+          p=logos-$(basename $d)
+          if [ -d "$d/tests/contract" ]; then
+            (cd "$d" && uv run --package "$p" pytest -q -n 4 -p no:cacheprovider tests/contract) || failed="$failed $p"
+          else
+            echo "skip $p: $d/tests/contract does not exist"
+          fi
+        done
+        if [ -n "$failed" ]; then echo "FAILED contract tests:$failed"; exit 1; fi
+
   verify:full:
     desc: Every project's tests (run it in the background; it is slow). Runs all, fails at the end.
     cmds:
@@ -60,5 +88,5 @@ tasks:
       - task: ruff
       - |
         failed=""
-        for p in {{.PROJECTS}}; do task test P=$p || failed="$failed $p"; done
+        for p in {{.PROJECTS}}; do task test:all P=$p || failed="$failed $p"; done
         if [ -n "$failed" ]; then echo "FAILED projects:$failed"; exit 1; fi

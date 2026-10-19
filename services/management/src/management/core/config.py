@@ -1,4 +1,3 @@
-from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -60,12 +59,6 @@ class Settings(BaseSettings):
     artifact_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
     project_file_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
     avatar_max_upload_bytes: int = Field(default=4_194_304, ge=65_536, le=5_242_880)
-    # Popper is a separate service. Runs cannot start until its base URL is configured.
-    popper_base_url: str | None = None
-    popper_service_key: SecretStr | None = None
-    popper_callback_key: SecretStr | None = None
-    popper_timeout_seconds: float = Field(default=30, ge=1, le=300)
-    # Address Popper uses to call this API back, without the API prefix.
     public_base_url: str = "http://localhost:8080"
     engine_callback_base_url: str | None = None
     engines: dict[str, EngineSettings] = Field(default_factory=dict)
@@ -73,14 +66,6 @@ class Settings(BaseSettings):
     # The AI PI service. Unset: no PI, and the pipeline runs as before.
     pi_service: EngineSettings | None = None
     default_pipeline: str = "default"
-    max_auto_revisions: int = Field(2, ge=0)
-    max_iterations: int = Field(3, ge=1)
-    engine_health_interval_seconds: float = Field(30, gt=0)
-    engine_unreachable_alert_seconds: int = Field(600, ge=1)
-    run_default_budget_usd: Decimal = Field(default=Decimal("5"), gt=0)
-    run_max_budget_usd: Decimal = Field(default=Decimal("20"), gt=0)
-    # Off: runs never stop on USD cost, and engines get a nominal cap of 100x the maximum budget.
-    run_budget_enforced: bool = False
     # Email goes through Resend. Without a key, local and test write each message to the log.
     resend_api_key: SecretStr | None = None
     email_from: str = "AI Research Platform <no-reply@beyond8.io.vn>"
@@ -152,9 +137,6 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "popper_base_url",
-        "popper_service_key",
-        "popper_callback_key",
         "r2_account_id",
         "r2_endpoint_url",
         "r2_bucket",
@@ -206,12 +188,6 @@ class Settings(BaseSettings):
             >= self.monitoring_error_rate_alert_threshold_percent
         ):
             raise ValueError("Monitoring error-rate recovery must be below its alert threshold")
-        if self.run_default_budget_usd > self.run_max_budget_usd:
-            raise ValueError("run_default_budget_usd must not exceed run_max_budget_usd")
-        if self.popper_base_url and not (self.popper_service_key and self.popper_callback_key):
-            raise ValueError(
-                "popper_service_key and popper_callback_key are required with popper_base_url"
-            )
         if self.storage_backend == "r2" and not (
             self.r2_bucket
             and self.r2_access_key_id
@@ -250,9 +226,6 @@ class Settings(BaseSettings):
                 raise ValueError("Production CORS origins must use HTTPS")
             if self.app_url and not self.app_url.startswith("https://"):
                 raise ValueError("Production app_url must use HTTPS")
-            for key in (self.popper_service_key, self.popper_callback_key):
-                if key is not None and len(key.get_secret_value()) < 32:
-                    raise ValueError("Production Popper service keys need at least 32 characters")
         return self
 
     @property

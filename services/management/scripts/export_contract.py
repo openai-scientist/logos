@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from management.research import contracts as c
-from management.research.contracts.events import (
+import logos_contract as c
+from logos_contract.events import (
     EmptyPayload,
     PhaseChanged,
     StepChanged,
@@ -18,7 +18,7 @@ DOCS = Path(__file__).resolve().parents[1] / "docs" / "contract"
 def _models(parent: type[c.ContractModel]) -> dict[str, type[c.ContractModel]]:
     result = {}
     for model in parent.__subclasses__():
-        if model.__module__.startswith("management.research.contracts."):
+        if model.__module__.startswith("logos_contract."):
             result[model.__name__] = model
         result.update(_models(model))
     return result
@@ -30,7 +30,7 @@ DIRECTORIES = ("schema", "examples", "pi/schema", "pi/examples")
 
 def folder(model: type[c.ContractModel]) -> str:
     """The PI contract has its own folder so engines vendor only what they implement."""
-    return "pi/" if model.__module__ == "management.research.contracts.pi" else ""
+    return "pi/" if model.__module__ == "logos_contract.pi" else ""
 
 
 def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -39,13 +39,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
     models = {"stage": model, "review": model | {"model": "review-example"}}
     ref = {
         "artifact_id": "a1",
-        "schema": "i2h.hypotheses/v1",
+        "schema": "hypothesis.hypotheses/v1",
         "version": 1,
         "sha256": "0" * 64,
         "download_url": "http://platform.test/internal/artifacts/a1",
         "primary": True,
     }
-    anchor = {"artifact_id": "a1", "locator": "hypothesis:H1/falsification_criteria"}
+    anchor = {"artifact_id": "a1", "locator": "item:H1/falsification_criteria"}
     finding = {
         "finding_id": "F1-1",
         "anchor": anchor,
@@ -61,6 +61,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "step_key": "work",
         "prompt": "Review result",
         "artifact_ids": ["a1"],
+        "selection": {
+            "key": "hypothesis_ids",
+            "noun_singular": "hypothesis",
+            "noun_plural": "hypotheses",
+            "valid_ids": ["H1", "H2"],
+        },
         "opened_at": now,
     }
     request = {
@@ -71,7 +77,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "interaction_mode": "light",
         "models": models,
         "budget_usd": "10",
-        "callback_url": "http://platform.test/api/v1/internal/engines/i2h/runs/s1",
+        "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
         "inputs": {"params": {"topic": "Compare retrieval methods for research", "domains": []}},
     }
     charter = {
@@ -144,7 +150,9 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "stage_run_id": "s1",
             "iteration": 1,
             "max_iterations": 3,
-            "pipeline": [{"stage_key": "hypothesis", "engine": "i2h", "status": "COMPLETED"}],
+            "pipeline": [
+                {"stage_key": "hypothesis", "engine": "hypothesis", "status": "COMPLETED"}
+            ],
             "budget": {"limit_usd": "10"},
         },
         "allowed": [{"action": "accept", "selection_key": "hypothesis_ids"}],
@@ -161,11 +169,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "obligations": [obligation],
         "critique": critic_report,
         "models": {"lead": model, "critic": model | {"model": "critic-example"}},
+        "settings": {"llm_timeout_seconds": 180, "contact_email": "lab@example.org"},
         "callback_url": "http://platform.test/api/v1/internal/pi/consultations/c1/result",
     }
     activity = {
         "source_seq": 1,
-        "type": "i2h.screen.scored",
+        "type": "hypothesis.screen.scored",
         "class": "activity",
         "phase": "drafting",
         "step_key": "screen",
@@ -173,29 +182,15 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "summary": "Scored one paper",
         "occurred_at": now,
     }
-    llm = {
-        "role": "review",
-        "provider": "openai_compatible",
-        "model": "review-example",
-        "input_tokens": 10,
-        "output_tokens": 2,
-        "latency_ms": 1,
-        "outcome": "ok",
+    delivered = {
+        "artifact_id": "a1",
+        "schema": "hypothesis.hypotheses/v1",
+        "version": 1,
+        "primary": True,
     }
-    telemetry = {
-        "occurred_at": now,
-        "level": "INFO",
-        "message": "Review finished",
-        "platform_run_id": "r1",
-        "stage_run_id": "s1",
-        "engine_run_id": "e1",
-        "phase": "reviewing",
-        "llm": llm,
-    }
-    delivered = {"artifact_id": "a1", "schema": "i2h.hypotheses/v1", "version": 1, "primary": True}
     samples = {
         "Charter": charter,
-        "PipelineStageView": {"stage_key": "hypothesis", "engine": "i2h", "status": None},
+        "PipelineStageView": {"stage_key": "hypothesis", "engine": "hypothesis", "status": None},
         "BudgetView": {"limit_usd": "10"},
         "Situation": consult_request["situation"],
         "AllowedAction": {"action": "accept", "selection_key": "hypothesis_ids"},
@@ -213,6 +208,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "CriticResponse": pi_result["critic_response"][0],
         "DirectiveApplied": pi_result["directives_applied"][0],
         "PIModels": consult_request["models"],
+        "OversightSettings": consult_request["settings"],
         "ConsultationRequest": consult_request,
         "ConsultationAccepted": {"consultation_id": "c1", "created": True},
         "PIDecision": pi_decision,
@@ -271,10 +267,10 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "reason": "Review passed",
             "outcome": "inconclusive",
         },
-        "PipelineFeedback": {"source_stage_key": "experiment_plan", "note": "Revisit baseline"},
+        "PipelineFeedback": {"source_stage_key": "experiment_design", "note": "Revisit baseline"},
         "TokenUsage": {"input_tokens": 10, "output_tokens": 2},
         "RunCost": {"cost_usd": None, "usage": {"stage": {"input_tokens": 10, "output_tokens": 2}}},
-        "PhaseChanged": {"from": None},
+        "PhaseChanged": {"from": "drafting", "reason": "interrupted"},
         "StepChanged": {"from": None},
         "GateClosed": {"gate_id": "g1", "action": "approve", "actor": "user"},
         "ReviewCompleted": {"round": 1, "passed": True, "artifact_id": "review1"},
@@ -295,9 +291,11 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "Inputs": {"artifacts": [ref]},
         "ReviewPolicy": {"max_auto_revisions": 2},
         "RunCreateRequest": request,
+        "RunResumeRequest": {"models": models, "integrations": {}},
         "RunCreateResponse": {"engine_run_id": "e1", "phase": "drafting", "created": True},
         "GateOption": {"option_id": "yes", "label": "Yes"},
         "Gate": gate,
+        "GateSelection": gate["selection"],
         "GateAnswer": {"action": "approve", "actor": "user", "decided_by": "u1"},
         "FailureInfo": {
             "code": "engine_restarted",
@@ -312,15 +310,15 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "open_gate": gate,
         },
         "StepInfo": {"step_key": "work", "label": "Work", "order": 1},
-        "OutputDecl": {"schema": "i2h.hypotheses/v1", "primary": True},
+        "OutputDecl": {"schema": "hypothesis.hypotheses/v1", "primary": True},
         "Capabilities": {
-            "engine_key": "i2h",
+            "engine_key": "hypothesis",
             "engine_version": "example",
             "contract_version": c.CONTRACT_VERSION,
             "stage_keys": ["hypothesis"],
-            "output_schemas": [{"schema": "i2h.hypotheses/v1", "primary": True}],
+            "output_schemas": [{"schema": "hypothesis.hypotheses/v1", "primary": True}],
             "steps": [{"step_key": "work", "label": "Work", "order": 1}],
-            "activity_types": ["i2h.screen.scored"],
+            "activity_types": ["hypothesis.screen.scored"],
             "auto_revision": False,
             "profiles": [{}],
         },
@@ -330,11 +328,8 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "contract_version": c.CONTRACT_VERSION,
             "active_runs": 0,
         },
-        "LlmCall": llm,
-        "TelemetryRecord": telemetry,
-        "TelemetryBatch": {"records": [telemetry]},
         "ArtifactMeta": {
-            "schema": "i2h.hypotheses/v1",
+            "schema": "hypothesis.hypotheses/v1",
             "version": 1,
             "primary": True,
             "filename": "hypotheses.json",

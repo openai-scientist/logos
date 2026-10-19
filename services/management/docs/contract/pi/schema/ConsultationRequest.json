@@ -503,6 +503,17 @@
           "title": "Prompt",
           "type": "string"
         },
+        "selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "step_key": {
           "anyOf": [
             {
@@ -551,12 +562,45 @@
       "title": "GateOption",
       "type": "object"
     },
+    "GateSelection": {
+      "description": "What the researcher may pick at a gate: the Platform checks ids against ``valid_ids`` and\nwords its records with the nouns; it never opens the artifact. ``key`` names the id list in\nthe accept selection (for example ``hypothesis_ids``).",
+      "properties": {
+        "key": {
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "noun_plural": {
+          "minLength": 1,
+          "title": "Noun Plural",
+          "type": "string"
+        },
+        "noun_singular": {
+          "minLength": 1,
+          "title": "Noun Singular",
+          "type": "string"
+        },
+        "valid_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Valid Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "noun_singular",
+        "noun_plural",
+        "valid_ids"
+      ],
+      "title": "GateSelection",
+      "type": "object"
+    },
     "InteractionMode": {
       "enum": [
-        "auto",
         "light",
-        "copilot",
-        "full"
+        "auto"
       ],
       "title": "InteractionMode",
       "type": "string"
@@ -601,10 +645,7 @@
           "type": "string"
         },
         "provider": {
-          "enum": [
-            "openai_compatible",
-            "bedrock"
-          ],
+          "const": "openai_compatible",
           "title": "Provider",
           "type": "string"
         }
@@ -831,6 +872,32 @@
       "title": "ObligationCheck",
       "type": "object"
     },
+    "OversightSettings": {
+      "additionalProperties": false,
+      "description": "Per-request tuning the Platform sends; the service keeps no copy in its environment.",
+      "properties": {
+        "contact_email": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contact Email"
+        },
+        "llm_timeout_seconds": {
+          "default": 180.0,
+          "exclusiveMinimum": 0,
+          "title": "Llm Timeout Seconds",
+          "type": "number"
+        }
+      },
+      "title": "OversightSettings",
+      "type": "object"
+    },
     "PIAction": {
       "enum": [
         "charter",
@@ -865,11 +932,6 @@
     },
     "PipelineStageView": {
       "properties": {
-        "checkpoint": {
-          "default": false,
-          "title": "Checkpoint",
-          "type": "boolean"
-        },
         "engine": {
           "title": "Engine",
           "type": "string"
@@ -1004,7 +1066,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:1.4.0:ConsultationRequest",
+  "$id": "urn:research-contract:2.0.0:ConsultationRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -1110,6 +1172,9 @@
     },
     "profile": {
       "$ref": "#/$defs/ResearchProfile"
+    },
+    "settings": {
+      "$ref": "#/$defs/OversightSettings"
     },
     "situation": {
       "$ref": "#/$defs/Situation"

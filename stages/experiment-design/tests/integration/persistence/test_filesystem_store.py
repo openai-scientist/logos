@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from experiment_design.contracts import WorkflowError
-from experiment_design.persistence import store as persistence_store
-from experiment_design.persistence.store import RunStore
+from logos_experiment_design.contracts import WorkflowError
+from logos_experiment_design.persistence import store as persistence_store
+from logos_experiment_design.persistence.store import RunStore
 
 
 def make_store(tmp_path):
@@ -32,7 +32,7 @@ def test_archive_preserves_usage_responses_and_clears_review(tmp_path):
     store.write(3, "draft_plan.md", "Plan")
     store.complete(3, [(1, "hypothesis.md")], ["draft_plan.md"])
     store.update(
-        llm_tokens=99,
+        jev_calls=99,
         refinements=1,
         plan_stage=3,
         plan_name="draft_plan.md",
@@ -44,7 +44,7 @@ def test_archive_preserves_usage_responses_and_clears_review(tmp_path):
     store.archive_from(3)
     loaded = RunStore(store.path)
     assert loaded.state.attempt == 2 and loaded.state.stage == 3
-    assert loaded.state.llm_tokens == 99 and loaded.state.refinements == 1
+    assert loaded.state.jev_calls == 99 and loaded.state.refinements == 1
     assert loaded.state.plan_hash is None and not loaded.state.review_complete
     assert loaded.state.approval == "pending"
     assert (store.path / "attempts/1/stage-03/draft_plan.md").read_text() == "Plan"
@@ -96,12 +96,12 @@ def test_manifest_cannot_authorize_unlisted_dependency(tmp_path):
 
 
 def test_archive_crash_recovers_correct_stage_and_attempt(tmp_path, monkeypatch):
-    import experiment_design.persistence.store as module
+    import logos_experiment_design.persistence.store as module
 
     store = make_store(tmp_path)
     store.write(3, "draft_plan.md", "Plan")
     store.write(4, "review.md", "Review")
-    store.update(llm_tokens=123, jev_calls=4)
+    store.update(jev_calls=4)
     replace = module.os.replace
 
     def crash(source, target):
@@ -115,7 +115,7 @@ def test_archive_crash_recovers_correct_stage_and_attempt(tmp_path, monkeypatch)
     monkeypatch.setattr(module.os, "replace", replace)
     recovered = RunStore(store.path)
     assert recovered.state.stage == 3 and recovered.state.attempt == 2
-    assert recovered.state.llm_tokens == 123 and recovered.state.jev_calls == 4
+    assert recovered.state.jev_calls == 4
     assert (store.path / "attempts/1/stage-03/draft_plan.md").is_file()
     assert (store.path / "attempts/1/stage-04/review.md").is_file()
     assert not (store.path / "archive-pending.json").exists()
@@ -147,7 +147,7 @@ def test_duplicate_run_directory_is_rejected(tmp_path, monkeypatch):
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
-    import experiment_design.persistence.store as module
+    import logos_experiment_design.persistence.store as module
 
     monkeypatch.setattr(module.uuid, "uuid4", lambda: SimpleNamespace(hex="12345678abcdef"))
     monkeypatch.setattr(
@@ -195,7 +195,7 @@ def test_source_index_tamper_cannot_omit_additional_input(tmp_path):
 
 
 def test_constructor_cannot_recover_an_active_archive(tmp_path, monkeypatch):
-    import experiment_design.persistence.store as module
+    import logos_experiment_design.persistence.store as module
 
     store = make_store(tmp_path)
     store.write(3, "draft_plan.md", "Plan")
@@ -257,8 +257,8 @@ def test_atomic_write_retries_transient_permission_error(tmp_path, monkeypatch):
             raise PermissionError("held by reader")
         real(source, target)
 
-    monkeypatch.setattr("experiment_design.persistence.store.os.replace", flaky)
-    monkeypatch.setattr("experiment_design.persistence.store.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_experiment_design.persistence.store.os.replace", flaky)
+    monkeypatch.setattr("logos_experiment_design.persistence.store.time.sleep", lambda _: None)
     store = make_store(tmp_path)
     store.update(stage=2)
     assert store.path.joinpath("checkpoint.json").is_file()
@@ -271,8 +271,8 @@ def test_atomic_write_reports_persistent_permission_error(tmp_path, monkeypatch)
     def locked(source, target):
         raise PermissionError("held by reader")
 
-    monkeypatch.setattr("experiment_design.persistence.store.os.replace", locked)
-    monkeypatch.setattr("experiment_design.persistence.store.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_experiment_design.persistence.store.os.replace", locked)
+    monkeypatch.setattr("logos_experiment_design.persistence.store.time.sleep", lambda _: None)
     with pytest.raises(WorkflowError, match="checkpoint.json"):
         store.update(stage=2)
     assert not list(store.path.glob(".*.tmp"))

@@ -77,8 +77,10 @@ async def sync_run_status(db, run, *, stage=None) -> None:
         stage.open_gate = None
         stage.waiting_input = False
     if stage.status in {"PENDING", "RUNNING"}:
-        if stage.phase == "paused":
-            run.status = "budget_exceeded" if run.status == "budget_exceeded" else "paused"
+        if run.status == "budget_exceeded":
+            pass  # only a budget top-up (P1) moves the run on
+        elif stage.phase == "paused":
+            run.status = "paused"
         else:
             run.status = "awaiting_review" if stage.open_gate else "running"
     elif stage.status == "COMPLETED":

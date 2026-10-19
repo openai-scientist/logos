@@ -1,9 +1,9 @@
 from uuid import UUID
 
 import pytest
+from logos_contract import GateAnswer
 from sqlalchemy import select
 
-from management.research.contracts import GateAnswer
 from management.research.models import ResearchRun, RunEvent, StageDecision, StageRun
 from management.research.orchestrator import (
     accept_stage,
@@ -82,12 +82,12 @@ async def begin(client, session, project):
     return response.json()["data"]
 
 
-async def exd_completed(client, session, project):
+async def experiment_design_completed(client, session, project):
     """Hypothesis accepted, experiment plan approved and left COMPLETED."""
     run = await begin(client, session, project)
     await approve_and_accept(client, session, project, run)
     stage = await current(client, project, run)
-    assert stage["stage_key"] == "experiment_plan"
+    assert stage["stage_key"] == "experiment_design"
     gate = stage["open_gate"]["gate_id"]
     base = run_url(project, run, f"/stages/{stage['stage_run_id']}")
     approved = await client.post(
@@ -104,7 +104,7 @@ async def statuses(client, project, run):
 
 async def test_send_back_creates_iteration_2(api):
     harness, client, session, project, fakes = api
-    run, exd, base = await exd_completed(client, session, project)
+    run, experiment_design, base = await experiment_design_completed(client, session, project)
 
     response = await client.post(
         f"{base}/send-back",
@@ -115,15 +115,15 @@ async def test_send_back_creates_iteration_2(api):
     assert response.json()["data"]["status"] == "SUPERSEDED"
     assert await statuses(client, project, run) == [
         ("hypothesis", 1, "SUPERSEDED"),
-        ("experiment_plan", 1, "SUPERSEDED"),
+        ("experiment_design", 1, "SUPERSEDED"),
         ("hypothesis", 2, "RUNNING"),
     ]
     assert (await client.get(run_url(project, run))).json()["data"]["status"] == "awaiting_review"
 
-    request = fakes["i2h"].requests[1]
+    request = fakes["hypothesis"].requests[1]
     assert request.iteration == 2
     assert [(f.source_stage_key, f.note) for f in request.inputs.feedback] == [
-        ("experiment_plan", "Too broad")
+        ("experiment_design", "Too broad")
     ]
     assert len(request.inputs.history) == 1 and request.inputs.history[0].primary
     assert request.inputs.params["topic"] == "Compare two retrieval methods"
@@ -139,39 +139,42 @@ async def test_send_back_creates_iteration_2(api):
         assert "iteration.started" in types
 
     await approve_and_accept(client, session, project, run)
-    assert len(fakes["exd"].requests) == 2 and fakes["exd"].requests[1].iteration == 2
-    assert (await current(client, project, run))["stage_key"] == "experiment_plan"
+    assert (
+        len(fakes["experiment_design"].requests) == 2
+        and fakes["experiment_design"].requests[1].iteration == 2
+    )
+    assert (await current(client, project, run))["stage_key"] == "experiment_design"
 
 
 async def test_send_back_reuses_prior_run_when_engine_declares_it(api):
     _, client, session, project, fakes = api
-    fakes["i2h"].capabilities.reuses_prior_run = True
-    run, _, base = await exd_completed(client, session, project)
-    first_engine_run = next(iter(fakes["i2h"].states))
+    fakes["hypothesis"].capabilities.reuses_prior_run = True
+    run, _, base = await experiment_design_completed(client, session, project)
+    first_engine_run = next(iter(fakes["hypothesis"].states))
     sent = await client.post(
         f"{base}/send-back",
         json={"target_stage_key": "hypothesis", "note": "again"},
         headers=csrf(session),
     )
     assert sent.status_code == 200, sent.text
-    assert fakes["i2h"].requests[1].inputs.prior_engine_run_id == first_engine_run
+    assert fakes["hypothesis"].requests[1].inputs.prior_engine_run_id == first_engine_run
 
 
 async def test_refine_same_stage(api):
     harness, client, session, project, fakes = api
-    run, exd, base = await exd_completed(client, session, project)
+    run, experiment_design, base = await experiment_design_completed(client, session, project)
     response = await client.post(
         f"{base}/send-back",
-        json={"target_stage_key": "experiment_plan", "note": "Add a control"},
+        json={"target_stage_key": "experiment_design", "note": "Add a control"},
         headers=csrf(session),
     )
     assert response.status_code == 200, response.text
     assert await statuses(client, project, run) == [
         ("hypothesis", 1, "ACCEPTED"),
-        ("experiment_plan", 1, "SUPERSEDED"),
-        ("experiment_plan", 2, "RUNNING"),
+        ("experiment_design", 1, "SUPERSEDED"),
+        ("experiment_design", 2, "RUNNING"),
     ]
-    first, second = fakes["exd"].requests
+    first, second = fakes["experiment_design"].requests
     assert second.inputs.artifacts == first.inputs.artifacts
     assert second.inputs.decisions.selection == {"hypothesis_ids": ["H1"]}
     assert second.inputs.feedback[0].note == "Add a control"
@@ -180,7 +183,7 @@ async def test_refine_same_stage(api):
 
 async def test_undeclared_edge_rejected(api):
     _, client, session, project, _ = api
-    run, _, base = await exd_completed(client, session, project)
+    run, _, base = await experiment_design_completed(client, session, project)
     response = await client.post(
         f"{base}/send-back",
         json={"target_stage_key": "nowhere", "note": "x"},
@@ -206,7 +209,7 @@ async def test_send_back_needs_completed_stage(api):
 
 async def test_max_iterations_rejected(api_one_iteration):
     _, client, session, project, _ = api_one_iteration
-    run, _, base = await exd_completed(client, session, project)
+    run, _, base = await experiment_design_completed(client, session, project)
     response = await client.post(
         f"{base}/send-back",
         json={"target_stage_key": "hypothesis", "note": "x"},
@@ -223,7 +226,7 @@ async def test_rerun_after_failed(api):
     async with harness.factory() as db:
         row = await db.get(StageRun, UUID(stage["stage_run_id"]))
         engine_run_id = row.engine_run_id
-    await fakes["i2h"].fail(engine_run_id, "internal_error", "Failed")
+    await fakes["hypothesis"].fail(engine_run_id, "internal_error", "Failed")
     assert (await current(client, project, run))["status"] == "FAILED"
 
     response = await client.post(
@@ -236,7 +239,7 @@ async def test_rerun_after_failed(api):
         ("hypothesis", 1, "FAILED"),
         ("hypothesis", 1, "RUNNING"),
     ]
-    first, second = fakes["i2h"].requests
+    first, second = fakes["hypothesis"].requests
     assert second.inputs == first.inputs and second.iteration == first.iteration
     data = (await client.get(run_url(project, run))).json()["data"]
     assert data["status"] == "awaiting_review"
@@ -274,7 +277,7 @@ async def test_stop_cancels_engine(api):
     assert response.status_code == 200, response.text
     assert (await current(client, project, run))["status"] == "STOPPED"
     assert (await client.get(run_url(project, run))).json()["data"]["status"] == "stopped"
-    assert all(state.phase == "cancelled" for state in fakes["i2h"].states.values())
+    assert all(state.phase == "cancelled" for state in fakes["hypothesis"].states.values())
     async with harness.factory() as db:
         decision = await db.scalar(select(StageDecision).where(StageDecision.action == "stop"))
         assert decision.reason == "enough"
@@ -303,7 +306,7 @@ async def test_pi_actor_recorded(api):
         await db.commit()
         assert decision.actor == "pi" and decision.decided_by_user_id is None
         assert decision.reason == "Findings are minor" and decision.status == "applied"
-        sent = next(iter(fakes["i2h"]._answers.values()))
+        sent = next(iter(fakes["hypothesis"]._answers.values()))
         assert sent.actor == "system" and sent.decided_by == "pi:c-1"
 
     async with harness.factory() as db:
@@ -321,33 +324,35 @@ async def test_pi_actor_recorded(api):
             decided_by="pi:c-2",
         )
         await db.commit()
-    request = fakes["exd"].requests[0]
+    request = fakes["experiment_design"].requests[0]
     assert request.inputs.decisions.actor == "system"
     assert request.inputs.decisions.decided_by == "pi:c-2"
     assert request.inputs.decisions.note == "handoff"
 
     async with harness.factory() as db:
-        exd = await db.scalar(select(StageRun).where(StageRun.stage_key == "experiment_plan"))
-        gate = exd.open_gate["gate_id"]
+        experiment_design = await db.scalar(
+            select(StageRun).where(StageRun.stage_key == "experiment_design")
+        )
+        gate = experiment_design.open_gate["gate_id"]
         await answer_stage_gate(
             db,
             state,
-            exd,
+            experiment_design,
             GateAnswer(action="approve", actor="user"),
             actor="pi",
             user_id=None,
         )
         await db.commit()
-        exd = await db.get(StageRun, exd.id, populate_existing=True)
-        assert exd.status == "COMPLETED"
-        sent = fakes["exd"]._answers[(exd.engine_run_id, gate)]
+        experiment_design = await db.get(StageRun, experiment_design.id, populate_existing=True)
+        assert experiment_design.status == "COMPLETED"
+        sent = fakes["experiment_design"]._answers[(experiment_design.engine_run_id, gate)]
         assert sent.actor == "system" and sent.decided_by == "pi"
 
         sent_back = await send_back(
             db,
             state,
-            exd,
-            target_stage_key="experiment_plan",
+            experiment_design,
+            target_stage_key="experiment_design",
             note="refine",
             artifact_ids=[],
             actor="pi",
@@ -360,7 +365,7 @@ async def test_pi_actor_recorded(api):
         assert sent_back.action == "send_back" and sent_back.reason == "Needs control"
 
         newest = await db.scalar(select(StageRun).where(StageRun.iteration == 2))
-        assert newest.stage_key == "experiment_plan"
+        assert newest.stage_key == "experiment_design"
         await stop_research_run(
             db,
             state,

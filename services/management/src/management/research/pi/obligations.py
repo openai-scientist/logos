@@ -8,14 +8,13 @@ the open ones.
 
 import logging
 
-from sqlalchemy import select
-
-from management.research.contracts import (
-    SELECTION_HYPOTHESIS_IDS,
+from logos_contract import (
     CriticReport,
     FindingKind,
     Obligation,
 )
+from sqlalchemy import select
+
 from management.research.models import PiConsultation
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
 
@@ -108,7 +107,8 @@ async def carry_forward(db, app_state, run, stage_run, selection, next_config) -
             if item.target_stage_key == stage_run.stage_key and item.status != "controlled":
                 item.target_stage_key, item.status = next_config.stage_key, "open"
     target = next_config.stage_key if next_config is not None else CLOSE_TARGET
-    chosen = set(selection.get(SELECTION_HYPOTHESIS_IDS) or [])
+    offered = stage_run.config_snapshot.get("selection")
+    chosen = set(selection.get(offered["key"]) or []) if offered else set()
     try:
         review = await latest_review(db, app_state, stage_run)
     except ReviewUnreadable:

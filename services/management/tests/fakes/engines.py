@@ -1,9 +1,9 @@
 from uuid import UUID
 
 import httpx
+from logos_contract import CONTRACT_VERSION, RunCreateRequest
 
 from management.core.engine_settings import EngineSettings
-from management.research.contracts import CONTRACT_VERSION, RunCreateRequest
 from management.research.engines.registry import EngineRegistry
 from tests.fakes.fake_engine import FakeEngine
 
@@ -35,12 +35,16 @@ def engine_overrides():
     return dict(
         engines={
             key: {"base_url": f"http://{key}.test", "service_key": "test-service-key"}
-            for key in ("i2h", "exd")
+            for key in ("hypothesis", "experiment_design")
         },
         pipelines={
             "default": [
-                {"stage_key": "hypothesis", "engine": "i2h"},
-                {"stage_key": "experiment_plan", "engine": "exd", "loop_back_to": ["hypothesis"]},
+                {"stage_key": "hypothesis", "engine": "hypothesis"},
+                {
+                    "stage_key": "experiment_design",
+                    "engine": "experiment_design",
+                    "loop_back_to": ["hypothesis"],
+                },
             ]
         },
     )
@@ -77,17 +81,17 @@ def install_fake_engines(harness):
     from management.research.engines.client import EngineClient
 
     fakes = {
-        "i2h": FakeEngine(
-            engine_key="i2h",
-            output_schema="i2h.hypotheses/v1",
+        "hypothesis": FakeEngine(
+            engine_key="hypothesis",
+            output_schema="hypothesis.hypotheses/v1",
             auto_revision=False,
             callback_transport=harness.transport,
         ),
-        "exd": FakeEngine(
-            engine_key="exd",
-            stage_keys=["experiment_plan"],
-            input_schemas=["i2h.hypotheses/v1"],
-            output_schema="exd.exp_plan/v1",
+        "experiment_design": FakeEngine(
+            engine_key="experiment_design",
+            stage_keys=["experiment_design"],
+            input_schemas=["hypothesis.hypotheses/v1"],
+            output_schema="experiment_design.exp_plan/v1",
             callback_transport=harness.transport,
         ),
     }

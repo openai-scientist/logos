@@ -66,7 +66,7 @@ class ResearchRun(Base):
             name="ck_research_runs_status",
         ),
         CheckConstraint(
-            "interaction_mode IS NULL OR interaction_mode IN ('auto','light','copilot','full')",
+            "interaction_mode IS NULL OR interaction_mode IN ('auto','light')",
             name="ck_research_runs_interaction_mode",
         ),
         CheckConstraint(
@@ -99,7 +99,7 @@ class ResearchRun(Base):
     # Topic-to-hypothesis additions
     topic: Mapped[str | None] = mapped_column(Text, nullable=True)
     domains: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
-    review_mode: Mapped[str | None] = mapped_column(String(20), nullable=True, default="copilot")
+    review_mode: Mapped[str | None] = mapped_column(String(20), nullable=True, default="light")
     last_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_source_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pipeline_key: Mapped[str | None] = mapped_column(String(100))
@@ -451,7 +451,7 @@ def active_run_filter():
 class ModelProfile(Base):
     __tablename__ = "model_profiles"
     __table_args__ = (
-        CheckConstraint("role IN ('stage','review','critic')", name="ck_model_profiles_role"),
+        CheckConstraint("role IN ('stage','review')", name="ck_model_profiles_role"),
         CheckConstraint("scope = 'global'", name="ck_model_profiles_scope"),
         UniqueConstraint("role", "scope", name="uq_model_profiles_role_scope"),
     )
@@ -479,6 +479,39 @@ class IntegrationSecret(Base):
     __tablename__ = "integration_secrets"
     name: Mapped[str] = mapped_column(String(100), primary_key=True)
     value_encrypted: Mapped[str] = mapped_column(Text)
+    updated_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class EngineSettingsRow(Base):
+    """The admin's overrides of one engine's settings. Defaults live in the engine."""
+
+    __tablename__ = "engine_settings"
+    engine_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    values: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    updated_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class PlatformSettingsRow(Base):
+    """The single row of Platform behaviour settings, as the JSON of `PlatformSettings`."""
+
+    __tablename__ = "platform_settings"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_platform_settings_single_row"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    values: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     updated_by_user_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )

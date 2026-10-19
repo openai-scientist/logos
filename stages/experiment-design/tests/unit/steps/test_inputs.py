@@ -1,0 +1,131 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from logos_contract import (
+    HYPOTHESIS_HYPOTHESES,
+    REVIEW_FINDINGS,
+    SELECTION_HYPOTHESIS_IDS,
+    ArtifactRef,
+    Decisions,
+)
+from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
+from logos_engine import InputFile, StepError
+
+from logos_experiment_design.inputs import write_hypotheses
+
+
+def _ref(schema, artifact_id="a1"):
+    return ArtifactRef.model_validate(
+        {
+            "artifact_id": artifact_id,
+            "schema": schema,
+            "version": 1,
+            "sha256": "0" * 64,
+            "download_url": "http://x/" + artifact_id,
+        }
+    )
+
+
+def _ctx(tmp_path, documents, *, params=None, decisions=None):
+    inputs = []
+    for n, (schema, body) in enumerate(documents):
+        path = tmp_path / f"in{n}.json"
+        path.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
+        inputs.append(InputFile(_ref(schema, f"a{n}"), path))
+    request = SimpleNamespace(inputs=SimpleNamespace(decisions=decisions))
+    return SimpleNamespace(inputs=inputs, params=params or {}, request=request)
+
+
+HYPOTHESES = {
+    "hypotheses": [
+        {"id": "H1", "statement": "First", "evidence_refs": ["c1"], "predictions": ["p1", "p2"]},
+        {"id": "H2", "statement": "Second"},
+    ]
+}
+EVIDENCE = {
+    "cards": [
+        {"card_id": "c1", "title": "A paper", "year": 2024, "data": "ImageNet", "findings": "up"}
+    ]
+}
+
+
+def test_renders_hypotheses_with_their_cited_evidence(tmp_path):
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (HYPOTHESIS_EVIDENCE, EVIDENCE)])
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    assert text.startswith("# Hypotheses\n\n## H1: First")
+    assert "- **predictions:** \n  - p1\n  - p2" in text
+    assert "### Evidence\n\n- A paper (2024)\n  - Data: ImageNet" in text
+    assert "## H2: Second" in text
+
+
+def test_selection_keeps_only_the_chosen_hypotheses(tmp_path):
+    decisions = Decisions(actor="user", selection={SELECTION_HYPOTHESIS_IDS: ["H2"]})
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], decisions=decisions)
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    assert "## H2: Second" in text and "H1" not in text
+
+
+def test_unknown_selection_and_malformed_document_are_validation_errors(tmp_path):
+    decisions = Decisions(actor="user", selection={SELECTION_HYPOTHESIS_IDS: ["H9"]})
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], decisions=decisions)
+    with pytest.raises(StepError) as unknown:
+        write_hypotheses(ctx, tmp_path / "out")
+    assert unknown.value.code == "VALIDATION_ERROR"
+    for body in ({"hypotheses": []}, {"hypotheses": [{"id": "H1"}]}, "not json"):
+        ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, body)])
+        with pytest.raises(StepError) as bad:
+            write_hypotheses(ctx, tmp_path / "out")
+        assert bad.value.code == "VALIDATION_ERROR"
+    with pytest.raises(StepError):
+        write_hypotheses(_ctx(tmp_path, []), tmp_path / "out")
+
+
+def test_an_invalid_evidence_document_is_skipped_not_fatal(tmp_path):
+    ctx = _ctx(
+        tmp_path,
+        [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (HYPOTHESIS_EVIDENCE, {"cards": [{"x": 1}]})],
+    )
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    assert "## H1: First" in text and "### Evidence" not in text
+
+
+def test_guidance_and_known_issues_are_appended(tmp_path):
+    report = {
+        "round": 1,
+        "reviewed_artifact_id": "a0",
+        "reviewer_model": "m",
+        "passed": False,
+        "findings": [
+            {
+                "finding_id": "F1",
+                "author": "reviewer",
+                "anchor": {"locator": "item:H1"},
+                "severity": "blocking",
+                "category": "other",
+                "kind": "fix",
+                "issue": "Not falsifiable",
+            },
+            {
+                "finding_id": "F2",
+                "author": "reviewer",
+                "anchor": {"locator": "hypothesis:H2"},
+                "severity": "minor",
+                "category": "other",
+                "kind": "fix",
+                "issue": "Wording",
+            },
+        ],
+    }
+    ctx = _ctx(
+        tmp_path,
+        [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (REVIEW_FINDINGS, report)],
+        params={"guidance": ["Use two seeds"]},
+    )
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    assert "## Known issues from hypothesis review" in text
+    assert "[F1] (blocking) item:H1: Not falsifiable" in text and "F2" not in text
+    assert text.endswith("## Research lead brief\n\n- Use two seeds\n")
+    bad = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={"guidance": "no"})
+    with pytest.raises(StepError):
+        write_hypotheses(bad, tmp_path / "out2")

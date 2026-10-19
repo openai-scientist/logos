@@ -1,7 +1,7 @@
 {
   "anchor": {
     "artifact_id": "a1",
-    "locator": "hypothesis:H1/falsification_criteria"
+    "locator": "item:H1/falsification_criteria"
   },
   "author": "researcher",
   "category": "baseline",

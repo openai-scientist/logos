@@ -2,13 +2,13 @@
 
 import pytest
 
-from experiment_design.agents.tools import run_specialist
-from experiment_design.config import RunConfig
-from experiment_design.contracts import CalculationRequest, Profile
-from experiment_design.packs import load_pack
-from experiment_design.science.registry import calculate
-from tests.integration.review.test_markdown_workflow import store_for
+from logos_experiment_design.agents.tools import run_specialist
+from logos_experiment_design.config import RunConfig
+from logos_experiment_design.contracts import CalculationRequest, Profile
+from logos_experiment_design.packs import load_pack
+from logos_experiment_design.science.registry import calculate
 from tests.support.providers import ToolProvider
+from tests.support.stores import store_for
 from tests.unit.science.test_calculations import request as legacy_request
 
 

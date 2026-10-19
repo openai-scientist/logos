@@ -1,6 +1,6 @@
 import pytest
+from logos_contract import Anchor, Finding, ReviewFindings
 
-from management.research.contracts import Anchor, Finding, ReviewFindings
 from management.research.pi.review_gate import MAX_RULE_REVISIONS, comment_findings
 
 pytestmark = pytest.mark.unit
@@ -10,7 +10,7 @@ def review(*severities, round=1, kinds=None):
     findings = [
         Finding(
             finding_id=f"F1-{n}",
-            anchor=Anchor(locator="hypothesis:H1"),
+            anchor=Anchor(locator="item:H1"),
             severity=severity,
             kind=(kinds or {}).get(n, "fix"),
             issue="Issue",

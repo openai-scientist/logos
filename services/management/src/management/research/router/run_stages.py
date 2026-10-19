@@ -3,6 +3,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
+from logos_contract import Finding, GateAnswer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +21,6 @@ from management.core.sessions import (
     require_active_principal,
 )
 from management.db.session import get_db
-from management.research.contracts import Finding, GateAnswer
 from management.research.models import StageDecision, StageRun
 from management.research.orchestrator import (
     accept_stage,
@@ -208,7 +208,7 @@ async def accept(
     stage = await _stage(db, run, stage_run_id, lock=True)
     if stage.status != "COMPLETED":
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage is not completed")
-    await validate_selection(db, request.app.state, stage, body.selection)
+    validate_selection(stage, body.selection)
     next_stage = await accept_stage(
         db,
         request.app.state,

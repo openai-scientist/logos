@@ -20,7 +20,7 @@ async def test_terminal_event_closes_stage_without_phase_changed(
     async with open_pipeline_api(tmp_path) as state:
         _, client, _, project, run, _ = state
         stage_id = run["current_stage"]["stage_run_id"]
-        callback = f"/api/v1/internal/engines/i2h/runs/{stage_id}"
+        callback = f"/api/v1/internal/engines/hypothesis/runs/{stage_id}"
         headers = {"X-Service-Key": "test-service-key"}
         payload = {}
         if kind == "run.published":
@@ -31,7 +31,7 @@ async def test_terminal_event_closes_stage_without_phase_changed(
                 data={
                     "meta": json.dumps(
                         {
-                            "schema": "i2h.hypotheses/v1",
+                            "schema": "hypothesis.hypotheses/v1",
                             "version": 1,
                             "primary": True,
                             "filename": "hypotheses.json",

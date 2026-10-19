@@ -1,49 +1,61 @@
 from pathlib import Path
 
 import pytest
+from logos_engine import UsageMeter
+from logos_engine.runtime import Settings, SettingsError
 
-from experiment_design.config import ConfigError, RunConfig, load_config
-
-
-def test_example_config_loads(monkeypatch):
-    monkeypatch.setenv("EXD_LLM_API_KEY", "test-key")
-    cfg = load_config(Path("exd.example.yaml"))
-    assert cfg.run.llm_tokens == 1_000_000
-    assert cfg.runs_root == Path("runs")
-    assert cfg.run.task_max_turns == 12
-    assert cfg.run.task_max_tokens == 120_000
-    assert RunConfig().model_dump() == cfg.run.model_dump()
-    assert cfg.llm.max_tokens == 4096
+from logos_experiment_design.config import ExperimentDesignSettings, RunConfig
+from logos_experiment_design.engine import build_spec
 
 
-def test_load_config_missing_key_env(monkeypatch, tmp_path):
-    monkeypatch.delenv("EXD_LLM_API_KEY", raising=False)
-    path = tmp_path / "config.yaml"
-    path.write_text("llm:\n  base_url: https://example.test\n  model: test\n")
-    with pytest.raises(ConfigError, match="EXD_LLM_API_KEY"):
-        load_config(path)
+def test_defaults_match_run_config():
+    settings = ExperimentDesignSettings()
+    run = RunConfig()
+    assert (settings.jev_max_calls, settings.task_max_turns) == (
+        run.jev_max_calls,
+        run.task_max_turns,
+    )
+    assert settings.task_max_tokens == run.task_max_tokens
+    assert settings.jev_model is None and settings.retry_base_delay == 2.0
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        "llm:\n  base_url: https://example.test\n  model: test\n  api_key: literal-secret-123\n",
-        "llm: [literal-secret-123\n",
-        "llm:\n  base_url: https://example.test\n  model: test\nstore: literal-secret-123\n",
-    ],
-)
-def test_bad_configuration_diagnostics_do_not_expose_values(tmp_path, payload):
-    path = tmp_path / "config.yaml"
-    path.write_text(payload)
-    with pytest.raises(ConfigError) as exc:
-        load_config(path, require_provider_keys=False)
-    assert "literal-secret-123" not in str(exc.value)
+def test_engine_spec_merges_the_settings_with_the_token_cap():
+    spec = build_spec(Path("runs"))
+    parsed = spec.parse_settings({"jev_max_calls": 3, "llm_token_cap": 777})
+    assert (parsed.jev_max_calls, parsed.llm_token_cap) == (3, 777)
+    assert parsed.task_max_turns == 12 and parsed.task_max_tokens == 120_000
+
+
+@pytest.mark.parametrize("field", ["jev_max_calls", "task_max_turns", "task_max_tokens"])
+def test_invalid_settings_rejected(field):
+    with pytest.raises(ValueError):
+        ExperimentDesignSettings(**{field: 0})
+
+
+def test_env_settings_are_infra_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("EXPERIMENT_DESIGN_SERVICE_KEY", "service-key")
+    monkeypatch.setenv("EXPERIMENT_DESIGN_RUNS_ROOT", str(tmp_path))
+    settings = Settings.from_env("experiment_design")
+    assert settings.runs_root == tmp_path
+    assert not hasattr(settings, "llm_token_cap")
+    monkeypatch.delenv("EXPERIMENT_DESIGN_SERVICE_KEY")
+    with pytest.raises(SettingsError, match="EXPERIMENT_DESIGN_SERVICE_KEY"):
+        Settings.from_env("experiment_design")
+
+
+def test_no_config_file_or_cli_remains():
+    import importlib.util
+
+    import logos_experiment_design.config as config
+
+    assert not hasattr(config, "load_config")
+    assert importlib.util.find_spec("logos_experiment_design.cli") is None
+    assert importlib.util.find_spec("logos_experiment_design.api") is None
 
 
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("llm_tokens", 0),
         ("jev_max_calls", 0),
         ("task_max_tokens", 0),
         ("task_max_turns", 0),
@@ -53,3 +65,20 @@ def test_bad_configuration_diagnostics_do_not_expose_values(tmp_path, payload):
 def test_invalid_budgets_rejected(field, value):
     with pytest.raises(ValueError):
         RunConfig(**{field: value})
+
+
+def test_run_config_takes_run_settings_and_the_engine_cap():
+    from types import SimpleNamespace
+
+    from logos_experiment_design.workspace import _run_config
+
+    usage = UsageMeter()
+    ctx = SimpleNamespace(
+        usage=usage,
+        settings=ExperimentDesignSettings(jev_max_calls=3, task_max_turns=4, task_max_tokens=5000),
+        limits=SimpleNamespace(llm_token_cap=900),
+    )
+    cfg = _run_config(ctx, max_refinements=1)
+    assert (cfg.jev_max_calls, cfg.task_max_turns, cfg.task_max_tokens) == (3, 4, 5000)
+    assert cfg.max_refinements == 1
+    assert cfg.budget.cap == 900 and cfg.budget.usage is usage

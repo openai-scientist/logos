@@ -4,7 +4,7 @@
       "artifact_id": "a1",
       "download_url": "http://platform.test/internal/artifacts/a1",
       "primary": true,
-      "schema": "i2h.hypotheses/v1",
+      "schema": "hypothesis.hypotheses/v1",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "version": 1
     }

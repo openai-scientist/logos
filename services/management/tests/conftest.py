@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
+from tests.fakes.engines import engine_overrides, install_fake_engines
 from tests.helpers.harness import (
     APP_URL,
     GOOGLE_CLIENT_ID,
@@ -45,7 +46,8 @@ def run(request):
 
 @pytest_asyncio.fixture
 async def harness(tmp_path) -> AsyncIterator[Harness]:
-    async with open_harness(tmp_path) as harness:
+    async with open_harness(tmp_path, **engine_overrides()) as harness:
+        install_fake_engines(harness)
         yield harness
 
 

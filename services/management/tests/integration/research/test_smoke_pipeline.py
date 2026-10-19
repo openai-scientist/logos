@@ -21,7 +21,7 @@ async def test_smoke_finishes_two_stage_pipeline(tmp_path):
                 client, project["id"], session["csrf_token"], timeout=5, poll_interval=0
             )
         assert result["status"] == "completed"
-        assert fakes["exd"].requests[0].inputs.decisions.selection == {
+        assert fakes["experiment_design"].requests[0].inputs.decisions.selection == {
             "hypothesis_ids": ["H1", "H2"]
         }
 

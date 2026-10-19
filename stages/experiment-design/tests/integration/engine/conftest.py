@@ -1,0 +1,106 @@
+import json
+import re
+from collections import Counter
+
+import pytest
+from logos_contract import HYPOTHESIS_HYPOTHESES
+from logos_engine.testing import EngineHarness
+
+from logos_experiment_design.engine import ENGINE_KEY, build_spec
+from logos_experiment_design.runtime.llm import LLMResponse, ToolCall
+from tests.support.providers import Judge
+from tests.support.scripted_llm import EndlessProvider
+
+MAJOR = {
+    "id": "F1",
+    "severity": "MAJOR",
+    "issue": "No control arm",
+    "consequence": "Confounding",
+    "suggestion": "Add a control arm",
+    "category": "control",
+}
+
+
+class RoleProvider(EndlessProvider):
+    """The all-purpose scripted model; ``tweak(role, body)`` may change a submitted answer."""
+
+    def __init__(self, role, usage, tweak):
+        super().__init__(lambda: usage.add(role, 2, 3))
+        self.tweak = tweak
+
+    def complete(self, messages, tools):
+        response = super().complete(messages, tools)
+        task = json.loads(messages[1]["content"])
+        match = re.match(r"Role: (\w+)\.", task.get("task", ""))
+        call = response.tool_calls[0] if response.tool_calls else None
+        if not (match and call and call.name == "submit"):
+            return response
+        body = self.tweak(match[1], json.loads(call.arguments))
+        return LLMResponse(
+            content=None,
+            tokens_in=2,
+            tokens_out=3,
+            tool_calls=[ToolCall(id=call.id, name="submit", arguments=json.dumps(body))],
+        )
+
+
+class Factory:
+    """The engine client factory: every role gets a scripted model; submits are counted by role."""
+
+    def __init__(self, tweak=lambda role, body: body):
+        self.roles = Counter()
+        self._tweak = tweak
+
+    def tweak(self, role, body):
+        self.roles[role] += 1
+        return self._tweak(role, body)
+
+    def __call__(self, role, config, usage, settings=None):
+        return RoleProvider(role, usage, self.tweak)
+
+
+def hypotheses_document(count=2) -> bytes:
+    return json.dumps(
+        {
+            "hypotheses": [
+                {
+                    "id": f"H{n}",
+                    "statement": f"Statement {n}",
+                    "falsification_criteria": f"Falsified when outcome {n} fails",
+                    "predictions": [f"P{n}a", f"P{n}b"],
+                }
+                for n in range(1, count + 1)
+            ]
+        }
+    ).encode()
+
+
+@pytest.fixture
+async def make(tmp_path):
+    """A started harness around the real experiment_design spec and the scripted model."""
+    started: list[EngineHarness] = []
+
+    async def build(tweak=None, *, max_refinements=2, **kwargs) -> EngineHarness:
+        factory = Factory(tweak) if tweak else Factory()
+        spec = build_spec(
+            tmp_path / "runs", lambda key, model: Judge(), max_refinements=max_refinements
+        )
+        harness = EngineHarness(spec, tmp_path / "runs", client_factory=factory, **kwargs)
+        harness.factory_roles = factory.roles
+        started.append(harness)
+        return await harness.start()
+
+    yield build
+    for harness in started:
+        await harness.stop()
+
+
+async def create(h: EngineHarness, mode="auto", **overrides) -> str:
+    ref = h.platform.add_input(HYPOTHESIS_HYPOTHESES, hypotheses_document())
+    body = {"stage_key": ENGINE_KEY, "inputs": {"artifacts": [ref]}, **overrides}
+    return await h.create(mode, **body)
+
+
+def workspace(h: EngineHarness, run_id: str):
+    """The science workspace of a run: its stage folders and journal."""
+    return h.runs_root / run_id / "workspace" / run_id

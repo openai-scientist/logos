@@ -57,7 +57,7 @@ async def smoke(client, project, csrf_token, *, timeout=600, poll_interval=1, to
             await asyncio.sleep(poll_interval)
         raise SmokeError(f"Timed out waiting for {label}; run {run['id']}")
 
-    for key in ("hypothesis", "experiment_plan"):
+    for key in ("hypothesis", "experiment_design"):
 
         def review_ready(current):
             stage = current.get("current_stage") or {}
@@ -86,7 +86,10 @@ async def smoke(client, project, csrf_token, *, timeout=600, poll_interval=1, to
             artifacts = data(
                 await client.get(
                     f"{run_url}/artifacts",
-                    params={"stage_run_id": stage["stage_run_id"], "schema": "i2h.hypotheses/v1"},
+                    params={
+                        "stage_run_id": stage["stage_run_id"],
+                        "schema": "hypothesis.hypotheses/v1",
+                    },
                 )
             )
             published = [item for item in artifacts if item["primary"]]

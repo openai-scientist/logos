@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from experiment_design.contracts import CalculationRequest, ClusterInputs, Quantity
-from experiment_design.science.power import calculate
+from logos_experiment_design.contracts import CalculationRequest, ClusterInputs, Quantity
+from logos_experiment_design.science.power import calculate
 
 
 def q(value, unit="points", provenance="assumption"):

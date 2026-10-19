@@ -162,7 +162,7 @@ async def list_project_files(
     summary="Upload a file to the project",
     description=(
         "Send a multipart form with one `file`: PDF, CSV or Excel (`.xlsx`, `.xls`). "
-        "Project Manager or Researcher only. To give Popper data for a run, upload a dataset."
+        "Project Manager or Researcher only. To give a run data, upload a dataset."
     ),
     responses=UPLOAD_ERRORS,
 )

@@ -48,6 +48,9 @@ def select_paths(paths):
             for lane, prefix in config["lanes"].items()
             if path == prefix or path.startswith(prefix + "/")
         }
+        for prefix, area_lanes in config["src_areas"].items():
+            if path.startswith(prefix + "/"):
+                matches.update(area_lanes)
         if not matches:
             return full_plan(f"unmapped path: {path}")
         selected.update(matches)

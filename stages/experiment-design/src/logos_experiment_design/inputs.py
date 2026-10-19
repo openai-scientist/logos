@@ -1,0 +1,145 @@
+"""Turn the typed hypothesis inputs of a run into the Markdown file the workflow reads."""
+
+import json
+import logging
+import re
+from pathlib import Path
+
+from logos_contract import HYPOTHESIS_HYPOTHESES, REVIEW_FINDINGS, SELECTION_HYPOTHESIS_IDS
+from logos_contract.artifacts import HYPOTHESIS_EVIDENCE, EvidenceArtifact, HypothesesArtifact
+from logos_contract.review import ReviewFindings
+from logos_engine import RunContext, StepError
+from pydantic import ValidationError
+
+VALIDATION_ERROR = "VALIDATION_ERROR"
+_SKIPPED_FIELDS = {"id", "statement"}
+_LOGGER = logging.getLogger(__name__)
+_TRIM = 300
+_HYPOTHESIS_ANCHOR = re.compile(r"(?:item|hypothesis):([A-Za-z0-9_.-]+)")
+
+
+def _value(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return "".join(f"\n  - {item}" for item in value)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _trim(value: object) -> str:
+    text = " ".join(str(value).split())
+    return text if len(text) <= _TRIM else text[: _TRIM - 1].rstrip() + "…"
+
+
+def _evidence_lines(card: dict) -> list[str]:
+    year = f" ({_trim(card['year'])})" if card.get("year") else ""
+    link = _trim(card.get("doi") or card.get("url") or "")
+    lines = [f"- {_trim(card['title'])}{year}" + (f" — {link}" if link else "")]
+    for field in ("data", "metrics", "findings"):
+        if card.get(field):
+            lines.append(f"  - {field.capitalize()}: {_trim(card[field])}")
+    return lines
+
+
+def _render(hypotheses: list[dict], cards: dict[str, dict], issues: list[str]) -> str:
+    blocks = ["# Hypotheses"]
+    for hypothesis in hypotheses:
+        lines = [f"## {hypothesis['id']}: {hypothesis['statement']}", ""]
+        lines += [
+            f"- **{name}:** {_value(value)}"
+            for name, value in hypothesis.items()
+            if name not in _SKIPPED_FIELDS
+        ]
+        refs = hypothesis.get("evidence_refs")
+        cited = (
+            [cards[ref] for ref in refs if isinstance(ref, str) and ref in cards]
+            if isinstance(refs, list)
+            else []
+        )
+        if cited:
+            lines += ["", "### Evidence", ""]
+            for card in cited:
+                lines += _evidence_lines(card)
+        blocks.append("\n".join(lines).rstrip())
+    if issues:
+        blocks.append("\n".join(["## Known issues from hypothesis review", "", *issues]))
+    return "\n\n".join(blocks) + "\n"
+
+
+def _evidence_cards(ctx: RunContext) -> dict[str, dict]:
+    """Optional input: an invalid document is logged and skipped, it never fails the run."""
+    cards: dict[str, dict] = {}
+    for item in (i for i in ctx.inputs if i.ref.schema_id == HYPOTHESIS_EVIDENCE):
+        try:
+            document = EvidenceArtifact.model_validate_json(item.path.read_bytes())
+        except (OSError, ValidationError) as exc:
+            _LOGGER.warning(
+                "Skipping optional %s input: %s", HYPOTHESIS_EVIDENCE, type(exc).__name__
+            )
+            continue
+        cards.update({c.card_id: c.model_dump(exclude_none=True) for c in document.cards})
+    return cards
+
+
+def _known_issues(ctx: RunContext, ids: set[str], artifact_id: str) -> list[str]:
+    found = [i for i in ctx.inputs if i.ref.schema_id == REVIEW_FINDINGS]
+    if not found:
+        return []
+    try:
+        report = ReviewFindings.model_validate_json(found[-1].path.read_bytes())
+    except (OSError, ValidationError) as exc:
+        _LOGGER.warning("Skipping optional %s input: %s", REVIEW_FINDINGS, type(exc).__name__)
+        return []
+    issues = []
+    for finding in report.findings:
+        if finding.severity.value not in ("blocking", "major"):
+            continue
+        anchored = finding.anchor.artifact_id
+        if isinstance(anchored, str) and anchored != artifact_id:
+            continue
+        match = _HYPOTHESIS_ANCHOR.match(finding.anchor.locator)
+        if match is None or any(match[1] == i or match[1].startswith(i + ".") for i in ids):
+            issues.append(
+                f"- [{_trim(finding.finding_id)}] ({finding.severity.value}) "
+                f"{_trim(finding.anchor.locator)}: {_trim(finding.issue)}"
+            )
+    return issues
+
+
+def _brief(ctx: RunContext) -> str:
+    guidance = ctx.params.get("guidance", [])
+    if not isinstance(guidance, list) or not all(isinstance(item, str) for item in guidance):
+        raise StepError(VALIDATION_ERROR, "params.guidance must be a list of strings")
+    decisions = ctx.request.inputs.decisions
+    lines = ([decisions.note] if decisions and decisions.note else []) + guidance
+    if not lines:
+        return ""
+    return "\n## Research lead brief\n\n" + "".join(f"- {line}\n" for line in lines)
+
+
+def write_hypotheses(ctx: RunContext, workdir: Path) -> Path:
+    """Render the chosen hypotheses, their evidence and known review issues to Markdown.
+
+    The runner already downloaded the inputs and checked their hashes. The hypotheses document
+    must validate as ``HypothesesArtifact``.
+    """
+    refs = [i for i in ctx.inputs if i.ref.schema_id == HYPOTHESIS_HYPOTHESES]
+    if len(refs) != 1:
+        raise StepError(VALIDATION_ERROR, f"expected one {HYPOTHESIS_HYPOTHESES} input")
+    item = refs[0]
+    try:
+        document = HypothesesArtifact.model_validate_json(item.path.read_bytes())
+    except (OSError, ValidationError) as exc:
+        raise StepError(VALIDATION_ERROR, f"malformed {HYPOTHESIS_HYPOTHESES} input") from exc
+    ids = [h.id for h in document.hypotheses]
+    decisions = ctx.request.inputs.decisions
+    chosen = (decisions.selection.get(SELECTION_HYPOTHESIS_IDS) if decisions else None) or ids
+    if not set(chosen) <= set(ids):
+        raise StepError(VALIDATION_ERROR, "unknown hypothesis id")
+    kept = [h.model_dump(exclude_unset=True) for h in document.hypotheses if h.id in set(chosen)]
+    workdir.mkdir(parents=True, exist_ok=True)
+    cards = _evidence_cards(ctx)
+    issues = _known_issues(ctx, {h["id"] for h in kept}, item.ref.artifact_id)
+    path = workdir / "hypotheses.md"
+    path.write_text(_render(kept, cards, issues) + _brief(ctx), encoding="utf-8")
+    return path

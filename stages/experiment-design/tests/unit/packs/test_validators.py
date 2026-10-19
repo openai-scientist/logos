@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import pytest
 
-from experiment_design.contracts import Profile
-from experiment_design.packs import load_pack
-from experiment_design.packs.validators import VALIDATORS, run
+from logos_experiment_design.contracts import Profile
+from logos_experiment_design.packs import load_pack
+from logos_experiment_design.packs.validators import VALIDATORS, run
 from tests.unit.publication.test_check_index import valid_index
 
 

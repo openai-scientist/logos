@@ -1,26 +1,50 @@
 # Logos monorepo
 
-One uv workspace, one lockfile (`uv.lock`). Python >= 3.12. No remote: never push.
+One uv workspace, one lockfile (`uv.lock`). Python >= 3.12. Never push; never commit unless asked.
+
+The design in force is `E:\Working\capstone\docs\superpowers\specs\2026-10-19-monorepo-architecture-design.md`.
+The main path is Platform → `hypothesis` → `experiment_design`, for ML and SE research. One name per
+component: directory, distribution, import, `engine_key` = `stage_key`, schema and event prefix and
+env prefix agree (spec §9.6).
+Logos v1 (observational statistics, harness, science, objective/discovery split) is parked on tag
+`logos-v1-parked`; do not rebuild it here.
 
 ## Layout
 
 ```
-packages/   shared libraries, no service: contract, harness, science, engine
-stages/     one HTTP engine per stage: idea2hypothesis (to be split into objective + discovery),
-            experiment-design; later dataset, execution, paper
-services/   management (the Platform), principal-investigator (PI and Critic)
+packages/   shared libraries, no service: contract (logos_contract), engine (logos_engine)
+stages/     one HTTP engine per stage: hypothesis (logos_hypothesis), experiment-design (logos_experiment_design)
+services/   management (the Platform), oversight (logos_oversight: the AI PI; its Critic is off by default)
 deploy/     docker-compose.dev.yml (build context: repo root)
-docs/       decisions.md, progress.md, fe-contract-changes.md, history/imports.md
-scripts/    workspace scripts (lock_drift.py)
+docs/       fe-api-inventory.md, fe-contract-changes.md, history/imports.md
+            (decisions.md, progress.md, briefs/ date from before 2026-10-19; the spec above wins)
 ```
 
-Each project keeps its own `AGENTS.md`/`README.md`, package name and test layout.
+Each project keeps its own `AGENTS.md`/`README.md` and test layout.
+
+| Directory | Distribution | Import | Env prefix |
+|---|---|---|---|
+| `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` |
+| `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` |
+| `services/oversight` | `logos-oversight` | `logos_oversight` | `OVERSIGHT_` |
+| `services/management` | `management` | `management` | (Platform settings) |
+| `packages/contract`, `packages/engine` | `logos-contract`, `logos-engine` | `logos_contract`, `logos_engine` | none |
+
+## Responsibilities
+
+- The Platform owns run state, gates and decisions, budget in USD, model keys (BYOK) and every
+  researcher action. Engines have no CLI and no researcher surface of their own.
+- An engine owns the science of its stage: steps, prompts, packs, its own draft → review → revise loop.
+- The contract (`packages/contract`) owns wire models, routes, versions and artifact schemas between
+  stages. Wire names (`stage_key`, `engine_key`, schema ids, routes) are fixed by contract 2.0.0;
+  changing one needs a major version.
+- Share code only when at least two live copies exist; align behaviour first, then extract.
 
 ## Import rules (`.importlinter`, checked by `task lint-imports`)
 
 - `packages/*` never import `stages/*` or `services/*`.
 - A stage never imports another stage; services and stages never import each other.
-- They talk over HTTP (the engine contract). The Platform imports only `logos_contract`.
+- They talk over HTTP (the engine contract).
 - management keeps its internal layer rules in `services/management/pyproject.toml`.
 
 ## Verify
@@ -28,16 +52,19 @@ Each project keeps its own `AGENTS.md`/`README.md`, package name and test layout
 | Command | When |
 |---|---|
 | `task verify:fast P=<project>` | every change: import rules + ruff + that project's tests (`-n 8`) |
-| `task verify:contract` | after changing the contract, harness or an engine shell |
+| `task verify:contract` | after a contract change: import rules + contract, management re-export and engine `tests/contract` |
 | `task verify:full` | after each migration step; slow, run it in the background |
-| `task test P=<project> -- -k name` | targeted tests while iterating |
+| `task test P=<project> -- -k name` | fast lane (not `slow`, `db`, `live`) while iterating |
+| `task test:all P=<project>` | every test of one project except `live`; run before a merge |
 
-Projects: `management`, `principal-investigator`, `idea2hypothesis`, `experiment-design`,
-`logos-contract`, `logos-harness`, `logos-science`, `logos-engine`.
+Projects: `management`, `logos-oversight`, `logos-hypothesis`, `logos-experiment-design`,
+`logos-contract`, `logos-engine`. CI (`.github/workflows/ci.yml`) runs the same checks.
 
 ## Hard rules
 
-- Numbers never come from an LLM: only `rs`/runner code writes numbers; text uses `{{r:...}}`.
+- Never read, print or copy `.env` files or keys. Engines and the PI read no model or API key from the
+  environment: keys come only with the Platform request. Never commit `last_run.json`.
+- Numbers in plans and results come from code (calculators, runners), never from LLM text.
 - Every hard rule stated in a prompt is also enforced by a validator (and the reverse).
 - Keep every HTTP route, shape, status code and enum the frontend uses. Any change the frontend
   could notice goes into `docs/fe-contract-changes.md`.

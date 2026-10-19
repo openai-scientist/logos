@@ -1,9 +1,9 @@
 """The latest `review.findings/v1` of a stage run, read for the PI rules."""
 
+from logos_contract import REVIEW_FINDINGS, ReviewFindings
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from management.research.contracts import REVIEW_FINDINGS, ReviewFindings
 from management.research.models import RunArtifact
 
 
@@ -12,9 +12,11 @@ class ReviewUnreadable(Exception):
 
 
 def hypothesis_id(locator: str) -> str | None:
-    if not locator.startswith("hypothesis:"):
+    """The item id of an `item:<id>[/field]` locator; the older `hypothesis:` form is read too."""
+    kind, _, rest = locator.partition(":")
+    if kind not in ("item", "hypothesis") or not rest:
         return None
-    return locator.removeprefix("hypothesis:").split("/", 1)[0]
+    return rest.split("/", 1)[0]
 
 
 async def latest_review(db, app_state, stage_run) -> ReviewFindings | None:

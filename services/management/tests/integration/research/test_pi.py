@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from logos_contract import TokenUsage
 from sqlalchemy import select
 
-from management.research.contracts import TokenUsage
 from management.research.models import (
     PiConsultation,
     PiNote,
@@ -29,15 +29,23 @@ from tests.helpers.pi_env import (
 )
 from tests.helpers.projects import PROJECTS
 
+pytestmark = pytest.mark.slow
+
+
+async def test_consultation_carries_the_oversight_settings_from_platform_settings(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        settings = env.pi.of_kind("charter")[0].settings
+        assert settings.llm_timeout_seconds == 180 and settings.contact_email is None
+
 
 async def test_charter_auto_starts_first_stage(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         request = env.pi.of_kind("charter")[0]
         assert request.authority == "decide" and request.charter is None
-        assert env.fakes["i2h"].requests == []
+        assert env.fakes["hypothesis"].requests == []
         assert env.run["current_stage"] is None
         await env.settle_charter()
-        sent = env.fakes["i2h"].requests[0]
+        sent = env.fakes["hypothesis"].requests[0]
         assert sent.interaction_mode == "auto"
         assert sent.inputs.params["guidance"][0] == f"Research question: {CHARTER['question']}"
         assert "Success criterion: A wins by 3 points" in sent.inputs.params["guidance"]
@@ -60,18 +68,18 @@ async def test_charter_light_waits_for_researcher_then_endorse(tmp_path):
         assert response.status_code == 200
         (row,) = await env.consultations()
         assert row.status == "awaiting_researcher"
-        assert env.fakes["i2h"].requests == []
+        assert env.fakes["hypothesis"].requests == []
         assert len(await env.events("pi.recommendation")) == 1
         assert (await env.endorse(request)).status_code == 200
         (row,) = [c for c in await env.consultations() if c.kind == "charter"]
         assert row.status == "endorsed"
-        assert len(env.fakes["i2h"].requests) == 1
+        assert len(env.fakes["hypothesis"].requests) == 1
         state = (await env.client.get(env.url("/pi"))).json()["data"]
         assert state["charter_status"] == "settled" and state["charter"]["version"] == 1
 
 
 async def test_researcher_writes_charter_instead(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
+    async with pi_env(tmp_path, "light") as env:
         request = env.pi.of_kind("charter")[0]
         response = await env.client.put(
             env.url("/pi/charter"),
@@ -81,7 +89,7 @@ async def test_researcher_writes_charter_instead(tmp_path):
         assert response.status_code == 200, response.text
         (row,) = [c for c in await env.consultations() if c.kind == "charter"]
         assert row.status == "overridden"
-        assert len(env.fakes["i2h"].requests) == 1
+        assert len(env.fakes["hypothesis"].requests) == 1
         # A late answer from the PI changes nothing.
         late = await env.pi.respond(
             request,
@@ -94,42 +102,27 @@ async def test_researcher_writes_charter_instead(tmp_path):
             ]
 
 
-async def test_light_review_gate_is_answered_by_the_rule_not_the_pi(tmp_path):
-    async with pi_env(tmp_path, "light") as env:
+async def test_auto_review_gate_is_answered_by_the_rule_not_the_pi(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        assert env.fakes["i2h"].requests[0].interaction_mode == "light"
+        assert env.fakes["hypothesis"].requests[0].interaction_mode == "auto"
         assert (await env.current())["status"] == "COMPLETED"
         assert [c.kind for c in await env.consultations()] == ["charter", "stage_review"]
         (decision,) = await env.rows(StageDecision, StageDecision.action == "approve")
         assert decision.actor == "system" and decision.decided_by_user_id is None
-        (answer,) = env.fakes["i2h"]._answers.values()
+        (answer,) = env.fakes["hypothesis"]._answers.values()
         assert answer.actor == "system" and answer.decided_by == "policy:review_gate"
         (event,) = [e for e in await env.events("decision.recorded") if e.payload.get("policy")]
         assert event.payload["policy"] == "review_gate" and event.payload["finding_ids"] == []
         review = env.pi.of_kind("stage_review")[0]
         assert review.authority == "advise" and review.allowed == []
         assert review.models.critic.model == "review"
-        # The hypothesis stage is a checkpoint: the researcher decides, the PI advises.
         outcome = await next_outcome(env)
-        assert outcome.authority == "advise"
+        assert outcome.authority == "decide"
 
 
-async def test_light_non_checkpoint_stage_outcome_is_the_pis(tmp_path):
-    async with pi_env(tmp_path, "light", exd_free=True) as env:
-        await env.settle_charter()
-        outcome = await next_outcome(env)
-        response = await env.pi.respond(
-            outcome, decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}})
-        )
-        assert response.status_code == 200
-        assert (await env.endorse(outcome)).status_code == 200
-        second = await next_outcome(env)
-        assert second.situation.stage_key == "experiment_plan"
-        assert second.authority == "decide"
-
-
-async def test_copilot_gate_goes_to_the_researcher_without_a_consultation(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
+async def test_light_gate_goes_to_the_researcher_without_a_consultation(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         stage = await env.current()
         assert stage["status"] == "RUNNING" and stage["open_gate"] is not None
@@ -147,11 +140,8 @@ async def test_copilot_gate_goes_to_the_researcher_without_a_consultation(tmp_pa
 async def test_question_gate_in_light_goes_to_the_researcher(tmp_path):
     async with pi_env(tmp_path, "light", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
-        # The engine opens the gate although the run is `light`: the researcher owns it.
-        request = fake._requests[engine_run_id]
-        fake._requests[engine_run_id] = request.model_copy(update={"interaction_mode": "copilot"})
         before = len(await env.events("attention.required"))
         await fake.open_question_gate(
             engine_run_id, step_key="topic", options=["narrow", "broad"], default="narrow"
@@ -166,10 +156,10 @@ async def test_question_gate_in_light_goes_to_the_researcher(tmp_path):
 async def test_attention_is_raised_in_auto_for_a_gate_the_rule_does_not_own(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         request = fake._requests[engine_run_id]
-        fake._requests[engine_run_id] = request.model_copy(update={"interaction_mode": "copilot"})
+        fake._requests[engine_run_id] = request.model_copy(update={"interaction_mode": "light"})
         await fake.open_question_gate(
             engine_run_id, step_key="topic", options=["narrow", "broad"], default="narrow"
         )
@@ -209,7 +199,7 @@ async def test_stage_outcome_accept_by_pi_passes_handoff_note(tmp_path):
             ),
         )
         assert response.status_code == 200, response.text
-        sent = env.fakes["exd"].requests[0]
+        sent = env.fakes["experiment_design"].requests[0]
         assert sent.inputs.decisions.note == "Focus on H1"
         assert sent.inputs.decisions.actor == "system"
         assert sent.inputs.decisions.decided_by == f"pi:{outcome.consultation_id}"
@@ -237,7 +227,7 @@ async def test_stage_outcome_send_back_by_pi(tmp_path):
             ),
         )
         assert response.status_code == 200, response.text
-        second = env.fakes["i2h"].requests[1]
+        second = env.fakes["hypothesis"].requests[1]
         assert second.iteration == 2
         assert second.inputs.feedback[0].note == "Too broad\nNarrow to one domain"
         assert second.inputs.params["guidance"].count("Handoff: Narrow to one domain") == 1
@@ -266,7 +256,7 @@ async def test_guidance_is_replaced_on_every_stage_start(tmp_path):
                 handoff=["Second lesson"],
             ),
         )
-        guidance = env.fakes["exd"].requests[0].inputs.params["guidance"]
+        guidance = env.fakes["experiment_design"].requests[0].inputs.params["guidance"]
         assert "Handoff: Second lesson" in guidance
         assert "Handoff: First lesson" not in guidance
 
@@ -321,22 +311,6 @@ async def test_escalation_stops_in_auto_only_for_hard_reasons(tmp_path):
         assert len(await env.events("attention.required")) >= 1
 
 
-async def test_escalation_always_stops_outside_auto(tmp_path):
-    async with pi_env(tmp_path, "light", exd_free=True) as env:
-        await env.settle_charter()
-        outcome = await next_outcome(env)
-        await env.pi.respond(
-            outcome,
-            decided(
-                outcome,
-                {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}},
-                escalate={"reason_code": "low_confidence", "message": "Unsure"},
-            ),
-        )
-        assert (await env.consultation(outcome)).status == "awaiting_researcher"
-        assert (await env.current())["status"] == "COMPLETED"
-
-
 async def test_pi_unavailable_escalates(tmp_path):
     async with pi_env(tmp_path, "light", start=False) as env:
         env.pi.unreachable = True
@@ -368,7 +342,7 @@ async def test_pi_unavailable_escalates(tmp_path):
 
 
 async def test_override_recorded_in_notebook(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
+    async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
         outcome = await next_outcome(env)
@@ -390,7 +364,7 @@ async def test_override_recorded_in_notebook(tmp_path):
 
 
 async def test_override_keeps_the_researchers_selection_and_note(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
+    async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
         outcome = await next_outcome(env)
@@ -427,7 +401,7 @@ async def test_directive_in_next_request(tmp_path):
         )
         assert (
             "Directive: Prefer small models"
-            in env.fakes["exd"].requests[0].inputs.params["guidance"]
+            in env.fakes["experiment_design"].requests[0].inputs.params["guidance"]
         )
 
 
@@ -445,7 +419,7 @@ async def test_result_idempotent(tmp_path):
         assert first.status_code == second.status_code == 200
         assert second.json()["processed"] is False
         assert len(await env.rows(StageDecision, StageDecision.action == "accept")) == 1
-        assert len(env.fakes["exd"].requests) == 1
+        assert len(env.fakes["experiment_design"].requests) == 1
         assert (await env.consultation(outcome)).cost_usd == Decimal("1")
 
 
@@ -460,10 +434,10 @@ async def test_result_needs_pi_service_key(tmp_path):
 
 
 async def test_pi_disabled_keeps_old_behavior(tmp_path):
-    async with pi_env(tmp_path, "copilot", enabled=False) as env:
+    async with pi_env(tmp_path, "light", enabled=False) as env:
         assert env.run["current_stage"]["stage_key"] == "hypothesis"
-        sent = env.fakes["i2h"].requests[0]
-        assert sent.interaction_mode == "copilot"
+        sent = env.fakes["hypothesis"].requests[0]
+        assert sent.interaction_mode == "light"
         assert "guidance" not in sent.inputs.params
         assert env.pi.requests == [] and await env.consultations() == []
         state = (await env.client.get(env.url("/pi"))).json()["data"]
@@ -532,7 +506,7 @@ async def test_consultation_list_exposes_trace_and_one_decision_event(tmp_path):
 async def test_failure_is_always_advice_and_endorse_reruns(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         await fake.fail(engine_run_id, "llm_error", "Model call failed")
         request = env.pi.of_kind("failure")[0]
@@ -554,7 +528,7 @@ async def test_failure_is_always_advice_and_endorse_reruns(tmp_path):
 async def test_endorsing_stop_on_an_already_failed_run_is_recorded(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        fake = env.fakes["i2h"]
+        fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
         await fake.fail(engine_run_id, "llm_error", "Model call failed")
         request = env.pi.of_kind("failure")[0]
@@ -571,7 +545,7 @@ async def test_endorsing_stop_on_an_already_failed_run_is_recorded(tmp_path):
 
 
 async def test_close_report_is_only_a_note(tmp_path):
-    async with pi_env(tmp_path, "auto", exd_free=True) as env:
+    async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         outcome = await next_outcome(env)
         await env.pi.respond(
@@ -600,7 +574,7 @@ async def test_artifact_catalogue_lists_history_and_inputs(tmp_path):
         )
         second = await next_outcome(env)
         roles = {(a.stage_key, a.role) for a in second.artifacts}
-        assert ("experiment_plan", "primary") in roles
+        assert ("experiment_design", "primary") in roles
         assert ("hypothesis", "input") in roles
         assert all(a.size_bytes is not None for a in second.artifacts)
         await env.pi.respond(
@@ -619,7 +593,7 @@ async def test_pi_reads_need_project_access(tmp_path, path):
             assert (await other.get(env.url(path))).status_code in {403, 404}
 
 
-async def _copilot_outcome(env, **fields):
+async def _light_outcome(env, **fields):
     await env.settle_charter()
     assert (await env.gate(await env.current(), action="approve")).status_code == 200
     outcome = await next_outcome(env)
@@ -630,17 +604,17 @@ async def _copilot_outcome(env, **fields):
 
 
 async def test_endorse_hands_the_handoff_to_the_next_stage(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
-        outcome = await _copilot_outcome(env, handoff=["X"])
+    async with pi_env(tmp_path, "light") as env:
+        outcome = await _light_outcome(env, handoff=["X"])
         assert (await env.endorse(outcome)).status_code == 200
-        sent = env.fakes["exd"].requests[0]
+        sent = env.fakes["experiment_design"].requests[0]
         assert "Handoff: X" in sent.inputs.params["guidance"]
         assert (await env.consultation(outcome)).status == "endorsed"
 
 
 async def test_failed_endorse_leaves_the_recommendation_open(tmp_path, monkeypatch):
-    async with pi_env(tmp_path, "copilot") as env:
-        outcome = await _copilot_outcome(env)
+    async with pi_env(tmp_path, "light") as env:
+        outcome = await _light_outcome(env)
 
         async def boom(*args, **kwargs):
             raise RuntimeError("engine down")
@@ -750,7 +724,7 @@ async def test_result_for_a_finished_run_is_stale(tmp_path):
 
 
 async def test_charter_cannot_be_written_on_a_finished_run(tmp_path):
-    async with pi_env(tmp_path, "copilot") as env:
+    async with pi_env(tmp_path, "light") as env:
         async with env.harness.factory() as db:
             (await db.get(ResearchRun, env.run_id)).status = "failed"
             await db.commit()
@@ -810,7 +784,7 @@ async def test_retry_a_consultation_stuck_in_sent(tmp_path):
 
 
 async def _accept_after_partial_block(env, ids, **fields):
-    outcome = await blocked_outcome(env, blocking("hypothesis:H1"))
+    outcome = await blocked_outcome(env, blocking("item:H1"))
     await env.pi.respond(
         outcome,
         decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ids}}, **fields),
@@ -853,8 +827,8 @@ def test_risk_stated_matches_finding_ids_as_whole_tokens(line, stated):
 async def test_pi_accept_over_a_whole_artifact_block_escalates_despite_a_risk_line(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        (engine_run_id,) = env.fakes["i2h"].states
-        await env.fakes["i2h"].open_review_gate(engine_run_id, findings=blocking("artifact"))
+        (engine_run_id,) = env.fakes["hypothesis"].states
+        await env.fakes["hypothesis"].open_review_gate(engine_run_id, findings=blocking("artifact"))
         async with env.harness.factory() as db:
             stage_run = (await db.scalars(select(StageRun))).one()
             consultation = SimpleNamespace(
@@ -879,8 +853,8 @@ async def test_pi_accept_over_a_whole_artifact_needs_evidence_block_is_allowed(t
     findings.findings = [findings.findings[0].model_copy(update={"kind": "needs_evidence"})]
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
-        (engine_run_id,) = env.fakes["i2h"].states
-        await env.fakes["i2h"].open_review_gate(engine_run_id, findings=findings)
+        (engine_run_id,) = env.fakes["hypothesis"].states
+        await env.fakes["hypothesis"].open_review_gate(engine_run_id, findings=findings)
         async with env.harness.factory() as db:
             stage_run = (await db.scalars(select(StageRun))).one()
             consultation = SimpleNamespace(
@@ -913,7 +887,7 @@ async def test_a_second_send_back_to_the_same_stage_is_not_offered(tmp_path):
 async def test_the_engine_gets_the_charter_question_and_the_guidance_the_topic(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        sent = env.fakes["i2h"].requests[0]
+        sent = env.fakes["hypothesis"].requests[0]
         assert sent.inputs.params["topic"] == CHARTER["question"]
         assert (
             "Topic given by the researcher: Compare two retrieval methods"

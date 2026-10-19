@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Conventions for working in this repo. `README.md` explains what the Platform does; this file says how to change it safely.
+Conventions for working on the Platform (`services/management` in the Logos monorepo). `README.md` explains what the Platform does; this file says how to change it safely. The root `AGENTS.md` holds the rules for the whole repo.
 
 ## Verify
 
-Run from the repo root. Use `uv run` for everything.
+Run from `services/management`. Use `uv run` for everything. From the repo root, `task verify:fast P=management` runs import rules, ruff and these tests.
 
 | Check | Command |
 |---|---|
@@ -20,7 +20,9 @@ Run from the repo root. Use `uv run` for everything.
 While editing, run the relevant file or feature owner, for example
 `uv run pytest tests/unit/connections -q` or `uv run pytest tests/integration/research -q`.
 These are scoped checks. Use the affected command for conservative dependency coverage;
-source changes currently select the full suite because the harness imports the whole app.
+a change under `src/management/<area>/` for a mapped area (`src_areas` in
+`scripts/affected-lanes.json`) selects that area's lanes; other source (core, db, identity,
+infra, `main.py`) selects the full suite.
 Run the full suite once, in parallel, with lint, format and import rules before final handoff
 or commit; do not run it serially.
 The shared lane map, timings and CI gate are documented in `docs/testing.md`.
@@ -62,11 +64,10 @@ Rules:
 
 The Platform owns the HTTP contract between itself and the research engines.
 
-- Wire models live in `src/management/research/contracts/`.
-- After any change to them, run `uv run python scripts/export_contract.py` and commit the result in `docs/contract/`.
+- Wire models, routes and artifact schema ids live in `packages/contract` (`logos_contract`). `management.research.contracts` only re-exports them.
+- After any change to them, run `uv run python scripts/export_contract.py` and keep the result in `docs/contract/`. From the repo root, run `task verify:contract`.
 - `tests/unit/research/contracts/test_export_is_current.py` fails when `docs/contract/` is stale.
 - An additive change raises the minor `contract_version`. A breaking change needs the user's decision first.
-- Cross-repo rules: `../docs/superpowers/handoff/CONTRACT-RULES.md`.
 
 ## Settings and secrets
 
@@ -87,6 +88,3 @@ The Platform owns the HTTP contract between itself and the research engines.
 
 - Seeded users and records use `@example.com` addresses so no email reaches a real person. Remove what you seeded when the check is done.
 
-## Git
-
-Work on a feature branch. Commit there. Do not push unless the user asks.

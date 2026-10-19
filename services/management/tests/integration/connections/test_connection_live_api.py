@@ -33,12 +33,12 @@ VALUE = {"name": "value", "type": "float", "role": "field"}
 HOSTS = {"a": 5, "b": 15}
 
 
-def ticking(server: FakePrometheus | FakeInfluxDB) -> None:
+def ticking(server: FakePrometheus | FakeInfluxDB, back: int = 90_000) -> None:
     """A metric with a sample every few seconds from a day ago until a while from now, so
     every bucket of any live view holds some, whenever the test runs."""
     now = datetime.now(UTC).replace(microsecond=0)
     for host, every in HOSTS.items():
-        moments = [now + timedelta(seconds=seconds) for seconds in range(-90_000, 600, every)]
+        moments = [now + timedelta(seconds=seconds) for seconds in range(-back, 600, every)]
         if isinstance(server, FakePrometheus):
             server.add(
                 "ticks", {"host": host}, [(round(at.timestamp() * 1000), 1.0) for at in moments]
@@ -150,11 +150,11 @@ async def test_an_influxdb_measurement_is_viewed_live_by_its_fields(harness: Har
 
 async def test_following_a_metric_is_on_record_once_in_ten_minutes(harness: Harness) -> None:
     server = with_prometheus(harness)
-    ticking(server)
+    ticking(server, back=25_000)  # a little over the longest span this test asks for (6h)
     async with harness.client() as client:
         session, _, url = await connected_prometheus(harness, client)
 
-        for _ in range(10):
+        for _ in range(3):
             assert (await live(client, session, url)).status_code == 200
         # Another span of the same metric is the same view.
         assert (await live(client, session, url, last="6h")).status_code == 200

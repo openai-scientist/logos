@@ -47,9 +47,7 @@ class RequestProtectionMiddleware:
             rf"{prefix}/projects/[^/]+/datasets(/[^/]+/versions)?/?"
         )
         self._project_file_upload_path = re.compile(rf"{prefix}/projects/[^/]+/files/?")
-        self._artifact_upload_path = re.compile(rf"{prefix}/internal/popper/runs/[^/]+/artifacts/?")
         self._avatar_upload_path = re.compile(rf"{prefix}/(auth/me|users/[^/]+)/avatar/?")
-        self._popper_callback_prefix = f"{settings.api_prefix.rstrip('/')}/internal/popper/"
         self._engine_callback_prefix = f"{settings.api_prefix.rstrip('/')}/internal/engines/"
         self._engine_artifact_upload_path = re.compile(
             rf"{prefix}/internal/engines/[^/]+/runs/[^/]+/artifacts/?"
@@ -74,17 +72,6 @@ class RequestProtectionMiddleware:
             if not service_key_matches(
                 expected.service_key.get_secret_value() if expected else None,
                 headers.get(b"x-service-key", b"").decode("latin-1"),
-            ):
-                await reject(
-                    send, 401, "SERVICE_KEY_INVALID", "A valid service key is required", request_id
-                )
-                return
-        if scope.get("path", "").startswith(self._popper_callback_prefix):
-            # Checked here so a caller without the key cannot make the API spool an upload.
-            expected = self.settings.popper_callback_key
-            candidate = headers.get(b"x-service-key", b"").decode("latin-1")
-            if not service_key_matches(
-                expected.get_secret_value() if expected else None, candidate
             ):
                 await reject(
                     send, 401, "SERVICE_KEY_INVALID", "A valid service key is required", request_id
@@ -178,9 +165,7 @@ class RequestProtectionMiddleware:
                 return self.settings.dataset_max_upload_bytes
             if self._project_file_upload_path.fullmatch(path):
                 return self.settings.project_file_max_upload_bytes
-            if self._artifact_upload_path.fullmatch(
-                path
-            ) or self._engine_artifact_upload_path.fullmatch(path):
+            if self._engine_artifact_upload_path.fullmatch(path):
                 return self.settings.artifact_max_upload_bytes
             if self._avatar_upload_path.fullmatch(path):
                 return self.settings.avatar_max_upload_bytes
