@@ -121,7 +121,6 @@ class ResearchRun(Base):
     auto_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     budget_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 4), nullable=False, default=Decimal("0"))
-    popper_run_id: Mapped[str | None] = mapped_column(String(200), unique=True)
     failure_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
