@@ -246,7 +246,7 @@ def build_spec(kit: Kit) -> EngineSpec:
             REVISION_DIFF_FILE: REVISION_DIFF,
             REVISION_RESPONSE_FILE: REVISION_RESPONSE,
         },
-        optional_integrations=["semantic_scholar", "openalex"],
+        optional_integrations=["semantic_scholar", "openalex", "typesafe"],
         activity_types=[
             names.PROGRESS,
             names.WARNING,

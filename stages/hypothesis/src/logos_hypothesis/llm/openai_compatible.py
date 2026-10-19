@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 import httpx
+from logos_engine import Reply, ToolCall, Usage
 
 from logos_hypothesis.llm.base import RawCompletion, RetryingLLM
 from logos_hypothesis.llm.models import (
@@ -22,8 +24,11 @@ from logos_hypothesis.llm.models import (
     LLMResponseError,
     LLMTimeout,
 )
+from logos_hypothesis.llm.retry import call_with_retry
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # Models that need ``max_completion_tokens`` and a large reasoning headroom.
 _NEW_PARAM_MODELS = ("o3", "o4-mini", "gpt-5")
@@ -130,6 +135,10 @@ class OpenAICompatibleLLM(RetryingLLM):
         body = self._build_body(
             model, messages, json_mode=json_mode, max_tokens=max_tokens, temperature=temperature
         )
+        return await self._guarded(model, lambda headers: self._request(model, body, headers))
+
+    async def _guarded(self, model: str, send: Callable[[dict[str, str]], Awaitable[T]]) -> T:
+        """Run one request with the auth headers, the whole-call bound and the error mapping."""
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -137,7 +146,7 @@ class OpenAICompatibleLLM(RetryingLLM):
         }
         try:
             async with asyncio.timeout(_STREAM_MAX_SEC):
-                return await self._request(model, body, headers)
+                return await send(headers)
         except TimeoutError as exc:
             raise LLMTimeout(f"{model} did not finish within {_STREAM_MAX_SEC:.0f}s") from exc
         except httpx.TimeoutException as exc:
@@ -146,6 +155,82 @@ class OpenAICompatibleLLM(RetryingLLM):
             raise LLMResponseError(
                 f"transport error calling {model}: {exc!r}", retryable=True
             ) from exc
+
+    async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Reply:
+        """``logos_engine.ToolCallingLLM``: one non-streaming call that may answer with tool
+        calls. Retries like ``chat``. It does not meter: the agent loop and ``decide`` charge
+        ``Reply.usage`` themselves."""
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+        }
+        if not self.model.startswith(_NO_TEMPERATURE_MODELS):
+            body["temperature"] = self.temperature
+        if self.model.startswith(_NEW_PARAM_MODELS):
+            body["max_completion_tokens"] = max(self.max_tokens, _REASONING_MIN_TOKENS)
+        else:
+            body["max_tokens"] = self.max_tokens
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+
+        async def once() -> Reply:
+            return await self._guarded(self.model, lambda headers: self._post(body, headers))
+
+        return await call_with_retry(
+            once,
+            max_retries=self.max_retries,
+            base_delay=self.retry_base_delay,
+            label=f"model {self.model}",
+            sleep=self._sleep,
+        )
+
+    async def _post(self, body: dict[str, Any], headers: dict[str, str]) -> Reply:
+        response = await self._client.post(
+            f"{self.base_url}/chat/completions", json=body, headers=headers, timeout=self._timeout
+        )
+        return self._parse_reply(response, self.model)
+
+    def _parse_reply(self, response: httpx.Response, model: str) -> Reply:
+        if response.status_code >= 400:
+            self._raise_for_status(response, model)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise LLMResponseError(
+                f"non-JSON response from {model}", status=response.status_code
+            ) from exc
+        if not isinstance(data, dict):
+            raise LLMResponseError(f"malformed response from {model}: expected an object")
+        error = data.get("error")
+        if error:
+            message = error.get("message", str(error)) if isinstance(error, dict) else str(error)
+            raise LLMResponseError(
+                f"{model}: {message}", status=response.status_code, retryable=True
+            )
+        choices = data.get("choices")
+        if not choices:
+            raise LLMResponseError(f"malformed response from {model}: missing choices")
+        message = choices[0].get("message") or {}
+        calls = tuple(
+            ToolCall(
+                id=str(c.get("id") or ""),
+                name=str((c.get("function") or {}).get("name") or ""),
+                arguments=(c.get("function") or {}).get("arguments") or "{}",
+            )
+            for c in message.get("tool_calls") or []
+        )
+        raw_usage = data.get("usage")
+        usage = (
+            Usage(
+                int(raw_usage.get("prompt_tokens", 0) or 0),
+                int(raw_usage.get("completion_tokens", 0) or 0),
+            )
+            if isinstance(raw_usage, dict)
+            else None
+        )
+        return Reply(content=message.get("content") or "", tool_calls=calls, usage=usage)
 
     async def _request(
         self, model: str, body: dict[str, Any], headers: dict[str, str]

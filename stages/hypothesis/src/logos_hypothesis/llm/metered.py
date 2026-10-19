@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Any, Protocol
+
+from logos_engine import Reply
 
 from logos_hypothesis.llm.models import ChatMessage, LLMPort, LLMResponse
 
@@ -38,3 +40,13 @@ class MeteredLLM:
         )
         self._meter.add(self._role, response.prompt_tokens, response.completion_tokens)
         return response
+
+    @property
+    def max_tokens(self) -> int | None:
+        """What the agent loop charges a reply that reports no usage."""
+        return getattr(self._inner, "max_tokens", None)
+
+    async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Reply:
+        """``logos_engine.ToolCallingLLM``. Not metered here: the caller charges ``Reply.usage``
+        to the usage meter, so counting it again would double it."""
+        return await self._inner.complete(messages, tools)  # type: ignore[attr-defined]
