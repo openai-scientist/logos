@@ -1,0 +1,171 @@
+"""decide: TypeSafe first, then one LLM call, then the safe option; never raises (R1)."""
+
+import hashlib
+import importlib
+import json
+from types import SimpleNamespace
+
+import pytest
+from logos_contract import ModelConfig, ModelRole
+from pydantic import SecretStr
+
+from logos_engine import Question, SpecError, UsageMeter, decide
+from logos_engine.testing import FakeLLMFactory, tool_reply
+
+# the package attribute `decide` is the function, so the module is imported by name
+decide_module = importlib.import_module("logos_engine.decide")
+
+OPTIONS = {"REVISE": "edit the plan", "REFRAME": "redo the framing"}
+QUESTIONS = {"next": Question("Pick the route", OPTIONS, safe="REVISE")}
+STATE = {"findings": ["F1"]}
+
+
+class StubCtx:
+    """Just what decide touches."""
+
+    engine_key = "demo"
+
+    def __init__(self, *, typesafe=True, tool_replies=()):
+        self.integrations = {"typesafe": SecretStr("k")} if typesafe else {}
+        self.usage = UsageMeter()
+        self.events: list[tuple[str, dict]] = []
+        self.factory = FakeLLMFactory(tool_replies={"review": list(tool_replies)})
+        self.client = None
+
+    def llm_tools(self, role):
+        if self.client is None:
+            config = ModelConfig(provider="openai_compatible", model="m")
+            self.client = self.factory(ModelRole(role), config, self.usage)
+        return self.client
+
+    def emit(self, activity_type, payload, summary=None):
+        self.events.append((activity_type, payload))
+
+    def checkpoint(self):
+        pass
+
+
+class FakeTypeSafe:
+    def __init__(self, choices=("REVISE",), usage=(12, 3)):
+        self.choices = list(choices)  # one per call; an Exception instance is raised
+        self.usage = usage
+        self.calls = []
+
+    def system_one(self, **kwargs):
+        self.calls.append(kwargs)
+        choice = self.choices[min(len(self.calls), len(self.choices)) - 1]
+        if isinstance(choice, Exception):
+            raise choice
+        usage = (
+            SimpleNamespace(input_tokens=self.usage[0], output_tokens=self.usage[1])
+            if self.usage
+            else None
+        )
+        return SimpleNamespace(
+            choices={
+                "next": SimpleNamespace(
+                    choice=choice, probabilities={"REVISE": 0.7, "REFRAME": 0.3}, confidence=0.7
+                )
+            },
+            usage=usage,
+        )
+
+
+@pytest.fixture
+def typesafe(monkeypatch):
+    def install(client):
+        monkeypatch.setattr(decide_module, "_typesafe_client", lambda key: client)
+        return client
+
+    return install
+
+
+def answer(choice, confidence=0.9):
+    return tool_reply(("answer", {"next": {"choice": choice, "confidence": confidence}}))
+
+
+async def test_typesafe_choice_usage_and_activity(typesafe):
+    client = typesafe(FakeTypeSafe(("REFRAME",)))
+    ctx = StubCtx()
+    out = (await decide(ctx, "route", STATE, QUESTIONS, model="m1"))["next"]
+    assert (out.choice, out.source, out.attempts) == ("REFRAME", "typesafe", 1)
+    assert out.probabilities == {"REVISE": 0.7, "REFRAME": 0.3} and out.confidence == 0.7
+    assert client.calls[0]["model"] == "m1" and client.calls[0]["state"] == STATE
+    assert client.calls[0]["questions"]["next"].criteria == OPTIONS
+    assert ctx.usage.snapshot() == {"review": {"input_tokens": 12, "output_tokens": 3}}
+    (kind, payload) = ctx.events[-1]
+    assert kind == "demo.decision"
+    assert payload["name"] == "route" and payload["questions"] == ["next"]
+    assert payload["choice"] == {"next": "REFRAME"} and payload["source"] == "typesafe"
+    assert (
+        payload["state_sha256"]
+        == hashlib.sha256(json.dumps(STATE, sort_keys=True).encode()).hexdigest()
+    )
+    assert len(payload["options_sha256"]) == 64 and "findings" not in json.dumps(payload)
+
+
+async def test_illegal_choice_and_errors_are_retried(typesafe):
+    client = typesafe(FakeTypeSafe(("NOPE", RuntimeError("down"), "REVISE")))
+    ctx = StubCtx()
+    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
+    assert (out.choice, out.source, out.attempts) == ("REVISE", "typesafe", 3)
+    assert len(client.calls) == 3 and "model" not in client.calls[0]
+    assert ctx.usage.snapshot()["review"]["input_tokens"] == 24  # two answered calls were metered
+
+
+async def test_max_attempts_caps_typesafe_calls(typesafe):
+    client = typesafe(FakeTypeSafe((RuntimeError("down"),)))
+    out = (await decide(StubCtx(), "route", STATE, QUESTIONS, max_attempts=1))["next"]
+    assert len(client.calls) == 1 and (out.source, out.choice, out.attempts) == (
+        "default",
+        "REVISE",
+        1,
+    )
+
+
+async def test_unknown_typesafe_usage_is_charged_a_ceiling(typesafe):
+    typesafe(FakeTypeSafe(usage=None))
+    ctx = StubCtx()
+    await decide(ctx, "route", STATE, QUESTIONS)
+    assert ctx.usage.total == decide_module.TYPESAFE_CEILING_TOKENS
+    assert "demo.decision.usage_assumed" in [e[0] for e in ctx.events]
+
+
+async def test_llm_runs_without_the_integration():
+    ctx = StubCtx(typesafe=False, tool_replies=[answer("REFRAME", 1.7)])
+    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
+    assert (out.choice, out.source, out.probabilities) == ("REFRAME", "llm", {"REFRAME": 1.0})
+    assert out.confidence == 1.0  # clipped
+    assert ctx.usage.snapshot() == {"review": {"input_tokens": 10, "output_tokens": 5}}
+    schema = decide_module._llm_tool(QUESTIONS)["function"]["parameters"]
+    assert schema["properties"]["next"]["properties"]["choice"]["enum"] == list(OPTIONS)
+
+
+async def test_llm_falls_back_after_typesafe_fails_and_repairs(typesafe):
+    typesafe(FakeTypeSafe((RuntimeError("down"),)))
+    ctx = StubCtx(tool_replies=[answer("MAYBE"), answer("REFRAME", 0.4)])
+    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
+    assert (out.choice, out.source, out.confidence, out.attempts) == ("REFRAME", "llm", 0.4, 3)
+    sent = ctx.client.messages
+    assert len(sent) == 2 and "rejected" in sent[1][-1]["content"]
+    assert "MAYBE" not in json.dumps(sent[1])
+
+
+async def test_both_fail_returns_safe_option(typesafe):
+    typesafe(FakeTypeSafe((RuntimeError("down"),)))
+    ctx = StubCtx(tool_replies=[answer("MAYBE")])
+    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
+    assert (out.choice, out.source, out.confidence) == ("REVISE", "default", 0.0)
+    assert len(ctx.client.messages) == 3  # one call and two repairs
+    assert ctx.events[-1][1]["source"] == "default" and ctx.events[-1][1]["problems"]
+
+
+async def test_llm_that_cannot_call_tools_falls_to_safe():
+    ctx = StubCtx(typesafe=False)  # no scripted tool replies: the client raises
+    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
+    assert (out.choice, out.source) == ("REVISE", "default")
+
+
+def test_safe_must_be_one_of_the_options():
+    with pytest.raises(SpecError, match="safe"):
+        Question("Pick", OPTIONS, safe="STOP")

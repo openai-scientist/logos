@@ -3,9 +3,10 @@
 import json
 from collections.abc import Sequence
 
+from logos_engine import Question, decide_blocking
+
 from logos_experiment_design.contracts import AgentOutput, Finding, WorkflowError
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.runtime.jev import Question
 from logos_experiment_design.steps.common import can_refine, load, major_fix
 from logos_experiment_design.workspace import Run
 
@@ -24,6 +25,7 @@ _REFINE_QUESTION = Question(
             "of analysis, so the research brief must be redone before any plan edit."
         ),
     },
+    safe="REVISE",  # a mechanical edit is the cheaper mistake than a reframe
 )
 
 
@@ -59,8 +61,7 @@ def route(run: Run, options: list[str], outputs: list[AgentOutput]) -> str:
 
 
 def _judge_refinement(run: Run, outputs: list[AgentOutput]) -> str:
-    store, cfg, judge = run.store, run.cfg, run.judge
-    options = list(_REFINE_QUESTION.options)
+    store, cfg = run.store, run.cfg
     open_findings = [
         {
             "id": f.id,
@@ -76,56 +77,16 @@ def _judge_refinement(run: Run, outputs: list[AgentOutput]) -> str:
     ]
     if store.state.jev_calls >= cfg.jev_max_calls:
         raise WorkflowError("JEV call allowance exhausted")
-    remaining = cfg.jev_max_calls - store.state.jev_calls
-    if hasattr(judge, "max_attempts"):
-        judge.max_attempts = min(3, remaining)
-    failure = None
-    decisions = {}
-    try:
-        decisions = judge.decide(
-            {"stage": store.state.stage, "open_findings": open_findings},
-            {"next": _REFINE_QUESTION},
-        )
-    except Exception as exc:
-        failure = exc
-    attempts = getattr(judge, "last_attempts", None)
-    if not attempts:
-        decision = decisions.get("next")
-        tokens = decision.tokens if decision else None
-        attempts = [
-            {
-                "status": "error" if failure else "success",
-                "tokens_in": tokens,
-                "tokens_out": 0 if tokens is not None else None,
-            }
-        ]
-    known_tokens = 0
-    invalid_usage = False
-    for attempt in attempts:
-        store.event("provider.usage", {"provider": "jev", **attempt})
-        counts = [attempt.get("tokens_in"), attempt.get("tokens_out")]
-        invalid_usage |= any(
-            value is not None
-            and (not isinstance(value, int) or isinstance(value, bool) or value < 0)
-            for value in counts
-        )
-        if all(
-            isinstance(value, int) and not isinstance(value, bool) and value >= 0
-            for value in counts
-        ):
-            known_tokens += sum(counts)
-    # The judge reports no usage to the client; its known tokens go to the engine's count.
-    cfg.budget.charge(known_tokens, "review")
-    store.update(jev_calls=store.state.jev_calls + len(attempts))
-    if invalid_usage:
-        raise WorkflowError("JEV returned invalid token usage")
-    if store.state.jev_calls > cfg.jev_max_calls:
-        raise WorkflowError("JEV call allowance exceeded")
-    if failure:
-        raise WorkflowError("JEV provider failed") from failure
-    decision = decisions.get("next")
-    if decision is None or decision.choice not in options:
-        raise WorkflowError("JEV returned a missing or illegal choice")
+    decision = decide_blocking(
+        run.ctx,
+        "refinement_route",
+        {"stage": store.state.stage, "open_findings": open_findings},
+        {"next": _REFINE_QUESTION},
+        model=run.ctx.settings.jev_model,
+        max_attempts=cfg.jev_max_calls - store.state.jev_calls,
+    )["next"]
+    # The decision already charged its tokens to the review role; only the call count is kept.
+    store.update(jev_calls=store.state.jev_calls + decision.attempts)
     if cfg.budget.over:
         raise WorkflowError("Run token allowance exceeded")
     store.event(
@@ -134,6 +95,7 @@ def _judge_refinement(run: Run, outputs: list[AgentOutput]) -> str:
             "choice": decision.choice,
             "automatic": False,
             "rule": "jev_refinement",
+            "source": decision.source,
             "probabilities": decision.probabilities,
             "confidence": decision.confidence,
         },

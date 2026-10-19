@@ -204,7 +204,7 @@ def build_spec(kit: Kit) -> EngineSpec:
             bind("Synthesize", SYNTHESIZE, Phase.drafting, synthesize.run),
             bind("Hypothesize", HYPOTHESIZE, Phase.drafting, hypothesize.run),
             bind("Critique & Refine", CRITIQUE, Phase.reviewing, critique.run),
-            bind("Verify", VERIFY, Phase.reviewing, verify.run),
+            bind("Novelty & argument map", VERIFY, Phase.reviewing, verify.run),
             bind("Lock", LOCK, Phase.drafting, lock.run),
         ],
         edges={

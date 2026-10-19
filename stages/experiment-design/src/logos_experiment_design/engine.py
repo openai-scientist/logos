@@ -34,7 +34,6 @@ from logos_engine import (
     Step,
 )
 
-from logos_experiment_design.client import JudgeFactory, typesafe_judge
 from logos_experiment_design.config import ExperimentDesignSettings
 from logos_experiment_design.publication.findings import (
     PLAN_DRAFT,
@@ -81,14 +80,13 @@ def _who(answer: GateAnswer) -> str:
 
 def build_spec(
     workspace_root: Path,
-    judge_factory: JudgeFactory = typesafe_judge,
     *,
     max_refinements: int = 2,
 ) -> EngineSpec:
     """``workspace_root`` is the engine ``runs_root``: each run keeps its science workspace
     in ``<runs_root>/<engine_run_id>/workspace``. ``max_refinements`` bounds each revision and
     reframe edge; the request limit ``max_auto_revisions`` is the finer limit inside the steps."""
-    spaces = Workspaces(workspace_root, judge_factory)
+    spaces = Workspaces(workspace_root)
 
     def resources_payload(ctx: RunContext):
         names = [RESOURCES] if ctx.exists("ground", RESOURCES) else []
@@ -201,7 +199,13 @@ def build_spec(
         profiles=[ResearchProfile(**p) for p in PROFILES],
         integrations=list(INTEGRATIONS),
         optional_integrations=list(OPTIONAL_INTEGRATIONS),
-        activity_types=[*ACTIVITY_TYPES, f"{ENGINE_KEY}.assumption", f"{ENGINE_KEY}.step_retry"],
+        activity_types=[
+            *ACTIVITY_TYPES,
+            f"{ENGINE_KEY}.assumption",
+            f"{ENGINE_KEY}.step_retry",
+            f"{ENGINE_KEY}.decision",
+            f"{ENGINE_KEY}.decision.usage_assumed",
+        ],
         auto_revision=True,
         reuses_prior_run=False,
     )

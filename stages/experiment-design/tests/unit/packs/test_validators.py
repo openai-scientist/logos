@@ -23,10 +23,18 @@ def scenario():
             {
                 "resource_id": "data",
                 "kind": "dataset",
+                "name": "data",
+                "origin": "hf_hub",
+                "hf_repo_id": "org/data",
                 "splits": ["train", "test"],
-                "project_count": 3,
             },
-            {"resource_id": "bench", "kind": "benchmark", "contamination_risk": "high"},
+            {
+                "resource_id": "bench",
+                "kind": "benchmark",
+                "name": "bench",
+                "origin": "registry",
+                "contamination_risk": "high",
+            },
         ]
     }
     return index, resources
@@ -58,7 +66,8 @@ def test_validator_rejects_its_defect_and_accepts_valid_design(name, category):
     elif name == "flaky_tests":
         experiment.controls = ["contamination exclusions"]
     else:
-        resources["resources"][0]["project_count"] = 1
+        resources["resources"][1]["hf_repo_id"] = "org/data"
+        resources["resources"][1]["name"] = "org/data"
     findings = VALIDATORS[name](index, resources)
     assert len(findings) == 1
     assert findings[0].severity == "MAJOR" and findings[0].category == category
@@ -94,3 +103,28 @@ def test_a_rerun_rule_counts_as_flaky_test_handling(control):
     index, resources = scenario()
     index.experiments[0].controls = [control]
     assert VALIDATORS["flaky_tests"](index, resources) == []
+
+
+def test_project_diversity_counts_distinct_sources_not_a_missing_field():
+    index, resources = scenario()
+    # No resource carries a project count; two distinct sources are enough.
+    assert all("project_count" not in r for r in resources["resources"])
+    assert VALIDATORS["project_diversity"](index, resources) == []
+    resources["resources"] = resources["resources"][:1]
+    (finding,) = VALIDATORS["project_diversity"](index, resources)
+    assert finding.kind == "needs_evidence"
+    resources["resources"] = []
+    assert VALIDATORS["project_diversity"](index, resources) == []
+
+
+def test_attached_dataset_without_splits_is_asked_for_them_not_accused_of_leakage():
+    index, resources = scenario()
+    resources["resources"][0] |= {"origin": "researcher", "splits": []}
+    (finding,) = VALIDATORS["split_overlap"](index, resources)
+    assert (finding.severity, finding.kind) == ("MINOR", "needs_evidence")
+    assert "splits" in finding.suggestion
+    # A hub dataset whose card lists no test split, and declared splits without test, still leak.
+    resources["resources"][0] |= {"origin": "hf_hub", "splits": []}
+    assert VALIDATORS["split_overlap"](index, resources)[0].severity == "MAJOR"
+    resources["resources"][0] |= {"origin": "researcher", "splits": ["train"]}
+    assert VALIDATORS["split_overlap"](index, resources)[0].severity == "MAJOR"

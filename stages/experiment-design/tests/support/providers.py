@@ -1,8 +1,8 @@
 """Scripted external provider responses for deterministic workflow checks."""
 
 import json
+from types import SimpleNamespace
 
-from logos_experiment_design.runtime.jev import Decision
 from logos_experiment_design.runtime.llm import LLMResponse, ToolCall
 
 
@@ -103,11 +103,17 @@ class Provider(Reader):
         )
 
 
-class Judge:
-    def decide(self, state, questions):
-        return {
-            key: Decision(next(iter(q.options)), {}, 1.0, tokens=1) for key, q in questions.items()
+class TypeSafeClient:
+    """A fake TypeSafe client: it picks the first option of every question."""
+
+    def system_one(self, **kwargs):
+        choices = {
+            key: SimpleNamespace(choice=next(iter(q.criteria)), probabilities={}, confidence=1.0)
+            for key, q in kwargs["questions"].items()
         }
+        return SimpleNamespace(
+            choices=choices, usage=SimpleNamespace(input_tokens=1, output_tokens=0)
+        )
 
 
 class ToolProvider(Reader):

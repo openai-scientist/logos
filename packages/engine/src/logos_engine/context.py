@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import threading
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
@@ -33,7 +34,7 @@ from logos_contract import (
 )
 from pydantic import SecretStr
 
-from .spec import OutputValue
+from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, sha256
 
 
@@ -199,6 +200,10 @@ class RunContext:
     # -- run facts ----------------------------------------------------------------------
 
     @property
+    def engine_key(self) -> str:
+        return self._engine_key
+
+    @property
     def run_id(self) -> str:
         return self._store.record.engine_run_id
 
@@ -232,6 +237,22 @@ class RunContext:
             config = getattr(self._secrets.models, role.value)
             self._clients[role] = self._factory(role, config, self.usage, self.settings)
         return self._clients[role]
+
+    def llm_tools(self, role: ModelRole | str = ModelRole.stage) -> Any:
+        """The ``role`` client as a tool-calling LLM (``agent.ToolCallingLLM``), for agents.
+        Raises ``SpecError`` when the engine's client factory builds a client without it."""
+        client = self.llm(role)
+        complete = getattr(client, "complete", None)
+        try:
+            params = list(inspect.signature(complete).parameters) if complete else []
+        except (TypeError, ValueError):
+            params = []
+        if len(params) < 2:
+            raise SpecError(
+                f"engine {self._engine_key!r}: the {ModelRole(role).value} client has no "
+                "complete(messages, tools); an agent step needs a tool-calling client"
+            )
+        return client
 
     # -- step lifecycle (runner only) ---------------------------------------------------
 

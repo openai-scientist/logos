@@ -4,8 +4,7 @@ import httpx
 import pytest
 from logos_contract import ModelConfig
 
-from logos_experiment_design.config import ConfigError, JevConfig, LLMConfig, llm_config_from
-from logos_experiment_design.runtime.jev import TypeSafeJudge
+from logos_experiment_design.config import ConfigError, LLMConfig, llm_config_from
 from logos_experiment_design.runtime.llm import LLMClient, LLMError
 
 
@@ -101,15 +100,3 @@ def test_on_call_reports_rejected_request_and_malformed_body():
     with pytest.raises(LLMError):
         bad.complete([{"role": "user", "content": "x"}], [])
     assert seen[-1]["outcome"] == "error" and seen[-1]["tokens_in"] is None
-
-
-def test_judge_uses_the_given_key_and_ignores_the_environment(monkeypatch):
-    monkeypatch.setenv("TYPESAFE_API_KEY", "env-key")
-    judge = TypeSafeJudge(JevConfig(), api_key="k-1")
-    assert judge.client is not None
-
-
-def test_judge_requires_a_key_and_never_reads_the_environment(monkeypatch):
-    monkeypatch.setenv("TYPESAFE_API_KEY", "env-key")
-    with pytest.raises(ConfigError):
-        TypeSafeJudge(JevConfig())

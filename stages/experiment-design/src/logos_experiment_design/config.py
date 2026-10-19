@@ -21,10 +21,6 @@ class LLMConfig(Record):
     max_tokens: int = Field(default=4096, gt=0)
 
 
-class JevConfig(Record):
-    model: str | None = None
-
-
 class RunConfig(Record):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, arbitrary_types_allowed=True)
 

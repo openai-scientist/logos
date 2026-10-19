@@ -17,11 +17,12 @@ def _finding(
     issue: str,
     suggestion: str,
     kind: Literal["fix", "needs_evidence"] = "fix",
+    severity: Literal["MAJOR", "MINOR"] = "MAJOR",
 ) -> Finding:
     return Finding(
         kind=kind,
         id=f"{rule}-{identifier}",
-        severity="MAJOR",
+        severity=severity,
         category=category,
         anchor=f"Experiment {identifier}",
         issue=issue,
@@ -64,7 +65,20 @@ def split_overlap(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[
         if resource.get("kind") != "dataset":
             continue
         splits = resource.get("splits") or []
-        if "test" not in splits or len(splits) != len(set(splits)):
+        if not splits and resource.get("origin") == "researcher":
+            # The researcher attached the data and no card declares splits: ask, do not accuse.
+            findings.append(
+                _finding(
+                    "split",
+                    str(position),
+                    "leakage",
+                    "The attached dataset declares no train/validation/test splits.",
+                    "State the splits of the attached dataset and how they are separated.",
+                    "needs_evidence",
+                    "MINOR",
+                )
+            )
+        elif "test" not in splits or len(splits) != len(set(splits)):
             findings.append(
                 _finding(
                     "split",
@@ -117,18 +131,24 @@ def flaky_tests(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Fi
 
 
 def project_diversity(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
+    """At least two distinct sources (hub repo, URL or name) among the dataset and benchmark
+    resources; one source cannot show that a result holds across projects."""
+    sources = {
+        resource.get("hf_repo_id") or resource.get("source_url") or resource.get("name")
+        for resource in resources.get("resources", [])
+        if resource.get("kind") in {"dataset", "benchmark"}
+    }
+    if not sources or len(sources) >= 2:
+        return []
     return [
         _finding(
             "projects",
-            str(position),
+            "all",
             "reproducibility",
-            "Project diversity is insufficient.",
+            "Only one dataset or benchmark source is approved, so project diversity is not shown.",
             "Identify at least two independent projects and disclose their selection.",
             "needs_evidence",
         )
-        for position, resource in enumerate(resources.get("resources", []))
-        if resource.get("kind") == "dataset"
-        and (resource.get("project_count") is None or resource["project_count"] < 2)
     ]
 
 

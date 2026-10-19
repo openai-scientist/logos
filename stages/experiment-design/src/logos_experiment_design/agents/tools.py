@@ -22,6 +22,7 @@ from logos_experiment_design.runtime.llm import LLMClient
 from logos_experiment_design.science.evidence import supports_number
 from logos_experiment_design.science.registry import LEGACY_CALCULATORS, calculate
 from logos_experiment_design.vocabulary import REVIEW_ROLES
+from logos_experiment_design.workflow.convergence import enforce_evidence
 
 _READ_LINES = 400
 _READ_CAP = 1000
@@ -556,14 +557,10 @@ def run_specialist(
                         and problems
                         and all(p.startswith(_UNKNOWN_REFS) for p in problems)
                     ):
-                        # Unknown refs alone get one correction; then they are dropped, as
-                        # empty evidence_refs are allowed, so citations never fail a task.
+                        # Unknown refs alone get one correction; then the submission is
+                        # accepted and enforce_evidence keeps each finding, marked.
                         ref_rejections += 1
                         if ref_rejections > 1:
-                            for finding in output.findings:
-                                finding.evidence_refs = [
-                                    r for r in finding.evidence_refs if r in accepted_refs
-                                ]
                             problems = []
                     expected = (
                         [f["finding_id"] for f in json.loads(workspace["revision_findings"])]
@@ -628,6 +625,10 @@ def run_specialist(
                             "problems": problems,
                         }
                     else:
+                        if output is not None:
+                            checked = enforce_evidence(output, accepted_refs, require_ref=reviewer)
+                            if checked:
+                                store.event("evidence.checked", {"task": task, "findings": checked})
                         submission = output
                         result = {"accepted": True}
                 elif call.name == "read" and (earlier := reads_done.get(_read_key(args))):

@@ -16,12 +16,10 @@ from logos_engine import RunContext, StepError, StepResult
 from logos_experiment_design.activity import activity_of
 from logos_experiment_design.agents.prompts import snapshot
 from logos_experiment_design.budget import Budget
-from logos_experiment_design.client import JudgeFactory
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Profile, WorkflowError
 from logos_experiment_design.inputs import write_hypotheses
 from logos_experiment_design.persistence.store import RunStore, StoreChange
-from logos_experiment_design.runtime.jev import Judge
 
 
 def set_plan(store: RunStore, stage: int, name: str) -> None:
@@ -60,13 +58,10 @@ class Run:
         ctx: RunContext,
         store: RunStore,
         cfg: RunConfig,
-        judge_factory: JudgeFactory,
     ):
         self.ctx = ctx
         self.store = store
         self.cfg = cfg
-        self._judge_factory = judge_factory
-        self._judge: Judge | None = None
 
     @property
     def llm(self):
@@ -75,17 +70,6 @@ class Run:
     @property
     def review_llm(self):
         return self.ctx.llm("review")
-
-    @property
-    def judge(self) -> Judge:
-        if self._judge is None:
-            secret = self.ctx.integrations.get("typesafe")
-            if secret is None or not secret.get_secret_value():
-                raise StepError("INTEGRATION_MISSING", "the typesafe integration key is missing")
-            self._judge = self._judge_factory(
-                secret.get_secret_value(), self.ctx.settings.jev_model
-            )
-        return self._judge
 
     @property
     def stopped(self) -> bool:
@@ -118,9 +102,8 @@ class Run:
 class Workspaces:
     """Where the workspaces live and how a step opens one."""
 
-    def __init__(self, root: Path, judge_factory: JudgeFactory):
+    def __init__(self, root: Path):
         self.root = Path(root)
-        self.judge_factory = judge_factory
 
     def home(self, ctx: RunContext) -> Path:
         return self.root / ctx.run_id / "workspace"
@@ -142,7 +125,7 @@ class Workspaces:
             if e["kind"] == "researcher.response" and e["data"].get("action") == "REQUEST_CHANGES"
         )
         cfg = _run_config(ctx, max_refinements=ctx.limits.max_auto_revisions + requests)
-        return Run(ctx, store, cfg, self.judge_factory)
+        return Run(ctx, store, cfg)
 
     def _create(self, ctx: RunContext, home: Path) -> None:
         cfg = _run_config(ctx)

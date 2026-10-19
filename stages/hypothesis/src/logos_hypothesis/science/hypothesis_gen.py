@@ -36,9 +36,11 @@ from logos_hypothesis.pipeline.contracts import (
     check_novelty_judgements,
     check_novelty_queries,
     hypothesis_reference_sets,
+    hypothesis_unsupported_numbers,
     normalise_margin,
     normalise_prediction,
     tension_ids,
+    written_text,
 )
 from logos_hypothesis.pipeline.models import StageContext
 from logos_hypothesis.science.base import (
@@ -582,10 +584,35 @@ async def generate(ctx: StageContext) -> list[str]:
     prior = _prior_statements(ctx)
     named = _named_ids(ctx, prior)
 
+    # What a number in a hypothesis may rest on: the synthesis, the cards, the researcher's own
+    # words and the allowed ids (an id such as card-p-12 is not a claim).
+    number_source = " ".join([
+        written_text(synthesis), written_text(cards), ctx.topic, " ".join(ctx.constraints),
+        ctx.feedback, " ".join(sorted(valid_refs | valid_gaps | valid_tensions)),
+    ])  # fmt: skip
+    tries = 0
+
     def validate(data: dict[str, Any]) -> Findings:
+        nonlocal tries
+        tries += 1
         normalise_hypotheses(data)
         drop_redundant_not_used(data, candidates)
         f = check_hypotheses(data, valid_gaps, valid_refs, valid_tensions)
+        # An invented number is repaired in the repair rounds; if the last attempt still has one,
+        # it passes as a warning and the review raises a blocking finding (R1: no crashed run).
+        items = data.get("hypotheses") if isinstance(data, dict) else None
+        for hid, bad in (
+            hypothesis_unsupported_numbers(items, number_source) if isinstance(items, list) else {}
+        ).items():
+            message = (
+                f"hypothesis {hid}: {bad['numbers']} in {bad['field']} do not appear in the "
+                "cards, the synthesis or the research constraints; remove them, or declare a "
+                "number you chose yourself in chosen_values with field, value and why"
+            )
+            if tries <= settings.stage_max_retries:
+                f.error(message)
+            else:
+                f.warn(message)
         f.extend(
             check_merge(
                 data, candidates, settings.min_hypotheses, settings.max_hypotheses, lead_directed
@@ -608,6 +635,8 @@ async def generate(ctx: StageContext) -> list[str]:
         if h["prediction"] != EQUIVALENCE:
             h.pop("equivalence_margin", None)
     _annotate(hypotheses, candidates)
+    unsupported = hypothesis_unsupported_numbers(hypotheses, number_source)
+    ctx.artifacts.write_json(STAGE, "unsupported_numbers.json", unsupported)
     settled = {t for h in hypotheses for t in h["tension_ids"]}
     doc = {
         "schema_version": 1,
@@ -666,10 +695,18 @@ async def assess_novelty(ctx: StageContext) -> list[str]:
     report["search_errors"] = [*query_problems, *report["search_errors"]]
     report["judge_errors"] = judge_problems
     ctx.artifacts.write_json(STAGE, "novelty_report.json", report)
-    tested = [r["hypothesis_id"] for r in report["per_hypothesis"] if r["verdict"] == "tested"]
-    if tested:
+    blocking = [f for f in code_findings(doc, {}, report) if f["category"] == "evidence"]
+    if blocking and ctx.artifacts.exists(STAGE, "review.json"):
+        # The novelty check runs after the review: a paper that already tests a hypothesis
+        # becomes a blocking finding of that review, so the set does not pass as clean.
+        review_doc = ctx.artifacts.read_json(STAGE, "review.json")
+        review_doc["findings"] = [*review_doc.get("findings", []), *blocking]
+        review_doc["passed"] = False
+        ctx.artifacts.write_json(STAGE, "review.json", review_doc)
+    elif blocking:
         warnings.append(
-            f"novelty: a paper found may already test {', '.join(tested)} (see novelty_report.json)"
+            "novelty: a paper found may already test "
+            f"{', '.join(f['hypothesis_id'] for f in blocking)} (see novelty_report.json)"
         )
     if judge_problems:
         warnings.append(f"novelty was not judged: {judge_problems[0]}")
@@ -769,6 +806,51 @@ def _check_revision_responses(data: dict[str, Any], owed: list[str]) -> Findings
 #: Prefixes the code puts on findings it downgrades, so the researcher and later stages see why.
 LATER_PREFIX = "[for experiment design] "
 LATER_CATEGORIES = ("reproducibility", "statistics", "other")
+#: Fields that cannot wait for experiment design whatever the category or the reviewer's ``due``:
+#: the evidence, the falsification rule and the novelty claim belong to the hypothesis itself.
+NEVER_LATER_FIELDS = ("falsification_criteria", "evidence_refs", "novelty", "rationale")
+#: Prefixes of the blocking findings the code adds (the reviewer cannot demote or drop them).
+NUMBERS_PREFIX = "[numbers not in the evidence] "
+NOVELTY_PREFIX = "[novelty: a paper already tests this] "
+
+
+def may_wait(finding: dict[str, Any]) -> bool:
+    """Only protocol details wait for experiment design (``due="later"``): never a finding about
+    the evidence, the falsification rule or novelty, and never a ``needs_evidence`` one."""
+    return (
+        finding["kind"] != "needs_evidence"
+        and finding["category"] in LATER_CATEGORIES
+        and finding["field"] not in NEVER_LATER_FIELDS
+    )
+
+
+def code_findings(
+    doc: dict[str, Any], numbers: dict[str, Any], novelty: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Blocking findings from checks the code owns: invented numbers that survived the repair
+    rounds, and a literature paper that already tests the hypothesis (verdict "tested")."""
+    ids = {str(h["id"]) for h in doc["hypotheses"]}
+    out: list[dict[str, Any]] = []
+    for hid, bad in numbers.items():
+        if hid in ids:
+            out.append({
+                "hypothesis_id": hid, "field": bad["field"], "severity": "blocking",
+                "category": "evidence", "kind": "fix",
+                "issue": f"{NUMBERS_PREFIX}{', '.join(bad['numbers'])} appear in no card, in "
+                "the synthesis or in the research constraints, and are not declared in "
+                "chosen_values.",
+                "suggestion": "Remove the numbers, or declare a design choice in chosen_values.",
+            })  # fmt: skip
+    for row in (novelty or {}).get("per_hypothesis", []):
+        if row.get("verdict") == "tested" and str(row["hypothesis_id"]) in ids:
+            papers = ", ".join(row.get("paper_ids") or []) or "a paper of the search"
+            out.append({
+                "hypothesis_id": str(row["hypothesis_id"]), "field": "novelty",
+                "severity": "blocking", "category": "evidence", "kind": "fix",
+                "issue": f"{NOVELTY_PREFIX}{papers}: {row.get('reason', '')}".strip(),
+                "suggestion": "Change the claim to what the paper does not test, or drop it.",
+            })  # fmt: skip
+    return out
 UNCHANGED_PREFIX = "[unchanged] "
 #: Hypothesis fields whose change counts as a revision (derived fields such as caveats do not).
 CONTENT_FIELDS = (
@@ -995,11 +1077,7 @@ async def review(ctx: StageContext) -> dict[str, Any]:
             finding = {k: item.get(k) for k in FINDING_FIELDS}
             # Only protocol details wait for experiment design; missing evidence and design
             # flaws (leakage, baseline, control) cannot.
-            if (
-                item.get("due", "now") == "later"
-                and finding["kind"] != "needs_evidence"
-                and finding["category"] in LATER_CATEGORIES
-            ):
+            if item.get("due", "now") == "later" and may_wait(finding):
                 finding["severity"] = "minor"
                 finding["issue"] = LATER_PREFIX + str(finding["issue"])
             _keep_unchanged(finding, unchanged)
@@ -1013,6 +1091,14 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         if exc.code != "LLM_OUTPUT_INVALID":
             raise
         result["error"] = exc.message
+    # Hard rules owned by code: an invented number or an already-tested claim blocks the set.
+    result["findings"] += code_findings(
+        doc,
+        ctx.artifacts.read_json(STAGE, "unsupported_numbers.json")
+        if ctx.artifacts.exists(STAGE, "unsupported_numbers.json")
+        else {},
+        novelty,
+    )
     # Hard rule: a hypothesis whose fatal objection still stands is never passed unremarked.
     blocked = {f["hypothesis_id"] for f in result["findings"] if f["severity"] == "blocking"}
     for h in doc["hypotheses"]:

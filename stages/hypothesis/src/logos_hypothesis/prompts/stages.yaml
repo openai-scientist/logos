@@ -41,6 +41,7 @@ blocks:
       "prediction": "> 0   or   < 0   or   != 0   or   ≈ 0   (the sign of the estimand, exposure minus comparator, on the outcome as defined: 'retrieval reduces error rate' is '< 0'; or non-zero in either direction, or negligible)",
       "equivalence_margin": 0.1,   (only for ≈ 0: a bare JSON number in the outcome's unit, no text or unit; effects within ± it count as negligible; null for the other predictions)
       "falsification_criteria": "the specific observation that would prove the claim WRONG, with a threshold or interval, not 'results differ from expectations'",
+      "chosen_values": [{"field": "falsification_criteria", "value": "0.2", "why": "numbers you chose yourself (threshold, margin, alpha, minimum effect) that no card reports; [] when none"}],
       "limitations": ["known boundary conditions or weaknesses"],
       "rationale": "the causal or physical mechanism that makes the claim plausible (unique to this hypothesis)",
       "novelty": "why this specific claim is not already established, citing the gap (unique to this hypothesis)",
@@ -81,7 +82,10 @@ blocks:
   hypothesis_quality: |
     QUALITY RULES FOR HYPOTHESES (all mandatory):
     1. FALSIFIABLE (Popper): state the observation that would show the claim is wrong. A claim
-       that cannot fail under any outcome is not a hypothesis.
+       that cannot fail under any outcome is not a hypothesis. `falsification_criteria` must name
+       the observable (the outcome or the estimate, for example its confidence interval) and the
+       direction or threshold at which the claim fails ("wrong if the 95% CI of the score
+       difference includes zero"); "results differ from expectations" is rejected.
     2. OPERATIONALISED: name exposure, outcome (with metric and unit), estimand and method. Generic
        entries such as "sleep", "score", "test" are not acceptable.
     3. EVIDENCE-LED DIRECTION: the predicted sign of each hypothesis follows from its cited
@@ -105,6 +109,13 @@ blocks:
        condition, so either result explains the disagreement. Put the condition in `conditions`
        and the tension id in `tension_ids`. Name a tension only when the test would actually
        decide between its two sides.
+    8. NO INVENTED NUMBERS: every number in a hypothesis (statement, outcome, method,
+       rationale, novelty, falsification_criteria and the others) is either in a card, in the
+       synthesis or in the research constraints, or it is a design choice (a threshold, margin,
+       alpha or minimum effect) that you declare in `chosen_values` with its field, value and
+       reason, so experiment design can justify it. The conventional levels 90%, 95%, 99%, 0.05
+       and 0.01 and the `equivalence_margin` need no declaration. A number that is neither
+       sourced nor declared is rejected.
 
 stages:
   topic_init:
@@ -772,7 +783,12 @@ sub_prompts:
       that experiment design fixes are "later": exact model or tool versions, seeds, replication
       counts, sample sizes, compute or energy caps, dataset revisions or hashes, exact fault
       lists. Give them as findings only when they matter, and always as "later", with category
-      "reproducibility", "statistics" or "other". A leakage, baseline or control flaw is "now".
+      "reproducibility", "statistics" or "other". A leakage, baseline or control flaw is "now". A
+      problem with the evidence, with the falsification criterion or with the novelty claim is
+      always "now": the code does not let it wait.
+      The code also adds blocking findings itself: a number that is in no card, synthesis or
+      constraint, and a hypothesis that the novelty report marks "tested" (a paper already tests
+      it). You do not need to repeat them.
       Previous round: when the section below is not "none", this set is a revision after the
       researcher's comments. Do not move the target. For every previous finding with severity
       "blocking", return a resolution in "resolutions": {"finding_id": the previous id,

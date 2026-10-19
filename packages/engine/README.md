@@ -67,3 +67,94 @@ stages/<name>/src/logos_<name>/
 
 `logos_engine.testing` has `EngineHarness` (real HTTP app + `FakePlatform`), `FakeLLMFactory` and the
 sample engine. Run the package tests with `uv run --package logos-engine pytest packages/engine -n 4`.
+
+## Agents
+
+Use an agent only when the next action depends on observations from a real environment (search
+hits, files, tool output). If the steps are known in advance, write a pipeline; if one prompt
+answers, use `ctx.llm(...).complete(...)`. An agent costs turns and must beat that.
+
+```python
+from logos_engine import AgentLimits, Finish, Tool, Trace, observe, run_agent, run_agent_blocking
+
+
+def search(ctx, args: SearchArgs):  # sync is fine (runs in a thread); async too
+    hits = corpus.search(args.query)
+    observe("papers", [h.id for h in hits])  # what the agent has now seen
+    return {"hits": [...]}  # JSON-able; raise or return {"error": ...} to tell the model
+
+
+def only_seen(out: Picked, trace: Trace) -> list[str]:  # code check; [] accepts
+    return [f"unknown id {i}" for i in out.ids if i not in trace.seen("papers")]
+
+
+result = await run_agent(  # sync step: run_agent_blocking(ctx, ...)
+    ctx,
+    "picker",
+    role="stage",
+    system=SYSTEM,
+    task={"topic": topic},
+    tools=[Tool("search", "Search paper titles", SearchArgs, search)],
+    finish=Finish(Picked, only_seen),
+    limits=AgentLimits(max_turns=12, max_tokens=150_000, max_calls_per_turn=8),
+)
+if result.stopped != "finished":  # "turns" | "tokens" | "error": never raises (R1)
+    ...  # the step falls back or records a gap
+```
+
+- The model ends the run with the built-in `finish` tool (name reserved; arguments = `Finish.schema`).
+  `Finish.check` problems go back as the tool result and the model may retry within the limits.
+- Tool errors (exceptions, bad arguments, unknown tool) go back to the model as `{"error": ...}`;
+  the run is never failed by them. Only pause/cancel (`RunInterrupted`) propagates.
+- `observe(key, values)` finds the running agent through a context variable; outside an agent it
+  is a no-op. `Trace.calls` lists every call; `Trace.seen(key)` the observed values.
+- The client from the factory must have `complete(messages, tools) -> Reply` (OpenAI chat shapes,
+  `ToolCallingLLM`); `ctx.llm_tools(role)` raises `SpecError` otherwise. It must not meter these
+  calls itself: the loop adds `Reply.usage` to `ctx.usage`. A reply with `usage=None` is charged
+  the client's `max_tokens` (`cfg.max_tokens`, else 8192) and an activity says so.
+- Activities (declare them in `activity_types`): `<engine_key>.agent.tool`
+  `{agent, turn, tool, args (truncated), ok}`, `<engine_key>.agent.done`
+  `{agent, stopped, turns, tokens}` and `<engine_key>.agent.usage_assumed`.
+- Tests: `FakeLLMFactory(tool_replies={"stage": [tool_reply(("search", {...})), ...]})`; the sample
+  engine runs a tiny agent in `collect` when `SampleHooks(agent=True)`.
+- The module exports `AgentLimits` (`logos_engine.Limits` is the run's limits).
+
+## Decisions
+
+`decide` answers a typed choice among options that code lists, when no rule can rule and a human
+gate is not wanted. Three layers, and when to use each:
+
+| Layer | Use it when | Tool |
+|---|---|---|
+| Reasoning | the content is open-ended: write, judge, search | `ctx.llm(...).complete`, `run_agent` |
+| Deterministic | a rule or a calculation gives the answer | plain code |
+| Decision | the answer is one of a few known options and no rule gives it | `decide` (TypeSafe), a human gate, the PI |
+
+Use code first. Use `decide` only for the choice a rule cannot make. Use a gate when the
+researcher must own the answer; `decide` is never a gate and never blocks a run.
+
+```python
+from logos_engine import Question, decide, decide_blocking
+
+ROUTE = Question("Edit the plan or redo the framing?", {"REVISE": "...", "REFRAME": "..."}, safe="REVISE")
+out = decide_blocking(ctx, "route", {"findings": findings}, {"next": ROUTE})  # async: await decide(...)
+out["next"].choice  # "REVISE" | "REFRAME"; also .probabilities, .confidence, .source
+```
+
+- Providers, in order: TypeSafe when the run has the `typesafe` integration (up to 3 calls, an
+  illegal choice is an error and is retried), then one LLM call with the `review` role (the answer
+  tool restricts each choice to the option keys; up to 2 repairs), then the `safe` option with
+  `source="default"` and confidence 0. It never raises for a provider failure (R1).
+- `safe` is declared in code and must be a key of `options` (`SpecError` otherwise).
+- `confidence` from the LLM is the model's own number, clipped to 0..1, and is not calibrated. Read it;
+  do not branch on it until the bench measures it.
+- Optional `model=` names the TypeSafe model; `max_attempts=` (at most 3) caps its calls. `Decision.attempts`
+  tells how many TypeSafe calls were made, so a stage can keep its own allowance.
+- Tokens go to `ctx.usage` as the `review` role. A TypeSafe call with no valid usage is charged
+  `TYPESAFE_CEILING_TOKENS` and `<engine_key>.decision.usage_assumed` says so.
+- Activity `<engine_key>.decision` (declare it in `activity_types`): name, question keys, choice,
+  confidence, source, `state_sha256`, `options_sha256` and the last provider problems. The hashes make a decision
+  replayable; the state itself is not sent.
+- The TypeSafe SDK is the optional extra `logos-engine[typesafe]`, imported when first used.
+  Tests replace `_typesafe_client` of the module `logos_engine.decide` (import it with
+  `importlib.import_module`: the package attribute `decide` is the function).

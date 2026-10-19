@@ -18,4 +18,12 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         await ws.run_stage(Step.TOPIC_INIT, topic_init.run, feedback=feedback)
         await ws.run_stage(Step.PROBLEM_DECOMPOSE, problem_decompose.run, feedback=feedback)
         ws.advisories((Step.TOPIC_INIT, Step.PROBLEM_DECOMPOSE))
-        return ws.finish()
+        evaluation = ws.art.read_json(2, "topic_evaluation.json")
+        gaps = []
+        below = evaluation["overall"] < evaluation["threshold"]
+        if below and not evaluation.get("threshold_waived"):
+            gaps.append(
+                f"the topic scored {evaluation['overall']}/10 on the model's prior judgement, "
+                f"below {evaluation['threshold']}: {evaluation['suggestion']}"
+            )
+        return ws.finish(gaps=gaps)

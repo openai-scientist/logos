@@ -50,19 +50,20 @@ _STOP_GAP = (
 )
 
 
-def _final_check(run: Run, review_names: list[str]) -> AgentOutput:
+def _final_check(run: Run) -> AgentOutput:
+    """Independent of the critics: it reads the plan, the brief and the resources only. Code
+    brings the critics' open findings back (``converge_final`` and the held rejoinders)."""
     store = run.store
     store.update(stage=5)
     workspace = inputs(store) | {
         "research_brief": store.read(2, "research_brief.md"),
         "plan": plan_text(store),
     }
+    if (store.path / "stage-03" / "resources.md").is_file():
+        workspace["resources"] = store.read(3, "resources.md")
     deterministic = deterministic_findings(store)
     text = json.dumps([f.model_dump() for f in deterministic], ensure_ascii=False)
     store.write(5, "deterministic_findings.json", text)
-    workspace["deterministic_findings"] = text
-    for name in review_names:
-        workspace[name] = store.read(4, name + ".md")
     earlier = previous_final(store)
     prior = previous_majors(earlier[0]) if earlier else []
     convergent = []
@@ -77,8 +78,7 @@ def _final_check(run: Run, review_names: list[str]) -> AgentOutput:
         HYPOTHESES_INPUT,
         "research_brief",
         "plan",
-        *(n for n in review_names if n != "response"),
-        "deterministic_findings",
+        *(["resources"] if "resources" in workspace else []),
         *convergent,
     )
     final = agent(run, "final_check", 5, "final_review", workspace, needed)
@@ -97,7 +97,7 @@ def _decide(run: Run, review_names: list[str]) -> AgentOutput:
     store = run.store
     if store.valid(5):
         return load(store, 5, "final_review")
-    final = _final_check(run, review_names)
+    final = _final_check(run)
     held = maintained(store, review_names)
     options, forced = final_options(run, final, held)
     chosen = route(run, options, [final, *held])

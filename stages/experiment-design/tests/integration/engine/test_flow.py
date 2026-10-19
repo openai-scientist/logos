@@ -270,3 +270,25 @@ async def test_a_run_killed_mid_step_resumes_and_reuses_the_finished_stages(make
     assert (stage / "research_brief.md").read_bytes() == brief
     assert h.factory_roles["framing"] == 1  # understand was not run again
     assert h.platform.types()[-1] == "run.published"
+
+
+async def test_the_final_check_reads_the_plan_brief_and_resources_not_the_critics(make):
+    h = await make()
+    run_id = await create(h, "auto")
+    await _published(h, run_id)
+    read = {
+        d["name"]
+        for e in _events(workspace(h, run_id), "tool.result")
+        if e["task"].startswith("final_check:") and e["tool"] == "read"
+        for d in ([e["result"]] if "name" in e["result"] else e["result"].get("documents", []))
+    }
+    assert {"plan", "research_brief"} <= read
+    assert not read & {
+        "methodologist_review",
+        "skeptic_review",
+        "response",
+        "plan_diff",
+        "methodologist_rejoinder",
+        "skeptic_rejoinder",
+        "deterministic_findings",
+    }

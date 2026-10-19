@@ -58,11 +58,43 @@ _QUERY_SYNTAX = re.compile(r"\"|\b[a-z]{2,3}:|\b(?:AND|OR|NOT)\b")
 #: Syntheses from this schema on give each tension an id and the cards on each of its two sides.
 SIDED_TENSION_SCHEMA = 2
 TENSION_ID = re.compile(r"^X\d+$")
-_CONDITION_WORDS = re.compile(
-    r"\b(if|when|unless|exceed\w*|below|above|less|greater|fail\w*|interval|threshold|bound|limit"
-    r"|zero|ci)\b|[<>=≥≤≠]|\d",
+#: A falsification criterion states a direction or a threshold: a comparison, a bound, or an
+#: interval (a bare number or "if" is not enough).
+_DIRECTION_WORDS = re.compile(
+    r"[<>=≥≤≠]|\b(exceed\w*|below|above|less|greater|more|fewer|higher|lower|larger|smaller"
+    r"|at least|at most|no better|no worse|worse|better|increase\w*|decrease\w*|reduc\w*|improv\w*"
+    r"|interval|includes?|excludes?|zero|threshold|bound|limit|margin|fails? to)\b",
     re.IGNORECASE,
 )
+#: Words that name something measurable even when the criterion shares no word with the outcome.
+_OBSERVABLE_WORDS = re.compile(
+    r"\b(ci|interval|effect|difference|estimate|coefficient|correlation|ratio|odds|mean|median"
+    r"|rate|score|error|accuracy|variance|slope|p-value|count|proportion|gap|change)\b",
+    re.IGNORECASE,
+)
+#: Conventional confidence and significance levels: a falsification rule may use them unsourced.
+CONVENTIONAL_LEVELS = ("90%", "95%", "99%", "0.05", "0.01")
+#: Hypothesis fields whose numbers must come from the evidence (see ``unsupported_numbers``).
+NUMBER_FIELDS = (
+    "statement", "exposure", "outcome", "estimand", "method", "conditions", "prediction",
+    "rationale", "novelty", "falsification_criteria",
+)  # fmt: skip
+
+
+def names_observable_and_direction(criterion: str, h: dict[str, Any]) -> bool:
+    """A falsification criterion is concrete when it states a direction or threshold and names
+    an observable: a measurable quantity, or a word (4+ letters) of the hypothesis's outcome,
+    estimand or exposure."""
+    if len(criterion.strip()) < 25 or not _DIRECTION_WORDS.search(criterion):
+        return False
+    if _OBSERVABLE_WORDS.search(criterion):
+        return True
+    own = {
+        w
+        for key in ("outcome", "estimand", "exposure")
+        for w in re.findall(r"[a-z]{4,}", str(h.get(key) or "").lower())
+    }
+    return bool(own & set(re.findall(r"[a-z]{4,}", criterion.lower())))
 
 
 @dataclass
@@ -638,8 +670,22 @@ def check_hypotheses(
         crit = h.get("falsification_criteria")
         if f.require(_text(crit), f"{tag}: falsification_criteria is required"):
             f.require(
-                len(crit.strip()) >= 25 and _CONDITION_WORDS.search(crit),
-                f"{tag}: falsification_criteria must state a concrete failing observation",
+                names_observable_and_direction(crit, h),
+                f"{tag}: falsification_criteria must name an observable (the measured outcome or "
+                "estimate) and a direction or threshold at which the claim fails",
+            )
+        chosen = h.get("chosen_values")
+        if chosen not in (None, []):
+            f.require(
+                isinstance(chosen, list)
+                and all(
+                    isinstance(c, dict)
+                    and _text(c.get("field"))
+                    and _text(str(c.get("value", "")))
+                    and _text(c.get("why"))
+                    for c in chosen
+                ),
+                f"{tag}: chosen_values must be a list of {{field, value, why}}",
             )
         lim = h.get("limitations")
         f.require(_text(lim) or _str_list(lim), f"{tag}: limitations are required")
@@ -705,6 +751,39 @@ def unsupported_numbers(text: str, source_text: str) -> list[str]:
         if token not in seen:
             seen.append(token)
     return seen
+
+
+def hypothesis_unsupported_numbers(
+    items: list[dict[str, Any]], source_text: str
+) -> dict[str, dict[str, Any]]:
+    """Per hypothesis id, the numbers its text writes that ``source_text`` does not contain.
+
+    ``source_text`` is what the model may rely on (synthesis, cards, topic, constraints, allowed
+    ids). A number is also allowed when the hypothesis declares it in ``chosen_values`` (a
+    design choice: threshold, margin, alpha, minimum effect) or as its ``equivalence_margin``.
+    Returns ``{id: {"field": first offending field, "numbers": [...]}}`` for offenders only.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for h in items:
+        if not isinstance(h, dict):
+            continue
+        chosen = " ".join(
+            str(c.get("value", "")) for c in h.get("chosen_values") or [] if isinstance(c, dict)
+        )
+        own = (
+            f"{source_text} {h.get('equivalence_margin') or ''} "
+            f"{' '.join(CONVENTIONAL_LEVELS)} {chosen}"
+        )
+        found: list[str] = []
+        first = ""
+        for key in NUMBER_FIELDS:
+            for number in unsupported_numbers(str(h.get(key) or ""), own):
+                if number not in found:
+                    found.append(number)
+                    first = first or key
+        if found:
+            out[str(h.get("id"))] = {"field": first, "numbers": found}
+    return out
 
 
 # ---------------------------------------------------------------------------

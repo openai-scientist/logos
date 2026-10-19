@@ -46,8 +46,8 @@ question. Treat ambiguity that would force a downstream agent to guess as a mate
 a clearly labelled, reasonable proposal is not such a gap. A rule that decides how results
 are analysed or read (a threshold, a gate between confirmatory and descriptive analysis, a
 test or interval method, an analysis seed) is not an implementation detail: the plan fixes it
-with a concrete value and no proposal label, so it is frozen before any outcome is seen; mark a
-value no source states "(set by design)". A
+with a concrete value and no proposal label, so it is frozen before any outcome is seen; declare a
+value no source states under Assumptions with a one-line justification. A
 change to a decision rule the source states stays a labelled proposal, as above.
 """
 
@@ -94,27 +94,41 @@ question. Treat ambiguity that would force a downstream agent to guess as a mate
 a clearly labelled, reasonable proposal is not such a gap. A rule that decides how results
 are analysed or read (a threshold, a gate between confirmatory and descriptive analysis, a
 test or interval method, an analysis seed) is not an implementation detail: the plan fixes it
-with a concrete value and no proposal label, so it is frozen before any outcome is seen; mark a
-value no source states "(set by design)". A
+with a concrete value and no proposal label, so it is frozen before any outcome is seen; declare a
+value no source states under Assumptions with a one-line justification. A
 change to a decision rule the source states stays a labelled proposal, as above.
 """
+# Rules the code enforces on every plan; a violation becomes a finding (prompt/validator parity).
+_CODE_RULES = (
+    " Code checks these rules and turns a violation into a MAJOR finding. Every number in the "
+    "decision-rule, power and sample-size sections comes from a calculate result or a supplied "
+    "source, or is a chosen value (alpha, margin, threshold) declared under an Assumptions "
+    "heading with a one-line justification; an undeclared one is a MAJOR finding in a decision "
+    "rule and a MINOR one elsewhere. Name only datasets and "
+    "baselines that the approved resources list, by id or name. A revision changes a decision "
+    "rule only to answer an objection that names it. "
+)
 _DUE = (
     " Set due to 'later' on a finding whose subject exists only when the plan is executed "
     "(actual dataset hashes or downloads, running a dry run, measured costs, results of "
     "executing the plan); the plan only has to say how that evidence will be obtained. "
-    "Otherwise leave due as 'now'. "
+    "Otherwise leave due as 'now'. Code ignores due 'later' on a leakage, baseline, control, "
+    "evidence or decision-rule defect: such a design flaw cannot wait for execution. "
 )
 _KIND = (
     " Set kind to 'needs_evidence' on a finding whose defect needs an external lookup, "
     "verification, data access or evidence, so that editing the plan cannot resolve it "
-    "(a license or provenance to confirm, a dataset to inspect, a missing citation, a "
-    "baseline or dataset that no supplied document identifies). "
+    "(a license or provenance to confirm, a dataset to inspect, an effect size to look up). "
+    "Code ignores needs_evidence on a MAJOR leakage, baseline, control, evidence or "
+    "decision-rule defect: those stay fixes. "
     "Use 'needs_evidence' too when the defect is a conflict between the supplied inputs "
     "that only the researcher or an earlier stage can settle, such as fewer supplied "
     "hypotheses than the research_brief requires: the plan cannot add a hypothesis, so "
     "revising or reframing it cannot resolve the finding. The supplied hypotheses are the "
     "researcher's selection: never ask the researcher to add one. "
-    "Otherwise leave kind as 'fix': the plan text can resolve it. "
+    "Otherwise leave kind as 'fix': the plan text can resolve it. A MAJOR finding must cite at "
+    "least one evidence_ref from source (quote the plan or a supplied document); code marks a "
+    "MAJOR without a valid ref, and any finding whose refs it rejects, as needs_evidence. "
 )
 _ROLES = {
     "profile_inference": (
@@ -211,10 +225,11 @@ _ROLES = {
         "suggestion. Never silently change researcher intent. "
     ),
     "final_check": (
-        "Freshly inspect this exact current plan against the hypothesis, replies and all "
-        "objection documents, the plan_diff and the critics' rejoinders; confirm every "
+        "Freshly inspect this exact current plan against the hypothesis, replies, "
+        "research_brief and resources; you do not see the critics' objections or the "
+        "designer's response, and code carries their open findings forward. Confirm every "
         "stated hypothesis keeps its claim and decision rule. Report remaining "
-        "material defects, including objections the critics still maintain, as MAJOR "
+        "material defects as MAJOR "
         "findings. Minor disclosed uncertainty need not block completeness. Do not infer "
         "approval or execution permission. When previous_final_findings and "
         "plan_diff_since_last_final are supplied, this plan answers a researcher change request: "
@@ -261,6 +276,8 @@ def prompt(role: str, pack: Pack | None = None) -> str:
             "{finding_id, outcome: fixed|rebutted|not_fixed, note} for every revision_findings "
             "entry. Rebutted and not_fixed require grounds in note. Never infer resolution."
         )
+    if role not in _SUBMIT_ONLY:
+        text += _CODE_RULES
     if role in REVIEW_ROLES:
         text += _DUE + _KIND
     if pack is None:

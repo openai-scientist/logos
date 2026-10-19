@@ -44,15 +44,64 @@ def _matches(anchor: str, paths: set[str]) -> set[str]:
     return {p for p in paths if wanted in p or p in wanted}
 
 
+#: Categories whose defects the model cannot move out of the fix loop with ``due`` or ``kind``.
+INTEGRITY_CATEGORIES = frozenset({"leakage", "baseline", "control", "evidence"})
+_DECISION_RULE_WORDS = re.compile(r"decision[- ]rules?|failure rules?|stopping rules?", re.I)
+
+
+def integrity(finding: Finding) -> bool:
+    """A leakage, baseline, control, evidence or decision-rule defect: a design flaw."""
+    return finding.category in INTEGRITY_CATEGORIES or bool(
+        _DECISION_RULE_WORDS.search(f"{finding.issue} {finding.anchor}")
+    )
+
+
 def due_later(output: AgentOutput) -> None:
     """Findings about execution-time evidence never block a plan."""
     for finding in output.findings:
         # A design flaw cannot wait for execution.
-        if finding.due == "later" and finding.category not in {"leakage", "baseline", "control"}:
+        if finding.due == "later" and not integrity(finding):
             was_major = finding.severity == "MAJOR"
             finding.severity = "MINOR"
             if was_major and not finding.issue.startswith("[for execution] "):
                 finding.issue = "[for execution] " + finding.issue
+
+
+def keep_in_fix_loop(output: AgentOutput) -> None:
+    """A MAJOR integrity finding stays a fix: ``needs_evidence`` cannot drop it from the loop."""
+    for finding in output.findings:
+        if finding.severity == "MAJOR" and finding.kind == "needs_evidence" and integrity(finding):
+            finding.kind = "fix"
+
+
+def enforce_evidence(
+    output: AgentOutput, accepted_refs: set[str], *, require_ref: bool
+) -> list[dict]:
+    """Unknown refs are removed but never silently; a finding left without a valid ref is a
+    claim nobody can check, so it becomes ``needs_evidence``.
+
+    That applies to a finding that cited an unknown ref and, with ``require_ref``, to every
+    MAJOR. Integrity findings keep their kind (``keep_in_fix_loop``). Returns one record per
+    finding that cited an unknown ref or was marked, for the journal.
+    """
+    records = []
+    for finding in output.findings:
+        unknown = [r for r in finding.evidence_refs if r not in accepted_refs]
+        if unknown:
+            finding.evidence_refs = [r for r in finding.evidence_refs if r in accepted_refs]
+            shown = ", ".join(r[:18] for r in unknown[:3])
+            finding.issue = f"[evidence refs not accepted: {shown}] {finding.issue}"
+        unsupported = not finding.evidence_refs and (
+            bool(unknown) or (require_ref and finding.severity == "MAJOR")
+        )
+        marked = unsupported and finding.kind == "fix" and not integrity(finding)
+        if marked:
+            finding.kind = "needs_evidence"
+        if unknown or marked:
+            records.append(
+                {"finding": finding.id, "unknown_refs": unknown, "needs_evidence": marked}
+            )
+    return records
 
 
 def severity_adjustments(output: AgentOutput) -> str:

@@ -56,7 +56,7 @@ def test_the_indexer_names_the_threat_each_control_addresses():
 
 def test_review_fixes_from_the_code_review():
     design = " ".join(prompt("design", None).split())
-    assert 'mark a value no source states "(set by design)"' in design
+    assert "declare a value no source states under Assumptions" in design
     skeptic = " ".join(prompt("skeptic", None).split())
     assert "never ask the researcher to add one" in skeptic
     selector = " ".join(prompt("selector", None).split())

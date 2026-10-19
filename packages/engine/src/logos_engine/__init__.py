@@ -1,5 +1,20 @@
 """One engine skeleton for every stage: declare an EngineSpec, write the steps, serve it."""
 
+from .agent import (
+    AgentLimits,
+    AgentResult,
+    Call,
+    Finish,
+    Reply,
+    Tool,
+    ToolCall,
+    ToolCallingLLM,
+    Trace,
+    Usage,
+    observe,
+    run_agent,
+    run_agent_blocking,
+)
 from .context import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -12,9 +27,27 @@ from .context import (
     StepError,
     UsageMeter,
 )
+from .decide import Decision, Question, decide, decide_blocking
 from .spec import EngineBaseSettings, EngineSpec, GateSpec, SpecError, Step, StepResult
 
 __all__ = [
+    "AgentLimits",
+    "AgentResult",
+    "Call",
+    "Decision",
+    "Finish",
+    "Question",
+    "Reply",
+    "Tool",
+    "ToolCall",
+    "ToolCallingLLM",
+    "Trace",
+    "Usage",
+    "decide",
+    "decide_blocking",
+    "observe",
+    "run_agent",
+    "run_agent_blocking",
     "REVIEW_FINDINGS_FILE",
     "REVISION_DIFF_FILE",
     "REVISION_RESPONSE_FILE",

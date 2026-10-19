@@ -718,14 +718,8 @@ async def _reviews(
 
 
 async def _judge(ctx: StageContext, debate: Debate, warnings: list[str]) -> str:
-    if ctx.review_phase and ctx.reviewer is None:
-        raise StageFailure(
-            "REVIEWER_NOT_CONFIGURED", "a contract run needs a review model for the debate judge"
-        )
-    judge = ctx.reviewer or ctx.llm
-    debate.record["independent_judge"] = ctx.reviewer is not None
-    if ctx.reviewer is None:
-        warnings.append("no reviewer model configured; the debate judge is not independent")
+    # The judge runs on the stage model (``ctx.llm``), never the review model: the reviewer must
+    # not have helped shape the set it later reviews.
     candidates = debate.candidates()
     combined = "\n\n---\n\n".join(
         f"### Perspective: {role}\n"
@@ -735,14 +729,12 @@ async def _judge(ctx: StageContext, debate: Debate, warnings: list[str]) -> str:
     )
     prompt = ctx.prompts.render("debate_judge", perspectives=combined)
     try:
-        data, _ = await request_json(
-            ctx, prompt, label="debate judge", llm=judge, validate=_check_rankings
-        )
+        data, _ = await request_json(ctx, prompt, label="debate judge", validate=_check_rankings)
     except StageFailure as exc:
         warnings.append(f"debate judge failed: {exc.message}")
         return ""
     debate.record["rankings"] = data["rankings"]
-    return "Independent reviewer assessment:\n" + compact_json(data["rankings"])
+    return "Debate judge assessment:\n" + compact_json(data["rankings"])
 
 
 def _check_rankings(data: Any) -> Findings:

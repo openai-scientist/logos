@@ -17,7 +17,13 @@ from logos_experiment_design.publication.experiment_index import (
     rebind_index,
 )
 from logos_experiment_design.vocabulary import REVIEW_ROLES
-from logos_experiment_design.workflow.convergence import due_later
+from logos_experiment_design.workflow.convergence import due_later, keep_in_fix_loop
+from logos_experiment_design.workflow.plan_rules import (
+    changed_rules,
+    unanswered_rule_changes,
+    unapproved_resources,
+    unmatched_numbers,
+)
 from logos_experiment_design.workspace import Run
 
 # The input may hold several hypotheses; the path is unchanged so old runs resume.
@@ -102,6 +108,7 @@ def agent(
     )
     if role in REVIEW_ROLES:
         due_later(output)
+        keep_in_fix_loop(output)
     store.write(stage, name + ".md", output.markdown)
     store.write(stage, name + ".json", metadata(output))
     return output
@@ -235,6 +242,93 @@ def merge_deterministic(model: list[Finding], deterministic: Sequence[Finding]) 
     return [*kept, *deterministic]
 
 
+def _code_finding(
+    identifier: str, category: str, anchor: str, issue: str, suggestion: str
+) -> Finding:
+    return Finding(
+        id=identifier,
+        severity="MAJOR",
+        category=category,
+        anchor=anchor,
+        issue=issue,
+        consequence="The plan breaks a rule that keeps its numbers, rules or resources honest.",
+        suggestion=suggestion,
+    )
+
+
+def _frozen_rule_changes(store: RunStore, plan: str) -> list[str]:
+    """Decision-rule sections the latest revision changed without an objection that asks for it."""
+    pending = [e["data"] for e in store.events() if e["kind"] == "revision.pending"]
+    if not pending or pending[-1]["attempt"] + 1 != store.state.attempt:
+        return []
+    changed = changed_rules(pending[-1]["plan"], plan)
+    if not changed:
+        return []
+    try:
+        responses = json.loads(store.read(4, "revision_responses.md"))
+        records = json.loads(store.read(4, "revision_findings.md"))
+    except (FileNotFoundError, ValueError):
+        responses, records = [], []
+    return unanswered_rule_changes(changed, records, responses)
+
+
+def _plan_rule_findings(
+    store: RunStore, plan: str, index: ExperimentIndex, resources: dict, *, revised: bool
+) -> list[Finding]:
+    findings = []
+    accepted = {e["data"]["task"] for e in store.events() if e["kind"] == "agent.accepted"}
+    calculations = [
+        e["data"]
+        for e in store.events()
+        if e["kind"] == "calculation"
+        and e["data"].get("task") in accepted
+        and e["data"]["result"].get("status") == "computed"
+    ]
+    numbers = unmatched_numbers(plan, store.sources().values(), calculations)
+    for key, severity, anchor in (
+        ("rule", "MAJOR", "Decision rules"),
+        ("other", "MINOR", "Power and sample size"),
+    ):
+        if numbers[key]:
+            finding = _code_finding(
+                f"numbers-{key}",
+                "statistics",
+                anchor,
+                "These numbers have no provenance (not calculated, not in a source, not declared "
+                "as an assumption): " + ", ".join(numbers[key][:10]) + ".",
+                "Compute each with the calculate tool, quote it from a supplied source, or declare "
+                "it under Assumptions with a one-line justification.",
+            )
+            finding.severity = severity
+            findings.append(finding)
+    if revised and (rules := _frozen_rule_changes(store, plan)):
+        findings.append(
+            _code_finding(
+                "rules-1",
+                "control",
+                "Decision rules",
+                "The revision changed decision rules that no objection asked to change: "
+                + ", ".join(rules[:5])
+                + ".",
+                "Restore the frozen rule, or answer an objection that names it.",
+            )
+        )
+    if resources.get("resources") and (named := unapproved_resources(index, resources)):
+        findings.append(
+            _code_finding(
+                "resources-1",
+                "baseline",
+                "Experiment index",
+                "The plan names datasets or baselines that are not approved resources: "
+                + ", ".join(named[:10])
+                + ".",
+                "Use only the approved resources by id or name; a new resource needs the "
+                "researcher's approval at the resources gate.",
+            )
+        )
+    return findings
+
+
 def deterministic_findings(
     store: RunStore, stage: int | None = None, plan_name: str | None = None
 ) -> list[Finding]:
@@ -249,6 +343,9 @@ def deterministic_findings(
     ids = re.findall(r"^## (H\d+)\b", store.read(1, "hypothesis.md"), re.M)
     findings = check_index(index, plan, ids) + validators.run(
         load_pack(store.state.profile), index, resources
+    )
+    findings += _plan_rule_findings(
+        store, plan, index, resources, revised=stage == 4 and plan_name in {None, "revised_plan.md"}
     )
     for i, shortfall in enumerate(resources.get("shortfalls", [])):
         findings.append(

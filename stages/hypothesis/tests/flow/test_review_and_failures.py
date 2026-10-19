@@ -72,10 +72,12 @@ async def test_no_literature_fails_the_run_with_a_named_code(make):
     assert (await _failed(h, run_id))["code"] == "NO_LITERATURE"
 
 
-async def test_a_platform_setting_changes_the_run(make):
+async def test_a_low_prior_topic_score_warns_and_the_run_continues(make):
     h = await make(min_topic_score=9.0)  # the fixture topic scores 7.3
     run_id = await h.create("auto")
-    assert (await _failed(h, run_id))["code"] == "TOPIC_BELOW_THRESHOLD"
+    await published(h, run_id)  # the prior score does not end the run before literature is seen
+    texts = [str(e.payload.get("text")) for e in h.platform.of_type(names.WARNING)]
+    assert any("below 9.0" in t and "before any literature" in t for t in texts)
 
 
 async def test_dropping_every_paper_fails_the_run(make):

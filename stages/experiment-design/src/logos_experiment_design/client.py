@@ -1,6 +1,4 @@
-"""Model clients and the TypeSafe judge, built from the run request (keys never touch disk)."""
-
-from collections.abc import Callable
+"""Model clients, built from the run request (keys never touch disk)."""
 
 from logos_contract import ModelConfig, ModelRole
 from logos_engine import StepError, UsageMeter
@@ -8,15 +6,10 @@ from logos_engine import StepError, UsageMeter
 from logos_experiment_design.config import (
     ConfigError,
     ExperimentDesignSettings,
-    JevConfig,
     LLMConfig,
     llm_config_from,
 )
-from logos_experiment_design.runtime.jev import Judge, TypeSafeJudge
 from logos_experiment_design.runtime.llm import LLMClient
-
-# (api key, judge model or None) -> a judge
-JudgeFactory = Callable[[str, str | None], Judge]
 
 
 def make_client_factory():
@@ -50,7 +43,3 @@ def make_client_factory():
         return LLMClient(cfg, key, role=role.value, on_call=on_call)
 
     return factory
-
-
-def typesafe_judge(api_key: str, model: str | None) -> Judge:
-    return TypeSafeJudge(JevConfig(model=model), api_key=api_key)

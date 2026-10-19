@@ -1,3 +1,4 @@
+import importlib
 import json
 import re
 from collections import Counter
@@ -8,7 +9,7 @@ from logos_engine.testing import EngineHarness
 
 from logos_experiment_design.engine import ENGINE_KEY, build_spec
 from logos_experiment_design.runtime.llm import LLMResponse, ToolCall
-from tests.support.providers import Judge
+from tests.support.providers import TypeSafeClient
 from tests.support.scripted_llm import EndlessProvider
 
 MAJOR = {
@@ -76,15 +77,19 @@ def hypotheses_document(count=2) -> bytes:
 
 
 @pytest.fixture
-async def make(tmp_path):
+async def make(tmp_path, monkeypatch):
     """A started harness around the real experiment_design spec and the scripted model."""
+    # `logos_engine.decide` is also the function, so the module is imported by name
+    monkeypatch.setattr(
+        importlib.import_module("logos_engine.decide"),
+        "_typesafe_client",
+        lambda key: TypeSafeClient(),
+    )
     started: list[EngineHarness] = []
 
     async def build(tweak=None, *, max_refinements=2, **kwargs) -> EngineHarness:
         factory = Factory(tweak) if tweak else Factory()
-        spec = build_spec(
-            tmp_path / "runs", lambda key, model: Judge(), max_refinements=max_refinements
-        )
+        spec = build_spec(tmp_path / "runs", max_refinements=max_refinements)
         harness = EngineHarness(spec, tmp_path / "runs", client_factory=factory, **kwargs)
         harness.factory_roles = factory.roles
         started.append(harness)

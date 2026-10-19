@@ -6,7 +6,7 @@ from typing import Any
 
 from logos_hypothesis.pipeline.contracts import check_problem_tree, check_topic_evaluation
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science.base import StageFailure, compact_json, request_json
+from logos_hypothesis.science.base import compact_json, request_json
 from logos_hypothesis.science.topic_init import goal_for_prompt
 from logos_hypothesis.storage.artifacts import utc_now
 
@@ -95,11 +95,12 @@ async def run(ctx: StageContext) -> list[str]:
     ctx.artifacts.write_json(STAGE, "topic_evaluation.json", evaluation)
 
     if below and not waived:
-        raise StageFailure(
-            "TOPIC_BELOW_THRESHOLD",
-            f"topic scored {overall}/10, below the required {ctx.settings.min_topic_score}. "
-            f"{evaluation['suggestion']}".strip(),
-            (*warnings, *eval_warnings),
+        # The score is the model's prior, made before any literature was seen: it must not end
+        # the run. The run goes on and the gap is recorded for the researcher.
+        warnings = (
+            *warnings,
+            f"topic scored {overall}/10, below {ctx.settings.min_topic_score} (model judgement "
+            f"before any literature search); the run continues. {evaluation['suggestion']}".strip(),
         )
     if waived:
         warnings = (

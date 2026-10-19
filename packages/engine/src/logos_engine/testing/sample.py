@@ -14,12 +14,35 @@ from dataclasses import dataclass, field
 from logos_contract import GateAnswer, GateKind, GateSelection, InteractionMode, Phase
 from pydantic import BaseModel, Field
 
+from ..agent import Finish, Tool, Trace, observe, run_agent_blocking
 from ..context import RunContext
 from ..spec import EngineSpec, GateSpec, Step, StepResult
 
 ENGINE_KEY = "sample"
 REPORT = "report.md"
 NOTES = "notes.json"
+
+
+CORPUS = {"p1": "Sleep and memory", "p2": "Memory and attention", "p3": "Attention and sleep"}
+
+
+class SearchArgs(BaseModel):
+    query: str
+
+
+class Picked(BaseModel):
+    ids: list[str]
+
+
+def _search(ctx: RunContext, args: SearchArgs) -> dict:
+    hits = {pid: title for pid, title in CORPUS.items() if args.query.lower() in title.lower()}
+    observe("papers", hits)
+    return {"hits": hits}
+
+
+def _only_seen(picked: Picked, trace: Trace) -> list[str]:
+    unseen = sorted(set(picked.ids) - trace.seen("papers"))
+    return [f"ids not returned by search: {', '.join(unseen)}"] if unseen else []
 
 
 class SampleSettings(BaseModel):
@@ -33,6 +56,8 @@ class SampleHooks:
 
     calls: Counter = field(default_factory=Counter)
     block: asyncio.Event | None = None
+    agent: bool = False  # `collect` also runs a tiny agent: search the fake corpus, pick ids
+    picked: list = field(default_factory=list)  # the AgentResult of that agent
     settings: list = field(default_factory=list)  # ctx.settings seen by `collect` and `review`
 
 
@@ -44,6 +69,20 @@ def sample_spec(hooks: SampleHooks | None = None) -> EngineSpec:
         hooks.settings.append(ctx.settings)
         question = "Which scope should the report cover?"
         scope = ctx.assume(question, ["narrow", "broad"], "narrow", "the request does not say")
+        if hooks.agent:
+            hooks.picked.append(
+                run_agent_blocking(
+                    ctx,
+                    "picker",
+                    role="stage",
+                    system="Find papers with the search tool, then finish with their ids.",
+                    task={"topic": "memory"},
+                    tools=[
+                        Tool("search", "Search paper titles", SearchArgs, _search),
+                    ],
+                    finish=Finish(Picked, _only_seen),
+                )
+            )
         brief = ctx.input("sample.brief/v1")
         text = brief.path.read_text("utf-8") if brief else ""
         return StepResult(outputs={NOTES: {"scope": scope, "brief": text}})
@@ -116,7 +155,13 @@ def sample_spec(hooks: SampleHooks | None = None) -> EngineSpec:
         primary_artifact=REPORT,
         output_schemas={REPORT: "sample.report/v1", NOTES: "sample.notes/v1"},
         input_schemas=["sample.brief/v1"],
-        activity_types=["sample.assumption", "sample.step_retry"],
+        activity_types=[
+            "sample.assumption",
+            "sample.step_retry",
+            "sample.agent.tool",
+            "sample.agent.done",
+            "sample.agent.usage_assumed",
+        ],
         auto_revision=True,
         settings_model=SampleSettings,
         final_selection=final_selection,

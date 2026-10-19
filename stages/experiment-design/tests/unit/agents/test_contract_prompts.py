@@ -110,3 +110,57 @@ def test_revision_feedback_names_unknown_and_repeated_finding_ids(tmp_path):
     feedback = json.dumps(provider.inputs[-1], ensure_ascii=False)
     assert "unknown finding_id: F1" in feedback
     assert "repeated finding_id: F1-1" in feedback
+
+
+def _quoted_ref(store):
+    import hashlib
+
+    name = next(iter(store.sources()))
+    span = "compare two measurements"
+    return name, span, "source:" + hashlib.sha256((name + span).encode()).hexdigest()
+
+
+def _finding(id, ref=None, category="statistics"):
+    return {
+        "id": id,
+        "severity": "MAJOR",
+        "category": category,
+        "issue": "Issue " + id,
+        "consequence": "c",
+        "suggestion": "s",
+        "evidence_refs": [ref] if ref else [],
+    }
+
+
+def test_unknown_refs_are_kept_marked_and_recorded_never_silently_stripped(tmp_path):
+    from tests.support.providers import Scripted
+
+    store = store_for(tmp_path)
+    bogus = "source:" + "c" * 32
+    submit = ("submit", {"markdown": "Review", "findings": [_finding("F1", bogus)]})
+    # The first submit gets the correction; the second is accepted with the finding kept.
+    output = run_specialist("skeptic", store, Scripted([[submit], [submit]]), RunConfig(), {}, [])
+    (finding,) = output.findings
+    assert (finding.severity, finding.kind, finding.evidence_refs) == (
+        "MAJOR",
+        "needs_evidence",
+        [],
+    )
+    assert finding.issue.startswith("[evidence refs not accepted: source:cccc")
+    (event,) = [e["data"] for e in store.events() if e["kind"] == "evidence.checked"]
+    assert event["findings"][0]["unknown_refs"] == [bogus]
+
+
+def test_reviewer_major_needs_a_valid_ref_unless_it_is_an_integrity_defect(tmp_path):
+    from tests.support.providers import Scripted
+
+    store = store_for(tmp_path)
+    name, span, ref = _quoted_ref(store)
+    findings = [_finding("F1", ref), _finding("F2"), _finding("F3", category="control")]
+    turns = [
+        [("source", {"name": name, "span": span})],
+        [("submit", {"markdown": "Review", "findings": findings})],
+    ]
+    output = run_specialist("skeptic", store, Scripted(turns), RunConfig(), {}, [])
+    assert [f.kind for f in output.findings] == ["fix", "needs_evidence", "fix"]
+    assert output.findings[0].evidence_refs == [ref]
