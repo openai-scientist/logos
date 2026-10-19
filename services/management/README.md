@@ -139,7 +139,7 @@ The admin setting `run_budget_enforced` (default `false`) switches the USD cap o
 
 With `ENGINES` set, runs go through the engine pipeline:
 
-- `ENGINES` is JSON: engine key to `{base_url, service_key, timeout_seconds}`. `base_url` includes the engine prefix, for example `http://hypothesis:8000/v1`.
+- `ENGINES` is JSON: engine key to `{base_url, service_key, timeout_seconds}`. `base_url` is the engine root, for example `http://hypothesis:8000`.
 - `PIPELINES` is JSON: pipeline name to an ordered list of `{stage_key, engine, loop_back_to}`. `DEFAULT_PIPELINE` (default `default`) names the one a run uses. `loop_back_to` points to earlier stages. Settings fail to load if a pipeline names an unknown engine or repeats a stage key.
 - The Platform calls each engine with `X-Service-Key` set to that engine's `service_key`.
 - Engines call back at `{ENGINE_CALLBACK_BASE_URL}{API_PREFIX}/internal/engines/{engine_key}/runs/{stage_run_id}/events` and `.../artifacts`, and download input artifacts from `/internal/engines/{engine_key}/artifacts/{artifact_id}`. `ENGINE_CALLBACK_BASE_URL` falls back to `PUBLIC_BASE_URL`. A callback without a valid key gets `401 SERVICE_KEY_INVALID` before its body is read.

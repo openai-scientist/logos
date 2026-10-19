@@ -54,7 +54,7 @@ and ignores it when absent. It never changes the engine contract otherwise.
 
 ## HTTP
 
-An engine base URL includes its prefix (for example `http://hypothesis:8000/v1`). Append
+An engine base URL is its root (for example `http://hypothesis:8000`). Append
 these relative paths; never discard the base prefix. Return the model body directly,
 without a Platform public-API response wrapper. All routes except public Health
 require `X-Service-Key`. Requests also carry `X-Request-ID` and `traceparent`.

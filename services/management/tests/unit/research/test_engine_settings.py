@@ -11,7 +11,7 @@ def config(**kwargs):
 def configured(**kwargs):
     return config(
         engines={
-            "hypothesis": {"base_url": "http://hypothesis:8000/v1", "service_key": "test-secret"},
+            "hypothesis": {"base_url": "http://hypothesis:8000", "service_key": "test-secret"},
             "experiment_design": {
                 "base_url": "http://experiment-design:8000",
                 "service_key": "other-secret",
@@ -65,7 +65,7 @@ def test_service_key_not_in_repr():
 def test_valid_default_pipeline_parses():
     settings = configured(engine_callback_base_url="http://api:8080")
     assert settings.pipelines["default"][1].loop_back_to == ["hypothesis"]
-    assert settings.engines["hypothesis"].base_url.endswith("/v1")
+    assert settings.engines["hypothesis"].base_url == "http://hypothesis:8000"
     assert settings.engine_callback_base_url == "http://api:8080"
 
 
