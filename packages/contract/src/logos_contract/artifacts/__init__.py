@@ -5,6 +5,7 @@ from .hypothesis import (
     EvidenceCard,
     HypothesesArtifact,
     Hypothesis,
+    Quantity,
 )
 
 __all__ = [
@@ -12,6 +13,7 @@ __all__ = [
     "HYPOTHESIS_HYPOTHESES",
     "EvidenceCard",
     "Hypothesis",
+    "Quantity",
     "EvidenceArtifact",
     "HypothesesArtifact",
 ]

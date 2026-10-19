@@ -89,18 +89,22 @@ def _declared(plan: str) -> set[float]:
 
 
 def unmatched_numbers(
-    plan: str, sources: Iterable[str], calculations: Sequence[Mapping[str, Any]]
+    plan: str,
+    sources: Iterable[str],
+    calculations: Sequence[Mapping[str, Any]],
+    quantities: Iterable[str] = (),
 ) -> dict[str, list[str]]:
     """Numbers in the decision-rule, power and sample-size sections with no provenance.
 
     Provenance is one of: calculated (matches an accepted ``calculate`` result), source (a
     number a supplied source states) or chosen (declared with a justification in the plan's
-    assumptions section). Identifiers (H1, E2), list markers, the values 0 and 1 and
-    interval percentile endpoints (2.5/97.5, 0.5/99.5) are exempt. Returns the unsupported
-    numbers as written, under ``rule`` (decision-rule sections) and ``other`` (power and
-    sample-size sections).
+    assumptions section). ``quantities`` are the values of the input hypotheses' typed quantities
+    (any provenance, already justified upstream); a plan may reuse them without declaring them.
+    Identifiers (H1, E2), list markers, the values 0 and 1 and interval percentile endpoints
+    (2.5/97.5, 0.5/99.5) are exempt. Returns the unsupported numbers as written, under ``rule``
+    (decision-rule sections) and ``other`` (power and sample-size sections).
     """
-    candidates = _candidates(sources, calculations) | _declared(plan)
+    candidates = _candidates([*sources, *quantities], calculations) | _declared(plan)
     missing: dict[str, dict[str, None]] = {"rule": {}, "other": {}}
     for path, bodies in _sections(plan).items():
         head = path.rsplit(" > ", 1)[-1]

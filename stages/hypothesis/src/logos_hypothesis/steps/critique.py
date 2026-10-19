@@ -113,7 +113,11 @@ async def _publish_review(
     draft = (
         names.HYPOTHESES_FILE,
         names.HYPOTHESES,
-        documents.hypotheses_document(art.read_json(8, "hypotheses.json"), None),
+        documents.hypotheses_document(
+            art.read_json(8, "hypotheses.json"),
+            None,
+            load_cards(ws.stage_context(Step.HYPOTHESIS_GEN)),
+        ),
     )
     draft_id = await ctx.upload(*draft)
     if before is not None and before_id and art.exists(8, "revision_responses.json"):

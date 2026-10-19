@@ -140,3 +140,11 @@ def test_a_revision_that_changes_a_rule_without_an_objection_is_a_major_finding(
 def test_conventional_interval_endpoints_need_no_provenance():
     plan = "# Plan\n\n## Decision rules\n\nTake the 2.5th and 97.5th percentiles as endpoints.\n"
     assert unmatched_numbers(plan, [], []) == {"rule": [], "other": []}
+
+
+def test_an_input_hypothesis_quantity_needs_no_redeclaration():
+    plan = PLAN.replace("77 per arm.", "64 per arm.")
+    assert unmatched_numbers(plan, ["95%"], [CALCULATION])["other"] == ["20%"]
+    assert unmatched_numbers(plan, ["95%"], [CALCULATION], ["20%"])["other"] == []
+    # Any provenance counts, and a different number is still flagged.
+    assert unmatched_numbers(PLAN, ["95%"], [CALCULATION], ["20%"])["other"] == ["77"]

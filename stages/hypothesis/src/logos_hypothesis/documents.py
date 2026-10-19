@@ -10,6 +10,7 @@ from logos_engine import StepError
 from pydantic import BaseModel, ValidationError
 
 from logos_hypothesis import names
+from logos_hypothesis.pipeline.contracts import hypothesis_quantities
 
 EVIDENCE_CARD_FIELDS = (
     "card_id", "paper_id", "title", "year", "venue", "doi", "url",
@@ -17,9 +18,18 @@ EVIDENCE_CARD_FIELDS = (
 )  # fmt: skip
 
 
-def hypotheses_document(doc: dict[str, Any], review: dict[str, Any] | None) -> dict[str, Any]:
-    """The set as published: its own fields, and the independent review of it."""
-    published = {"schema": names.HYPOTHESES, **doc}
+def hypotheses_document(
+    doc: dict[str, Any], review: dict[str, Any] | None, cards: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The set as published: its own fields, the numbers each hypothesis relies on (with
+    provenance, from its ``chosen_values`` and the cards) and the independent review of it."""
+    published = {
+        "schema": names.HYPOTHESES,
+        **doc,
+        "hypotheses": [
+            {**h, "quantities": hypothesis_quantities(h, cards)} for h in doc["hypotheses"]
+        ],
+    }
     if review is not None:
         published["review"] = review
     return published

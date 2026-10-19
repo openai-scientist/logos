@@ -4,6 +4,8 @@ Every model allows extra fields, so hypothesis may add fields without a contract
 fields the consumer needs are required.
 """
 
+from typing import Literal
+
 from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.base import HYPOTHESIS_HYPOTHESES, ContractModel
@@ -14,6 +16,7 @@ __all__ = [
     "HYPOTHESIS_EVIDENCE",
     "HYPOTHESIS_HYPOTHESES",
     "EvidenceCard",
+    "Quantity",
     "Hypothesis",
     "EvidenceArtifact",
     "HypothesesArtifact",
@@ -24,10 +27,30 @@ class _Open(ContractModel):
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
 
+class Quantity(ContractModel):
+    """A number the hypothesis relies on, with where it comes from."""
+
+    name: str = Field(min_length=1)  # "equivalence margin", "RRF rank constant"
+    value: str = Field(min_length=1)  # as written: "0.2", "60", "20%"
+    unit: str | None = None
+    provenance: Literal["source", "calculated", "chosen"]
+    ref: str | None = None  # source: EvidenceCard.card_id; calculated: what computed it
+    why: str | None = None  # chosen: one-line justification
+
+    @model_validator(mode="after")
+    def _provenance_is_stated(self) -> "Quantity":
+        if self.provenance == "source" and not (self.ref and self.ref.strip()):
+            raise ValueError("a source quantity needs a ref")
+        if self.provenance == "chosen" and len((self.why or "").split()) < 4:
+            raise ValueError("a chosen quantity needs a why of at least four words")
+        return self
+
+
 class Hypothesis(_Open):
     id: str = Field(min_length=1)  # stable across revisions: "H1", "H2", ...
     statement: str
     evidence_refs: list[str] = Field(default_factory=list)  # EvidenceCard.card_id values
+    quantities: list[Quantity] = Field(default_factory=list)
 
 
 class HypothesesArtifact(_Open):

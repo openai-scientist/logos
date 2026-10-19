@@ -12,7 +12,9 @@ from logos_contract import (
 from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
 from logos_engine import InputFile, StepError
 
-from logos_experiment_design.inputs import write_hypotheses
+from logos_experiment_design.inputs import quantity_values, write_hypotheses
+from logos_experiment_design.persistence.store import RunStore
+from logos_experiment_design.workflow.plan_rules import unmatched_numbers
 
 
 def _ref(schema, artifact_id="a1"):
@@ -129,3 +131,57 @@ def test_guidance_and_known_issues_are_appended(tmp_path):
     bad = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={"guidance": "no"})
     with pytest.raises(StepError):
         write_hypotheses(bad, tmp_path / "out2")
+
+
+# The shape the hypothesis stage publishes (hypotheses_document in logos_hypothesis).
+QUANTIFIED = {
+    "hypotheses": [
+        {
+            "id": "H1",
+            "statement": "RRF with a rank constant of 60 beats BM25",
+            "evidence_refs": ["c1"],
+            "quantities": [
+                {"name": "statement figure", "value": "60", "provenance": "source", "ref": "c1"},
+                {
+                    "name": "equivalence margin",
+                    "value": "30,000",
+                    "unit": "tokens",
+                    "provenance": "chosen",
+                    "why": "smallest budget gap worth acting on",
+                },
+            ],
+        },
+        {"id": "H2", "statement": "Second", "quantities": []},
+    ]
+}
+
+
+def test_the_snapshot_lists_quantities_with_provenance(tmp_path):
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    assert "### Quantities\n\n| Name | Value | Unit | Provenance | Source or reason |" in text
+    assert "| statement figure | 60 |  | source | c1 |" in text
+    assert "| equivalence margin | 30,000 | tokens | chosen | smallest budget gap" in text
+    assert "**quantities:**" not in text
+    assert text.count("### Quantities") == 1  # H2 has none
+
+
+def test_quantity_values_follow_the_selection(tmp_path):
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
+    assert quantity_values(ctx) == ["60", "30,000"]
+    decisions = Decisions(actor="user", selection={SELECTION_HYPOTHESIS_IDS: ["H2"]})
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)], decisions=decisions)
+    assert quantity_values(ctx) == []
+
+
+def test_producer_quantities_reach_the_numbers_check(tmp_path):
+    """Hypothesis output -> typed input -> run store -> the plan's numbers check."""
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
+    source = write_hypotheses(ctx, tmp_path / "out")
+    store = RunStore.create(tmp_path / "runs", [source], {}, {}, quantities=quantity_values(ctx))
+    assert store.quantities() == ["60", "30,000"]
+    assert store.valid(1)
+    plan = "## Decision rule for H1\nStop at 30,000 tokens; use rank constant 60 and 777.\n"
+    # The snapshot prose already carries the numbers; check the typed list on its own.
+    found = unmatched_numbers(plan, [], [], store.quantities())
+    assert found == {"rule": ["777"], "other": []}

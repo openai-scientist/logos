@@ -6,13 +6,18 @@ import re
 from pathlib import Path
 
 from logos_contract import HYPOTHESIS_HYPOTHESES, REVIEW_FINDINGS, SELECTION_HYPOTHESIS_IDS
-from logos_contract.artifacts import HYPOTHESIS_EVIDENCE, EvidenceArtifact, HypothesesArtifact
+from logos_contract.artifacts import (
+    HYPOTHESIS_EVIDENCE,
+    EvidenceArtifact,
+    HypothesesArtifact,
+    Hypothesis,
+)
 from logos_contract.review import ReviewFindings
 from logos_engine import RunContext, StepError
 from pydantic import ValidationError
 
 VALIDATION_ERROR = "VALIDATION_ERROR"
-_SKIPPED_FIELDS = {"id", "statement"}
+_SKIPPED_FIELDS = {"id", "statement", "quantities"}
 _LOGGER = logging.getLogger(__name__)
 _TRIM = 300
 _HYPOTHESIS_ANCHOR = re.compile(r"(?:item|hypothesis):([A-Za-z0-9_.-]+)")
@@ -41,6 +46,20 @@ def _evidence_lines(card: dict) -> list[str]:
     return lines
 
 
+def _cell(value: object) -> str:
+    return _trim(value).replace("|", r"\|")
+
+
+def _quantity_lines(quantities: list[dict]) -> list[str]:
+    lines = ["", "### Quantities", "", "| Name | Value | Unit | Provenance | Source or reason |"]
+    lines.append("| --- | --- | --- | --- | --- |")
+    for q in quantities:
+        origin = q.get("ref") if q["provenance"] != "chosen" else q.get("why")
+        row = (q["name"], q["value"], q.get("unit", ""), q["provenance"], origin or "")
+        lines.append("| " + " | ".join(_cell(x) for x in row) + " |")
+    return lines
+
+
 def _render(hypotheses: list[dict], cards: dict[str, dict], issues: list[str]) -> str:
     blocks = ["# Hypotheses"]
     for hypothesis in hypotheses:
@@ -50,6 +69,8 @@ def _render(hypotheses: list[dict], cards: dict[str, dict], issues: list[str]) -
             for name, value in hypothesis.items()
             if name not in _SKIPPED_FIELDS
         ]
+        if hypothesis.get("quantities"):
+            lines += _quantity_lines(hypothesis["quantities"])
         refs = hypothesis.get("evidence_refs")
         cited = (
             [cards[ref] for ref in refs if isinstance(ref, str) and ref in cards]
@@ -117,8 +138,8 @@ def _brief(ctx: RunContext) -> str:
     return "\n## Research lead brief\n\n" + "".join(f"- {line}\n" for line in lines)
 
 
-def write_hypotheses(ctx: RunContext, workdir: Path) -> Path:
-    """Render the chosen hypotheses, their evidence and known review issues to Markdown.
+def _selected(ctx: RunContext) -> tuple[list[Hypothesis], str]:
+    """The chosen hypotheses (typed) and the artifact id of the document they came from.
 
     The runner already downloaded the inputs and checked their hashes. The hypotheses document
     must validate as ``HypothesesArtifact``.
@@ -136,10 +157,21 @@ def write_hypotheses(ctx: RunContext, workdir: Path) -> Path:
     chosen = (decisions.selection.get(SELECTION_HYPOTHESIS_IDS) if decisions else None) or ids
     if not set(chosen) <= set(ids):
         raise StepError(VALIDATION_ERROR, "unknown hypothesis id")
-    kept = [h.model_dump(exclude_unset=True) for h in document.hypotheses if h.id in set(chosen)]
+    return [h for h in document.hypotheses if h.id in set(chosen)], item.ref.artifact_id
+
+
+def quantity_values(ctx: RunContext) -> list[str]:
+    """Values of the chosen hypotheses' typed quantities, every provenance."""
+    return [q.value for h in _selected(ctx)[0] for q in h.quantities]
+
+
+def write_hypotheses(ctx: RunContext, workdir: Path) -> Path:
+    """Render the chosen hypotheses, their evidence and known review issues to Markdown."""
+    hypotheses, artifact_id = _selected(ctx)
+    kept = [h.model_dump(exclude_unset=True) for h in hypotheses]
     workdir.mkdir(parents=True, exist_ok=True)
     cards = _evidence_cards(ctx)
-    issues = _known_issues(ctx, {h["id"] for h in kept}, item.ref.artifact_id)
+    issues = _known_issues(ctx, {h["id"] for h in kept}, artifact_id)
     path = workdir / "hypotheses.md"
     path.write_text(_render(kept, cards, issues) + _brief(ctx), encoding="utf-8")
     return path

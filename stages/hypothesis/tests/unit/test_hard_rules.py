@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from logos_contract.artifacts import HypothesesArtifact
+
+from logos_hypothesis.documents import hypotheses_document
 from logos_hypothesis.pipeline.contracts import (
     check_hypotheses,
+    hypothesis_quantities,
     hypothesis_unsupported_numbers,
     names_observable_and_direction,
 )
@@ -28,7 +32,13 @@ def test_a_threshold_declared_as_chosen_passes() -> None:
     crit = "Wrong if the 95% CI of the error rate difference lies above 0.2"
     h = hypothesis(1, falsification_criteria=crit)
     assert hypothesis_unsupported_numbers([h], SOURCE)["H1"]["numbers"] == ["0.2"]
-    chosen = [{"field": "falsification_criteria", "value": "0.2", "why": "smallest useful gap"}]
+    chosen = [
+        {
+            "field": "falsification_criteria",
+            "value": "0.2",
+            "why": "smallest useful gap worth testing",
+        }
+    ]
     declared = hypothesis(1, falsification_criteria=crit, chosen_values=chosen)
     assert hypothesis_unsupported_numbers([declared], SOURCE) == {}
 
@@ -37,6 +47,10 @@ def test_a_malformed_chosen_value_is_rejected() -> None:
     bad = hypothesis(2, chosen_values=[{"field": "outcome", "value": "0.2"}])  # no 'why'
     result = check_hypotheses({"hypotheses": [hypothesis(1), bad]}, {"G1"}, {"card-p-1"})
     assert any("chosen_values" in e for e in result.errors)
+    # A why under four words is refused here, as the contract's Quantity refuses it.
+    short = hypothesis(2, chosen_values=[{"field": "outcome", "value": "0.2", "why": "too small"}])
+    result = check_hypotheses({"hypotheses": [hypothesis(1), short]}, {"G1"}, {"card-p-1"})
+    assert any("four words" in e for e in result.errors)
 
 
 def test_falsification_criteria_need_an_observable_and_a_direction() -> None:
@@ -98,3 +112,86 @@ async def test_the_debate_judge_never_uses_the_review_model(monkeypatch) -> None
     text = await debate_mod._judge(ctx, debate, [])
     assert seen["llm"] is None  # None = the stage model (ctx.llm), not ctx.reviewer
     assert "review" not in text.lower().split(":")[0]
+
+
+CARDS = [
+    {
+        "card_id": "card-p-1",
+        "title": "RRF",
+        "findings": "A rank constant of 60 gave 12% fewer errors",
+    },
+    {"card_id": "card-p-2", "title": "Other", "findings": "Margin 30,000 and 0.2 were reported"},
+]
+
+
+def test_quantities_list_chosen_values_and_card_matched_numbers() -> None:
+    chosen = [
+        {
+            "field": "falsification_criteria",
+            "value": "0.2",
+            "why": "smallest useful gap worth testing",
+        }
+    ]
+    h = hypothesis(
+        1,
+        statement="a rank constant of 60 cuts errors by 12%",
+        falsification_criteria="Wrong if the 95% CI of the difference lies above 0.2",
+        chosen_values=chosen,
+    )
+    quantities = hypothesis_quantities(h, CARDS)
+    assert {q["value"]: q for q in quantities} == {
+        "0.2": {
+            "name": "falsification_criteria",
+            "value": "0.2",
+            "provenance": "chosen",
+            "why": "smallest useful gap worth testing",
+        },
+        "60": {
+            "name": "statement figure",
+            "value": "60",
+            "provenance": "source",
+            "ref": "card-p-1",
+        },
+        "12%": {
+            "name": "statement figure",
+            "value": "12%",
+            "provenance": "source",
+            "ref": "card-p-1",
+        },
+    }
+    # The 95% level is conventional: it is not listed even though no card states it.
+    assert all(q["value"] != "95%" for q in quantities)
+
+
+def test_quantities_skip_numbers_no_card_states_and_conventional_levels() -> None:
+    h = hypothesis(
+        1,
+        statement="error falls by 37%",
+        falsification_criteria="Wrong if the 99% CI of the error difference includes 0.05",
+    )
+    assert hypothesis_quantities(h, CARDS) == []
+
+
+def test_published_hypotheses_carry_quantities_and_match_the_contract() -> None:
+    h = hypothesis(
+        1,
+        statement="a rank constant of 60 helps",
+        chosen_values=[
+            {"field": "prediction", "value": "20%", "why": "smallest useful gap worth testing"}
+        ],
+    )
+    doc = hypotheses_document({"hypotheses": [h, hypothesis(2)]}, None, CARDS)
+    parsed = HypothesesArtifact.model_validate(doc)
+    first, second = parsed.hypotheses
+    assert [(q.provenance, q.value, q.ref) for q in first.quantities] == [
+        ("chosen", "20%", None),
+        ("source", "60", "card-p-1"),
+    ]
+    assert second.quantities == []
+    assert "quantities" not in h  # the stage's own record is untouched
+
+
+def test_a_chosen_value_with_a_short_why_is_left_out_of_the_contract() -> None:
+    h = hypothesis(1, chosen_values=[{"field": "prediction", "value": "20%", "why": "guess"}])
+    assert hypothesis_quantities(h, CARDS) == []
+    HypothesesArtifact.model_validate(hypotheses_document({"hypotheses": [h]}, None, CARDS))

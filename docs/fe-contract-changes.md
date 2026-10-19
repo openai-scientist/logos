@@ -9,6 +9,16 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-20: `quantities` on each hypothesis of `hypothesis.hypotheses/v1` (contract 2.0.0)
+
+Additive, optional. Each hypothesis in the published hypotheses artifact may carry `quantities`, a list
+of `{name, value, unit?, provenance, ref?, why?}`. `value` is a string as written (`"0.2"`, `"60"`,
+`"20%"`). `provenance` is `source` (`ref` is an evidence card id), `calculated` (`ref` says what
+computed it) or `chosen` (`why` is a justification of at least four words). The hypothesis stage fills
+the list from its `chosen_values` and from the numbers of the statement, prediction and falsification
+criteria that a card states. Old artifacts without the field stay valid (it defaults to `[]`).
+Frontend: nothing breaks; you may show the list next to a hypothesis, with the provenance.
+
 ## 2026-10-20: `charter_status` may be `skipped` (auto mode)
 
 Additive. In an `auto` run, a failed charter consultation is retried once by the Platform (about 30 s

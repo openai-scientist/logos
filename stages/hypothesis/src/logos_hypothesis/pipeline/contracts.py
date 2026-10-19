@@ -682,10 +682,11 @@ def check_hypotheses(
                     isinstance(c, dict)
                     and _text(c.get("field"))
                     and _text(str(c.get("value", "")))
-                    and _text(c.get("why"))
+                    and len(str(c.get("why") or "").split()) >= 4
                     for c in chosen
                 ),
-                f"{tag}: chosen_values must be a list of {{field, value, why}}",
+                f"{tag}: chosen_values must be a list of {{field, value, why}} with a why of at "
+                "least four words",
             )
         lim = h.get("limitations")
         f.require(_text(lim) or _str_list(lim), f"{tag}: limitations are required")
@@ -739,9 +740,12 @@ def written_text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+_NUMBER_TOKEN = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?![\w])")
+
+
 def unsupported_numbers(text: str, source_text: str) -> list[str]:
     """Numeric tokens in ``text`` (other than single digits) absent from ``source_text``."""
-    pattern = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?![\w])")
+    pattern = _NUMBER_TOKEN
     known = set(pattern.findall(source_text))
     seen: list[str] = []
     for token in pattern.findall(text):
@@ -783,6 +787,63 @@ def hypothesis_unsupported_numbers(
                     first = first or key
         if found:
             out[str(h.get("id"))] = {"field": first, "numbers": found}
+    return out
+
+
+#: Fields whose card-backed numbers are published as quantities, with the label each gets.
+QUANTITY_LABELS = {
+    "statement": "statement figure",
+    "prediction": "prediction figure",
+    "falsification_criteria": "falsification figure",
+}
+
+
+def hypothesis_quantities(h: dict[str, Any], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The numbers a hypothesis relies on, with provenance, for the published contract.
+
+    Each ``chosen_values`` entry is a chosen quantity (``check_hypotheses`` requires a ``why`` of
+    four words or more, as the contract does). Each number in the statement, prediction or
+    falsification criteria that a card states is a source quantity with that card's id (the cards
+    the hypothesis cites are tried first). Conventional levels, single digits and numbers the
+    hypothesis declares as chosen are not listed as sources.
+    """
+    out: list[dict[str, Any]] = []
+    chosen_values: set[str] = set()
+    for c in h.get("chosen_values") or []:
+        if not isinstance(c, dict) or not _text(c.get("field")) or not _text(str(c.get("value"))):
+            continue
+        value = str(c["value"]).strip()
+        chosen_values.add(value)
+        why = str(c.get("why") or "").strip()
+        if len(why.split()) >= 4:
+            out.append(
+                {
+                    "name": str(c["field"]).strip(),
+                    "value": value,
+                    "provenance": "chosen",
+                    "why": why,
+                }
+            )
+    cited = {str(r) for r in h.get("evidence_refs") or []}
+    ordered = sorted(
+        (c for c in cards if c.get("card_id")), key=lambda c: str(c["card_id"]) not in cited
+    )
+    texts = [(str(c["card_id"]), set(_NUMBER_TOKEN.findall(written_text(c)))) for c in ordered]
+    listed: set[str] = set()
+    for key, label in QUANTITY_LABELS.items():
+        for token in _NUMBER_TOKEN.findall(str(h.get(key) or "")):
+            bare = token.rstrip("%")
+            if (
+                token in listed
+                or token in CONVENTIONAL_LEVELS
+                or token in chosen_values
+                or (bare.isdigit() and len(bare) == 1)
+            ):
+                continue
+            card_id = next((i for i, nums in texts if token in nums or bare in nums), None)
+            if card_id:
+                listed.add(token)
+                out.append({"name": label, "value": token, "provenance": "source", "ref": card_id})
     return out
 
 

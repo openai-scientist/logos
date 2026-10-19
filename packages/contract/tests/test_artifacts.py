@@ -9,6 +9,7 @@ from logos_contract.artifacts import (
     HYPOTHESIS_HYPOTHESES,
     EvidenceArtifact,
     HypothesesArtifact,
+    Quantity,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -71,3 +72,49 @@ def test_minimal_payloads_validate():
 def test_invalid_payload_fails(model, body):
     with pytest.raises(ValidationError):
         model.model_validate(body)
+
+
+def test_quantities_default_to_empty_and_validate():
+    old = HypothesesArtifact.model_validate(_load("hypothesis_hypotheses.json"))
+    assert old.hypotheses[0].quantities == []
+    doc = HypothesesArtifact.model_validate(
+        {
+            "hypotheses": [
+                {
+                    "id": "H1",
+                    "statement": "s",
+                    "quantities": [
+                        {"name": "k", "value": "60", "provenance": "source", "ref": "card-p-1"},
+                        {"name": "m", "value": "0.2", "unit": "SD", "provenance": "calculated"},
+                        {
+                            "name": "margin",
+                            "value": "20%",
+                            "provenance": "chosen",
+                            "why": "smallest effect worth acting on",
+                        },
+                    ],
+                }
+            ]
+        }
+    )
+    assert [q.provenance for q in doc.hypotheses[0].quantities] == [
+        "source",
+        "calculated",
+        "chosen",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "k", "value": "60", "provenance": "source"},
+        {"name": "k", "value": "60", "provenance": "source", "ref": " "},
+        {"name": "k", "value": "60", "provenance": "chosen"},
+        {"name": "k", "value": "60", "provenance": "chosen", "why": "three short words"},
+        {"name": "k", "value": "60", "provenance": "guessed"},
+        {"name": "k", "provenance": "calculated"},
+    ],
+)
+def test_invalid_quantity_fails(body):
+    with pytest.raises(ValidationError):
+        Quantity.model_validate(body)

@@ -113,7 +113,7 @@ blocks:
        rationale, novelty, falsification_criteria and the others) is either in a card, in the
        synthesis or in the research constraints, or it is a design choice (a threshold, margin,
        alpha or minimum effect) that you declare in `chosen_values` with its field, value and
-       reason, so experiment design can justify it. The conventional levels 90%, 95%, 99%, 0.05
+       a reason of at least four words, so experiment design can justify it. The conventional levels 90%, 95%, 99%, 0.05
        and 0.01 and the `equivalence_margin` need no declaration. A number that is neither
        sourced nor declared is rejected.
 

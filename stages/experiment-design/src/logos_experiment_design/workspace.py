@@ -18,7 +18,7 @@ from logos_experiment_design.agents.prompts import snapshot
 from logos_experiment_design.budget import Budget
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Profile, WorkflowError
-from logos_experiment_design.inputs import write_hypotheses
+from logos_experiment_design.inputs import quantity_values, write_hypotheses
 from logos_experiment_design.persistence.store import RunStore, StoreChange
 
 
@@ -138,6 +138,7 @@ class Workspaces:
                     {"run": cfg.model_dump(mode="json")},
                     snapshot(),
                     run_id=ctx.run_id,
+                    quantities=quantity_values(ctx),
                 )
             except WorkflowError as exc:
                 raise StepError("VALIDATION_ERROR", str(exc)) from None

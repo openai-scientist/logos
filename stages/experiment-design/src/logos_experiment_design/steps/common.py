@@ -284,7 +284,7 @@ def _plan_rule_findings(
         and e["data"].get("task") in accepted
         and e["data"]["result"].get("status") == "computed"
     ]
-    numbers = unmatched_numbers(plan, store.sources().values(), calculations)
+    numbers = unmatched_numbers(plan, store.sources().values(), calculations, store.quantities())
     for key, severity, anchor in (
         ("rule", "MAJOR", "Decision rules"),
         ("other", "MINOR", "Power and sample size"),

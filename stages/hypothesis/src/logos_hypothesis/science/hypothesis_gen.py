@@ -21,6 +21,7 @@ import re
 from typing import Any
 
 from logos_hypothesis.literature.novelty import Judge, check_novelty
+from logos_hypothesis.llm.models import LLMConfigError, LLMError
 from logos_hypothesis.pipeline.contracts import (
     EQUIVALENCE,
     FINDING_CATEGORIES,
@@ -1093,6 +1094,12 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         if exc.code != "LLM_OUTPUT_INVALID":
             raise
         result["error"] = exc.message
+    except LLMError as exc:
+        # A provider outage (503, timeout, rate limit) after the client's retries leaves the
+        # review incomplete, not the run failed (R1; live run 4). A config error still raises.
+        if isinstance(exc, LLMConfigError):
+            raise
+        result["error"] = f"review model unavailable: {exc}"
     # Hard rules owned by code: an invented number or an already-tested claim blocks the set.
     result["findings"] += code_findings(
         doc,

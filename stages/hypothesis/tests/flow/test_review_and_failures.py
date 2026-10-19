@@ -9,6 +9,7 @@ from logos_contract import REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE
 from logos_contract.paths import ENGINE_RUNS
 
 from logos_hypothesis import names
+from logos_hypothesis.llm.models import LLMError
 from tests.conftest import params
 from tests.fixtures import FixtureLiterature, FixtureLLM
 from tests.support import choose, open_gate, published
@@ -95,6 +96,19 @@ def _uploaded(h, schema: str) -> list[tuple[str, dict]]:
         for artifact_id, (meta, content) in h.platform.artifacts.items()
         if meta.schema_id == schema
     ]
+
+
+async def test_a_review_model_outage_publishes_the_set_with_the_review_incomplete(make):
+    # Live run 4: the review model answered HTTP 503 and the whole run failed.
+    def outage(_info):
+        raise LLMError("review-model: HTTP 503")
+
+    h = await make(llm=FixtureLLM(overrides={"hypothesis_review": outage}))
+    run_id = await h.create("auto")
+    await published(h, run_id)
+    meta = next(m for m, _ in h.platform.artifacts.values() if m.primary)
+    assert meta.metadata["review_complete"] is False
+    assert any("review model unavailable" in gap for gap in meta.metadata["gaps"])
 
 
 async def test_a_review_that_never_passes_still_publishes_the_set(make):

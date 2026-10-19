@@ -8,6 +8,7 @@ from logos_hypothesis import documents, names
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.pipeline.models import Step
 from logos_hypothesis.science import argument_map, hypothesis_gen
+from logos_hypothesis.science.synthesis import load_cards
 from logos_hypothesis.steps import VERIFY, upstream
 from logos_hypothesis.workspace import Workspace
 
@@ -22,6 +23,6 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         doc = ws.art.read_json(8, "hypotheses.json")
         review = ws.art.read_json(8, "review.json")
         # The set as the researcher sees it at the gate (a draft; ``lock`` publishes it).
-        published = documents.hypotheses_document(doc, review)
+        published = documents.hypotheses_document(doc, review, load_cards(sctx))
         documents.validate_hypotheses(published)
         return ws.finish({names.HYPOTHESES_FILE: published})

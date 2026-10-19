@@ -194,7 +194,10 @@ class RunStore:
         prompts_snapshot: dict,
         *,
         run_id: str | None = None,
+        quantities: Sequence[str] = (),
     ) -> "RunStore":
+        """``quantities`` are the values of the input hypotheses' typed quantities, kept as the
+        stage-1 output ``quantities.json`` so the numbers check reads them, not the prose."""
         if not inputs or any(not Path(path).is_file() for path in inputs):
             raise WorkflowError("Supply at least one existing Markdown input file")
         # Read before creating a run, so an input failure cannot look like completed intake.
@@ -226,7 +229,8 @@ class RunStore:
             )
         _json(path / "sources.json", {"sources": sources})
         store = cls(path)
-        store.complete(1, [], ["hypothesis.md"])
+        store.write(1, "quantities.json", json.dumps(list(quantities), ensure_ascii=False))
+        store.complete(1, [], ["hypothesis.md", "quantities.json"])
         return store
 
     def subscribe(self, listener: Callable[[StoreChange], None]) -> None:
@@ -484,6 +488,12 @@ class RunStore:
     def events(self) -> list[dict]:
         snapshot = _read_events(self.path / "events.jsonl")
         return [] if snapshot is None else copy.deepcopy(snapshot.all)
+
+    def quantities(self) -> list[str]:
+        """Values of the input hypotheses' quantities (none for a run created without them)."""
+        if not self.valid(1) or not self._artifact(1, "quantities.json").is_file():
+            return []
+        return [str(v) for v in json.loads(self.read(1, "quantities.json"))]
 
     def sources(self) -> dict[str, str]:
         if not self.valid(1):
