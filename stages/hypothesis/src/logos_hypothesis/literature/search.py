@@ -150,33 +150,110 @@ class MultiSourceSearch:
         before: date | None,
         report: SearchReport,
     ) -> list[Paper]:
-        stats = report.per_source[provider.name]
-        stats.requests += 1
-        try:
+        async def fetch() -> list[Paper]:
             # Only a dated search passes the argument, so a provider written without it still works.
             extra = {"published_before": before} if before else {}
-            papers = await provider.search(query, limit=limit, year_min=year_min, **extra)
+            return await provider.search(query, limit=limit, year_min=year_min, **extra)
+
+        return await self._guarded(provider.name, query, fetch, limit, year_min, before, report)
+
+    async def _guarded(
+        self,
+        name: str,
+        key: str,
+        fetch: Callable[[], Awaitable[list[Paper]]],
+        limit: int,
+        year_min: int,
+        before: date | None,
+        report: SearchReport,
+    ) -> list[Paper]:
+        """One provider request: a failure is recorded (and served from the cache when possible),
+        never raised."""
+        stats = report.per_source[name]
+        stats.requests += 1
+        try:
+            papers = await fetch()
             if before:
                 papers = [p for p in papers if p.is_published_by(before)]
         except ProviderError as exc:
-            stats.errors.append(f"{query!r}: {exc}")
-            cached = (
-                self._cache.get(provider.name, query, limit, year_min, before)
-                if self._cache
-                else None
-            )
+            stats.errors.append(f"{key!r}: {exc}")
+            cached = self._cache.get(name, key, limit, year_min, before) if self._cache else None
             if cached:
                 stats.served_from_cache += len(cached)
                 stats.papers += len(cached)
                 return cached
             return []
         except (httpx.HTTPError, ValueError, KeyError) as exc:
-            stats.errors.append(f"{query!r}: unexpected {type(exc).__name__}")
+            stats.errors.append(f"{key!r}: unexpected {type(exc).__name__}")
             return []
         stats.papers += len(papers)
         if self._cache:
-            self._cache.put(provider.name, query, limit, year_min, papers, before)
+            self._cache.put(name, key, limit, year_min, papers, before)
         return papers
+
+    async def expand(self, seeds: Sequence[Paper], *, per_seed: int) -> SearchReport:
+        """The references and citing works of ``seeds`` (at most ``per_seed`` of each).
+
+        A seed is looked up in OpenAlex by its OpenAlex id or DOI, else in Semantic Scholar by its
+        id or DOI; a seed with neither (an arXiv-only paper) is skipped. A failed request is a
+        gap in ``per_source[...].errors``."""
+        before = self._published_before
+        by_name = {p.name: p for p in self._providers}
+        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
+        collected: list[Paper] = []
+        calls = 0
+        for seed in seeds:
+            target = _seed_target(seed, by_name)
+            if target is None:
+                report.skipped.append(seed.paper_id or seed.title)
+                continue
+            provider, ref = target
+            for edge in ("references", "citations"):
+                if calls > 0 and self._delay > 0:
+                    await self._sleep(self._delay)
+                calls += 1
+                fetch = _edge_call(provider, edge, ref, per_seed, before)
+                key = f"{edge}:{ref}"
+                papers = await self._guarded(provider.name, key, fetch, per_seed, 0, before, report)
+                report.per_query.setdefault(key, {})[provider.name] = len(papers)
+                collected.extend(papers)
+        report.raw_count = len(collected)
+        titled = [p for p in collected if p.title.strip()]
+        report.dropped_without_title = len(collected) - len(titled)
+        unique, removed = deduplicate(titled)
+        unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
+        report.papers = unique
+        report.duplicates_removed = removed
+        return report
+
+
+def _edge_call(
+    provider: Any, edge: str, ref: str, limit: int, before: date | None
+) -> Callable[[], Awaitable[list[Paper]]]:
+    async def fetch() -> list[Paper]:
+        # OpenAlex filters by date in the request; Semantic Scholar's lists are filtered after.
+        extra = {"published_before": before} if provider.name == "openalex" else {}
+        return await getattr(provider, edge)(ref, limit=limit, **extra)
+
+    return fetch
+
+
+def _seed_target(seed: Paper, providers: Mapping[str, Any]) -> tuple[Any, str] | None:
+    """The configured provider that can follow ``seed``'s links, with the id it understands."""
+    records = {r.provider: r.source_id for r in seed.source_records if r.source_id}
+    openalex = providers.get("openalex")
+    if openalex is not None:
+        if records.get("openalex"):
+            return openalex, records["openalex"].rstrip("/").rsplit("/", 1)[-1]
+        if seed.doi:
+            return openalex, f"doi:{seed.doi}"
+    s2 = providers.get("semantic_scholar")
+    if s2 is not None:
+        if records.get("semantic_scholar"):
+            return s2, records["semantic_scholar"]
+        if seed.doi:
+            return s2, f"DOI:{seed.doi}"
+    return None
 
 
 def build_literature(

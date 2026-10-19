@@ -274,6 +274,38 @@ stages:
         "filters": {"min_year": 2018}
       }
 
+  search_requery:
+    json_mode: true
+    max_tokens: 1024
+    temperature: 0
+    system: |
+      You widen a literature search. You read the papers a first search found and write new
+      queries for work that search missed. Queries are sent to OpenAlex, Semantic Scholar and
+      arXiv, so they must be short keyword queries rather than sentences.
+    user: |
+      Propose new search queries for this topic.
+
+      Requirements:
+      - At most 4 queries, each a plain string of 3-6 words, at most 200 characters.
+      - Do not repeat or rephrase a query that was already used.
+      - Aim at work that the papers below do not cover: other methods, datasets, settings or
+        terms for the same problem, and terms these papers use that the old queries lack.
+      - Write queries so that papers from unrelated fields that merely share a word are
+        unlikely to match.
+      {{domain_guidance}}
+
+      Topic: {{topic}}
+      Queries already used:
+      {{queries_json}}
+      Papers kept so far (title and the first sentence of the abstract):
+      {{papers_json}}
+
+      {{> json_rules}}
+      Schema:
+      {
+        "queries": ["new query one", "new query two"]
+      }
+
   literature_screen:
     json_mode: true
     max_tokens: 8192
@@ -786,9 +818,12 @@ sub_prompts:
       "reproducibility", "statistics" or "other". A leakage, baseline or control flaw is "now". A
       problem with the evidence, with the falsification criterion or with the novelty claim is
       always "now": the code does not let it wait.
+      A card a hypothesis cites in "evidence_refs" must support the claim it is cited for. A
+      card that does not bear on the claim is a blocking "evidence" finding.
       The code also adds blocking findings itself: a number that is in no card, synthesis or
-      constraint, and a hypothesis that the novelty report marks "tested" (a paper already tests
-      it). You do not need to repeat them.
+      constraint, a hypothesis that the novelty report marks "tested" (a paper already tests
+      it), and a cited card that a separate check finds unrelated to the claim. You do not need
+      to repeat them.
       Previous round: when the section below is not "none", this set is a revision after the
       researcher's comments. Do not move the target. For every previous finding with severity
       "blocking", return a resolution in "resolutions": {"finding_id": the previous id,

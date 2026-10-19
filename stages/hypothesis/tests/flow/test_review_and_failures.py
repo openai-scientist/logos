@@ -113,4 +113,3 @@ async def test_a_review_that_never_passes_still_publishes_the_set(make):
     assert [e.payload["artifact_id"] for e in completed] == [i for i, _ in findings]
     assert [e.payload["round"] for e in completed] == [doc["round"] for _, doc in findings]
     assert not any(e.payload["passed"] for e in completed)
-

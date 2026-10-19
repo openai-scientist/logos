@@ -21,6 +21,8 @@ class HypothesisSettings(BaseModel):
     min_quality: float = Field(0.5, ge=0.0)
     min_topic_score: float = Field(5.0, ge=0.0)
     novelty_check: bool = True
+    #: Check by a typed decision that each cited card supports the claim it is cited for.
+    claim_support_check: bool = True
     #: Most papers kept for reading (best scores first); 0 keeps every paper that clears both bars.
     max_shortlist: int = Field(20, ge=0)
     #: Size of the final hypothesis set: every hypothesis that survives the debate, within these.
@@ -57,5 +59,8 @@ class HypothesisSettings(BaseModel):
     literature_default_year_min: int = Field(0, ge=0)
     #: Keep only papers dated on or before this day (the evaluation bench replays a past day).
     literature_published_before: date | None = None
+    #: After the first screen: also read the references and citations of the best papers
+    #: ("snowball"), and ask the model for a second round of queries ("snowball_requery").
+    literature_expand: Literal["off", "snowball", "snowball_requery"] = "off"
     #: Contact address for the OpenAlex polite pool.
     openalex_email: str = ""

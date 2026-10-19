@@ -16,6 +16,7 @@ STAGE_VARIABLES = {
     "literature_screen": dict(
         topic="t", domains="d", min_relevance=0.7, min_quality=0.5, candidates_json="[]"
     ),
+    "search_requery": dict(topic="t", queries_json="[]", papers_json="[]"),
     "knowledge_extract": dict(topic="t", paper_json="{}"),
     "synthesis": dict(topic="t", problem_tree_json="{}", cards_json="[]"),
     "hypothesis_gen": dict(

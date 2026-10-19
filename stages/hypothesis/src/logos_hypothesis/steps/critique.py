@@ -17,8 +17,9 @@ from logos_engine import RunContext, StepResult
 from logos_hypothesis import documents, names
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.pipeline.models import Step
-from logos_hypothesis.science import hypothesis_gen
+from logos_hypothesis.science import claim_support, hypothesis_gen
 from logos_hypothesis.science.hypothesis_gen import render_hypotheses_markdown
+from logos_hypothesis.science.synthesis import load_cards
 from logos_hypothesis.steps import CRITIQUE, VERIFY, upstream
 from logos_hypothesis.workspace import Workspace, gate_feedback
 
@@ -61,6 +62,15 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
             await ws.run_stage(Step.HYPOTHESIS_GEN, hypothesis_gen.generate, feedback=feedback)
 
         review = await ws.call(ws.stage_context(Step.HYPOTHESIS_GEN), hypothesis_gen.review)
+        support_gaps: list[str] = []
+        if ctx.settings.claim_support_check and not review.get("error"):
+            sctx = ws.stage_context(Step.HYPOTHESIS_GEN)
+            result = await claim_support.check(
+                ctx, ws.art.read_json(8, "hypotheses.json")["hypotheses"], load_cards(sctx)
+            )
+            ws.art.write_json(8, claim_support.FILE, result)
+            support_gaps = claim_support.apply(review, result)
+            ws.art.write_json(8, "review.json", review)
         draft_id = await _publish_review(ctx, ws, review, before, state.get("draft_id"))
         for finding in review["findings"]:
             ctx.emit(
@@ -75,7 +85,7 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         auto_used = int(state.get("auto_revisions", 0)) + (1 if by_review and not researcher else 0)
         error = review.get("error")
         revise = not review["passed"] and not error and auto_used < ctx.limits.max_auto_revisions
-        gaps = []
+        gaps = [*support_gaps]
         if error:
             gaps.append(f"the independent review could not be completed: {error}")
         elif not review["passed"] and not revise:

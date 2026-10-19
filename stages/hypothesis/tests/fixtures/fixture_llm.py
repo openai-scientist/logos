@@ -24,6 +24,7 @@ _MARKERS: list[tuple[str, str]] = [
     ("Decompose this research problem", "problem_decompose"),
     ("Create a search strategy for this topic", "search_strategy"),
     ("Screen every paper below", "literature_screen"),
+    ("Propose new search queries for this topic", "search_requery"),
     ("Extract a structured knowledge card", "knowledge_extract"),
     ("Produce a synthesis (topic clusters", "synthesis"),
     ("Write the final set of hypotheses", "hypothesis_gen"),
@@ -243,6 +244,9 @@ class FixtureLLM:
                 }
             )
         return {"screened": screened}
+
+    def _default_search_requery(self, info: PromptInfo) -> dict[str, Any]:
+        return {"queries": ["sleep restriction exam grades", "napping student test scores"]}
 
     def _default_knowledge_extract(self, info: PromptInfo) -> dict[str, Any]:
         # Fixture abstracts read "We study <title> using a controlled design with participants

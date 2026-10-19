@@ -10,7 +10,7 @@ from typing import Any
 
 from logos_engine import RunContext, StepError
 
-from logos_hypothesis.literature.models import LiteraturePort, SearchReport
+from logos_hypothesis.literature.models import LiteraturePort, Paper, SearchReport
 from logos_hypothesis.literature.search import build_literature
 from logos_hypothesis.pipeline.models import Sleep
 from logos_hypothesis.prompts.loader import PromptLoader, run_domain
@@ -40,6 +40,14 @@ class LazyLiterature:
         if self._inner is None:
             self._inner = self._build()
         return await self._inner.search(queries, limit=limit, year_min=year_min)
+
+    async def expand(self, seeds: list[Paper], *, per_seed: int) -> SearchReport:
+        if self._inner is None:
+            self._inner = self._build()
+        expand = getattr(self._inner, "expand", None)
+        if expand is None:  # a test double without citation links
+            return SearchReport(skipped=[p.paper_id or p.title for p in seeds])
+        return await expand(seeds, per_seed=per_seed)
 
 
 @dataclass

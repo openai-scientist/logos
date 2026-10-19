@@ -20,7 +20,8 @@ from logos_hypothesis.literature.providers.http import (
 
 logger = logging.getLogger(__name__)
 
-BASE_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
+PAPER_URL = "https://api.semanticscholar.org/graph/v1/paper"
+BASE_URL = f"{PAPER_URL}/search"
 FIELDS = "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url,publicationDate"
 MAX_PER_REQUEST = 100
 
@@ -48,6 +49,38 @@ class SemanticScholarProvider:
         self._spacer = RateSpacer(interval, sleep)
         self.breaker = breaker or CircuitBreaker("semantic_scholar")
 
+    async def _get(self, url: str, params: dict[str, Any]) -> Any:
+        headers = {"Accept": "application/json"}
+        if self._api_key:
+            headers["x-api-key"] = self._api_key
+        response = await request_with_retry(
+            self._client,
+            "GET",
+            url,
+            provider=self.name,
+            params=params,
+            headers=headers,
+            max_retries=self._max_retries,
+            timeout=self._timeout,
+            breaker=self.breaker,
+            spacer=self._spacer,
+            sleep=self._sleep,
+        )
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ProviderError("semantic_scholar: invalid JSON response") from exc
+
+    @staticmethod
+    def _parse_items(items: Any) -> list[Paper]:
+        papers: list[Paper] = []
+        for item in items if isinstance(items, list) else []:
+            try:
+                papers.append(parse_paper(item))
+            except (KeyError, TypeError, ValueError, AttributeError):
+                logger.debug("skipping unparsable Semantic Scholar entry")
+        return papers
+
     async def search(
         self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
     ) -> list[Paper]:
@@ -60,33 +93,24 @@ class SemanticScholarProvider:
             params["year"] = f"{year_min}-"
         if published_before is not None:
             params["publicationDateOrYear"] = f":{published_before.isoformat()}"
-        headers = {"Accept": "application/json"}
-        if self._api_key:
-            headers["x-api-key"] = self._api_key
-        response = await request_with_retry(
-            self._client,
-            "GET",
-            BASE_URL,
-            provider=self.name,
-            params=params,
-            headers=headers,
-            max_retries=self._max_retries,
-            timeout=self._timeout,
-            breaker=self.breaker,
-            spacer=self._spacer,
-            sleep=self._sleep,
+        body = await self._get(BASE_URL, params)
+        return self._parse_items(body.get("data", []) if isinstance(body, dict) else [])
+
+    async def references(self, ref: str, *, limit: int) -> list[Paper]:
+        """The papers ``ref`` cites. ``ref`` is a Semantic Scholar id or ``DOI:<doi>``."""
+        return await self._linked(ref, "references", "citedPaper", limit)
+
+    async def citations(self, ref: str, *, limit: int) -> list[Paper]:
+        """The first page of the papers that cite ``ref``."""
+        return await self._linked(ref, "citations", "citingPaper", limit)
+
+    async def _linked(self, ref: str, edge: str, key: str, limit: int) -> list[Paper]:
+        params = {"fields": FIELDS, "limit": str(min(limit, MAX_PER_REQUEST))}
+        body = await self._get(f"{PAPER_URL}/{ref}/{edge}", params)
+        rows = body.get("data", []) if isinstance(body, dict) else []
+        return self._parse_items(
+            [r.get(key) for r in rows if isinstance(r, dict) and isinstance(r.get(key), dict)]
         )
-        try:
-            data = response.json().get("data", [])
-        except ValueError as exc:
-            raise ProviderError("semantic_scholar: invalid JSON response") from exc
-        papers: list[Paper] = []
-        for item in data if isinstance(data, list) else []:
-            try:
-                papers.append(parse_paper(item))
-            except (KeyError, TypeError, ValueError):
-                logger.debug("skipping unparsable Semantic Scholar entry")
-        return papers
 
 
 def parse_paper(item: dict[str, Any]) -> Paper:

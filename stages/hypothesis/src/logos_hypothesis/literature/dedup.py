@@ -100,15 +100,21 @@ def deduplicate(papers: Iterable[Paper]) -> tuple[list[Paper], int]:
     return assign_unique_cite_keys(identified), removed
 
 
-def assign_unique_cite_keys(papers: list[Paper]) -> list[Paper]:
-    """Give every paper a distinct BibTeX key (``a``, ``b`` ... suffixes on collisions)."""
+def assign_unique_cite_keys(papers: list[Paper], taken: Iterable[str] = ()) -> list[Paper]:
+    """Give every paper a distinct BibTeX key (``a``, ``b`` ... suffixes on collisions).
+
+    ``taken`` are keys of papers outside this list that the new keys must not repeat."""
     used: dict[str, int] = {}
+    keys = set(taken)
     out: list[Paper] = []
     for paper in papers:
         base = paper.derived_cite_key()
-        count = used.get(base, 0)
-        used[base] = count + 1
-        key = base if count == 0 else f"{base}{_suffix(count)}"
+        key = base
+        while key in keys:
+            count = used.get(base, 0) + 1
+            used[base] = count
+            key = f"{base}{_suffix(count)}"
+        keys.add(key)
         out.append(dataclasses.replace(paper, bib_key=key))
     return out
 

@@ -851,6 +851,8 @@ def code_findings(
                 "suggestion": "Change the claim to what the paper does not test, or drop it.",
             })  # fmt: skip
     return out
+
+
 UNCHANGED_PREFIX = "[unchanged] "
 #: Hypothesis fields whose change counts as a revision (derived fields such as caveats do not).
 CONTENT_FIELDS = (

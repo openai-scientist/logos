@@ -10,6 +10,7 @@ from logos_hypothesis.literature.novelty import extract_keywords
 from logos_hypothesis.literature.search import NO_CITATION_COUNTS
 from logos_hypothesis.pipeline.contracts import Findings
 from logos_hypothesis.pipeline.models import StageContext
+from logos_hypothesis.science import literature_expand
 from logos_hypothesis.science.base import StageFailure, compact_json, gather_limited, request_json
 from logos_hypothesis.storage.artifacts import utc_now
 
@@ -268,24 +269,24 @@ def _cut_reason(reason: str, cap: int) -> str:
     return f"{reason} (cleared both bars but ranked below the {cap} best-scored papers kept)"
 
 
-async def run(ctx: StageContext) -> list[str]:
-    candidates = ctx.artifacts.read_jsonl(4, "candidates.jsonl")
-    settings = ctx.settings
-    keywords = topic_keywords(ctx.topic, ctx.domains)
-    to_screen, dropped, warnings = select_for_screening(
-        candidates, keywords, settings.max_shortlist
-    )
-    bypassed = False
-    if not to_screen:  # nothing overlaps: let the reviewer model judge every paper it can read
-        to_screen = [r for r in candidates if has_abstract(r)]
-        dropped = [r for r in candidates if not has_abstract(r)]
-        bypassed = True
-    no_abstract = sum(1 for r in dropped if not has_abstract(r))
+async def _score_rows(
+    ctx: StageContext,
+    to_screen: list[dict[str, Any]],
+    dropped: list[dict[str, Any]],
+    *,
+    candidates: int,
+    first_batch: int = 0,
+    phase: str = "",
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """Screen ``to_screen`` in batches: ``(scores by paper id, number of batches)``.
 
+    ``first_batch`` numbers the batches after those of an earlier pass (for the call logs)."""
+    settings = ctx.settings
+    no_abstract = sum(1 for r in dropped if not has_abstract(r))
     batches = make_batches(to_screen)
     await ctx.progress(
         "screen_plan",
-        candidates=len(candidates),
+        candidates=candidates,
         to_screen=len(to_screen),
         batches=len(batches),
         no_abstract=no_abstract,
@@ -293,12 +294,13 @@ async def run(ctx: StageContext) -> list[str]:
         rules=SCREEN_RULES,
         min_relevance=settings.min_relevance,
         min_quality=settings.min_quality,
+        **({"phase": phase} if phase else {}),
     )
     done = 0
 
     async def screen(index: int, batch: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         nonlocal done
-        scored = await _screen_batch(ctx, batch, index)
+        scored = await _screen_batch(ctx, batch, first_batch + index)
         done += 1
         # Decisions against the bars; whether a paper makes the capped shortlist is only known
         # once every batch is in, so kept papers are announced with the shortlist.
@@ -314,10 +316,20 @@ async def run(ctx: StageContext) -> list[str]:
     scored: dict[str, dict[str, Any]] = {}
     for result in results:
         scored.update(result)
+    return scored, len(batches)
 
+
+def _rank(
+    ctx: StageContext,
+    candidates: list[dict[str, Any]],
+    dropped: list[dict[str, Any]],
+    scored: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(decisions, shortlist)``: one decision per candidate; the papers that cleared both bars,
+    best first (not yet cut to ``max_shortlist``)."""
+    settings = ctx.settings
     decisions: list[dict[str, Any]] = []
     shortlist: list[dict[str, Any]] = []
-    by_id = {str(r["paper_id"]): r for r in candidates}
     dropped_ids = {str(r["paper_id"]) for r in dropped}
     for row in candidates:
         pid = str(row["paper_id"])
@@ -329,13 +341,63 @@ async def run(ctx: StageContext) -> list[str]:
         if decision["decision"] == "kept":
             shortlist.append(
                 {
-                    **by_id[pid],
+                    **row,
                     "relevance_score": decision["relevance_score"],
                     "quality_score": decision["quality_score"],
                     "keep_reason": decision["reason"],
                 }
             )
     shortlist.sort(key=lambda r: (r["relevance_score"], r["quality_score"]), reverse=True)
+    return decisions, shortlist
+
+
+async def run(ctx: StageContext) -> list[str]:
+    # Rows a previous try added through the expansion are not first candidates.
+    candidates = [
+        r
+        for r in ctx.artifacts.read_jsonl(4, "candidates.jsonl")
+        if not r.get(literature_expand.MARK)
+    ]
+    originals = candidates
+    settings = ctx.settings
+    keywords = topic_keywords(ctx.topic, ctx.domains)
+    to_screen, dropped, warnings = select_for_screening(
+        candidates, keywords, settings.max_shortlist
+    )
+    bypassed = False
+    if not to_screen:  # nothing overlaps: let the reviewer model judge every paper it can read
+        to_screen = [r for r in candidates if has_abstract(r)]
+        dropped = [r for r in candidates if not has_abstract(r)]
+        bypassed = True
+
+    scored, batch_count = await _score_rows(ctx, to_screen, dropped, candidates=len(candidates))
+
+    if settings.literature_expand != "off":
+        _, first_shortlist = _rank(ctx, candidates, dropped, scored)
+        new_rows, expansion = await literature_expand.expand(ctx, candidates, first_shortlist)
+        literature_expand.publish(ctx, originals, new_rows, expansion)
+        if new_rows:
+            fresh_screen, fresh_dropped = prefilter(new_rows, keywords)
+            more, more_batches = await _score_rows(
+                ctx,
+                fresh_screen,
+                fresh_dropped,
+                candidates=len(new_rows),
+                first_batch=batch_count,
+                phase="expansion",
+            )
+            scored.update(more)
+            batch_count += more_batches
+            candidates = [*candidates, *new_rows]
+            dropped = [*dropped, *fresh_dropped]
+        if expansion["gaps"]:
+            warnings.append(
+                f"expansion gaps: {len(expansion['gaps'])} (first: {expansion['gaps'][0]})"
+            )
+    no_abstract = sum(1 for r in dropped if not has_abstract(r))
+    dropped_ids = {str(r["paper_id"]) for r in dropped}
+
+    decisions, shortlist = _rank(ctx, candidates, dropped, scored)
     cap = settings.max_shortlist
     if cap and len(shortlist) > cap:
         cut_ids = {str(r["paper_id"]) for r in shortlist[cap:]}
@@ -379,7 +441,7 @@ async def run(ctx: StageContext) -> list[str]:
             "schema_version": 1,
             "outcome": "shortlist" if shortlist else "empty_shortlist",
             **counts,
-            "batches": len(batches),
+            "batches": batch_count,
             "keywords": keywords,
             "prefilter_bypassed": bypassed,
             "no_abstract": no_abstract,

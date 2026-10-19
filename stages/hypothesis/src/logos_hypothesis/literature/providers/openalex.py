@@ -58,25 +58,13 @@ class OpenAlexProvider:
         self._spacer = RateSpacer(min_interval, sleep)
         self.breaker = breaker or CircuitBreaker("openalex")
 
-    async def search(
-        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
-    ) -> list[Paper]:
-        params: dict[str, Any] = {
-            "search": query,
-            "per_page": str(min(limit, MAX_PER_REQUEST)),
-            "select": _SELECT,
-        }
+    async def _get(self, url: str, params: dict[str, Any]) -> Any:
+        """The JSON body of one GET, with the shared retry, spacing and breaker."""
+        params = dict(params)
         if self._email:
             params["mailto"] = self._email
         if self._api_key:
             params["api_key"] = self._api_key
-        filters = []
-        if year_min > 0:
-            filters.append(f"from_publication_date:{year_min}-01-01")
-        if published_before is not None:
-            filters.append(f"to_publication_date:{published_before.isoformat()}")
-        if filters:
-            params["filter"] = ",".join(filters)
         agent = (
             f"logos-hypothesis/0.1 (mailto:{self._email})"
             if self._email
@@ -85,7 +73,7 @@ class OpenAlexProvider:
         response = await request_with_retry(
             self._client,
             "GET",
-            BASE_URL,
+            url,
             provider=self.name,
             params=params,
             headers={"Accept": "application/json", "User-Agent": agent},
@@ -96,9 +84,13 @@ class OpenAlexProvider:
             sleep=self._sleep,
         )
         try:
-            results = response.json().get("results", [])
+            return response.json()
         except ValueError as exc:
             raise ProviderError("openalex: invalid JSON response") from exc
+
+    @staticmethod
+    def _parse_results(body: Any) -> list[Paper]:
+        results = body.get("results", []) if isinstance(body, dict) else []
         papers: list[Paper] = []
         for item in results if isinstance(results, list) else []:
             try:
@@ -106,6 +98,56 @@ class OpenAlexProvider:
             except (KeyError, TypeError, ValueError):
                 logger.debug("skipping unparsable OpenAlex work %s", item.get("id", "?"))
         return papers
+
+    async def search(
+        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
+    ) -> list[Paper]:
+        params: dict[str, Any] = {
+            "search": query,
+            "per_page": str(min(limit, MAX_PER_REQUEST)),
+            "select": _SELECT,
+        }
+        filters = []
+        if year_min > 0:
+            filters.append(f"from_publication_date:{year_min}-01-01")
+        if published_before is not None:
+            filters.append(f"to_publication_date:{published_before.isoformat()}")
+        if filters:
+            params["filter"] = ",".join(filters)
+        return self._parse_results(await self._get(BASE_URL, params))
+
+    async def references(
+        self, ref: str, *, limit: int, published_before: date | None = None
+    ) -> list[Paper]:
+        """The works ``ref`` cites. ``ref`` is an OpenAlex id (``W123``) or ``doi:<doi>``."""
+        work = await self._get(f"{BASE_URL}/{ref}", {"select": "id,referenced_works"})
+        cited = work.get("referenced_works") if isinstance(work, dict) else None
+        ids = [_short_id(w) for w in cited or [] if isinstance(w, str)][:limit]
+        if not ids:
+            return []
+        return await self._list(f"openalex:{'|'.join(ids)}", limit, published_before)
+
+    async def citations(
+        self, ref: str, *, limit: int, published_before: date | None = None
+    ) -> list[Paper]:
+        """The first page of the works that cite ``ref`` (an OpenAlex id or ``doi:<doi>``)."""
+        if not ref.startswith("W"):  # the cites filter needs the OpenAlex id
+            work = await self._get(f"{BASE_URL}/{ref}", {"select": "id"})
+            ref = _short_id(str(work.get("id") or "")) if isinstance(work, dict) else ""
+            if not ref:
+                return []
+        return await self._list(f"cites:{ref}", limit, published_before)
+
+    async def _list(self, flt: str, limit: int, before: date | None) -> list[Paper]:
+        if before is not None:
+            flt += f",to_publication_date:{before.isoformat()}"
+        params = {"filter": flt, "per_page": str(min(limit, MAX_PER_REQUEST)), "select": _SELECT}
+        return self._parse_results(await self._get(BASE_URL, params))
+
+
+def _short_id(openalex_id: str) -> str:
+    """``https://openalex.org/W123`` -> ``W123``."""
+    return openalex_id.rstrip("/").rsplit("/", 1)[-1]
 
 
 def reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:

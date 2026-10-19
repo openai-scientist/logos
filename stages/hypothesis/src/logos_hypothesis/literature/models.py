@@ -268,6 +268,8 @@ class SearchReport:
     per_source: dict[str, SourceStats] = field(default_factory=dict)
     per_query: dict[str, dict[str, int]] = field(default_factory=dict)
     dropped_without_title: int = 0
+    #: Snowball seeds that no configured provider could look up (no id it understands).
+    skipped: list[str] = field(default_factory=list)
 
     @property
     def errors(self) -> list[str]:
