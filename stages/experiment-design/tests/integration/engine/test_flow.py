@@ -272,6 +272,19 @@ async def test_a_run_killed_mid_step_resumes_and_reuses_the_finished_stages(make
     assert h.platform.types()[-1] == "run.published"
 
 
+async def test_the_critics_read_the_resource_register(make):
+    h = await make()
+    run_id = await create(h, "auto")
+    await _published(h, run_id)
+    read = {
+        d["name"]
+        for e in _events(workspace(h, run_id), "tool.result")
+        if e["task"].split(":")[0] in {"methodologist", "skeptic"} and e["tool"] == "read"
+        for d in ([e["result"]] if "name" in e["result"] else e["result"].get("documents", []))
+    }
+    assert "resources" in read
+
+
 async def test_the_final_check_reads_the_plan_brief_and_resources_not_the_critics(make):
     h = await make()
     run_id = await create(h, "auto")

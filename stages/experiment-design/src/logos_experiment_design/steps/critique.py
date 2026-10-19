@@ -19,6 +19,7 @@ from logos_experiment_design.steps.common import (
     load,
     major_fix,
     with_replies,
+    with_resources,
 )
 from logos_experiment_design.steps.guard import guarded
 from logos_experiment_design.steps.revision import (
@@ -99,7 +100,7 @@ def _body(run: Run) -> StepResult:
         "research_brief": store.read(2, "research_brief.md"),
         "plan": draft,
     }
-    needed = with_replies(workspace, HYPOTHESES_INPUT, "plan")
+    needed = with_replies(workspace, HYPOTHESES_INPUT, "plan", *with_resources(store, workspace))
     method = agent(run, "methodologist", 4, "methodologist_review", workspace, needed)
     skeptic = agent(run, "skeptic", 4, "skeptic_review", workspace, needed)
     options, forced = critic_options(run, method, skeptic, requested, early)

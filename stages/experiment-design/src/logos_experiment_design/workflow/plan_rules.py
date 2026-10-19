@@ -169,7 +169,13 @@ def unapproved_resources(index: ExperimentIndex, resources: Mapping[str, Any]) -
     known = {
         _words(str(value))
         for resource in resources.get("resources", [])
-        for value in (resource.get("resource_id"), resource.get("name"), resource.get("hf_repo_id"))
+        if resource.get("status") != "not_found"
+        for value in (
+            resource.get("resource_id"),
+            resource.get("name"),
+            resource.get("hf_repo_id"),
+            resource.get("package"),
+        )
         if value
     }
     known.discard("")

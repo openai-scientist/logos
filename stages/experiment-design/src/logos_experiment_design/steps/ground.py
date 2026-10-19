@@ -8,6 +8,7 @@ from logos_engine import RunContext, StepResult
 
 from logos_experiment_design.agents.resources.github import GitHubClient
 from logos_experiment_design.agents.resources.hf import HFClient
+from logos_experiment_design.agents.resources.pypi import PyPIClient
 from logos_experiment_design.agents.resources.step import run_resources
 from logos_experiment_design.agents.resources.zenodo import ZenodoClient
 from logos_experiment_design.packs import load_pack
@@ -33,6 +34,7 @@ def _body(run: Run) -> StepResult:
         hf = HFClient(token=token.get_secret_value() if token else None)
         github = GitHubClient()
         zenodo = ZenodoClient()
+        pypi = PyPIClient()
         try:
             run_resources(
                 store,
@@ -42,12 +44,14 @@ def _body(run: Run) -> StepResult:
                 hf,
                 github=github,
                 zenodo=zenodo,
+                pypi=pypi,
                 comments=comment or "",
             )
         finally:
             hf.close()
             github.close()
             zenodo.close()
+            pypi.close()
         if comment is not None:
             store.event("resources.regenerated", {"comment": comment})
     return StepResult(outputs=run.files(3, "resources.json", "resources.md"))

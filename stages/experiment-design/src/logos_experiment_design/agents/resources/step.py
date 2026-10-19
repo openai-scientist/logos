@@ -7,6 +7,7 @@ from logos_experiment_design.agents.resources.acquire import acquire
 from logos_experiment_design.agents.resources.github import GitHubClient
 from logos_experiment_design.agents.resources.hf import HFClient
 from logos_experiment_design.agents.resources.models import Resource, ResourcesDoc
+from logos_experiment_design.agents.resources.pypi import PyPIClient
 from logos_experiment_design.agents.resources.select import select
 from logos_experiment_design.agents.resources.survey import researcher_resources, survey
 from logos_experiment_design.agents.resources.validate import check_minimums, validate
@@ -27,8 +28,8 @@ def render(doc: ResourcesDoc) -> str:
     lines = [
         "# Resources",
         "",
-        "| Kind | Name | Origin | Status | Revision | License | Contamination | Source |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Id | Kind | Name | Origin | Status | Revision | License | Contamination | Source |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in doc.resources:
         lines.append(
@@ -36,6 +37,7 @@ def render(doc: ResourcesDoc) -> str:
             + " | ".join(
                 _cell(v)
                 for v in (
+                    r.resource_id,
                     r.kind,
                     r.name,
                     r.origin,
@@ -65,6 +67,7 @@ def run_resources(
     *,
     github: GitHubClient | None = None,
     zenodo: ZenodoClient | None = None,
+    pypi: PyPIClient | None = None,
     comments: str = "",
     now: Callable[[], datetime] = datetime.now,
 ) -> ResourcesDoc:
@@ -86,7 +89,7 @@ def run_resources(
     announce("surveyed", "surveyor", candidates)
     chosen = select(store, llm, cfg, pack, candidates, brief, comments, hypotheses)
     announce("selected", "selector", chosen)
-    fetched = [acquire(resource, hf, now, github, zenodo) for resource in chosen]
+    fetched = [acquire(resource, hf, now, github, zenodo, pypi) for resource in chosen]
     announce("acquired", "acquirer", fetched)
     checked = [validate(resource) for resource in fetched]
     announce("validated", "validator", checked)

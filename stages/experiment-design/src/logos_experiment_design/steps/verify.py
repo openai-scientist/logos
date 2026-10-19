@@ -21,6 +21,7 @@ from logos_experiment_design.steps.common import (
     metadata,
     plan_text,
     with_replies,
+    with_resources,
 )
 from logos_experiment_design.steps.guard import guarded
 from logos_experiment_design.steps.revision import (
@@ -59,8 +60,7 @@ def _final_check(run: Run) -> AgentOutput:
         "research_brief": store.read(2, "research_brief.md"),
         "plan": plan_text(store),
     }
-    if (store.path / "stage-03" / "resources.md").is_file():
-        workspace["resources"] = store.read(3, "resources.md")
+    resources = with_resources(store, workspace)
     deterministic = deterministic_findings(store)
     text = json.dumps([f.model_dump() for f in deterministic], ensure_ascii=False)
     store.write(5, "deterministic_findings.json", text)
@@ -78,7 +78,7 @@ def _final_check(run: Run) -> AgentOutput:
         HYPOTHESES_INPUT,
         "research_brief",
         "plan",
-        *(["resources"] if "resources" in workspace else []),
+        *resources,
         *convergent,
     )
     final = agent(run, "final_check", 5, "final_review", workspace, needed)

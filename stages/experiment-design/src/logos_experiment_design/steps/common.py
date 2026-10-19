@@ -75,6 +75,14 @@ def with_replies(workspace: dict[str, str], *names: str) -> list[str]:
     ]
 
 
+def with_resources(store: RunStore, workspace: dict[str, str]) -> list[str]:
+    """Add the resource register to the workspace; the names of the required documents it adds."""
+    if not (store.path / "stage-03" / "resources.md").is_file():
+        return []
+    workspace["resources"] = store.read(3, "resources.md")
+    return ["resources"]
+
+
 def metadata(output: AgentOutput) -> str:
     return output.model_dump_json(exclude={"markdown"})
 

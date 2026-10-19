@@ -7,6 +7,11 @@ from datetime import UTC, datetime
 from logos_experiment_design.agents.resources.github import GitHubClient, GitHubUnavailable
 from logos_experiment_design.agents.resources.hf import HFClient, HFUnavailable
 from logos_experiment_design.agents.resources.models import Resource
+from logos_experiment_design.agents.resources.pypi import (
+    PyPIClient,
+    PyPIUnavailable,
+    parse_package,
+)
 from logos_experiment_design.agents.resources.zenodo import ZenodoClient, ZenodoUnavailable
 
 _HUB = "https://huggingface.co"
@@ -44,6 +49,7 @@ def acquire(
     now: Callable[[], datetime],
     github: GitHubClient | None = None,
     zenodo: ZenodoClient | None = None,
+    pypi: PyPIClient | None = None,
 ) -> Resource:
     record = _ZENODO_RECORD.search(resource.source_url or "")
     if record is not None:
@@ -52,6 +58,9 @@ def acquire(
         return _acquire_zenodo(resource, zenodo, now, record[1] or record[2])
     repo_id = resource.hf_repo_id or (resource.name if resource.origin == "hf_hub" else None)
     if repo_id is None:
+        package = parse_package(resource.package)
+        if package is not None and pypi is not None:
+            return _acquire_pypi(resource, pypi, now, *package)
         repo = _github_repo(resource.source_url or "")
         if repo is None or github is None:
             return resource
@@ -187,3 +196,63 @@ def _acquire_zenodo(
             "reasons": [*resource.reasons, *notes],
         }
     )
+
+
+def _acquire_pypi(
+    resource: Resource,
+    pypi: PyPIClient,
+    now: Callable[[], datetime],
+    name: str,
+    version: str | None,
+) -> Resource:
+    try:
+        body = pypi.project(name, version)
+    except PyPIUnavailable as exc:
+        return resource.model_copy(
+            update={"reasons": [*resource.reasons, f"PyPI unavailable: {exc}"]}
+        )
+    info = body.get("info") if body else None
+    if not isinstance(info, dict):
+        wanted = f"{name}=={version}" if version else name
+        return resource.model_copy(
+            update={
+                "status": "not_found",
+                "reasons": [
+                    *resource.reasons,
+                    f"needs evidence: PyPI package '{wanted}' not found",
+                ],
+            }
+        )
+    found = info.get("version")
+    urls = info.get("project_urls")
+    urls = urls if isinstance(urls, dict) else {}
+    url = next(
+        (urls[k] for k in ("Source", "Repository", "Homepage") if isinstance(urls.get(k), str)),
+        info.get("package_url"),
+    )
+    return resource.model_copy(
+        update={
+            "revision": found if isinstance(found, str) and found else None,
+            "license": _pypi_license(info) or resource.license,
+            "retrieved_at": now().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "source_url": url if isinstance(url, str) and url else resource.source_url,
+            "package": str(info.get("name") or name),
+        }
+    )
+
+
+def _pypi_license(info: dict) -> str | None:
+    expression, text = info.get("license_expression"), info.get("license")
+    if isinstance(expression, str) and expression.strip():
+        return expression.strip()
+    classifiers = [
+        c.rpartition("::")[2].strip()
+        for c in info.get("classifiers") or []
+        if isinstance(c, str) and c.startswith("License ::")
+    ]
+    if classifiers:
+        return classifiers[-1]
+    # ``license`` is free text on old projects; a whole license body is not an identifier.
+    if isinstance(text, str) and 0 < len(text.strip()) <= 60 and "\n" not in text.strip():
+        return text.strip()
+    return None

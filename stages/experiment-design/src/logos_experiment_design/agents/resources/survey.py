@@ -27,6 +27,9 @@ class Mention(Record):
     source_url: str | None = None
     #: The model's guess of the Hub id ("owner/name"). Only a Hub lookup can verify it.
     hf_repo_id: str | None = None
+    #: An algorithm baseline with no Hub id: the PyPI package that implements it, as
+    #: "name" or "name==version".
+    package: str | None = None
 
 
 class SurveyPlan(Record):
@@ -161,6 +164,7 @@ def survey(
             if mention.source_url and mention.source_url in visible
             else None,
             hf_repo_id=hub_repo_id(mention.hf_repo_id),
+            package=mention.package if mention.kind == "baseline" else None,
         )
         for mention in plan.mentions
         if mention.name.strip()

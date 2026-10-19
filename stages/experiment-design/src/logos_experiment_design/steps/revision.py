@@ -16,6 +16,7 @@ from logos_experiment_design.steps.common import (
     plan_text,
     resource_notes,
     with_replies,
+    with_resources,
 )
 from logos_experiment_design.workspace import Run, set_plan
 
@@ -163,7 +164,14 @@ def _rejoinders(run: Run, objections: dict[str, str]) -> None:
             }
             | own
         )
-        required = [HYPOTHESES_INPUT, "plan", "plan_diff", "response", *own]
+        required = [
+            HYPOTHESES_INPUT,
+            "plan",
+            "plan_diff",
+            "response",
+            *own,
+            *with_resources(store, workspace),
+        ]
         agent(run, name, 4, name, workspace, required)
 
 
@@ -184,7 +192,14 @@ def run_revision(run: Run, old_plan: str, objections: dict[str, str]) -> bool:
             4,
             "revised_plan",
             workspace,
-            with_replies(workspace, HYPOTHESES_INPUT, "research_brief", "plan", *objections),
+            with_replies(
+                workspace,
+                HYPOTHESES_INPUT,
+                "research_brief",
+                "plan",
+                *objections,
+                *with_resources(store, workspace),
+            ),
         )
         if store.state.profile is not None:
             output.markdown = resource_notes(store, output.markdown)

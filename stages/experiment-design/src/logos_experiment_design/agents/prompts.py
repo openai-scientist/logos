@@ -105,8 +105,11 @@ _CODE_RULES = (
     "source, or is a chosen value (alpha, margin, threshold) declared under an Assumptions "
     "heading with a one-line justification; an undeclared one is a MAJOR finding in a decision "
     "rule and a MINOR one elsewhere. Name only datasets and "
-    "baselines that the approved resources list, by id or name. A revision changes a decision "
-    "rule only to answer an objection that names it (a change without one is a MINOR finding). "
+    "baselines that the approved resources list, by id or name. When a resources document is "
+    "supplied, it is that list with each row's verified revision, license, contamination "
+    "label and URL: never find or write that these records are missing when it holds them. "
+    "A revision changes a decision rule only to answer an objection that names it (a change "
+    "without one is a MINOR finding). "
 )
 _DUE = (
     " Set due to 'later' on a finding whose subject exists only when the plan is executed "
@@ -144,7 +147,11 @@ _ROLES = {
         "Give a source_url only when it appears verbatim in the supplied "
         "text. For each mention you know on the HuggingFace Hub, give its hf_repo_id "
         "(owner/name, a model id for a baseline); the Hub checks it, so leave it empty when "
-        "unsure. Consider first the resources listed under 'Resources named in the hypothesis "
+        "unsure. A baseline that is an algorithm with no Hub id (BM25, for example) is pinned "
+        "by the software package that implements it: give that package's PyPI name in package "
+        "(such as 'rank_bm25' or 'pyserini'); code checks it on PyPI and records its exact "
+        "version. Leave package empty when you do not know one. Consider first the resources "
+        "listed under 'Resources named in the hypothesis "
         "evidence'. Do not invent resources, sizes, licenses or URLs. Submit using the schema tool."
     ),
     "selector": (
@@ -205,6 +212,13 @@ _ROLES = {
         "prespecified analysis and decision rule. The source may hold several hypotheses, "
         "each under a heading '## <id>'. Write one plan that tests every hypothesis and name "
         "each one by its hypothesis_id in the plan. "
+        "The required document resources is the register of approved resources, verified by "
+        "code: each row gives id, kind, name, status, revision, license, contamination label "
+        "and source URL. Name each dataset and baseline from it by id or name and copy its "
+        "revision, license, contamination label and URL into the plan; never write that these "
+        "records are absent or deferred when the register holds them. An algorithm baseline "
+        "is pinned by its package and exact version from the register; an unverified row stays "
+        "a stated limitation. "
     ),
     "methodologist": (
         "Independently critique the draft plan against source, confirmed intent, "
