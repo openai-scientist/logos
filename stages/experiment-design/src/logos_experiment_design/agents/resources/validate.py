@@ -34,7 +34,14 @@ def validate(resource: Resource) -> Resource:
 
 def check_minimums(resources: list[Resource], pack: Pack) -> list[str]:
     shortfalls = []
-    benchmarks = sum(1 for r in resources if r.kind == "benchmark" and r.status == "verified")
+    # A verified public dataset is a benchmark too: live run 7 named SciFact and TREC-COVID as
+    # datasets and the plan still said "only 0 verified benchmark". A researcher file is not.
+    benchmarks = sum(
+        1
+        for r in resources
+        if r.status == "verified"
+        and (r.kind == "benchmark" or (r.kind == "dataset" and r.origin != "researcher"))
+    )
     baselines = sum(
         1 for r in resources if r.kind == "baseline" and r.status in ("verified", "cited")
     )

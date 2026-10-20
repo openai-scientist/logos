@@ -164,6 +164,19 @@ async def test_input_artifacts_are_downloaded_for_the_steps(make):
     assert json.loads(notes)["brief"] == "hello brief"
 
 
+async def test_history_is_downloaded_apart_from_the_inputs(make):
+    h = await make()
+    brief = h.platform.add_input("sample.brief/v1", b"hello brief", "in-1")
+    old = h.platform.add_input("sample.brief/v1", b"old plan", "old-1")
+    older = h.platform.add_input("sample.brief/v1", b"older plan", "old-2")
+    run_id = await h.create("auto", inputs={"artifacts": [brief], "history": [old, older]})
+    await _published(h, run_id)
+    notes = next(c for m, c in h.platform.artifacts.values() if m.schema_id == "sample.notes/v1")
+    assert json.loads(notes)["brief"] == "hello brief"  # history never mixes with the inputs
+    folder = h.runs_root / run_id / "inputs" / "history"
+    assert sorted(p.read_bytes() for p in folder.iterdir()) == [b"old plan", b"older plan"]
+
+
 async def test_keys_never_reach_the_disk(make):
     h = await make()
     run_id = await h.create("auto")

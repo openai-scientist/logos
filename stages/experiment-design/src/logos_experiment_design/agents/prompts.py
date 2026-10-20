@@ -219,12 +219,18 @@ _ROLES = {
         "records are absent or deferred when the register holds them. An algorithm baseline "
         "is pinned by its package and exact version from the register; an unverified row stays "
         "a stated limitation. "
+        "When the source has a 'Previous plan (sent back)' section, revise that plan: keep "
+        "every decision rule, control and fix it already states unless the send-back note or "
+        "the hypotheses require a change, and resolve every point of the 'Research lead "
+        "send-back' section. "
     ),
     "methodologist": (
         "Independently critique the draft plan against source, confirmed intent, "
         "methodology, measurements and analysis, including that every stated hypothesis is "
         "covered with its own decision rule. Identify material gaps and actionable "
-        "suggestions. "
+        "suggestions. When the source has a 'Research lead send-back' section, check that the "
+        "plan resolves each of its points and keeps the previous plan's decision rules; a "
+        "point not resolved is a major finding. "
     ),
     "skeptic": (
         "Independently challenge the draft plan: competing explanations, "

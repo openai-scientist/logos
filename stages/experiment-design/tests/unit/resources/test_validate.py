@@ -152,6 +152,11 @@ def test_minimums_report_missing_benchmark():
     ]
 
 
+def test_a_verified_dataset_meets_the_benchmark_minimum():
+    dataset = _resource(resource_id="d", kind="dataset", status="verified")
+    assert not [s for s in check_minimums([dataset], load_pack(None)) if "benchmark" in s]
+
+
 def test_github_resource_without_revision_names_the_github_lookup():
     resource = _resource(source_url="https://github.com/o/r", hf_repo_id=None)
     out = validate(resource)

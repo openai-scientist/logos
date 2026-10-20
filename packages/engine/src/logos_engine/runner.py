@@ -110,6 +110,10 @@ class Runner:
             InputFile(ref, self._inputs_dir / _file_name(ref.artifact_id))
             for ref in request.inputs.artifacts
         ]
+        history = [
+            InputFile(ref, self._inputs_dir / "history" / _file_name(ref.artifact_id))
+            for ref in request.inputs.history
+        ]
         self.ctx = RunContext(
             engine_key=spec.engine_key,
             store=store,
@@ -125,6 +129,7 @@ class Runner:
                 budget_usd=request.budget_usd,
             ),
             inputs=inputs,
+            history=history,
         )
 
     # -- entry --------------------------------------------------------------------------
@@ -402,7 +407,7 @@ class Runner:
     async def _fetch_inputs(self) -> None:
         if self.store.record.inputs_fetched:
             return
-        for item in self.ctx.inputs:
+        for item in [*self.ctx.inputs, *self.ctx.history]:
             if item.path.is_file() and sha256(item.path.read_bytes()) == item.ref.sha256.lower():
                 continue
             data = await self.platform.download(item.ref.download_url, item.ref.sha256)

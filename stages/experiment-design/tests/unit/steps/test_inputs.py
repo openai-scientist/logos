@@ -3,11 +3,13 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract import (
+    EXPERIMENT_DESIGN_EXP_PLAN,
     HYPOTHESIS_HYPOTHESES,
     REVIEW_FINDINGS,
     SELECTION_HYPOTHESIS_IDS,
     ArtifactRef,
     Decisions,
+    PipelineFeedback,
 )
 from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
 from logos_engine import InputFile, StepError
@@ -29,14 +31,19 @@ def _ref(schema, artifact_id="a1"):
     )
 
 
-def _ctx(tmp_path, documents, *, params=None, decisions=None):
+def _ctx(tmp_path, documents, *, params=None, decisions=None, feedback=(), history=()):
     inputs = []
     for n, (schema, body) in enumerate(documents):
         path = tmp_path / f"in{n}.json"
         path.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
         inputs.append(InputFile(_ref(schema, f"a{n}"), path))
-    request = SimpleNamespace(inputs=SimpleNamespace(decisions=decisions))
-    return SimpleNamespace(inputs=inputs, params=params or {}, request=request)
+    old = []
+    for n, (schema, body) in enumerate(history):
+        path = tmp_path / f"old{n}.md"
+        path.write_text(body, encoding="utf-8")
+        old.append(InputFile(_ref(schema, f"h{n}"), path))
+    request = SimpleNamespace(inputs=SimpleNamespace(decisions=decisions, feedback=list(feedback)))
+    return SimpleNamespace(inputs=inputs, history=old, params=params or {}, request=request)
 
 
 HYPOTHESES = {
@@ -131,6 +138,47 @@ def test_guidance_and_known_issues_are_appended(tmp_path):
     bad = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={"guidance": "no"})
     with pytest.raises(StepError):
         write_hypotheses(bad, tmp_path / "out2")
+
+
+PLAN = "# Plan\n\n## H3\n\nBoth lower bounds above zero.\n\n```\n# not a heading\n```\n"
+
+
+def test_a_sent_back_plan_and_its_note_are_appended(tmp_path):
+    feedback = [
+        PipelineFeedback(source_stage_key="oversight", note=" Keep the H3 rule "),
+        PipelineFeedback(source_stage_key="oversight", note="  "),
+        PipelineFeedback(source_stage_key="oversight"),
+    ]
+    history = [
+        (EXPERIMENT_DESIGN_EXP_PLAN, "# Older\n"),
+        (HYPOTHESIS_HYPOTHESES, "not a plan"),
+        (EXPERIMENT_DESIGN_EXP_PLAN, PLAN),
+    ]
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], feedback=feedback, history=history)
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    assert "## Research lead send-back\n\n- Keep the H3 rule\n" in text
+    assert text.count("send-back\n") == 1  # empty notes are skipped, one section
+    assert "## Previous plan (sent back)\n\n### Plan\n\n#### H3\n\nBoth lower bounds" in text
+    assert "```\n# not a heading\n```" in text and "Older" not in text
+    assert text.endswith("```\n")
+
+
+def test_without_feedback_or_history_the_output_is_unchanged(tmp_path):
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)])
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    assert "send-back" not in text and "Previous plan" not in text
+    assert text.endswith("- **predictions:** \n  - p1\n  - p2\n\n## H2: Second\n")
+
+
+def test_an_unreadable_previous_plan_is_skipped_not_fatal(tmp_path):
+    ctx = _ctx(
+        tmp_path,
+        [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)],
+        history=[(EXPERIMENT_DESIGN_EXP_PLAN, "# Plan\n")],
+    )
+    ctx.history[0].path.unlink()
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    assert "Previous plan" not in text
 
 
 # The shape the hypothesis stage publishes (hypotheses_document in logos_hypothesis).

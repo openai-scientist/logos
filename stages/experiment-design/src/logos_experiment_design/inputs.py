@@ -5,7 +5,12 @@ import logging
 import re
 from pathlib import Path
 
-from logos_contract import HYPOTHESIS_HYPOTHESES, REVIEW_FINDINGS, SELECTION_HYPOTHESIS_IDS
+from logos_contract import (
+    EXPERIMENT_DESIGN_EXP_PLAN,
+    HYPOTHESIS_HYPOTHESES,
+    REVIEW_FINDINGS,
+    SELECTION_HYPOTHESIS_IDS,
+)
 from logos_contract.artifacts import (
     HYPOTHESIS_EVIDENCE,
     EvidenceArtifact,
@@ -138,6 +143,38 @@ def _brief(ctx: RunContext) -> str:
     return "\n## Research lead brief\n\n" + "".join(f"- {line}\n" for line in lines)
 
 
+def _send_back_note(ctx: RunContext) -> str:
+    notes = [f.note.strip() for f in ctx.request.inputs.feedback if f.note and f.note.strip()]
+    if not notes:
+        return ""
+    return "\n## Research lead send-back\n\n" + "".join(f"- {note}\n" for note in notes)
+
+
+def _demote(text: str) -> str:
+    """Push every heading two levels down, outside code fences."""
+    lines, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        lines.append("##" + line if not fenced and line.startswith("#") else line)
+    return "\n".join(lines)
+
+
+def _previous_plan(ctx: RunContext) -> str:
+    """Optional input: the last sent-back plan. An unreadable file is logged and skipped."""
+    plans = [i for i in ctx.history if i.ref.schema_id == EXPERIMENT_DESIGN_EXP_PLAN]
+    if not plans:
+        return ""
+    try:
+        text = plans[-1].path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        _LOGGER.warning(
+            "Skipping optional %s history: %s", EXPERIMENT_DESIGN_EXP_PLAN, type(exc).__name__
+        )
+        return ""
+    return "\n## Previous plan (sent back)\n\n" + _demote(text).strip() + "\n"
+
+
 def _selected(ctx: RunContext) -> tuple[list[Hypothesis], str]:
     """The chosen hypotheses (typed) and the artifact id of the document they came from.
 
@@ -173,5 +210,8 @@ def write_hypotheses(ctx: RunContext, workdir: Path) -> Path:
     cards = _evidence_cards(ctx)
     issues = _known_issues(ctx, {h["id"] for h in kept}, artifact_id)
     path = workdir / "hypotheses.md"
-    path.write_text(_render(kept, cards, issues) + _brief(ctx), encoding="utf-8")
+    path.write_text(
+        _render(kept, cards, issues) + _brief(ctx) + _send_back_note(ctx) + _previous_plan(ctx),
+        encoding="utf-8",
+    )
     return path

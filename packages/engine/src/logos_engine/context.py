@@ -173,6 +173,7 @@ class RunContext:
         settings: Any,
         limits: Limits,
         inputs: list[InputFile],
+        history: list[InputFile] | None = None,
     ):
         self._engine_key = engine_key
         self._store = store
@@ -187,6 +188,7 @@ class RunContext:
         self.settings = settings  # the engine's settings model, merged with EngineBaseSettings
         self.limits = limits
         self.inputs = inputs
+        self.history = history or []  # superseded outputs of a sent-back stage, in request order
         self.step_key = ""
         self.new_assumptions: list[Assumption] = []
         self._uploader: Uploader | None = None
