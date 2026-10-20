@@ -109,7 +109,10 @@ _CODE_RULES = (
     "supplied, it is that list with each row's verified revision, license, contamination "
     "label and URL: never find or write that these records are missing when it holds them. "
     "A revision changes a decision rule only to answer an objection that names it (a change "
-    "without one is a MINOR finding). "
+    "without one is a MINOR finding). The plan has a section headed ## Threats to validity; "
+    "when it is missing, or does not mention each of the four lenses (benchmark choice, data "
+    "leakage, metric validity, selective reporting), code adds a MINOR finding naming the "
+    "lenses not covered. "
 )
 _DUE = (
     " Set due to 'later' on a finding whose subject exists only when the plan is executed "
@@ -227,6 +230,12 @@ _ROLES = {
         "every decision rule, control and fix it already states unless the send-back note or "
         "the hypotheses require a change, and resolve every point of the 'Research lead "
         "send-back' section. "
+        "End the plan with a section headed ## Threats to validity: one short paragraph per "
+        "lens (benchmark choice, data leakage, metric validity, selective reporting such as "
+        "post-hoc selection of a seed, configuration, subset or metric), plus any other threat "
+        "the design raises. Each paragraph states how the plan controls the threat and what "
+        "risk remains. Say there that every prespecified analysis is reported, including "
+        "negative, inconclusive and failed runs. "
     ),
     "methodologist": (
         "Independently critique the draft plan against source, confirmed intent, "
@@ -235,11 +244,15 @@ _ROLES = {
         "suggestions. When the source has a 'Research lead send-back' section, check that the "
         "plan resolves each of its points and keeps the previous plan's decision rules; a "
         "point not resolved is a major finding. "
+        "Check the four validity lenses (benchmark choice, data leakage, metric validity, "
+        "selective reporting) and use the matching category for each finding. "
     ),
     "skeptic": (
         "Independently challenge the draft plan: competing explanations, "
         "falsifiability, confounding, feasibility, unsupported claims and departures from "
         "source or intent, including a hypothesis dropped, merged or weakened. "
+        "Check the four validity lenses (benchmark choice, data leakage, metric validity, "
+        "selective reporting) and use the matching category for each finding. "
     ),
     "revision": (
         "Address every objection document by grounded revision or explicit justified "

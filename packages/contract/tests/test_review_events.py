@@ -41,6 +41,16 @@ def event(event_type="hypothesis.screen.scored", **kwargs):
     )
 
 
+@pytest.mark.parametrize("category", ["benchmark_choice", "metric_validity", "selective_reporting"])
+def test_validity_lens_categories_are_accepted(category):
+    assert finding(category=category).category == category
+
+
+def test_unknown_category_is_rejected():
+    with pytest.raises(ValidationError):
+        finding(category="p_hacking")
+
+
 @pytest.mark.parametrize("blocking,passed", [(True, True), (False, False)])
 def test_passed_must_match_blocking_findings(blocking, passed):
     with pytest.raises(ValidationError):

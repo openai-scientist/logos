@@ -14,3 +14,6 @@ Disclose unknown inputs and interpret positive, negative and inconclusive outcom
 
 ## Reproducibility
 Specify revisions, protocol, measurement instruments and execution records.
+
+## Threats to validity
+For benchmark choice, data leakage, metric validity and selective reporting (post-hoc selection), state how the plan controls each and what risk remains. Report every prespecified analysis, including negative, inconclusive and failed runs.

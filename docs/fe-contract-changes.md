@@ -9,6 +9,15 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-20: three new `FindingCategory` values (additive, contract 2.0.0)
+
+`Finding.category` accepts `benchmark_choice`, `metric_validity` and `selective_reporting`, next to the
+existing values. The experiment design critics use them for the validity lenses they now check
+(benchmark choice, metric validity, selective reporting; data leakage keeps `leakage`). Existing
+values and shapes are unchanged. A frontend that maps category to a label or colour needs a case
+for each new value, or a fallback for unknown values.
+
+
 ## 2026-10-20: the PI never stops a run after a stage outcome (contract 2.0.0)
 
 A `stage_outcome` PI decision no longer offers or returns `stop`: `allowed` holds `accept` and,

@@ -160,6 +160,26 @@ def unanswered_rule_changes(
     ]
 
 
+VALIDITY_SECTION = re.compile(r"threats? to validity", re.I)
+VALIDITY_LENSES = {
+    "benchmark choice": re.compile(r"benchmark|task selection", re.I),
+    "data leakage": re.compile(r"leak|contamination", re.I),
+    "metric validity": re.compile(r"metric", re.I),
+    "selective reporting": re.compile(r"post-hoc|selective|cherry|best seed", re.I),
+}
+
+
+def uncovered_validity_lenses(plan: str) -> list[str]:
+    """The validity lenses the plan's Threats to validity section does not mention."""
+    text = "\n".join(
+        body
+        for path, bodies in _sections(plan).items()
+        if VALIDITY_SECTION.search(path.rsplit(" > ", 1)[-1])
+        for body in bodies
+    )
+    return [lens for lens, pattern in VALIDITY_LENSES.items() if not pattern.search(text)]
+
+
 def _words(text: str) -> str:
     return " ".join(re.sub(r"[\W_]+", " ", text.casefold()).split())
 

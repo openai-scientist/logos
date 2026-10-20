@@ -13,7 +13,10 @@ role_addenda:
     it and list each shortfall under Limitations.
 rubric:
   - category: leakage
-    check: Check separation of training, tuning and evaluation data and possible contamination.
+    check: >-
+      Check separation of training, tuning and evaluation data and possible contamination,
+      including test data seen during tuning, prompt or model selection, and benchmark
+      contamination of pretrained models.
   - category: baseline
     check: Check relevant baselines, their provenance and fairness of the comparison.
   - category: control
@@ -22,3 +25,18 @@ rubric:
     check: Check units, uncertainty, assumptions, multiplicity and prespecified decision rules.
   - category: reproducibility
     check: Check seeds, versions, executable procedures and exact recording of measurements.
+  - category: benchmark_choice
+    check: >-
+      Check that the benchmarks and tasks were chosen for the question, not because they favour
+      a system; that the selection rule is stated before results; and that results are not
+      generalised beyond them.
+  - category: metric_validity
+    check: >-
+      Check that each metric measures the claim it is used for, suits the data (class balance,
+      judgment depth, ties), is computed by a pinned implementation, and that the primary metric
+      is fixed before results.
+  - category: selective_reporting
+    check: >-
+      Check for post-hoc selection: best seed, configuration, subset or metric chosen after
+      seeing results; outcome-dependent stopping; unreported negative or failed runs. All
+      prespecified analyses must be reported whatever their outcome.

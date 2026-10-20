@@ -2,11 +2,16 @@
 
 import json
 
+from logos_contract import FindingCategory
+
+from logos_experiment_design.contracts import FINDING_CATEGORIES, Finding
+from logos_experiment_design.publication.findings import to_contract_finding
 from logos_experiment_design.steps.common import deterministic_findings
 from logos_experiment_design.workflow.plan_rules import (
     changed_rules,
     unanswered_rule_changes,
     unapproved_resources,
+    uncovered_validity_lenses,
     unmatched_numbers,
 )
 from tests.support.stores import store_for
@@ -148,3 +153,70 @@ def test_an_input_hypothesis_quantity_needs_no_redeclaration():
     assert unmatched_numbers(plan, ["95%"], [CALCULATION], ["20%"])["other"] == []
     # Any provenance counts, and a different number is still flagged.
     assert unmatched_numbers(PLAN, ["95%"], [CALCULATION], ["20%"])["other"] == ["77"]
+
+
+LENSES = ["benchmark choice", "data leakage", "metric validity", "selective reporting"]
+
+
+def _validity_finding(tmp_path, plan):
+    store = store_for(tmp_path)
+    store.write(3, "draft_plan.md", plan)
+    store.write(3, "index.json", valid_index().model_dump_json(by_alias=True))
+    store.update(plan_stage=3, plan_name="draft_plan.md")
+    return {f.id: f for f in deterministic_findings(store, 3, "draft_plan.md")}.get("validity-1")
+
+
+def test_a_plan_without_a_threats_section_misses_all_four_lenses(tmp_path):
+    plan = "# Plan\n## Experiment E1\nWe discuss leakage and metrics here.\n"
+    assert uncovered_validity_lenses(plan) == LENSES
+    found = _validity_finding(tmp_path, plan)
+    assert found.severity == "MINOR" and found.kind == "fix" and found.category == "other"
+    assert all(lens in found.issue for lens in LENSES)
+
+
+def test_partial_coverage_names_only_the_missing_lenses(tmp_path):
+    plan = (
+        "# Plan\n## Threats to validity\nBenchmark choice is fixed in advance.\n"
+        "Leakage is controlled by a held-out split.\n"
+    )
+    assert uncovered_validity_lenses(plan) == ["metric validity", "selective reporting"]
+    found = _validity_finding(tmp_path, plan)
+    assert found.severity == "MINOR"
+    assert "metric validity" in found.issue and "selective reporting" in found.issue
+    assert "benchmark choice" not in found.issue and "data leakage" not in found.issue
+
+
+def test_full_coverage_adds_no_finding(tmp_path):
+    plan = (
+        "# Plan\n## Threats to validity\n"
+        "Benchmark choice: tasks are fixed before results.\n"
+        "Leakage: tuning never sees test data.\n"
+        "Metric validity: one pinned primary metric.\n"
+        "Selective reporting: no best seed is picked; every analysis is reported.\n"
+    )
+    assert uncovered_validity_lenses(plan) == []
+    assert _validity_finding(tmp_path, plan) is None
+
+
+def test_lens_words_outside_the_section_do_not_count():
+    plan = (
+        "# Plan\n## Analysis\nMetric, benchmark, leakage, cherry.\n## Threats to validity\nNone.\n"
+    )
+    assert uncovered_validity_lenses(plan) == LENSES
+
+
+def test_validity_categories_validate_and_map_one_to_one():
+    for category in ("benchmark_choice", "metric_validity", "selective_reporting"):
+        assert category in FINDING_CATEGORIES
+        finding = Finding(
+            id="F1",
+            severity="MINOR",
+            issue="i",
+            consequence="c",
+            suggestion="s",
+            category=category,
+        )
+        wire = to_contract_finding(
+            finding, open_after_final=False, author="reviewer", artifact_id=None, finding_id="F1"
+        )
+        assert wire.category == FindingCategory(category)

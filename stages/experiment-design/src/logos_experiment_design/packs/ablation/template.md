@@ -14,3 +14,6 @@ Explain positive, negative and inconclusive outcomes and disclose interactions a
 
 ## Reproducibility
 Record configurations, datasets, model versions and exact ablation procedures.
+
+## Threats to validity
+For benchmark choice, data leakage, metric validity and selective reporting (post-hoc selection), state how the plan controls each and what risk remains. Report every prespecified analysis, including negative, inconclusive and failed runs.
