@@ -2,13 +2,14 @@ version: '3'
 
 # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
 vars:
-  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-contract logos-engine
+  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-contract logos-engine logos-eval
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
   DIR_logos-hypothesis: stages/hypothesis
   DIR_logos-experiment-design: stages/experiment-design
   DIR_logos-contract: packages/contract
   DIR_logos-engine: packages/engine
+  DIR_logos-eval: eval
 
 includes:
   platform:
@@ -29,7 +30,7 @@ tasks:
   ruff:
     desc: Ruff on every project (each file uses its project's ruff config)
     cmds:
-      - uv run ruff check services stages packages
+      - uv run ruff check services stages packages eval
 
   test:
     desc: "Fast lane of one project (not slow, db or live): task test P=<project> (extra pytest args after --)"
@@ -37,7 +38,7 @@ tasks:
       vars: [P]
     vars:
       D:
-        sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
+        sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; logos-eval) echo eval;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
     dir: '{{.D}}'
     cmds:
       - uv run --package {{.P}} pytest -q -n 8 -p no:cacheprovider -m "not slow and not db and not live" {{.CLI_ARGS}}
@@ -48,7 +49,7 @@ tasks:
       vars: [P]
     vars:
       D:
-        sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
+        sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; logos-eval) echo eval;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
     dir: '{{.D}}'
     cmds:
       - uv run --package {{.P}} pytest -q -n 8 -p no:cacheprovider -m "not live" {{.CLI_ARGS}}

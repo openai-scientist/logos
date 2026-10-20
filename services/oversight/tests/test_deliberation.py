@@ -50,9 +50,7 @@ def _hypothesis_request(**overrides):
 ACCEPT_13 = decision("accept", selection={"hypothesis_ids": ["H1", "H3"]})
 
 ON_H1 = FINDINGS_BLOCKED | {
-    "findings": [
-        FINDINGS_BLOCKED["findings"][0] | {"anchor": {"locator": "item:H1/statement"}}
-    ]
+    "findings": [FINDINGS_BLOCKED["findings"][0] | {"anchor": {"locator": "item:H1/statement"}}]
 }
 
 
