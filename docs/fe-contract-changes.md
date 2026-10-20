@@ -9,6 +9,14 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-20: the PI never stops a run after a stage outcome (contract 2.0.0)
+
+A `stage_outcome` PI decision no longer offers or returns `stop`: `allowed` holds `accept` and,
+when an iteration is left, `send_back`. An auto run whose PI has no send-back left and whose stage
+still has open problems now accepts and carries them as known risks in `handoff`, so it ends
+`completed` with known risks instead of `stopped` by the PI. `stop` remains only for the `failure`
+consultation (an engine produced no result). The enum value `stop` is unchanged.
+
 ## 2026-10-20: `quantities` on each hypothesis of `hypothesis.hypotheses/v1` (contract 2.0.0)
 
 Additive, optional. Each hypothesis in the published hypotheses artifact may carry `quantities`, a list

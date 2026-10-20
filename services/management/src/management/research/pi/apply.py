@@ -153,7 +153,8 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
         chosen = (
             set(decision.selection.get(rule.selection_key) or []) if rule.selection_key else set()
         )
-        if whole:
+        # With no send-back left, the open findings travel as known risks in the handoff.
+        if whole and ("send_back" in allowed or not result.handoff):
             return Escalation(reason_code="integrity", message=whole)
         unaccepted = sorted(
             h for h in chosen & blocked.keys() if not _risk_stated(result.handoff, h, blocked[h])

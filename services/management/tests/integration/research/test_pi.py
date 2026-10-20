@@ -19,6 +19,7 @@ from management.research.models import (
 from management.research.orchestrator import first_stage_inputs
 from management.research.pi import service as pi_service
 from management.research.pi.apply import _risk_stated, check_decision
+from management.research.pi.context import allowed_actions
 from management.research.pi.guidance import build_guidance
 from tests.helpers.identity import login
 from tests.helpers.pi_env import (
@@ -880,6 +881,32 @@ async def test_pi_accept_of_a_blocked_hypothesis_needs_the_id_and_the_finding(tm
         )
 
 
+def _allowed_at(kind, iteration, max_iterations=3):
+    config = SimpleNamespace(stage_key="hypothesis", loop_back_to=[])
+    app_state = SimpleNamespace(settings=SimpleNamespace(pipelines={"p": [config]}))
+    run = SimpleNamespace(pipeline_key="p", iteration=iteration)
+    stage_run = SimpleNamespace(stage_key="hypothesis", config_snapshot={})
+    return [
+        a.action
+        for a in allowed_actions(
+            app_state,
+            run,
+            kind,
+            stage_run,
+            max_iterations=max_iterations,
+            same_stage_send_backs=1,
+        )
+    ]
+
+
+def test_a_stage_outcome_at_the_iteration_limit_offers_only_accept():
+    assert _allowed_at("stage_outcome", iteration=3) == ["accept"]
+
+
+def test_a_failure_still_offers_rerun_and_stop():
+    assert _allowed_at("failure", iteration=3) == ["rerun", "stop"]
+
+
 @pytest.mark.parametrize(
     ("line", "stated"),
     [("H1 is a risk: F21", False), ("H1 is a risk: F2", True), ("H1 is a risk: F2-1", False)],
@@ -888,28 +915,42 @@ def test_risk_stated_matches_finding_ids_as_whole_tokens(line, stated):
     assert _risk_stated([line], "H1", ["F2"]) is stated
 
 
-async def test_pi_accept_over_a_whole_artifact_block_escalates_despite_a_risk_line(tmp_path):
+SELECT_H = {"action": "accept", "selection_key": "hypothesis_ids"}
+SEND_BACK = {"action": "send_back", "targets": ["hypothesis"]}
+
+
+@pytest.mark.parametrize(
+    ("allowed", "handoff", "escalates"),
+    [
+        ([SELECT_H, SEND_BACK], ["H1 is a known risk: F1-1"], True),
+        ([SELECT_H], [], True),
+        ([SELECT_H], ["H1 is a known risk: F1-1"], False),
+    ],
+)
+async def test_pi_accept_over_a_whole_artifact_block_needs_no_send_back_and_a_risk_line(
+    tmp_path, allowed, handoff, escalates
+):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
         (engine_run_id,) = env.fakes["hypothesis"].states
         await env.fakes["hypothesis"].open_review_gate(engine_run_id, findings=blocking("artifact"))
         async with env.harness.factory() as db:
             stage_run = (await db.scalars(select(StageRun))).one()
-            consultation = SimpleNamespace(
-                kind="stage_outcome",
-                request={"allowed": [{"action": "accept", "selection_key": "hypothesis_ids"}]},
-            )
+            consultation = SimpleNamespace(kind="stage_outcome", request={"allowed": allowed})
             request = SimpleNamespace(consultation_id="x")
             result = decided(
                 request,
                 {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}},
-                handoff=["H1 is a known risk: F1-1"],
+                handoff=handoff,
             )
             escalation = await check_decision(
                 db, env.harness.app.state, consultation, stage_run, result
             )
-        assert escalation is not None and escalation.reason_code == "integrity"
-        assert "whole artifact" in escalation.message
+        if escalates:
+            assert escalation is not None and escalation.reason_code == "integrity"
+            assert "whole artifact" in escalation.message
+        else:
+            assert escalation is None
 
 
 async def test_pi_accept_over_a_whole_artifact_needs_evidence_block_is_allowed(tmp_path):
@@ -945,7 +986,7 @@ async def test_a_second_send_back_to_the_same_stage_is_not_offered(tmp_path):
             first, decided(first, {"action": "send_back", "target_stage_key": "hypothesis"})
         )
         second = await next_outcome(env)
-        assert [a.action for a in second.allowed] == ["accept", "stop"]
+        assert [a.action for a in second.allowed] == ["accept"]
 
 
 async def test_the_engine_gets_the_charter_question_and_the_guidance_the_topic(tmp_path):

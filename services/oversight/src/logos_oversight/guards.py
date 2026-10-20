@@ -103,24 +103,32 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
             unknown = [c for c in chosen if known and c not in known]
             if unknown:
                 raise GuardError(f"unknown ids {unknown}; choose from {sorted(known)}")
-            blocked = await ws.blocking(req.situation.stage_key)
-            if blocked is not None:
-                whole, ids = blocked
-                if whole:
-                    raise GuardError(
-                        "the latest review has a blocking finding on the whole artifact; "
-                        "send it back or stop instead of accepting"
-                    )
-                risks = _strings(raw.get("handoff"), MAX_HANDOFF)
-                if refused := [c for c in chosen if c in ids and not _named(c, ids[c], risks)]:
-                    named = "; ".join(f"{c}: {', '.join(sorted(ids[c]))}" for c in refused)
-                    raise GuardError(
-                        f"{refused} still have blocking review findings ({named}). Select only "
-                        "ids without one; or accept one as a known risk with a handoff line "
-                        "that names the id and its finding id and says how the next stage "
-                        "controls it; or send the stage back"
-                    )
             data["selection"] = {allowed.selection_key: chosen}
+        else:
+            chosen = []
+        blocked = await ws.blocking(req.situation.stage_key)
+        if blocked is not None:
+            whole, ids = blocked
+            risks = _strings(raw.get("handoff"), MAX_HANDOFF)
+            if whole and allowed_for(req, "send_back"):
+                raise GuardError(
+                    "the latest review has a blocking finding on the whole artifact; "
+                    "send it back instead of accepting"
+                )
+            if whole and not risks:
+                raise GuardError(
+                    "the latest review has a blocking finding on the whole artifact and no "
+                    "send-back is allowed, so accept it as a known risk: name each open "
+                    "blocking finding id in `handoff`, with how the next stage must control it"
+                )
+            if refused := [c for c in chosen if c in ids and not _named(c, ids[c], risks)]:
+                named = "; ".join(f"{c}: {', '.join(sorted(ids[c]))}" for c in refused)
+                raise GuardError(
+                    f"{refused} still have blocking review findings ({named}). Select only "
+                    "ids without one; or accept one as a known risk with a handoff line "
+                    "that names the id and its finding id and says how the next stage "
+                    "controls it; or send the stage back when that is allowed"
+                )
     elif action == "send_back":
         target = decision_raw.get("target_stage_key")
         if target not in allowed.targets:

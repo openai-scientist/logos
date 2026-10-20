@@ -74,7 +74,6 @@ def allowed_actions(
             targets.append(stage_run.stage_key)
         if targets:
             actions.append(AllowedAction(action="send_back", targets=targets))
-    actions.append(AllowedAction(action="stop"))
     return actions
 
 
