@@ -44,6 +44,7 @@ from logos_hypothesis.pipeline.contracts import (
     written_text,
 )
 from logos_hypothesis.pipeline.models import StageContext
+from logos_hypothesis.science import novelty_probe
 from logos_hypothesis.science.base import (
     StageFailure,
     bullet_list,
@@ -727,17 +728,26 @@ async def assess_novelty(ctx: StageContext) -> list[str]:
     seen = ctx.artifacts.read_jsonl(4, "candidates.jsonl")
     searches, query_problems = await _novelty_queries(ctx, doc["hypotheses"])
     judge_problems: list[str] = []
+    year_min = int(queries_doc.get("year_min") or 0)
+    judge = _novelty_judge(ctx, judge_problems)
+    probes: dict[str, Any] = {}
+    if ctx.settings.novelty_probe:
+        judge = novelty_probe.probing_judge(
+            ctx, judge, known_rows=seen, year_min=year_min, record=probes
+        )
     report = await check_novelty(
         ctx.topic,
         doc["hypotheses"],
         queries=searches,
         literature=ctx.literature,
-        judge=_novelty_judge(ctx, judge_problems),
+        judge=judge,
         papers_already_seen=seen,
-        year_min=int(queries_doc.get("year_min") or 0),
+        year_min=year_min,
     )
     report["search_errors"] = [*query_problems, *report["search_errors"]]
     report["judge_errors"] = judge_problems
+    if ctx.settings.novelty_probe:
+        report["probe"] = probes  # what each agent did, by hypothesis id
     ctx.artifacts.write_json(STAGE, "novelty_report.json", report)
     blocking = [f for f in code_findings(doc, {}, report) if f["category"] == "evidence"]
     if blocking and ctx.artifacts.exists(STAGE, "review.json"):

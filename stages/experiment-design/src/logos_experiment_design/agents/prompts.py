@@ -157,6 +157,23 @@ _ROLES = {
         "listed under 'Resources named in the hypothesis "
         "evidence'. Do not invent resources, sizes, licenses or URLs. Submit using the schema tool."
     ),
+    "resource_scout": (
+        "You find the datasets, benchmarks, baselines and metric implementations that an "
+        "experiment plan for the supplied hypotheses needs. Use the tools to search the "
+        "HuggingFace Hub, GitHub and PyPI; read the card or repository of a promising result "
+        "to check its license and splits before you pick it; refine your queries from what you "
+        "see. The task lists the minimum benchmarks and baselines and the curated registry "
+        "(refs 'registry:...'), the resources named in the evidence and the datasets the "
+        "researcher attached. A public dataset used to evaluate the hypotheses is a benchmark; a "
+        "baseline is a Hub model (ref 'hf:model:...'), a GitHub repository or an algorithm "
+        "package on PyPI. Stop when the minimums are covered or more searches stop helping. "
+        "Then call finish with candidates: each resource_id is a ref a tool returned in this "
+        "run (copy it exactly; never invent one), its kind and a one-sentence why. "
+        "Give in tasks a few keywords for the research task: "
+        "they select the curated registry entries that code adds to your candidates. Put in gaps "
+        "what you could not find. Do not claim a resource is verified, and do not state sizes, "
+        "licenses or URLs the tools did not return."
+    ),
     "selector": (
         "Rank and select evaluation resources for the research brief from the supplied "
         "candidates only. Use the exact resource_id of each candidate; never add a candidate. "
@@ -293,7 +310,7 @@ _ROLES = {
 
 
 CALCULATING_ROLES = frozenset({"design", "methodologist", "revision"})
-_SUBMIT_ONLY = frozenset({"indexer", "surveyor", "selector", "profile_inference"})
+_SUBMIT_ONLY = frozenset({"indexer", "surveyor", "selector", "profile_inference", "resource_scout"})
 
 
 def prompt(role: str, pack: Pack | None = None) -> str:

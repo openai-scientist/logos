@@ -14,6 +14,8 @@ def test_defaults_are_the_deployed_values() -> None:
     assert (s.llm_max_retries, s.llm_retry_base_delay_sec, s.llm_timeout_sec) == (6, 5.0, 120.0)
     assert s.literature_sources == ["openalex", "semantic_scholar", "arxiv"]
     assert s.literature_cache is True
+    # the agents are off until a bench says otherwise
+    assert (s.literature_scout, s.novelty_probe, s.literature_scout_max_add) == (False, False, 40)
 
 
 def test_the_engine_parses_platform_settings_and_rejects_bad_ones() -> None:

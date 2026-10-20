@@ -39,6 +39,12 @@ class HFClient:
             raise HFUnavailable("unexpected search response")
         return body
 
+    def search_models(self, query: str, limit: int = 10) -> list[dict]:
+        body = self._get("/api/models", {"search": query, "limit": limit})
+        if not isinstance(body, list) or not all(isinstance(item, dict) for item in body):
+            raise HFUnavailable("unexpected search response")
+        return body
+
     def dataset_info(self, repo_id: str) -> dict | None:
         return self._info(f"/api/datasets/{repo_id}")
 

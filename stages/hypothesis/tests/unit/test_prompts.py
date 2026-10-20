@@ -31,6 +31,10 @@ STAGE_VARIABLES = {
         min_hypotheses="3",
         max_hypotheses="6",
     ),
+    "literature_scout": dict(
+        topic="t", sub_questions_json="[]", queries_json="[]", papers_json="[]", max_add=40
+    ),
+    "novelty_probe": dict(topic="t", hypothesis_json="{}", papers_json="[]"),
     "debate_critique": dict(
         role="r", own_position="x", others="y", valid_refs="r", valid_gaps="g", synthesis_json="{}"
     ),
@@ -133,6 +137,20 @@ def test_reliability_rules_are_in_the_prompts() -> None:
     assert "DIRECTIONALLY DIVERSE" not in hyp.user and "SURPRISING" not in hyp.system
     card = loader.render("knowledge_extract", **STAGE_VARIABLES["knowledge_extract"])
     assert "quotes" in card.user and "clearly implies" not in card.user
+
+
+def test_the_agent_prompts_state_the_rules_their_finish_checks_enforce() -> None:
+    loader = PromptLoader("ml")
+    scout = loader.render(
+        "literature_scout", **{**STAGE_VARIABLES["literature_scout"], "max_add": 7}
+    )
+    assert "at most 7 papers" in scout.user
+    assert "returned in this run" in scout.user and "Add each paper once" in scout.user
+    assert '"why"' in scout.user
+    probe = loader.render("novelty_probe", **STAGE_VARIABLES["novelty_probe"])
+    for verdict in ("tested", "related", "new"):
+        assert f'"{verdict}"' in probe.user
+    assert "returned by a tool in this run" in probe.user and '"paper_ids" is []' in probe.user
 
 
 def test_domain_overrides_replace_only_what_they_define() -> None:

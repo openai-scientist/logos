@@ -80,6 +80,8 @@ them with `/api/v1/admin/engines/experiment_design/settings`. They are the field
 | `task_max_tokens` | Tokens per specialist. Default `120000`. |
 | `jev_model` | Model name for the JEV router. Default: the router's own. |
 | `retry_base_delay` | Base delay in seconds between LLM retries. Default `2.0`. |
+| `resource_scout` | `true`: a tool-calling scout searches the Hub, GitHub and PyPI for resources in `ground`; it falls back to the survey chain when it stops by limit or error. Default `false`. |
+| `resource_scout_max` | Candidates the scout may return. Default `25`. |
 
 Per-model settings (`timeout_sec`, `max_retries`, `temperature`, `max_tokens`) come from
 `ModelConfig.extra` in the run request. The wire models and routes come from `logos_contract`

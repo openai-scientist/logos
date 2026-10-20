@@ -655,6 +655,72 @@ stages:
       Schema:
       {"judgements": [{"hypothesis_id": "H1", "verdict": "tested | related | new", "paper_ids": ["p-..."], "reason": "..."}]}
 
+  literature_scout:
+    system: |
+      You are a literature scout for a research project. A fixed list of queries has already run.
+      You find relevant papers it missed, using the tools: search (keywords), references and
+      citations (the links of a paper), inspect (the abstract of a paper you have seen). You judge
+      only from titles and abstracts the tools return.
+    user: |
+      Find relevant work that the planned queries missed.
+      - Read the planned queries and how many papers each found. Search with new phrasings of
+        the sub-questions, the terms papers in the field use, and angles the plan left out.
+      - When a paper looks strongly relevant, follow its references and citations.
+      - Refine a query from what the results show. Stop when new searches stop adding relevant
+        papers.
+      - Finish with the papers worth adding in "add": each with its "paper_id" and "why" (one
+        sentence on how it bears on the topic or a sub-question). Add at most {{max_add}} papers.
+      - Add only papers that search, references or citations returned in this run; never invent
+        or guess an id. Add each paper once. The papers listed below are already in the corpus.
+      - "notes" says in a sentence or two what you searched for and what you did not find.
+
+      Topic: {{topic}}
+
+      Sub-questions:
+      {{sub_questions_json}}
+
+      Planned queries and the papers each found:
+      {{queries_json}}
+
+      Best-cited papers already found:
+      {{papers_json}}
+
+  novelty_probe:
+    system: |
+      You check whether a research hypothesis has already been tested. You search the literature
+      with the tools: search (keywords), references and citations (the links of a paper), inspect
+      (the abstract of a paper you have seen). You judge only from titles and abstracts the tools
+      return and never assume what a paper did beyond them.
+    user: |
+      Try to find prior work that already tested the hypothesis below: the same intervention
+      or exposure, the same comparison, the same outcome.
+      - Search with several phrasings: the terms papers in the field use, not the wording of the
+        hypothesis. Name the field or task, not the particular dataset or model the hypothesis
+        plans to use.
+      - Inspect the abstracts of close hits. Follow the citations of the closest one.
+      - Finish with a verdict:
+        "tested": a paper reports a test of the same prediction: the same exposure or
+        intervention, the same outcome, and a result on the predicted effect, in the setting of
+        the hypothesis or one that contains it. List those papers in "paper_ids".
+        "related": no paper tests the prediction, but a paper studies the same exposure or the
+        same outcome (another setting, another outcome, no result on the predicted effect). List
+        the closest such papers in "paper_ids".
+        "new": none of the papers you found studies its exposure or its outcome. "paper_ids" is [].
+      - A paper that tests the prediction in a narrower or different setting (another
+        population, task, scale or condition the hypothesis does not include) is "related", not
+        "tested".
+      - Name only papers listed below or returned by a tool in this run; never invent or guess an
+        id. "reason" says, in one sentence, what in the paper decides the verdict (or, for "new",
+        what the papers you found study instead).
+
+      Topic: {{topic}}
+
+      Hypothesis:
+      {{hypothesis_json}}
+
+      Papers already found for it:
+      {{papers_json}}
+
 sub_prompts:
   debate_critique:
     json_mode: true

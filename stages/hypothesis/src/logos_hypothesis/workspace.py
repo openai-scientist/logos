@@ -18,7 +18,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from logos_engine import RunContext, StepError, StepResult
+from logos_engine import AgentResult, RunContext, StepError, StepResult, run_agent
 from logos_engine.store import write_atomic
 
 from logos_hypothesis import names
@@ -232,6 +232,9 @@ class Workspace:
                 summary=f"{stage.name.lower()}: {kind}",
             )
 
+        async def agent(name: str, **kwargs: Any) -> AgentResult[Any]:
+            return await run_agent(ctx, name, role="stage", **kwargs)
+
         return StageContext(
             run_id=ctx.run_id,
             attempt=ctx.attempt,
@@ -251,6 +254,7 @@ class Workspace:
             sleep=kit.sleep,
             report=report,
             review_phase=True,
+            agent=agent,
         )
 
     async def run_stage(

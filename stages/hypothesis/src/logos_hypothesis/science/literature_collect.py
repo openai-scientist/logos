@@ -9,6 +9,7 @@ from logos_hypothesis.literature.citations import papers_to_bibtex
 from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
 from logos_hypothesis.pipeline.models import StageContext
+from logos_hypothesis.science import literature_scout
 from logos_hypothesis.science.base import StageFailure
 from logos_hypothesis.storage.artifacts import utc_now
 
@@ -96,6 +97,16 @@ async def run(ctx: StageContext) -> list[str]:
             raw=raw,
         )
 
+    scout_record: dict[str, Any] | None = None
+    scout_warnings: list[str] = []
+    if ctx.settings.literature_scout:
+        await ctx.safe_point()
+        added, scout_record, scout_warnings = await literature_scout.run(
+            ctx, found=papers, planned=planned, per_query=per_query, year_min=year_min
+        )
+        papers.extend(added)
+        raw += len(added)
+
     unique, _ = deduplicate(papers)
     unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
     duplicates = raw - dropped - len(unique)
@@ -117,6 +128,8 @@ async def run(ctx: StageContext) -> list[str]:
         "errors": errors,
         "ts": utc_now(),
     }
+    if scout_record is not None:
+        meta["literature_scout"] = scout_record
 
     if not unique:
         ctx.artifacts.write_json(STAGE, "search_meta.json", meta)
@@ -142,4 +155,4 @@ async def run(ctx: StageContext) -> list[str]:
     failed_sources = [n for n, s in per_source.items() if s.requests and s.papers == 0 and s.errors]
     if failed_sources:
         warnings.append(f"no results from: {', '.join(sorted(failed_sources))}")
-    return warnings
+    return [*scout_warnings, *warnings]

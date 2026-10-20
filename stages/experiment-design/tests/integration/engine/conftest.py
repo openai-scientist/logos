@@ -87,8 +87,8 @@ async def make(tmp_path, monkeypatch):
     )
     started: list[EngineHarness] = []
 
-    async def build(tweak=None, *, max_refinements=2, **kwargs) -> EngineHarness:
-        factory = Factory(tweak) if tweak else Factory()
+    async def build(tweak=None, *, max_refinements=2, factory=None, **kwargs) -> EngineHarness:
+        factory = factory or (Factory(tweak) if tweak else Factory())
         spec = build_spec(tmp_path / "runs", max_refinements=max_refinements)
         harness = EngineHarness(spec, tmp_path / "runs", client_factory=factory, **kwargs)
         harness.factory_roles = factory.roles
