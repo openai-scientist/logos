@@ -45,6 +45,12 @@ class HFClient:
     def model_info(self, repo_id: str) -> dict | None:
         return self._info(f"/api/models/{repo_id}")
 
+    def readme(self, repo_id: str, revision: str, *, is_model: bool) -> str | None:
+        """The README at one revision; None when the repository has none."""
+        prefix = "" if is_model else "/datasets"
+        response = self._response(f"{prefix}/{repo_id}/raw/{revision}/README.md", None, True)
+        return None if response is None else response.text
+
     def _info(self, path: str) -> dict | None:
         body = self._get(path, None, missing_ok=True)
         if body is None:
@@ -54,6 +60,15 @@ class HFClient:
         return body
 
     def _get(self, path: str, params: dict | None, *, missing_ok: bool = False):
+        response = self._response(path, params, missing_ok)
+        if response is None:
+            return None
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise HFUnavailable("response is not JSON") from exc
+
+    def _response(self, path: str, params: dict | None, missing_ok: bool) -> httpx.Response | None:
         try:
             response = http.get(self._client, path, params)
         except httpx.HTTPError as exc:
@@ -62,7 +77,4 @@ class HFClient:
             return None
         if response.status_code != 200:
             raise HFUnavailable(f"HTTP {response.status_code}")
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise HFUnavailable("response is not JSON") from exc
+        return response

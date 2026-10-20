@@ -37,6 +37,9 @@ class GitHubClient:
     def repo(self, owner: str, name: str) -> dict | None:
         return self._get(f"/repos/{owner}/{name}")
 
+    def license(self, owner: str, name: str) -> dict | None:
+        return self._get(f"/repos/{owner}/{name}/license")
+
     def latest_release(self, owner: str, name: str) -> dict | None:
         return self._get(f"/repos/{owner}/{name}/releases/latest")
 

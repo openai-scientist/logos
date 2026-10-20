@@ -53,6 +53,11 @@ def render(doc: ResourcesDoc) -> str:
     notes = [f"- {r.name}: {reason}" for r in doc.resources for reason in r.reasons]
     if notes:
         lines += ["", "## Notes", *notes]
+    usage = [r for r in doc.resources if r.usage]
+    if usage:
+        lines += ["", "## Usage notes"]
+        for r in usage:
+            lines += ["", f"### {r.resource_id} ({r.name})", "", r.usage or ""]
     if doc.shortfalls:
         lines += ["", "## Limitations", *(f"- {item}" for item in doc.shortfalls)]
     return "\n".join(lines) + "\n"

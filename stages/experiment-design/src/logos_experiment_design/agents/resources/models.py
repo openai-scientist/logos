@@ -27,9 +27,11 @@ class Resource(Record):
     rank: int | None = None
     rationale: str = ""
     hf_repo_id: str | None = None
-    # An algorithm baseline with a software implementation: the PyPI name; ``revision`` is
-    # its exact version.
+    # An algorithm baseline or a metric with a software implementation: the PyPI name;
+    # ``revision`` is its exact version.
     package: str | None = None
+    # A Hub baseline: the README's usage section, quoted as is.
+    usage: str | None = None
 
 
 class ResourcesDoc(Record):

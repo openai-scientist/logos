@@ -20,6 +20,8 @@ class Choice(Record):
     rationale: str = ""
     hypothesis_ids: list[str] = Field(default_factory=list)
     contamination_risk: Literal["low", "medium", "high", "unknown"] = "unknown"
+    #: A metric: the PyPI package that implements it; acquire checks it.
+    package: str | None = None
 
 
 class Addition(Record):
@@ -27,6 +29,8 @@ class Addition(Record):
     kind: Literal["dataset", "benchmark", "baseline", "metric"]
     #: A Hub id lets acquire verify the addition; without one it stays unknown.
     hf_repo_id: str | None = None
+    #: A metric: the PyPI package that implements it; acquire checks it.
+    package: str | None = None
 
 
 class Selection(Record):
@@ -82,6 +86,8 @@ def select(
                     "rationale": choice.rationale,
                     "hypothesis_ids": choice.hypothesis_ids,
                     "contamination_risk": choice.contamination_risk,
+                    "package": found.package
+                    or (choice.package if found.kind == "metric" else None),
                 }
             ),
         )
@@ -99,6 +105,7 @@ def select(
                     name=addition.name,
                     origin="hf_hub" if hub_id else "researcher",
                     hf_repo_id=hub_id,
+                    package=addition.package if addition.kind == "metric" else None,
                     status="unknown",
                     reasons=["requested by the researcher; not yet verified"],
                 )

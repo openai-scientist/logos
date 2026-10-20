@@ -93,7 +93,7 @@ def test_baseline_uses_model_endpoint():
         return httpx.Response(200, json={"sha": "m1"})
 
     out = _run(_resource(kind="baseline", hf_repo_id="owner/model"), handler)
-    assert seen == ["/api/models/owner/model"]
+    assert seen == ["/api/models/owner/model", "/owner/model/raw/m1/README.md"]
     assert out.status == "verified"
     assert out.source_url == "https://huggingface.co/owner/model"
 

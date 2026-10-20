@@ -1,5 +1,6 @@
 """Fetch real Hub metadata for a resource. Nothing is downloaded and nothing is guessed."""
 
+import base64
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -17,6 +18,9 @@ from logos_experiment_design.agents.resources.zenodo import ZenodoClient, Zenodo
 _HUB = "https://huggingface.co"
 _GITHUB_REPO = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s#?]+)")
 _ZENODO_RECORD = re.compile(r"10\.5281/zenodo\.(\d+)|zenodo\.org/records?/(\d+)", re.IGNORECASE)
+_GITHUB_LINK = re.compile(r"https://github\.com/[^\s)\]>\"'<]+")
+_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+_USAGE_CHARS = 2000
 _GITHUB_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 _GITHUB_RESERVED = {
     "orgs",
@@ -84,7 +88,25 @@ def acquire(
     license_ = card.get("license")
     if isinstance(license_, list):  # the Hub allows a list of licenses
         license_ = ", ".join(x for x in license_ if isinstance(x, str)) or None
+    if not isinstance(license_, str) or not license_:
+        license_ = _tag_license(info)
     revision = info.get("sha")
+    reasons = list(resource.reasons)
+    usage = None
+    needs_license = not isinstance(license_, str) and resource.license is None
+    if (needs_license or is_model) and isinstance(revision, str) and revision:
+        try:
+            readme = hf.readme(repo_id, revision, is_model=is_model)
+        except HFUnavailable as exc:
+            readme = None
+            reasons.append(f"Hub README unavailable: {exc}")
+        if readme:
+            if is_model:
+                usage = _usage_excerpt(readme)
+            if needs_license:
+                license_, note = _readme_license(readme, github)
+                if note:
+                    reasons.append(note)
     size = info.get("usedStorage")
     splits = _split_names(card)
     path = f"/{repo_id}" if is_model else f"/datasets/{repo_id}"
@@ -97,8 +119,81 @@ def acquire(
             "size_bytes": size if isinstance(size, int) and not isinstance(size, bool) else None,
             "retrieved_at": moment,
             "source_url": f"{_HUB}{path}",
+            "usage": usage or resource.usage,
+            "reasons": reasons,
         }
     )
+
+
+def _tag_license(info: dict) -> str | None:
+    tags = info.get("tags")
+    for tag in tags if isinstance(tags, list) else []:
+        if isinstance(tag, str) and tag.startswith("license:") and tag[len("license:") :].strip():
+            return tag[len("license:") :].strip()
+    return None
+
+
+def _readme_license(readme: str, github: GitHubClient | None) -> tuple[str | None, str | None]:
+    """The license of the one GitHub repository the README links, with the reason to record."""
+    repos = {
+        (repo[0].casefold(), repo[1].casefold()): repo
+        for link in _GITHUB_LINK.findall(readme)
+        if (repo := _github_repo(link)) is not None
+    }
+    if github is None or len(repos) != 1:
+        return None, None
+    owner, name = next(iter(repos.values()))
+    try:
+        body = github.repo(owner, name)
+    except GitHubUnavailable as exc:
+        return None, f"GitHub unavailable: {exc}"
+    license_ = body.get("license") if body else None
+    spdx = license_.get("spdx_id") if isinstance(license_, dict) else None
+    if isinstance(spdx, str) and spdx and spdx != "NOASSERTION":
+        return spdx, f"license taken from GitHub {owner}/{name}"
+    if not isinstance(license_, dict):
+        return None, None
+    # No SPDX id (live run 9: facebookresearch/contriever is CC BY-NC 4.0 text): name the license
+    # by the first line of its file.
+    try:
+        title = _license_title(github.license(owner, name))
+    except GitHubUnavailable as exc:
+        return None, f"GitHub unavailable: {exc}"
+    if title is None:
+        return None, None
+    return title, f"license taken from the LICENSE file of GitHub {owner}/{name}"
+
+
+def _license_title(body: dict | None) -> str | None:
+    content = body.get("content") if body else None
+    if not isinstance(content, str):
+        return None
+    try:
+        text = base64.b64decode(content).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return first[:80] or None
+
+
+def _usage_excerpt(readme: str) -> str | None:
+    """The text under the first heading that contains "Usage", up to the next heading of the
+    same or higher level."""
+    level = 0
+    lines: list[str] = []
+    fenced = False
+    for line in readme.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        heading = None if fenced else _HEADING.match(line)
+        if heading and level and len(heading[1]) <= level:
+            break
+        if heading and not level and "usage" in heading[2].casefold():
+            level = len(heading[1])
+        elif level:
+            lines.append(line)
+    text = "\n".join(lines).strip()
+    return text[:_USAGE_CHARS] if text else None
 
 
 def _split_names(card: dict) -> list[str]:
