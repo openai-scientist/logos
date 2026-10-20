@@ -1,6 +1,7 @@
 # Logos monorepo
 
-One uv workspace, one lockfile (`uv.lock`). Python >= 3.12. Never push; never commit unless asked.
+One uv workspace, one lockfile (`uv.lock`). Python >= 3.12. Commit only when asked; work on `dev`
+(remote `origin` = openai-scientist/logos; `main` is the default branch). Never rewrite history.
 
 The design in force is `E:\Working\capstone\docs\superpowers\specs\2026-10-19-monorepo-architecture-design.md`.
 The main path is Platform → `hypothesis` → `experiment_design`, for ML and SE research. One name per
@@ -16,6 +17,9 @@ packages/   shared libraries, no service: contract (logos_contract), engine (log
 stages/     one HTTP engine per stage: hypothesis (logos_hypothesis), experiment-design (logos_experiment_design)
 services/   management (the Platform), oversight (logos_oversight: the AI PI; its Critic is off by default)
 deploy/     docker-compose.dev.yml (build context: repo root)
+eval/       logos_eval: scored benches (hypothesis cases; `python -m logos_eval.flaws`, seeded-flaw
+            recall of the experiment-design critics). Uses real models; never run it while a live
+            run shares the same model gateway (it causes 503s that fail the run).
 docs/       fe-api-inventory.md, fe-contract-changes.md, history/imports.md
             (decisions.md, progress.md, briefs/ date from before 2026-10-19; the spec above wins)
 ```
@@ -62,6 +66,9 @@ Projects: `management`, `logos-oversight`, `logos-hypothesis`, `logos-experiment
 
 ## Hard rules
 
+- Gates check traceability, not correctness (spec §17): code rejects only broken provenance or
+  contract (bad shape, ids, unresolved evidence refs, invented numbers shown as sourced). Any other
+  content problem is retried, then kept as a finding or known risk; it never fails a run.
 - Never read, print or copy `.env` files or keys. Engines and the PI read no model or API key from the
   environment: keys come only with the Platform request. Never commit `last_run.json`.
 - Numbers in plans and results come from code (calculators, runners), never from LLM text.

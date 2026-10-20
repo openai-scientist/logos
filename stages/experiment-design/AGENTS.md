@@ -168,6 +168,10 @@ Regenerate the statistics fixture with
 
 ## Service and contract
 
+A new finding category goes into `contracts.py` `FINDING_CATEGORIES` and the contract
+`FindingCategory` (`packages/contract`), then `export_contract.py` and `docs/fe-contract-changes.md`.
+The provider client retries about 52 s (`runtime/llm.py`); a longer 503 ends `design` as `no_plan`.
+
 `experiment-design-api` (`logos_experiment_design.main`) is `logos_engine.runtime.serve(spec, client_factory)`. Wire
 models and routes come from `logos_contract` (`packages/contract`, workspace dependency); experiment_design keeps
 no copy. The typed hypothesis inputs are `logos_contract.artifacts.HypothesesArtifact` and `EvidenceArtifact`; use
