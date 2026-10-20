@@ -145,7 +145,9 @@ PAPERS_PER_HYPOTHESIS = 5
 #: Hypotheses to judge, each with the papers to read -> verdict per hypothesis id, each
 #: ``{"verdict", "paper_ids", "reason"}``; None when no judgement could be made. A verdict is
 #: "tested" (a paper already tests the prediction), "related" (one studies the same exposure or
-#: outcome without testing it) or "new" (none of the papers read does).
+#: outcome without testing it) or "new" (none of the papers read does). A judge that searched on
+#: its own adds ``"found"``: the rows (as in ``rows`` below) of the papers it names that were not
+#: among those given.
 Judge = Callable[[list[dict[str, Any]]], Awaitable[dict[str, dict[str, Any]] | None]]
 
 
@@ -276,6 +278,10 @@ async def check_novelty(
         hid = str(hyp.get("id", ""))
         by_id = {str(r.get("paper_id", "")): (share, r) for share, r in shortlist}
         verdict = (judged or {}).get(hid) or {}
+        keywords = extract_keywords(str(hyp.get("statement", "")))
+        for r in verdict.get("found", ()):  # papers a judge that searched on its own read
+            title, abstract = str(r.get("title", "")), str(r.get("abstract", ""))
+            by_id.setdefault(str(r.get("paper_id", "")), (overlap(keywords, title, abstract), r))
         matches = [by_id[pid] for pid in verdict.get("paper_ids", []) if pid in by_id]
         for share, r in matches:
             similar.append({**_paper_view(r, share), "hypothesis_id": hid,

@@ -82,8 +82,15 @@ class FixtureLiterature:
         *,
         source_errors: dict[str, str] | None = None,
         outage: Callable[[list[str]], bool] | None = None,
+        by_query: dict[str, list[Paper]] | None = None,
+        links: dict[str, dict[str, list[Paper]]] | None = None,
     ) -> None:
         self.papers = make_fixture_papers() if papers is None else papers
+        #: A query in this map finds these papers instead of ``papers``.
+        self.by_query = by_query or {}
+        #: paper_id -> {"references" | "citations": papers}; a paper not in it has no links.
+        self.links = links or {}
+        self.followed: list[tuple[str, str]] = []
         self.source_errors = source_errors or {}
         self.outage = outage
         self.calls: list[list[str]] = []
@@ -98,8 +105,9 @@ class FixtureLiterature:
             report.per_source.setdefault(name, SourceStats()).errors.append(message)
         collected: list[Paper] = []
         for query in queries:
-            report.per_query[query] = {"openalex": len(self.papers), "arxiv": 0}
-            for paper in self.papers:
+            found = self.by_query.get(query, self.papers)
+            report.per_query[query] = {"openalex": len(found), "arxiv": 0}
+            for paper in found:
                 collected.append(dataclasses.replace(paper))
                 report.per_source["openalex"].papers += 1
             report.per_source["openalex"].requests += 1
@@ -107,4 +115,14 @@ class FixtureLiterature:
         report.papers = unique
         report.raw_count = len(collected)
         report.duplicates_removed = removed
+        return report
+
+    async def follow(self, seed: Paper, edge: str, *, limit: int) -> SearchReport:
+        self.followed.append((seed.paper_id, edge))
+        report = SearchReport(per_source={"openalex": SourceStats(requests=1)})
+        found = self.links.get(seed.paper_id, {}).get(edge, [])[:limit]
+        report.papers, report.duplicates_removed = deduplicate(
+            [dataclasses.replace(p) for p in found]
+        )
+        report.raw_count = len(found)
         return report

@@ -62,5 +62,13 @@ class HypothesisSettings(BaseModel):
     #: After the first screen: also read the references and citations of the best papers
     #: ("snowball"), and ask the model for a second round of queries ("snowball_requery").
     literature_expand: Literal["off", "snowball", "snowball_requery"] = "off"
+    #: After the planned queries: an agent searches on its own, follows references and citations,
+    #: and adds papers the plan missed. Off keeps the fixed list of queries.
+    literature_scout: bool = False
+    #: Most papers the scout may add to the corpus.
+    literature_scout_max_add: int = Field(40, ge=1)
+    #: Novelty check: an agent per hypothesis searches for prior work, reads abstracts and follows
+    #: citations before it gives its verdict. Off keeps the fixed search and one judge call.
+    novelty_probe: bool = False
     #: Contact address for the OpenAlex polite pool.
     openalex_email: str = ""

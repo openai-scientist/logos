@@ -10,7 +10,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 
@@ -224,6 +224,30 @@ class MultiSourceSearch:
         unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         report.papers = unique
         report.duplicates_removed = removed
+        return report
+
+    async def follow(
+        self, seed: Paper, edge: Literal["references", "citations"], *, limit: int
+    ) -> SearchReport:
+        """One link direction of ``seed`` (at most ``limit`` works): what it cites, or what cites
+        it. Resolves the seed like :meth:`expand`; a seed no provider can look up is in
+        ``skipped``."""
+        before = self._published_before
+        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
+        target = _seed_target(seed, {p.name: p for p in self._providers})
+        if target is None:
+            report.skipped.append(seed.paper_id or seed.title)
+            return report
+        provider, ref = target
+        key = f"{edge}:{ref}"
+        fetch = _edge_call(provider, edge, ref, limit, before)
+        papers = await self._guarded(provider.name, key, fetch, limit, 0, before, report)
+        report.per_query.setdefault(key, {})[provider.name] = len(papers)
+        report.raw_count = len(papers)
+        titled = [p for p in papers if p.title.strip()]
+        report.dropped_without_title = len(papers) - len(titled)
+        report.papers, report.duplicates_removed = deduplicate(titled)
+        report.papers.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         return report
 
 

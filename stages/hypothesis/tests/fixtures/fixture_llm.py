@@ -14,6 +14,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from logos_engine import Reply
+
 from logos_hypothesis.llm.models import ChatMessage, LLMResponse
 from tests.fixtures.fixture_literature import OFFTOPIC_MARK
 
@@ -525,3 +527,24 @@ class FixtureLLM:
 
     def _default_unknown(self, info: PromptInfo) -> Any:
         raise AssertionError(f"FixtureLLM got an unrecognised prompt: {info.user[:200]!r}")
+
+
+@dataclass
+class ToolFixtureLLM(FixtureLLM):
+    """A FixtureLLM that also calls tools (``logos_engine.ToolCallingLLM``), for agent steps.
+
+    ``agent(messages)`` returns the next ``Reply`` of an agent. It sees the whole conversation, so
+    one function can script every agent of a run. ``decide`` calls (the ``answer`` tool) get no
+    script: they fall back to their safe option, as with a FixtureLLM.
+    """
+
+    agent: Callable[[list[dict[str, Any]]], Reply] | None = None
+    agent_calls: list[list[dict[str, Any]]] = field(default_factory=list)
+
+    async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Reply:
+        if any(t["function"]["name"] == "answer" for t in tools):
+            raise RuntimeError("the fixture model answers no decisions")
+        if self.agent is None:
+            raise AssertionError("ToolFixtureLLM got an agent call but has no agent script")
+        self.agent_calls.append([dict(m) for m in messages])
+        return self.agent(messages)

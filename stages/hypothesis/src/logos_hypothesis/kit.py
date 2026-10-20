@@ -49,6 +49,14 @@ class LazyLiterature:
             return SearchReport(skipped=[p.paper_id or p.title for p in seeds])
         return await expand(seeds, per_seed=per_seed)
 
+    async def follow(self, seed: Paper, edge: str, *, limit: int) -> SearchReport:
+        if self._inner is None:
+            self._inner = self._build()
+        follow = getattr(self._inner, "follow", None)
+        if follow is None:  # a test double without citation links
+            return SearchReport(skipped=[seed.paper_id or seed.title])
+        return await follow(seed, edge, limit=limit)
+
 
 @dataclass
 class Kit:

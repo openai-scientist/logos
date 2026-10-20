@@ -6,13 +6,16 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from logos_hypothesis.literature.models import LiteraturePort
 from logos_hypothesis.llm.models import LLMPort
 from logos_hypothesis.prompts.loader import PromptLoader
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.storage.artifacts import ArtifactStore
+
+if TYPE_CHECKING:
+    from logos_engine import AgentResult
 
 
 class Step(IntEnum):
@@ -61,6 +64,9 @@ class StageContext:
     review_phase: bool = False
     #: Announces a lifecycle phase to the run's observers (the engine sets phases by step).
     on_phase: Callable[[str], Awaitable[None]] | None = None
+    #: ``logos_engine.run_agent`` bound to the run and the stage model: ``agent(name, system=...,
+    #: task=..., tools=..., finish=..., limits=...)``. None where no tool-calling client exists.
+    agent: Callable[..., Awaitable[AgentResult[Any]]] | None = None
 
     async def safe_point(self) -> None:
         """Raise when the run was paused or cancelled (``RunContext.checkpoint``)."""
