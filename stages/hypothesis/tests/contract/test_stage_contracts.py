@@ -232,7 +232,9 @@ def test_stage7_stamps_and_ids_are_not_read_as_numbers(art: ArtifactStore) -> No
 
 def test_stage8_references_resolve_to_gaps_and_evidence(art: ArtifactStore) -> None:
     edit_json(art, 8, "hypotheses.json", lambda d: d["hypotheses"][0].update(gap_id="G99"))
-    assert any("gap_id" in e for e in validate_stage(Step.HYPOTHESIS_GEN, art).errors)
+    # an unknown gap is a soft problem: recorded, never a failure of the stage
+    findings = validate_stage(Step.HYPOTHESIS_GEN, art)
+    assert any("gap_id" in e for e in findings.soft) and not findings.errors
     edit_json(
         art,
         8,

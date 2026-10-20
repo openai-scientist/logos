@@ -33,6 +33,11 @@ from logos_hypothesis.science.search_strategy import sanitize_queries, shorten_q
 from logos_hypothesis.science.synthesis import card_view
 
 
+def _problems(found) -> list[str]:
+    """Every problem a check found, hard and soft."""
+    return [*found.errors, *found.soft]
+
+
 def test_shorten_query_keeps_keywords_and_suffix() -> None:
     long = (
         "A comprehensive empirical study of the effects of sleep duration "
@@ -327,17 +332,30 @@ def test_hypothesis_contract_accepts_a_good_set_and_flags_missing_pieces() -> No
     good = {"hypotheses": [hypothesis(1), hypothesis(2, prediction="< 0")]}
     assert check_hypotheses(good, gaps, refs).ok
 
-    cases = {
-        "gap_id": hypothesis(2, gap_id="G9"),
+    # (needle, bad hypothesis): hard rules fail the stage, soft rules are retried then recorded
+    hard = {
         "do not resolve": hypothesis(2, evidence_refs=["card-nope"]),
-        "falsification_criteria": hypothesis(2, falsification_criteria="results differ"),
+        "evidence_refs needs": hypothesis(2, evidence_refs=[]),
+        "statement": hypothesis(2, statement=""),
         "prediction": hypothesis(2, prediction="bigger"),
+        "falsification_criteria is required": hypothesis(2, falsification_criteria=""),
+    }
+    soft = {
+        "gap_id": hypothesis(2, gap_id="G9"),
+        "falsification_criteria must name": hypothesis(2, falsification_criteria="results differ"),
         "limitations": hypothesis(2, limitations=[]),
         "outcome": hypothesis(2, outcome=""),
+        "rationale": hypothesis(2, rationale=""),
+        "novelty": hypothesis(2, novelty=""),
+        "chosen_values": hypothesis(2, chosen_values=[{"field": "x"}]),
     }
-    for needle, bad in cases.items():
+    for needle, bad in hard.items():
         result = check_hypotheses({"hypotheses": [hypothesis(1), bad]}, gaps, refs)
         assert any(needle in e for e in result.errors), needle
+    for needle, bad in soft.items():
+        result = check_hypotheses({"hypotheses": [hypothesis(1), bad]}, gaps, refs)
+        assert any(needle in e for e in result.soft) and not result.errors, needle
+        assert not result.ok
     assert not check_hypotheses({"hypotheses": [hypothesis(1)]}, gaps, refs).ok
 
 
@@ -347,8 +365,8 @@ def test_hypotheses_must_have_distinct_novelty_and_rationale() -> None:
     result = check_hypotheses(
         {"hypotheses": [hypothesis(1, **same), hypothesis(2, **same)]}, {"G1"}, {"card-p-1"}
     )
-    assert any("repeat the same novelty" in e for e in result.errors)
-    assert any("repeat the same rationale" in e for e in result.errors)
+    assert any("repeat the same novelty" in e for e in result.soft)
+    assert any("repeat the same rationale" in e for e in result.soft) and not result.errors
 
 
 def test_synthesis_must_account_for_every_card_it_was_given() -> None:
@@ -445,12 +463,14 @@ def test_when_the_cards_disagree_a_hypothesis_must_settle_a_tension() -> None:
     plain = {"hypotheses": [hypothesis(1), hypothesis(2)]}
     assert check_hypotheses(plain, gaps, refs).ok  # no tension, nothing to settle
     unsettled = check_hypotheses(plain, gaps, refs, {"X1", "X2"})
-    assert any("at least one hypothesis must settle one" in e for e in unsettled.errors)
+    assert any("at least one hypothesis must settle one" in e for e in unsettled.soft)
+    assert not unsettled.errors
     settles = {"hypotheses": [hypothesis(1, tension_ids=["X1"]), hypothesis(2, tension_ids=[])]}
     assert check_hypotheses(settles, gaps, refs, {"X1", "X2"}).ok
     made_up = {"hypotheses": [hypothesis(1, tension_ids=["X7"]), hypothesis(2)]}
     result = check_hypotheses(made_up, gaps, refs, {"X1"})
-    assert any("tension_ids ['X7'] are not tensions" in e for e in result.errors)
+    assert any("tension_ids ['X7'] are not tensions" in e for e in result.soft)
+    assert not result.errors
 
 
 def test_every_challenge_gets_an_answer_that_does_what_it_says() -> None:
@@ -559,7 +579,7 @@ def test_the_final_set_uses_a_fatal_candidate_only_to_reach_the_minimum() -> Non
 
     def merge(*sources: list[str], minimum: int = 2) -> list[str]:
         data = {"hypotheses": [{"id": f"H{i}", "from": s} for i, s in enumerate(sources, 1)]}
-        return check_merge(data, candidates, minimum, 6).errors
+        return _problems(check_merge(data, candidates, minimum, 6))
 
     assert not merge(["innovator-2"], ["pragmatist-1"])
     leaked = merge(["innovator-2"], ["pragmatist-1"], ["innovator-1"])
@@ -602,7 +622,7 @@ def test_a_merge_keeps_each_claim_and_every_cleared_candidate_left_out_says_why(
         lead_directed: bool = False,
     ) -> str:
         data = {"hypotheses": hyps, "not_used": not_used or []}
-        return " | ".join(check_merge(data, candidates, 2, maximum, lead_directed).errors)
+        return " | ".join(_problems(check_merge(data, candidates, 2, maximum, lead_directed)))
 
     note = "pragmatist-1 gives the claim; innovator-1 gives the test"
     one = {
@@ -659,7 +679,7 @@ def test_a_merge_keeps_each_claim_and_every_cleared_candidate_left_out_says_why(
     assert check_merge(redundant, candidates, 2, 6).ok
     unknown = {"hypotheses": [one, *rest], "not_used": [{**dup, "candidate": "ghost-1"}]}
     drop_redundant_not_used(unknown, candidates)
-    assert "is used by the set" in " | ".join(check_merge(unknown, candidates, 2, 6).errors)
+    assert "is used by the set" in " | ".join(_problems(check_merge(unknown, candidates, 2, 6)))
     malformed = {"hypotheses": [one, *rest], "not_used": [{**dup, "candidate": ["innovator-2"]}]}
     drop_redundant_not_used(malformed, candidates)  # no TypeError: the check reports it
     assert malformed["not_used"] == [{**dup, "candidate": ["innovator-2"]}]
@@ -679,7 +699,7 @@ def test_a_benefit_and_a_negligible_effect_are_never_merged() -> None:
     }
     merged = {"id": "H1", "from": ["pragmatist-3", "contrarian-3"], "merge_note": "both"}
     data = {"hypotheses": [merged, {"id": "H2", "from": ["pragmatist-3"]}]}
-    errors = check_merge(data, candidates, 2, 6).errors
+    errors = _problems(check_merge(data, candidates, 2, 6))
     assert any("predict different effects" in e for e in errors)
 
 
@@ -706,7 +726,7 @@ def test_negligible_effects_with_different_margins_are_never_merged() -> None:
         candidates = {c: null(c, m) for c, m in zip(ids, margins, strict=True)}
         merged = {"id": "H1", "from": ids, "merge_note": "both"}
         data = {"hypotheses": [merged, {"id": "H2", "from": ids[:1]}]}
-        return check_merge(data, candidates, 2, 6).errors
+        return _problems(check_merge(data, candidates, 2, 6))
 
     assert any("different equivalence margins" in e for e in errors(0.1, 0.2))
     # the same margin, also when one is written as text
@@ -735,8 +755,8 @@ def test_a_negligible_effect_prediction_needs_its_equivalence_margin() -> None:
     assert check_hypotheses({"hypotheses": [hypothesis(1), null]}, {"G1"}, {"card-p-1"}).ok
     for margin in (None, 0, -0.1, "about 0.1", True):
         bad = {**null, "equivalence_margin": margin}
-        errors = check_hypotheses({"hypotheses": [hypothesis(1), bad]}, {"G1"}, {"card-p-1"}).errors
-        assert any("needs equivalence_margin" in e for e in errors), margin
+        found = check_hypotheses({"hypotheses": [hypothesis(1), bad]}, {"G1"}, {"card-p-1"})
+        assert any("needs equivalence_margin" in e for e in found.soft), margin
 
 
 @pytest.mark.parametrize(
@@ -942,8 +962,7 @@ def test_an_unaccounted_candidate_warns_on_the_last_attempt_and_bad_entries_are_
     ]
     wrong = {"candidate": "innovator-2", "reason": "duplicate", "of": "H9", "text": "same"}
     data = {"hypotheses": final, "not_used": [wrong]}
-    assert check_merge(data, candidates, 2, 6).errors
-    last = check_merge(data, candidates, 2, 6, last=True)
-    assert last.ok and any("'of' the final hypothesis" in w for w in last.warnings)
+    found = check_merge(data, candidates, 2, 6)
+    assert not found.errors and any("'of' the final hypothesis" in p for p in found.soft)
     assert _not_used(data, candidates) == []
-    assert check_merge({"hypotheses": final}, candidates, 2, 6, last=True).warnings
+    assert check_merge({"hypotheses": final}, candidates, 2, 6).soft

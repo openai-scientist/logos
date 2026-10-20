@@ -79,7 +79,11 @@ def review_findings(review_doc: dict[str, Any]) -> list[Finding]:
     findings = [
         Finding(
             finding_id=f"F{round_}-{n}",
-            anchor=Anchor(locator=f"item:{item['hypothesis_id']}/{item['field']}"),
+            anchor=Anchor(
+                locator=f"item:{item['hypothesis_id']}/{item['field']}"
+                if item["hypothesis_id"]
+                else "document:hypotheses"  # a finding on the whole set
+            ),
             severity=item["severity"],
             issue=item["issue"],
             author="reviewer",

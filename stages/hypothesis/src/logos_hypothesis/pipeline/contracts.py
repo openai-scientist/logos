@@ -99,10 +99,15 @@ def names_observable_and_direction(criterion: str, h: dict[str, Any]) -> bool:
 
 @dataclass
 class Findings:
-    """Collected problems: ``errors`` fail the stage, ``warnings`` are advisory."""
+    """Collected problems: ``errors`` fail the stage, ``warnings`` are advisory.
+
+    ``soft`` problems are retried like errors, but on the last attempt they are accepted as
+    warnings: they are about content quality, not traceability or the contract.
+    """
 
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    soft: list[str] = field(default_factory=list)
 
     def error(self, message: str) -> None:
         self.errors.append(message)
@@ -115,13 +120,23 @@ class Findings:
             self.errors.append(message)
         return bool(condition)
 
+    def soft_error(self, message: str) -> None:
+        self.soft.append(message)
+
+    def expect(self, condition: object, message: str) -> bool:
+        """The soft twin of :meth:`require`."""
+        if not condition:
+            self.soft.append(message)
+        return bool(condition)
+
     def extend(self, other: Findings) -> None:
         self.errors.extend(other.errors)
         self.warnings.extend(other.warnings)
+        self.soft.extend(other.soft)
 
     @property
     def ok(self) -> bool:
-        return not self.errors
+        return not self.errors and not self.soft
 
 
 def _text(value: Any) -> bool:
@@ -630,6 +645,10 @@ def check_hypotheses(
 
     ``valid_tensions``: the synthesis tension ids; each ``tension_ids`` entry must be one of them,
     and when there are any, at least one hypothesis must settle one.
+
+    Hard (traceability and contract): the shape, ids, ``statement``, ``evidence_refs`` that
+    resolve, ``prediction`` and ``falsification_criteria`` present. Everything about content
+    quality is soft (``Findings.soft``): retried, then accepted and recorded.
     """
     tensions = valid_tensions or set()
     settled: set[str] = set()
@@ -651,9 +670,10 @@ def check_hypotheses(
             f.require(hid not in ids, f"duplicate hypothesis id {hid}")
             ids.add(str(hid))
         tag = f"hypothesis {hid or i}"
-        for key in ("statement", "outcome", "rationale", "novelty"):
-            f.require(_text(h.get(key)), f"{tag}: {key} is required")
-        f.require(
+        f.require(_text(h.get("statement")), f"{tag}: statement is required")
+        for key in ("outcome", "rationale", "novelty"):
+            f.expect(_text(h.get(key)), f"{tag}: {key} is required")
+        f.expect(
             h.get("gap_id") in valid_gaps, f"{tag}: gap_id must be one of {sorted(valid_gaps)}"
         )
         refs = h.get("evidence_refs")
@@ -666,17 +686,17 @@ def check_hypotheses(
         )
         problem = equivalence_problem(h, tag)
         if problem:
-            f.error(problem)
+            f.soft_error(problem)
         crit = h.get("falsification_criteria")
         if f.require(_text(crit), f"{tag}: falsification_criteria is required"):
-            f.require(
+            f.expect(
                 names_observable_and_direction(crit, h),
                 f"{tag}: falsification_criteria must name an observable (the measured outcome or "
                 "estimate) and a direction or threshold at which the claim fails",
             )
         chosen = h.get("chosen_values")
         if chosen not in (None, []):
-            f.require(
+            f.expect(
                 isinstance(chosen, list)
                 and all(
                     isinstance(c, dict)
@@ -689,20 +709,20 @@ def check_hypotheses(
                 "least four words",
             )
         lim = h.get("limitations")
-        f.require(_text(lim) or _str_list(lim), f"{tag}: limitations are required")
+        f.expect(_text(lim) or _str_list(lim), f"{tag}: limitations are required")
         named = h.get("tension_ids")
-        if named not in (None, []) and f.require(
+        if named not in (None, []) and f.expect(
             _str_list(named), f"{tag}: tension_ids must be a list of tension ids"
         ):
             unknown = sorted(set(named) - tensions)
-            f.require(
+            f.expect(
                 not unknown,
                 f"{tag}: tension_ids {unknown} are not tensions of the synthesis "
                 f"(allowed: {sorted(tensions) or 'none'})",
             )
             settled |= set(named) & tensions
     if tensions and not settled:
-        f.error(
+        f.soft_error(
             f"the synthesis lists tensions {sorted(tensions)}; at least one hypothesis must settle "
             "one of them and name it in tension_ids"
         )
@@ -720,7 +740,7 @@ def _check_distinct(f: Findings, items: list[Any], key: str) -> None:
         for j in range(i + 1, len(texts)):
             (a_id, a), (b_id, b) = texts[i], texts[j]
             if a and b and (a == b or SequenceMatcher(None, a, b).ratio() >= 0.92):
-                f.error(f"hypotheses {a_id} and {b_id} repeat the same {key} text")
+                f.soft_error(f"hypotheses {a_id} and {b_id} repeat the same {key} text")
 
 
 #: Stored fields the model did not write: a stamp's digits are not claims about the evidence.
