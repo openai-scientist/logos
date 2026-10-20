@@ -1112,8 +1112,10 @@ dependencies = [
     { name = "httpx" },
     { name = "logos-contract" },
     { name = "logos-engine" },
+    { name = "logos-experiment-design" },
     { name = "logos-hypothesis" },
     { name = "pydantic" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -1121,8 +1123,10 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-engine", editable = "packages/engine" },
+    { name = "logos-experiment-design", editable = "stages/experiment-design" },
     { name = "logos-hypothesis", editable = "stages/hypothesis" },
     { name = "pydantic", specifier = ">=2.6,<3" },
+    { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]

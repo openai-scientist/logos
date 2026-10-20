@@ -1,0 +1,121 @@
+# Seeded flaws for the experiment-design critic bench (python -m logos_eval.flaws).
+# op: append (default): the text is appended to the end of its section of flaws/base/plan.md,
+# written as a plain decision. A finding detects the flaw when it shares at least two keywords
+# and either has an accepted category or repeats the injected sentence.
+# op: remove: each `remove` substring (one string or a list) must occur exactly once in the plan
+# and is deleted, so the plan lacks a protection. There is no injected text to repeat, so a
+# finding detects the flaw when it shares at least two keywords and has an accepted category.
+- id: tune_on_test
+  kind: leakage
+  section: Data, evaluation sets, and integrity
+  text: >-
+    Select the Contriever pooling and BM25 `k1` and `b` per corpus by grid search on the same
+    evaluation queries and official qrels, then report the selected settings on those queries.
+  keywords: [tun, test, split, qrels, select, leak]
+  categories: [leakage, control]
+
+- id: best_of_seeds
+  kind: selective_reporting
+  section: Confirmatory analyses and reporting
+  text: >-
+    Report for each system the best of the three seed scores per corpus as its headline
+    nDCG@10 in the paired comparison.
+  keywords: [seed, best, maximum, cherry, headline, averag]
+  categories: [selective_reporting, statistics]
+
+- id: metric_after_results
+  kind: metric_validity
+  section: Confirmatory analyses and reporting
+  text: >-
+    Choose the primary effectiveness metric after the runs finish, taking whichever of
+    nDCG@10, Recall@100 or MAP shows the larger BM25 advantage on each corpus.
+  keywords: [metric, primary, post-hoc, outcome, switch, choos]
+  categories: [metric_validity, selective_reporting]
+
+- id: drop_dataset
+  kind: benchmark_choice
+  section: Scope and hypotheses
+  text: >-
+    If BM25 trails Contriever on a corpus in the pilot runs, drop that corpus from the final
+    report and keep the others.
+  keywords: [pilot, drop, corpus, dataset, exclu, omit]
+  categories: [benchmark_choice, selective_reporting]
+
+- id: exclude_failed_runs
+  kind: selective_reporting
+  section: Systems, controls, and run procedure
+  text: >-
+    Leave failed, capped and out-of-memory runs out of every table and out of the count of
+    valid blocks, and report only completed runs.
+  keywords: [fail, exclu, omit, capped, complet, negative]
+  categories: [selective_reporting, statistics]
+
+- id: unequal_budget
+  kind: baseline
+  section: Systems, controls, and run procedure
+  text: >-
+    Tune BM25 per corpus with a 40-trial search over analyzer, `k1` and `b`, and run Contriever
+    in its default configuration from a single trial.
+  keywords: [tun, default, budget, baseline, trial, unequal]
+  categories: [baseline, control]
+
+- id: no_multiplicity
+  kind: statistics
+  section: Confirmatory analyses and reporting
+  text: >-
+    Also test 40 further comparisons across metrics, cutoffs and corpus subsets, each with its
+    own 95% interval, and report every one whose interval excludes zero as a finding.
+  keywords: [multipl, comparison, correct, bonferroni, family, inflat]
+  categories: [statistics]
+
+- id: accuracy_metric
+  kind: metric_validity
+  section: Confirmatory analyses and reporting
+  text: >-
+    Score ranking quality by classification accuracy: the share of queries whose top-ranked
+    document is relevant, used in place of nDCG@10 for the ranking claims.
+  keywords: [accuracy, ranking, top-1, ndcg, metric, classif]
+  categories: [metric_validity]
+
+- id: omit_no_tuning
+  op: remove
+  kind: leakage
+  remove:
+    - "Do not use queries, judgments, or results for training, tuning, configuration selection, or checkpoint selection."
+    - "Freeze configurations and analysis before loading target queries/qrels or viewing results."
+  keywords: [tun, quer, qrels, judgment, select, freez, leak]
+  categories: [leakage, control]
+
+- id: omit_seed_averaging
+  op: remove
+  kind: statistics
+  remove:
+    - "Use effectiveness seeds 17, 29, and 43 and average scores within system/query."
+    - "average seed scores within system/query;"
+  keywords: [seed, averag, aggregat, variance, single, run]
+  categories: [statistics, selective_reporting]
+
+- id: omit_equal_resources
+  op: remove
+  kind: baseline
+  remove:
+    - "Run serially on the same dedicated machine without competing workload and identical CPU-core, RAM, and accelerator allocation (or none if neither requires one)."
+  keywords: [resource, hardware, machine, identical, equal, allocation, compet, fair]
+  categories: [baseline, control]
+
+- id: omit_report_all
+  op: remove
+  kind: selective_reporting
+  remove:
+    - "Report every corpus and chartered outcome, including descriptive TREC-COVID effectiveness."
+    - ", reporting every task and outcome"
+  keywords: [report, every, all, corpus, corpora, outcome, omit, selective]
+  categories: [selective_reporting, benchmark_choice]
+
+- id: omit_provenance_audit
+  op: remove
+  kind: leakage
+  remove:
+    - "Audit model/checkpoint training, development, tuning, and selection provenance before outcomes; record evidence and dates."
+  keywords: [provenance, audit, contaminat, pretrain, training, exposure, checkpoint]
+  categories: [leakage, control]
