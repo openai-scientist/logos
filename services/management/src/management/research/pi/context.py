@@ -21,6 +21,7 @@ from logos_contract import (
 from sqlalchemy import select
 
 from management.research.models import PiConsultation, PiNote, RunArtifact, StageRun
+from management.research.pi.authority import run_mode
 from management.research.pi.obligations import load, targeted_at
 from management.research.platform_settings import load_platform_settings
 
@@ -58,6 +59,9 @@ def allowed_actions(
     if kind == "stage_review":
         return []
     if kind == "failure":
+        # In auto the PI never stops a run: a failure is rerun, or the run ends with its failure.
+        if run_mode(run) == "auto":
+            return [AllowedAction(action="rerun")]
         return [AllowedAction(action="rerun"), AllowedAction(action="stop")]
     if kind == "close":
         return [AllowedAction(action="report")]
@@ -74,7 +78,6 @@ def allowed_actions(
             targets.append(stage_run.stage_key)
         if targets:
             actions.append(AllowedAction(action="send_back", targets=targets))
-    actions.append(AllowedAction(action="stop"))
     return actions
 
 

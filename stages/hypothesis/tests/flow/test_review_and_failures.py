@@ -146,3 +146,41 @@ async def test_a_revision_that_never_validates_keeps_the_reviewed_set(make):
     assert any("revision could not produce a valid set" in g for g in meta.metadata["gaps"])
     # the kept set is reviewed once more and no further revision is tried
     assert [doc["round"] for _, doc in _uploaded(h, REVIEW_FINDINGS)] == [1, 2]
+
+
+async def test_soft_problems_in_every_attempt_publish_the_set_with_findings(make):
+    """Missing limitations and a merge without merge_note are soft: the run does not fail, and
+    the review lists each as a major "left unresolved" finding."""
+    llm = FixtureLLM()
+
+    def soft_only(info):
+        data = llm._default_hypothesis_gen(info)
+        first, second = data["hypotheses"][0], data["hypotheses"][1]
+        first.pop("limitations", None)
+        # merge the second hypothesis's source with a left-out candidate, and give no merge_note
+        extra = next((u["candidate"] for u in data["not_used"]), None)
+        if extra:
+            second["from"].append(extra)
+            data["not_used"] = [u for u in data["not_used"] if u["candidate"] != extra]
+        second.pop("merge_note", None)
+        return data
+
+    llm.overrides["hypothesis_gen"] = soft_only
+    h = await make(llm=llm)
+    run_id = await h.create("auto")
+    await published(h, run_id)
+    assert llm.count("hypothesis_gen") >= 2  # soft problems were retried before being accepted
+    issues = [
+        e.payload
+        for e in h.platform.of_type(names.REVIEW_FINDING)
+        if e.payload["issue"].startswith("The generator left this unresolved: ")
+    ]
+    assert any("limitations are required" in f["issue"] for f in issues)
+    assert any(f["hypothesis_id"] == "H1" for f in issues)
+    assert issues and all(
+        f["severity"] == "major" and f["category"] == "other" and f["kind"] == "fix" for f in issues
+    )
+    published_sets = _uploaded(h, names.HYPOTHESES)
+    assert published_sets and all(
+        isinstance(doc["hypotheses"][0]["limitations"], list) for _, doc in published_sets
+    )

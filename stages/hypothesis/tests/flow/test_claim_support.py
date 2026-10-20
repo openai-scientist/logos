@@ -7,7 +7,7 @@ from logos_engine import Decision
 
 from logos_hypothesis import names
 from logos_hypothesis.science import claim_support
-from tests.support import output_json, published
+from tests.support import output, output_json, published
 
 pytestmark = pytest.mark.slow
 
@@ -37,28 +37,36 @@ def _evidence_findings(h):
     ]
 
 
-async def test_an_unrelated_card_is_a_blocking_finding_and_partial_a_note(make, monkeypatch):
+async def test_an_unrelated_card_is_a_major_finding_and_partial_a_note(make, monkeypatch):
     calls: list = []
     first: dict = {}
 
-    def choice(key):  # only the very first pair is unrelated; a revision then passes
+    def choice(key):  # only the very first pair is unrelated
         first.setdefault("key", key)
-        return "unrelated" if key == first["key"] and len(calls) == 1 else "partial"
+        return "unrelated" if key == first["key"] else "partial"
 
     h, run_id = await _run(make, monkeypatch, _fake(choice, calls=calls))
     _, hid, card_id = first["key"].split(":", 2)
     mine = _evidence_findings(h)
-    blocking = [f for f in mine if f["severity"] == "blocking"]
-    assert len(blocking) == 1 and blocking[0]["hypothesis_id"] == hid
-    assert card_id in blocking[0]["issue"] and blocking[0]["category"] == "evidence"
+    major = [f for f in mine if f["severity"] == "major"]
+    assert len(major) == 1 and major[0]["hypothesis_id"] == hid
+    assert card_id in major[0]["issue"] and major[0]["category"] == "evidence"
     assert [f for f in mine if f["severity"] == "minor"]
-    assert len(calls) > 1  # the blocking finding caused a revision, which was checked again
+    assert not [f for f in mine if f["severity"] == "blocking"]
+    assert len(calls) == 3  # not blocking: no revision, each hypothesis checked once
     record = output_json(h, run_id, "critique", "s08.claim_support.json")
     assert record["pairs"] and all(
         set(p) >= {"hypothesis_id", "card_id", "choice", "confidence", "source"}
         for p in record["pairs"]
     )
     assert all(k.startswith("support:") for _, _, qs in calls for k in qs)
+    # the label is recorded with each hypothesis, in the file and in the Markdown
+    doc = output_json(h, run_id, "critique", "s08.hypotheses.json")
+    labels = {x["id"]: x["evidence_support"] for x in doc["hypotheses"]}
+    assert labels[hid] == "partial" or labels[hid] == "conjectural"
+    assert set(labels.values()) <= {"supported", "partial", "conjectural", "unchecked"}
+    markdown = output(h, run_id, "critique", "s08.hypotheses.md").decode()
+    assert f"**Evidence support:** {labels[hid]}" in markdown
 
 
 async def test_supports_adds_no_finding(make, monkeypatch):

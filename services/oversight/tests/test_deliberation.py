@@ -50,9 +50,7 @@ def _hypothesis_request(**overrides):
 ACCEPT_13 = decision("accept", selection={"hypothesis_ids": ["H1", "H3"]})
 
 ON_H1 = FINDINGS_BLOCKED | {
-    "findings": [
-        FINDINGS_BLOCKED["findings"][0] | {"anchor": {"locator": "item:H1/statement"}}
-    ]
+    "findings": [FINDINGS_BLOCKED["findings"][0] | {"anchor": {"locator": "item:H1/statement"}}]
 }
 
 
@@ -201,6 +199,40 @@ async def test_accept_is_refused_when_the_whole_artifact_is_blocked():
     result, lead = await _run(req, [call("decide", **ACCEPT_13), call("decide", **stop)], artifacts)
     assert "blocking finding on the whole artifact" in lead.observations()[0]
     assert result.decision.action == "stop"
+
+
+NO_SEND_BACK = [{"action": "accept", "selection_key": "hypothesis_ids"}]
+
+
+async def test_accept_over_a_whole_artifact_block_needs_a_handoff_when_no_send_back_is_allowed():
+    req, artifacts = _blocked_request(FINDINGS_BLOCKED, allowed=NO_SEND_BACK)
+    bare = ACCEPT_13 | {"handoff": []}
+    risk = "Known risk F2 (leakage): the plan must split by source before tuning."
+    named = ACCEPT_13 | {"handoff": [risk]}
+    result, lead = await _run(req, [call("decide", **bare), call("decide", **named)], artifacts)
+    assert "name each open blocking finding id in `handoff`" in lead.observations()[0]
+    assert result.decision.action == "accept"
+    assert result.handoff == [risk]
+
+
+async def test_a_whole_artifact_block_is_checked_for_a_stage_without_a_selection_key():
+    content, review = blob({"summary": "no items"}), blob(FINDINGS_BLOCKED)
+    only_accept = [{"action": "accept"}]
+    req = request(
+        artifacts=[
+            ref("a1", content, schema="other.doc/v1", role="primary"),
+            ref("r1", review, schema="review.findings/v1", role="review"),
+        ],
+        allowed=only_accept,
+    )
+    risk = "Known risk F2 (leakage): the next stage must split by source before tuning."
+    bare = decision("accept") | {"handoff": []}
+    named = decision("accept") | {"handoff": [risk]}
+    result, lead = await _run(
+        req, [call("decide", **bare), call("decide", **named)], {"a1": content, "r1": review}
+    )
+    assert "name each open blocking finding id in `handoff`" in lead.observations()[0]
+    assert result.handoff == [risk]
 
 
 async def test_a_whole_artifact_finding_that_needs_evidence_does_not_refuse_accept():

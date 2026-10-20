@@ -81,7 +81,8 @@ class OpenAICompatibleLLM:
             "model": self.cfg.model,
             "messages": messages,
             "temperature": 0.2,
-            "stream": False,  # some providers stream unless told not to; this client parses one JSON reply
+            # Some providers stream unless told not to; this client parses one JSON reply.
+            "stream": False,
             **({"tools": tools, "tool_choice": "auto"} if tools else {}),
             **self.cfg.extra,
         }

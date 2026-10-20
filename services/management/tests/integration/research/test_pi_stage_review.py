@@ -456,24 +456,27 @@ async def test_a_critic_result_without_a_report_is_treated_as_unavailable(tmp_pa
         [{"point_id": "C9", "response": "accepted", "reason": "Wrong point"}],
     ],
 )
-async def test_a_pi_that_does_not_accept_every_serious_point_hands_over_even_in_auto(
+async def test_a_pi_that_does_not_accept_every_serious_point_still_decides_in_auto(
     tmp_path, responses
 ):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         outcome = await next_outcome(env, verdict="serious", points=[serious_point()])
         await env.pi.respond(outcome, decided(outcome, ACCEPT_H1, critic_response=responses))
-        assert (await env.consultation(outcome)).status == "awaiting_researcher"
-        assert (await env.current())["status"] == "COMPLETED"
-        assert env.fakes["experiment_design"].requests == []
-        (event,) = await env.events("pi.recommendation")
-        assert event.payload["consultation_id"] == outcome.consultation_id
+        row = await env.consultation(outcome)
+        assert row.status == "applied"
+        assert len(env.fakes["experiment_design"].requests) == 1
+        assert await env.events("pi.recommendation") == []
+        # The points the PI did not accept travel as known risks, and the researcher is told.
+        assert row.result["handoff"][0].startswith("C1: ")
+        assert "known risk, Critic point not accepted by the PI" in row.result["handoff"][0]
         (attention,) = [
             e
             for e in await env.events("attention.required")
             if e.payload.get("reason") == "pi_overrides_critic"
         ]
         assert attention.payload["consultation_id"] == outcome.consultation_id
+        assert attention.payload["blocking"] is False
 
 
 async def test_a_pi_that_accepts_the_serious_points_decides_as_usual(tmp_path):

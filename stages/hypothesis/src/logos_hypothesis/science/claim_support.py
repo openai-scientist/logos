@@ -1,8 +1,10 @@
 """Claim-support check: does each evidence card a hypothesis cites support its claim?
 
 One ``decide`` call per hypothesis answers one question per cited card (at most ``MAX_CARDS``).
-An ``unrelated`` card is a blocking finding, a ``partial`` one a minor note, a ``supports`` one
-nothing. When no provider answers (source ``default``) the pair is a gap, never a finding. The
+An ``unrelated`` card is a major finding (never blocking: a hypothesis may stand as a
+conjecture), a ``partial`` one a minor note, a ``supports`` one nothing. ``support_labels`` turns
+the answers into one label per hypothesis, recorded with it (evidence support is a label, not a
+gate). When no provider answers (source ``default``) the pair is a gap, never a finding. The
 model's confidence is recorded but never used to decide (it is not calibrated).
 """
 
@@ -84,18 +86,18 @@ def apply(review: dict[str, Any], result: dict[str, Any]) -> list[str]:
             continue
         if p["choice"] == "supports":
             continue
-        blocking = p["choice"] == "unrelated"
+        unrelated = p["choice"] == "unrelated"
         review["findings"].append({
             "hypothesis_id": p["hypothesis_id"], "field": "evidence_refs",
-            "severity": "blocking" if blocking else "minor", "category": "evidence", "kind": "fix",
+            "severity": "major" if unrelated else "minor", "category": "evidence", "kind": "fix",
             "issue": f"Card {p['card_id']} "
             + (
                 "does not support the claim of the hypothesis."
-                if blocking
+                if unrelated
                 else "supports the claim only in part."
             ),
-            "suggestion": "Cite a card that supports the claim, or change the claim to what the "
-            "card shows." if blocking else None,
+            "suggestion": "Cite a card that backs the claim, or keep the hypothesis as a "
+            "conjecture and say so." if unrelated else None,
         })  # fmt: skip
     if any(f["severity"] == "blocking" for f in review["findings"]):
         review["passed"] = False
@@ -104,3 +106,23 @@ def apply(review: dict[str, Any], result: dict[str, Any]) -> list[str]:
         if defaulted
         else []
     )
+
+
+def support_labels(result: dict[str, Any], hypotheses: list[dict[str, Any]]) -> dict[str, str]:
+    """One label per hypothesis from the answered pairs: ``supported`` (a card supports it),
+    ``partial`` (a card backs part, none fully), ``conjectural`` (every answered card is
+    unrelated) or ``unchecked`` (no answered pair: no cards checked, or only default answers)."""
+    choices: dict[str, set[str]] = {str(h["id"]): set() for h in hypotheses}
+    for p in result["pairs"]:
+        if p["source"] != "default" and str(p["hypothesis_id"]) in choices:
+            choices[str(p["hypothesis_id"])].add(p["choice"])
+    return {
+        hid: "supported"
+        if "supports" in got
+        else "partial"
+        if "partial" in got
+        else "conjectural"
+        if got
+        else "unchecked"
+        for hid, got in choices.items()
+    }

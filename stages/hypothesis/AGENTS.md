@@ -46,20 +46,24 @@ Platform. Do not rebuild them here. The engine reports tokens by role (`ctx.usag
 
 ## Commands
 
-Run from the `logos` workspace root. Use the venv python: `uv run` would re-lock the shared
-`uv.lock`. Tests work offline. Use a focused test after each edit and the full set once at the end.
+Run from the `logos` workspace root. Tests work offline. Use a focused test after each edit and the
+full set once at the end.
 
 ```bash
-.venv/Scripts/python -m pytest stages/hypothesis/tests/flow -q      # engine flow
-.venv/Scripts/python -m pytest stages/hypothesis/tests -q -n 4      # all
-cd stages/hypothesis && ../../.venv/Scripts/python -m ruff check src tests
-.venv/Scripts/lint-imports
+uv run --package logos-hypothesis pytest stages/hypothesis/tests/flow -q        # engine flow
+uv run --package logos-hypothesis pytest stages/hypothesis/tests -q -n 4 -m "not live"  # all
+uv run ruff check stages/hypothesis && uv run ruff format --check stages/hypothesis
+uv run lint-imports
 ```
 
 ## Change rules
 
 * New science output fields need a check in `pipeline/contracts.py` and an update to the prompt in
-  `prompts/stages.yaml`.
+  `prompts/stages.yaml`. Use `Findings.error` only for traceability (shape, ids, evidence refs,
+  enums); content rules use `soft_error`/`expect`: retried, accepted on the last attempt and
+  surfaced as a major "left unresolved" review finding.
+* Literature support is a label (`evidence_support`), never a gate: an unrelated card is a major
+  finding, not blocking.
 * A new step: see "Add a step" in the README.
 * New knobs are fields of `HypothesisSettings` in `settings.py`, with a default. The Platform
   sends them per run (admin API `/api/v1/admin/engines/hypothesis/settings`); steps read

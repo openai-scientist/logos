@@ -19,6 +19,9 @@ How to change this repo safely. `README.md` says what the service does.
   without a named known risk, an answer to every serious Critic point, every researcher
   directive cited, obligations named in the close report) is enforced in code, and a violation returns to
   the agent as an observation.
+- The PI never ends a run: stage outcomes offer no `stop`. When no send-back is allowed and
+  blocking findings are open, accept with one `handoff` line per open finding (enforced in
+  `guards.py`; management `pi/apply.py` escalates otherwise).
 - Never store, log or return model keys. `ConsultationRequest.redacted()` is what is stored.
   Trace summaries are one line and never contain artifact content.
 - Wire models come from `logos_contract` (`packages/contract`, models in `logos_contract.pi`).

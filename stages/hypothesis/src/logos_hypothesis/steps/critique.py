@@ -74,14 +74,16 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
 
         review = await ws.call(ws.stage_context(Step.HYPOTHESIS_GEN), hypothesis_gen.review)
         support_gaps: list[str] = []
+        support: dict[str, Any] = {"pairs": []}
         if ctx.settings.claim_support_check and not review.get("error"):
             sctx = ws.stage_context(Step.HYPOTHESIS_GEN)
-            result = await claim_support.check(
+            support = await claim_support.check(
                 ctx, ws.art.read_json(8, "hypotheses.json")["hypotheses"], load_cards(sctx)
             )
-            ws.art.write_json(8, claim_support.FILE, result)
-            support_gaps = claim_support.apply(review, result)
+            ws.art.write_json(8, claim_support.FILE, support)
+            support_gaps = claim_support.apply(review, support)
             ws.art.write_json(8, "review.json", review)
+        _label_support(ws, support)
         draft_id = await _publish_review(ctx, ws, review, before, state.get("draft_id"))
         for finding in review["findings"]:
             ctx.emit(
@@ -116,6 +118,16 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
             review_complete=bool(review["passed"]) and not error,
             gaps=gaps,
         )
+
+
+def _label_support(ws: Workspace, support: dict[str, Any]) -> None:
+    """Record each hypothesis' evidence-support label in the set (json and Markdown)."""
+    doc = ws.art.read_json(8, "hypotheses.json")
+    labels = claim_support.support_labels(support, doc["hypotheses"])
+    for h in doc["hypotheses"]:
+        h["evidence_support"] = labels[str(h["id"])]
+    ws.art.write_json(8, "hypotheses.json", doc)
+    ws.art.write_text(8, "hypotheses.md", render_hypotheses_markdown(doc))
 
 
 async def _publish_review(

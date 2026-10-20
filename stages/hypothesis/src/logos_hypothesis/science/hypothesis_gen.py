@@ -64,6 +64,9 @@ logger = logging.getLogger(__name__)
 
 STAGE = 8
 
+#: Marks the invented-number message; the review lists those through ``code_findings`` instead.
+_NUMBERS_MARK = "do not appear in the cards, the synthesis or the research constraints"
+
 
 def normalise_hypotheses(data: dict[str, Any]) -> None:
     """Canonicalise prediction spellings and equivalence margins in place before validation."""
@@ -86,6 +89,7 @@ def render_hypotheses_markdown(doc: dict[str, Any]) -> str:
         lines += [f"## {h['id']}: {h['statement']}", ""]
         rows = (
             ("Gap", h["gap_id"]),
+            ("Evidence support", h.get("evidence_support")),
             ("Evidence", ", ".join(h["evidence_refs"])),
             ("Exposure", h.get("exposure")),
             ("Outcome", h["outcome"]),
@@ -338,14 +342,18 @@ def check_merge(
 ) -> Findings:
     """The final set's size, its sources, the rule that a candidate with a fatal objection
     standing is used only when the set cannot be filled from cleared ones, merges that keep
-    each source's claim, and a reason for every cleared candidate left out."""
+    each source's claim, and a reason for every cleared candidate left out.
+
+    Only ``from`` naming known candidates is hard (traceability). The rest is soft: on the last
+    attempt it is accepted and recorded, and it never ends the run (R1, live run 10)."""
     f = Findings()
     items = data.get("hypotheses") if isinstance(data, dict) else None
     if not isinstance(items, list):
         return f  # check_hypotheses reports the missing list
     low = max(MIN_HYPOTHESES, min(minimum, len(candidates)))
-    f.require(
-        low <= len(items) <= maximum,
+    f.require(bool(items), "write at least one hypothesis")
+    f.expect(
+        low <= len(items) <= maximum or not items,
         f"write between {low} and {maximum} hypotheses (every candidate that survived, merged "
         f"where two say the same thing); got {len(items)}",
     )
@@ -364,21 +372,35 @@ def check_merge(
             continue
         used |= set(sources)
         for problem in _merge_problems(tag, h, sources, candidates):
-            f.error(problem)
+            f.soft_error(problem)
         if any(candidates[x].fatal for x in sources):
             contested.append(str(h.get("id") or i))
         else:
             clean += 1
     if contested and clean >= minimum:
-        f.error(
+        f.soft_error(
             f"hypotheses {contested} build on candidates whose fatal objection stands, while "
             f"{clean} are built from cleared ones; leave them out"
         )
-    if f.ok:
+    if not f.errors:
         unused = {c.id for c in candidates.values() if not c.fatal and c.id not in used}
         for problem in _not_used_problems(data, items, unused, maximum, candidates, lead_directed):
-            f.error(problem)
+            f.soft_error(problem)
     return f
+
+
+def _valid_chosen_values(value: Any) -> list[dict[str, Any]]:
+    """The well-formed ``{field, value, why}`` entries of ``chosen_values``; others are dropped."""
+    if not isinstance(value, list):
+        return []
+    return [
+        c
+        for c in value
+        if isinstance(c, dict)
+        and _text(c.get("field"))
+        and _text(str(c.get("value", "")))
+        and len(str(c.get("why") or "").split()) >= 4
+    ]
 
 
 def _annotate(hypotheses: list[dict[str, Any]], candidates: dict[str, Candidate]) -> None:
@@ -440,9 +462,18 @@ def drop_redundant_not_used(data: Any, candidates: dict[str, Candidate]) -> None
 
 
 def _not_used(data: dict[str, Any], candidates: dict[str, Candidate]) -> list[dict[str, Any]]:
-    """Candidates with no fatal objection standing that the set leaves out, with the reason."""
+    """Candidates with no fatal objection standing that the set leaves out, with the reason.
+    An entry the last attempt left invalid (a warning by then) is dropped."""
+    ids = {str(h.get("id")) for h in data["hypotheses"]}
     out = []
     for entry in data.get("not_used") or []:
+        if not (
+            isinstance(entry, dict)
+            and entry.get("candidate") in candidates
+            and entry.get("reason") in NOT_USED_REASONS
+            and (entry["reason"] != "duplicate" or str(entry.get("of")) in ids)
+        ):
+            continue
         c = candidates[entry["candidate"]]
         out.append(
             {
@@ -591,32 +622,30 @@ async def generate(ctx: StageContext) -> list[str]:
         written_text(synthesis), written_text(cards), ctx.topic, " ".join(ctx.constraints),
         ctx.feedback, " ".join(sorted(valid_refs | valid_gaps | valid_tensions)),
     ])  # fmt: skip
-    tries = 0
 
     def validate(data: dict[str, Any]) -> Findings:
-        nonlocal tries
-        tries += 1
         normalise_hypotheses(data)
         drop_redundant_not_used(data, candidates)
         f = check_hypotheses(data, valid_gaps, valid_refs, valid_tensions)
         # An invented number is repaired in the repair rounds; if the last attempt still has one,
         # it passes as a warning and the review raises a blocking finding (R1: no crashed run).
+        # That finding is the record, so the number is not listed again as "left unresolved".
         items = data.get("hypotheses") if isinstance(data, dict) else None
         for hid, bad in (
             hypothesis_unsupported_numbers(items, number_source) if isinstance(items, list) else {}
         ).items():
-            message = (
-                f"hypothesis {hid}: {bad['numbers']} in {bad['field']} do not appear in the "
-                "cards, the synthesis or the research constraints; remove them, or declare a "
-                "number you chose yourself in chosen_values with field, value and why"
+            f.soft_error(
+                f"hypothesis {hid}: {bad['numbers']} in {bad['field']} {_NUMBERS_MARK}; remove "
+                "them, or declare a number you chose yourself in chosen_values with field, "
+                "value and why"
             )
-            if tries <= settings.stage_max_retries:
-                f.error(message)
-            else:
-                f.warn(message)
         f.extend(
             check_merge(
-                data, candidates, settings.min_hypotheses, settings.max_hypotheses, lead_directed
+                data,
+                candidates,
+                settings.min_hypotheses,
+                settings.max_hypotheses,
+                lead_directed,
             )
         )
         if owed:
@@ -629,6 +658,18 @@ async def generate(ctx: StageContext) -> list[str]:
     data, soft = await request_json(ctx, prompt, label="hypothesis_gen", validate=validate)
     hypotheses = data["hypotheses"]
     for h in hypotheses:
+        # A soft rule may have been accepted on the last attempt: make the fields safe to use.
+        for key in ("outcome", "rationale", "novelty"):
+            if not isinstance(h.get(key), str):
+                h[key] = ""
+        if not isinstance(h.get("gap_id"), str):
+            h["gap_id"] = ""  # an unknown gap_id stays as written; the review records it
+        limits = h.get("limitations")
+        h["limitations"] = (
+            limits if isinstance(limits, list) else [limits] if isinstance(limits, str) else []
+        )
+        if "chosen_values" in h:
+            h["chosen_values"] = _valid_chosen_values(h["chosen_values"])
         h["tension_ids"] = [t for t in h.get("tension_ids") or [] if t in valid_tensions]
         h.pop("reoriented", None)  # a check aid; merge_note says which sign was flipped
         if len(set(h["from"])) < 2:
@@ -638,6 +679,8 @@ async def generate(ctx: StageContext) -> list[str]:
     _annotate(hypotheses, candidates)
     unsupported = hypothesis_unsupported_numbers(hypotheses, number_source)
     ctx.artifacts.write_json(STAGE, "unsupported_numbers.json", unsupported)
+    # Soft problems the last attempt left; the review turns each into a finding.
+    ctx.artifacts.write_json(STAGE, "unresolved.json", [m for m in soft if _NUMBERS_MARK not in m])
     settled = {t for h in hypotheses for t in h["tension_ids"]}
     doc = {
         "schema_version": 1,
@@ -823,6 +866,22 @@ def may_wait(finding: dict[str, Any]) -> bool:
         and finding["category"] in LATER_CATEGORIES
         and finding["field"] not in NEVER_LATER_FIELDS
     )
+
+
+def unresolved_findings(doc: dict[str, Any], problems: list[str]) -> list[dict[str, Any]]:
+    """One major finding per soft problem the generator left: on the hypothesis the message
+    names, else on the whole set (``hypothesis_id`` None)."""
+    ids = {str(h["id"]) for h in doc["hypotheses"]}
+    out: list[dict[str, Any]] = []
+    for problem in problems:
+        named = re.match(r"hypothesis (\S+?):", problem)
+        hid = named.group(1) if named and named.group(1) in ids else None
+        out.append({
+            "hypothesis_id": hid, "field": "statement" if hid else "hypotheses",
+            "severity": "major", "category": "other", "kind": "fix",
+            "issue": f"The generator left this unresolved: {problem}", "suggestion": None,
+        })  # fmt: skip
+    return out
 
 
 def code_findings(
@@ -1078,6 +1137,10 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         )  # fmt: skip
         for item in data["findings"]:
             finding = {k: item.get(k) for k in FINDING_FIELDS}
+            # Evidence support is a label, not a gate: a card that does not back a claim is major
+            # at most (code findings of this category keep their severity).
+            if finding["category"] == "evidence" and finding["severity"] == "blocking":
+                finding["severity"] = "major"
             # Only protocol details wait for experiment design; missing evidence and design
             # flaws (leakage, baseline, control) cannot.
             if item.get("due", "now") == "later" and may_wait(finding):
@@ -1108,6 +1171,11 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         else {},
         novelty,
     )
+    # A soft problem the generator left is visible to the researcher (never blocking).
+    if ctx.artifacts.exists(STAGE, "unresolved.json"):
+        result["findings"] += unresolved_findings(
+            doc, ctx.artifacts.read_json(STAGE, "unresolved.json")
+        )
     # Hard rule: a hypothesis whose fatal objection still stands is never passed unremarked.
     blocked = {f["hypothesis_id"] for f in result["findings"] if f["severity"] == "blocking"}
     for h in doc["hypotheses"]:

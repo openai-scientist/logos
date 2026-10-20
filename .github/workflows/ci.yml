@@ -77,6 +77,10 @@ jobs:
         if: matrix.project == 'management'
         working-directory: services/management
         run: uv run alembic upgrade head
+      - name: Models match the migrations
+        if: matrix.project == 'management'
+        working-directory: services/management
+        run: uv run alembic check
       - name: Tests
         working-directory: ${{ matrix.dir }}
         run: uv run --package ${{ matrix.project }} pytest -q -n auto -p no:cacheprovider

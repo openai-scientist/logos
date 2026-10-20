@@ -301,8 +301,9 @@ class Workspace:
     def check(self, stage: Step, warnings: list[str] | tuple[str, ...] = ()) -> None:
         """The stage's output contract, on what the workspace holds now."""
         findings = validate_stage(stage, self.art)
-        self.warn(stage, [*warnings, *findings.warnings])
-        if not findings.ok:
+        # Soft problems never fail the stage; the generator already reported them (deduplicated).
+        self.warn(stage, list(dict.fromkeys([*warnings, *findings.warnings, *findings.soft])))
+        if findings.errors:
             raise StepError(CONTRACTS[stage].error_code, "; ".join(findings.errors[:8]))
 
     def warn(self, stage: Step | int, warnings: list[str] | tuple[str, ...]) -> None:

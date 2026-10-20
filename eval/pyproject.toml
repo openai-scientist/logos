@@ -13,6 +13,8 @@ dependencies = [
     "logos-contract",
     "logos-engine",
     "logos-hypothesis",
+    "logos-experiment-design",
+    "pyyaml>=6",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -33,4 +35,5 @@ addopts = "-ra"
 [tool.uv.sources]
 logos-contract = { workspace = true }
 logos-engine = { workspace = true }
+logos-experiment-design = { workspace = true }
 logos-hypothesis = { workspace = true }

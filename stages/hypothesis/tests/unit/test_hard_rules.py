@@ -46,11 +46,11 @@ def test_a_threshold_declared_as_chosen_passes() -> None:
 def test_a_malformed_chosen_value_is_rejected() -> None:
     bad = hypothesis(2, chosen_values=[{"field": "outcome", "value": "0.2"}])  # no 'why'
     result = check_hypotheses({"hypotheses": [hypothesis(1), bad]}, {"G1"}, {"card-p-1"})
-    assert any("chosen_values" in e for e in result.errors)
+    assert any("chosen_values" in e for e in result.soft) and not result.errors
     # A why under four words is refused here, as the contract's Quantity refuses it.
     short = hypothesis(2, chosen_values=[{"field": "outcome", "value": "0.2", "why": "too small"}])
     result = check_hypotheses({"hypotheses": [hypothesis(1), short]}, {"G1"}, {"card-p-1"})
-    assert any("four words" in e for e in result.errors)
+    assert any("four words" in e for e in result.soft) and not result.errors
 
 
 def test_falsification_criteria_need_an_observable_and_a_direction() -> None:

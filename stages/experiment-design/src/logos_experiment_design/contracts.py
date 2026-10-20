@@ -31,6 +31,9 @@ FINDING_CATEGORIES = (
     "statistics",
     "reproducibility",
     "evidence",
+    "benchmark_choice",
+    "metric_validity",
+    "selective_reporting",
     "other",
     "framing",
 )

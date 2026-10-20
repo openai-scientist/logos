@@ -1,0 +1,77 @@
+# Production stack of the engine services, deployed by Dokploy from images on Docker Hub.
+# The Platform (ai-research-platform-be) is deployed on its own and reaches these services over
+# the shared external network `capstone-net`; no port is published on the host.
+# Create the network once on the server: docker network create capstone-net
+# Environment: see deploy/.env.example.
+name: capstone-ai
+
+x-service: &service
+  restart: unless-stopped
+  pull_policy: always
+  init: true
+  networks:
+    - capstone-net
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  hypothesis:
+    <<: *service
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-hypothesis:${IMAGE_TAG:-latest}
+    mem_limit: ${HYPOTHESIS_MEMORY_LIMIT:-1g}
+    environment:
+      HYPOTHESIS_SERVICE_KEY: ${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}
+      HYPOTHESIS_PORT: "8000"
+      HYPOTHESIS_RUNS_ROOT: /app/project/runs
+    volumes:
+      - hypothesis_runs:/app/project/runs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  experiment-design:
+    <<: *service
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-experiment-design:${IMAGE_TAG:-latest}
+    mem_limit: ${EXPERIMENT_DESIGN_MEMORY_LIMIT:-1g}
+    environment:
+      EXPERIMENT_DESIGN_SERVICE_KEY: ${EXPERIMENT_DESIGN_SERVICE_KEY:?Set EXPERIMENT_DESIGN_SERVICE_KEY}
+      EXPERIMENT_DESIGN_PORT: "8000"
+      EXPERIMENT_DESIGN_RUNS_ROOT: /app/project/runs
+    volumes:
+      - experiment_design_runs:/app/project/runs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  oversight:
+    <<: *service
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-oversight:${IMAGE_TAG:-latest}
+    mem_limit: ${OVERSIGHT_MEMORY_LIMIT:-512m}
+    environment:
+      OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:?Set OVERSIGHT_SERVICE_KEY}
+      OVERSIGHT_HOST: 0.0.0.0
+      OVERSIGHT_PORT: "8003"
+      OVERSIGHT_STORE_DIR: /app/project/runs
+    volumes:
+      - oversight_runs:/app/project/runs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+networks:
+  capstone-net:
+    external: true
+
+volumes:
+  hypothesis_runs:
+  experiment_design_runs:
+  oversight_runs:

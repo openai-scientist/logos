@@ -51,7 +51,8 @@ async def request_json(
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """Ask for one JSON object; on a parse or contract failure ask the model to repair it.
 
-    Returns ``(data, warnings)``. At most ``stage_max_retries`` repair rounds are made; the
+    Returns ``(data, warnings)``; soft problems left on the last attempt are returned as warnings.
+    At most ``stage_max_retries`` repair rounds are made; the
     final failure raises :class:`StageFailure` ``LLM_OUTPUT_INVALID`` (nothing is fabricated).
     Provider errors propagate to the runner's bounded stage retry.
 
@@ -93,7 +94,15 @@ async def request_json(
                     outcome="accepted", response=response, problems=list(findings.warnings),
                 )  # fmt: skip
                 return data, tuple(findings.warnings)
-            problems = findings.errors
+            if not findings.errors and attempt + 1 == rounds:
+                # Only soft problems remain on the last attempt: accept the data, keep them visible.
+                warnings = (*findings.warnings, *findings.soft)
+                _log_call(
+                    ctx, label, attempt, prompt, sent, tokens, temperature, started, clock,
+                    outcome="accepted", response=response, problems=list(warnings),
+                )  # fmt: skip
+                return data, warnings
+            problems = [*findings.errors, *findings.soft]
         _log_call(
             ctx, label, attempt, prompt, sent, tokens, temperature, started, clock,
             outcome="rejected", response=response, problems=problems,

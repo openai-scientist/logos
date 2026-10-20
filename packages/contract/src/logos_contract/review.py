@@ -18,6 +18,9 @@ class FindingCategory(StrEnum):
     statistics = "statistics"
     reproducibility = "reproducibility"
     evidence = "evidence"
+    benchmark_choice = "benchmark_choice"
+    metric_validity = "metric_validity"
+    selective_reporting = "selective_reporting"
     other = "other"
 
 

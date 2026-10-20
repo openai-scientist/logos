@@ -14,3 +14,6 @@ Prespecify uncertainty, effect sizes, multiplicity and negative or inconclusive 
 
 ## Limitations and reproducibility
 Disclose resource shortfalls, assumptions and the procedure needed to reproduce the comparison.
+
+## Threats to validity
+For benchmark choice, data leakage, metric validity and selective reporting (post-hoc selection), state how the plan controls each and what risk remains. Report every prespecified analysis, including negative, inconclusive and failed runs.

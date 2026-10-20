@@ -129,3 +129,16 @@ def test_attached_dataset_without_splits_is_asked_for_them_not_accused_of_leakag
         resources["resources"][0] |= extra
         (finding,) = VALIDATORS["split_overlap"](index, resources)
         assert (finding.severity, finding.kind) == ("MINOR", "needs_evidence")
+
+
+def test_datasets_without_a_test_split_give_one_finding_on_the_whole_plan():
+    index, resources = scenario()
+    datasets = [
+        {"resource_id": f"d{n}", "kind": "dataset", "name": f"Set {n}", "origin": "hf_hub",
+         "splits": ["train"]}
+        for n in range(3)
+    ]  # fmt: skip
+    resources["resources"] = datasets
+    (finding,) = VALIDATORS["split_overlap"](index, resources)
+    assert finding.id == "split-test" and finding.anchor == ""
+    assert all(f"Set {n}" in finding.issue for n in range(3))

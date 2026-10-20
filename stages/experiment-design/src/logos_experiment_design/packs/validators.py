@@ -18,13 +18,14 @@ def _finding(
     suggestion: str,
     kind: Literal["fix", "needs_evidence"] = "fix",
     severity: Literal["MAJOR", "MINOR"] = "MAJOR",
+    anchor: str | None = None,
 ) -> Finding:
     return Finding(
         kind=kind,
         id=f"{rule}-{identifier}",
         severity=severity,
         category=category,
-        anchor=f"Experiment {identifier}",
+        anchor=f"Experiment {identifier}" if anchor is None else anchor,
         issue=issue,
         consequence="The declared design leaves a material validity or reproducibility gap.",
         suggestion=suggestion,
@@ -60,38 +61,45 @@ def equal_compute(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[
 
 
 def split_overlap(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
+    # Resources are not experiments: these findings anchor on the whole plan (anchor "").
     findings = []
+    no_test = []
     for position, resource in enumerate(resources.get("resources", [])):
         if resource.get("kind") != "dataset":
             continue
         splits = resource.get("splits") or []
+        name = resource.get("name") or str(position)
         if len(splits) != len(set(splits)):
             findings.append(
                 _finding(
                     "split",
                     str(position),
                     "leakage",
-                    "Split names overlap.",
+                    f"Split names of {name} overlap.",
                     "Declare distinct train/validation/test splits and verify "
                     "sample-level separation.",
+                    anchor="",
                 )
             )
         elif "test" not in splits:
-            # A missing test split is a question, not leakage: BEIR-style hub datasets keep their
-            # relevance judgments in a separate repo (live run 3, 2026-10-20), and a revision
-            # cannot add a split to a card.
-            findings.append(
-                _finding(
-                    "split",
-                    str(position),
-                    "leakage",
-                    "The dataset declares no test split.",
-                    "State the splits: which data the evaluation uses (a test split, separate "
-                    "relevance judgments or held-out data) and how it is kept apart from tuning.",
-                    "needs_evidence",
-                    "MINOR",
-                )
+            no_test.append(name)
+    if no_test:
+        # A missing test split is a question, not leakage: BEIR-style hub datasets keep their
+        # relevance judgments in a separate repo (live run 3, 2026-10-20), and a revision
+        # cannot add a split to a card. One finding for all of them (live run 9 had six).
+        findings.append(
+            _finding(
+                "split",
+                "test",
+                "leakage",
+                "These datasets declare no test split: " + ", ".join(no_test) + ".",
+                "State the splits: which data the evaluation uses (a test split, separate "
+                "relevance judgments or held-out data) and how it is kept apart from tuning.",
+                "needs_evidence",
+                "MINOR",
+                anchor="",
             )
+        )
     return findings
 
 

@@ -10,6 +10,7 @@ from logos_contract import (
     ConsultationResult,
     Escalation,
     FindingKind,
+    PIDecision,
 )
 from sqlalchemy import select
 
@@ -35,12 +36,16 @@ from management.research.orchestrator import (
 )
 from management.research.pi.authority import escalation_stops, run_mode
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
-from management.research.pi.obligations import apply_checks
+from management.research.pi.obligations import _point_text, apply_checks
 from management.research.pi.service import (
+    AUTO_FAILURE_RERUNS,
     add_note,
     critic_unavailable,
     emit_attention,
+    end_failed_run,
     fail_consultation,
+    failed_stage_runs,
+    info_attention,
     mark_overridden,
     request_consultation,
     result_cost,
@@ -153,7 +158,8 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
         chosen = (
             set(decision.selection.get(rule.selection_key) or []) if rule.selection_key else set()
         )
-        if whole:
+        # With no send-back left, the open findings travel as known risks in the handoff.
+        if whole and ("send_back" in allowed or not result.handoff):
             return Escalation(reason_code="integrity", message=whole)
         unaccepted = sorted(
             h for h in chosen & blocked.keys() if not _risk_stated(result.handoff, h, blocked[h])
@@ -223,14 +229,18 @@ async def settle_charter(
         )
 
 
-async def skip_charter(db, app_state, run, consultation) -> None:
+async def skip_charter(db, app_state, run, consultation, *, why=None) -> None:
     """Auto mode: the PI could not write a charter. Go on without one and start the first stage.
 
     The researcher may still write a charter later (`PUT .../pi/charter`).
     """
     run.charter_status = "skipped"
     failure = consultation.failure or {}
-    reason = f"The PI could not write the charter ({failure.get('code') or 'failed'}) after a retry"
+    reason = (
+        f"The PI could not write the charter ({why})"
+        if why
+        else f"The PI could not write the charter ({failure.get('code') or 'failed'}) after a retry"
+    )
     append_run_event(
         db,
         run,
@@ -281,6 +291,8 @@ async def apply_decision(
     common = {"actor": actor, "user_id": user_id, "consultation_id": cid, "reason": reason}
     if actor == "pi":
         common["decided_by"] = f"pi:{cid}"
+    elif actor == "system":
+        common["decided_by"] = f"auto-fallback:{cid}"
     if action == "charter":
         await settle_charter(
             db, app_state, run, decision.charter, author="pi", consultation_id=cid, reason=reason
@@ -352,8 +364,11 @@ def _hand_over(db, run, consultation, stage_run, result):
     )
 
 
-async def _failed_to_apply(db, run_id, consultation_id, stage_run_id, code, message) -> None:
-    """The decision could not be applied: nothing of it stays, and the researcher decides."""
+async def _failed_to_apply(
+    db, app_state, run_id, consultation_id, stage_run_id, code, message, *, fallback
+) -> None:
+    """The decision could not be applied: nothing of it stays. In auto the fallback decides
+    (once); otherwise, and when the fallback fails too, the researcher decides."""
     await db.rollback()
     run = await _relock(db, ResearchRun, run_id)
     consultation = await _relock(db, PiConsultation, consultation_id)
@@ -362,7 +377,19 @@ async def _failed_to_apply(db, run_id, consultation_id, stage_run_id, code, mess
     stage_run = (
         await db.get(StageRun, stage_run_id, populate_existing=True) if stage_run_id else None
     )
-    result = ConsultationResult.model_validate(consultation.result).model_copy(
+    stored = ConsultationResult.model_validate(consultation.result)
+    if run_mode(run) == "auto" and not fallback:
+        await _settle_by_fallback(
+            db,
+            app_state,
+            run,
+            consultation,
+            stage_run,
+            stored,
+            f"applying the PI decision failed: {message}",
+        )
+        return
+    result = stored.model_copy(
         update={
             "escalate": Escalation(
                 reason_code="cannot_decide",
@@ -381,6 +408,142 @@ async def _failed_to_apply(db, run_id, consultation_id, stage_run_id, code, mess
             "reason": "apply_failed",
             "code": code,
         },
+    )
+
+
+async def _open_blocking(db, app_state, stage_run) -> tuple[list, bool]:
+    """(blocking findings of the latest review, whether the review could not be read)."""
+    try:
+        review = await latest_review(db, app_state, stage_run)
+    except ReviewUnreadable:
+        return [], True
+    return [f for f in review.findings if f.severity == "blocking"] if review else [], False
+
+
+async def _fallback_accept(db, app_state, stage_run, reason) -> tuple[PIDecision, list[str]]:
+    """Accept what the engine published, minus the items the review blocks. Every open blocking
+    finding travels as a known risk in the handoff; the first line names why the fallback ran."""
+    findings, unreadable = await _open_blocking(db, app_state, stage_run)
+    blocked = {item for f in findings if (item := hypothesis_id(f.anchor.locator))}
+    offered = stage_run.config_snapshot.get("selection")
+    selection = {}
+    if offered:
+        valid = list(offered["valid_ids"])
+        selection = {offered["key"]: [i for i in valid if i not in blocked] or valid}
+    handoff = [f"Auto fallback accepted this stage: {reason}"]
+    handoff += [
+        f"{f.finding_id}: {f.issue[:300]} - known risk, handed over by the auto fallback"
+        for f in findings
+    ]
+    if unreadable:
+        handoff.append(
+            "The review findings could not be read - known risk, handed over by the auto fallback"
+        )
+    return PIDecision(action="accept", selection=selection), handoff
+
+
+async def _fallback_result(
+    db, app_state, consultation, stage_run, reason, original
+) -> ConsultationResult | None:
+    """The deterministic decision for a consultation that cannot be used. None: the stage failed
+    too often, so the run ends with its failure."""
+    kind = consultation.kind
+    handoff: list[str] = []
+    if kind == "failure":
+        if await failed_stage_runs(db, stage_run) > AUTO_FAILURE_RERUNS:
+            return None
+        decision = PIDecision(action="rerun")
+    elif kind == "stage_outcome":
+        decision, handoff = await _fallback_accept(db, app_state, stage_run, reason)
+    else:  # close: nothing to apply
+        decision = PIDecision(action="report")
+    rationale = f"auto fallback: {reason}"
+    if original is None:
+        return ConsultationResult(
+            consultation_id=str(consultation.id),
+            status="decided",
+            decision=decision,
+            rationale=rationale,
+            handoff=handoff,
+        )
+    # Keep what the PI said; only the decision and the handoff are the fallback's.
+    return original.model_copy(
+        update={
+            "decision": decision,
+            "rationale": f"{rationale}. The PI had decided: {original.rationale}".strip(),
+            "handoff": [*handoff, *original.handoff],
+        }
+    )
+
+
+async def _settle_by_fallback(
+    db, app_state, run, consultation, stage_run, original, reason
+) -> None:
+    """Auto mode: a PI result that hands over, or none at all. A bounded rule decides, the event
+    log and the notebook say so, and the run goes on. The consultation is `decided`."""
+    kind = consultation.kind
+    stage_key = stage_run.stage_key if stage_run else None
+    if kind == "charter":
+        await skip_charter(db, app_state, run, consultation, why=reason)
+        consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
+        return
+    result = await _fallback_result(db, app_state, consultation, stage_run, reason, original)
+    if result is None:
+        end_failed_run(db, run, stage_run, await failed_stage_runs(db, stage_run))
+        consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
+        return
+    add_note(
+        db,
+        run,
+        "observation",
+        f"Auto fallback at {kind}: {reason}",
+        "pi",
+        consultation_id=consultation.id,
+        stage_key=stage_key,
+    )
+    info_attention(
+        db,
+        run,
+        stage_run,
+        {
+            "consultation_id": str(consultation.id),
+            "kind": kind,
+            "reason": "auto_fallback",
+            "code": original.escalate.reason_code.value if original and original.escalate else None,
+            "detail": reason[:500],
+        },
+    )
+    if kind == "close":
+        consultation.result = _dump(result)
+        consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
+        return
+    await _apply_and_finish(
+        db,
+        app_state,
+        run,
+        consultation,
+        stage_run,
+        result,
+        actor="system",
+        reason=f"auto fallback: {reason}",
+        fallback=True,
+    )
+
+
+async def fallback_after_pi_failure(db, app_state, run, consultation, stage_run) -> None:
+    """Auto mode: the PI failed on this consultation again, so the fallback decides."""
+    if not await is_current(db, run, consultation, stage_run):
+        return
+    failure = consultation.failure or {}
+    consultation.status, consultation.resolved_at = "decided", None
+    await _settle_by_fallback(
+        db,
+        app_state,
+        run,
+        consultation,
+        stage_run,
+        None,
+        f"the PI could not answer ({failure.get('code') or 'failed'})",
     )
 
 
@@ -447,12 +610,20 @@ async def _record(db, run, consultation, stage_run, result):
     )
 
 
+def _unanswered_critic_points(consultation, result) -> list[dict]:
+    """The serious Critic points the PI left unanswered or rejected."""
+    critique = consultation.request.get("critique") or {}
+    accepted = {r.point_id for r in result.critic_response if r.response == "accepted"}
+    return [
+        p
+        for p in critique.get("points", [])
+        if p["severity"] == "serious" and p["point_id"] not in accepted
+    ]
+
+
 def _overrides_critic(consultation, result) -> bool:
     """The PI left a serious Critic point unanswered or rejected it: the researcher decides."""
-    critique = consultation.request.get("critique") or {}
-    serious = {p["point_id"] for p in critique.get("points", []) if p["severity"] == "serious"}
-    accepted = {r.point_id for r in result.critic_response if r.response == "accepted"}
-    return bool(serious - accepted)
+    return bool(_unanswered_critic_points(consultation, result))
 
 
 async def _apply_critic_report(db, app_state, run, consultation, stage_run, result) -> None:
@@ -534,7 +705,8 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
         consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
         return True
     overrides = _overrides_critic(consultation, result)
-    if consultation.authority != "pi" or stops or overrides:
+    auto = run_mode(run) == "auto"
+    if consultation.authority != "pi" or (not auto and (stops or overrides)):
         _hand_over(db, run, consultation, stage_run, result)
         if consultation.authority == "pi":
             await emit_attention(
@@ -549,6 +721,55 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
                 },
             )
         return True
+    if stops:
+        escalation = result.escalate
+        await _settle_by_fallback(
+            db,
+            app_state,
+            run,
+            consultation,
+            stage_run,
+            result,
+            f"{escalation.reason_code.value}: {escalation.message}",
+        )
+        return True
+    if overrides:
+        # The PI's own decision stands; the points it did not accept travel as known risks.
+        lines = [
+            f"{p['point_id']}: {_point_text(p)} - known risk, Critic point not accepted by the PI"
+            for p in _unanswered_critic_points(consultation, result)
+        ]
+        result = result.model_copy(update={"handoff": [*lines, *result.handoff]})
+        info_attention(
+            db,
+            run,
+            stage_run,
+            {
+                "consultation_id": str(consultation.id),
+                "kind": consultation.kind,
+                "reason": "pi_overrides_critic",
+            },
+        )
+    await _apply_and_finish(
+        db,
+        app_state,
+        run,
+        consultation,
+        stage_run,
+        result,
+        actor="pi",
+        reason=result.rationale or None,
+        fallback=False,
+    )
+    return True
+
+
+async def _apply_and_finish(
+    db, app_state, run, consultation, stage_run, result, *, actor, reason, fallback
+) -> None:
+    """Apply the decision of `result` and mark the consultation applied."""
+    run_id, consultation_id = run.id, consultation.id
+    stage_run_id = stage_run.id if stage_run else None
     # Keep what is recorded before a function that commits halfway can fail.
     consultation.result = _dump(result)
     await db.commit()
@@ -557,10 +778,10 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
     if stage_run_id:
         stage_run = await _relock(db, StageRun, stage_run_id)
     if consultation.status != "decided":
-        return True  # The researcher decided in the window.
+        return  # The researcher decided in the window.
     if not await is_current(db, run, consultation, stage_run):
         consultation.status, consultation.resolved_at = "stale", datetime.now(UTC)
-        return True
+        return
     try:
         decision_id = await apply_decision(
             db,
@@ -569,21 +790,38 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
             consultation,
             stage_run,
             result,
-            actor="pi",
+            actor=actor,
             user_id=None,
-            reason=result.rationale or None,
+            reason=reason,
         )
     except APIError as exc:
-        await _failed_to_apply(db, run_id, consultation_id, stage_run_id, exc.code, exc.message)
-        return True
+        await _failed_to_apply(
+            db,
+            app_state,
+            run_id,
+            consultation_id,
+            stage_run_id,
+            exc.code,
+            exc.message,
+            fallback=fallback,
+        )
+        return
     except Exception as exc:  # noqa: BLE001 - engine errors must not strand a decided row
         message = f"{type(exc).__name__}: {exc}"[:500]
-        await _failed_to_apply(db, run_id, consultation_id, stage_run_id, "apply_failed", message)
-        return True
+        await _failed_to_apply(
+            db,
+            app_state,
+            run_id,
+            consultation_id,
+            stage_run_id,
+            "apply_failed",
+            message,
+            fallback=fallback,
+        )
+        return
     consultation = await _relock(db, PiConsultation, consultation_id)
     consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
     consultation.applied_decision_id = decision_id
-    return True
 
 
 async def endorse(db, app_state, consultation_id: UUID, *, user_id, project_id, reason=None):
@@ -663,7 +901,14 @@ async def retry(db, app_state, consultation_id: UUID, *, project_id):
         consultation.status, consultation.resolved_at = "failed", datetime.now(UTC)
         consultation.failure = {"code": "pi_timeout", "message": "The PI did not answer in time"}
         await db.flush()
-    return await request_consultation(db, app_state, run, consultation.kind, stage_run=stage_run)
+    asked = await request_consultation(db, app_state, run, consultation.kind, stage_run=stage_run)
+    if asked is None:
+        raise APIError(
+            409,
+            "CONSULTATION_NOT_RETRYABLE",
+            "The stage failed too many times; the run ends with its failure report",
+        )
+    return asked
 
 
 async def put_charter(db, app_state, run, charter: Charter, *, reason=None):

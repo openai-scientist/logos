@@ -33,6 +33,12 @@ logger = logging.getLogger(__name__)
 STAGE_REVIEW_TIMEOUT = timedelta(minutes=20)
 #: Auto mode asks the PI for the charter this many times, then goes on without one.
 CHARTER_ATTEMPTS = 2
+#: Kinds that auto mode asks again after a failed consultation, then settles by the fallback.
+#: A charter has its own end: it is skipped.
+AUTO_SETTLED_KINDS = ("stage_outcome", "failure", "close")
+AUTO_RETRIED_KINDS = ("charter", *AUTO_SETTLED_KINDS)
+#: Auto mode reruns a failed stage this many times in one iteration. The next failure ends the run.
+AUTO_FAILURE_RERUNS = 2
 #: The wait before the retry. The sweep runs the retry, so it starts within one sweep interval.
 CHARTER_RETRY_DELAY = timedelta(seconds=30)
 
@@ -66,6 +72,56 @@ def add_note(db, run, kind, text, actor, *, consultation_id=None, stage_key=None
     )
     db.add(note)
     return note
+
+
+def info_attention(db, run, stage_run, payload) -> None:
+    """Auto mode: tell the researcher without waiting. No gate and no notification."""
+    append_run_event(
+        db,
+        run,
+        stage_run,
+        "attention.required",
+        {"stage_run_id": str(stage_run.id) if stage_run else None, "gate_id": None}
+        | payload
+        | {"blocking": False},
+    )
+
+
+async def failed_stage_runs(db, stage_run) -> int:
+    """Failed stage runs of this stage in its iteration: the first failure and every rerun."""
+    await db.flush()
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(StageRun)
+            .where(
+                StageRun.research_run_id == stage_run.research_run_id,
+                StageRun.stage_key == stage_run.stage_key,
+                StageRun.iteration == stage_run.iteration,
+                StageRun.status == "FAILED",
+            )
+        )
+        or 0
+    )
+
+
+def end_failed_run(db, run, stage_run, failed: int) -> str:
+    """Auto mode: the stage failed too often. The run stays failed with its failure report.
+
+    This is the run ending, not the PI stopping it. Returns the reason that was recorded.
+    """
+    reason = f"stage failed {failed} times; the run ends with its failure report"
+    append_run_event(
+        db,
+        run,
+        stage_run,
+        "decision.recorded",
+        {"action": "end", "policy": "auto_failure_bound", "failed_runs": failed, "reason": reason},
+        actor="system",
+    )
+    add_note(db, run, "observation", reason, "pi", stage_key=stage_run.stage_key)
+    info_attention(db, run, stage_run, {"kind": "failure", "reason": "failure_bound"})
+    return reason
 
 
 async def emit_attention(db, run, stage_run, payload) -> None:
@@ -116,15 +172,23 @@ async def pi_models(db, app_state, kind, models) -> PIModels:
     return PIModels(lead=models.review, critic=critic)
 
 
-async def request_consultation(db, app_state, run, kind, *, stage_run=None) -> PiConsultation:
+async def request_consultation(
+    db, app_state, run, kind, *, stage_run=None
+) -> PiConsultation | None:
     """Queue a question for the PI in the caller's transaction; `flush_consultations` sends it.
 
     One consultation stays open per (stage run, kind). The researcher is told at once
-    when the point is theirs; the PI's recommendation follows.
+    when the point is theirs; the PI's recommendation follows. Returns None when auto mode has
+    rerun the failed stage often enough: nothing is asked and the run ends with its failure.
     """
     existing = await open_consultation(db, run, kind, stage_run)
     if existing is not None:
         return existing
+    if kind == "failure" and stage_run is not None and run_mode(run) == "auto":
+        failed = await failed_stage_runs(db, stage_run)
+        if failed > AUTO_FAILURE_RERUNS:
+            end_failed_run(db, run, stage_run, failed)
+            return None
     config = stage_config(app_state, run, stage_run.stage_key) if stage_run else None
     authority = authority_for(run, kind, config)
     consultation_id = uuid4()
@@ -189,20 +253,28 @@ async def flush_consultations(db, app_state, run_id, *, answer_gates=True) -> No
         await answer_review_gates_safely(app_state, run_id)
 
 
+def _late_filter(cutoff):
+    """Asked long ago, no result. A Critic in any mode; any other kind in auto, where no human
+    would retry it."""
+    return (
+        PiConsultation.status.in_(("queued", "sent")),
+        PiConsultation.created_at < cutoff,
+        (PiConsultation.kind == "stage_review") | (ResearchRun.interaction_mode == "auto"),
+    )
+
+
 async def expire_stage_reviews(db, app_state, run_id) -> None:
-    """A Critic that never answers must not hold the stage: go on without its report.
+    """A Critic that never answers must not hold the stage: go on without its report. In auto,
+    a PI that never answers a consultation counts as failed, so it is asked again or settled.
 
     Each row commits on its own. A row that fails is logged and left for the next sweep.
     """
     cutoff = datetime.now(UTC) - STAGE_REVIEW_TIMEOUT
     ids = list(
         await db.scalars(
-            select(PiConsultation.id).where(
-                PiConsultation.research_run_id == run_id,
-                PiConsultation.kind == "stage_review",
-                PiConsultation.status.in_(("queued", "sent")),
-                PiConsultation.created_at < cutoff,
-            )
+            select(PiConsultation.id)
+            .join(ResearchRun, ResearchRun.id == PiConsultation.research_run_id)
+            .where(PiConsultation.research_run_id == run_id, *_late_filter(cutoff))
         )
     )
     for consultation_id in ids:
@@ -214,30 +286,33 @@ async def expire_stage_reviews(db, app_state, run_id) -> None:
                 .execution_options(populate_existing=True)
             )
             if row.status in {"queued", "sent"} and row.result is None:
+                critic = row.kind == "stage_review"
                 await fail_consultation(
                     db,
                     row,
-                    "critic_timeout",
-                    "The Critic did not answer in time",
+                    "critic_timeout" if critic else "pi_timeout",
+                    "The Critic did not answer in time"
+                    if critic
+                    else "The PI did not answer in time",
                     app_state=app_state,
                 )
             await db.commit()
         except Exception:  # noqa: BLE001 - one bad row must not block the others
-            logger.exception("Expiring stage review %s failed", consultation_id)
+            logger.exception("Expiring consultation %s failed", consultation_id)
             await db.rollback()
 
 
 async def sweep(app_state) -> None:
-    """Recover what no event triggers: a Critic that never answered, and a review gate whose
-    background answer was lost (for example, a restart between the engine event and the task)."""
+    """Recover what no event triggers: a consultation that never answered, a failed one to ask
+    again (auto), a review gate whose background answer was lost (for example, a restart between
+    the engine event and the task), a stage whose engine could not be reached, and an engine run
+    that an engine restart left paused."""
     cutoff = datetime.now(UTC) - STAGE_REVIEW_TIMEOUT
     async with app_state.session_factory() as db:
         late = await db.scalars(
-            select(PiConsultation.research_run_id).where(
-                PiConsultation.kind == "stage_review",
-                PiConsultation.status.in_(("queued", "sent")),
-                PiConsultation.created_at < cutoff,
-            )
+            select(PiConsultation.research_run_id)
+            .join(ResearchRun, ResearchRun.id == PiConsultation.research_run_id)
+            .where(*_late_filter(cutoff))
         )
         gated = await db.execute(
             select(StageRun.research_run_id, StageRun.open_gate).where(StageRun.status == "RUNNING")
@@ -251,7 +326,14 @@ async def sweep(app_state) -> None:
                 await flush_consultations(db, app_state, run_id)
         except Exception:  # noqa: BLE001 - one run must not stop the sweep of the others
             logger.exception("PI sweep failed for run %s", run_id)
-    await retry_failed_charters(app_state)
+    await retry_failed_consultations(app_state)
+    from management.research.orchestrator import (  # noqa: PLC0415
+        restart_unreached_stages,
+        resume_interrupted_runs,
+    )
+
+    await restart_unreached_stages(app_state)
+    await resume_interrupted_runs(app_state)
 
 
 async def sweep_forever(app_state, interval: float = 60.0) -> None:
@@ -323,7 +405,8 @@ async def _send(db, app_state, client, rows) -> None:
 
 
 async def fail_consultation(db, consultation, code, message, *, app_state=None) -> None:
-    """The PI cannot decide: the researcher does, and may retry.
+    """The PI cannot decide: the researcher does, and may retry. In auto nobody waits: the
+    consultation is asked again once, then the fallback decides.
 
     A failed `stage_review` is no one's decision: the PI is asked about the outcome without it.
     """
@@ -344,10 +427,17 @@ async def fail_consultation(db, consultation, code, message, *, app_state=None) 
         return
     if _auto_charter_pending(run, consultation):
         # Nobody answers in auto: the first failure is retried by the sweep, the second is skipped.
-        if await _charter_failures(db, run.id) >= CHARTER_ATTEMPTS:
+        if await _failures(db, run.id, "charter", None) >= CHARTER_ATTEMPTS:
             from management.research.pi.apply import skip_charter  # noqa: PLC0415
 
             await skip_charter(db, app_state, run, consultation)
+        return
+    if consultation.kind in AUTO_SETTLED_KINDS and run_mode(run) == "auto":
+        failures = await _failures(db, run.id, consultation.kind, consultation.stage_run_id)
+        if failures >= CHARTER_ATTEMPTS:
+            from management.research.pi.apply import fallback_after_pi_failure  # noqa: PLC0415
+
+            await fallback_after_pi_failure(db, app_state, run, consultation, stage_run)
         return
     await emit_attention(
         db,
@@ -371,7 +461,7 @@ def _auto_charter_pending(run, consultation) -> bool:
     )
 
 
-async def _charter_failures(db, run_id) -> int:
+async def _failures(db, run_id, kind, stage_run_id) -> int:
     await db.flush()
     return (
         await db.scalar(
@@ -379,7 +469,10 @@ async def _charter_failures(db, run_id) -> int:
             .select_from(PiConsultation)
             .where(
                 PiConsultation.research_run_id == run_id,
-                PiConsultation.kind == "charter",
+                PiConsultation.kind == kind,
+                PiConsultation.stage_run_id.is_(None)
+                if stage_run_id is None
+                else PiConsultation.stage_run_id == stage_run_id,
                 PiConsultation.status == "failed",
             )
         )
@@ -387,9 +480,9 @@ async def _charter_failures(db, run_id) -> int:
     )
 
 
-async def retry_failed_charters(app_state) -> None:
-    """Auto mode: ask again once, `CHARTER_RETRY_DELAY` after the first charter failure."""
-    from management.research.pi.apply import retry  # noqa: PLC0415
+async def retry_failed_consultations(app_state) -> None:
+    """Auto mode: ask again once, `CHARTER_RETRY_DELAY` after the first failure."""
+    from management.research.pi.apply import is_current, retry  # noqa: PLC0415
 
     cutoff = datetime.now(UTC) - CHARTER_RETRY_DELAY
     async with app_state.session_factory() as db:
@@ -398,10 +491,9 @@ async def retry_failed_charters(app_state) -> None:
                 select(PiConsultation.id, PiConsultation.research_run_id, ResearchRun.project_id)
                 .join(ResearchRun, ResearchRun.id == PiConsultation.research_run_id)
                 .where(
-                    PiConsultation.kind == "charter",
+                    PiConsultation.kind.in_(AUTO_RETRIED_KINDS),
                     PiConsultation.status == "failed",
                     PiConsultation.resolved_at < cutoff,
-                    ResearchRun.charter_status == "pending",
                     ResearchRun.interaction_mode == "auto",
                 )
             )
@@ -412,15 +504,20 @@ async def retry_failed_charters(app_state) -> None:
                 app_state.notification_hub.bind(db)
                 app_state.run_event_hub.bind(db)
                 run = await db.get(ResearchRun, run_id)
+                consultation = await db.get(PiConsultation, consultation_id)
+                kind, stage_run_id = consultation.kind, consultation.stage_run_id
+                stage_run = await db.get(StageRun, stage_run_id) if stage_run_id else None
                 if (
-                    await _charter_failures(db, run_id) != 1
-                    or await open_consultation(db, run, "charter", None) is not None
+                    (kind == "charter" and run.charter_status != "pending")
+                    or await _failures(db, run_id, kind, stage_run_id) != 1
+                    or await open_consultation(db, run, kind, stage_run) is not None
+                    or not await is_current(db, run, consultation, stage_run)
                 ):
-                    continue  # already retried, or a retry is in flight
+                    continue  # already retried, a retry is in flight, or nothing is left to ask
                 await retry(db, app_state, consultation_id, project_id=project_id)
                 await flush_consultations(db, app_state, run_id)
         except Exception:  # noqa: BLE001 - one run must not stop the others
-            logger.exception("Charter retry failed for run %s", run_id)
+            logger.exception("Consultation retry failed for run %s", run_id)
 
 
 async def critic_unavailable(db, app_state, run, stage_run, reason) -> None:

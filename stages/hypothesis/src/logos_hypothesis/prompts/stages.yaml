@@ -471,7 +471,9 @@ stages:
       3. FEASIBLE: testable within the stated research constraints.
       4. FALSIFIABLE: with clear failure conditions that would reject the hypothesis.
       5. EVIDENCE-LED: a hypothesis challenges conventional wisdom only when the cited cards give
-         a reason to; never invent a counter-intuitive claim for its own sake.
+         a reason to; never invent a counter-intuitive claim for its own sake. A hypothesis whose
+         cards do not back its direction is allowed when its rationale says it is a conjecture;
+         never cite a card that does not bear on the claim.
       You synthesise several expert perspectives into a decisive final set; the best synthesis
       takes the strongest element of each view rather than a compromise, and it preserves genuine
       disagreement.
@@ -818,12 +820,13 @@ sub_prompts:
       "reproducibility", "statistics" or "other". A leakage, baseline or control flaw is "now". A
       problem with the evidence, with the falsification criterion or with the novelty claim is
       always "now": the code does not let it wait.
-      A card a hypothesis cites in "evidence_refs" must support the claim it is cited for. A
-      card that does not bear on the claim is a blocking "evidence" finding.
-      The code also adds blocking findings itself: a number that is in no card, synthesis or
-      constraint, a hypothesis that the novelty report marks "tested" (a paper already tests
-      it), and a cited card that a separate check finds unrelated to the claim. You do not need
-      to repeat them.
+      A card a hypothesis cites in "evidence_refs" should back the claim it is cited for. A card
+      that does not bear on the claim is a "major" "evidence" finding, never "blocking": a
+      hypothesis may stand as a conjecture, and its evidence support is recorded as a label.
+      The code also adds findings itself: a blocking one for a number that is in no card,
+      synthesis or constraint, and for a hypothesis that the novelty report marks "tested" (a
+      paper already tests it), and a major one for a cited card that a separate check finds
+      unrelated to the claim. You do not need to repeat them.
       Previous round: when the section below is not "none", this set is a revision after the
       researcher's comments. Do not move the target. For every previous finding with severity
       "blocking", return a resolution in "resolutions": {"finding_id": the previous id,

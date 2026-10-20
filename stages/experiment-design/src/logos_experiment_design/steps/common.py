@@ -22,6 +22,7 @@ from logos_experiment_design.workflow.plan_rules import (
     changed_rules,
     unanswered_rule_changes,
     unapproved_resources,
+    uncovered_validity_lenses,
     unmatched_numbers,
 )
 from logos_experiment_design.workspace import Run
@@ -319,6 +320,20 @@ def _plan_rule_findings(
             "The revision changed or moved decision-rule sections that no objection asked to "
             "change: " + ", ".join(rules[:5]) + ".",
             "Restore the frozen rule, or answer an objection that names it.",
+        )
+        finding.severity = "MINOR"
+        findings.append(finding)
+    if lenses := uncovered_validity_lenses(plan):
+        # MINOR: coverage is disclosure, not correctness; the finding makes the gap visible.
+        finding = _code_finding(
+            "validity-1",
+            "other",
+            "Threats to validity",
+            "The plan's Threats to validity section is missing or does not cover: "
+            + ", ".join(lenses)
+            + ".",
+            "Add a ## Threats to validity section with one short paragraph per lens: how the "
+            "plan controls the threat and what risk remains.",
         )
         finding.severity = "MINOR"
         findings.append(finding)
