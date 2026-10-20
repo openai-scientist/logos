@@ -12,7 +12,7 @@ from logos_experiment_design.agents.resources.models import Resource
 from logos_experiment_design.agents.structured import structured_call
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Record
-from logos_experiment_design.packs import Pack
+from logos_experiment_design.packs import Pack, RegistryEntry
 from logos_experiment_design.persistence.store import RunStore
 from logos_experiment_design.runtime.llm import LLMClient
 
@@ -100,6 +100,40 @@ def evidence_resources(hypothesis_md: str) -> list[str]:
     return list(dict.fromkeys(_EVIDENCE_LINE.findall(hypothesis_md)))
 
 
+def registry_for_tasks(pack: Pack, tasks: list[str], named: list[str]) -> list[RegistryEntry]:
+    """The registry entries tagged with one of ``tasks`` or named in ``named``; all of them when
+    that leaves none (or no task is given)."""
+    wanted = {task.casefold() for task in tasks}
+    return [
+        entry
+        for entry in pack.registry
+        if not wanted
+        or wanted & {task.casefold() for task in entry.tasks}
+        or any(names_entry(name, entry.name) for name in named)
+    ] or list(pack.registry)
+
+
+def supplied_sources(store: RunStore) -> dict[str, str]:
+    """The supplied documents (not the dataset descriptors), each cut to a prompt-sized head."""
+    return {
+        path: text[:_SOURCE_CHARS]
+        for path, text in store.sources().items()
+        if not _is_dataset_source(path)
+    }
+
+
+def registry_resource(entry: RegistryEntry) -> Resource:
+    return Resource(
+        resource_id=resource_id(entry.kind, entry.name),
+        kind=entry.kind,
+        name=entry.name,
+        origin="registry",
+        source_url=entry.source_url,
+        license=entry.license,
+        hf_repo_id=entry.hf_repo_id,
+    )
+
+
 def survey(
     store: RunStore,
     llm: LLMClient,
@@ -110,11 +144,7 @@ def survey(
     hypothesis_md: str,
     researcher: list[Resource],
 ) -> list[Resource]:
-    sources = {
-        path: text[:_SOURCE_CHARS]
-        for path, text in store.sources().items()
-        if not _is_dataset_source(path)
-    }
+    sources = supplied_sources(store)
     plan = structured_call(
         store,
         llm,
@@ -129,30 +159,12 @@ def survey(
         SurveyPlan,
     )
     visible = "\n".join([brief_md, hypothesis_md, *sources.values()])
-    tasks = {task.casefold() for task in plan.tasks}
     # A curated entry the hypotheses name is kept whatever the tasks: its verifiable source
     # wins over the evidence card's (live: Defects4J was filtered out and stayed unverified).
     named = [mention.name for mention in plan.mentions if mention.name.strip()]
-    registry = [
-        entry
-        for entry in pack.registry
-        if not tasks
-        or tasks & {task.casefold() for task in entry.tasks}
-        or any(names_entry(name, entry.name) for name in named)
-    ] or list(pack.registry)
+    registry = registry_for_tasks(pack, plan.tasks, named)
     candidates: list[Resource] = list(researcher)
-    candidates += [
-        Resource(
-            resource_id=resource_id(entry.kind, entry.name),
-            kind=entry.kind,
-            name=entry.name,
-            origin="registry",
-            source_url=entry.source_url,
-            license=entry.license,
-            hf_repo_id=entry.hf_repo_id,
-        )
-        for entry in registry
-    ]
+    candidates += [registry_resource(entry) for entry in registry]
     candidates += [
         Resource(
             resource_id=resource_id(mention.kind, mention.name),

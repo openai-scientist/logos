@@ -34,6 +34,13 @@ class GitHubClient:
     def close(self) -> None:
         self._client.close()
 
+    def search_repositories(self, query: str, limit: int = 10) -> list[dict]:
+        body = self._get("/search/repositories", {"q": query, "per_page": limit})
+        items = (body or {}).get("items")
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise GitHubUnavailable("unexpected search response")
+        return items
+
     def repo(self, owner: str, name: str) -> dict | None:
         return self._get(f"/repos/{owner}/{name}")
 
@@ -46,9 +53,9 @@ class GitHubClient:
     def commit(self, owner: str, name: str, ref: str) -> dict | None:
         return self._get(f"/repos/{owner}/{name}/commits/{ref}")
 
-    def _get(self, path: str) -> dict | None:
+    def _get(self, path: str, params: dict | None = None) -> dict | None:
         try:
-            response = http.get(self._client, path)
+            response = http.get(self._client, path, params)
         except httpx.HTTPError as exc:
             raise GitHubUnavailable(f"network error: {type(exc).__name__}") from exc
         if response.status_code == 404:

@@ -47,6 +47,11 @@ class ExperimentDesignSettings(BaseModel):
     retry_base_delay: float = Field(
         default=LLMConfig.model_fields["retry_base_delay"].default, ge=0
     )
+    # Off: the resource survey is one query-plan call and a fixed Hub search per query. On: a
+    # tool-calling scout reads Hub and GitHub cards and refines its queries; a stop by limit or
+    # error falls back to the survey chain.
+    resource_scout: bool = False
+    resource_scout_max: int = Field(default=25, gt=0)  # candidates the scout may return
 
 
 _MODEL_OVERRIDES = ("timeout_sec", "max_retries", "temperature", "max_tokens")

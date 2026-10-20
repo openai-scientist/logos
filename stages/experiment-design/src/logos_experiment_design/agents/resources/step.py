@@ -3,11 +3,14 @@
 from collections.abc import Callable
 from datetime import datetime
 
+from logos_engine import RunContext
+
 from logos_experiment_design.agents.resources.acquire import acquire
 from logos_experiment_design.agents.resources.github import GitHubClient
 from logos_experiment_design.agents.resources.hf import HFClient
 from logos_experiment_design.agents.resources.models import Resource, ResourcesDoc
 from logos_experiment_design.agents.resources.pypi import PyPIClient
+from logos_experiment_design.agents.resources.scout import scout_resources
 from logos_experiment_design.agents.resources.select import select
 from logos_experiment_design.agents.resources.survey import researcher_resources, survey
 from logos_experiment_design.agents.resources.validate import check_minimums, validate
@@ -75,7 +78,10 @@ def run_resources(
     pypi: PyPIClient | None = None,
     comments: str = "",
     now: Callable[[], datetime] = datetime.now,
+    scout_ctx: RunContext | None = None,
+    scout_max: int = 25,
 ) -> ResourcesDoc:
+    """``scout_ctx`` set: the resource scout surveys; the survey chain runs when it cannot."""
     brief = store.read(2, "research_brief.md")
     hypotheses = store.read(1, "hypothesis.md")
 
@@ -88,9 +94,29 @@ def run_resources(
             payload={"count": len(items)},
         )
 
-    candidates = survey(
-        store, llm, cfg, pack, hf, brief, hypotheses, researcher_resources(store.sources())
+    researcher = researcher_resources(store.sources())
+    scouted = (
+        scout_resources(
+            scout_ctx,
+            store,
+            llm,
+            cfg,
+            pack,
+            hf,
+            brief,
+            hypotheses,
+            researcher,
+            github=github,
+            pypi=pypi,
+            limit=scout_max,
+        )
+        if scout_ctx is not None
+        else None
     )
+    if scouted is not None:
+        candidates, gaps = scouted
+    else:
+        candidates, gaps = survey(store, llm, cfg, pack, hf, brief, hypotheses, researcher), []
     announce("surveyed", "surveyor", candidates)
     chosen = select(store, llm, cfg, pack, candidates, brief, comments, hypotheses)
     announce("selected", "selector", chosen)
@@ -101,7 +127,7 @@ def run_resources(
     doc = ResourcesDoc(
         resources=checked,
         minimums={"benchmark": pack.min_benchmarks, "baseline": pack.min_baselines},
-        shortfalls=check_minimums(checked, pack),
+        shortfalls=[*check_minimums(checked, pack), *(f"resource scout: {gap}" for gap in gaps)],
     )
     store.write(3, "resources.json", doc.model_dump_json(by_alias=True, indent=2))
     store.write(3, "resources.md", render(doc))

@@ -77,7 +77,10 @@ class LLMClient:
                 }
             )
 
-    def complete(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+    def complete(
+        self, messages: list[dict], tools: list[dict], *, metered: bool = True
+    ) -> LLMResponse:
+        """``metered=False``: the caller charges the reply's usage (the agent loop does)."""
         self.last_attempts = []
         if not 1 <= self.max_attempts <= self.cfg.max_retries + 1:
             raise LLMError("LLM attempt cap exceeds configured retry allowance")
@@ -146,7 +149,8 @@ class LLMClient:
                         "cached_tokens"
                     ),
                 )
-                self._report(started, "ok", parsed.tokens_in, parsed.tokens_out)
+                if metered:
+                    self._report(started, "ok", parsed.tokens_in, parsed.tokens_out)
                 self.last_attempts.append(
                     {
                         "status": "success",
