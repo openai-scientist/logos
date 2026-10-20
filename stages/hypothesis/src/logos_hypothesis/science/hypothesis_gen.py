@@ -335,10 +335,14 @@ def check_merge(
     minimum: int,
     maximum: int,
     lead_directed: bool = False,
+    last: bool = False,
 ) -> Findings:
     """The final set's size, its sources, the rule that a candidate with a fatal objection
     standing is used only when the set cannot be filled from cleared ones, merges that keep
-    each source's claim, and a reason for every cleared candidate left out."""
+    each source's claim, and a reason for every cleared candidate left out.
+
+    On the ``last`` attempt a missing or wrong reason is a warning: the account of left-out
+    candidates is bookkeeping, and it never ends the run (R1, live run 10)."""
     f = Findings()
     items = data.get("hypotheses") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -377,7 +381,7 @@ def check_merge(
     if f.ok:
         unused = {c.id for c in candidates.values() if not c.fatal and c.id not in used}
         for problem in _not_used_problems(data, items, unused, maximum, candidates, lead_directed):
-            f.error(problem)
+            (f.warn if last else f.error)(problem)
     return f
 
 
@@ -440,9 +444,18 @@ def drop_redundant_not_used(data: Any, candidates: dict[str, Candidate]) -> None
 
 
 def _not_used(data: dict[str, Any], candidates: dict[str, Candidate]) -> list[dict[str, Any]]:
-    """Candidates with no fatal objection standing that the set leaves out, with the reason."""
+    """Candidates with no fatal objection standing that the set leaves out, with the reason.
+    An entry the last attempt left invalid (a warning by then) is dropped."""
+    ids = {str(h.get("id")) for h in data["hypotheses"]}
     out = []
     for entry in data.get("not_used") or []:
+        if not (
+            isinstance(entry, dict)
+            and entry.get("candidate") in candidates
+            and entry.get("reason") in NOT_USED_REASONS
+            and (entry["reason"] != "duplicate" or str(entry.get("of")) in ids)
+        ):
+            continue
         c = candidates[entry["candidate"]]
         out.append(
             {
@@ -616,7 +629,12 @@ async def generate(ctx: StageContext) -> list[str]:
                 f.warn(message)
         f.extend(
             check_merge(
-                data, candidates, settings.min_hypotheses, settings.max_hypotheses, lead_directed
+                data,
+                candidates,
+                settings.min_hypotheses,
+                settings.max_hypotheses,
+                lead_directed,
+                last=tries > settings.stage_max_retries,
             )
         )
         if owed:

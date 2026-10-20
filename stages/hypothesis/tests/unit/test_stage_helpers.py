@@ -925,3 +925,25 @@ def test_canvas_names_each_record_once() -> None:
         for item in piece["items"]:
             refs = item.get("refs", [])
             assert len(refs) == len(set(refs)), (piece["id"], refs)
+
+
+def test_an_unaccounted_candidate_warns_on_the_last_attempt_and_bad_entries_are_dropped() -> None:
+    # Live run 10: three attempts each left a different candidate out of not_used; the run failed.
+    from logos_hypothesis.science.hypothesis_gen import _not_used
+
+    candidates = {
+        "innovator-2": Candidate("innovator-2", "innovator", 2, {"prediction": "< 0"}),
+        "pragmatist-1": Candidate("pragmatist-1", "pragmatist", 1, {"prediction": "> 0"}),
+        "contrarian-2": Candidate("contrarian-2", "contrarian", 2, {"prediction": "> 0"}),
+    }
+    final = [
+        {"id": "H1", "from": ["pragmatist-1"], "prediction": "> 0"},
+        {"id": "H2", "from": ["contrarian-2"], "prediction": "> 0"},
+    ]
+    wrong = {"candidate": "innovator-2", "reason": "duplicate", "of": "H9", "text": "same"}
+    data = {"hypotheses": final, "not_used": [wrong]}
+    assert check_merge(data, candidates, 2, 6).errors
+    last = check_merge(data, candidates, 2, 6, last=True)
+    assert last.ok and any("'of' the final hypothesis" in w for w in last.warnings)
+    assert _not_used(data, candidates) == []
+    assert check_merge({"hypotheses": final}, candidates, 2, 6, last=True).warnings
