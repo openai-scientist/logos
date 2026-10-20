@@ -128,6 +128,15 @@ class ArtifactStore:
         shutil.rmtree(self.stage_dir(stage), ignore_errors=True)
         self.stage_dir(stage).mkdir(parents=True, exist_ok=True)
 
+    def restore_archived_stage(self, attempt: int, stage: int) -> bool:
+        """Restore the files ``invalidate_from`` archived for ``stage``; False if none."""
+        source = self.run_dir / "attempts" / str(attempt) / stage_dirname(stage)
+        if not source.is_dir():
+            return False
+        self.reset_stage(stage)
+        shutil.copytree(source, self.stage_dir(stage), dirs_exist_ok=True)
+        return True
+
     def read_archived_json(self, attempt: int, stage: int, relpath: str) -> Any | None:
         """A file that ``invalidate_from`` moved to ``attempts/<attempt>``, or ``None``."""
         try:

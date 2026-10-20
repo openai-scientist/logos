@@ -12,7 +12,7 @@ from __future__ import annotations
 from difflib import unified_diff
 from typing import Any
 
-from logos_engine import RunContext, StepResult
+from logos_engine import RunContext, StepError, StepResult
 
 from logos_hypothesis import documents, names
 from logos_hypothesis.kit import Kit
@@ -43,6 +43,10 @@ def blocking_findings(review: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+#: Failures a kept set cannot cover: the run itself is misconfigured.
+_FATAL = frozenset({"LLM_CONFIG", "CREDENTIALS_REQUIRED", "MISSING_INPUT"})
+
+
 async def run(ctx: RunContext, kit: Kit) -> StepResult:
     state = ctx.read_json(CRITIQUE, STATE) if ctx.exists(CRITIQUE, STATE) else {}
     researcher = gate_feedback(ctx, VERIFY)
@@ -52,6 +56,7 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         findings: list[dict[str, Any]] | None = None
         before: dict[str, Any] | None = None
         note = ""
+        failed_revision = ""
         if researcher:
             findings, note = researcher["findings"], researcher.get("note", "")
         elif by_review:
@@ -59,7 +64,13 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         if findings is not None:
             before = ws.art.read_archived_json(ctx.attempt - 1, 8, "hypotheses.json")
             feedback = hypothesis_gen.revision_feedback(findings, before["hypotheses"], note)
-            await ws.run_stage(Step.HYPOTHESIS_GEN, hypothesis_gen.generate, feedback=feedback)
+            try:
+                await ws.run_stage(Step.HYPOTHESIS_GEN, hypothesis_gen.generate, feedback=feedback)
+            except StepError as exc:
+                # R1 (live run 8): a revision the model cannot make valid keeps the reviewed set.
+                if exc.code in _FATAL or not ws.art.restore_archived_stage(ctx.attempt - 1, 8):
+                    raise
+                failed_revision = str(exc)
 
         review = await ws.call(ws.stage_context(Step.HYPOTHESIS_GEN), hypothesis_gen.review)
         support_gaps: list[str] = []
@@ -84,8 +95,15 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         blocking = [f for f in review["findings"] if f["severity"] == "blocking"]
         auto_used = int(state.get("auto_revisions", 0)) + (1 if by_review and not researcher else 0)
         error = review.get("error")
-        revise = not review["passed"] and not error and auto_used < ctx.limits.max_auto_revisions
+        revise = (
+            not review["passed"]
+            and not error
+            and not failed_revision
+            and auto_used < ctx.limits.max_auto_revisions
+        )
         gaps = [*support_gaps]
+        if failed_revision:
+            gaps.append(f"the revision could not produce a valid set: {failed_revision}")
         if error:
             gaps.append(f"the independent review could not be completed: {error}")
         elif not review["passed"] and not revise:

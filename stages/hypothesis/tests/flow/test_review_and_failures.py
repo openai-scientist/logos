@@ -127,3 +127,22 @@ async def test_a_review_that_never_passes_still_publishes_the_set(make):
     assert [e.payload["artifact_id"] for e in completed] == [i for i, _ in findings]
     assert [e.payload["round"] for e in completed] == [doc["round"] for _, doc in findings]
     assert not any(e.payload["passed"] for e in completed)
+
+
+async def test_a_revision_that_never_validates_keeps_the_reviewed_set(make):
+    # Live run 8: every revision attempt merged opposite predictions and the whole run failed.
+    llm = FixtureLLM()
+
+    def gen(info):
+        default = llm._default_hypothesis_gen(info)
+        return default if info.index == 0 else {"hypotheses": []}
+
+    llm.overrides = {"hypothesis_review": _blocking(), "hypothesis_gen": gen}
+    h = await make(llm=llm)
+    run_id = await h.create("auto")
+    await published(h, run_id)
+    meta = next(m for m, _ in h.platform.artifacts.values() if m.primary)
+    assert meta.metadata["review_complete"] is False
+    assert any("revision could not produce a valid set" in g for g in meta.metadata["gaps"])
+    # the kept set is reviewed once more and no further revision is tried
+    assert [doc["round"] for _, doc in _uploaded(h, REVIEW_FINDINGS)] == [1, 2]
