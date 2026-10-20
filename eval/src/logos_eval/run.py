@@ -14,25 +14,29 @@ import asyncio
 import json
 import tempfile
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from logos_engine import UsageMeter
+from logos_engine import UsageMeter, run_agent
 from logos_engine.testing import EngineHarness
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.kit import Kit
-from logos_hypothesis.literature.models import SearchReport
-from logos_hypothesis.literature.novelty import check_novelty, extract_keywords
+from logos_hypothesis.literature.models import Paper, SearchReport
+from logos_hypothesis.literature.novelty import Judge, check_novelty, extract_keywords
 from logos_hypothesis.literature.search import build_literature
 from logos_hypothesis.llm.factory import build_llm, client_factory
 from logos_hypothesis.llm.metered import MeteredLLM
 from logos_hypothesis.llm.models import ChatMessage
 from logos_hypothesis.llm.parsing import extract_json_object
+from logos_hypothesis.pipeline.models import StageContext, Step
+from logos_hypothesis.prompts.loader import PromptLoader
+from logos_hypothesis.science import novelty_probe
 from logos_hypothesis.settings import LITERATURE_SOURCES, HypothesisSettings
 from logos_hypothesis.steps import ORDER
+from pydantic import ValidationError
 
 from logos_eval.cases import Case
 from logos_eval.env import EnvError, RunEnv, load_run_env
@@ -85,6 +89,60 @@ class Plan:
     price: Price
     runs_root: Path
     sources: tuple[str, ...]
+    #: Extra hypothesis engine settings from ``--set`` (an A/B arm).
+    extra: Mapping[str, Any] = field(default_factory=dict)
+
+
+#: Settings the bench fixes itself; ``--set`` may not change them.
+BENCH_OWNED = frozenset(
+    {
+        "literature_published_before",
+        "literature_cache",
+        "literature_sources",
+        "literature_cache_dir",
+        "prompt_domain",
+        "llm_token_cap",
+    }
+)
+
+
+def _parse_value(text: str) -> Any:
+    lowered = text.strip().lower()
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    for cast in (int, float):
+        try:
+            return cast(text)
+        except ValueError:
+            continue
+    return text.strip()
+
+
+def parse_settings(items: Sequence[str]) -> dict[str, Any]:
+    """``key=value`` pairs as hypothesis engine settings. Raises ValueError on a malformed pair,
+    an unknown or bench-owned key, or a value the settings model rejects."""
+    values: dict[str, Any] = {}
+    for item in items:
+        key, sep, text = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ValueError(f"--set takes key=value, got {item!r}")
+        if key not in HypothesisSettings.model_fields:
+            known = ", ".join(sorted(set(HypothesisSettings.model_fields) - BENCH_OWNED))
+            raise ValueError(f"unknown setting {key!r}; known: {known}")
+        if key in BENCH_OWNED:
+            raise ValueError(f"setting {key!r} is fixed by the bench")
+        values[key] = _parse_value(text)
+    try:
+        HypothesisSettings(**values)
+    except ValidationError as exc:
+        fields = ", ".join(str(e["loc"][0]) for e in exc.errors())
+        raise ValueError(f"invalid value for {fields}") from None
+    return values
+
+
+def settings_suffix(extra: Mapping[str, Any]) -> str:
+    return ",".join(f"{k}={str(v).lower() if isinstance(v, bool) else v}" for k, v in extra.items())
 
 
 def load_cases(directory: Path) -> list[Case]:
@@ -104,9 +162,14 @@ def step_file(run_dir: Path, step: str, stage: int, name: str) -> Path:
 
 
 def _case_settings(
-    case: Case, cache_dir: Path, token_cap: int, sources: Sequence[str]
+    case: Case,
+    cache_dir: Path,
+    token_cap: int,
+    sources: Sequence[str],
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
+        **(extra or {}),
         "literature_published_before": case.published_before.isoformat(),
         "literature_cache": False,
         "literature_sources": list(sources),
@@ -141,7 +204,7 @@ async def run_pipeline(case: Case, env: RunEnv, plan: Plan, budget_usd: float) -
     steps = plan.steps
     last = "screen" if "screen" in steps else "search"
     settings = _case_settings(
-        case, plan.runs_root / "cache", plan.price.token_cap(budget_usd), plan.sources
+        case, plan.runs_root / "cache", plan.price.token_cap(budget_usd), plan.sources, plan.extra
     )
     result: dict[str, Any] = {}
     async with EngineHarness(
@@ -188,6 +251,60 @@ class _Recording:
         self.papers.extend(p.to_dict() for p in report.papers)
         return report
 
+    async def follow(self, seed: Paper, edge: str, *, limit: int) -> SearchReport:
+        """Citation links, for the novelty probe; a source without them skips the seed."""
+        follow = getattr(self._inner, "follow", None)
+        if follow is None:
+            return SearchReport(skipped=[seed.paper_id or seed.title])
+        report: SearchReport = await follow(seed, edge, limit=limit)
+        self.papers.extend(p.to_dict() for p in report.papers)
+        return report
+
+
+class _AgentHost:
+    """The part of the engine's RunContext that ``run_agent`` uses, for a run outside an engine."""
+
+    engine_key = "hypothesis"
+
+    def __init__(self, llm: Any, usage: UsageMeter) -> None:
+        self._llm = llm
+        self.usage = usage
+
+    def llm_tools(self, role: str) -> Any:
+        return self._llm
+
+    def checkpoint(self) -> None:
+        return None
+
+    def emit(self, activity_type: str, payload: dict[str, Any], summary: str | None = None) -> None:
+        return None
+
+
+def _probe_context(
+    case: Case, settings: HypothesisSettings, llm: MeteredLLM, usage: UsageMeter, literature: Any
+) -> StageContext:
+    """A stage context that carries what ``novelty_probe`` reads: the agent runner, the
+    literature, the prompts and the settings."""
+    host = _AgentHost(llm, usage)
+
+    async def agent(name: str, **kwargs: Any) -> Any:
+        return await run_agent(host, name, role="stage", **kwargs)  # type: ignore[arg-type]
+
+    return StageContext(
+        run_id=f"bench-{case.id}",
+        attempt=1,
+        stage=Step.HYPOTHESIS_GEN,
+        topic=case.topic,
+        domains=(),
+        constraints=(),
+        settings=settings,
+        llm=llm,
+        literature=literature,
+        prompts=PromptLoader(PROMPT_DOMAIN[case.area]),
+        artifacts=None,  # type: ignore[arg-type] # the probe never reads artifacts
+        agent=agent,
+    )
+
 
 _JUDGE_PROMPT = """You judge prior work. Below is a research claim and papers that may be \
 related. Decide whether any paper already tests the claim: it reports a study whose result \
@@ -213,11 +330,13 @@ async def run_novelty(case: Case, env: RunEnv, plan: Plan) -> dict[str, Any]:
         usage,
         "stage",
     )
-    settings = HypothesisSettings(literature_cache=False, literature_sources=list(plan.sources))
+    settings = HypothesisSettings(
+        **{**plan.extra, "literature_cache": False, "literature_sources": list(plan.sources)}
+    )
     recorder = _Recording(build_literature(settings, api_keys=env.integrations))
     named: list[str] = []
 
-    async def judge(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+    async def one_shot(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
         item = items[0]
         papers = "\n".join(
             f"- id={p['paper_id']} | {p['title']} ({p['year']}): {p['abstract'][:1200]}"
@@ -228,8 +347,21 @@ async def run_novelty(case: Case, env: RunEnv, plan: Plan) -> dict[str, Any]:
         data = extract_json_object(response.text)
         verdict = str(data.get("verdict", ""))
         ids = [str(i) for i in data.get("paper_ids") or []]
-        named.extend(ids)
         return {item["hypothesis"]["id"]: {"verdict": verdict, "paper_ids": ids, "reason": ""}}
+
+    judge: Judge = one_shot
+    probes: dict[str, Any] = {}
+    if settings.novelty_probe:
+        stage_ctx = _probe_context(case, settings, llm, usage, recorder)
+        judge = novelty_probe.probing_judge(
+            stage_ctx, one_shot, known_rows=[], year_min=0, record=probes
+        )
+
+    async def recording_judge(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+        verdicts = await judge(items)
+        for row in (verdicts or {}).values():
+            named.extend(str(i) for i in row.get("paper_ids") or [])
+        return verdicts
 
     query = " ".join(extract_keywords(case.novelty_claim)[:NOVELTY_QUERY_WORDS])
     report = await check_novelty(
@@ -237,12 +369,15 @@ async def run_novelty(case: Case, env: RunEnv, plan: Plan) -> dict[str, Any]:
         [{"id": "claim", "statement": case.novelty_claim}],
         queries=[query],
         literature=recorder,
-        judge=judge,
+        judge=recording_judge,
         per_query=NOVELTY_PAPERS,
     )
     verdict = (report["per_hypothesis"][0] or {}).get("verdict")
     scored = score_novelty(case.target, recorder.papers, verdict, named)
     scored["query"] = query
+    scored["method"] = "probe" if settings.novelty_probe else "one_shot"
+    if settings.novelty_probe:
+        scored["probe"] = probes
     return {"novelty": scored, "usage": usage.snapshot()}
 
 
@@ -359,8 +494,21 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--sources", default=",".join(LITERATURE_SOURCES), help="literature sources, comma list"
     )
+    parser.add_argument(
+        "--set",
+        dest="settings",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="a hypothesis engine setting for this run, e.g. novelty_probe=true (repeatable)",
+    )
     parser.add_argument("--out", type=Path, default=EVAL_DIR / "results")
     args = parser.parse_args(argv)
+    try:
+        extra = parse_settings(args.settings)
+    except ValueError as exc:
+        parser.error(str(exc))
+    label = f"{args.label} [{settings_suffix(extra)}]" if extra else args.label
 
     steps = {s.strip() for s in args.steps.split(",") if s.strip()}
     if not steps or not steps <= set(STEPS):
@@ -383,7 +531,12 @@ def main(argv: list[str] | None = None) -> None:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory(prefix="logos-eval-") as scratch:
         rows, stopped = asyncio.run(
-            run_all(cases, env, Plan(frozenset(steps), price, Path(scratch), sources), args.max_usd)
+            run_all(
+                cases,
+                env,
+                Plan(frozenset(steps), price, Path(scratch), sources, extra),
+                args.max_usd,
+            )
         )
     summary = summarise(rows)
     total = sum(r["cost_usd"] for r in rows)
@@ -391,7 +544,8 @@ def main(argv: list[str] | None = None) -> None:
     path.write_text(
         json.dumps(
             {
-                "label": args.label,
+                "label": label,
+                "settings": extra,
                 "timestamp": stamp,
                 "steps": sorted(steps),
                 "price_usd_per_mtok": {"input": price.input, "output": price.output},
@@ -407,6 +561,7 @@ def main(argv: list[str] | None = None) -> None:
         + "\n",
         encoding="utf-8",
     )
+    print(f"label: {label}")
     print(format_table(rows, summary))
     print(
         f"cost ${total:.2f} of ${args.max_usd:.2f}" + ("  (stopped at the cap)" if stopped else "")
