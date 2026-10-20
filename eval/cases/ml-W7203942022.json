@@ -1,0 +1,211 @@
+{
+  "id": "ml-W7203942022",
+  "area": "ml",
+  "topic": "Multi-Scale Spatial–Temporal Graph Model for Unsupervised Anomaly Detection in the Wheat Flour Transportation Process. Wheat flour transportation involves extended transit periods, which present considerable challenges for safety risk oversight.",
+  "published_before": "2026-08-20",
+  "gold_references": [
+    {
+      "openalex_id": "W2963163009",
+      "doi": "10.1109/cvpr.2018.00474",
+      "title": "MobileNetV2: Inverted Residuals and Linear Bottlenecks",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W2296719434",
+      "doi": "10.1109/icdm.2008.17",
+      "title": "Isolation Forest",
+      "year": 2008
+    },
+    {
+      "openalex_id": "W2950361482",
+      "doi": "10.1145/3292500.3330672",
+      "title": "Robust Anomaly Detection for Multivariate Time Series through Stochastic Recurrent Neural Network",
+      "year": 2019
+    },
+    {
+      "openalex_id": "W2786827964",
+      "doi": "10.1145/3219819.3219845",
+      "title": "Detecting Spacecraft Anomalies Using LSTMs and Nonparametric Dynamic Thresholding",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W4283318673",
+      "doi": "10.14778/3514061.3514067",
+      "title": "TranAD",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W2407991977",
+      "doi": "10.1109/cyswater.2016.7469060",
+      "title": "SWaT: a water treatment testbed for research and training on ICS security",
+      "year": 2016
+    },
+    {
+      "openalex_id": "W2962736999",
+      "doi": "10.1609/aaai.v33i01.33011409",
+      "title": "A Deep Neural Network for Unsupervised Anomaly Detection and Diagnosis in Multivariate Time Series Data",
+      "year": 2019
+    },
+    {
+      "openalex_id": "W7133196671",
+      "doi": "10.52202/068431-0084",
+      "title": "SegNeXt: Rethinking Convolutional Attention Design for Semantic Segmentation",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W3128634608",
+      "doi": "10.1109/icdm50108.2020.00093",
+      "title": "Multivariate Time-Series Anomaly Detection via Graph Attention Network",
+      "year": 2020
+    },
+    {
+      "openalex_id": "W2149350210",
+      "doi": "10.1073/pnas.1309933111",
+      "title": "Equitability, mutual information, and the maximal information coefficient",
+      "year": 2014
+    },
+    {
+      "openalex_id": "W4415795940",
+      "doi": "10.52202/079017-3417",
+      "title": "xLSTM: Extended Long Short-Term Memory",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4200121270",
+      "doi": "10.1111/1541-4337.12868",
+      "title": "Application of machine learning to the monitoring and prediction of food safety: A review",
+      "year": 2021
+    },
+    {
+      "openalex_id": "W3153131045",
+      "doi": "10.1109/tpami.2021.3074057",
+      "title": "DeepGCNs: Making GCNs Go as Deep as CNNs",
+      "year": 2021
+    },
+    {
+      "openalex_id": "W4395053762",
+      "doi": "10.1016/j.knosys.2024.111849",
+      "title": "DTAAD: Dual Tcn-attention networks for anomaly detection in multivariate time series data",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4380742472",
+      "doi": "10.1016/j.knosys.2023.110725",
+      "title": "Robust anomaly detection for multivariate time series through temporal GCNs and attention-based VAE",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W7133183514",
+      "doi": "10.52202/075280-2525",
+      "title": "MEMTO: Memory-guided Transformer for Multivariate Time Series Anomaly Detection",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4408648618",
+      "doi": "10.1016/j.neunet.2025.107399",
+      "title": "Decomposition-based multi-scale transformer framework for time series anomaly detection",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4402700521",
+      "doi": "10.1016/j.tifs.2024.104725",
+      "title": "Mitigating toxic metals contamination in foods: Bridging knowledge gaps for addressing food safety",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4361018954",
+      "doi": "10.1109/tii.2023.3262197",
+      "title": "An RFID-Powered Multisensing Fusion Industrial IoT System for Food Quality Assessment and Sensing",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W2893653098",
+      "doi": "10.1016/j.foodcont.2018.09.027",
+      "title": "Early warning modeling and analysis based on a deep radial basis function neural network integrating an analytic hierarchy process: A case study for food safety",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W2947496277",
+      "doi": "10.1016/j.foodcont.2019.05.039",
+      "title": "Food quality and safety risk assessment using a novel HMM method based on GRA",
+      "year": 2019
+    },
+    {
+      "openalex_id": "W2967159015",
+      "doi": "10.1016/j.foodcont.2019.106824",
+      "title": "Risk early warning and control of food safety based on an improved analytic hierarchy process integrating quality control analysis method",
+      "year": 2019
+    },
+    {
+      "openalex_id": "W4379879291",
+      "doi": "10.1016/j.eswa.2023.120747",
+      "title": "Novel IAPSO-LSTM neural network for risk analysis and early warning of food safety",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4220959401",
+      "doi": "10.1007/s12560-022-09518-z",
+      "title": "Occurrence of Norovirus, Rotavirus, Hepatitis a Virus, and Enterovirus in Berries in Argentina",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W4285496056",
+      "doi": "10.3390/foods11142076",
+      "title": "Anomaly Score-Based Risk Early Warning System for Rapidly Controlling Food Safety Risk",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W4392172850",
+      "doi": "10.1109/tim.2024.3369159",
+      "title": "Asymptotic Consistent Graph Structure Learning for Multivariate Time-Series Anomaly Detection",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4407954528",
+      "doi": "10.1016/j.eswa.2025.127064",
+      "title": "Synthesized minority Oversampling Technique-Reverse k-nearest Neighbors-K-Dimensional Tree for dairy food safety risk evaluation",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4386435367",
+      "doi": "10.1016/j.engappai.2023.107016",
+      "title": "SUCOLA: Self-adaptive structure refinement unsupervised contrastive learning framework for food safety risk early warning",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4406899763",
+      "doi": "10.1016/j.foodres.2025.115835",
+      "title": "A safety risk assessment method based on conditionally constrained game theory and adaptive ensemble learning: Application to wheat flour and rice",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4410491810",
+      "doi": "10.1109/tnnls.2025.3565807",
+      "title": "Lightweight and Fast Time-Series Anomaly Detection via Point-Level and Sequence-Level Reconstruction Discrepancy",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4368341345",
+      "doi": "10.1016/j.envpol.2023.121776",
+      "title": "Reduction of pathogenic bacteria from irrigation water through a copper-loaded porous ceramic emitter",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4390754289",
+      "doi": "10.1016/j.foodres.2024.113933",
+      "title": "An explainable unsupervised risk early warning framework based on the empirical cumulative distribution function: Application to dairy safety",
+      "year": 2024
+    }
+  ],
+  "target": {
+    "openalex_id": "W7203942022",
+    "doi": "10.3390/foods15162934",
+    "title": "Multi-Scale Spatial–Temporal Graph Model for Unsupervised Anomaly Detection in the Wheat Flour Transportation Process",
+    "date": "2026-08-21"
+  },
+  "novelty_claim": "Experimental validation on the wheat flour transportation hazard factor dataset and three public industrial datasets demonstrates that MSTUAD significantly outperforms state-of-the-art anomaly detection methods, achieving an average F1-score greater than 84.55%.",
+  "datasets": {
+    "names": [],
+    "weak": true
+  }
+}

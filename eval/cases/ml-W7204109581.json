@@ -1,0 +1,193 @@
+{
+  "id": "ml-W7204109581",
+  "area": "ml",
+  "topic": "Backdoor-free model watermarking via differential verification of adversarial samples and multi-bit information extraction. Model watermarking is a commonly used ownership verification technique for protecting the copyright of deep learning models.",
+  "published_before": "2026-08-23",
+  "gold_references": [
+    {
+      "openalex_id": "W2194775991",
+      "doi": "10.1109/cvpr.2016.90",
+      "title": "Deep Residual Learning for Image Recognition",
+      "year": 2016
+    },
+    {
+      "openalex_id": "W4312443924",
+      "doi": "10.1109/cvpr52688.2022.01167",
+      "title": "A ConvNet for the 2020s",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W2592962403",
+      "doi": "10.1109/jproc.2017.2675998",
+      "title": "Remote Sensing Image Scene Classification: Benchmark and State of the Art",
+      "year": 2017
+    },
+    {
+      "openalex_id": "W12634471",
+      "doi": "10.1007/978-3-319-10599-4_29",
+      "title": "Food-101 – Mining Discriminative Components with Random Forests",
+      "year": 2014
+    },
+    {
+      "openalex_id": "W2579318729",
+      "doi": "10.1145/3078971.3078974",
+      "title": "Embedding Watermarks into Deep Neural Networks",
+      "year": 2017
+    },
+    {
+      "openalex_id": "W3042368254",
+      "doi": "10.1109/tnnls.2022.3182979",
+      "title": "Backdoor Learning: A Survey",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W2806082141",
+      "doi": "10.1145/3196494.3196550",
+      "title": "Protecting Intellectual Property of Deep Neural Networks with Watermarking",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W4413146238",
+      "doi": "10.1109/cvpr52734.2025.00499",
+      "title": "VGGT: Visual Geometry Grounded Transformer",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4379382506",
+      "doi": "10.1109/tkde.2023.3282907",
+      "title": "Self-Supervised Learning for Recommender Systems: A Survey",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4284677642",
+      "doi": "10.1145/3477495.3531959",
+      "title": "CPFair: Personalized Consumer and Producer Fairness Re-ranking for Recommender Systems",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W3156011647",
+      "doi": "10.1145/3442381.3450000",
+      "title": "RIGA: Covert and Robust White-Box Watermarking of Deep Neural Networks",
+      "year": 2021
+    },
+    {
+      "openalex_id": "W3168768313",
+      "doi": "10.1109/tpami.2021.3088846",
+      "title": "DeepIPR: Deep Neural Network Ownership Verification With Passports",
+      "year": 2021
+    },
+    {
+      "openalex_id": "W4288057808",
+      "doi": "10.1109/sp46214.2022.9833693",
+      "title": "SoK: How Robust is Image Classification Deep Neural Network Watermarking?",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W4390658962",
+      "doi": "10.1109/tai.2024.3351116",
+      "title": "Deep Model Intellectual Property Protection With Compression-Resistant Model Watermarking",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4323345707",
+      "doi": "10.1109/tnnls.2023.3250210",
+      "title": "Unambiguous and High-Fidelity Backdoor Watermarking for Deep Neural Networks",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4385382984",
+      "doi": "10.1016/j.patcog.2023.109844",
+      "title": "Deep fidelity in DNN watermarking: A study of backdoor watermarking for classification models",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4408750139",
+      "doi": "10.14722/ndss.2025.230338",
+      "title": "Explanation as a Watermark: Towards Harmless and Multi-bit Model Ownership Verification via Watermarking Feature Attribution",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4393404818",
+      "doi": "10.1109/tdsc.2024.3384416",
+      "title": "Robust and Imperceptible Black-Box DNN Watermarking Based on Fourier Perturbation Analysis and Frequency Sensitivity Clustering",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4408017540",
+      "doi": "10.1109/tpami.2025.3546223",
+      "title": "MOVE: Effective and Harmless Ownership Verification via Embedded External Features",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4415798963",
+      "doi": "10.52202/079017-0192",
+      "title": "End-to-end Learnable Clustering for Intent Learning in Recommendation",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W3092411267",
+      "doi": "10.1109/dac18072.2020.9218707",
+      "title": "Reverse-Engineering Deep Neural Networks Using Floating-Point Timing Side-Channels",
+      "year": 2020
+    },
+    {
+      "openalex_id": "W3053555102",
+      "doi": "10.1007/978-3-030-55393-7_33",
+      "title": "Watermarking Neural Network with Compensation Mechanism",
+      "year": 2020
+    },
+    {
+      "openalex_id": "W3173922709",
+      "doi": "10.1145/3437880.3460402",
+      "title": "White-Box Watermarking Scheme for Fully-Connected Layers in Fine-Tuning Model",
+      "year": 2021
+    },
+    {
+      "openalex_id": "W4412945683",
+      "doi": "10.18653/v1/2025.acl-long.289",
+      "title": "Towards Effective and Efficient Continual Pre-training of Large Language Models",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4400798468",
+      "doi": "10.1016/j.asoc.2024.112004",
+      "title": "A spatiotemporal chaos based deep learning model watermarking scheme",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4414360038",
+      "doi": "10.24963/ijcai.2025/249",
+      "title": "Do You Steal My Model? Signature Diffusion Embedded Dual-Verification Watermarking for Protecting Intellectual Property of Hyperspectral Image Classification Models",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4415537983",
+      "doi": "10.1145/3746027.3755345",
+      "title": "Hot-Swap MarkBoard: An Efficient Black-box Watermarking Approach for Large-scale Model Distribution",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W7119525430",
+      "doi": "10.1007/s44443-025-00437-0",
+      "title": "Multi-bit watermarking for deep models via clean trigger samples and pairwise class-difference vectors",
+      "year": 2026
+    },
+    {
+      "openalex_id": "W4322718191",
+      "doi": "10.48550/arxiv.2302.13971",
+      "title": "LLaMA: Open and Efficient Foundation Language Models",
+      "year": 2023
+    }
+  ],
+  "target": {
+    "openalex_id": "W7204109581",
+    "doi": "10.1007/s44443-026-01195-3",
+    "title": "Backdoor-free model watermarking via differential verification of adversarial samples and multi-bit information extraction",
+    "date": "2026-08-24"
+  },
+  "novelty_claim": "However, in practically deployed black-box model service scenarios, existing methods typically rely on misclassification-based backdoor trigger mechanisms, or assume that the verifier can obtain richer model output information such as soft labels and confidence scores.",
+  "datasets": {
+    "names": [],
+    "weak": true
+  }
+}

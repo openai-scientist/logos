@@ -1,0 +1,295 @@
+{
+  "id": "se-W7215030011",
+  "area": "se",
+  "topic": "Fixed-Point Guided ADS Scenario Generation via Multi-modal LLM Reasoning and Software Testing. Robust scenario generation is essential for systematically testing Autonomous Driving Systems (ADSs) under rare and safety-critical conditions.",
+  "published_before": "2026-09-30",
+  "gold_references": [
+    {
+      "openalex_id": "W2126105956",
+      "doi": "10.1109/4235.996017",
+      "title": "A fast and elitist multiobjective genetic algorithm: NSGA-II",
+      "year": 2002
+    },
+    {
+      "openalex_id": "W2116661285",
+      "doi": "10.1162/evco.1994.2.3.221",
+      "title": "Muiltiobjective Optimization Using Nondominated Sorting in Genetic Algorithms",
+      "year": 1994
+    },
+    {
+      "openalex_id": "W2135841285",
+      "doi": "10.1109/tse.2010.62",
+      "title": "An Analysis and Survey of the Development of Mutation Testing",
+      "year": 2010
+    },
+    {
+      "openalex_id": "W4382246105",
+      "doi": "10.1145/3605943",
+      "title": "Recent Advances in Natural Language Processing via Large Pre-trained Language Models: A Survey",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W2963327228",
+      "doi": "10.1145/3180155.3180220",
+      "title": "DeepTest",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W2525936901",
+      "doi": "10.1016/j.tra.2016.09.010",
+      "title": "Driving to safety: How many miles of driving would it take to demonstrate autonomous vehicle reliability?",
+      "year": 2016
+    },
+    {
+      "openalex_id": "W2138428785",
+      "doi": "10.1145/1985793.1985795",
+      "title": "A practical guide for using statistical tests to assess randomized algorithms in software engineering",
+      "year": 2011
+    },
+    {
+      "openalex_id": "W2328067583",
+      "doi": "10.4271/2016-01-0128",
+      "title": "Challenges in Autonomous Vehicle Testing and Validation",
+      "year": 2016
+    },
+    {
+      "openalex_id": "W4384304865",
+      "doi": "10.1109/icse48619.2023.00085",
+      "title": "CodaMosa: Escaping Coverage Plateaus in Test Generation with Pre-trained Large Language Models",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W2952402617",
+      "doi": "10.1145/3314221.3314633",
+      "title": "Scenic: a language for scenario specification and scene generation",
+      "year": 2019
+    },
+    {
+      "openalex_id": "W2775678306",
+      "doi": "10.1145/3180155.3180160",
+      "title": "Testing vision-based control systems using learnable evolutionary algorithms",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W2806746626",
+      "doi": "10.1109/tr.2018.2834476",
+      "title": "Fuzzing: State of the Art",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W2566243177",
+      "doi": "10.1109/itsc.2016.7795548",
+      "title": "Autonomous vehicles testing methods review",
+      "year": 2016
+    },
+    {
+      "openalex_id": "W2900787926",
+      "doi": "10.1109/avss.2018.8639160",
+      "title": "CADP: A Novel Dataset for CCTV Traffic Camera based Accident Analysis",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W4394769102",
+      "doi": "10.1145/3597503.3639226",
+      "title": "Lost in Translation: A Study of Bugs Introduced by Large Language Models while Translating Code",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4323644408",
+      "doi": "10.1109/tse.2023.3254142",
+      "title": "Specification-based Autonomous Driving System Testing",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4313563570",
+      "doi": "10.1145/3551349.3556897",
+      "title": "LawBreaker: An Approach for Specifying Traffic Laws and Fuzzing Autonomous Vehicles",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W4402716256",
+      "doi": "10.1109/cvpr52733.2024.01389",
+      "title": "Generalized Predictive Model for Autonomous Driving",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4384155445",
+      "doi": "10.1145/3597926.3598070",
+      "title": "Building Critical Testing Scenarios for Autonomous Driving from Real Accidents",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4403536212",
+      "doi": "10.1145/3691620.3695520",
+      "title": "LeGEND: A Top-Down Approach to Scenario Generation of Autonomous Driving Systems Assisted by Large Language Models",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4406466506",
+      "doi": "10.1145/3711906",
+      "title": "A Roadmap for Simulation-Based Testing of Autonomous Cyber-Physical Systems: Challenges and Future Direction",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4400188649",
+      "doi": "10.1109/tse.2024.3420816",
+      "title": "Boundary State Generation for Testing and Improvement of Autonomous Driving Systems",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4403520158",
+      "doi": "10.1145/3691620.3695037",
+      "title": "SoVAR: Build Generalizable Scenarios from Accident Reports for Autonomous Driving Testing",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4391558361",
+      "doi": "10.1145/3597503.3623350",
+      "title": "SCTrans: Constructing a Large Public Scenario Dataset for Simulation Testing of Autonomous Driving Systems",
+      "year": 2024
+    },
+    {
+      "openalex_id": "W4385357033",
+      "doi": "10.1109/iv55152.2023.10186735",
+      "title": "1001 Ways of Scenario Generation for Testing of Self-driving Cars: A Survey",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4387951757",
+      "doi": "10.1109/access.2023.3327918",
+      "title": "Safety Testing of Automated Driving Systems: A Literature Review",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4388212246",
+      "doi": "10.1109/issre59848.2023.00054",
+      "title": "EvoScenario: Integrating Road Structures into Critical Scenario Generation for Autonomous Driving System Testing",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4382930431",
+      "doi": "10.1016/j.scico.2023.102990",
+      "title": "AmbieGen: A search-based framework for autonomous systems testing",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4409312638",
+      "doi": "10.1145/3727875",
+      "title": "Autonomous Driving System Testing via Diversity-Oriented Driving Scenario Exploration",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4411177448",
+      "doi": "10.1145/3744242",
+      "title": "SimADFuzz: Simulation-Feedback Fuzz Testing for Autonomous Driving Systems",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4411523015",
+      "doi": "10.1145/3728876",
+      "title": "MoDitector: Module-Directed Testing for Autonomous Driving Systems",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4412430569",
+      "doi": "10.1016/j.infsof.2025.107828",
+      "title": "Enhancing autonomous driving simulations: A hybrid metamorphic testing framework with metamorphic relations generated by GPT",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4411154125",
+      "doi": "10.1145/3743673",
+      "title": "Simulation-based Safety Assessment of Vehicle Characteristics Variations in Autonomous Driving Systems",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W2883538400",
+      "doi": "10.1002/stvr.1675",
+      "title": "A systematic literature review of how mutation testing supports quality assurance processes",
+      "year": 2018
+    },
+    {
+      "openalex_id": "W4406062712",
+      "doi": "10.1016/j.infsof.2024.107659",
+      "title": "MT-Nod: Metamorphic testing for detecting non-optimal decisions of autonomous driving systems in interactive scenarios",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4412999551",
+      "doi": "10.1016/j.infsof.2025.107859",
+      "title": "Advancing autonomous driving system testing: Demands, challenges, and future directions",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4411173283",
+      "doi": "10.1109/icse-nier66352.2025.00021",
+      "title": "Automatically Generating Content for Testing Autonomous Vehicles from User Descriptions",
+      "year": 2025
+    },
+    {
+      "openalex_id": "W4312095857",
+      "doi": "10.1109/rasse54974.2022.9989562",
+      "title": "Challenges Of Testing Highly Automated Vehicles: A Literature Review",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W4385301187",
+      "doi": "10.1109/iv55152.2023.10186595",
+      "title": "Towards Realistic, Safety-Critical and Complete Test Case Catalogs for Safe Automated Driving in Urban Scenarios",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W4388820965",
+      "doi": "10.1109/ats59501.2023.10317945",
+      "title": "Survey on Traffic Flow-Based Autonomous Driving Simulation Tests",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W3117615238",
+      "doi": "10.1109/qrs-c51114.2020.00048",
+      "title": "A Study on Testing Autonomous Driving Systems",
+      "year": 2020
+    },
+    {
+      "openalex_id": "W4315488975",
+      "doi": "10.1109/icarcv57592.2022.10004249",
+      "title": "Challenges in Virtual Testing of Autonomous Vehicles",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W4385323533",
+      "doi": "10.1109/iv55152.2023.10186640",
+      "title": "Automatic Disengagement Scenario Reconstruction Based on Urban Test Drives of Automated Vehicles",
+      "year": 2023
+    },
+    {
+      "openalex_id": "W3046304756",
+      "doi": "10.46720/f2020-acm-067",
+      "title": "Evaluating Autonomous Functions Performance Through Simulation Using Interoperable Sensor, Vehicle, and Environment Models",
+      "year": 2021
+    },
+    {
+      "openalex_id": "W4297398921",
+      "doi": "10.1088/1742-6596/2337/1/012017",
+      "title": "Machine Learning Based Testing Scenario Space and Its Safety Boundary Evaluation for Automated Vehicles",
+      "year": 2022
+    },
+    {
+      "openalex_id": "W7196924416",
+      "doi": "10.5281/zenodo.21817326",
+      "title": "InvarGen-ADS-Testing",
+      "year": 2026
+    }
+  ],
+  "target": {
+    "openalex_id": "W7215030011",
+    "doi": "10.1145/3832265",
+    "title": "Fixed-Point Guided ADS Scenario Generation via Multi-modal LLM Reasoning and Software Testing",
+    "date": "2026-10-01"
+  },
+  "novelty_claim": "However, search-based approaches often lack semantic guidance, whereas specification-based approaches rely heavily on manually constructed rules.",
+  "datasets": {
+    "names": [],
+    "weak": true
+  }
+}
