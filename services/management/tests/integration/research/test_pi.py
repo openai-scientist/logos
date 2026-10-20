@@ -170,14 +170,31 @@ async def test_attention_is_raised_in_auto_for_a_gate_the_rule_does_not_own(tmp_
         assert events[-1].payload["gate_id"] == (await env.current())["open_gate"]["gate_id"]
 
 
-async def test_pi_rejects_an_action_that_is_not_allowed_at_the_outcome(tmp_path):
-    async with pi_env(tmp_path, "auto") as env:
+async def test_light_pi_action_that_is_not_allowed_at_the_outcome_hands_over(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
+        assert (await env.gate(await env.current(), action="approve")).status_code == 200
         outcome = await next_outcome(env)
         await env.pi.respond(outcome, decided(outcome, {"action": "rerun"}))
         row = await env.consultation(outcome)
         assert row.status == "awaiting_researcher"
         assert row.result["escalate"]["reason_code"] == "cannot_decide"
+
+
+async def test_auto_pi_action_that_is_not_allowed_at_the_outcome_takes_the_fallback(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        await env.settle_charter()
+        outcome = await next_outcome(env)
+        await env.pi.respond(outcome, decided(outcome, {"action": "rerun"}))
+        row = await env.consultation(outcome)
+        assert row.status == "applied"
+        assert row.result["escalate"]["reason_code"] == "cannot_decide"
+        assert row.result["rationale"].startswith("auto fallback: cannot_decide:")
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "accept")
+        assert decision.actor == "system" and decision.reason.startswith("auto fallback:")
+        assert decision.payload["consultation_id"] == outcome.consultation_id
+        assert len(env.fakes["experiment_design"].requests) == 1
+        assert await env.rows(PiConsultation, PiConsultation.status == "awaiting_researcher") == []
 
 
 async def test_stage_outcome_accept_by_pi_passes_handoff_note(tmp_path):
@@ -309,9 +326,17 @@ async def test_escalation_stops_in_auto_only_for_hard_reasons(tmp_path):
                 escalate={"reason_code": "charter_conflict", "message": "Conflicts"},
             ),
         )
-        assert (await env.consultation(outcome)).status == "awaiting_researcher"
-        assert (await env.current())["status"] == "COMPLETED"
-        assert len(await env.events("attention.required")) >= 1
+        assert (await env.consultation(outcome)).status == "applied"
+        (decision,) = await env.rows(
+            StageDecision, StageDecision.actor == "system", StageDecision.action == "accept"
+        )
+        assert decision.reason.startswith("auto fallback: charter_conflict: Conflicts")
+        (info,) = [
+            e
+            for e in await env.events("attention.required")
+            if e.payload.get("reason") == "auto_fallback"
+        ]
+        assert info.payload["blocking"] is False and info.payload["code"] == "charter_conflict"
 
 
 async def test_pi_unavailable_escalates(tmp_path):
@@ -568,8 +593,8 @@ async def test_consultation_list_exposes_trace_and_one_decision_event(tmp_path):
         assert len(await env.events("pi.decision")) == 1
 
 
-async def test_failure_is_always_advice_and_endorse_reruns(tmp_path):
-    async with pi_env(tmp_path, "auto", scripted=False) as env:
+async def test_light_failure_is_advice_and_endorse_reruns(tmp_path):
+    async with pi_env(tmp_path, "light", scripted=False) as env:
         await env.settle_charter()
         fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
@@ -591,7 +616,7 @@ async def test_failure_is_always_advice_and_endorse_reruns(tmp_path):
 
 
 async def test_endorsing_stop_on_an_already_failed_run_is_recorded(tmp_path):
-    async with pi_env(tmp_path, "auto", scripted=False) as env:
+    async with pi_env(tmp_path, "light", scripted=False) as env:
         await env.settle_charter()
         fake = env.fakes["hypothesis"]
         (engine_run_id,) = fake.states
@@ -749,7 +774,14 @@ async def test_failed_to_apply_does_not_resurrect_an_overridden_row(tmp_path):
             row.status = "overridden"
             await db.commit()
             await pi_apply._failed_to_apply(
-                db, row.research_run_id, row.id, row.stage_run_id, "apply_failed", "late"
+                db,
+                env.harness.app.state,
+                row.research_run_id,
+                row.id,
+                row.stage_run_id,
+                "apply_failed",
+                "late",
+                fallback=False,
             )
             await db.commit()
         assert (await env.consultation(request)).status == "overridden"
@@ -873,18 +905,20 @@ async def test_pi_accept_of_a_blocked_hypothesis_needs_the_id_and_the_finding(tm
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         outcome = await _accept_after_partial_block(env, ["H1", "H2"], handoff=[line])
         row = await env.consultation(outcome)
-        assert row.status == "awaiting_researcher"
+        assert row.status == "applied"
         assert row.result["escalate"]["reason_code"] == "integrity"
         assert (
             "Blocking findings remain on: H1 (name each in a handoff line"
             in (row.result["escalate"]["message"])
         )
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "accept")
+        assert decision.actor == "system"
 
 
-def _allowed_at(kind, iteration, max_iterations=3):
+def _allowed_at(kind, iteration, max_iterations=3, mode="light"):
     config = SimpleNamespace(stage_key="hypothesis", loop_back_to=[])
     app_state = SimpleNamespace(settings=SimpleNamespace(pipelines={"p": [config]}))
-    run = SimpleNamespace(pipeline_key="p", iteration=iteration)
+    run = SimpleNamespace(pipeline_key="p", iteration=iteration, interaction_mode=mode)
     stage_run = SimpleNamespace(stage_key="hypothesis", config_snapshot={})
     return [
         a.action
@@ -903,8 +937,9 @@ def test_a_stage_outcome_at_the_iteration_limit_offers_only_accept():
     assert _allowed_at("stage_outcome", iteration=3) == ["accept"]
 
 
-def test_a_failure_still_offers_rerun_and_stop():
-    assert _allowed_at("failure", iteration=3) == ["rerun", "stop"]
+def test_a_failure_offers_rerun_and_stop_in_light_and_only_rerun_in_auto():
+    assert _allowed_at("failure", iteration=3, mode="light") == ["rerun", "stop"]
+    assert _allowed_at("failure", iteration=3, mode="auto") == ["rerun"]
 
 
 @pytest.mark.parametrize(
@@ -1032,10 +1067,15 @@ async def test_pi_accept_of_a_blocked_hypothesis_escalates(tmp_path):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         outcome = await _accept_after_partial_block(env, ["H1", "H2"])
         row = await env.consultation(outcome)
-        assert row.status == "awaiting_researcher"
+        assert row.status == "applied"
         assert row.result["escalate"]["reason_code"] == "integrity"
         assert "H1" in row.result["escalate"]["message"]
-        assert await env.rows(StageDecision, StageDecision.action == "accept") == []
+        # The fallback accepts what the review does not block, and says why in the handoff.
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "accept")
+        assert decision.actor == "system"
+        assert decision.payload["selection"] == {"hypothesis_ids": ["H2"]}
+        assert row.result["handoff"][0].startswith("Auto fallback accepted this stage: integrity:")
+        assert "F1-1: No falsification criterion - known risk" in row.result["handoff"][1]
 
 
 async def test_pi_accept_of_clean_hypotheses_applies(tmp_path):

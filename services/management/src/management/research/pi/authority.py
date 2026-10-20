@@ -19,7 +19,7 @@ def authority_for(run, kind: str, stage_config=None) -> Authority:
     if kind == "close":
         return "pi"
     if kind == "failure":
-        return "researcher"
+        return "pi" if mode == "auto" else "researcher"
     if kind == "charter":
         return "pi" if mode == "auto" else "researcher"
     if kind == "stage_review":

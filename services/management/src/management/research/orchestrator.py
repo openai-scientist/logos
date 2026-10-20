@@ -38,6 +38,7 @@ from management.research.models import (
     ModelProfile,
     ResearchRun,
     RunArtifact,
+    RunEvent,
     RunGate,
     StageDecision,
     StageRun,
@@ -297,7 +298,7 @@ async def start_stage(
     try:
         response = await app_state.engines.get(stage.engine).create_run(req)
     except EngineUnavailable:
-        row.engine_unreachable_since = datetime.now(UTC)
+        row.engine_unreachable_since = row.engine_unreachable_since or datetime.now(UTC)
         await db.flush()
         return row
     # Callbacks can still be committing when create returns. Lock the rows as callbacks do and
@@ -1188,3 +1189,93 @@ async def engine_pause_resume(
         await db.commit()
         raise error
     return False
+
+
+async def restart_unreached_stages(app_state) -> None:
+    """Sweep: start again a stage the engine could not be reached for. Both modes.
+
+    Each stage commits on its own. One that fails is logged and tried again on the next sweep.
+    """
+    async with app_state.session_factory() as db:
+        ids = list(
+            await db.scalars(
+                select(StageRun.id)
+                .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
+                .where(
+                    StageRun.status == "PENDING",
+                    StageRun.engine_run_id.is_(None),
+                    StageRun.engine_unreachable_since.is_not(None),
+                    ResearchRun.status == "running",
+                )
+            )
+        )
+    for stage_id in ids:
+        try:
+            async with app_state.session_factory() as db:
+                app_state.notification_hub.bind(db)
+                app_state.run_event_hub.bind(db)
+                stage = await db.get(StageRun, stage_id)
+                run = await _relock(db, ResearchRun, stage.research_run_id)
+                stage = await _relock(db, StageRun, stage_id)
+                if (
+                    stage.status != "PENDING"
+                    or stage.engine_run_id is not None
+                    or run.status != "running"
+                ):
+                    continue
+                config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
+                inputs = Inputs.model_validate(stage.config_snapshot["inputs"])
+                await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
+                await db.commit()
+        except Exception:  # noqa: BLE001 - one stage must not stop the sweep of the others
+            logger.exception("Restarting stage run %s failed", stage_id)
+
+
+async def resume_interrupted_runs(app_state) -> None:
+    """Sweep: resume an engine run that an engine restart left paused (reason `interrupted`) when
+    the resume at that moment did not reach it. A pause the researcher asked for is left alone:
+    the run was already paused (by a `run.status` event) when the engine reported the restart."""
+    async with app_state.session_factory() as db:
+        candidates = list(
+            await db.execute(
+                select(StageRun.id, StageRun.research_run_id)
+                .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
+                .where(
+                    StageRun.status == "RUNNING",
+                    StageRun.phase == "paused",
+                    StageRun.engine_run_id.is_not(None),
+                    ResearchRun.status == "paused",
+                )
+            )
+        )
+        interrupted = []
+        for stage_id, run_id in candidates:
+            last = await db.scalar(
+                select(RunEvent)
+                .where(
+                    RunEvent.run_id == run_id,
+                    RunEvent.type.in_(("run.phase_changed", "run.status")),
+                )
+                .order_by(RunEvent.seq.desc())
+                .limit(1)
+            )
+            if (
+                last is None
+                or last.type != "run.phase_changed"
+                or (last.payload or {}).get("reason") != PauseReason.interrupted
+            ):
+                continue
+            before = await db.scalar(
+                select(RunEvent)
+                .where(
+                    RunEvent.run_id == run_id,
+                    RunEvent.type == "run.status",
+                    RunEvent.seq < last.seq,
+                )
+                .order_by(RunEvent.seq.desc())
+                .limit(1)
+            )
+            if before is None or (before.payload or {}).get("status") != "paused":
+                interrupted.append(stage_id)
+    for stage_id in interrupted:
+        await engine_action_safely(app_state, stage_id, "resume")

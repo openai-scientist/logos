@@ -9,6 +9,35 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-20: in `auto` nothing waits for a human except the budget
+
+No new field or route. Values and behaviour change in `interaction_mode=auto` only; `light` is unchanged.
+
+1. **A stage failure belongs to the PI.** `GET .../pi` `authority.failure` is `"pi"` in auto (was
+   `"researcher"`). The failure consultation offers only `rerun` (no `stop`). The PI reruns the stage
+   at most twice per iteration. When the stage fails a third time, no consultation is created: the run
+   stays `failed` and a `decision.recorded` event with `payload.action: "end"`, `payload.policy:
+   "auto_failure_bound"`, `payload.reason` ("stage failed 3 times; the run ends with its failure
+   report") and `actor: "system"` is added. Show `run.failure_message` as before.
+2. **Auto fallback.** When a PI result cannot be used (hard escalation `integrity | charter_conflict |
+   cannot_decide`, or applying it failed) or the PI cannot answer after one retry, the Platform decides:
+   a failed stage is rerun, a stage outcome is accepted over the items the review does not block, with
+   the open blocking findings in the hand-off as known risks. The consultation ends `applied` (no
+   `awaiting_researcher`, no `pi.recommendation` event). The `StageDecision` has `actor: "system"`,
+   `reason: "auto fallback: <why>"` and `decided_by: "auto-fallback:<consultation id>"`.
+3. **Non-blocking `attention.required`.** New `reason` values `auto_fallback` (with `code` and
+   `detail`), `failure_bound` and, in auto, `pi_overrides_critic`. They carry `blocking: false`, no
+   `gate_id`, and send no notification: nothing waits on them. Show them as information. When the
+   fallback itself fails, the old hand-over (`awaiting_researcher`, `reason: "apply_failed"`) remains.
+4. **A consultation the PI never answers** (consultation `queued` or `sent` for 20 minutes, any kind) is failed
+   with `failure.code: "pi_timeout"`, then asked again once, then the fallback applies (auto only).
+5. **Both modes.** The sweep (every 60 s) starts again a stage whose engine could not be reached, and
+   resumes an engine run that an engine restart left paused with reason `interrupted`. A run the
+   researcher paused is not resumed.
+6. **`POST .../pi/consultations/{id}/retry`** on a failed `failure` consultation whose stage failed
+   too often answers `409 CONSULTATION_NOT_RETRYABLE`.
+
+
 ## 2026-10-20: three new `FindingCategory` values (additive, contract 2.0.0)
 
 `Finding.category` accepts `benchmark_choice`, `metric_validity` and `selective_reporting`, next to the
