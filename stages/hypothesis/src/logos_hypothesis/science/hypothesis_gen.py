@@ -792,8 +792,7 @@ def _prior_statements(ctx: StageContext) -> dict[str, str]:
     """Id -> statement of the set this attempt revises; empty when it revises none."""
     if _KEEP_MARK not in ctx.feedback:
         return {}
-    if ctx.attempt < 2:
-        return {}
+    # A revision run seeds the accepted set as attempt 0, so no attempt guard: a missing file is {}.
     doc = ctx.artifacts.read_archived_json(ctx.attempt - 1, STAGE, "hypotheses.json")
     items = doc.get("hypotheses") if isinstance(doc, dict) else None
     if not isinstance(items, list):

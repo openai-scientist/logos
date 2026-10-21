@@ -208,6 +208,75 @@ class InputFile:
     path: Path
 
 
+_RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class PriorRun:
+    """The prior run of a revision, read-only. A step output is readable only while that step is
+    valid in the prior run (its outputs and upstream inputs still have their recorded hashes)."""
+
+    def __init__(self, store: RunStore):
+        self._store = store
+
+    @property
+    def engine_run_id(self) -> str:
+        return self._store.record.engine_run_id
+
+    def exists(self, step_key: str, name: str) -> bool:
+        return self._valid(step_key) and self._store.output_exists(step_key, name)
+
+    def read_bytes(self, step_key: str, name: str) -> bytes:
+        if not self._valid(step_key):
+            raise FileNotFoundError(f"step {step_key!r} is not valid in run {self.engine_run_id}")
+        return self._store.read_output(step_key, name)
+
+    def read_text(self, step_key: str, name: str) -> str:
+        return self.read_bytes(step_key, name).decode("utf-8")
+
+    def read_json(self, step_key: str, name: str) -> Any:
+        return json.loads(self.read_bytes(step_key, name))
+
+    def _valid(self, step_key: str) -> bool:
+        return step_key in self._store.step_keys and self._store.valid(step_key) is not None
+
+
+@dataclass(frozen=True)
+class Revision:
+    """What a revision run (``inputs.revision``) was asked to change. ``reused`` is true when steps
+    of the prior run were adopted; ``prior`` is the prior run when it can be read."""
+
+    findings: tuple[Finding, ...]
+    notes: tuple[str, ...]
+    reused: bool
+    prior: PriorRun | None
+
+
+def _open_prior(store: RunStore) -> PriorRun | None:
+    prior_id = store.request.inputs.prior_engine_run_id
+    if not prior_id or not _RUN_ID.match(prior_id) or prior_id == store.record.engine_run_id:
+        return None
+    path = store.path.parent / prior_id
+    if not (path / "run.json").is_file():
+        return None
+    try:
+        return PriorRun(RunStore(path, store.step_keys))
+    except (OSError, ValueError):
+        return None
+
+
+def _revision_of(store: RunStore, request: RunCreateRequest) -> Revision | None:
+    if not request.inputs.revision:
+        return None
+    feedback = request.inputs.feedback
+    notes = (item.note.strip() for item in feedback if item.note)
+    return Revision(
+        findings=tuple(f for item in feedback for f in item.findings),
+        notes=tuple(n for n in notes if n),
+        reused=store.record.revision_reused,
+        prior=_open_prior(store),
+    )
+
+
 @dataclass
 class Secrets:
     """Model and integration keys. Kept in memory only, never written to disk."""
@@ -282,6 +351,8 @@ class RunContext:
         self.limits = limits
         self.inputs = inputs
         self.history = history or []  # superseded outputs of a sent-back stage, in request order
+        #: Set only for a revision run; rebuilt from the request and the run record on a restart.
+        self.revision = _revision_of(store, request)
         self.step_key = ""
         self.new_assumptions: list[Assumption] = []
         self._uploader: Uploader | None = None

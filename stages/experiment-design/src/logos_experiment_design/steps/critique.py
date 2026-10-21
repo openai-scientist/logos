@@ -24,12 +24,14 @@ from logos_experiment_design.steps.common import (
 from logos_experiment_design.steps.guard import guarded
 from logos_experiment_design.steps.revision import (
     changes_requested,
+    open_revision,
     pending_revision,
     queue_revision,
     reframe,
     requeue_revision,
     revision_input_plan,
     run_revision,
+    serving_researcher,
 )
 from logos_experiment_design.steps.routing import critic_options, route
 from logos_experiment_design.workspace import Run, Workspaces, set_plan
@@ -79,9 +81,10 @@ def _revise(run: Run, plan: str, objections: dict[str, str]) -> StepResult:
 
 def _body(run: Run) -> StepResult:
     store = run.store
+    open_revision(run)
     if run.stopped:
         return StepResult(review_complete=False)
-    requested = changes_requested(store)
+    requested = changes_requested(store) or serving_researcher(run)
     if store.valid(4):
         return _done(run)
     pending = pending_revision(store)

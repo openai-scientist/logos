@@ -7,9 +7,12 @@ from logos_contract import (
     CONTRACT_VERSION,
     FAILURE_ENGINE_RUN_LOST,
     PLATFORM_DATASET,
+    REVISION_RESPONSE,
     TERMINAL_PHASES,
+    Anchor,
     ArtifactRef,
     Decisions,
+    Finding,
     Gate,
     GateAnswer,
     Inputs,
@@ -17,6 +20,7 @@ from logos_contract import (
     Phase,
     PipelineFeedback,
     ResearchProfile,
+    RevisionResponse,
     RunCreateRequest,
     RunResumeRequest,
     RunUsage,
@@ -54,6 +58,7 @@ from management.research.models import (
     active_run_filter,
 )
 from management.research.pi.authority import authority_for, engine_mode, review_gate_applies
+from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.guidance import build_guidance, with_guidance
 from management.research.pi.obligations import carry_forward
 from management.research.pi.service import (
@@ -534,6 +539,13 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         append_run_event(db, run, stage_run, "stage.status_changed", {"status": stage_run.status})
     changed = old_status != stage_run.status
     if (
+        changed
+        and stage_run.status == "COMPLETED"
+        and stage_run.iteration > 1
+        and app_state is not None
+    ):
+        await append_iteration_summary(db, app_state, run, stage_run)
+    if (
         event.type == "run.cost"
         and stage_run.status == "RUNNING"
         and app_state is not None
@@ -975,6 +987,128 @@ async def _stage_runs(db, run):
     )
 
 
+#: How a revision response item counts in `iteration.summary`.
+_ANSWER_OF = {"fixed": "fixed", "rebutted": "declined", "not_fixed": "needs_redo"}
+
+
+def _open_counts(review) -> dict[str, int]:
+    counts = {"blocking": 0, "major": 0, "minor": 0}
+    for finding in review.findings:
+        counts[f"{finding.severity}"] += 1
+    return counts
+
+
+async def _latest_review_or_none(db, app_state, stage_run):
+    try:
+        return await latest_review(db, app_state, stage_run)
+    except ReviewUnreadable:
+        return None
+
+
+async def _latest_revision_response(db, app_state, stage_run) -> RevisionResponse | None:
+    artifact = await db.scalar(
+        select(RunArtifact)
+        .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == REVISION_RESPONSE)
+        .order_by(RunArtifact.version.desc())
+        .limit(1)
+    )
+    if artifact is None:
+        return None
+    try:
+        body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
+        return RevisionResponse.model_validate_json(body)
+    except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
+        return None
+
+
+async def append_iteration_summary(db, app_state, run, stage_run) -> None:
+    """Record how a revised or redone stage stands: its open findings (from its last review), how
+    the engine answered the findings the researcher sent, and the same open counts for the stage's
+    previous completion. Display only: it decides nothing."""
+    review = await _latest_review_or_none(db, app_state, stage_run)
+    sent = {
+        finding.finding_id
+        for feedback in Inputs.model_validate(stage_run.config_snapshot["inputs"]).feedback
+        for finding in feedback.findings
+    }
+    answered = {"fixed": 0, "declined": 0, "needs_redo": 0}
+    needs_redo_ids: list[str] = []
+    response = await _latest_revision_response(db, app_state, stage_run) if sent else None
+    for item in response.items if response else []:
+        if item.finding_id in sent:
+            answered[_ANSWER_OF[item.outcome]] += 1
+            if item.outcome == "not_fixed":
+                needs_redo_ids.append(item.finding_id)
+    previous_open = None
+    earlier = await db.scalars(
+        select(StageRun)
+        .where(
+            StageRun.research_run_id == run.id,
+            StageRun.stage_key == stage_run.stage_key,
+            StageRun.id != stage_run.id,
+            StageRun.iteration < stage_run.iteration,
+            StageRun.status.in_(("COMPLETED", "ACCEPTED", "SUPERSEDED")),
+        )
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+    )
+    previous = next((r for r in earlier if r.config_snapshot.get("published_artifact_id")), None)
+    if previous is not None and (before := await _latest_review_or_none(db, app_state, previous)):
+        previous_open = _open_counts(before)
+    append_run_event(
+        db,
+        run,
+        stage_run,
+        "iteration.summary",
+        {
+            "iteration": stage_run.iteration,
+            "stage_key": stage_run.stage_key,
+            "open": _open_counts(review) if review else None,  # no review: nothing to judge
+            "answered": answered,
+            "needs_redo_ids": needs_redo_ids,
+            "previous": {"open": previous_open} if previous_open else None,
+        },
+    )
+
+
+def advice_from_summary(summary: dict) -> str | None:
+    """One line for the researcher, by the first rule that applies (display only)."""
+    if summary.get("needs_redo_ids"):
+        return "A redo is needed: " + ", ".join(summary["needs_redo_ids"])
+    now = summary.get("open")
+    if now is None:
+        return None
+    if now["blocking"] + now["major"] == 0:
+        return "Converged: no major findings remain"
+    if summary.get("previous") and now["major"] >= summary["previous"]["open"]["major"]:
+        return "This iteration did not reduce the major findings; consider stopping or a redo"
+    return None
+
+
+async def run_advice(db, run) -> str | None:
+    """The advice for the run's latest stage row, when it is completed and was iterated."""
+    if run.iteration < 2:
+        return None
+    stage = await db.scalar(
+        select(StageRun)
+        .where(StageRun.research_run_id == run.id)
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+    if stage is None or stage.status not in {"COMPLETED", "ACCEPTED"}:
+        return None
+    payload = await db.scalar(
+        select(RunEvent.payload)
+        .where(
+            RunEvent.run_id == run.id,
+            RunEvent.stage_run_id == stage.id,
+            RunEvent.type == "iteration.summary",
+        )
+        .order_by(RunEvent.seq.desc())
+        .limit(1)
+    )
+    return advice_from_summary(payload) if payload else None
+
+
 async def _require_no_other_active_run(db, run):
     if await db.scalar(
         select(ResearchRun.id).where(
@@ -999,14 +1133,21 @@ async def send_back(
     reason=None,
     decided_by=None,
     consultation_id=None,
+    mode: Literal["revise", "redo"] | None = None,
+    findings=(),
 ):
     """Send a COMPLETED or ACCEPTED stage back to `target_stage_key`: a new iteration (B6).
 
     The target is a stage in `loop_back_to`, or the stage itself (refine). An ACCEPTED stage
     of the current iteration qualifies when the run is completed, or no stage of the iteration
     is PENDING or RUNNING; a finished run is reopened.
+    `redo` starts the target again with the note as feedback. `revise` asks it to change its
+    last published artifact where `findings` (objects with locator, issue, suggestion, severity,
+    category) point; without `mode`, findings mean revise and none mean redo.
     Returns the decision; the new stage run has it as `origin_decision_id`.
     """
+    findings = list(findings)
+    mode = mode or ("revise" if findings else "redo")
     run = await db.get(ResearchRun, stage_run.research_run_id)
     if stage_run.status == "ACCEPTED":
         busy = await db.scalar(
@@ -1033,6 +1174,29 @@ async def send_back(
     rows = await _stage_runs(db, run)
     same_target = [row for row in rows if row.stage_key == target_stage_key]
     last = same_target[-1]
+    revision_findings: list[Finding] = []
+    if mode == "revise":
+        if not findings and not (note and note.strip()):
+            raise APIError(422, "REVISION_EMPTY", "Add a finding or a note to revise the stage")
+        anchor_id = (last.config_snapshot or {}).get("published_artifact_id")
+        if not last.engine_run_id or not anchor_id:
+            raise APIError(
+                409,
+                "REVISION_NOT_POSSIBLE",
+                "The stage has no published result to revise. Redo it instead.",
+            )
+        revision_findings = [
+            Finding(
+                finding_id=f"R{number}",
+                anchor=Anchor(artifact_id=anchor_id, locator=item.locator),
+                severity=item.severity,
+                category=item.category,
+                issue=item.issue,
+                suggestion=item.suggestion,
+                author="researcher" if actor == "user" else "pi",
+            )
+            for number, item in enumerate(findings, start=1)
+        ]
     from_target = {config.stage_key for config in pipeline[target_index:]}
     superseded = [
         row
@@ -1041,6 +1205,7 @@ async def send_back(
         and row.stage_key in from_target
         and row.status in {"COMPLETED", "ACCEPTED"}
     ]
+    findings_json = [item.model_dump(mode="json") for item in revision_findings]
     decision = StageDecision(
         stage_run_id=stage_run.id,
         action="send_back",
@@ -1051,7 +1216,9 @@ async def send_back(
             "target_stage_key": target_stage_key,
             "note": note,
             "artifact_ids": artifact_ids,
+            "mode": mode,
         }
+        | ({"findings": findings_json} if revision_findings else {})
         | ({"decided_by": decided_by} if decided_by else {})
         | _consultation_payload(consultation_id),
     )
@@ -1071,10 +1238,18 @@ async def send_back(
         update={
             "feedback": [
                 PipelineFeedback(
-                    source_stage_key=stage_run.stage_key, note=note, artifact_ids=artifact_ids
+                    source_stage_key=stage_run.stage_key,
+                    note=note,
+                    artifact_ids=artifact_ids,
+                    findings=revision_findings,
                 )
             ],
-            "prior_engine_run_id": last.engine_run_id if caps.reuses_prior_run else None,
+            # A revision needs the run that made the artifact; a redo takes it only when the
+            # engine reuses a prior run.
+            "prior_engine_run_id": last.engine_run_id
+            if mode == "revise" or caps.reuses_prior_run
+            else None,
+            "revision": mode == "revise",
             "history": history,
         }
     )
@@ -1093,6 +1268,8 @@ async def send_back(
             "iteration": run.iteration,
             "target_stage_key": target_stage_key,
             "from_stage_run_id": str(stage_run.id),
+            "mode": mode,
+            "findings": findings_json,
         },
         actor=actor,
     )

@@ -141,6 +141,8 @@ class RunRecord(BaseModel):
     incomplete: bool = False  # a limit ended the run early (R1)
     gaps: list[str] = Field(default_factory=list)
     inputs_fetched: bool = False
+    #: A revision run adopted steps of its prior run; a restart rebuilds ``ctx.revision`` from it.
+    revision_reused: bool = False
     created_at: datetime = Field(default_factory=now)
 
 
@@ -255,15 +257,16 @@ class RunStore:
             for stale in [source / "asked.json", *source.glob("agent-*.json")]:
                 stale.unlink(missing_ok=True)
 
-    def adopt_finished_steps(self, prior: RunStore) -> list[str]:
-        """Copy the leading steps of ``prior`` that are valid there; stop at the first that is not.
+    def adopt_finished_steps(self, prior: RunStore, *, stop_at: str | None = None) -> list[str]:
+        """Copy the leading steps of ``prior`` that are valid there; stop at the first that is not,
+        or before ``stop_at``.
 
         A step's stored questions and saved agent messages stay behind, so a step that failed
         starts clean. Returns the copied step keys."""
         copied: list[str] = []
         skip = shutil.ignore_patterns("asked.json", "agent-*.json", ".tmp-*")
         for key in self.step_keys:
-            if prior.valid(key) is None:
+            if key == stop_at or prior.valid(key) is None:
                 break
             shutil.copytree(prior.step_dir(key), self.step_dir(key), ignore=skip)
             copied.append(key)

@@ -241,9 +241,12 @@ class RunManager:
             logger.warning("prior run %s is unreadable; starting fresh", prior_id)
             return None
         new, old = store.request, prior.request
-        same_inputs = new.inputs.model_copy(update={"prior_engine_run_id": None}) == (
-            old.inputs.model_copy(update={"prior_engine_run_id": None})
-        )
+        # A revision of an engine with a revise entry asks for new feedback by definition: the
+        # steps before the entry do not read it, so only the other inputs must be equal.
+        ignored = {"prior_engine_run_id": None}
+        if self._revising(store):
+            ignored |= {"feedback": [], "history": [], "revision": False}
+        same_inputs = new.inputs.model_copy(update=ignored) == old.inputs.model_copy(update=ignored)
         if _asked(new) != _asked(old) or not same_inputs:
             return None
         if prior.record.build != self.build:
@@ -266,14 +269,20 @@ class RunManager:
             return None
         return prior
 
+    def _revising(self, store: RunStore) -> bool:
+        return store.request.inputs.revision and self.spec.revise_entry is not None
+
     def _reuse_prior(self, store: RunStore) -> None:
         """Start from the finished steps of the prior run, so a rerun does not redo them."""
         prior = self._prior_store(store)
         if prior is None:
             return
         run_id, prior_id = store.record.engine_run_id, prior.record.engine_run_id
+        revising = self._revising(store)
         try:
-            steps = store.adopt_finished_steps(prior)
+            steps = store.adopt_finished_steps(
+                prior, stop_at=self.spec.revise_entry if revising else None
+            )
             if steps and self.spec.reuse_prior is not None:
                 self.spec.reuse_prior(prior.path, store.path, prior_id, run_id)
         except (OSError, ValueError):
@@ -282,6 +291,24 @@ class RunManager:
             return
         if not steps:
             return  # nothing adopted: the loop and attempt counts of the prior run do not apply
+        if revising:
+            # A revision starts a new pass: no loop or attempt count carries over.
+            store.update(revision_reused=True)
+            count = sum(len(item.findings) for item in store.request.inputs.feedback)
+            store.append_event(
+                f"{self.spec.engine_key}.run_revising",
+                klass=EventClass.activity,
+                payload={"prior_engine_run_id": prior_id, "steps": steps, "findings": count},
+                phase=store.record.phase,
+                step_key=steps[-1],
+                actor=self.spec.engine_key,
+                summary=(
+                    f"Revising from run {prior_id}: reused step(s) "
+                    + ", ".join(steps)
+                    + f"; {count} finding(s) to address"
+                ),
+            )
+            return
         # Back edges keep counting; usage, artifacts and gaps stay with the prior run.
         store.update(loops=dict(prior.record.loops), attempt=prior.record.attempt)
         store.append_event(

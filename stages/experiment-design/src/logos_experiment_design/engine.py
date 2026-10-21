@@ -233,4 +233,5 @@ def build_spec(
         auto_revision=True,
         reuses_prior_run=True,
         reuse_prior=reuse_workspace,
+        revise_entry="critique",
     )

@@ -69,6 +69,9 @@ class Inputs(ContractModel):
     feedback: list[PipelineFeedback] = Field(default_factory=list)
     prior_engine_run_id: str | None = None
     history: list[ArtifactRef] = Field(default_factory=list)
+    # True: revise the accepted artifact of ``prior_engine_run_id`` with ``feedback``; the engine
+    # reruns only its revise entry step and the steps after it.
+    revision: bool = False
 
 
 class ReviewPolicy(ContractModel):

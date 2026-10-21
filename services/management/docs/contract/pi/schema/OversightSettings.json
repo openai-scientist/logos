@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:3.1.0:OversightSettings",
+  "$id": "urn:research-contract:3.2.0:OversightSettings",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Per-request tuning the Platform sends; the service keeps no copy in its environment.",

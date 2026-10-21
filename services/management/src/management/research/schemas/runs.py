@@ -96,6 +96,10 @@ class Recovery(BaseModel):
         ]
         | None
     ) = None
+    advice: str | None = Field(
+        default=None,
+        description="One line on how a revised stage stands (display only); null if none applies.",
+    )
 
 
 class RunItem(BaseModel):

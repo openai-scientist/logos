@@ -117,6 +117,9 @@ class EngineSpec:
     # Engine state outside the steps, copied after the engine copied the finished steps of the
     # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
     reuse_prior: Callable[[Path, Path, str, str], None] | None = None
+    # The step a revision run (``inputs.revision``) restarts at: the steps before it are reused from
+    # the prior run, although the feedback differs. None: a revision gets no special reuse.
+    revise_entry: str | None = None
     # Admin-tunable settings of the engine, every field with a default. None means none of its own.
     settings_model: type[BaseModel] | None = None
     # Called when the stage completes: the ids the Platform accepts at accept time, from the
@@ -131,6 +134,8 @@ class EngineSpec:
         keys = [s.key for s in self.steps]
         if not keys or len(set(keys)) != len(keys) or not all(KEY.match(k) for k in keys):
             raise SpecError("steps need unique snake_case keys")
+        if self.revise_entry is not None and self.revise_entry not in keys:
+            raise SpecError(f"revise_entry {self.revise_entry!r} is not a step key")
         self._check_edges(keys)
         self._check_gates(keys)
         self._check_schemas()

@@ -384,7 +384,9 @@ def prompt(role: str, pack: Pack | None = None, *, analysis: bool = False) -> st
             " Every researcher question must have 2-4 distinct plain-text options and "
             "default (a 1-based option number). Revision responses must contain exactly one "
             "{finding_id, outcome: fixed|rebutted|not_fixed, note} for every revision_findings "
-            "entry. Rebutted and not_fixed require grounds in note. Never infer resolution."
+            "entry, including every entry authored by the researcher or the PI (ids R1, R2, ...). "
+            "Rebutted and not_fixed require grounds in note. Answer not_fixed, with the reason in "
+            "note, when the change needs new data or new upstream work. Never infer resolution."
         )
     if role not in _SUBMIT_ONLY:
         text += (

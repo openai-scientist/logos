@@ -12,16 +12,20 @@ from __future__ import annotations
 from difflib import unified_diff
 from typing import Any
 
-from logos_engine import RunContext, StepError, StepResult
+from logos_engine import PriorRun, Revision, RunContext, StepError, StepResult
+from logos_engine.store import encode, write_atomic
 
 from logos_hypothesis import documents, names
 from logos_hypothesis.kit import Kit
+from logos_hypothesis.pipeline import gates
 from logos_hypothesis.pipeline.models import Step
 from logos_hypothesis.science import claim_support, hypothesis_gen
 from logos_hypothesis.science.hypothesis_gen import render_hypotheses_markdown
 from logos_hypothesis.science.synthesis import load_cards
-from logos_hypothesis.steps import CRITIQUE, VERIFY, upstream
-from logos_hypothesis.workspace import Workspace, gate_feedback
+from logos_hypothesis.steps import CRITIQUE, LOCK, VERIFY, upstream
+from logos_hypothesis.steps.lock import DECISION
+from logos_hypothesis.storage.artifacts import stage_dirname
+from logos_hypothesis.workspace import Workspace, file_name, gate_feedback
 
 #: {"auto_revisions": passes the review caused, "revise": bool, "draft_id": the set last uploaded}
 STATE = "critique_state.json"
@@ -47,10 +51,104 @@ def blocking_findings(review: dict[str, Any]) -> list[dict[str, Any]]:
 _FATAL = frozenset({"LLM_CONFIG", "CREDENTIALS_REQUIRED", "MISSING_INPUT"})
 
 
+#: Said to the model when researcher findings come from a revision run: the validator accepts
+#: ``not_fixed`` and ``rebutted`` only with a note, and every finding needs an answer.
+_REVISION_ANSWERS = (
+    'Answer a finding with "not_fixed" and a note that gives the reason when the change needs new '
+    'literature or new data that this run does not have. Answer with "rebutted" and a note when '
+    "you disagree with the finding."
+)
+
+
+def _revision_findings(revision: Revision) -> dict[str, Any]:
+    """The researcher's findings of a revision run, in the shape the in-run gate sends back."""
+    return {
+        "findings": [
+            {
+                "finding_id": f.finding_id,
+                "locator": f.anchor.locator,
+                "issue": f.issue,
+                "suggestion": f.suggestion,
+            }
+            for f in revision.findings
+        ],
+        "note": "\n".join(revision.notes),
+    }
+
+
+def _accepted_before_id(ctx: RunContext, revision: Revision) -> str | None:
+    """The Platform id of the accepted set: the one the findings are anchored to, else the last
+    superseded output the Platform sent."""
+    for f in revision.findings:
+        if f.anchor.artifact_id:
+            return f.anchor.artifact_id
+    history = ctx.request.inputs.history
+    return history[-1].artifact_id if history else None
+
+
+def _accepted_set(ws: Workspace, prior: PriorRun) -> tuple[dict[str, Any], str] | None:
+    """The prior run's final set and its Markdown, or ``None`` when the prior run holds none.
+
+    Lock writes the set only when the final gate changed it; otherwise the set is the critique's
+    own, with the gate's decision (dropped, kept) applied here the way lock applies it.
+    """
+    sets, md = file_name(8, "hypotheses.json"), file_name(8, "hypotheses.md")
+    if prior.exists(LOCK, sets):
+        return prior.read_json(LOCK, sets), (
+            prior.read_text(LOCK, md) if prior.exists(LOCK, md) else ""
+        )
+    if not prior.exists(CRITIQUE, sets):
+        return None
+    doc = prior.read_json(CRITIQUE, sets)
+    decision = prior.read_json(VERIFY, DECISION) if prior.exists(VERIFY, DECISION) else {}
+    if decision.get("dropped") or decision.get("kept"):
+        final, problems = gates.review_hypotheses(
+            doc,
+            ws.art.read_json(7, "synthesis.json"),
+            load_cards(ws.stage_context(Step.HYPOTHESIS_GEN)),
+            dropped=tuple(decision.get("dropped") or ()),
+            kept=tuple(decision.get("kept") or ()),
+            note=str(decision.get("note") or ""),
+            dataset=ws.job.dataset,
+        )
+        ws.warn(Step.HYPOTHESIS_GEN, problems)
+        return final, render_hypotheses_markdown(final)
+    return doc, prior.read_text(CRITIQUE, md) if prior.exists(CRITIQUE, md) else ""
+
+
+def _seed_previous_set(ws: Workspace, revision: Revision) -> None:
+    """Make the set the researcher commented on the "previous attempt" of this first pass: the
+    accepted set of the prior run when steps were reused, else the draft ``hypothesize`` wrote
+    (every step ran again, so the prior set no longer matches the evidence)."""
+    accepted = _accepted_set(ws, revision.prior) if revision.reused and revision.prior else None
+    if accepted is None:
+        if revision.reused:
+            ws.warn(
+                Step.HYPOTHESIS_GEN,
+                ["the prior run holds no final set: the findings apply to the fresh draft"],
+            )
+        doc = ws.art.read_json(8, "hypotheses.json")
+        md = ws.art.read_text(8, "hypotheses.md") if ws.art.exists(8, "hypotheses.md") else ""
+    else:
+        doc, md = accepted
+    target = ws.art.run_dir / "attempts" / str(ws.ctx.attempt - 1) / stage_dirname(8)
+    write_atomic(target / "hypotheses.json", encode(doc))
+    write_atomic(target / "hypotheses.md", (md or render_hypotheses_markdown(doc)).encode())
+
+
 async def run(ctx: RunContext, kit: Kit) -> StepResult:
-    state = ctx.read_json(CRITIQUE, STATE) if ctx.exists(CRITIQUE, STATE) else {}
-    researcher = gate_feedback(ctx, VERIFY)
+    first_pass = not ctx.exists(CRITIQUE, STATE)
+    state = ctx.read_json(CRITIQUE, STATE) if not first_pass else {}
+    revision = ctx.revision if first_pass else None
+    if revision is not None and not (revision.findings or revision.notes):
+        revision = None
+    researcher = _revision_findings(revision) if revision else gate_feedback(ctx, VERIFY)
     with Workspace(ctx, kit, CRITIQUE, upstream(CRITIQUE), revises=True) as ws:
+        before_id = state.get("draft_id")
+        if revision is not None:
+            _seed_previous_set(ws, revision)
+            if revision.reused:
+                before_id = _accepted_before_id(ctx, revision) or before_id
         previous = ws.art.read_archived_json(ctx.attempt - 1, 8, "review.json")
         by_review = bool(state.get("revise")) and isinstance(previous, dict)
         findings: list[dict[str, Any]] | None = None
@@ -64,6 +162,8 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         if findings is not None:
             before = ws.art.read_archived_json(ctx.attempt - 1, 8, "hypotheses.json")
             feedback = hypothesis_gen.revision_feedback(findings, before["hypotheses"], note)
+            if revision is not None and findings:
+                feedback += "\n" + _REVISION_ANSWERS
             try:
                 await ws.run_stage(Step.HYPOTHESIS_GEN, hypothesis_gen.generate, feedback=feedback)
             except StepError as exc:
@@ -84,7 +184,7 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
             support_gaps = claim_support.apply(review, support)
             ws.art.write_json(8, "review.json", review)
         _label_support(ws, support)
-        draft_id = await _publish_review(ctx, ws, review, before, state.get("draft_id"))
+        draft_id = await _publish_review(ctx, ws, review, before, before_id)
         for finding in review["findings"]:
             ctx.emit(
                 names.REVIEW_FINDING,
@@ -152,7 +252,9 @@ async def _publish_review(
     draft_id = await ctx.upload(*draft)
     if before is not None and before_id and art.exists(8, "revision_responses.json"):
         await ctx.publish_revision(
-            int(review["round"]) - 1,
+            # In a revision run the first revision answers the researcher before review round 1,
+            # so every revision of that run is numbered one up: no two share a round.
+            int(review["round"]) - (0 if ctx.revision is not None else 1),
             before_id,
             draft_id,
             "".join(

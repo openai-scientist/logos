@@ -44,6 +44,7 @@ from management.research.orchestrator import (
     current_stage,
     engine_pause_resume,
     raise_run_budget,
+    run_advice,
     start_research_run,
     stop_research_run,
     sync_stage_with_engine,
@@ -81,6 +82,7 @@ router = APIRouter(prefix="/projects/{project_id}/runs", tags=["runs"])
 async def _item(db: AsyncSession, run: ResearchRun) -> RunItem:
     item = await _base_item(db, run)
     item.recovery = await recovery_for(db, run)
+    item.recovery.advice = await run_advice(db, run)
     return item
 
 
@@ -140,6 +142,7 @@ async def list_runs(
     recoveries = await recoveries_for(db, [run for run, _, _ in rows])
     for item, (run, _, _) in zip(items, rows, strict=True):
         item.recovery = recoveries[run.id]
+        item.recovery.advice = await run_advice(db, run)
     return paginated(
         items,
         total=total,

@@ -3,7 +3,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from logos_contract import Finding, GateAnswer
+from logos_contract import Finding, FindingCategory, GateAnswer, Severity
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +41,10 @@ router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/stages", tags=["
 class StageItem(CurrentStage):
     iteration: int
     prior_stage_run_id: str | None = None
+    previous_artifact_id: str | None = Field(
+        default=None,
+        description="The primary artifact the prior stage run published; null when none.",
+    )
     failure: dict[str, Any] | None = None
     created_at: datetime
     finished_at: datetime | None = None
@@ -67,6 +71,18 @@ class AcceptIn(BaseModel):
     reason: str | None = Field(default=None, max_length=2000)
 
 
+class SendBackFinding(BaseModel):
+    """A change the researcher asks for in a revision; the server sets the id, anchor and author."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    locator: str = Field(min_length=1, max_length=200)
+    issue: str = Field(min_length=1, max_length=2000)
+    suggestion: str | None = Field(default=None, max_length=2000)
+    severity: Severity = Severity.major
+    category: FindingCategory = FindingCategory.other
+
+
 class SendBackIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -74,6 +90,14 @@ class SendBackIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
     artifact_ids: list[str] = Field(default_factory=list, max_length=50)
     reason: str | None = Field(default=None, max_length=2000)
+    mode: Literal["revise", "redo"] | None = Field(
+        default=None,
+        description=(
+            "revise changes the last published result where the findings point; redo starts the "
+            "stage again. Without it: revise when there are findings, otherwise redo."
+        ),
+    )
+    findings: list[SendBackFinding] = Field(default_factory=list, max_length=20)
 
 
 class RerunIn(BaseModel):
@@ -85,11 +109,12 @@ class RerunIn(BaseModel):
     )
 
 
-def stage_item(stage: StageRun) -> StageItem:
+def stage_item(stage: StageRun, previous_artifact_id: str | None = None) -> StageItem:
     return StageItem(
         **current_stage_item(stage).model_dump(),
         iteration=stage.iteration,
         prior_stage_run_id=str(stage.prior_stage_run_id) if stage.prior_stage_run_id else None,
+        previous_artifact_id=previous_artifact_id,
         failure=stage.failure,
         created_at=stage.created_at,
         finished_at=stage.finished_at,
@@ -124,8 +149,13 @@ async def list_stages(
     query = select(StageRun).where(StageRun.research_run_id == run.id)
     if iteration is not None:
         query = query.where(StageRun.iteration == iteration)
-    stages = await db.scalars(query.order_by(StageRun.iteration, StageRun.created_at))
-    return ok([stage_item(stage) for stage in stages])
+    stages = list(await db.scalars(query.order_by(StageRun.iteration, StageRun.created_at)))
+    prior_ids = {s.prior_stage_run_id for s in stages if s.prior_stage_run_id}
+    published = {}
+    if prior_ids:
+        priors = await db.scalars(select(StageRun).where(StageRun.id.in_(prior_ids)))
+        published = {p.id: (p.config_snapshot or {}).get("published_artifact_id") for p in priors}
+    return ok([stage_item(s, published.get(s.prior_stage_run_id)) for s in stages])
 
 
 @router.post(
@@ -281,6 +311,8 @@ async def send_back_stage(
         actor="user",
         user_id=principal.user.id,
         reason=body.reason,
+        mode=body.mode,
+        findings=body.findings,
     )
     await mark_overridden(
         db,

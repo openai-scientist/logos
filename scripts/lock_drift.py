@@ -22,8 +22,12 @@ def main() -> int:
     for spec in sys.argv[1:]:
         prefix, tag = spec.split("=")
         old_text = subprocess.run(
-            ["git", "show", f"{tag}:uv.lock"], cwd=ROOT, capture_output=True, text=True,
-            encoding="utf-8", check=True,
+            ["git", "show", f"{tag}:uv.lock"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
         ).stdout
         old = versions(old_text)
         diffs = [
@@ -32,7 +36,9 @@ def main() -> int:
             if new.get(name, "absent") != ver and name in new
         ]
         dropped = sorted(n for n in old if n not in new)
-        print(f"## {prefix} ({tag}): {len(diffs)} changed, {len(dropped)} not in workspace lock")
+        print(
+            f"## {prefix} ({tag}): {len(diffs)} changed, {len(dropped)} not in workspace lock"
+        )
         for name, a, b in diffs:
             print(f"- {name}: {a} -> {b}")
         if dropped:

@@ -9,6 +9,21 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-21: targeted revision (additive)
+
+Why: a researcher can ask a stage to change specific places of its last result, instead of starting the stage again. All changes are additive and optional.
+
+1. **`POST .../stages/{sid}/send-back` takes `mode` and `findings`.**
+   - `mode`: `"revise"` or `"redo"`, optional. Without it: `revise` when `findings` is not empty, otherwise `redo` (today's behaviour).
+   - `findings`: up to 20 of `{locator (1..200), issue (1..2000), suggestion?, severity: blocking | major | minor (default major), category (default other)}`. Extra keys are refused. The Platform sets the ids (`R1`, `R2`, ...), anchors them to the target stage's published artifact and marks the author (`researcher` for a person).
+   - A revision asks the engine to change that artifact where the findings point; the engine reuses its prior run. A redo is unchanged.
+   - The decision payload and the `iteration.started` event carry `mode` and `findings`.
+2. **Two new error codes.** `422 REVISION_EMPTY` (mode `revise` with no findings and an empty note). `409 REVISION_NOT_POSSIBLE` (the target has no published artifact or no engine run to revise; redo it instead). All other codes stay.
+3. **`GET /api/v1/projects/{pid}/runs/{rid}/artifacts/{aid}/diff?against={other_id}`.** Same access as the artifact list. Shows what changed from `against` (earlier) to `aid` (later). Both must belong to the run (`404 NOT_FOUND` otherwise) and have the same schema (`422 ARTIFACT_SCHEMA_MISMATCH`). Text and markdown answer `{kind: "text", unified, truncated}`. JSON answers `{kind: "json", changes: [{path, before, after}], truncated}`: `path` is a JSON pointer, a list is compared by index, an added key or item has `before: null`, a removed one has `after: null`, and changes are sorted. The output is cut at 200 changes or 200 KB; `truncated` says so.
+4. **`previous_artifact_id` on the stage item** (`GET .../stages`): the primary artifact published by the stage run's `prior_stage_run_id`, or `null`. Use it as `against`.
+5. **Run event `iteration.summary`.** When a stage run of iteration 2 or later reaches `COMPLETED`: `{iteration, stage_key, open: {blocking, major, minor}, answered: {fixed, declined, needs_redo}, needs_redo_ids, previous: {open: {blocking, major, minor}} | null}`. `open` counts the findings of the stage's last review. `answered` counts how the engine answered the findings sent in the send-back (`rebutted` is `declined`, `not_fixed` is `needs_redo`). `previous` is the same `open` for the stage's earlier completion in the run.
+6. **`recovery.advice: string | null`** on the run item (list and detail), for the latest stage when it is completed or accepted. By the first rule that applies: `A redo is needed: R1, R2`; `Converged: no major findings remain`; `This iteration did not reduce the major findings; consider stopping or a redo`; otherwise `null`. Display only: `state` and `action` do not change.
+
 ## 2026-10-21: data card decisions (additive, optional, contract 3.1.0)
 
 Why: the dataset engine can ask the researcher a question while it describes the data. The answers are stored on the card.

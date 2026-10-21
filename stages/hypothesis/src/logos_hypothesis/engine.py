@@ -262,6 +262,7 @@ def build_spec(kit: Kit) -> EngineSpec:
         ],
         auto_revision=True,
         reuses_prior_run=True,
+        revise_entry=CRITIQUE,
         settings_model=HypothesisSettings,
         final_selection=_final_selection,
     )

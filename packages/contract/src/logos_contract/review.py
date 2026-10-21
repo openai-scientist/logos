@@ -41,7 +41,7 @@ class Finding(ContractModel):
     category: FindingCategory = FindingCategory.other
     issue: str = Field(min_length=1)
     suggestion: str | None = None
-    author: Literal["reviewer", "researcher"]
+    author: Literal["reviewer", "researcher", "pi"]
     evidence_refs: list[str] = Field(default_factory=list)
 
 
@@ -122,9 +122,13 @@ class PipelineRecommendation(ContractModel):
 
 
 class PipelineFeedback(ContractModel):
+    """What a later stage (or the researcher, or the PI) asks the target stage to change. In a
+    revision (``Inputs.revision``) each finding is anchored to the target's accepted artifact."""
+
     source_stage_key: str
     note: str | None = None
     artifact_ids: list[str] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
 
 
 class GateSelection(ContractModel):
