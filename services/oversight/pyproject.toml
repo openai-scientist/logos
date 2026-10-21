@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.110,<1",
     "uvicorn>=0.30,<1",
     "logos-contract",
+    "logos-engine",
 ]
 
 [project.scripts]
@@ -47,3 +48,4 @@ asyncio_mode = "auto"
 
 [tool.uv.sources]
 logos-contract = { workspace = true }
+logos-engine = { workspace = true }

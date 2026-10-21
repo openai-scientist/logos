@@ -113,7 +113,7 @@ Register and sign in
   -> create a project               the creator is its Project Manager
   -> invite members by email        role: project_manager, researcher or reviewer; accept within 24 hours
   -> add data (optional)            upload a CSV, or import through a data connection
-  -> start a run                    topic, domains, optional budget
+  -> start a run                    topic, domains, optional token_budget
   -> engines work, stage by stage   the run asks for review at gates
   -> a Project Manager or Researcher answers each gate
   -> engines deliver result files   members read, download and comment
@@ -129,7 +129,7 @@ Register and sign in
 
 `queued`, `running`, `paused`, `awaiting_review`, `completed`, `budget_exceeded`, `failed`, `stopped`
 
-The admin setting `run_budget_enforced` (default `false`) switches the USD cap on: off, a run never ends as `budget_exceeded` and engines get a nominal cap of `run_max_budget_usd` x 100.
+A run has a token budget (input + output tokens; default `run_default_token_budget` 4,000,000, at most `run_max_token_budget` 20,000,000). Each stage gets the tokens the run has left. The engine pauses itself with reason `budget` when they are used up, and the run becomes `budget_exceeded`. `POST .../runs/{id}/budget` with a higher `token_budget` (the new total) resumes it. PI consultations count against the same budget.
 
 `queued`, `running`, `paused` and `awaiting_review` are active. The other four are not. A Project Manager can abandon a stuck run: the Platform marks it `failed` and does not tell the engine, so check the engine side. `POST .../runs/{run}/sync` asks the engine of the current stage for its state; the Platform does not poll.
 
@@ -196,7 +196,7 @@ Streams send a keep-alive every 15 seconds that rechecks the session without ext
 
 `.env.example` is the complete reference: every setting in `src/management/core/config.py`, with its default and a comment. Settings load from `.env.local` and the process environment. The Compose files forward a subset; `ENGINES`, `PIPELINES` and `ENGINE_CALLBACK_BASE_URL` are not forwarded yet, so add them to `api.environment` to use engines in Compose.
 
-**Admin settings, not environment.** Behaviour settings are stored in the database and set by an admin through `GET`/`PUT /admin/settings`: `pi_critic_enabled`, `max_auto_revisions`, `max_iterations`, `run_default_budget_usd`, `run_max_budget_usd`, `run_budget_enforced`, `oversight_llm_timeout_seconds`, `oversight_contact_email`. Engine settings are set the same way through `/admin/engines/{engine_key}/settings`. The Platform ignores any environment variable with these names (for example `RUN_DEFAULT_BUDGET_USD`, `RUN_MAX_BUDGET_USD`, `RUN_BUDGET_ENFORCED`). Remove them from your deploy files; a fresh database starts with the code defaults until an admin saves values. Model keys are also admin settings, never environment.
+**Admin settings, not environment.** Behaviour settings are stored in the database and set by an admin through `GET`/`PUT /admin/settings`: `pi_critic_enabled`, `max_auto_revisions`, `max_iterations`, `run_default_token_budget`, `run_max_token_budget`, `oversight_llm_timeout_seconds`, `oversight_contact_email`. Engine settings are set the same way through `/admin/engines/{engine_key}/settings`. The Platform ignores any environment variable with these names (for example `RUN_DEFAULT_TOKEN_BUDGET`, `RUN_MAX_TOKEN_BUDGET`). Remove them from your deploy files; a fresh database starts with the code defaults until an admin saves values. Model keys are also admin settings, never environment.
 
 Production (`APP_ENV=production`) must set:
 

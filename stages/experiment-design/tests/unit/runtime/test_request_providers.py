@@ -1,28 +1,6 @@
-import json
-
-import httpx
 import pytest
 from logos_contract import ModelConfig
-
-from logos_experiment_design.config import ConfigError, LLMConfig, llm_config_from
-from logos_experiment_design.runtime.llm import LLMClient, LLMError
-
-
-def _cfg(**kwargs):
-    return LLMConfig(base_url="http://x/v1", model="m", max_retries=1, retry_base_delay=0, **kwargs)
-
-
-def _completion(tokens_in, tokens_out):
-    message = {
-        "content": None,
-        "tool_calls": [
-            {"id": "c1", "type": "function", "function": {"name": "submit", "arguments": "{}"}}
-        ],
-    }
-    return {
-        "choices": [{"message": message}],
-        "usage": {"prompt_tokens": tokens_in, "completion_tokens": tokens_out},
-    }
+from logos_engine import ConfigError, LLMConfig, llm_config_from
 
 
 def test_llm_config_from_request_model():
@@ -56,47 +34,3 @@ def test_llm_config_rejects_invalid_overrides():
     )
     with pytest.raises(ConfigError, match="max_tokens"):
         llm_config_from(model, LLMConfig(base_url="h", model="b"))
-
-
-def test_on_call_reports_usage_without_secret():
-    seen = []
-    transport = httpx.MockTransport(lambda r: httpx.Response(200, json=_completion(7, 3)))
-    client = LLMClient(_cfg(), "sk-secret", transport, role="review", on_call=seen.append)
-    client.complete([{"role": "user", "content": "private prompt"}], [])
-    assert seen[0]["role"] == "review" and seen[0]["tokens_in"] == 7 and seen[0]["outcome"] == "ok"
-    assert seen[0]["model"] == "m" and seen[0]["latency_ms"] >= 0
-    assert "sk-secret" not in json.dumps(seen) and "private prompt" not in json.dumps(seen)
-
-
-def test_on_call_reports_every_failed_attempt():
-    seen = []
-
-    def handler(request):
-        if len(seen) == 0:
-            raise httpx.ReadTimeout("slow")
-        return httpx.Response(200, json=_completion(1, 1))
-
-    client = LLMClient(_cfg(), "k", httpx.MockTransport(handler), on_call=seen.append)
-    client.complete([{"role": "user", "content": "x"}], [])
-    assert [c["outcome"] for c in seen] == ["timeout", "ok"]
-    assert seen[0]["tokens_in"] is None
-
-
-def test_on_call_reports_rejected_request_and_malformed_body():
-    seen = []
-    client = LLMClient(
-        _cfg(), "k", httpx.MockTransport(lambda r: httpx.Response(401)), on_call=seen.append
-    )
-    with pytest.raises(LLMError):
-        client.complete([{"role": "user", "content": "x"}], [])
-    assert seen[-1]["outcome"] == "error" and seen[-1]["tokens_in"] == 0
-    seen.clear()
-    bad = LLMClient(
-        _cfg(),
-        "k",
-        httpx.MockTransport(lambda r: httpx.Response(200, json={"choices": []})),
-        on_call=seen.append,
-    )
-    with pytest.raises(LLMError):
-        bad.complete([{"role": "user", "content": "x"}], [])
-    assert seen[-1]["outcome"] == "error" and seen[-1]["tokens_in"] is None

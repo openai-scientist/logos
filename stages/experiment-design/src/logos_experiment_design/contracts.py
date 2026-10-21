@@ -36,6 +36,14 @@ FINDING_CATEGORIES = (
     "selective_reporting",
     "other",
     "framing",
+    "variable_validity",
+    "measurement_level",
+    "missing_data",
+    "confounding",
+    "multiplicity",
+    "split_discipline",
+    "effect_size",
+    "small_cells",
 )
 
 
@@ -125,6 +133,8 @@ class AgentOutput(Record):
 class RunState(Record):
     run_id: str
     profile: Profile | None = None
+    # The data role, set once when the workspace is created: a data card input makes it "analysis".
+    role: Literal["benchmark", "analysis"] = "benchmark"
     stage: int = Field(default=1, ge=1, le=7)
     attempt: int = Field(default=1, ge=1)
     refinements: int = Field(default=0, ge=0)
@@ -173,6 +183,8 @@ class CalculationRequest(Record):
     effect: Quantity | None = None
     sd: Quantity | None = None
     n_per_arm: int | None = None
+    n_groups: list[int] | None = None
+    n_total: int | None = None
     target_power: float | None = None
     common_variance: bool | None = None
     allocation: str = "1:1"

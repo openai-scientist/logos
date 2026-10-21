@@ -577,6 +577,7 @@ async def generate(ctx: StageContext) -> list[str]:
         # evidence it cites (already shown, or contradicted).
         "cards": [_evidence_view(c) for c in cards],
     }
+    dataset_vars = ctx.prompts.dataset_variables(ctx.dataset.block if ctx.dataset else None)
     variables: dict[str, Any] = {
         "topic": ctx.topic,
         "constraints": bullet_list(ctx.constraints),
@@ -584,6 +585,7 @@ async def generate(ctx: StageContext) -> list[str]:
         "synthesis_json": compact_json(synthesis_view),
         "valid_refs": ", ".join(sorted(valid_refs)),
         "valid_gaps": ", ".join(sorted(valid_gaps)),
+        **dataset_vars,
     }
 
     positions = await _generate_perspectives(ctx, variables, warnings)
@@ -604,6 +606,7 @@ async def generate(ctx: StageContext) -> list[str]:
         judge_assessment=debate.assessment,
         min_hypotheses=str(settings.min_hypotheses),
         max_hypotheses=str(settings.max_hypotheses),
+        **dataset_vars,
     )
 
     owed = (
@@ -627,7 +630,7 @@ async def generate(ctx: StageContext) -> list[str]:
     def validate(data: dict[str, Any]) -> Findings:
         normalise_hypotheses(data)
         drop_redundant_not_used(data, candidates)
-        f = check_hypotheses(data, valid_gaps, valid_refs, valid_tensions)
+        f = check_hypotheses(data, valid_gaps, valid_refs, valid_tensions, ctx.dataset)
         # An invented number is repaired in the repair rounds; if the last attempt still has one,
         # it passes as a warning and the review raises a blocking finding (R1: no crashed run).
         # That finding is the record, so the number is not listed again as "left unresolved".
@@ -1134,6 +1137,9 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         cards_json=compact_json([_evidence_view(c) for c in load_cards(ctx)]),
         categories=", ".join(FINDING_CATEGORIES),
         previous_json=compact_json(previous_view) if previous_view else "none",
+        dataset_block=ctx.prompts.dataset_variables(ctx.dataset.block if ctx.dataset else None)[
+            "dataset_block"
+        ],
     )
     result: dict[str, Any] = {
         "round": ctx.attempt,

@@ -21,7 +21,7 @@ NamedModel = Literal[
     "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-5", "gemini-2-5-pro"
 ]
 Model = Literal["default"] | NamedModel
-FileType = Literal["CSV", "Excel", "Parquet", "JSON"]
+FileType = Literal["CSV", "Excel", "SPSS", "Stata", "Parquet", "JSON"]
 Count = Literal["1", "2", "3", "5"]
 Tags = Annotated[list[Annotated[str, Field(min_length=1, max_length=120)]], Field(max_length=50)]
 
@@ -83,7 +83,7 @@ class AccessSettings(_Section):
 
 class RunsSettings(_Section):
     mode: Literal["light", "auto"] = "light"
-    budget: Annotated[str, AfterValidator(lambda v: _decimal_text(v, maximum=Decimal(20)))] = "5"
+    token_budget: int = Field(4_000_000, strict=True, gt=0, le=20_000_000)
     fields: Tags = []
     starters: Literal["researchers", "managers"] = "researchers"
     concurrent: Count = "2"
@@ -140,10 +140,12 @@ class ReviewSettings(_Section):
 class DataSettings(_Section):
     pinning: Literal["latest", "pinned"] = "latest"
     same_name: Literal["version", "copy"] = "version"
-    # Both file types the Platform reads, so a project that never saved this keeps accepting them.
+    # Every file type the Platform reads, so a project that never saved this keeps accepting them.
     types: Annotated[list[FileType], Field(min_length=1), AfterValidator(_unique)] = [
         "CSV",
         "Excel",
+        "SPSS",
+        "Stata",
     ]
     pii: bool = True
     mask: bool = True

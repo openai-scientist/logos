@@ -3,6 +3,7 @@
 from logos_engine import RunContext, StepResult
 
 from logos_experiment_design.agents.tools import MAX_SYSTEM_ANSWERS
+from logos_experiment_design.data_card import DATA_CARD_SOURCE
 from logos_experiment_design.steps.common import (
     HYPOTHESES_INPUT,
     agent,
@@ -35,7 +36,13 @@ def _body(run: Run) -> StepResult:
                 3,
                 "draft_plan",
                 workspace,
-                with_replies(workspace, HYPOTHESES_INPUT, "research_brief", "resources"),
+                with_replies(
+                    workspace,
+                    HYPOTHESES_INPUT,
+                    "research_brief",
+                    "resources",
+                    *([DATA_CARD_SOURCE] if store.state.role == "analysis" else []),
+                ),
             )
             asked = designed.needs_input and designed.question.strip()
             if not asked or attempt == MAX_SYSTEM_ANSWERS:

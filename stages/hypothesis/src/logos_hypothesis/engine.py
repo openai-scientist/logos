@@ -32,6 +32,7 @@ from logos_contract import (
     InteractionMode,
     Phase,
 )
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -95,11 +96,13 @@ def _send_back(ctx: RunContext, **fields: Any) -> None:
 
 def _shortlist_payload(ctx: RunContext) -> tuple[str, list[GateOption]]:
     prompt = gates.screen_prompt(read_rows(ctx, SCREEN, 5, "shortlist.jsonl"))
-    return prompt, [
+    options = [
         GateOption(option_id=gates.APPROVE, label="Approve"),
         GateOption(option_id=gates.DROP, label="Drop selected papers"),
-        GateOption(option_id=gates.REJECT, label="Reject"),
     ]
+    if ctx.passes_left(SEARCH):  # past the last pass a reject would go forward unseen
+        options.append(GateOption(option_id=gates.REJECT, label="Reject"))
+    return prompt, options
 
 
 def _shortlist_selection(ctx: RunContext) -> GateSelection:
@@ -237,6 +240,8 @@ def build_spec(kit: Kit) -> EngineSpec:
                 _hypotheses_selection,
             ),  # fmt: skip
         ],
+        # Both are optional: only a dataset run sends them (read in ``dataset_inputs``).
+        input_schemas=[DATASET_BRIEF, DATASET_DATA_CARD],
         primary_artifact=names.HYPOTHESES_FILE,
         output_schemas={
             names.HYPOTHESES_FILE: names.HYPOTHESES,
@@ -256,6 +261,7 @@ def build_spec(kit: Kit) -> EngineSpec:
             names.DECISION_USAGE_ASSUMED,
         ],
         auto_revision=True,
+        reuses_prior_run=True,
         settings_model=HypothesisSettings,
         final_selection=_final_selection,
     )

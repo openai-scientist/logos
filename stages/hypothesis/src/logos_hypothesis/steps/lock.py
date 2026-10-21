@@ -36,6 +36,7 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
                 dropped=tuple(decision.get("dropped") or ()),
                 kept=tuple(decision.get("kept") or ()),
                 note=str(decision.get("note") or ""),
+                dataset=ws.job.dataset,
             )
             gaps += problems
             if final is not doc:

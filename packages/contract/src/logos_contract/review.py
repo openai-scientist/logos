@@ -21,6 +21,15 @@ class FindingCategory(StrEnum):
     benchmark_choice = "benchmark_choice"
     metric_validity = "metric_validity"
     selective_reporting = "selective_reporting"
+    # Data role "analysis" (a statistical analysis plan for an uploaded dataset).
+    variable_validity = "variable_validity"
+    measurement_level = "measurement_level"
+    missing_data = "missing_data"
+    confounding = "confounding"
+    multiplicity = "multiplicity"
+    split_discipline = "split_discipline"
+    effect_size = "effect_size"
+    small_cells = "small_cells"
     other = "other"
 
 

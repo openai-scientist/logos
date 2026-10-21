@@ -44,7 +44,11 @@ def _frame(run: Run) -> AgentOutput:
 
 def _infer_profile(run: Run, brief: AgentOutput) -> None:
     store = run.store
-    if store.state.profile is None or store.state.profile.research_type is not None:
+    if (
+        store.state.role == "analysis"
+        or store.state.profile is None
+        or store.state.profile.research_type is not None
+    ):
         return
     inferred = [
         e

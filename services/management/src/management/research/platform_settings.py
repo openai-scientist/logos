@@ -4,7 +4,6 @@ Infrastructure (database URL, keys, URLs, ports) stays in the environment: `core
 """
 
 import logging
-from decimal import Decimal
 from typing import Any, Self
 
 from jsonschema import Draft202012Validator
@@ -25,10 +24,9 @@ class PlatformSettings(BaseModel):
     pi_critic_enabled: bool = False
     max_auto_revisions: int = Field(2, ge=0)
     max_iterations: int = Field(3, ge=1)
-    run_default_budget_usd: Decimal = Field(Decimal("5"), gt=0)
-    run_max_budget_usd: Decimal = Field(Decimal("20"), gt=0)
-    # Off: runs never stop on USD cost, and engines get a nominal cap of 100x the maximum budget.
-    run_budget_enforced: bool = False
+    # Tokens (input + output) a run may spend: the default for a new run and the most it may have.
+    run_default_token_budget: int = Field(4_000_000, gt=0)
+    run_max_token_budget: int = Field(20_000_000, gt=0)
     # Sent to the PI service with each consultation.
     oversight_llm_timeout_seconds: float = Field(180, gt=0)
     # Sent to OpenAlex as `mailto` by the PI literature search.
@@ -36,8 +34,8 @@ class PlatformSettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:
-        if self.run_default_budget_usd > self.run_max_budget_usd:
-            raise ValueError("run_default_budget_usd must not exceed run_max_budget_usd")
+        if self.run_default_token_budget > self.run_max_token_budget:
+            raise ValueError("run_default_token_budget must not exceed run_max_token_budget")
         return self
 
 

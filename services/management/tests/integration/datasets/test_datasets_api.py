@@ -1,6 +1,5 @@
 import hashlib
 import io
-from decimal import Decimal
 from uuid import UUID, uuid4
 
 import openpyxl
@@ -304,7 +303,7 @@ async def test_delete_dataset_only_when_no_run_used_it(harness: Harness, tmp_pat
                     project_id=UUID(project["id"]),
                     created_by_user_id=owner.id,
                     dataset_version_id=UUID(used["latest_version"]["id"]),
-                    budget_usd=Decimal("10"),
+                    token_budget=1_000_000,
                     status="completed",
                 )
             )

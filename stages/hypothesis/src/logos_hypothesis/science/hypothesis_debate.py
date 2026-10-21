@@ -450,6 +450,8 @@ async def run_debate(
         "valid_refs": variables["valid_refs"],
         "valid_gaps": variables["valid_gaps"],
         "synthesis_json": variables["synthesis_json"],
+        "dataset_block": variables["dataset_block"],
+        "dataset_schema": variables["dataset_schema"],
     }
     if rounds <= 0:
         return Debate(current, withdrawn, [], record)

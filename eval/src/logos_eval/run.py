@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from logos_engine import UsageMeter, run_agent
+from logos_engine import TokenBudget, UsageMeter, run_agent
 from logos_engine.testing import EngineHarness
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.kit import Kit
@@ -58,27 +58,9 @@ METRICS = (
     ("recall_shortlist", "search"),
     ("precision_shortlist", "search"),
     ("novelty", "novelty"),
-    ("cost_usd", None),
+    ("tokens", None),
     ("wall_sec", None),
 )
-
-
-@dataclass(frozen=True)
-class Price:
-    """USD per million tokens. The engine reports tokens; the Platform prices them in a real
-    deployment, so the bench needs the price of its models."""
-
-    input: float
-    output: float
-
-    def usd(self, usage: dict[str, dict[str, int]]) -> float:
-        tokens_in = sum(c.get("input_tokens", 0) for c in usage.values())
-        tokens_out = sum(c.get("output_tokens", 0) for c in usage.values())
-        return (tokens_in * self.input + tokens_out * self.output) / 1_000_000
-
-    def token_cap(self, usd: float) -> int:
-        """Tokens that cost at most ``usd`` even if all are the dearer kind."""
-        return max(1, int(usd / max(self.input, self.output, 1e-9) * 1_000_000))
 
 
 @dataclass(frozen=True)
@@ -86,7 +68,6 @@ class Plan:
     """What one bench run does, the same for every case."""
 
     steps: frozenset[str]
-    price: Price
     runs_root: Path
     sources: tuple[str, ...]
     #: Extra hypothesis engine settings from ``--set`` (an A/B arm).
@@ -101,7 +82,7 @@ BENCH_OWNED = frozenset(
         "literature_sources",
         "literature_cache_dir",
         "prompt_domain",
-        "llm_token_cap",
+        "stage_max_tokens",
     }
 )
 
@@ -175,7 +156,7 @@ def _case_settings(
         "literature_sources": list(sources),
         "literature_cache_dir": str(cache_dir),
         "prompt_domain": PROMPT_DOMAIN[case.area],
-        "llm_token_cap": token_cap,
+        "stage_max_tokens": token_cap,
     }
 
 
@@ -199,13 +180,11 @@ def _usage_of(run_dir: Path) -> dict[str, dict[str, int]]:
     return record.get("usage") or {}
 
 
-async def run_pipeline(case: Case, env: RunEnv, plan: Plan, budget_usd: float) -> dict[str, Any]:
+async def run_pipeline(case: Case, env: RunEnv, plan: Plan, budget: int) -> dict[str, Any]:
     """Run the engine on one case up to its last chosen step and score what it collected."""
     steps = plan.steps
     last = "screen" if "screen" in steps else "search"
-    settings = _case_settings(
-        case, plan.runs_root / "cache", plan.price.token_cap(budget_usd), plan.sources, plan.extra
-    )
+    settings = _case_settings(case, plan.runs_root / "cache", budget, plan.sources, plan.extra)
     result: dict[str, Any] = {}
     async with EngineHarness(
         build_spec(Kit()),
@@ -269,6 +248,8 @@ class _AgentHost:
     def __init__(self, llm: Any, usage: UsageMeter) -> None:
         self._llm = llm
         self.usage = usage
+        # The bench caps tokens per case elsewhere; the agent only needs a parent for its own cap.
+        self.budget = TokenBudget(10**12, name="bench")
 
     def llm_tools(self, role: str) -> Any:
         return self._llm
@@ -391,14 +372,14 @@ def _merge_usage(*parts: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]
     return total
 
 
-async def run_case(case: Case, env: RunEnv, plan: Plan, budget_usd: float) -> dict[str, Any]:
-    steps, price = plan.steps, plan.price
+async def run_case(case: Case, env: RunEnv, plan: Plan, budget: int) -> dict[str, Any]:
+    steps = plan.steps
     started = time.monotonic()
     row: dict[str, Any] = {"id": case.id, "area": case.area, "search": None, "novelty": None}
     usages: list[dict[str, dict[str, int]]] = []
     try:
         if steps & {"search", "screen"}:
-            part = await run_pipeline(case, env, plan, budget_usd)
+            part = await run_pipeline(case, env, plan, budget)
             usages.append(part.pop("usage"))
             row.update(part)
         if "verify" in steps:
@@ -408,8 +389,9 @@ async def run_case(case: Case, env: RunEnv, plan: Plan, budget_usd: float) -> di
     except Exception as exc:  # noqa: BLE001 - one failed case must not end the whole bench
         row["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
     row["usage"] = _merge_usage(*usages)
-    row["cost_usd"] = price.usd(row["usage"])
-    row["tokens"] = sum(sum(c.values()) for c in row["usage"].values())
+    row["tokens"] = sum(
+        c.get("input_tokens", 0) + c.get("output_tokens", 0) for c in row["usage"].values()
+    )
     row["wall_sec"] = round(time.monotonic() - started, 1)
     return row
 
@@ -443,13 +425,13 @@ def _cell(value: Any, digits: int = 3) -> str:
 
 def format_table(rows: Sequence[dict[str, Any]], summary: dict[str, Any]) -> str:
     head = f"{'case':<22}{'recall@corp':>12}{'recall@short':>13}{'prec':>7}{'novelty':>9}"
-    head += f"{'usd':>8}{'sec':>7}"
+    head += f"{'tokens':>10}{'sec':>7}"
     lines = [head, "-" * len(head)]
     for row in rows:
         values = [metric_values([row], n, s)[0] for n, s in METRICS]
         lines.append(
             f"{row['id']:<22}{_cell(values[0]):>12}{_cell(values[1]):>13}{_cell(values[2]):>7}"
-            f"{_cell(values[3], 1):>9}{_cell(values[4], 2):>8}{_cell(values[5], 0):>7}"
+            f"{_cell(values[3], 1):>9}{_cell(values[4], 0):>10}{_cell(values[5], 0):>7}"
             + (f"  ! {row['error'][:60]}" if row.get("error") else "")
         )
     lines.append("-" * len(head))
@@ -467,18 +449,19 @@ async def run_all(
     cases: Sequence[Case],
     env: RunEnv,
     plan: Plan,
-    max_usd: float,
+    max_tokens: int,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Cases in order; the run stops before a case when the spent USD has reached ``max_usd``."""
+    """Cases in order; the run stops before a case when the spent tokens reach ``max_tokens``.
+    A case may use at most what is left."""
     rows: list[dict[str, Any]] = []
-    spent = 0.0
+    spent = 0
     for case in cases:
-        if spent >= max_usd:
+        if spent >= max_tokens:
             return rows, True
-        row = await run_case(case, env, plan, max_usd - spent)
-        spent += row["cost_usd"]
+        row = await run_case(case, env, plan, max_tokens - spent)
+        spent += row["tokens"]
         rows.append(row)
-        print(f"{case.id}: ${row['cost_usd']:.2f}, {row['wall_sec']}s (total ${spent:.2f})")
+        print(f"{case.id}: {row['tokens']} tokens, {row['wall_sec']}s (total {spent})")
     return rows, False
 
 
@@ -488,9 +471,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--steps", default="search,screen", help=f"comma list of {STEPS}")
     parser.add_argument("--label", default="run")
     parser.add_argument("--limit", type=int, default=0, help="run only the first N cases")
-    parser.add_argument("--max-usd", type=float, default=3.0, help="stop when the cost hits this")
-    parser.add_argument("--usd-per-mtok-in", type=float, default=3.0)
-    parser.add_argument("--usd-per-mtok-out", type=float, default=15.0)
+    parser.add_argument(
+        "--max-tokens", type=int, default=1_000_000, help="stop when the tokens used hit this"
+    )
     parser.add_argument(
         "--sources", default=",".join(LITERATURE_SOURCES), help="literature sources, comma list"
     )
@@ -526,7 +509,6 @@ def main(argv: list[str] | None = None) -> None:
     sources = tuple(s.strip() for s in args.sources.split(",") if s.strip())
     if not sources or not set(sources) <= set(LITERATURE_SOURCES):
         parser.error(f"--sources takes {', '.join(LITERATURE_SOURCES)}")
-    price = Price(args.usd_per_mtok_in, args.usd_per_mtok_out)
     args.out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory(prefix="logos-eval-") as scratch:
@@ -534,12 +516,12 @@ def main(argv: list[str] | None = None) -> None:
             run_all(
                 cases,
                 env,
-                Plan(frozenset(steps), price, Path(scratch), sources, extra),
-                args.max_usd,
+                Plan(frozenset(steps), Path(scratch), sources, extra),
+                args.max_tokens,
             )
         )
     summary = summarise(rows)
-    total = sum(r["cost_usd"] for r in rows)
+    total = sum(r["tokens"] for r in rows)
     path = args.out / f"{args.label}-{stamp}.json"
     path.write_text(
         json.dumps(
@@ -548,11 +530,9 @@ def main(argv: list[str] | None = None) -> None:
                 "settings": extra,
                 "timestamp": stamp,
                 "steps": sorted(steps),
-                "price_usd_per_mtok": {"input": price.input, "output": price.output},
-                "max_usd": args.max_usd,
-                "stopped_by_max_usd": stopped,
-                "total_cost_usd": total,
-                "total_tokens": sum(r["tokens"] for r in rows),
+                "max_tokens": args.max_tokens,
+                "stopped_by_max_tokens": stopped,
+                "total_tokens": total,
                 "summary": summary,
                 "cases": rows,
             },
@@ -563,9 +543,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     print(f"label: {label}")
     print(format_table(rows, summary))
-    print(
-        f"cost ${total:.2f} of ${args.max_usd:.2f}" + ("  (stopped at the cap)" if stopped else "")
-    )
+    print(f"tokens {total} of {args.max_tokens}" + ("  (stopped at the cap)" if stopped else ""))
     print(f"results: {path}")
 
 

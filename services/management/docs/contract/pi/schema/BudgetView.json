@@ -1,38 +1,21 @@
 {
-  "$id": "urn:research-contract:2.0.0:BudgetView",
+  "$id": "urn:research-contract:3.1.0:BudgetView",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
-    "cost_unknown": {
-      "default": false,
-      "title": "Cost Unknown",
-      "type": "boolean"
+    "limit_tokens": {
+      "minimum": 0,
+      "title": "Limit Tokens",
+      "type": "integer"
     },
-    "limit_usd": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "title": "Limit Usd"
-    },
-    "spent_usd": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "default": "0",
-      "title": "Spent Usd"
+    "spent_tokens": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Spent Tokens",
+      "type": "integer"
     }
   },
   "required": [
-    "limit_usd"
+    "limit_tokens"
   ],
   "title": "BudgetView",
   "type": "object"

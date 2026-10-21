@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from uuid import uuid4
 
 from logos_contract import ConsultationRequest, PIModels
@@ -16,7 +15,6 @@ from management.research.model_profiles import load_models
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
     PI_OPEN_STATUSES,
-    ModelProfile,
     PiConsultation,
     PiNote,
     ResearchRun,
@@ -305,8 +303,24 @@ async def expire_stage_reviews(db, app_state, run_id) -> None:
 async def sweep(app_state) -> None:
     """Recover what no event triggers: a consultation that never answered, a failed one to ask
     again (auto), a review gate whose background answer was lost (for example, a restart between
-    the engine event and the task), a stage whose engine could not be reached, and an engine run
-    that an engine restart left paused."""
+    the engine event and the task), a stage whose engine could not be reached, an engine run that
+    an engine restart left paused, and a running stage whose engine lost its run."""
+    if app_state.settings.pi_service is not None:
+        await _sweep_consultations(app_state)
+    from management.research.orchestrator import (  # noqa: PLC0415
+        detect_lost_engine_runs,
+        restart_unreached_stages,
+        resume_interrupted_runs,
+        start_scheduled_stages,
+    )
+
+    await detect_lost_engine_runs(app_state)
+    await start_scheduled_stages(app_state)
+    await restart_unreached_stages(app_state)
+    await resume_interrupted_runs(app_state)
+
+
+async def _sweep_consultations(app_state) -> None:
     cutoff = datetime.now(UTC) - STAGE_REVIEW_TIMEOUT
     async with app_state.session_factory() as db:
         late = await db.scalars(
@@ -327,13 +341,6 @@ async def sweep(app_state) -> None:
         except Exception:  # noqa: BLE001 - one run must not stop the sweep of the others
             logger.exception("PI sweep failed for run %s", run_id)
     await retry_failed_consultations(app_state)
-    from management.research.orchestrator import (  # noqa: PLC0415
-        restart_unreached_stages,
-        resume_interrupted_runs,
-    )
-
-    await restart_unreached_stages(app_state)
-    await resume_interrupted_runs(app_state)
 
 
 async def sweep_forever(app_state, interval: float = 60.0) -> None:
@@ -377,8 +384,13 @@ async def _send(db, app_state, client, rows) -> None:
         request = None
         if models is not None:
             try:
+                run = await db.get(ResearchRun, row.research_run_id)
                 request = ConsultationRequest.model_validate(row.request).model_copy(
-                    update={"models": await pi_models(db, app_state, row.kind, models)}
+                    update={
+                        "models": await pi_models(db, app_state, row.kind, models),
+                        # The run spent tokens since the request was built.
+                        "token_budget": max(1, run.token_budget - run.tokens_used),
+                    }
                 )
             except APIError:
                 pass
@@ -535,35 +547,9 @@ async def critic_unavailable(db, app_state, run, stage_run, reason) -> None:
     await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
 
 
-async def result_cost(db, result, kind) -> tuple[Decimal, bool]:
-    """Cost of a PI result: the lead ran the review model, the critic the stage model.
-
-    The Critic of a `stage_review` ran the review profile. (usd, known).
-    """
-    profiles = {
-        row.role: row
-        for row in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
-    }
-    total, known = Decimal("0"), True
-    for role, usage in result.usage.items():
-        if role == "lead":
-            profile = profiles.get("review")
-        elif kind == "stage_review":
-            profile = profiles.get("review")
-        else:
-            profile = profiles.get("stage")
-        if (
-            profile is None
-            or profile.input_usd_per_mtok is None
-            or profile.output_usd_per_mtok is None
-        ):
-            known = False
-            continue
-        total += (
-            Decimal(profile.input_usd_per_mtok) * usage.input_tokens
-            + Decimal(profile.output_usd_per_mtok) * usage.output_tokens
-        ) / 1_000_000
-    return total, known
+def result_tokens(result) -> int:
+    """Tokens a PI result used: the lead and the Critic, input and output."""
+    return sum(usage.input_tokens + usage.output_tokens for usage in result.usage.values())
 
 
 def describe_selection(selection: dict | None) -> str:

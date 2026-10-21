@@ -1,0 +1,104 @@
+"""One token budget tree: run -> stage -> task/agent.
+
+Tokens are input + output (cached input is part of input). A budget never refuses a call by itself:
+``charge`` only counts. The caller checks ``exhausted`` before it starts the next call, so a call
+that starts with one token left still runs and the next one sees the exhausted budget.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Literal
+
+Binding = Literal["run", "stage"]
+
+
+class BudgetExhausted(RuntimeError):
+    """The run's token budget is used up (the run limit binds): the run pauses ``budget``."""
+
+
+class StageCapReached(RuntimeError):
+    """The stage's own token cap is used up (the stage limit binds): the stage ends incomplete."""
+
+
+class TokenBudget:
+    """A token limit with an optional parent. ``charge`` adds to this budget and every ancestor."""
+
+    def __init__(
+        self,
+        limit: int,
+        *,
+        name: str,
+        parent: TokenBudget | None = None,
+        used: int = 0,
+        binding: Binding = "stage",
+    ):
+        if limit < 0:
+            raise ValueError("a token budget limit cannot be negative")
+        self.name = name
+        self.parent = parent
+        self._used = max(0, used)
+        # Tokens the child spent before a resume are already counted in the ancestors, so they
+        # are part of the room the parent has now.
+        self.limit = limit if parent is None else min(limit, self._used + parent.remaining)
+        self._binding = binding
+        self._lock = threading.Lock()
+
+    @classmethod
+    def stage_root(
+        cls, stage_max_tokens: int, run_tokens: int, *, name: str = "stage"
+    ) -> TokenBudget:
+        """The root of a stage run: the smaller of the stage cap and the tokens the run has left.
+        ``binding`` says which one that is (a tie goes to the run)."""
+        binding: Binding = "run" if run_tokens <= stage_max_tokens else "stage"
+        return cls(min(stage_max_tokens, run_tokens), name=name, binding=binding)
+
+    @property
+    def binding(self) -> Binding:
+        """Which limit is the smaller one; a child answers for its root."""
+        return self._binding if self.parent is None else self.parent.binding
+
+    def child(self, name: str, cap: int, *, used: int = 0) -> TokenBudget:
+        """A sub-budget limited by ``cap`` and by what this budget has left now. ``used`` are
+        tokens the child spent before a resume: they count for the child only, because the
+        ancestors already hold them (the stage's persisted usage)."""
+        return TokenBudget(cap, name=name, parent=self, used=used)
+
+    def charge(self, tokens: int) -> None:
+        """Count ``tokens`` here and in every ancestor."""
+        amount = max(0, int(tokens))
+        node: TokenBudget | None = self
+        while node is not None:
+            with node._lock:
+                node._used += amount
+            node = node.parent
+
+    @property
+    def used(self) -> int:
+        with self._lock:
+            return self._used
+
+    def _room(self) -> int:
+        room = self.limit - self.used
+        return room if self.parent is None else min(room, self.parent._room())
+
+    @property
+    def remaining(self) -> int:
+        """Tokens left here and in every ancestor, never below zero."""
+        return max(0, self._room())
+
+    @property
+    def exhausted(self) -> bool:
+        return self._room() <= 0
+
+    @property
+    def over(self) -> bool:
+        """True when more than the limit was spent (the last call went past it)."""
+        return self._room() < 0
+
+    def ensure_open(self) -> None:
+        """Raise the error for the binding limit when this budget is exhausted."""
+        if self.exhausted:
+            if self.binding == "run":
+                raise BudgetExhausted(f"the run token budget is used up ({self.name})")
+            raise StageCapReached(f"the stage token cap is used up ({self.name})")

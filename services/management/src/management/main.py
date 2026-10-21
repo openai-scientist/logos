@@ -148,12 +148,11 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await ensure_default_admin(app_session_factory, settings)
         await monitoring_telemetry.start()
-        pi_sweeper = asyncio.create_task(sweep_forever(app.state)) if settings.pi_service else None
+        sweeper = asyncio.create_task(sweep_forever(app.state))
         try:
             yield
         finally:
-            if pi_sweeper is not None:
-                pi_sweeper.cancel()
+            sweeper.cancel()
             try:
                 await monitoring_telemetry.close()
             finally:

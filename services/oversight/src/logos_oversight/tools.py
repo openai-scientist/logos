@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-from logos_contract import ConsultationRequest, NoteDraft, TraceStep
+from logos_contract import ConsultationRequest, CriticReport, NoteDraft, TraceStep
+from logos_engine import Finish
 
-from logos_oversight.agent import Outcome, Tool, ToolError
+from logos_oversight.agent import PiTool, ToolError, pi_tool
 from logos_oversight.guards import Draft, GuardError, check, check_report
 from logos_oversight.llm import Meter
 from logos_oversight.workspace import ArtifactError, Workspace
@@ -52,7 +53,7 @@ def _schema(properties: dict[str, Any], required: list[str] | None = None) -> di
 # -- shared read and verify tools ---------------------------------------------------------
 
 
-def read_tools(s: Session) -> list[Tool]:
+def read_tools(s: Session) -> list[PiTool]:
     async def list_artifacts(_: dict) -> str:
         return s.ws.catalog()
 
@@ -132,14 +133,14 @@ def read_tools(s: Session) -> list[Tool]:
         )
 
     return [
-        Tool(
+        pi_tool(
             "list_artifacts",
             "List the run's artifacts you can read: id, schema, version, role, stage, size.",
             _schema({}),
             list_artifacts,
             lambda a, o: f"listed {o.count(chr(10)) + 1 if o else 0} artifacts",
         ),
-        Tool(
+        pi_tool(
             "read_artifact",
             "Read an artifact. Without `section` you get an overview (hypothesis list, table of "
             "contents, or the first page). `section` is a hypothesis id (H2), a Markdown section "
@@ -159,7 +160,7 @@ def read_tools(s: Session) -> list[Tool]:
                 + (" (error)" if o.startswith("error") else "")
             ),
         ),
-        Tool(
+        pi_tool(
             "read_notebook",
             "Read the run's lab notebook: earlier decisions, lessons, risks, researcher "
             "directives and overrides. Optional filter `kind`.",
@@ -167,7 +168,7 @@ def read_tools(s: Session) -> list[Tool]:
             read_notebook,
             lambda a, o: "read the notebook" + (f" ({a.get('kind')})" if a.get("kind") else ""),
         ),
-        Tool(
+        pi_tool(
             "search_literature",
             "Search scholarly literature (OpenAlex) to check novelty, a cited claim, or a known "
             "baseline. Returns titles, years, citation counts and DOIs.",
@@ -175,7 +176,7 @@ def read_tools(s: Session) -> list[Tool]:
             search_literature,
             lambda a, o: f"searched literature for {a.get('query')!r}",
         ),
-        Tool(
+        pi_tool(
             "check_dataset",
             "Check on the HuggingFace Hub that a dataset exists and is usable: id, downloads, "
             "license, gated. `query` is the dataset's name only (e.g. 'cifar10', 'defects4j').",
@@ -277,7 +278,7 @@ DECIDE_PARAMETERS = _schema(
 EXTERNAL_TOOLS = ("search_literature", "check_dataset")
 
 
-def pi_tools(s: Session, outcome: Outcome) -> list[Tool]:
+def pi_tools(s: Session) -> list[PiTool]:
     async def write_note(args: dict) -> str:
         kind, text = args.get("kind"), str(args.get("text") or "").strip()
         if kind not in NOTE_KINDS or not text:
@@ -287,29 +288,12 @@ def pi_tools(s: Session, outcome: Outcome) -> list[Tool]:
         s.notes.append(NoteDraft(kind=kind, text=text[:600]))
         return "noted"
 
-    async def decide(args: dict) -> str:
-        decision = args["decision"] = _object(args.get("decision"))
-        if not isinstance(decision, dict):
-            raise ToolError("`decision` must be an object with an `action`")
-        # Seen live: models nest the other arguments inside `decision`; lift them out.
-        for key in TOP_LEVEL:
-            if key in decision and key not in args:
-                args[key] = _object(decision.pop(key))
-        try:
-            draft: Draft = await check(args, s.req, s.ws)
-        except GuardError as exc:
-            raise ToolError(f"decision rejected: {exc}") from exc
-        except ArtifactError as exc:
-            raise ToolError(f"decision could not be checked: {exc}") from exc
-        outcome.done, outcome.value = True, draft
-        return "decision recorded"
-
     # After the charter the engines have verified sources and datasets; live v2 runs showed the
     # PI repeating experiment_design's dataset validator at stage outcomes.
     external = () if s.req.kind == "charter" else EXTERNAL_TOOLS
-    tools = [
+    return [
         *(t for t in read_tools(s) if t.name not in external),
-        Tool(
+        pi_tool(
             "write_note",
             "Add an entry to the lab notebook for later decisions (lesson, risk, observation, "
             "question). One or two sentences.",
@@ -319,17 +303,39 @@ def pi_tools(s: Session, outcome: Outcome) -> list[Tool]:
             ),
             write_note,
             lambda a, o: f"noted a {a.get('kind')}",
-        ),
-        Tool(
-            "decide",
-            "Finish with your decision. It is checked by code; if rejected, fix it and call "
-            "decide again.",
-            DECIDE_PARAMETERS,
-            decide,
-            lambda a, o: f"decided {(a.get('decision') or {}).get('action')}",
+            mutates=True,
         ),
     ]
-    return tools
+
+
+def pi_finish(s: Session) -> Finish[Draft]:
+    """The `decide` tool: the decision is checked by code; problems go back to the agent."""
+
+    async def validate(args: dict[str, Any], _trace: Any) -> tuple[Draft | None, list[str]]:
+        decision = args["decision"] = _object(args.get("decision"))
+        if not isinstance(decision, dict):
+            return None, ["`decision` must be an object with an `action`"]
+        # Seen live: models nest the other arguments inside `decision`; lift them out.
+        for key in TOP_LEVEL:
+            if key in decision and key not in args:
+                args[key] = _object(decision.pop(key))
+        try:
+            return await check(args, s.req, s.ws), []
+        except GuardError as exc:
+            return None, [f"decision rejected: {exc}"]
+        except ArtifactError as exc:
+            return None, [f"decision could not be checked: {exc}"]
+
+    return Finish(
+        schema=Draft,  # type: ignore[arg-type] # a raw schema is sent; validate replaces the model
+        check=lambda output, trace: [],
+        validate=validate,
+        parameters=DECIDE_PARAMETERS,
+    )
+
+
+def decide_summary(args: dict[str, Any]) -> str:
+    return f"decided {(args.get('decision') or {}).get('action')}"
 
 
 # -- Critic tools --------------------------------------------------------------------------
@@ -387,28 +393,31 @@ REPORT_PARAMETERS["properties"]["resolutions"] = {
 }
 
 
-def critic_tools(s: Session, outcome: Outcome) -> list[Tool]:
-    async def report(args: dict) -> str:
+def critic_tools(s: Session) -> list[PiTool]:
+    return [t for t in read_tools(s) if t.name in CRITIC_READ_TOOLS]
+
+
+def critic_finish(s: Session) -> Finish[CriticReport]:
+    """The `report` tool: the report is checked by code; problems go back to the agent."""
+
+    async def validate(args: dict[str, Any], _trace: Any) -> tuple[CriticReport | None, list[str]]:
         for key in ("points", "obligations", "resolutions"):
             args[key] = _object(args.get(key))
         try:
-            outcome.value = await check_report(args, s.req, s.ws)
+            return await check_report(args, s.req, s.ws), []
         except GuardError as exc:
-            raise ToolError(f"report rejected: {exc}") from exc
-        outcome.done = True
-        return "report recorded"
+            return None, [f"report rejected: {exc}"]
 
-    return [
-        *(t for t in read_tools(s) if t.name in CRITIC_READ_TOOLS),
-        Tool(
-            "report",
-            "Finish with your report. It is checked by code; if rejected, fix it and call "
-            "report again.",
-            REPORT_PARAMETERS,
-            report,
-            lambda a, o: (
-                f"report {a.get('verdict')} ({len(a.get('points') or [])} points, "
-                f"{len(a.get('obligations') or [])} obligations)"
-            ),
-        ),
-    ]
+    return Finish(
+        schema=CriticReport,
+        check=lambda output, trace: [],
+        validate=validate,
+        parameters=REPORT_PARAMETERS,
+    )
+
+
+def report_summary(args: dict[str, Any]) -> str:
+    return (
+        f"report {args.get('verdict')} ({len(args.get('points') or [])} points, "
+        f"{len(args.get('obligations') or [])} obligations)"
+    )

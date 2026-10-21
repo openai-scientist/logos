@@ -15,10 +15,14 @@ from .agent import (
     run_agent,
     run_agent_blocking,
 )
+from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
     REVISION_RESPONSE_FILE,
+    Answer,
+    AskLimitReached,
+    AskOption,
     ClientFactory,
     InputFile,
     Limits,
@@ -28,12 +32,30 @@ from .context import (
     UsageMeter,
 )
 from .decide import Decision, Question, decide, decide_blocking
+from .llm import ConfigError, LLMConfig, OpenAIClient, llm_config_from
+from .provider import (
+    ProviderError,
+    ProviderMalformed,
+    ProviderRejected,
+    ProviderUnavailable,
+    ServiceUnavailable,
+)
 from .spec import EngineBaseSettings, EngineSpec, GateSpec, SpecError, Step, StepResult
 
 __all__ = [
     "AgentLimits",
     "AgentResult",
+    "BudgetExhausted",
     "Call",
+    "ConfigError",
+    "LLMConfig",
+    "OpenAIClient",
+    "ProviderError",
+    "ProviderMalformed",
+    "ProviderRejected",
+    "ProviderUnavailable",
+    "ServiceUnavailable",
+    "llm_config_from",
     "Decision",
     "Finish",
     "Question",
@@ -51,6 +73,9 @@ __all__ = [
     "REVIEW_FINDINGS_FILE",
     "REVISION_DIFF_FILE",
     "REVISION_RESPONSE_FILE",
+    "Answer",
+    "AskLimitReached",
+    "AskOption",
     "ClientFactory",
     "EngineBaseSettings",
     "EngineSpec",
@@ -60,8 +85,10 @@ __all__ = [
     "RunContext",
     "RunInterrupted",
     "SpecError",
+    "StageCapReached",
     "Step",
     "StepError",
     "StepResult",
+    "TokenBudget",
     "UsageMeter",
 ]

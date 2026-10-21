@@ -88,7 +88,7 @@ def _judge_refinement(run: Run, outputs: list[AgentOutput]) -> str:
     # The decision already charged its tokens to the review role; only the call count is kept.
     store.update(jev_calls=store.state.jev_calls + decision.attempts)
     if cfg.budget.over:
-        raise WorkflowError("Run token allowance exceeded")
+        cfg.budget.ensure_open()
     store.event(
         "route",
         {

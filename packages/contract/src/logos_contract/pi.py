@@ -1,7 +1,6 @@
 """Wire models between the Platform and the PI service (the AI Principal Investigator)."""
 
 from datetime import datetime
-from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Literal, Self
 
@@ -75,9 +74,8 @@ class PipelineStageView(ContractModel):
 
 
 class BudgetView(ContractModel):
-    limit_usd: Decimal
-    spent_usd: Decimal = Decimal("0")
-    cost_unknown: bool = False
+    limit_tokens: int = Field(ge=0)
+    spent_tokens: int = Field(0, ge=0)
 
 
 class Situation(ContractModel):
@@ -240,6 +238,8 @@ class ConsultationRequest(ContractModel):
     prior_critique: CriticReport | None = None
     models: PIModels
     settings: OversightSettings = Field(default_factory=OversightSettings)
+    #: Tokens the run still has for this consultation (input + output).
+    token_budget: int = Field(gt=0)
     callback_url: str
 
     @field_validator("contract_version")

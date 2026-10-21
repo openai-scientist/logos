@@ -1,5 +1,4 @@
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -40,7 +39,7 @@ class ConsultationItem(BaseModel):
     trace: list[dict[str, Any]] = Field(default_factory=list)
     failure: dict[str, Any] | None = None
     applied_decision_id: str | None = None
-    cost_usd: Decimal
+    tokens_used: int
     created_at: datetime
     sent_at: datetime | None = None
     decided_at: datetime | None = None
@@ -101,7 +100,7 @@ def consultation_item(row: PiConsultation) -> ConsultationItem:
         trace=trace,
         failure=row.failure,
         applied_decision_id=str(row.applied_decision_id) if row.applied_decision_id else None,
-        cost_usd=row.cost_usd,
+        tokens_used=row.tokens_used,
         created_at=row.created_at,
         sent_at=row.sent_at,
         decided_at=row.decided_at,

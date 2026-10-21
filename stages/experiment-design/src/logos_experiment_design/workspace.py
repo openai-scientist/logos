@@ -7,6 +7,8 @@ run loop, gates, events to the Platform and recovery; the workspace owns the sci
 """
 
 import hashlib
+import json
+import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -15,10 +17,20 @@ from logos_engine import RunContext, StepError, StepResult
 
 from logos_experiment_design.activity import activity_of
 from logos_experiment_design.agents.prompts import snapshot
-from logos_experiment_design.budget import Budget
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Profile, WorkflowError
-from logos_experiment_design.inputs import quantity_values, write_hypotheses
+from logos_experiment_design.data_card import (
+    CARD_FILE,
+    focus_names,
+    read_brief,
+    read_card,
+    write_card,
+)
+from logos_experiment_design.inputs import (
+    quantity_values,
+    selected_hypotheses,
+    write_hypotheses,
+)
 from logos_experiment_design.persistence.store import RunStore, StoreChange
 
 
@@ -129,12 +141,16 @@ class Workspaces:
 
     def _create(self, ctx: RunContext, home: Path) -> None:
         cfg = _run_config(ctx)
+        card = read_card(ctx)
         with tempfile.TemporaryDirectory() as tmp:
-            source = write_hypotheses(ctx, Path(tmp))
+            sources = [write_hypotheses(ctx, Path(tmp))]
+            if card is not None:
+                focus = focus_names(selected_hypotheses(ctx), read_brief(ctx))
+                sources.append(write_card(card, Path(tmp), focus))
             try:
                 store = RunStore.create(
                     home,
-                    [source],
+                    sources,
                     {"run": cfg.model_dump(mode="json")},
                     snapshot(),
                     run_id=ctx.run_id,
@@ -142,20 +158,44 @@ class Workspaces:
                 )
             except WorkflowError as exc:
                 raise StepError("VALIDATION_ERROR", str(exc)) from None
+        if card is not None:
+            (store.path / CARD_FILE).write_text(card.model_dump_json(), encoding="utf-8")
         store.update(
             # Every run has a profile; an empty one runs the base pack.
             profile=Profile(**ctx.profile.model_dump()),
+            role="benchmark" if card is None else "analysis",
         )
 
 
+def reuse_workspace(prior_dir: Path, new_dir: Path, prior_id: str, new_id: str) -> None:
+    """Give a rerun the science workspace of the prior run, under the new run id.
+
+    It is the state a resume of the prior run would find, so the steps recover from it as they
+    do after a restart. The copy is all or nothing."""
+    source = prior_dir / "workspace" / prior_id
+    if not source.is_dir():
+        return
+    target = new_dir / "workspace" / new_id
+    try:
+        shutil.copytree(source, target)
+        checkpoint = target / "checkpoint.json"
+        state = json.loads(checkpoint.read_text(encoding="utf-8"))
+        state["run_id"] = new_id
+        checkpoint.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(new_dir / "workspace", ignore_errors=True)
+        raise
+
+
 def _run_config(ctx: RunContext, **extra) -> RunConfig:
-    """Science limits of this run: the run's settings plus the engine's token cap."""
+    """Science limits of this run: the run's settings plus the engine's stage budget."""
     s = ctx.settings
     return RunConfig(
         jev_max_calls=s.jev_max_calls,
         task_max_turns=s.task_max_turns,
         task_max_tokens=s.task_max_tokens,
-        budget=Budget(ctx.limits.llm_token_cap, ctx.usage),
+        budget=ctx.budget,
+        usage=ctx.usage,
         **extra,
     )
 

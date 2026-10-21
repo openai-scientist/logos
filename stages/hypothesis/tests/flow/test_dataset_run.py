@@ -1,0 +1,112 @@
+"""A run that starts from a dataset brief and its data card."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
+
+from tests.conftest import params
+from tests.fixtures import FixtureLLM
+from tests.fixtures.dataset import OBJECTIVE, DatasetFiles, brief_dict, card_dict
+from tests.support import primary, published
+
+pytestmark = pytest.mark.slow
+
+CARD_NAMES = {v["name"] for v in card_dict()["variables"]}
+
+
+def _inputs(h, files: DatasetFiles, *, brief: bool = True, card: bool = True) -> dict:
+    refs = []
+    if brief:
+        refs.append(h.platform.add_input(DATASET_BRIEF, files.brief, "in-brief"))
+    if card:
+        ref = h.platform.add_input(DATASET_DATA_CARD, files.card, "in-card")
+        refs.append({**ref, "primary": False})
+    return {"params": params(), "artifacts": refs}
+
+
+def _with_variables(llm: FixtureLLM):
+    exposures = [["remote"], ["tenure"], ["role"]]
+
+    def gen(info):
+        data = llm._default_hypothesis_gen(info)
+        for h, exposure in zip(data["hypotheses"], exposures, strict=False):
+            h["variables"] = {"outcome": ["satisfaction"], "exposure": exposure, "covariates": []}
+        return data
+
+    return gen
+
+
+async def test_a_dataset_run_publishes_hypotheses_that_name_card_variables(make):
+    llm = FixtureLLM()
+    llm.overrides["hypothesis_gen"] = _with_variables(llm)
+    h = await make(llm=llm)
+    run_id = await h.create("auto", inputs=_inputs(h, DatasetFiles.make()))
+    await published(h, run_id)
+    _, doc = primary(h)
+    assert doc["hypotheses"]
+    for hyp in doc["hypotheses"]:
+        names = {*hyp["variables"]["outcome"], *hyp["variables"]["exposure"]}
+        assert names and names <= CARD_NAMES
+    # the objective of the brief is the topic, and the model sees the variables
+    topic = next(c for c in llm.calls if c.key == "topic_init")
+    assert topic.topic == OBJECTIVE and "commute time" in topic.user
+    gen = next(c for c in llm.calls if c.key == "hypothesis_gen")
+    assert "DATASET (the only variables you may use)" in gen.user
+    assert "remote — Works remotely" in gen.user and "respondent_id" not in gen.user
+    assert '"variables": {"outcome"' in gen.user
+    assert "Not measured in the dataset: commute time" in gen.user
+    # every prompt that writes a hypothesis, and the reviewer, sees the variables too
+    for key in ("perspective", "debate_answer"):
+        written = [c for c in llm.calls if c.key == key]
+        assert written, key
+        assert all("remote — Works remotely" in c.user for c in written), key
+        assert all('"variables": {"outcome"' in c.user for c in written), key
+    assert "hypotheses must be testable with the variables listed" in gen.user
+
+
+async def test_a_dataset_run_retries_a_set_with_an_unknown_variable(make):
+    llm = FixtureLLM()
+    good = _with_variables(llm)
+
+    def gen(info):
+        data = good(info)
+        if info.index == 0:
+            data["hypotheses"][0]["variables"]["outcome"] = ["made_up"]
+        return data
+
+    llm.overrides["hypothesis_gen"] = gen
+    h = await make(llm=llm)
+    run_id = await h.create("auto", inputs=_inputs(h, DatasetFiles.make()))
+    await published(h, run_id)
+    assert llm.count("hypothesis_gen") >= 2
+    assert all("made_up" not in str(x["variables"]) for x in primary(h)[1]["hypotheses"])
+
+
+async def test_a_literature_run_has_no_dataset_text(make):
+    llm = FixtureLLM()
+    h = await make(llm=llm)
+    run_id = await h.create("auto")
+    await published(h, run_id)
+    assert all("DATASET" not in c.user for c in llm.calls)
+    assert all("variables" not in x for x in primary(h)[1]["hypotheses"])
+
+
+@pytest.mark.parametrize("which", ["brief", "card"])
+async def test_one_input_without_the_other_fails_the_run(make, which):
+    h = await make()
+    only = {which: True, ("card" if which == "brief" else "brief"): False}
+    run_id = await h.create("auto", inputs=_inputs(h, DatasetFiles.make(), **only))
+    state = await h.wait_phase(run_id, "failed", timeout=60)
+    assert state["failure"]["code"] == "INVALID_PARAMS"
+
+
+async def test_a_brief_for_another_card_fails_the_run(make):
+    h = await make()
+    files = DatasetFiles.make()
+    other = DatasetFiles(files.card, json.dumps(brief_dict(b"other card")).encode())
+    run_id = await h.create("auto", inputs=_inputs(h, other))
+    state = await h.wait_phase(run_id, "failed", timeout=60)
+    assert state["failure"]["code"] == "INVALID_PARAMS"

@@ -3,8 +3,8 @@
 import hashlib
 
 import pytest
+from logos_engine import StageCapReached, TokenBudget
 
-from logos_experiment_design.budget import Budget
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import WorkflowError
 from logos_experiment_design.publication.experiment_index import extract_index
@@ -55,7 +55,7 @@ def test_two_invalid_submissions_stop(tmp_path):
 
 def test_exhausted_budget_prevents_call(tmp_path):
     store = store_for(tmp_path)
-    cfg = RunConfig(budget=Budget(cap=10))
+    cfg = RunConfig(budget=TokenBudget(10, name="stage"))
     cfg.budget.charge(10)
-    with pytest.raises(WorkflowError, match="budget"):
+    with pytest.raises(StageCapReached):
         extract_index(store, ToolProvider([]), cfg, PLAN, "## H1")

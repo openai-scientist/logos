@@ -11,9 +11,10 @@ from logos_contract import (
     FailureInfo,
 )
 from logos_contract.paths import SERVICE_KEY_HEADER
+from logos_engine import TokenBudget
 
 from logos_oversight.deliberation import DeliberationError, deliberate
-from logos_oversight.llm import ChatLLM, Meter, OpenAICompatibleLLM
+from logos_oversight.llm import ChatLLM, Meter, SharedClientLLM
 from logos_oversight.request_rules import redacted
 from logos_oversight.settings import Settings
 from logos_oversight.store import Store
@@ -29,7 +30,7 @@ CALLBACK_DELAYS = (0, 2, 5, 15, 30, 60)
 
 
 def default_llm_factory(cfg, *, role: str, meter: Meter, timeout: float) -> ChatLLM:
-    return OpenAICompatibleLLM(cfg, role=role, meter=meter, timeout=timeout)
+    return SharedClientLLM(cfg, role=role, meter=meter, timeout=timeout)
 
 
 class Jobs:
@@ -63,7 +64,7 @@ class Jobs:
         return True
 
     async def _run(self, req: ConsultationRequest) -> None:
-        meter = Meter()
+        meter = Meter(TokenBudget(req.token_budget, name=req.consultation_id, binding="run"))
         ws = Workspace(
             req.artifacts,
             self.settings.service_key,

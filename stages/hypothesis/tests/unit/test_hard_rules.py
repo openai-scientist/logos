@@ -195,3 +195,20 @@ def test_a_chosen_value_with_a_short_why_is_left_out_of_the_contract() -> None:
     h = hypothesis(1, chosen_values=[{"field": "prediction", "value": "20%", "why": "guess"}])
     assert hypothesis_quantities(h, CARDS) == []
     HypothesesArtifact.model_validate(hypotheses_document({"hypotheses": [h]}, None, CARDS))
+
+
+def test_a_source_quantity_comes_only_from_a_cited_cards_content() -> None:
+    """Live: every hypothesis listed "2025" (the survey year) as a source figure of a card it did
+    not cite, matched in that card's venue "2025 IEEE/ACM 47th ..."."""
+    cards = [
+        {"card_id": "card-p-1", "title": "A", "findings": "nothing numeric"},
+        {"card_id": "card-p-9", "venue": "2025 IEEE/ACM ICSE", "findings": "rose by 37%"},
+    ]
+    h = hypothesis(
+        1, statement="in the 2025 survey, scores rise by 37%", evidence_refs=["card-p-1"]
+    )
+    assert hypothesis_quantities(h, cards) == []
+    cited = hypothesis(
+        1, statement="in the 2025 survey, scores rise by 37%", evidence_refs=["card-p-9"]
+    )
+    assert [q["value"] for q in hypothesis_quantities(cited, cards)] == ["37%"]

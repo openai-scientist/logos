@@ -57,6 +57,8 @@ def normalise_arxiv_id(arxiv_id: str) -> str:
 
 def normalise_title(title: str) -> str:
     folded = unicodedata.normalize("NFKD", title.lower()).encode("ascii", "ignore").decode()
+    # A hyphen is a word break: "clean-code" and "clean code" are one title (audit of live6).
+    folded = re.sub(r"-", " ", folded)
     folded = re.sub(r"[^a-z0-9\s]", "", folded)
     return re.sub(r"\s+", " ", folded).strip()
 

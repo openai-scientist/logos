@@ -3,7 +3,6 @@ import json
 import pytest
 
 from logos_oversight.deliberation import DeliberationError, briefing, deliberate
-from logos_oversight.llm import Meter
 from logos_oversight.request_rules import refuse_gate_kinds
 from logos_oversight.tools import Session
 from logos_oversight.workspace import Workspace
@@ -17,6 +16,7 @@ from tests.helpers import (
     blob,
     call,
     decision,
+    job_meter,
     ref,
     request,
     say,
@@ -25,7 +25,7 @@ from tests.helpers import (
 
 async def _run(req, pi_replies, artifacts=None, web=None):
     platform, web = FakePlatform(artifacts or {}), web or FakeWeb()
-    meter = Meter()
+    meter = job_meter(req.token_budget)
     session = Session(
         req=req,
         ws=Workspace(req.artifacts, KEY, transport=platform.transport),
@@ -148,7 +148,7 @@ async def test_text_without_a_tool_call_is_nudged_back_to_tools():
     req, artifacts = _hypothesis_request()
     result, lead = await _run(req, [say("Let me think."), call("decide", **ACCEPT_13)], artifacts)
     assert result.status == "decided"
-    assert "Continue by calling a tool" in lead.calls[1][-1]["content"]
+    assert "Plain-text replies are discarded" in lead.calls[1][-1]["content"]
 
 
 async def test_step_limit_fails_the_consultation():

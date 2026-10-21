@@ -24,7 +24,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:2.0.0:PhaseChanged",
+  "$id": "urn:research-contract:3.1.0:PhaseChanged",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "from": {

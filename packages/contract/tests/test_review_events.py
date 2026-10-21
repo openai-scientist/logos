@@ -127,7 +127,7 @@ def test_profile_is_base():
             "run.cost",
             None,
             None,
-            {"cost_usd": None, "usage": {"stage": {"input_tokens": 10, "output_tokens": 2}}},
+            {"usage": {"stage": {"input_tokens": 10, "output_tokens": 2, "cached_tokens": 4}}},
         ),
     ],
 )
@@ -143,7 +143,6 @@ def test_lifecycle_payloads(kind, phase, step, payload):
         ("run.phase_changed", {"payload": {"from": None}}),
         ("run.step_changed", {"step_key": None, "payload": {"from": None}}),
         ("run.cancelled", {"phase": "drafting"}),
-        ("run.cost", {"payload": {"cost_usd": "x"}}),
         ("run.cost", {"payload": {"usage": {"stage": {"input_tokens": -1}}}}),
     ],
 )

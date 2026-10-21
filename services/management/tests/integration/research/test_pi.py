@@ -1,7 +1,6 @@
 """The AI PI in the Platform: charter, routing by authority, applying, overriding."""
 
 from datetime import timedelta
-from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -21,6 +20,7 @@ from management.research.pi import service as pi_service
 from management.research.pi.apply import _risk_stated, check_decision
 from management.research.pi.context import allowed_actions
 from management.research.pi.guidance import build_guidance
+from management.research.pi.service import flush_consultations, request_consultation
 from tests.helpers.identity import login
 from tests.helpers.pi_env import (
     CHARTER,
@@ -502,7 +502,7 @@ async def test_result_idempotent(tmp_path):
         result = decided(
             outcome,
             {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}},
-            usage={"lead": TokenUsage(input_tokens=1_000_000, output_tokens=0)},
+            usage={"lead": TokenUsage(input_tokens=1_000, output_tokens=0)},
         )
         first = await env.pi.respond(outcome, result)
         second = await env.pi.respond(outcome, result)
@@ -510,7 +510,7 @@ async def test_result_idempotent(tmp_path):
         assert second.json()["processed"] is False
         assert len(await env.rows(StageDecision, StageDecision.action == "accept")) == 1
         assert len(env.fakes["experiment_design"].requests) == 1
-        assert (await env.consultation(outcome)).cost_usd == Decimal("1")
+        assert (await env.consultation(outcome)).tokens_used == 1_000
 
 
 async def test_result_needs_pi_service_key(tmp_path):
@@ -549,25 +549,52 @@ async def test_secret_not_stored_in_consultation_request(tmp_path):
         assert "model-test-secret" not in listing.text
 
 
-async def test_pi_cost_added_to_run(tmp_path):
+async def test_consultation_tokens_count_against_the_run(tmp_path):
     async with pi_env(tmp_path, "light") as env:
         request = env.pi.of_kind("charter")[0]
+        assert request.token_budget == 4_000_000  # nothing was spent yet
+        assert request.situation.budget.limit_tokens == 4_000_000
         await env.pi.respond(
             request,
             decided(
                 request,
                 {"action": "charter", "charter": CHARTER},
                 usage={
-                    "lead": TokenUsage(input_tokens=1_000_000, output_tokens=500_000),
-                    "critic": TokenUsage(input_tokens=2_000_000, output_tokens=0),
+                    "lead": TokenUsage(input_tokens=1_000, output_tokens=500),
+                    "critic": TokenUsage(input_tokens=2_000, output_tokens=0),
                 },
             ),
         )
-        # Review model: $1 in, $2 out per million. Stage model has the same prices here.
         (row,) = await env.consultations()
-        assert row.cost_usd == Decimal("4")
+        assert row.tokens_used == 3_500
         async with env.harness.factory() as db:
-            assert (await db.get(ResearchRun, env.run_id)).cost_usd == Decimal("4")
+            run = await db.get(ResearchRun, env.run_id)
+            assert run.tokens_used == 3_500  # beside whatever the stage runs used (none here)
+
+
+async def test_consultation_tokens_add_to_the_stage_tokens_and_shrink_the_next_budget(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        await env.settle_charter()
+        async with env.harness.factory() as db:
+            stage = await db.scalar(select(StageRun).where(StageRun.research_run_id == env.run_id))
+            stage.tokens_used = 10_000
+            run = await db.get(ResearchRun, env.run_id)
+            run.tokens_used = 10_000
+            await db.commit()
+        outcome = await next_outcome(env)
+        # The PI is asked with what the run has left after the stage's tokens.
+        assert outcome.token_budget == 4_000_000 - 10_000
+        assert outcome.situation.budget.spent_tokens == 10_000
+        await env.pi.respond(
+            outcome,
+            decided(
+                outcome,
+                {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}},
+                usage={"lead": TokenUsage(input_tokens=700, output_tokens=300)},
+            ),
+        )
+        async with env.harness.factory() as db:
+            assert (await db.get(ResearchRun, env.run_id)).tokens_used == 10_000 + 1_000
 
 
 async def test_consultation_list_exposes_trace_and_one_decision_event(tmp_path):
@@ -1036,17 +1063,24 @@ async def test_the_engine_gets_the_charter_question_and_the_guidance_the_topic(t
 
 
 @pytest.mark.parametrize("question", ["", "too short", "   short    "])
-def test_a_short_charter_question_falls_back_to_the_topic(question):
+async def test_a_short_charter_question_falls_back_to_the_topic(question):
     run = SimpleNamespace(
-        charter={"question": question}, topic="Compare two retrieval methods", domains=[]
+        charter={"question": question},
+        topic="Compare two retrieval methods",
+        domains=[],
+        dataset_version_id=None,
     )
-    assert first_stage_inputs(run).params["topic"] == "Compare two retrieval methods"
+    inputs = await first_stage_inputs(None, None, run)
+    assert inputs.params["topic"] == "Compare two retrieval methods"
 
 
-def test_the_charter_question_is_sent_stripped_and_clipped():
+async def test_the_charter_question_is_sent_stripped_and_clipped():
     question = "q" * 2500
-    run = SimpleNamespace(charter={"question": f"  {question}  "}, topic="t", domains=[])
-    assert first_stage_inputs(run).params["topic"] == question[:2000]
+    run = SimpleNamespace(
+        charter={"question": f"  {question}  "}, topic="t", domains=[], dataset_version_id=None
+    )
+    inputs = await first_stage_inputs(None, None, run)
+    assert inputs.params["topic"] == question[:2000]
 
 
 async def test_guidance_has_no_topic_line_without_a_topic(tmp_path):
@@ -1083,3 +1117,42 @@ async def test_pi_accept_of_clean_hypotheses_applies(tmp_path):
         outcome = await _accept_after_partial_block(env, ["H2"])
         assert (await env.consultation(outcome)).status == "applied"
         assert len(await env.rows(StageDecision, StageDecision.action == "accept")) == 1
+
+
+async def pi_result_with_tokens(env, tokens):
+    """A stage runs; the PI answers a later question with `tokens` of its own."""
+    await env.settle_charter()
+    async with env.harness.factory() as db:
+        stage = await db.scalar(select(StageRun).where(StageRun.research_run_id == env.run_id))
+        assert stage.status == "RUNNING" and stage.engine_run_id
+        run = await db.get(ResearchRun, env.run_id)
+        run.token_budget = 100_000
+        await request_consultation(db, env.harness.app.state, run, "stage_outcome", stage_run=stage)
+        await flush_consultations(db, env.harness.app.state, env.run_id)
+    request = env.pi.of_kind("stage_outcome")[-1]
+    response = await env.pi.respond(
+        request,
+        decided(
+            request,
+            {"action": "report"},
+            usage={"lead": TokenUsage(input_tokens=tokens, output_tokens=0)},
+        ),
+    )
+    assert response.status_code == 200, response.text
+    return stage
+
+
+async def test_pi_tokens_past_the_budget_pause_the_running_stage(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
+        stage = await pi_result_with_tokens(env, 100_000)
+        async with env.harness.factory() as db:
+            assert (await db.get(ResearchRun, env.run_id)).status == "budget_exceeded"
+        assert env.fakes["hypothesis"].pauses == [stage.engine_run_id]
+
+
+async def test_pi_tokens_within_the_budget_do_not_pause(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
+        await pi_result_with_tokens(env, 40_000)
+        async with env.harness.factory() as db:
+            assert (await db.get(ResearchRun, env.run_id)).status != "budget_exceeded"
+        assert env.fakes["hypothesis"].pauses == []

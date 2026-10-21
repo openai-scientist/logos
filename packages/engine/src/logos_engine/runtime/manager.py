@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import importlib
 import logging
+import pathlib
 import re
+import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from decimal import Decimal
 from uuid import uuid4
 
 import httpx
 from logos_contract import (
     TERMINAL_PHASES,
+    EventClass,
     EventEnvelope,
     GateAnswer,
     GateKind,
@@ -68,6 +72,43 @@ class RunHandle:
         return self.task is not None and not self.task.done()
 
 
+_SOURCE_SUFFIXES = {".py", ".yaml", ".yml", ".md", ".json", ".txt", ".j2"}
+
+
+def code_fingerprint(engine_key: str) -> str:
+    """A hash of the code a run of this engine executes: logos_contract, logos_engine and the
+    engine's own package (``logos_<engine_key>``), prompts included. Equal code gives an equal
+    hash."""
+    digest = hashlib.sha256()
+    for name in ("logos_contract", "logos_engine", f"logos_{engine_key}"):
+        try:
+            package = importlib.import_module(name)
+        except ImportError:
+            continue
+        base = pathlib.Path(package.__file__).parent
+        for path in sorted(p for p in base.rglob("*") if p.suffix in _SOURCE_SUFFIXES):
+            if "__pycache__" in path.parts:
+                continue
+            digest.update(f"{name}/{path.relative_to(base).as_posix()}\0".encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def _asked(request) -> tuple:
+    """What a run was asked to do, as far as reuse of its steps cares. Model keys are left out."""
+    models = {
+        role: (getattr(request.models, role).provider, getattr(request.models, role).model)
+        for role in ("stage", "review")
+    }
+    return (
+        request.stage_key,
+        request.settings,
+        models,
+        request.profile,
+        request.review_policy,
+    )
+
+
 class RunManager:
     def __init__(
         self,
@@ -83,6 +124,7 @@ class RunManager:
         self.spec = spec
         self.client_factory = client_factory
         self.settings = settings
+        self.build = code_fingerprint(spec.engine_key)
         self._transport = transport
         self._sleep = sleep
         self._attempts = delivery_attempts
@@ -167,6 +209,7 @@ class RunManager:
                 engine_run_id=run_id,
                 stage_run_id=request.stage_run_id,
                 mode=request.interaction_mode,
+                build=self.build,
             )
             store = RunStore.create(
                 self.settings.runs_root, request, record, [s.key for s in self.spec.steps]
@@ -176,8 +219,80 @@ class RunManager:
             self.runs[run_id] = handle
             self.by_stage_run[request.stage_run_id] = run_id
             store.append_event("run.phase_changed", payload={"from": None}, phase=Phase.drafting)
+            self._reuse_prior(store)
             self._spawn(handle)
             return RunCreateResponse(engine_run_id=run_id, phase=Phase.drafting, created=True)
+
+    def _prior_store(self, store: RunStore) -> RunStore | None:
+        """The run named by ``prior_engine_run_id`` when this run may continue from it: the
+        engine opted in and the prior run asked the same (stage, inputs, settings, models,
+        profile, review policy)."""
+        prior_id = store.request.inputs.prior_engine_run_id
+        if not prior_id or not self.spec.reuses_prior_run:
+            return None
+        if prior_id == store.record.engine_run_id or not RUN_ID.match(prior_id):
+            return None
+        path = self.settings.runs_root / prior_id
+        if not (path / "run.json").is_file():
+            return None
+        try:
+            prior = RunStore(path, store.step_keys)
+        except (OSError, ValueError):
+            logger.warning("prior run %s is unreadable; starting fresh", prior_id)
+            return None
+        new, old = store.request, prior.request
+        same_inputs = new.inputs.model_copy(update={"prior_engine_run_id": None}) == (
+            old.inputs.model_copy(update={"prior_engine_run_id": None})
+        )
+        if _asked(new) != _asked(old) or not same_inputs:
+            return None
+        if prior.record.build != self.build:
+            # A fix to a finished step must run: its old output would hide the fix. A prior run
+            # that recorded no build cannot be compared, so its steps are not trusted either.
+            reason = "unknown_code" if prior.record.build is None else "code_changed"
+            store.append_event(
+                f"{self.spec.engine_key}.run_not_reused",
+                klass=EventClass.activity,
+                payload={"prior_engine_run_id": prior_id, "reason": reason},
+                phase=store.record.phase,
+                step_key=self.spec.steps[0].key,
+                actor=self.spec.engine_key,
+                summary=(
+                    f"The engine code changed since run {prior_id}: every step runs again."
+                    if reason == "code_changed"
+                    else f"Run {prior_id} has no code record: every step runs again."
+                ),
+            )
+            return None
+        return prior
+
+    def _reuse_prior(self, store: RunStore) -> None:
+        """Start from the finished steps of the prior run, so a rerun does not redo them."""
+        prior = self._prior_store(store)
+        if prior is None:
+            return
+        run_id, prior_id = store.record.engine_run_id, prior.record.engine_run_id
+        try:
+            steps = store.adopt_finished_steps(prior)
+            if steps and self.spec.reuse_prior is not None:
+                self.spec.reuse_prior(prior.path, store.path, prior_id, run_id)
+        except (OSError, ValueError):
+            logger.exception("cannot reuse run %s for %s; starting fresh", prior_id, run_id)
+            shutil.rmtree(store.path / "steps", ignore_errors=True)
+            return
+        if not steps:
+            return  # nothing adopted: the loop and attempt counts of the prior run do not apply
+        # Back edges keep counting; usage, artifacts and gaps stay with the prior run.
+        store.update(loops=dict(prior.record.loops), attempt=prior.record.attempt)
+        store.append_event(
+            f"{self.spec.engine_key}.run_reused",
+            klass=EventClass.activity,
+            payload={"prior_engine_run_id": prior_id, "steps": steps},
+            phase=store.record.phase,
+            step_key=steps[-1],
+            actor=self.spec.engine_key,
+            summary=f"Continuing from run {prior_id}: reused finished step(s) " + ", ".join(steps),
+        )
 
     @staticmethod
     def _secrets_of(models, integrations) -> Secrets:
@@ -222,7 +337,6 @@ class RunManager:
             step_key=rec.step_key,
             waiting_input=rec.phase == Phase.awaiting_researcher and rec.open_gate is not None,
             open_gate=rec.open_gate,
-            cost_usd=Decimal("0"),
             last_source_seq=store.last_seq,
             failure=rec.failure,
             pause_reason=rec.pause_reason,
@@ -299,8 +413,10 @@ class RunManager:
             handle.secrets = self._secrets_of(handle.secrets.models, body.integrations)
         if record.phase != Phase.paused:
             if handle.alive:
+                handle.control.clear_pause()  # a pause request that has not landed yet
                 return self.state(engine_run_id)  # already running
             raise ApiError(409, RUN_NOT_PAUSED, "the run is not paused")
+
         if handle.secrets is None:
             raise ApiError(
                 409, CREDENTIALS_REQUIRED, "send models and integrations to resume this run"
@@ -309,6 +425,12 @@ class RunManager:
             await self._settle(handle)
         handle.control.clear_pause()
         record = store.record
+        if body is not None and body.token_budget is not None:
+            # A raised budget is what the run has left now; what this stage already used is kept.
+            used = sum(
+                c.get("input_tokens", 0) + c.get("output_tokens", 0) for c in record.usage.values()
+            )
+            record = store.update(token_limit=used + body.token_budget)
         if record.open_gate is not None:
             set_phase(store, Phase.awaiting_researcher)
         else:

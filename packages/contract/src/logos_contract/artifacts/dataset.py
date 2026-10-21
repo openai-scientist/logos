@@ -1,0 +1,258 @@
+"""Typed bodies of the dataset artifacts that hypothesis and experiment design read.
+
+The data card follows the Variable View of IBM SPSS Statistics: each variable has a name, a storage
+type, a label, value labels, user-missing values, a measurement level and a role. An attribute that
+was not read from the file says where it came from (``*_source``), so a reader can tell a fact of
+the file from a guess of code or of a model.
+
+Only aggregates appear in these artifacts. No row of the data is ever copied into one, and a
+category with fewer than ``min_cell`` rows shows no count.
+
+Every model allows extra fields, so the dataset engine may add fields without a contract change.
+"""
+
+from typing import Literal
+
+from pydantic import ConfigDict, Field, model_validator
+
+from logos_contract.base import ContractModel
+
+DATASET_DATA_CARD = "dataset.data_card/v1"
+DATASET_BRIEF = "dataset.brief/v1"
+
+__all__ = [
+    "DATASET_BRIEF",
+    "DATASET_DATA_CARD",
+    "AccessRecord",
+    "AttributeSource",
+    "DataCard",
+    "DataSource",
+    "Decision",
+    "DatasetBrief",
+    "Measure",
+    "Objective",
+    "Question",
+    "Split",
+    "Summary",
+    "ValueLabel",
+    "Variable",
+]
+
+#: Where an attribute comes from: the data file itself (for example SPSS metadata), a codebook the
+#: researcher supplied, a rule in code, a model, or the researcher at a gate.
+AttributeSource = Literal["file", "codebook", "code", "llm", "researcher"]
+#: SPSS measurement level.
+Measure = Literal["nominal", "ordinal", "scale"]
+
+
+class _Open(ContractModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+
+class ValueLabel(ContractModel):
+    """One stored value of a categorical variable, in the order of the scale for an ordinal one."""
+
+    value: str  # as stored: "1", "Remote", "Less than 1 year"
+    label: str | None = None
+    count: int | None = Field(default=None, ge=0)  # None when below the card's min_cell
+    missing: bool = False  # a user-missing code (SPSS "Missing" column), e.g. "NA", "-99"
+
+
+class Summary(ContractModel):
+    """Univariate statistics over all rows. Code computes them; a model never writes a number."""
+
+    n_valid: int = Field(ge=0)
+    n_missing: int = Field(ge=0)  # system-missing (empty) plus user-missing codes
+    n_distinct: int | None = Field(default=None, ge=0)
+    mean: float | None = None
+    sd: float | None = None
+    min: float | None = None
+    p25: float | None = None
+    median: float | None = None
+    p75: float | None = None
+    max: float | None = None
+
+
+class Variable(_Open):
+    name: str = Field(min_length=1)  # exact column name in the file
+    position: int = Field(ge=0)
+    type: Literal["numeric", "string", "date"]  # storage type after ingest
+    label: str | None = None
+    label_source: AttributeSource | None = None
+    measure: Measure
+    measure_source: AttributeSource
+    # SPSS roles. "none" for identifiers and free text; the analysis role comes with a question.
+    role: Literal["input", "target", "both", "none", "partition", "split"] = "input"
+    # What the cells hold beyond the storage type: one answer, several answers joined by
+    # ``delimiter`` (SPSS multiple response set), free text, or a row identifier.
+    kind: Literal["single", "multi_response", "free_text", "identifier"] = "single"
+    delimiter: str | None = None
+    values: list[ValueLabel] = Field(default_factory=list)
+    values_source: AttributeSource | None = None
+    missing_values: list[str] = Field(default_factory=list)  # user-missing codes
+    missing_source: AttributeSource | None = None
+    summary: Summary
+    # Code flags: high_missing, constant, near_unique, possible_pii, numeric_with_text_codes, ...
+    flags: list[str] = Field(default_factory=list)
+    description: str | None = None  # what the variable measures, in words (model or codebook)
+    concept: str | None = None  # the construct it measures: "job satisfaction"
+    # What an empty cell means when it is not "missing": "0" for a question left blank on a zero.
+    blank_means: str | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "Variable":
+        if self.kind == "multi_response" and not self.delimiter:
+            raise ValueError(f"{self.name}: a multi_response variable needs its delimiter")
+        if self.measure == "scale" and self.type == "string" and self.kind == "single":
+            if "numeric_with_text_codes" not in self.flags:
+                raise ValueError(f"{self.name}: a scale variable stored as text needs a flag")
+        return self
+
+
+class DataSource(ContractModel):
+    filename: str = Field(min_length=1)  # the file the researcher uploaded
+    format: Literal["csv", "tsv", "xlsx", "sav", "zsav", "dta", "parquet"]
+    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")  # of the uploaded file
+    size_bytes: int | None = Field(default=None, ge=0)
+    dataset_version_id: str | None = None  # the Platform dataset version
+    member: str | None = None  # the data file inside an uploaded .zip
+    sheet: str | None = None  # the sheet of a workbook
+    encoding: str | None = None
+    delimiter: str | None = None
+    codebook: str | None = None  # file name of the codebook that labelled variables
+    license: str | None = None
+    citation: str | None = None
+
+
+class AccessRecord(ContractModel):
+    """Who saw what of the data before the analysis plan was locked (secondary-data disclosure)."""
+
+    actor: Literal["code", "llm", "researcher", "data_formulator"]
+    what: str = Field(min_length=1)  # "univariate profile", "variable descriptions"
+    rows: Literal["all", "exploration", "none"]  # the rows whose values it saw
+    detail: str | None = None
+
+
+class Split(ContractModel):
+    """Rows split once, before anyone looks at relations between variables."""
+
+    method: Literal["random_rows"] = "random_rows"
+    seed: int
+    exploration_fraction: float = Field(gt=0, lt=1)
+    n_exploration: int = Field(ge=0)
+    n_confirmation: int = Field(ge=0)
+
+
+class Decision(ContractModel):
+    """A question about the data that a researcher (or, in auto mode, the agent) settled."""
+
+    question: str = Field(min_length=1)
+    variables: list[str] = Field(default_factory=list)
+    option: str  # id of the chosen option; "other" when the researcher typed the answer
+    label: str
+    note: str = ""  # what the researcher typed
+    by: Literal["researcher", "agent"]
+
+
+class DataCard(_Open):
+    dataset_id: str = Field(default="D1", min_length=1)
+    title: str = Field(min_length=1)
+    description: str | None = None
+    unit_of_observation: str | None = None  # "one survey respondent"
+    unit_source: AttributeSource | None = None
+    n_rows: int = Field(ge=0)
+    n_columns: int = Field(ge=1)
+    min_cell: int = Field(default=5, ge=1)  # categories with fewer rows show no count
+    source: DataSource
+    variables: list[Variable] = Field(min_length=1)
+    access: list[AccessRecord] = Field(default_factory=list)
+    split: Split | None = None
+    caveats: list[str] = Field(default_factory=list)
+    gaps: list[str] = Field(default_factory=list)  # what the engine could not settle
+    decisions: list[Decision] = Field(default_factory=list)  # questions asked during describe
+
+    @model_validator(mode="after")
+    def _names_are_unique(self) -> "DataCard":
+        names = [v.name for v in self.variables]
+        if len(set(names)) != len(names):
+            raise ValueError("variable names must be unique")
+        if self.n_columns != len(self.variables):
+            raise ValueError("n_columns must equal the number of variables")
+        return self
+
+    def variable(self, name: str) -> Variable | None:
+        return next((v for v in self.variables if v.name == name), None)
+
+    def concerns(self, name: str, *, as_outcome: bool = False) -> list[str]:
+        """Why a known variable is a poor choice for an analysis; content, not a contract break,
+        so callers keep these as findings. An unknown name is a contract break: check
+        ``variable`` first."""
+        v = self.variable(name)
+        if v is None:
+            return []
+        found = []
+        if v.kind in ("identifier", "free_text"):
+            found.append(f"{name} is {v.kind.replace('_', ' ')}, not a variable to analyse")
+        if as_outcome and v.kind == "multi_response":
+            found.append(f"{name} is multi-response; use one of its options as the outcome")
+        if "possible_pii" in v.flags:
+            found.append(f"{name} may hold personal data")
+        if "constant" in v.flags:
+            found.append(f"{name} is constant")
+        if "high_missing" in v.flags:
+            total = v.summary.n_valid + v.summary.n_missing
+            found.append(f"{name} is missing in {v.summary.n_missing} of {total} rows")
+        return found
+
+
+class Question(_Open):
+    """A research question the dataset can answer, in variables of the data card."""
+
+    id: str = Field(min_length=1)  # "Q1", "Q2", ...
+    text: str = Field(min_length=1)
+    family: Literal["difference", "association", "prediction"]
+    outcome: list[str] = Field(min_length=1)  # variable names
+    predictors: list[str] = Field(min_length=1)
+    covariates: list[str] = Field(default_factory=list)
+    rationale: str | None = None
+    n_complete: int | None = Field(default=None, ge=0)  # code: rows valid on every variable
+    source: Literal["llm", "researcher"] = "llm"
+
+    @property
+    def variables(self) -> list[str]:
+        return list(dict.fromkeys([*self.outcome, *self.predictors, *self.covariates]))
+
+
+class Objective(ContractModel):
+    text: str = Field(min_length=12)
+    # researcher: typed by the researcher; proposed: a question the engine proposed;
+    # researcher_refined: the researcher's objective tied to one proposed question.
+    source: Literal["researcher", "proposed", "researcher_refined"]
+    question_id: str | None = None
+    # Concepts of the objective that no variable measures.
+    unmeasured: list[str] = Field(default_factory=list)
+
+
+class DatasetBrief(_Open):
+    """What the next stages start from: the objective, tied to variables of the data card."""
+
+    dataset_id: str = Field(default="D1", min_length=1)
+    data_card_sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")  # body of the data card artifact
+    objective: Objective
+    questions: list[Question] = Field(default_factory=list)
+    domains: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _chosen_question_exists(self) -> "DatasetBrief":
+        ids = [q.id for q in self.questions]
+        if len(set(ids)) != len(ids):
+            raise ValueError("question ids must be unique")
+        chosen = self.objective.question_id
+        if chosen is not None and chosen not in ids:
+            raise ValueError(f"objective names unknown question {chosen}")
+        return self
+
+    @property
+    def question(self) -> Question | None:
+        """The question the objective is tied to, if any."""
+        return next((q for q in self.questions if q.id == self.objective.question_id), None)

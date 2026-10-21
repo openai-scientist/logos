@@ -4,11 +4,11 @@ import json
 
 import httpx
 import pytest
+from logos_engine import Reply, ToolCall, Usage
 
 from logos_experiment_design.agents.resources.github import GitHubClient
 from logos_experiment_design.agents.resources.hf import HFClient
 from logos_experiment_design.agents.resources.pypi import PyPIClient
-from logos_experiment_design.runtime.llm import LLMResponse, ToolCall
 from logos_experiment_design.steps import ground
 from tests.integration.engine.conftest import Factory, RoleProvider, create, workspace
 
@@ -46,14 +46,12 @@ def _offline_clients(monkeypatch):
 
 
 def _reply(*calls):
-    return LLMResponse(
-        content=None,
-        tool_calls=[
+    return Reply(
+        tool_calls=tuple(
             ToolCall(id=f"call-{i}", name=name, arguments=json.dumps(args))
             for i, (name, args) in enumerate(calls)
-        ],
-        tokens_in=5,
-        tokens_out=3,
+        ),
+        usage=Usage(5, 3),
     )
 
 
@@ -83,7 +81,7 @@ class ScoutProvider(RoleProvider):
         super().__init__(role, usage, tweak)
         self.script, self.used = script, used
 
-    def complete(self, messages, tools, *, metered=True):
+    def complete(self, messages, tools, *, metered=True, **kwargs):
         if any(t["function"]["name"] == "finish" for t in tools):
             self.used.append(1)
             turn = sum(m["role"] == "assistant" for m in messages)
@@ -93,7 +91,7 @@ class ScoutProvider(RoleProvider):
             shown = json.loads(messages[1]["content"])["input"]["candidates"]
             choices = [{"resource_id": c["resource_id"], "rank": n} for n, c in enumerate(shown, 1)]
             return _reply(("submit", {"choices": choices}))
-        return super().complete(messages, tools)
+        return super().complete(messages, tools, **kwargs)
 
 
 class ScoutFactory(Factory):

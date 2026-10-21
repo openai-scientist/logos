@@ -134,7 +134,7 @@ async def test_platform_settings_round_trip(admin):
         **defaults,
         "pi_critic_enabled": True,
         "max_iterations": 5,
-        "run_max_budget_usd": "50",
+        "run_max_token_budget": 50_000_000,
     }
     put = await client.put(PLATFORM, json=changed, headers=headers)
     assert put.status_code == 200, put.text
@@ -142,13 +142,18 @@ async def test_platform_settings_round_trip(admin):
     assert again["pi_critic_enabled"] is True and again["max_iterations"] == 5
     async with harness.factory() as db:
         loaded = await load_platform_settings(db)
-        assert loaded.run_max_budget_usd == 50 and loaded.max_iterations == 5
+        assert loaded.run_max_token_budget == 50_000_000 and loaded.max_iterations == 5
 
 
 @pytest.mark.parametrize(
     "bad",
-    [{"max_iterations": 0}, {"mystery": 1}, {"run_default_budget_usd": "99"}],
-    ids=["range", "unknown key", "default above max"],
+    [
+        {"max_iterations": 0},
+        {"mystery": 1},
+        {"run_default_token_budget": 99_000_000},
+        {"run_budget_enforced": True},
+    ],
+    ids=["range", "unknown key", "default above max", "dropped USD switch"],
 )
 async def test_platform_settings_reject_bad_values(admin, bad):
     _, client, _, headers, _ = admin
@@ -169,6 +174,9 @@ async def test_a_saved_row_with_dropped_keys_still_loads(admin):
                     "max_iterations": 4,
                     "engine_health_interval_seconds": 30,
                     "engine_unreachable_alert_seconds": 600,
+                    "run_default_budget_usd": "5",
+                    "run_max_budget_usd": "20",
+                    "run_budget_enforced": True,
                 },
             )
         )
@@ -176,4 +184,5 @@ async def test_a_saved_row_with_dropped_keys_still_loads(admin):
     async with harness.factory() as db:
         loaded = await load_platform_settings(db)
     assert loaded.max_iterations == 4
+    assert (loaded.run_default_token_budget, loaded.run_max_token_budget) == (4_000_000, 20_000_000)
     assert not hasattr(loaded, "engine_health_interval_seconds")

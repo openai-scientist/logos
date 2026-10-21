@@ -1,5 +1,4 @@
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -8,7 +7,7 @@ from sqlalchemy import select
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.models import User
 from management.projects.models import Project
-from management.research.models import FrameReview, ResearchRun
+from management.research.models import FrameReview, ResearchRun, StageRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 
@@ -58,15 +57,16 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                 archived_at=now,
                 created_at=previous_start,
             )
+            first_run_id = uuid4()
             db.add_all([active_project, completed_project, archived_project])
             db.add_all(
                 [
                     ResearchRun(
-                        id=uuid4(),
+                        id=first_run_id,
                         project_id=active_project.id,
                         created_by_user_id=admin.id,
-                        budget_usd=Decimal("10"),
-                        cost_usd=Decimal("2.50"),
+                        token_budget=1_000_000,
+                        tokens_used=2_500,
                         status="completed",
                         created_at=start,
                         started_at=start,
@@ -76,8 +76,8 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=uuid4(),
                         project_id=completed_project.id,
                         created_by_user_id=admin.id,
-                        budget_usd=Decimal("10"),
-                        cost_usd=Decimal("0"),
+                        token_budget=1_000_000,
+                        tokens_used=0,
                         status="completed",
                         created_at=previous_start,
                         started_at=start,
@@ -87,7 +87,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=uuid4(),
                         project_id=completed_project.id,
                         created_by_user_id=admin.id,
-                        budget_usd=Decimal("10"),
+                        token_budget=1_000_000,
                         status="failed",
                         created_at=previous_start,
                         finished_at=previous_start + timedelta(hours=1),
@@ -96,7 +96,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=uuid4(),
                         project_id=completed_project.id,
                         created_by_user_id=admin.id,
-                        budget_usd=Decimal("10"),
+                        token_budget=1_000_000,
                         status="failed",
                         created_at=end,
                         finished_at=end,
@@ -105,7 +105,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=uuid4(),
                         project_id=active_project.id,
                         created_by_user_id=admin.id,
-                        budget_usd=Decimal("10"),
+                        token_budget=1_000_000,
                         status="running",
                         created_at=start + timedelta(hours=1),
                     ),
@@ -115,12 +115,28 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                 id=uuid4(),
                 project_id=active_project.id,
                 created_by_user_id=admin.id,
-                budget_usd=Decimal("10"),
+                token_budget=1_000_000,
                 status="failed",
                 created_at=previous_start,
             )
             db.add(pending_run)
             await db.flush()
+            db.add(
+                StageRun(
+                    research_run_id=first_run_id,
+                    stage_key="hypothesis",
+                    engine_key="hypothesis",
+                    tokens_used=2_500,
+                    created_at=start,
+                    config_snapshot={
+                        "models": {"stage": {"model": "gpt-x"}, "review": {"model": "judge-y"}},
+                        "usage": {
+                            "stage": {"input": 1_500, "output": 500},
+                            "review": {"input": 400, "output": 100},
+                        },
+                    },
+                )
+            )
             db.add(
                 FrameReview(
                     id=uuid4(),
@@ -166,8 +182,20 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
         assert data["metrics"]["successful_runs_rate"]["change"] == 100
         assert data["metrics"]["active_runs"]["value"] == 1
         assert data["metrics"]["review_queue"]["value"] == 1
-        assert data["money_metrics"]["reported_run_cost"]["value_usd"] == "2.5000"
-        assert data["money_metrics"]["estimated_spend"]["available"] is False
+        assert "money_metrics" not in data
+        token_usage = data["metrics"]["token_usage"]
+        assert (token_usage["value"], token_usage["unit"], token_usage["available"]) == (
+            2_500,
+            "tokens",
+            True,
+        )
+        by_model = next(b for b in data["breakdowns"] if b["key"] == "token_usage_by_model")
+        assert by_model["unit"] == "tokens" and by_model["available"] is True
+        assert by_model["items"] == [
+            {"id": "stage:gpt-x", "label": "gpt-x (stage)", "value": 2_000},
+            {"id": "review:judge-y", "label": "judge-y (review)", "value": 500},
+        ]
+        assert by_model["total"] == 2_500
         assert [run["status"] for run in data["recent_runs"]] == ["running", "completed"]
 
 

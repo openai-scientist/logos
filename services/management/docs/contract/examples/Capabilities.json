@@ -3,7 +3,7 @@
     "hypothesis.screen.scored"
   ],
   "auto_revision": false,
-  "contract_version": "2.0.0",
+  "contract_version": "3.1.0",
   "engine_key": "hypothesis",
   "engine_version": "example",
   "feedback_schemas": [],

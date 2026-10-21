@@ -1,7 +1,6 @@
 import hashlib
 import json
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Literal
 from uuid import uuid4
 
@@ -30,11 +29,11 @@ from logos_contract import (
     PipelineRecommendation,
     ResearchProfile,
     ReviewFindings,
-    RunCost,
     RunCreateRequest,
     RunCreateResponse,
     RunResumeRequest,
     RunState,
+    RunUsage,
     TokenUsage,
 )
 from logos_contract.base import PIPELINE_RECOMMENDATION, REVIEW_FINDINGS
@@ -548,14 +547,24 @@ class FakeEngine:
             step_key=step_key,
         )
 
-    async def report_cost(
+    async def report_usage(
         self,
         engine_run_id: str,
-        cost_usd: Decimal | None,
-        *,
         usage: dict[ModelRole, TokenUsage] | None = None,
+        *,
+        tokens: int | None = None,
     ) -> None:
-        if cost_usd is not None:
-            self.states[engine_run_id].cost_usd = cost_usd
-        cost = RunCost(cost_usd=cost_usd, usage=usage or {})
-        await self._emit(engine_run_id, "run.cost", payload=cost.model_dump(mode="json"))
+        """Report the stage run's usage so far (a total, as an engine does). `tokens` is the
+        short form: that many input tokens on the stage model."""
+        if tokens is not None:
+            usage = {"stage": TokenUsage(input_tokens=tokens)}
+        await self._emit(
+            engine_run_id,
+            "run.cost",
+            payload=RunUsage(usage=usage or {}).model_dump(mode="json"),
+        )
+
+    async def pause_for_budget(self, engine_run_id: str) -> None:
+        """The engine stops itself: the run budget is used up."""
+        self._paused[engine_run_id] = self.states[engine_run_id].phase
+        await self.to_phase(engine_run_id, Phase.paused, reason=PauseReason.budget)

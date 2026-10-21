@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from logos_experiment_design.agents.tools import attempt_usage
+from logos_experiment_design.agents.tools import attempt_usage, journal_attempts
 from logos_experiment_design.config import RunConfig
 from tests.support.stores import store_for
 
@@ -27,3 +27,11 @@ def test_unknown_usage_without_a_ceiling_is_charged_the_request_max_tokens(tmp_p
     llm = SimpleNamespace(cfg=SimpleNamespace(max_tokens=77))
     assert attempt_usage(store_for(tmp_path), cfg, llm, UNKNOWN, None) == (77, "max_tokens")
     assert cfg.budget.used == 77
+
+
+def test_unreported_usage_is_charged_to_the_role_of_the_call(tmp_path):
+    """Audit of live6: a timed-out review call was charged to the stage role."""
+    cfg = RunConfig()
+    llm = SimpleNamespace(cfg=SimpleNamespace(max_tokens=77))
+    journal_attempts(store_for(tmp_path), cfg, llm, "skeptic:1:4:0", 1, [UNKNOWN], role="review")
+    assert cfg.usage.snapshot().keys() == {"review"}

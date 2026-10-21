@@ -163,7 +163,7 @@ async def run_pipeline(
     case: Case, env: RunEnv, runs_root: Path, *, scout: bool, scout_max: int, token_cap: int
 ) -> dict[str, Any]:
     settings = {
-        "llm_token_cap": token_cap,
+        "stage_max_tokens": token_cap,
         "resource_scout": scout,
         "resource_scout_max": scout_max,
     }
@@ -289,7 +289,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--scout-max", type=int, default=25, help="resource_scout_max (scout only)")
     parser.add_argument("--label", default="resources")
     parser.add_argument("--limit", type=int, default=0, help="run only the first N cases")
-    parser.add_argument("--token-cap", type=int, default=TOKEN_CAP, help="llm_token_cap per case")
+    parser.add_argument(
+        "--token-cap", type=int, default=TOKEN_CAP, help="stage_max_tokens per case"
+    )
     parser.add_argument("--out", type=Path, default=EVAL_DIR / "results")
     args = parser.parse_args(argv)
 

@@ -1,0 +1,225 @@
+"""propose: provenance is checked, content becomes concerns, and code orders the questions."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from logos_contract.artifacts import DataCard, Question
+from logos_engine import ProviderUnavailable
+
+from logos_dataset.card import build_card
+from logos_dataset.profiling import profile
+from logos_dataset.reading import read_dataset
+from logos_dataset.steps import propose
+from tests.fakes import Call, ScriptedLLM
+
+
+@pytest.fixture
+def card(so_csv, settings):
+    loaded = read_dataset(so_csv, "so.csv")
+    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    return DataCard.model_validate(json.loads(built.model_dump_json()))
+
+
+def ask(card, settings, llm, objective=None):
+    ctx = SimpleNamespace(llm=lambda role: llm, settings=settings)
+    return propose.ask_questions(ctx, card, objective, [], "")
+
+
+def question(qid="Q1", **fields):
+    base = {
+        "id": qid,
+        "text": "Does job satisfaction differ by remote work?",
+        "family": "difference",
+        "outcome": ["JobSat"],
+        "predictors": ["RemoteWork"],
+    }
+    return {**base, **fields}
+
+
+def test_unknown_variable_is_repaired_then_dropped(card, settings):
+    llm = ScriptedLLM(
+        propose=lambda c: {"questions": [question("Q1"), question("Q2", predictors=["Salary"])]}
+    )
+    accepted, _, log = ask(card, settings, llm)
+    assert [q["id"] for q in accepted] == ["Q1"]
+    assert [c.repair for c in llm.calls] == [False, True]
+    assert "Salary" in llm.calls[1].messages[-1]["content"] and log["repairs"]
+
+
+def test_a_repair_can_fix_a_question(card, settings):
+    def reply(call: Call):
+        fixed = question("Q2")
+        return {"questions": [question("Q1"), fixed if call.repair else question("Q2", outcome=[])]}
+
+    accepted, _, _ = ask(card, settings, ScriptedLLM(propose=reply))
+    assert [q["id"] for q in accepted] == ["Q1", "Q2"]
+
+
+def test_outcome_equal_to_predictor_is_rejected(card, settings):
+    llm = ScriptedLLM(propose=lambda c: {"questions": [question(predictors=["JobSat"])]})
+    accepted, _, _ = ask(card, settings, llm)
+    assert accepted == [] and len(llm.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"family": "causal"}, {"text": "short"}, {"id": ""}, {"outcome": "JobSat"}],
+)
+def test_shape_breaks_are_rejected(card, settings, bad):
+    llm = ScriptedLLM(propose=lambda c: {"questions": [question(**bad)]})
+    assert ask(card, settings, llm)[0] == []
+
+
+def test_duplicate_ids_are_rejected(card, settings):
+    llm = ScriptedLLM(propose=lambda c: {"questions": [question("Q1"), question("Q1")]})
+    accepted, _, _ = ask(card, settings, llm)
+    assert len(accepted) == 1
+
+
+def test_a_reply_with_too_many_questions_is_cut(card, settings):
+    settings.max_questions = 2
+    llm = ScriptedLLM(propose=lambda c: {"questions": [question(f"Q{i}") for i in range(1, 5)]})
+    assert len(ask(card, settings, llm)[0]) == 2
+
+
+def test_the_most_questions_still_fit_the_question_gate(card, settings):
+    """A live model proposed 5; with "rewrite" that broke the gate's 2–4 options."""
+    from datetime import UTC, datetime
+
+    from logos_contract import Gate, GateKind
+    from pydantic import ValidationError
+
+    from logos_dataset import gates
+    from logos_dataset.settings import DatasetSettings
+
+    with pytest.raises(ValidationError):
+        DatasetSettings(max_questions=4)
+    llm = ScriptedLLM(propose=lambda c: {"questions": [question(f"Q{i}") for i in range(1, 7)]})
+    accepted, _, _ = ask(card, settings, llm)
+    ctx = SimpleNamespace(read_json=lambda *_: {"questions": accepted}, passes_left=lambda _: 1)
+    prompt, options = gates.question_payload(ctx)
+    Gate(
+        gate_id="g",
+        kind=GateKind.question,
+        step_key="propose",
+        prompt=prompt,
+        options=options,
+        default_option_id=options[0].option_id,
+        opened_at=datetime.now(UTC),
+    )
+
+
+def test_a_free_text_outcome_is_kept_with_a_concern(card):
+    q = Question.model_validate(question(outcome=["Comment"], family="association"))
+    assert propose.check_question(card, q.model_dump(), set()) == []
+    assert any("free text" in c for c in propose.concerns(card, q))
+
+
+def test_multi_response_outcome_and_wrong_family_fit_are_concerns(card):
+    q = Question.model_validate(
+        question(outcome=["LanguageHaveWorkedWith"], predictors=["YearsCode"])
+    )
+    found = propose.concerns(card, q)
+    assert any("multi-response" in c for c in found)
+    assert any("nominal" in c for c in found)  # a difference outcome must be scale or ordinal
+    assert any("YearsCode" in c and "levels" in c for c in found)  # a scale predictor has no groups
+
+
+def test_a_clean_difference_question_has_no_concern(card):
+    assert propose.concerns(card, Question.model_validate(question())) == []
+
+
+def test_unmeasured_comes_back_only_from_the_model(card, settings):
+    _, unmeasured, _ = ask(
+        card, settings, ScriptedLLM(), objective="Does salary change satisfaction?"
+    )
+    assert unmeasured == ["salary"]
+
+
+def test_a_repair_after_a_reply_that_is_not_json_is_used(card, settings):
+    def reply(call: Call):
+        return {"questions": [question("Q1"), question("Q2")]} if call.repair else "not json"
+
+    accepted, _, _ = ask(card, settings, ScriptedLLM(propose=reply))
+    assert [q["id"] for q in accepted] == ["Q1", "Q2"]
+
+
+def test_a_question_without_id_is_repaired_under_any_id(card, settings):
+    def reply(call: Call):
+        fixed = question("Q2")
+        return {"questions": [question("Q1"), fixed if call.repair else {**fixed, "id": None}]}
+
+    accepted, _, _ = ask(card, settings, ScriptedLLM(propose=reply))
+    assert [q["id"] for q in accepted] == ["Q1", "Q2"]
+
+
+def test_provider_unavailable_in_propose_propagates(card, settings):
+    llm = ScriptedLLM(propose=lambda c: ProviderUnavailable("503"))
+    with pytest.raises(ProviderUnavailable):
+        ask(card, settings, llm)
+
+
+def test_variable_names_in_question_text_become_concepts(card, settings):
+    """Live: "How strongly are YearsCode and WorkExp associated?" sent the hypothesis stage
+    searching the literature for column names; nothing on topic came back."""
+    concepts = {"JobSat": "job satisfaction", "RemoteWork": "remote work arrangement"}
+    card = card.model_copy(
+        update={
+            "variables": [
+                v.model_copy(update={"concept": concepts.get(v.name, v.concept)})
+                for v in card.variables
+            ]
+        }
+    )
+    llm = ScriptedLLM(
+        propose=lambda c: {"questions": [question(text="Does JobSat differ by RemoteWork?")]}
+    )
+    accepted, _, _ = ask(card, settings, llm)
+    assert accepted[0]["text"] == "Does job satisfaction differ by remote work arrangement?"
+    assert accepted[0]["outcome"] == ["JobSat"] and accepted[0]["predictors"] == ["RemoteWork"]
+    assert "never their names" in llm.calls[0].messages[0]["content"]
+
+
+def _with_concepts(card, concepts):
+    return card.model_copy(
+        update={
+            "variables": [
+                v.model_copy(update={"concept": concepts.get(v.name)}) for v in card.variables
+            ]
+        }
+    )
+
+
+def test_plain_text_is_one_pass_and_keeps_names_whose_concept_is_shared(card):
+    """Audit of live6: a second pass rewrote "JobSat bracket" inside an inserted concept, and two
+    variables with one concept became "job satisfaction and job satisfaction"."""
+    names = [v.name for v in card.variables][:3]
+    a, b, c = names
+    card = _with_concepts(card, {a: f"{b} level", b: "shared idea", c: "shared idea"})
+    assert propose.plain_text(card, f"Does {a} differ by {b} and {c}?") == (
+        f"Does {b} level differ by {b} and {c}?"
+    )
+
+
+def test_settled_mask_counts_blank_zero_as_valid_and_new_missing_levels_as_missing():
+    import pandas as pd
+
+    column = pd.Series([None, "3", "I don't know", ""])
+    valid = pd.Series([False, True, True, False])
+    zero = SimpleNamespace(blank_means="0", missing_values=[])
+    assert propose._settled_mask(column, zero, valid).tolist() == [True, True, True, True]
+    missing = SimpleNamespace(blank_means=None, missing_values=["I don't know"])
+    assert propose._settled_mask(column, missing, valid).tolist() == [False, True, False, False]
+
+
+def test_settled_mask_counts_a_blank_written_as_na_as_zero_when_blank_means_is_set():
+    # Live9: the SO file writes WorkExp's blanks as "NA", and "NA" is also the card's missing code.
+    import pandas as pd
+
+    column = pd.Series(["3", "NA", "", "-99"])
+    valid = pd.Series([True, False, False, False])
+    zero = SimpleNamespace(blank_means="0", missing_values=["NA", "-99"])
+    assert propose._settled_mask(column, zero, valid).tolist() == [True, True, True, False]
+    kept = SimpleNamespace(blank_means=None, missing_values=["NA"])
+    assert propose._settled_mask(column, kept, valid).tolist() == [True, False, False, False]

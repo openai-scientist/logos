@@ -1,29 +1,54 @@
-"""Bounded schema submissions with the same conservative usage policy as specialists."""
+"""Bounded schema submissions with the same conservative usage policy as specialists.
+
+A structured call has no tools, so it is one ``logos_engine.structured.ask`` and at most one
+repair, not an agent loop.
+"""
 
 import hashlib
 import json
 
+from logos_engine import OpenAIClient, ProviderUnavailable, Reply
+from logos_engine.structured import BadReply, CallFailed, ask, repair_messages
 from pydantic import ValidationError
 
 from logos_experiment_design.agents.prompts import prompt
-from logos_experiment_design.agents.tools import _tool, _usage_ceiling, attempt_usage
+from logos_experiment_design.agents.tools import _attempts_of, journal_attempts
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Record, WorkflowError
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.runtime.llm import LLMClient
+
+
+class _Spy:
+    """Hands the call through and keeps the reply, for a client that reports no attempts."""
+
+    def __init__(self, llm: OpenAIClient) -> None:
+        self.llm = llm
+        self.reply: Reply | None = None
+
+    def complete(self, messages: list[dict], tools: list[dict]) -> Reply:
+        self.reply = None
+        self.reply = self.llm.complete(messages, tools)
+        return self.reply
 
 
 def structured_call[T: Record](
-    store: RunStore, llm: LLMClient, cfg: RunConfig, role: str, payload: dict, model: type[T]
+    store: RunStore,
+    llm: OpenAIClient,
+    cfg: RunConfig,
+    role: str,
+    payload: dict,
+    model: type[T],
+    *,
+    analysis: bool = False,
 ) -> T:
     messages = [
-        {"role": "system", "content": prompt(role)},
+        {"role": "system", "content": prompt(role, analysis=analysis)},
         {
             "role": "user",
             "content": json.dumps({"required": [], "documents": [], "input": payload}),
         },
     ]
-    tools = [_tool("submit", "Submit the structured result", model.model_json_schema())]
+    schema = model.model_json_schema()
     scope = f"structured:{role}:{store.state.attempt}:{store.state.stage}"
     invocation = sum(
         event["kind"] == "structured.accepted" and event["data"].get("scope") == scope
@@ -35,71 +60,58 @@ def structured_call[T: Record](
         for event in store.events()
         if event["kind"] == "provider.response" and event["data"].get("task") == task
     ]
-    task_tokens = sum(attempt["tokens"] or 0 for attempt in prior)
-    attempts_used = len(prior)
-    for turn in range(2):
-        if task_tokens >= cfg.task_max_tokens or cfg.budget.exhausted:
+    state = {"tokens": sum(attempt["tokens"] or 0 for attempt in prior), "attempts": len(prior)}
+
+    def attempt(turn: int, sent: list[dict]) -> tuple[T | None, str | None, str]:
+        """One call: the model's answer, its raw text and, when it is bad, why."""
+        cfg.budget.ensure_open()
+        if state["tokens"] >= cfg.task_max_tokens:
             raise WorkflowError("LLM token budget exhausted")
-        if attempts_used >= cfg.task_max_turns:
+        if state["attempts"] >= cfg.task_max_turns:
             raise WorkflowError("LLM turn budget exhausted")
         if hasattr(llm, "max_attempts"):
-            llm.max_attempts = min(llm.cfg.max_retries + 1, cfg.task_max_turns - attempts_used)
+            llm.max_attempts = min(llm.cfg.max_retries + 1, cfg.task_max_turns - state["attempts"])
         store.event(
             "provider.attempt",
             {
                 "task": task,
                 "turn": turn,
                 "messages_sha256": hashlib.sha256(
-                    json.dumps(messages, sort_keys=True).encode()
+                    json.dumps(sent, sort_keys=True).encode()
                 ).hexdigest(),
-                "message_count": len(messages),
+                "message_count": len(sent),
             },
         )
-        response, failure = None, None
+        failure: Exception | None = None
+        raw: str | None = None
+        problem = ""
+        result: T | None = None
+        spy = _Spy(llm)
         try:
-            response = llm.complete(messages, tools)
-        except Exception as exc:
+            data, raw = ask(spy, sent, schema)
+            result = model.model_validate(data)
+        except (ProviderUnavailable, CallFailed) as exc:
             failure = exc
-        attempts = getattr(llm, "last_attempts", None) or [
-            {
-                "status": "error" if failure else "success",
-                "tokens_in": response.tokens_in if response else None,
-                "tokens_out": response.tokens_out if response else None,
-                "tokens_cached": response.tokens_cached if response else None,
-            }
-        ]
-        ceiling = _usage_ceiling(llm, attempts) if response and not failure else None
-        for attempt in attempts:
-            usage, bound = attempt_usage(store, cfg, llm, attempt, ceiling)
-            task_tokens += usage
-            store.event(
-                "provider.response",
-                {
-                    "task": task,
-                    "turn": turn,
-                    **attempt,
-                    "tokens": usage,
-                    **({"usage_bound": bound} if bound else {}),
-                },
-            )
-        attempts_used += len(attempts)
+        except (BadReply, ValidationError) as exc:
+            problem = str(exc)
+        attempts = _attempts_of(llm, spy.reply, failure is not None)
+        state["attempts"] += len(attempts)
+        state["tokens"] += journal_attempts(store, cfg, llm, task, turn, attempts)
+        if isinstance(failure, ProviderUnavailable):
+            raise failure  # the runner pauses the run; the journal above keeps the usage
         if failure:
             raise WorkflowError("Provider call failed") from failure
-        if (
-            task_tokens > cfg.task_max_tokens
-            or cfg.budget.over
-            or attempts_used > cfg.task_max_turns
-        ):
+        if cfg.budget.over:
+            cfg.budget.ensure_open()
+        if state["tokens"] > cfg.task_max_tokens or state["attempts"] > cfg.task_max_turns:
             raise WorkflowError("LLM token or turn budget exceeded")
-        try:
-            if len(response.tool_calls) != 1 or response.tool_calls[0].name != "submit":
-                raise ValueError("exactly one submit tool call is required")
-            result = model.model_validate_json(response.tool_calls[0].arguments)
-        except (ValueError, ValidationError) as exc:
-            messages.append(
-                {"role": "user", "content": f"Invalid submission: {exc}. Submit again."}
-            )
-            continue
-        store.event("structured.accepted", {"scope": scope, "task": task, "role": role})
-        return result
-    raise WorkflowError("Invalid structured submission after one retry")
+        return result, raw, problem
+
+    result, raw, problem = attempt(0, messages)
+    if result is None:
+        repair = f"Invalid submission: {problem}. Submit again."
+        result, raw, problem = attempt(1, repair_messages(messages, raw, repair))
+    if result is None:
+        raise WorkflowError("Invalid structured submission after one retry")
+    store.event("structured.accepted", {"scope": scope, "task": task, "role": role})
+    return result

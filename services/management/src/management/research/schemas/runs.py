@@ -1,6 +1,6 @@
 from datetime import datetime
-from decimal import Decimal
 from typing import Any, Literal
+from uuid import UUID
 
 from logos_contract import InteractionMode
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,10 +31,18 @@ RUN_ERRORS = {
 class RunCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    topic: str = Field(
+    topic: str | None = Field(
+        default=None,
         min_length=12,
         max_length=2000,
-        description="Core research question or topic",
+        description=(
+            "Core research question or topic. Required without a dataset; with one it is "
+            "optional and becomes the run's objective."
+        ),
+    )
+    dataset_version_id: UUID | None = Field(
+        default=None,
+        description="A dataset version of this project. The run then uses the dataset pipeline.",
     )
     domains: list[str] = Field(
         default_factory=list,
@@ -48,11 +56,10 @@ class RunCreate(BaseModel):
         default=None,
         description="Pipeline interaction mode; overrides review_mode when engines are configured",
     )
-    budget_usd: Decimal | None = Field(
+    token_budget: int | None = Field(
         default=None,
-        max_digits=10,
-        decimal_places=2,
-        description="Spending cap for this run. Defaults to the server's standard budget.",
+        gt=0,
+        description="Tokens (input + output) the run may spend. Defaults to the server's standard.",
     )
 
 
@@ -65,7 +72,30 @@ class CurrentStage(BaseModel):
     step_key: str | None = None
     waiting_input: bool = False
     open_gate: dict[str, Any] | None = None
-    cost_usd: Decimal
+    tokens_used: int = 0
+
+
+class Recovery(BaseModel):
+    """Whether the Platform repairs the run by itself, or needs the researcher to act."""
+
+    state: Literal["healing", "needs_you", "none"]
+    reason: str
+    attempt: int | None = None
+    max_attempts: int | None = None
+    next_try_at: datetime | None = None
+    action: (
+        Literal[
+            "wait",
+            "rerun",
+            "raise_budget",
+            "accept",
+            "answer_gate",
+            "redo",
+            "endorse_charter",
+            "answer_pi",
+        ]
+        | None
+    ) = None
 
 
 class RunItem(BaseModel):
@@ -89,10 +119,10 @@ class RunItem(BaseModel):
     created_by_user_id: str
     status: RunStatus
     auto_review: bool
-    budget_usd: Decimal
-    cost_usd: Decimal
-    cost_unknown: bool = False
+    token_budget: int
+    tokens_used: int
     failure_message: str | None
+    recovery: Recovery | None = None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None

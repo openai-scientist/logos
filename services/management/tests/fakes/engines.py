@@ -23,8 +23,6 @@ async def seed_models(harness, user_id):
                         {"api_key": "model-test-secret"}
                     ),
                     extra={},
-                    input_usd_per_mtok=1,
-                    output_usd_per_mtok=2,
                     updated_by_user_id=UUID(str(user_id)),
                 )
             )
@@ -58,7 +56,7 @@ def make_request(**kwargs):
             stage_run_id="s",
             stage_key="hypothesis",
             interaction_mode="light",
-            budget_usd="10",
+            token_budget=1_000_000,
             callback_url="http://platform.test/callback",
             models={
                 "stage": {

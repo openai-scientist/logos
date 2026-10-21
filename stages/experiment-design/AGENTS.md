@@ -18,7 +18,7 @@ Python 3.12+, uv, repository root `logos/` (the uv workspace):
 - Style: `uv run ruff check .` and `uv run ruff format --check .`
 
 The engine runtime comes from `logos_engine` (`packages/engine`). This project owns `engine.py` (the
-`EngineSpec`), `steps/` and the science. The Platform owns every researcher action, the USD budget and
+`EngineSpec`), `steps/` and the science. The Platform owns every researcher action, the token budget and
 the model keys; the engine is driven only through the engine contract. The environment holds only infra
 (`EXPERIMENT_DESIGN_SERVICE_KEY`, `_RUNS_ROOT`, `_PORT`). Run settings (`ExperimentDesignSettings` in
 `config.py`, read as `ctx.settings`, plus `llm_token_cap`) come from the Platform; an admin edits them at
@@ -88,10 +88,10 @@ it with keys. A step valid in the engine manifest is skipped; workspace manifest
 
 ### Budget and usage
 
-- The engine owns the token count (`ctx.usage`) and cap (`ctx.limits.llm_token_cap`); `budget.py` reads both. The client reports provider usage.
+- The engine owns the token count (`ctx.usage`) and the stage budget (`ctx.budget`, cap `stage_max_tokens`); each specialist task is `ctx.budget.child(task, task_max_tokens)`. The client reports provider usage.
 - Unknown usage (timeout, connection error, 408, 504, 524, 2xx without usage) is charged a ceiling when an identical retry succeeds (the retry's input tokens plus `max_tokens`), else the request's `max_tokens`; a `usage.assumed` activity says so. 4xx rejections count zero.
 - The judge's known tokens are charged to the review role. JEV usage may be unknown and is bounded by the JEV call limit. Cached input counts; reserve fresh final-check allowance.
-- Defaults: 2000000 LLM tokens (engine safety cap; the Platform owns the USD budget), 24 JEV calls, two total refinements/reframes (`review_policy.max_auto_revisions`), 12 turns and 120000 tokens per specialist. Admin run settings: `llm_token_cap`, `jev_max_calls`, `task_max_turns`, `task_max_tokens`. A specialist at a ceiling ends the run incomplete (R1).
+- Defaults: 2000000 LLM tokens (engine stage cap; the Platform owns the run token budget), 24 JEV calls, two total refinements/reframes (`review_policy.max_auto_revisions`), 12 turns and 120000 tokens per specialist. Admin run settings: `stage_max_tokens`, `jev_max_calls`, `task_max_turns`, `task_max_tokens`. A specialist at a ceiling ends the run incomplete (R1).
 
 ## Working agreements and verification
 

@@ -926,7 +926,61 @@ def test_sources_down_needs_every_request_to_fail(tmp_path) -> None:
         }
     }
     ctx = SimpleNamespace(artifacts=SimpleNamespace(read_json=lambda stage, name: meta))
-    assert screen._sources_down(ctx) == ["arxiv (boom)"]
+    assert screen._sources_down(ctx)[0] == ["arxiv (boom)"]
+
+
+def _screen_ctx(per_source: dict):
+    from types import SimpleNamespace
+
+    meta = {"per_source": per_source}
+    return SimpleNamespace(artifacts=SimpleNamespace(read_json=lambda stage, name: meta))
+
+
+def test_rate_limited_sources_raise_service_unavailable() -> None:
+    from logos_engine import ServiceUnavailable
+
+    message = "HTTP 429 (rate limited); circuit breaker opened"
+    ctx = _screen_ctx(
+        {
+            "semantic_scholar": {"requests": 3, "papers": 0, "errors": [message] * 3},
+            "arxiv": {"requests": 3, "papers": 5, "errors": []},
+        }
+    )
+    error = screen._no_shortlist_error(ctx, 221)
+    assert isinstance(error, ServiceUnavailable)
+    assert error.rerun_from == "search"  # the resume searches again (live: it screened forever)
+    assert "screening kept 0 of 221 papers" in str(error)
+    assert f"semantic_scholar ({message})" in str(error)
+
+
+def test_sources_that_answered_but_matched_nothing_still_fail_the_step() -> None:
+    from logos_hypothesis.science.base import StageFailure
+
+    answered = _screen_ctx({"openalex": {"requests": 3, "papers": 9, "errors": []}})
+    error = screen._no_shortlist_error(answered, 9)
+    assert isinstance(error, StageFailure) and error.code == "EMPTY_SHORTLIST"
+    # A source that is down for a reason waiting cannot fix (a refused key) is not an outage.
+    refused = _screen_ctx({"openalex": {"requests": 2, "papers": 0, "errors": ["HTTP 403"] * 2}})
+    error = screen._no_shortlist_error(refused, 9)
+    assert isinstance(error, StageFailure) and error.code == "SOURCES_UNAVAILABLE"
+
+
+def test_a_down_source_beside_enough_papers_is_not_an_outage() -> None:
+    """Live: Semantic Scholar was rate limited while the other sources returned 284 papers; the
+    run waited and searched again seven times and kept nothing. An empty screen of that many
+    papers is the shortlist's problem, not the outage's."""
+    from logos_hypothesis.science.base import StageFailure
+
+    ctx = _screen_ctx(
+        {
+            "semantic_scholar": {"requests": 2, "papers": 0, "errors": ["HTTP 429"] * 2},
+            "openalex": {"requests": 2, "papers": 258, "errors": []},
+            "arxiv": {"requests": 2, "papers": 26, "errors": []},
+        }
+    )
+    error = screen._no_shortlist_error(ctx, 284)
+    assert isinstance(error, StageFailure) and error.code == "EMPTY_SHORTLIST"
+    assert "semantic_scholar (HTTP 429) returned nothing" in str(error)
 
 
 def test_canvas_names_each_record_once() -> None:
@@ -966,3 +1020,31 @@ def test_an_unaccounted_candidate_warns_on_the_last_attempt_and_bad_entries_are_
     assert not found.errors and any("'of' the final hypothesis" in p for p in found.soft)
     assert _not_used(data, candidates) == []
     assert check_merge({"hypotheses": final}, candidates, 2, 6).soft
+
+
+async def test_collect_with_every_search_rate_limited_is_an_outage(tmp_path) -> None:
+    from logos_engine import ServiceUnavailable
+
+    from logos_hypothesis.science import literature_collect
+    from tests.fixtures import FixtureLiterature
+    from tests.unit.test_literature_expand import stage_ctx
+
+    ctx = stage_ctx(
+        tmp_path, FixtureLiterature(outage=lambda queries: True), literature_inter_query_delay_sec=0
+    )
+    with pytest.raises(ServiceUnavailable, match="no papers were retrieved"):
+        await literature_collect.run(ctx)
+
+
+def test_a_dataset_run_screens_by_survey_concepts_and_hyphen_parts() -> None:
+    """Audit of live6: "developer-status" matched no paper and papers on the survey itself were
+    dropped for sharing one word with the question."""
+    keywords = screen.topic_keywords("time across developer-status groups", ("software",))
+    assert {"developer", "status"} <= set(keywords)
+    assert not any(q.endswith("benchmark") for q in expand_queries([], "a b c d", ("survey",)))
+
+
+def test_titles_that_differ_only_by_a_hyphen_are_one_title() -> None:
+    from logos_hypothesis.literature.models import normalise_title
+
+    assert normalise_title("Clean-Code Practices") == normalise_title("Clean Code practices")

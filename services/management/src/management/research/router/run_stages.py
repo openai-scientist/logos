@@ -80,6 +80,9 @@ class RerunIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str | None = Field(default=None, max_length=2000)
+    fresh: bool = Field(
+        default=False, description="Start from step 1 instead of keeping the finished steps."
+    )
 
 
 def stage_item(stage: StageRun) -> StageItem:
@@ -243,12 +246,15 @@ async def accept(
 
 
 async def _started_by(db: AsyncSession, decision: StageDecision) -> StageRun | None:
-    return await db.scalar(select(StageRun).where(StageRun.origin_decision_id == decision.id))
+    started = await db.scalar(select(StageRun).where(StageRun.origin_decision_id == decision.id))
+    if started is None and (now := decision.payload.get("started_now")):
+        started = await db.get(StageRun, UUID(now))  # a waiting automatic rerun, started at once
+    return started
 
 
 @router.post(
     "/{stage_run_id}/send-back",
-    summary="Send a completed stage back to an earlier stage or to itself",
+    summary="Send a completed or accepted stage back to an earlier stage or to itself",
     responses=RUN_ERRORS,
 )
 async def send_back_stage(
@@ -301,7 +307,7 @@ async def send_back_stage(
 
 @router.post(
     "/{stage_run_id}/rerun",
-    summary="Start a failed stage again with the same inputs",
+    summary="Start a failed or stopped stage again with the same inputs",
     responses=RUN_ERRORS,
 )
 async def rerun(
@@ -319,7 +325,13 @@ async def rerun(
     run = await get_run(db, project_id, run_id, lock=True)
     stage = await _stage(db, run, stage_run_id, lock=True)
     decision = await rerun_stage(
-        db, request.app.state, stage, actor="user", user_id=principal.user.id, reason=body.reason
+        db,
+        request.app.state,
+        stage,
+        actor="user",
+        user_id=principal.user.id,
+        reason=body.reason,
+        fresh=body.fresh,
     )
     await mark_overridden(
         db,

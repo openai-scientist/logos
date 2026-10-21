@@ -1,0 +1,130 @@
+"""A scripted model client: it answers by the kind of prompt it gets and keeps every prompt."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from logos_engine import Reply, ToolCall, Usage
+
+SOURCES = {
+    "complete the data card of a research dataset": "describe",
+    "dataset-level fields": "dataset",
+    "propose research questions": "propose",
+}
+REPAIRS = ("Some items are not valid", "Some questions are not valid")
+
+
+@dataclass
+class Call:
+    kind: str  # describe | dataset | propose
+    repair: bool
+    n: int  # how many calls of this kind and repair-ness came before
+    messages: list[dict[str, Any]]
+
+    @property
+    def user(self) -> str:
+        return next(m["content"] for m in self.messages if m["role"] == "user")
+
+    @property
+    def variables(self) -> list[dict[str, Any]]:
+        return json.loads(self.user.split("Variables:\n", 1)[1])
+
+    @property
+    def names(self) -> list[str]:
+        return [v["name"] for v in self.variables]
+
+
+Handler = Callable[[Call], "dict[str, Any] | Exception"]
+
+
+def default_describe(call: Call) -> dict[str, Any]:
+    return {
+        "variables": [
+            {"name": v["name"], "description": f"What {v['name']} holds", "concept": "a concept"}
+            for v in call.variables
+        ]
+    }
+
+
+def default_dataset(call: Call) -> dict[str, Any]:
+    return {"unit_of_observation": "one survey respondent"}
+
+
+def default_propose(call: Call) -> dict[str, Any]:
+    objective = "No objective was given" not in call.user
+    questions = [
+        {
+            "id": "Q1",
+            "text": "Does job satisfaction differ by remote work?",
+            "family": "difference",
+            "outcome": ["JobSat"],
+            "predictors": ["RemoteWork"],
+            "matches_objective": False,
+        },
+        {
+            "id": "Q2",
+            "text": "Is job satisfaction associated with years of coding?",
+            "family": "association",
+            "outcome": ["JobSat"],
+            "predictors": ["YearsCode"],
+            "matches_objective": True,
+        },
+        {
+            "id": "Q3",
+            "text": "Does job satisfaction relate to the free comment?",
+            "family": "association",
+            "outcome": ["JobSat"],
+            "predictors": ["Comment"],
+            "matches_objective": False,
+        },
+    ]
+    reply: dict[str, Any] = {"questions": questions}
+    if objective:
+        reply["unmeasured"] = ["salary"]
+    return reply
+
+
+class ScriptedLLM:
+    """Both the client factory the engine calls and the client it returns."""
+
+    def __init__(self, **handlers: Handler):
+        self.handlers: dict[str, Handler] = {
+            "describe": default_describe,
+            "dataset": default_dataset,
+            "propose": default_propose,
+            **handlers,
+        }
+        self.calls: list[Call] = []
+        self.usage = None
+
+    def __call__(self, role, config, usage, settings=None):
+        self.usage = usage
+        return self
+
+    def complete(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any
+    ) -> Reply:
+        system = messages[0]["content"]
+        kind = next(k for phrase, k in SOURCES.items() if phrase in system)
+        repair = any(messages[-1]["content"].startswith(r) for r in REPAIRS)
+        n = sum(c.kind == kind and c.repair == repair for c in self.calls)
+        call = Call(kind, repair, n, [dict(m) for m in messages])
+        self.calls.append(call)
+        result = self.handlers[kind](call)
+        if isinstance(result, Exception):
+            raise result
+        body = result if isinstance(result, str) else json.dumps(result)
+        return Reply(
+            tool_calls=(ToolCall("call-1", "submit", body),),
+            usage=Usage(10, 5),
+        )
+
+    def of(self, kind: str) -> list[Call]:
+        return [c for c in self.calls if c.kind == kind]
+
+    def prompts(self) -> str:
+        """Everything any call was sent."""
+        return "\n".join(m["content"] for c in self.calls for m in c.messages)

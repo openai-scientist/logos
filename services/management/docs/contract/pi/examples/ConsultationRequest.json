@@ -43,7 +43,7 @@
     ]
   },
   "consultation_id": "c1",
-  "contract_version": "2.0.0",
+  "contract_version": "3.1.0",
   "critique": {
     "model": "openai_compatible/critic-example",
     "model_shared_with": null,
@@ -126,9 +126,8 @@
   },
   "situation": {
     "budget": {
-      "cost_unknown": false,
-      "limit_usd": "10",
-      "spent_usd": "0"
+      "limit_tokens": 4000000,
+      "spent_tokens": 0
     },
     "failure": null,
     "iteration": 1,
@@ -144,5 +143,6 @@
     "stage_key": "hypothesis",
     "stage_run_id": "s1"
   },
+  "token_budget": 600000,
   "topic": "Compare retrieval methods for research"
 }

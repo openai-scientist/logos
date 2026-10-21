@@ -3,7 +3,6 @@ import copy
 import pytest
 
 from logos_oversight.deliberation import DeliberationError, deliberate
-from logos_oversight.llm import Meter
 from logos_oversight.tools import Session
 from logos_oversight.workspace import Workspace
 from tests.helpers import (
@@ -14,6 +13,7 @@ from tests.helpers import (
     ScriptedLLM,
     blob,
     call,
+    job_meter,
     ref,
     request,
 )
@@ -93,7 +93,7 @@ def _stage_review(**overrides):
 
 async def _review(req, replies, artifacts, *, pi_replies=()):
     platform, web = FakePlatform(artifacts), FakeWeb()
-    meter = Meter()
+    meter = job_meter()
     session = Session(
         req=req,
         ws=Workspace(req.artifacts, KEY, transport=platform.transport),

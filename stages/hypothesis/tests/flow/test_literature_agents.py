@@ -110,6 +110,29 @@ async def test_the_scout_adds_papers_it_found_and_they_reach_the_screen(make):
     assert h.platform.of_type("run.cost")[-1].payload["usage"]["stage"]["input_tokens"] > 0
 
 
+async def test_agents_run_on_children_of_the_stage_budget(make, monkeypatch):
+    from logos_hypothesis import workspace
+    from logos_hypothesis.science import literature_scout
+
+    real, seen = workspace.run_agent, []
+
+    async def spy(ctx, name, **kwargs):
+        seen.append((name, kwargs.get("budget"), ctx.budget))
+        return await real(ctx, name, **kwargs)
+
+    monkeypatch.setattr(workspace, "run_agent", spy)
+    h = await make(
+        llm=ToolFixtureLLM(agent=scout_agent()),
+        literature=scout_literature(),
+        literature_scout=True,
+    )
+    run_id = await h.create("auto")
+    await published(h, run_id)
+    name, budget, root = next(s for s in seen if s[0] == literature_scout.NAME)
+    assert budget is not None and budget.parent is root
+    assert budget.limit <= literature_scout.MAX_TOKENS and budget.used > 0
+
+
 async def test_the_scout_cannot_add_a_paper_no_tool_returned(make):
     def agent(messages):
         if step_count(messages) == 0:

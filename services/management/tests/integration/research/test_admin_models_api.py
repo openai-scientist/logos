@@ -29,8 +29,6 @@ def model_payload(model="draft", key="model-secret"):
         provider="openai_compatible",
         model=model,
         api_key=key,
-        input_usd_per_mtok="1.5",
-        output_usd_per_mtok="3",
     )
 
 

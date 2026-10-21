@@ -1,5 +1,4 @@
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -24,7 +23,7 @@ from management.monitoring.queries import (
     request_events,
 )
 from management.projects.models import Project
-from management.research.models import FINISHED_RUN_STATUSES, FrameReview, ResearchRun
+from management.research.models import FINISHED_RUN_STATUSES, FrameReview, ResearchRun, StageRun
 
 OverviewSection = Literal["overview", "operations", "projects", "governance"]
 MAX_WINDOW = timedelta(days=366)
@@ -224,13 +223,37 @@ async def _recent_runs(db: AsyncSession, start: datetime, end: datetime) -> list
     return recent
 
 
-async def _reported_run_cost(db: AsyncSession, start: datetime, end: datetime) -> Decimal:
+async def _tokens_used(db: AsyncSession, start: datetime, end: datetime) -> int:
     value = await db.scalar(
-        select(func.sum(ResearchRun.cost_usd)).where(
+        select(func.sum(ResearchRun.tokens_used)).where(
             ResearchRun.created_at >= start, ResearchRun.created_at < end
         )
     )
-    return Decimal(value or 0)
+    return int(value or 0)
+
+
+async def _tokens_by_model(
+    db: AsyncSession, start: datetime, end: datetime
+) -> list[dict[str, Any]]:
+    """Tokens of the stage runs created in the window, per model role and model name. The
+    per-role split is what the engines reported; PI consultations are not split by role."""
+    totals: dict[tuple[str, str], int] = {}
+    snapshots = await db.scalars(
+        select(StageRun.config_snapshot).where(
+            StageRun.created_at >= start, StageRun.created_at < end
+        )
+    )
+    for snapshot in snapshots:
+        models = (snapshot or {}).get("models") or {}
+        for role, used in ((snapshot or {}).get("usage") or {}).items():
+            model = (models.get(role) or {}).get("model") or "unknown"
+            totals[(role, model)] = totals.get((role, model), 0) + int(
+                used.get("input", 0) + used.get("output", 0)
+            )
+    return [
+        {"id": f"{role}:{model}", "label": f"{model} ({role})", "value": value}
+        for (role, model), value in sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+    ]
 
 
 def _breakdown(
@@ -241,15 +264,6 @@ def _breakdown(
 
 def _unavailable_breakdown(key: str, unit: str = "count") -> dict[str, Any]:
     return {"key": key, "unit": unit, "items": [], "total": None, "available": False}
-
-
-def _unavailable_money_metric() -> dict[str, Any]:
-    return {
-        "value_usd": None,
-        "previous_value_usd": None,
-        "change_percent": None,
-        "available": False,
-    }
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -326,7 +340,6 @@ async def build_admin_overview(
     previous_end = start
     comparison_window = {"from": previous_start, "to": previous_end}
     metrics: dict[str, Any] = {}
-    money_metrics: dict[str, Any] = {}
     breakdowns: list[dict[str, Any]] = []
     unavailable_fields: list[dict[str, str]] = []
     recent_runs: list[dict[str, Any]] = []
@@ -386,6 +399,8 @@ async def build_admin_overview(
             for status in all_statuses
         ]
 
+        token_total = await _tokens_used(db, start, end)
+        model_items = await _tokens_by_model(db, start, end)
         metrics.update(
             {
                 "active_projects": _count_metric(active_projects, scope="snapshot"),
@@ -412,7 +427,14 @@ async def build_admin_overview(
                     scope="window",
                     previous_value=previous_runs.get("queued", 0),
                 ),
-                "token_usage": _unavailable("SOURCE_NOT_CONFIGURED", unit="tokens"),
+                "token_usage": {
+                    **_count_metric(
+                        token_total,
+                        scope="window",
+                        previous_value=await _tokens_used(db, previous_start, previous_end),
+                    ),
+                    "unit": "tokens",
+                },
             }
         )
         if current_rate is None:
@@ -425,7 +447,6 @@ async def build_admin_overview(
                 "metrics.successful_runs_rate.previous_value",
                 "NO_TERMINAL_RUNS",
             )
-        _mark_unavailable(unavailable_fields, "metrics.token_usage")
         breakdowns.extend(
             [
                 _breakdown("runs_by_status", "count", status_items, sum(current_runs.values())),
@@ -437,7 +458,12 @@ async def build_admin_overview(
                 ),
                 _unavailable_breakdown("active_runs_by_service"),
                 _unavailable_breakdown("activity_by_service"),
-                _unavailable_breakdown("token_usage_by_model", "tokens"),
+                _breakdown(
+                    "token_usage_by_model",
+                    "tokens",
+                    model_items,
+                    sum(item["value"] for item in model_items),
+                ),
             ]
         )
         if section == "projects":
@@ -452,22 +478,6 @@ async def build_admin_overview(
             breakdowns.append(
                 _breakdown("projects_by_status", "count", project_items, project_total)
             )
-            current_cost = await _reported_run_cost(db, start, end)
-            previous_cost = await _reported_run_cost(db, previous_start, previous_end)
-            money_metrics["reported_run_cost"] = {
-                "value_usd": str(current_cost),
-                "previous_value_usd": str(previous_cost),
-                "change_percent": (
-                    float((current_cost - previous_cost) / previous_cost * 100)
-                    if previous_cost != 0
-                    else None
-                ),
-                "available": True,
-                "attribution": (
-                    "ResearchRun.cost_usd summed for runs created in the selected window"
-                ),
-            }
-            money_metrics["estimated_spend"] = _unavailable_money_metric()
             for key in (
                 "validated_findings",
                 "active_project_capacity",
@@ -476,7 +486,6 @@ async def build_admin_overview(
             ):
                 metrics[key] = _unavailable()
                 _mark_unavailable(unavailable_fields, f"metrics.{key}")
-            _mark_unavailable(unavailable_fields, "money_metrics.estimated_spend")
             _mark_unavailable(unavailable_fields, "breakdowns.runs_by_owner")
         else:
             metrics["runs_by_status_total"] = _count_metric(
@@ -484,7 +493,6 @@ async def build_admin_overview(
                 scope="window",
                 previous_value=sum(previous_runs.values()),
             )
-            _mark_unavailable(unavailable_fields, "breakdowns.token_usage_by_model")
             _mark_unavailable(unavailable_fields, "breakdowns.activity_by_service")
             _mark_unavailable(unavailable_fields, "breakdowns.active_runs_by_service")
             _mark_unavailable(unavailable_fields, "recent_events")
@@ -681,7 +689,6 @@ async def build_admin_overview(
         "window": {"from": start, "to": end, "timezone": timezone},
         "comparison_window": comparison_window,
         "metrics": metrics,
-        "money_metrics": money_metrics,
         "series": series,
         "breakdowns": breakdowns,
         "recent_runs": recent_runs,

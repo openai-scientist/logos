@@ -1,7 +1,6 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
-from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -27,7 +26,11 @@ from management.core.sessions import (
     require_active_principal,
     require_origin,
 )
+from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
+from management.research.engines.client import EngineRejected, EngineUnavailable
+from management.research.healing import recoveries_for, recovery_for
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
@@ -44,8 +47,9 @@ from management.research.orchestrator import (
     start_research_run,
     stop_research_run,
     sync_stage_with_engine,
+    transition,
 )
-from management.research.pi.service import flush_consultations, mark_overridden
+from management.research.pi.service import flush_consultations, mark_overridden, run_active
 from management.research.platform_settings import load_platform_settings
 from management.research.run_event_stream import RunEventHub, event_item, run_events_changed
 from management.research.schemas.runs import (
@@ -57,18 +61,36 @@ from management.research.schemas.runs import (
     RunStatus,
 )
 from management.research.service import (
-    _item,
+    _item as _base_item,
+)
+from management.research.service import (
     _run_item,
     _run_query,
     apply_run_status,
     gate_answer_summary,
     get_run,
 )
+from management.research.stage_runs import append_run_event, sync_run_status
 
 logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/projects/{project_id}/runs", tags=["runs"])
+
+
+async def _item(db: AsyncSession, run: ResearchRun) -> RunItem:
+    item = await _base_item(db, run)
+    item.recovery = await recovery_for(db, run)
+    return item
+
+
+def _lost_or(item: RunItem, lost: bool, message: str) -> ApiResponse[RunItem]:
+    """The engine lost the run: it is failed, or (when the Platform heals it) started again."""
+    if not lost:
+        return ok(item, message)
+    if item.status == "failed":
+        return ok(item, "Run marked failed")
+    return ok(item, "The engine lost the run; the Platform starts the stage again")
 
 
 KEEP_ALIVE_SECONDS = 15
@@ -83,7 +105,7 @@ class StopIn(BaseModel):
 class BudgetIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    budget_usd: Decimal = Field(gt=0)
+    token_budget: int = Field(gt=0, description="The run's new total token budget.")
 
 
 @router.get(
@@ -114,8 +136,12 @@ async def list_runs(
             .offset(offset)
         )
     ).all()
+    items = [_run_item(run, version, context_version) for run, version, context_version in rows]
+    recoveries = await recoveries_for(db, [run for run, _, _ in rows])
+    for item, (run, _, _) in zip(items, rows, strict=True):
+        item.recovery = recoveries[run.id]
     return paginated(
-        [_run_item(run, version, context_version) for run, version, context_version in rows],
+        items,
         total=total,
         limit=limit,
         offset=offset,
@@ -154,16 +180,20 @@ async def create_run(
         raise APIError(409, "PROJECT_COMPLETED", "Reopen the project before starting a run")
 
     platform = await load_platform_settings(db)
-    budget = body.budget_usd if body.budget_usd is not None else platform.run_default_budget_usd
-    if not 0 < budget <= platform.run_max_budget_usd:
+    budget = (
+        body.token_budget if body.token_budget is not None else platform.run_default_token_budget
+    )
+    if not 0 < budget <= platform.run_max_token_budget:
         raise APIError(
             422,
             "BUDGET_OUT_OF_RANGE",
-            f"The budget must be above 0 and at most {platform.run_max_budget_usd} USD",
+            f"The budget must be above 0 and at most {platform.run_max_token_budget} tokens",
         )
 
-    topic = body.topic.strip()
-    if len(topic) < 12:
+    topic = body.topic.strip() if body.topic is not None else None
+    if topic is None and body.dataset_version_id is None:
+        raise APIError(422, "VALIDATION_ERROR", "Topic is required")
+    if topic is not None and len(topic) < 12:
         raise APIError(422, "VALIDATION_ERROR", "Topic must be at least 12 characters")
     domains = [d.strip() for d in body.domains if d and d.strip()]
     seen_domains: set[str] = set()
@@ -172,8 +202,24 @@ async def create_run(
         if d.lower() not in seen_domains:
             seen_domains.add(d.lower())
             cleaned_domains.append(d)
-    if not cleaned_domains:
+    if not cleaned_domains and body.dataset_version_id is None:
         raise APIError(422, "VALIDATION_ERROR", "At least one research domain is required")
+
+    dataset_version = dataset = None
+    if body.dataset_version_id is not None:
+        await require_dataset_reader(db, principal, project_id)
+        found = (
+            await db.execute(
+                select(DatasetVersion, Dataset)
+                .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+                .where(
+                    DatasetVersion.id == body.dataset_version_id, Dataset.project_id == project_id
+                )
+            )
+        ).first()
+        if found is None:
+            raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+        dataset_version, dataset = found
 
     interaction_mode = body.interaction_mode or InteractionMode(body.review_mode)
     run = await start_research_run(
@@ -181,9 +227,11 @@ async def create_run(
         request.app.state,
         project=project,
         principal=principal,
-        topic=topic,
+        topic=topic or f"Research questions the dataset {dataset.name} can answer",
+        objective=topic if dataset_version is not None else None,
+        dataset_version=dataset_version,
         interaction_mode=interaction_mode,
-        budget_usd=budget,
+        token_budget=budget,
         domains=cleaned_domains,
     )
     record_audit(
@@ -195,10 +243,11 @@ async def create_run(
         project_id=project_id,
         request_id=request_id,
         details={
-            "topic": topic,
+            "topic": run.topic,
+            "dataset_version_id": str(run.dataset_version_id) if run.dataset_version_id else None,
             "domains": cleaned_domains,
             "interaction_mode": str(interaction_mode),
-            "budget_usd": str(budget),
+            "token_budget": budget,
         },
     )
     if run.charter_status == "pending":
@@ -569,11 +618,11 @@ async def pause_run(
     )
     run_events_changed(db, run.id)
     if stage is not None:
-        await engine_pause_resume(
+        lost = await engine_pause_resume(
             db, request.app.state, run, stage, "pause", previous_status=previous_status
         )
         run = await get_run(db, project_id, run_id)
-        return ok(await _item(db, run), "Run paused")
+        return _lost_or(await _item(db, run), lost, "Run paused")
     await db.commit()
 
     return ok(await _item(db, run), "Run paused")
@@ -607,7 +656,9 @@ async def resume_run(
         if stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id:
             raise APIError(409, "STAGE_STATE_CONFLICT", "The stage is not running on an engine")
         # Keys first: when they are missing, nothing has changed yet.
-        resume_request = await build_resume_request(db, request.app.state, stage.engine_key)
+        resume_request = await build_resume_request(
+            db, request.app.state, stage.engine_key, run=run
+        )
 
     open_gate = await db.scalar(
         select(RunGate).where(RunGate.run_id == run.id, RunGate.answer.is_(None))
@@ -722,8 +773,8 @@ async def raise_budget(
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     run = await get_run(db, project_id, run_id, lock=True)
-    previous = run.budget_usd
-    await raise_run_budget(db, request.app.state, run, body.budget_usd)
+    previous = run.token_budget
+    await raise_run_budget(db, request.app.state, run, body.token_budget)
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -732,7 +783,7 @@ async def raise_budget(
         resource_id=run.id,
         project_id=project_id,
         request_id=getattr(request.state, "request_id", None),
-        details={"from": str(previous), "to": str(body.budget_usd)},
+        details={"from": previous, "to": body.token_budget},
     )
     run_events_changed(db, run.id)
     return ok(await _item(db, run), "Budget raised")
@@ -769,7 +820,7 @@ async def sync_run(
     if stage is not None:
         lost = await sync_stage_with_engine(db, request.app.state, run, stage)
         run = await get_run(db, project_id, run_id)
-        return ok(await _item(db, run), "Run marked failed" if lost else "Run synchronized")
+        return _lost_or(await _item(db, run), lost, "Run synchronized")
     return ok(await _item(db, run))
 
 
@@ -778,8 +829,9 @@ async def sync_run(
     response_model=ApiResponse[RunItem],
     summary="Give up on a run that cannot finish",
     description=(
-        "Project Manager only. Marks a run in progress as failed so the project can start "
-        "another. The engine is not told."
+        "Project Manager only. Marks a run that blocks the project (in progress, or stopped on "
+        "its budget) as failed so the project can start another. Its open stage run is failed "
+        "with code `ABANDONED` (rerun can start it again), and the engine is asked to cancel it."
     ),
     responses={**RUN_ERRORS, 403: {"model": ErrorResponse, "description": "Project Manager only"}},
 )
@@ -794,8 +846,10 @@ async def abandon_run(
     project, _ = await require_project_access(db, principal, project_id, manage=True)
     ensure_writable_project(project)
     run = await get_run(db, project_id, run_id, lock=True)
-    if run.status not in ACTIVE_RUN_STATUSES:
+    if not run_active(run):
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
+    if run.status == "budget_exceeded":
+        run.status = "running"  # a finished status cannot change; the run ends failed below
     request_id = getattr(request.state, "request_id", None)
     await apply_run_status(
         db,
@@ -814,7 +868,33 @@ async def abandon_run(
         project_id=project_id,
         request_id=request_id,
     )
+    stage = await db.scalar(
+        select(StageRun)
+        .where(
+            StageRun.research_run_id == run.id,
+            StageRun.status.in_(("PENDING", "RUNNING", "COMPLETED")),
+        )
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+    cancel = None
+    if stage is not None:
+        if stage.engine_run_id and stage.status in {"PENDING", "RUNNING"}:
+            cancel = (stage.engine_key, stage.engine_run_id)
+        transition(stage, "fail")
+        stage.failure = {"code": "ABANDONED", "message": "Abandoned by a project manager"}
+        append_run_event(db, run, stage, "stage.status_changed", {"status": "FAILED"})
+        await sync_run_status(db, run, stage=stage)
     run_events_changed(db, run.id)
     await db.commit()
+    if cancel is not None:
+        # The engine calls back while it cancels; the stage is closed, so the callbacks are refused.
+        try:
+            await request.app.state.engines.get(cancel[0]).cancel(cancel[1])
+        except EngineUnavailable:
+            logger.warning("Engine could not be told to cancel abandoned run %s", run_id)
+        except EngineRejected as exc:
+            if exc.status_code not in {404, 409}:
+                logger.warning("Engine refused to cancel abandoned run %s: %s", run_id, exc)
 
     return ok(await _item(db, run), "Run abandoned")

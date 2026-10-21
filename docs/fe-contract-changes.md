@@ -9,6 +9,70 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-21: data card decisions (additive, optional, contract 3.1.0)
+
+Why: the dataset engine can ask the researcher a question while it describes the data. The answers are stored on the card.
+
+1. **`dataset.data_card/v1` body.** New optional `decisions`: a list of `{question, variables, option, label, note, by}`
+   (`by` is `researcher` or `agent`; `note` is the text the researcher typed). New optional `Variable.blank_means`
+   (`"0"` when an empty cell means zero). The card markdown has a "Decisions" section.
+   FE: show `decisions` where the card is shown. No change is required; old cards stay valid.
+
+## 2026-10-21: one token budget, no USD (contract 3.0.0)
+
+Why: the budget is in tokens (input + output) for the run, each stage and each agent. Money fields are gone.
+
+1. **Run item.** `budget_usd`, `cost_usd`, `cost_unknown` are removed. New: `token_budget` (int, the run total) and
+   `tokens_used` (int). `POST .../runs` takes optional `token_budget` (int) instead of `budget_usd`.
+   FE: `fetch-runs.ts` RunItem and CreateRunRequest, `run-details.tsx`, `run-studio.tsx`, `manager-dashboard-data.ts`,
+   `budget-usage-card.tsx` (shown as `1.2M`, `400K`).
+2. **`POST .../runs/{rid}/budget`.** Body `{"token_budget": 8000000}` is the new total. It must be above
+   max(`token_budget`, `tokens_used`) and at most `run_max_token_budget`. The FE has no "Raise budget" action yet.
+3. **Platform settings.** `run_default_token_budget` (4,000,000) and `run_max_token_budget` (20,000,000) replace
+   `run_default_budget_usd`, `run_max_budget_usd`. `run_budget_enforced` is removed. Project setting `runs.budget`
+   is now `runs.token_budget` (int).
+4. **Model profiles.** Price fields are removed. The API answers `422` if a client sends them.
+5. **Admin.** `GET /admin/usage/projects` items have `tokens_used`, `token_budget` (no `cost_usd`, `budget_usd`).
+   The overview has no `money_metrics`; `metrics.token_usage` is measured.
+6. **Events.** `budget.updated` payload is `{token_budget, previous_token_budget}`. Stage runs and PI
+   consultations carry `tokens_used`.
+
+## 2026-10-20: dataset-first runs and more dataset formats (additive, optional)
+
+Why: a researcher can start a run from an uploaded table (SPSS-style) and an optional objective. The
+run uses pipeline `dataset_first`: stages `dataset` → `hypothesis` → `experiment_design`.
+
+1. **Upload formats.** `POST .../datasets` and `.../versions` accept `.csv .tsv .xlsx .sav .zsav .dta
+   .zip` (a zip holds one data file plus, optionally, a codebook). Non-CSV files are stored as uploaded;
+   `original_filename` keeps the real extension. `row_count` and `column_names` are filled for every
+   format. A broken SPSS/Stata/zip file answers `422 INVALID_DATASET` (zip: encrypted, more than 20 files,
+   a path leaving its folder, too large unpacked, or no data file). The `415` message lists the accepted
+   extensions. FE: `csv-file-input.tsx:42` accept list and `workspace-ui.tsx:164` check.
+2. **Project file types.** `data.types` accepts and defaults to `["CSV", "Excel", "SPSS", "Stata"]`
+   (was `["CSV", "Excel"]`). `Parquet` and `JSON` are unchanged. The `SETTING_UNSUPPORTED` message text
+   changed (code unchanged).
+3. **Download and preview.** `GET .../versions/{id}/download` sends the real media type and filename
+   (was always `text/csv`). `GET .../versions/{id}/preview` reads TSV, SPSS, Stata and zip versions too;
+   cells stay strings (a system-missing number is `""`).
+4. **Start a run from a dataset.** `POST .../runs` gains `dataset_version_id: string | null`
+   (optional). With it, `topic` is optional (when given, still 12..2000 characters); without it,
+   `topic` stays required (`422` "Topic is required"). With a dataset, `domains` may be empty. An unknown version or one of another project →
+   `404 NOT_FOUND`; a member without data access → `403 DATASET_ACCESS_DENIED`; `422 PIPELINE_NOT_FOUND`
+   when the server has no `dataset_first` pipeline. A run without topic shows `topic` =
+   `"Research questions the dataset <name> can answer"`. `RunItem.dataset_version_id` is now filled.
+   FE: `fetch-runs.ts:11-16` `CreateRunRequest`, `start-run-dialog.tsx:399-422` (the mock select).
+5. **New stage `dataset`** with two light-mode gates: `data_card_review` (kind `artifact_review`, drafts
+   `data_card.md` and `data_card.json`; approve, or comment — `params.edits` may carry
+   `[{"name", "field", "value"}]` with `field` in `label, description, measure, order, role,
+   missing_values`) and `question_choice` (kind `question`, one option per proposed research question
+   plus `rewrite`). Artifacts: `dataset.data_card/v1`, `dataset.data_card_markdown/v1`,
+   `dataset.brief/v1`, `dataset.brief_markdown/v1`, and `dataset.explore_report/v1` (only when the
+   admin turns the experimental Data Formulator explore step on; off by default).
+6. **Eight new `FindingCategory` values** (contract 2.0.0, additive): `variable_validity`,
+   `measurement_level`, `missing_data`, `confounding`, `multiplicity`, `split_discipline`,
+   `effect_size`, `small_cells`. The experiment design critics use them when they review a statistical
+   analysis plan of a dataset run. A frontend that maps category to a label needs a case or a fallback.
+
 ## 2026-10-20: in `auto` nothing waits for a human except the budget
 
 No new field or route. Values and behaviour change in `interaction_mode=auto` only; `light` is unchanged.
@@ -278,3 +342,36 @@ All changes are additive. The Platform still accepts engines that report contrac
    engine, e.g. it awaits the researcher's decision), and `200` with a `failed` run when the engine
    lost the run (as in item 2). A run the researcher paused is not resumed automatically (item 5).
    Runs without stage runs still use Popper.
+8. **`POST /runs/{rid}/abandon` closes the stage and also accepts `budget_exceeded` runs.** The run
+   ends `failed` as before. Its open stage run (PENDING, RUNNING or COMPLETED) now ends `FAILED`
+   with failure code `ABANDONED`, so rerun can start it again; the engine is asked to cancel it
+   (best effort). A run stopped on its budget can be abandoned (before: `409 RUN_FINISHED`).
+   A run that ended (`failed`, `stopped`, `completed`) no longer changes status when a late stage
+   change arrives. New stage failure codes from the sweeps: `ENGINE_EVENTS_LOST` (the engine run
+   ended but its final events never arrived) and `ENGINE_UNREACHABLE` (engine unreachable for over
+   one hour). `POST .../stop` no longer answers an error when the engine says 404 or 409.
+9. **`POST .../stages/{sid}/send-back` works on an ACCEPTED stage, including after the run
+   completed; `POST .../stages/{sid}/rerun` works on a STOPPED stage.** Send-back accepts an
+   ACCEPTED stage of the current iteration when the run is `completed` or no stage of the iteration
+   is PENDING or RUNNING (before: only a COMPLETED stage). A finished run (`completed`, `failed`,
+   `stopped`) goes back to `running`. Rerun accepts `FAILED` or `STOPPED` (a `stopped` run goes back
+   to `running`). Both answer `409 PROJECT_HAS_ACTIVE_RUN` when another run of the project is
+   active; send-back answers `409 STAGE_STATE_CONFLICT` for an ACCEPTED stage while a later stage
+   is PENDING or RUNNING. Routes and shapes stay.
+10. **Self-healing: `recovery` on the run, three new events, actor `system` on reruns.** Every
+    run item (list and detail) has an optional `recovery`: `{state: healing | needs_you | none,
+    reason, attempt, max_attempts, next_try_at, action}`. `action` is the one recommended step:
+    `wait`, `rerun`, `raise_budget`, `accept`, `answer_gate` or `redo` (a completed run: state
+    `none`, action `redo`). A stage that fails for a transient reason (provider down, engine lost,
+    events lost, engine unreachable, first `ENGINE_ERROR`) is rerun by the Platform after 1, 10 and
+    60 minutes. While it waits the run stays `running` (the new stage run is PENDING). Each such
+    rerun records a decision with actor `system` and a plain-words reason. Run events:
+    `stage.healing` (`attempt`, `max_attempts`, `next_try_at`, `code`, `reason`),
+    `stage.heal_exhausted` (`attempts`, `code`; the run then ends `failed` and `recovery` says
+    `needs_you`, action `rerun`) and `stage.stalled` (`minutes_since_last_event`, `step_key`; the
+    stage has shown nothing for 20 minutes while its engine still works; once per stage). In auto
+    mode the PI failure flow runs only after the automatic reruns are used up.
+
+11. **Rerun keeps finished steps (engine activity events).** When a stage is rerun with the same inputs, settings and engine code, the engine copies the finished steps of the prior run and emits the activity `<engine_key>.run_reused` (payload `prior_engine_run_id`, `steps`). When the code changed since that run it reruns every step and emits `<engine_key>.run_not_reused` (payload `prior_engine_run_id`, `reason: "code_changed"`). A researcher rerun while an automatic rerun waits (`recovery.state == "healing"`) starts that rerun at once instead of returning 409.
+
+12. **Review fixes for self-healing.** (a) `POST .../stages/{sid}/rerun` takes an optional `fresh: true`: the engine starts from step 1 and keeps no finished steps (the decision payload records `fresh`). When the rerun starts a waiting automatic rerun, `new_stage_run_id` is that row's id. (b) `recovery.action` can also be `endorse_charter` (a light run waits for the researcher to endorse the PI charter) or `answer_pi` (another PI question waits for the researcher), with `state: "needs_you"`. (c) A failed stage's `failure` can carry `heal_blocked: {code, message}` when the Platform could not plan an automatic rerun; `recovery.reason` then says why. (d) The run list reads `recovery` for the whole page in a fixed number of queries. (e) The activity `<engine_key>.run_not_reused` has the reason `unknown_code` when the prior run recorded no code version (besides `code_changed`).

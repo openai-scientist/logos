@@ -12,7 +12,7 @@ USAGE = "/api/v1/admin/usage/projects"
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_sees_runs_and_cost_per_project(harness: Harness) -> None:
+async def test_platform_admin_sees_runs_and_tokens_per_project(harness: Harness) -> None:
     async with harness.client() as admin_client, harness.client() as manager_client:
         await login(harness, admin_client, uid="admin", email="admin@example.com")
         await bootstrap_admin(
@@ -23,13 +23,15 @@ async def test_platform_admin_sees_runs_and_cost_per_project(harness: Harness) -
         quiet = await create_project(manager_client, manager, name="Quiet study")
 
         first = (
-            await start_run(manager_client, manager, project["id"], version["id"], budget_usd="8")
+            await start_run(
+                manager_client, manager, project["id"], version["id"], token_budget=8_000_000
+            )
         ).json()["data"]
-        await report(manager_client, first["id"], status="completed", cost_usd="3.25")
+        await report(manager_client, first["id"], status="completed", tokens_used=3_250)
         second = (await start_run(manager_client, manager, project["id"], version["id"])).json()[
             "data"
         ]
-        await report(manager_client, second["id"], status="failed:write", cost_usd="1.5")
+        await report(manager_client, second["id"], status="failed:write", tokens_used=1_500)
         await start_run(manager_client, manager, project["id"], version["id"])
 
         assert (await manager_client.get(USAGE)).status_code == 403
@@ -41,8 +43,8 @@ async def test_platform_admin_sees_runs_and_cost_per_project(harness: Harness) -
         assert busy["project_id"] == project["id"]
         assert busy["run_count"] == 3
         assert busy["runs_by_status"] == {"completed": 1, "failed": 1, "running": 1}
-        assert float(busy["cost_usd"]) == 4.75
-        assert float(busy["budget_usd"]) == 18
+        assert busy["tokens_used"] == 4_750
+        assert busy["token_budget"] == 16_000_000
         assert busy["last_run_at"] is not None
 
         found = (await admin_client.get(USAGE, params={"q": project["name"].upper()})).json()
@@ -53,7 +55,7 @@ async def test_platform_admin_sees_runs_and_cost_per_project(harness: Harness) -
         assert idle["project_id"] == quiet["id"]
         assert idle["run_count"] == 0
         assert idle["runs_by_status"] == {}
-        assert float(idle["cost_usd"]) == 0
+        assert idle["tokens_used"] == 0
         assert idle["last_run_at"] is None
 
         tomorrow = (datetime.now(UTC) + timedelta(days=1)).isoformat()

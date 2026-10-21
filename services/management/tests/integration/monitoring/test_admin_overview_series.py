@@ -1,5 +1,4 @@
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -32,7 +31,7 @@ async def _seed(harness: Harness, runs: list[dict]) -> None:
                     id=uuid4(),
                     project_id=project.id,
                     created_by_user_id=admin.id,
-                    budget_usd=Decimal("10"),
+                    token_budget=1_000_000,
                     created_at=run.get("started_at") or START,
                     **run,
                 )

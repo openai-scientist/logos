@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from logos_contract import (
@@ -42,8 +43,8 @@ class SpecError(ValueError):
 class EngineBaseSettings(BaseModel):
     """Settings every engine has; the engine's own settings model is merged with it."""
 
-    # A safety stop only (R1): the Platform owns the USD budget.
-    llm_token_cap: int = Field(2_000_000, gt=0)
+    #: The most tokens (input + output) one stage run may use; the run's own budget may be smaller.
+    stage_max_tokens: int = Field(2_000_000, gt=0)
 
 
 @dataclass
@@ -113,6 +114,9 @@ class EngineSpec:
     feedback_schemas: Sequence[str] = ()
     auto_revision: bool = False
     reuses_prior_run: bool = False
+    # Engine state outside the steps, copied after the engine copied the finished steps of the
+    # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
+    reuse_prior: Callable[[Path, Path, str, str], None] | None = None
     # Admin-tunable settings of the engine, every field with a default. None means none of its own.
     settings_model: type[BaseModel] | None = None
     # Called when the stage completes: the ids the Platform accepts at accept time, from the

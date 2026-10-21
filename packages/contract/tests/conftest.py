@@ -4,7 +4,7 @@ import pytest
 @pytest.fixture
 def request_data():
     return {
-        "contract_version": "2.0",
+        "contract_version": "3.0",
         "platform_run_id": "p1",
         "stage_run_id": "s1",
         "stage_key": "hypothesis",
@@ -14,6 +14,6 @@ def request_data():
             "review": {"provider": "openai_compatible", "model": "review", "api_key": "sk-test"},
         },
         "integrations": {"search": "integration-secret"},
-        "budget_usd": "10",
+        "token_budget": 4000000,
         "callback_url": "http://platform.test/internal/engines/fake/runs/s1",
     }

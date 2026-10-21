@@ -1,5 +1,4 @@
 from datetime import datetime
-from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -24,8 +23,6 @@ class ModelProfileIn(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     api_key: SecretStr | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
-    input_usd_per_mtok: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=6)
-    output_usd_per_mtok: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=6)
 
 
 class ModelProfileOut(BaseModel):
@@ -34,8 +31,6 @@ class ModelProfileOut(BaseModel):
     model: str
     extra: dict[str, Any]
     has_api_key: bool
-    input_usd_per_mtok: Decimal | None
-    output_usd_per_mtok: Decimal | None
     updated_at: datetime
 
 
@@ -49,8 +44,6 @@ def profile_out(row):
         extra=row.extra,
         has_api_key=bool(row.api_key_encrypted),
         updated_at=row.updated_at,
-        input_usd_per_mtok=row.input_usd_per_mtok,
-        output_usd_per_mtok=row.output_usd_per_mtok,
     )
 
 
@@ -102,10 +95,6 @@ async def put_model(
         body.base_url,
         body.model,
         body.extra,
-    )
-    row.input_usd_per_mtok, row.output_usd_per_mtok = (
-        body.input_usd_per_mtok,
-        body.output_usd_per_mtok,
     )
     if body.api_key is not None and body.api_key.get_secret_value().strip():
         row.api_key_encrypted = box.seal({"api_key": body.api_key.get_secret_value()})

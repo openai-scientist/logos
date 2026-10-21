@@ -9,6 +9,8 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, TypeVar
 
+from logos_engine import ProviderUnavailable
+
 from logos_hypothesis.llm.models import ChatMessage, LLMError, LLMPort, LLMResponse
 from logos_hypothesis.llm.parsing import extract_json_object
 from logos_hypothesis.pipeline.contracts import Findings
@@ -76,7 +78,7 @@ async def request_json(
                 max_tokens=tokens,
                 temperature=prompt.temperature,
             )
-        except LLMError as exc:
+        except (LLMError, ProviderUnavailable) as exc:
             _log_call(
                 ctx, label, attempt, prompt, sent, tokens, temperature, started, clock,
                 outcome="provider_error", problems=[f"{type(exc).__name__}: {exc}"],

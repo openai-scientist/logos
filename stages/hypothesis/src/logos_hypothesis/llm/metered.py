@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Sequence
 from typing import Any, Protocol
 
@@ -46,7 +47,16 @@ class MeteredLLM:
         """What the agent loop charges a reply that reports no usage."""
         return getattr(self._inner, "max_tokens", None)
 
-    async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Reply:
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        **kwargs: Any,
+    ) -> Reply:
         """``logos_engine.ToolCallingLLM``. Not metered here: the caller charges ``Reply.usage``
-        to the usage meter, so counting it again would double it."""
-        return await self._inner.complete(messages, tools)  # type: ignore[attr-defined]
+        to the usage meter, so counting it again would double it. Only the keyword arguments the
+        inner client accepts are passed on (``run_agent`` sends ``tool_choice`` on a final turn)."""
+        params = inspect.signature(self._inner.complete).parameters  # type: ignore[attr-defined]
+        if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            kwargs = {k: v for k, v in kwargs.items() if k in params}
+        return self._inner.complete(messages, tools, **kwargs)  # type: ignore[attr-defined]

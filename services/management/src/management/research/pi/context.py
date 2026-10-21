@@ -275,9 +275,7 @@ async def build_request(
         iteration=stage_run.iteration if stage_run else run.iteration,
         max_iterations=max_iterations,
         pipeline=await pipeline_view(db, app_state, run),
-        budget=BudgetView(
-            limit_usd=run.budget_usd, spent_usd=run.cost_usd or 0, cost_unknown=run.cost_unknown
-        ),
+        budget=BudgetView(limit_tokens=run.token_budget, spent_tokens=run.tokens_used),
         failure=failure,
     )
     return ConsultationRequest(
@@ -308,6 +306,9 @@ async def build_request(
         if kind == "stage_review"
         else None,
         models=models,
+        # A consultation draws on the run's tokens like a stage; one token keeps the request valid
+        # when the run has none left, and the PI then stops at once.
+        token_budget=max(1, run.token_budget - run.tokens_used),
         settings=OversightSettings(
             llm_timeout_seconds=platform.oversight_llm_timeout_seconds,
             contact_email=platform.oversight_contact_email,

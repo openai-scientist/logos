@@ -1,4 +1,3 @@
-from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -6,7 +5,6 @@ import pytest
 from management.core.errors import APIError
 from management.research.models import RunArtifact
 from management.research.orchestrator import accept_stage, apply_engine_event
-from management.research.platform_settings import CACHE_KEY
 from tests.helpers.research import lifecycle, open_pipeline
 
 
@@ -78,57 +76,53 @@ async def test_failed_event_marks_failed(pipeline):
     assert run.failure_message == "Restarted"
 
 
-async def test_two_cost_events_do_not_double_count(pipeline):
+async def test_usage_events_are_totals_and_do_not_double_count(pipeline):
     _, db, run, stage, _ = pipeline
-    for cost in ("0.25", "0.50"):
-        await apply_engine_event(db, stage, lifecycle("run.cost", payload={"cost_usd": cost}))
-    assert float(stage.cost_usd) == 0.5 and float(run.cost_usd) == 0.5
+    for tokens in (250, 500):
+        await apply_engine_event(
+            db,
+            stage,
+            lifecycle("run.cost", payload={"usage": {"stage": {"input_tokens": tokens}}}),
+        )
+    assert stage.tokens_used == 500 and run.tokens_used == 500
 
 
-async def test_cost_priced_from_tokens_and_missing_price_keeps_prior_cost(pipeline):
+async def test_usage_sums_input_and_output_of_every_role(pipeline):
     _, db, run, stage, _ = pipeline
     event = lifecycle(
         "run.cost",
         payload={
-            "cost_usd": None,
             "usage": {
-                "stage": {
-                    "input_tokens": 1_000_000,
-                    "output_tokens": 1_000_000,
-                }
-            },
+                "stage": {"input_tokens": 1000, "output_tokens": 200, "cached_tokens": 800},
+                "review": {"input_tokens": 300, "output_tokens": 50},
+            }
         },
     )
     await apply_engine_event(db, stage, event)
-    assert stage.cost_usd == Decimal("3") and not run.cost_unknown
-    stage.config_snapshot = stage.config_snapshot | {
-        "pricing": {"stage": {"input": None, "output": None}}
-    }
-    await apply_engine_event(db, stage, event)
-    assert stage.cost_usd == Decimal("3") and run.cost_unknown
+    assert stage.tokens_used == 1550  # cached input is part of input, not added again
+    assert stage.config_snapshot["usage"]["review"] == {"input": 300, "output": 50}
 
 
-async def accept_first_stage_with_spend(pipeline, enforced):
+async def accept_first_stage_with_spend(pipeline, *, spent):
     harness, db, run, stage, fakes = pipeline
-    await harness.set_platform(run_budget_enforced=enforced)
-    db.info.pop(CACHE_KEY, None)  # this session read the settings before the change
     await publish(db, run, stage)
-    run.cost_usd = run.budget_usd
-    run.cost_unknown = False
+    run.tokens_used = spent
     await accept_stage(
         db, harness.app.state, stage, selection={}, note=None, actor="user", user_id=None
     )
     return run, fakes
 
 
-async def test_budget_not_enforced_sends_large_cap(pipeline):
-    run, fakes = await accept_first_stage_with_spend(pipeline, False)
+async def test_stage_gets_the_remaining_tokens(pipeline):
+    run, fakes = await accept_first_stage_with_spend(pipeline, spent=1_500_000)
     requests = [r for fake in fakes.values() for r in fake.requests]
     assert run.status != "budget_exceeded"
-    assert len(requests) == 2 and requests[-1].budget_usd == Decimal("2000")
+    assert len(requests) == 2
+    assert requests[0].token_budget == 4_000_000
+    assert requests[-1].token_budget == run.token_budget - 1_500_000 == 2_500_000
 
 
-async def test_budget_enforced_pauses_when_spent(pipeline):
-    run, fakes = await accept_first_stage_with_spend(pipeline, True)
+async def test_a_spent_budget_stops_before_the_next_stage(pipeline):
+    run, fakes = await accept_first_stage_with_spend(pipeline, spent=4_000_000)
     assert run.status == "budget_exceeded"
     assert sum(len(fake.requests) for fake in fakes.values()) == 1

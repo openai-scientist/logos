@@ -31,6 +31,8 @@ class HypothesisSettings(BaseModel):
     #: Each perspective answers the others this many times, then a judge ranks them.
     debate_rounds: int = Field(1, ge=0)
     prompt_domain: Literal["ml", "hep", "biology", "se"] = "ml"
+    #: Dataset runs: most characters of the variable list shown to the model.
+    dataset_block_chars: int = Field(24_000, ge=2_000)
 
     # -- runtime
     #: Stage-level retries after the LLM retries are exhausted.

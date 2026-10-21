@@ -23,17 +23,17 @@ async def test_run_goes_from_start_through_review_to_results(harness: Harness) -
         assert started.status_code == 201, started.text
         run = started.json()["data"]
         assert run["status"] == "running"
-        assert run["budget_usd"] == "5.00"
+        assert run["token_budget"] == 4_000_000 and run["tokens_used"] == 0
         assert run["pipeline_key"] == "default"
         assert run["current_stage"]["engine_key"] == "hypothesis"
         assert await project_status(client, project["id"]) == "researching"
 
-        await report(client, run["id"], status="awaiting_review", cost_usd="0.42", review=REVIEW)
+        await report(client, run["id"], status="awaiting_review", tokens_used=420, review=REVIEW)
         assert await project_status(client, project["id"]) == "needs_review"
-        await report(client, run["id"], status="awaiting_review", cost_usd="0.40", review=REVIEW)
+        await report(client, run["id"], status="awaiting_review", tokens_used=400, review=REVIEW)
         current = (await client.get(f"{runs}/{run['id']}")).json()["data"]
         assert current["status"] == "awaiting_review"
-        assert current["cost_usd"] == "0.4200"  # the reported cost never goes down
+        assert current["tokens_used"] == 420  # the reported tokens never go down
 
         pending = (await client.get(f"{runs}/{run['id']}/frame-review")).json()["data"]
         assert pending["status"] == "pending"
@@ -78,10 +78,10 @@ async def test_run_goes_from_start_through_review_to_results(harness: Harness) -
         assert again.status_code == 409
         assert again.json()["error"]["code"] == "REVIEW_NOT_PENDING"
 
-        await report(client, run["id"], status="completed", cost_usd="3.10")
+        await report(client, run["id"], status="completed", tokens_used=3_100)
         done = (await client.get(f"{runs}/{run['id']}")).json()["data"]
         assert done["status"] == "completed"
-        assert done["cost_usd"] == "3.1000"
+        assert done["tokens_used"] == 3_100
         assert done["finished_at"] is not None
         assert await project_status(client, project["id"]) == "data_ready"
 
@@ -114,10 +114,14 @@ async def test_run_inputs_are_checked_and_a_server_without_engines_answers_503(
         assert no_domains.status_code == 422
         assert no_domains.json()["error"]["code"] == "VALIDATION_ERROR"
 
-        over = await start_run(client, session, project["id"], version["id"], budget_usd="20.01")
+        over = await start_run(
+            client, session, project["id"], version["id"], token_budget=20_000_001
+        )
         assert over.status_code == 422
         assert over.json()["error"]["code"] == "BUDGET_OUT_OF_RANGE"
         assert (await client.get(f"{PROJECTS}/{project['id']}/runs")).json()["data"] == []
+        zero = await start_run(client, session, project["id"], version["id"], token_budget=0)
+        assert zero.status_code == 422
 
         harness.app.state.settings.engines = {}
         unconfigured = await start_run(client, session, project["id"], version["id"])

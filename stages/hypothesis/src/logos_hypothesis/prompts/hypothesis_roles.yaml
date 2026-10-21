@@ -1,7 +1,8 @@
 # Perspective roles used by stage 8 (multi-perspective generation and optional debate).
 # Each role writes its own candidate hypotheses; the final set is synthesised from all roles.
 # Variables available to every role prompt: topic, constraints, feedback (a reviewer's note when
-# the hypotheses were sent back, otherwise empty), synthesis_json, valid_refs, valid_gaps.
+# the hypotheses were sent back, otherwise empty), synthesis_json, valid_refs, valid_gaps, and
+# dataset_block / dataset_schema (empty without a dataset).
 # Blocks `hypothesis_quality`, `hypothesis_schema` and `json_rules` come from stages.yaml.
 version: 1
 
@@ -23,11 +24,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -43,11 +44,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -64,11 +65,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -92,11 +93,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -115,11 +116,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -139,11 +140,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -172,11 +173,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -195,11 +196,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -220,11 +221,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -244,11 +245,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -265,11 +266,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}
@@ -286,11 +287,11 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        Allowed evidence references: {{valid_refs}}
+        {{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
-        Synthesis:
+        {{dataset_schema}}Synthesis:
         {{synthesis_json}}
         {{> json_rules}}
         Return {"hypotheses": [ ... ]}

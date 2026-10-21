@@ -64,3 +64,40 @@ def test_settings_default_to_empty_and_ride_the_request():
 
     assert Capabilities.model_fields["settings_schema"].default_factory() == {}
     assert RunCreateRequest.model_fields["settings"].default_factory() == {}
+
+
+def test_contract_version_3():
+    assert CONTRACT_VERSION == "3.1.0"
+    assert is_compatible("3.1.0") and not is_compatible("2.0.0")
+
+
+def test_run_request_has_token_budget_not_usd(request_data):
+    import pytest
+    from pydantic import ValidationError
+
+    request = RunCreateRequest.model_validate(request_data)
+    assert request.token_budget == 4_000_000
+    assert "budget_usd" not in RunCreateRequest.model_fields
+    with pytest.raises(ValidationError):
+        RunCreateRequest.model_validate({**request_data, "token_budget": 0})
+    with pytest.raises(ValidationError):
+        RunCreateRequest.model_validate({**request_data, "budget_usd": "10"})
+
+
+def test_resume_and_consultation_carry_tokens():
+    from logos_contract import (
+        BudgetView,
+        ConsultationRequest,
+        RunResumeRequest,
+        RunState,
+        RunUsage,
+        TokenUsage,
+    )
+
+    assert RunResumeRequest().token_budget is None
+    assert RunResumeRequest(token_budget=9).to_wire() == {"token_budget": 9}
+    assert "cost_usd" not in RunState.model_fields
+    assert ConsultationRequest.model_fields["token_budget"].is_required()
+    assert set(BudgetView.model_fields) == {"limit_tokens", "spent_tokens"}
+    usage = RunUsage(usage={"stage": TokenUsage(input_tokens=3, output_tokens=1)})
+    assert usage.usage["stage"].cached_tokens == 0

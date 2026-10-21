@@ -298,22 +298,10 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:2.0.0:RunCreateRequest",
+  "$id": "urn:research-contract:3.1.0:RunCreateRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "budget_usd": {
-      "anyOf": [
-        {
-          "exclusiveMinimum": 0.0,
-          "type": "number"
-        },
-        {
-          "type": "string"
-        }
-      ],
-      "title": "Budget Usd"
-    },
     "callback_url": {
       "title": "Callback Url",
       "type": "string"
@@ -368,6 +356,11 @@
     "stage_run_id": {
       "title": "Stage Run Id",
       "type": "string"
+    },
+    "token_budget": {
+      "exclusiveMinimum": 0,
+      "title": "Token Budget",
+      "type": "integer"
     }
   },
   "required": [
@@ -377,7 +370,7 @@
     "stage_key",
     "interaction_mode",
     "models",
-    "budget_usd",
+    "token_budget",
     "callback_url"
   ],
   "title": "RunCreateRequest",

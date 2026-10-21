@@ -1,0 +1,388 @@
+"""Self-healing: an infrastructure failure never ends a run.
+
+A stage that failed for a transient reason is started again by the sweep, after a wait that grows
+with each try. A defect or a choice only a person can make stops the stage and says so in plain
+words. `recovery_for` tells the researcher which of the two is happening.
+"""
+
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from logos_contract import FAILURE_ENGINE_RUN_LOST
+from sqlalchemy import select
+
+from management.core.errors import APIError
+from management.core.roles import ProjectRole
+from management.notifications.service import notify_project_members
+from management.research.engines.client import EngineContractMismatch, EngineUnavailable
+from management.research.models import PiConsultation, RunEvent, StageDecision, StageRun
+from management.research.schemas.runs import Recovery
+from management.research.stage_runs import append_run_event
+
+logger = logging.getLogger(__name__)
+
+FAILURE_ENGINE_EVENTS_LOST = "ENGINE_EVENTS_LOST"
+FAILURE_ENGINE_UNREACHABLE = "ENGINE_UNREACHABLE"
+FAILURE_ABANDONED = "ABANDONED"
+
+#: How long the Platform waits before each automatic rerun of one stage.
+HEAL_WAITS = (timedelta(minutes=1), timedelta(minutes=10), timedelta(minutes=60))
+MAX_HEALS = len(HEAL_WAITS)
+
+TRANSIENT_CODES = frozenset(
+    {
+        FAILURE_ENGINE_RUN_LOST,
+        FAILURE_ENGINE_EVENTS_LOST,
+        FAILURE_ENGINE_UNREACHABLE,
+        "PROVIDER_UNAVAILABLE",
+        "PLATFORM_ERROR",
+        "ENGINE_ERROR",
+    }
+)
+NEEDS_YOU_CODES = frozenset({FAILURE_ABANDONED, "CREDENTIALS_REQUIRED"})
+
+_PLAIN = {
+    FAILURE_ENGINE_RUN_LOST: "The engine lost this run.",
+    FAILURE_ENGINE_EVENTS_LOST: "The engine finished, but its final events never arrived.",
+    FAILURE_ENGINE_UNREACHABLE: "The engine could not be reached.",
+    "PROVIDER_UNAVAILABLE": "The model provider is not answering.",
+    "PLATFORM_ERROR": "The engine could not reach the Platform.",
+    "ENGINE_ERROR": "The engine hit an internal error.",
+}
+
+Kind = Literal["transient", "needs_you", "defect"]
+
+
+def failure_code(stage) -> str:
+    return str((stage.failure or {}).get("code") or "UNKNOWN")
+
+
+def classify(stage, previous_failed) -> Kind:
+    """`previous_failed` is the failed row this one reran, if any. A crash twice at the same
+    step (`ENGINE_ERROR`) is a bug: another try would only repeat it."""
+    code = failure_code(stage)
+    if code in NEEDS_YOU_CODES:
+        return "needs_you"
+    if code not in TRANSIENT_CODES:
+        return "defect"
+    if (
+        code == "ENGINE_ERROR"
+        and previous_failed is not None
+        and failure_code(previous_failed) == code
+        and previous_failed.step_key == stage.step_key
+    ):
+        return "defect"
+    return "transient"
+
+
+async def _previous_failed(db, stage) -> StageRun | None:
+    if stage.prior_stage_run_id is None:
+        return None
+    previous = await db.get(StageRun, stage.prior_stage_run_id)
+    return previous if previous is not None and previous.status == "FAILED" else None
+
+
+async def heals_used(db, stage) -> int:
+    """The automatic reruns that led to this stage row, in a row. A rerun by a person, the PI or
+    a send-back ends the count."""
+    count, row = 0, stage
+    while row is not None and row.origin_decision_id is not None:
+        decision = await db.get(StageDecision, row.origin_decision_id)
+        if decision is None or decision.action != "rerun" or decision.actor != "system":
+            break
+        count += 1
+        row = await db.get(StageRun, row.prior_stage_run_id) if row.prior_stage_run_id else None
+    return count
+
+
+class _HealBlocked(Exception):
+    """The rerun cannot be scheduled now; the researcher is asked instead."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+async def _stop_requested(db, run, stage) -> bool:
+    if run.status == "stopped":
+        return True
+    return (
+        await db.scalar(
+            select(StageDecision.id)
+            .where(StageDecision.stage_run_id == stage.id, StageDecision.action == "stop")
+            .limit(1)
+        )
+    ) is not None
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)  # SQLite drops the zone
+
+
+async def _researcher_paused(db, run, stage) -> bool:
+    """The researcher paused the run while this stage row existed and has not resumed it. The engine
+    reports its failure after other events that already moved `run.status`, so the status alone
+    cannot say."""
+    last = await db.scalar(
+        select(RunEvent)
+        .where(RunEvent.run_id == run.id, RunEvent.type == "run.status")
+        .order_by(RunEvent.seq.desc())
+        .limit(1)
+    )
+    return (
+        last is not None
+        and (last.payload or {}).get("status") == "paused"
+        and _aware(last.created_at) >= _aware(stage.created_at)
+    )
+
+
+async def after_stage_failed(db, app_state, run, stage, *, was: str) -> bool:
+    """Call after a stage failed, before the PI or the researcher is asked. `was` is the run status
+    before the failure. Returns True when an automatic rerun is scheduled: the caller then asks
+    nobody. A researcher's pause or stop is never overridden."""
+    if (
+        was in {"paused", "stopped"}
+        or await _researcher_paused(db, run, stage)
+        or await _stop_requested(db, run, stage)
+    ):
+        return False
+    if classify(stage, await _previous_failed(db, stage)) != "transient":
+        return False
+    code, used = failure_code(stage), await heals_used(db, stage)
+    if used >= MAX_HEALS:
+        append_run_event(db, run, stage, "stage.heal_exhausted", {"attempts": used, "code": code})
+        if run.interaction_mode == "auto":  # in light mode the caller raises the attention
+            await notify_project_members(
+                db,
+                run.project_id,
+                "run_awaiting_review",
+                run_id=run.id,
+                roles=(ProjectRole.MANAGER, ProjectRole.RESEARCHER),
+            )
+        return False
+    failure = dict(stage.failure or {})
+    try:
+        # A savepoint: a rerun that breaks half way leaves nothing, and the failure still stands.
+        async with db.begin_nested():
+            await _schedule_heal(db, app_state, run, stage, code, used)
+    except Exception as exc:  # noqa: BLE001 - any error here must leave the failure to be reported
+        if isinstance(exc, _HealBlocked):
+            blocked = {"code": exc.code, "message": exc.message}
+        else:
+            logger.exception("Scheduling a rerun of stage run %s failed", stage.id)
+            blocked = {
+                "code": getattr(exc, "code", None) or "HEAL_FAILED",
+                "message": getattr(exc, "message", None)
+                or "The Platform could not schedule another try.",
+            }
+        await db.refresh(run)  # the savepoint rolled back what the rerun touched
+        await db.refresh(stage)
+        stage.failure = failure | {"heal_blocked": blocked}
+        return False
+    return True
+
+
+async def _schedule_heal(db, app_state, run, stage, code, used) -> None:
+    from management.research import orchestrator  # noqa: PLC0415 - orchestrator imports this module
+
+    config, _, _ = orchestrator._pipeline_config(app_state, run, stage.stage_key)  # noqa: SLF001
+    try:
+        # Check what the rerun needs before it writes anything: a half-made rerun cannot be undone.
+        caps = await orchestrator.engine_capabilities(app_state, config.engine)
+        await orchestrator._engine_keys(db, app_state, caps)  # noqa: SLF001
+    except APIError as exc:
+        if exc.code != "ENGINE_UNAVAILABLE":  # a down engine is what the rerun waits out
+            logger.warning("Cannot schedule a rerun of stage run %s: %s", stage.id, exc.message)
+            raise _HealBlocked(exc.code, exc.message) from exc
+    except (EngineUnavailable, EngineContractMismatch) as exc:
+        logger.warning("Cannot schedule a rerun of stage run %s now", stage.id, exc_info=True)
+        raise _HealBlocked(
+            "ENGINE_UNAVAILABLE", "The engine could not be reached to plan another try."
+        ) from exc
+    next_try = datetime.now(UTC) + HEAL_WAITS[used]
+    reason = (
+        f"{_PLAIN[code]} Trying again by itself (try {used + 1} of {MAX_HEALS}), "
+        "keeping the steps that finished."
+    )
+    await orchestrator.rerun_stage(
+        db,
+        app_state,
+        stage,
+        actor="system",
+        user_id=None,
+        reason=reason,
+        start_after=next_try,
+    )
+    append_run_event(
+        db,
+        run,
+        stage,
+        "stage.healing",
+        {
+            "attempt": used + 1,
+            "max_attempts": MAX_HEALS,
+            "next_try_at": next_try.isoformat(),
+            "code": code,
+            "reason": reason,
+        },
+        actor="system",
+    )
+
+
+def _start_after(stage) -> datetime | None:
+    raw = (stage.config_snapshot or {}).get("start_after")
+    return datetime.fromisoformat(raw) if raw else None
+
+
+def _failed_reason(stage, kind: Kind, used: int) -> str:
+    code, step = failure_code(stage), stage.step_key
+    where = f" at step {step}" if step else ""
+    blocked = (stage.failure or {}).get("heal_blocked")
+    if blocked and kind == "transient":
+        return (
+            f"{_PLAIN[code]} The Platform could not plan another try: {blocked['message']} "
+            "Fix that, then rerun the stage."
+        )
+    if code == FAILURE_ABANDONED:
+        return "A project manager abandoned this run. Rerun the stage to continue."
+    if kind == "defect":
+        return (
+            f"The {stage.stage_key} stage failed with {code}{where}. This is a defect, not a "
+            "temporary problem, so trying again by itself would not help."
+        )
+    if kind == "transient":
+        return (
+            f"{_PLAIN[code]} The {stage.stage_key} stage used all {used} automatic tries. "
+            "Rerun it when the cause is fixed."
+        )
+    return f"The {stage.stage_key} stage failed with {code}{where}. Fix the cause, then rerun it."
+
+
+async def _awaiting_researcher(db, run_ids) -> dict:
+    """The oldest PI consultation of each run that waits for the researcher."""
+    found: dict = {}
+    rows = await db.scalars(
+        select(PiConsultation)
+        .where(
+            PiConsultation.research_run_id.in_(list(run_ids)),
+            PiConsultation.status == "awaiting_researcher",
+        )
+        .order_by(PiConsultation.created_at)
+    )
+    for row in rows:
+        found.setdefault(row.research_run_id, row)
+    return found
+
+
+async def recovery_for(db, run, stage=None) -> Recovery:
+    """What the researcher should know about getting this run going: `stage` is its latest row."""
+    if stage is None:
+        from management.research.orchestrator import current_stage  # noqa: PLC0415
+
+        stage = await current_stage(db, run)
+    awaiting = (await _awaiting_researcher(db, [run.id])).get(run.id)
+    return await _recovery(db, run, stage, awaiting)
+
+
+async def recoveries_for(db, runs) -> dict:
+    """`recovery_for` for a page of runs, in a fixed number of queries: the stage rows of all the
+    runs, the decisions that started them again, and the consultations that wait."""
+    ids = [run.id for run in runs]
+    if not ids:
+        return {}
+    rows = list(await db.scalars(select(StageRun).where(StageRun.research_run_id.in_(ids))))
+    origins = [row.origin_decision_id for row in rows if row.origin_decision_id is not None]
+    # Kept in lists: the session holds loaded rows weakly, and `db.get` below reads them from it.
+    decisions = (
+        list(await db.scalars(select(StageDecision).where(StageDecision.id.in_(origins))))
+        if origins
+        else []
+    )
+    latest: dict = {}
+    for row in rows:
+        key = (row.iteration, row.created_at)
+        if row.research_run_id not in latest or key > latest[row.research_run_id][0]:
+            latest[row.research_run_id] = (key, row)
+    awaiting = await _awaiting_researcher(db, ids)
+    out = {}
+    for run in runs:
+        stage = latest[run.id][1] if run.id in latest else None
+        out[run.id] = await _recovery(db, run, stage, awaiting.get(run.id))
+    del rows, decisions
+    return out
+
+
+async def _recovery(db, run, stage, awaiting) -> Recovery:
+    result = await _stage_recovery(db, run, stage)
+    if (
+        result.state == "none"
+        and awaiting is not None
+        and run.status in {"running", "awaiting_review"}
+    ):
+        if awaiting.kind == "charter":
+            return Recovery(
+                state="needs_you",
+                reason="The PI drafted the research charter. Review and endorse it to start.",
+                action="endorse_charter",
+            )
+        return Recovery(
+            state="needs_you",
+            reason="The PI asked for your decision. Answer it to go on.",
+            action="answer_pi",
+        )
+    return result
+
+
+async def _stage_recovery(db, run, stage) -> Recovery:
+    none = Recovery(state="none", reason="")
+    if run.status == "budget_exceeded":
+        where = f" in the {stage.stage_key} stage" if stage else ""
+        return Recovery(
+            state="needs_you",
+            reason=f"The run used its token budget{where}. Raise the budget to go on.",
+            action="raise_budget",
+        )
+    if stage is None:
+        return none
+    if stage.status == "FAILED":
+        kind = classify(stage, await _previous_failed(db, stage))
+        used = await heals_used(db, stage)
+        return Recovery(state="needs_you", reason=_failed_reason(stage, kind, used), action="rerun")
+    if stage.status == "STOPPED":
+        return Recovery(
+            state="needs_you",
+            reason=f"The {stage.stage_key} stage was stopped. Rerun it to continue.",
+            action="rerun",
+        )
+    if stage.status in {"PENDING", "RUNNING"}:
+        if stage.open_gate:
+            return Recovery(
+                state="needs_you",
+                reason=f"The {stage.stage_key} stage waits for your answer.",
+                action="answer_gate",
+            )
+        attempt = await heals_used(db, stage)
+        if not attempt:
+            return none
+        previous = await db.get(StageRun, stage.prior_stage_run_id)
+        return Recovery(
+            state="healing",
+            reason=f"{_PLAIN.get(failure_code(previous), 'The stage failed.')} "
+            f"Trying again by itself (try {attempt} of {MAX_HEALS}).",
+            attempt=attempt,
+            max_attempts=MAX_HEALS,
+            next_try_at=_start_after(stage) if stage.status == "PENDING" else None,
+            action="wait",
+        )
+    if stage.status == "COMPLETED":
+        return Recovery(
+            state="needs_you",
+            reason=f"The {stage.stage_key} stage is complete and waits for your review.",
+            action="accept",
+        )
+    if run.status == "completed":
+        return Recovery(
+            state="none", reason="The run is complete. You can redo a stage.", action="redo"
+        )
+    return none

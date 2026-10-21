@@ -34,8 +34,8 @@ from .events import (
     EventPage,
     GateClosed,
     ReviewCompleted,
-    RunCost,
     RunPublished,
+    RunUsage,
     TokenUsage,
 )
 from .pi import (
@@ -185,7 +185,7 @@ __all__ = [
     "RevisionDiff",
     "RevisionItem",
     "RevisionResponse",
-    "RunCost",
+    "RunUsage",
     "RunPublished",
     "TokenUsage",
     "CONTRACT_VERSION",

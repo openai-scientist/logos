@@ -1,6 +1,6 @@
 # Research engine HTTP contract
 
-Contract version: **2.0.0** (semantic versioning). This directory is the public
+Contract version: **3.1.0** (semantic versioning). This directory is the public
 contract; Python implementations belong to each service. Engines copy `schema/`,
 `examples/`, and this README into `tests/contract/vendor/`, with the management
 commit in `vendor/SOURCE`. The PI service copies `pi/` and this README the same way. No service imports code from another repository.
@@ -181,6 +181,19 @@ visible gate is approved.
 On the engine wire, a PI decision has `actor=system` and `decided_by=pi:<consultation_id>`;
 PI findings have `author=researcher`. The review-gate rule uses `actor=system` and
 `decided_by=policy:review_gate`. Platform stores the actor `pi` for the PI.
+
+### Data card decisions (3.1.0, additive)
+
+`dataset.data_card/v1` gets optional `decisions` (`Decision`: `question`, `variables`, `option`,
+`label`, `note`, `by` = `researcher | agent`) and `Variable.blank_means`. Older cards stay valid.
+
+### Token budget (3.0.0, breaking)
+
+One token budget for the run; no USD. `RunCreateRequest.budget_usd` → `token_budget` (int, the run's
+tokens left when the stage starts); `RunResumeRequest.token_budget` (optional, a raised budget: tokens
+left now); `RunStatus.cost_usd` removed; `RunCost` → `RunUsage`; `TokenUsage.cached_tokens`;
+`ConsultationRequest.token_budget` (required); PI `BudgetView` is `limit_tokens`/`spent_tokens`. An engine
+pauses with reason `budget` when the run budget is used up, and publishes incomplete at its own stage cap.
 
 ### Stage end (1.3.0)
 

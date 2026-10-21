@@ -36,7 +36,7 @@ SUPPORTED_FIELDS = frozenset(
 )
 
 # File types the Platform can read. The form offers more; those cannot be saved yet.
-READABLE_FILE_TYPES = frozenset({"CSV", "Excel"})
+READABLE_FILE_TYPES = frozenset({"CSV", "Excel", "SPSS", "Stata"})
 
 # Free-text fields: the audit log records that they changed, never their values.
 PRIVATE_FIELDS = frozenset({"domains", "billing_email", "languages", "exclude", "fields"})
@@ -116,7 +116,8 @@ async def patch_section(
             raise APIError(
                 422,
                 "SETTING_UNSUPPORTED",
-                f"{', '.join(unreadable)} files can't be read yet. Allow CSV or Excel.",
+                f"{', '.join(unreadable)} files can't be read yet. "
+                "Allow CSV, Excel, SPSS or Stata.",
             )
 
     row = await _row(db, project_id)

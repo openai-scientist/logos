@@ -3,7 +3,8 @@
 import json
 import re
 
-from logos_experiment_design.runtime.llm import LLMResponse, ToolCall
+from logos_engine import Reply, ToolCall, Usage
+
 from tests.support.providers import Reader, read_documents
 
 
@@ -15,23 +16,21 @@ class EndlessProvider(Reader):
         self.answers = 0
         self.on_complete = on_complete
 
-    def complete(self, messages, tools):
+    def complete(self, messages, tools, **kwargs):
         self.on_complete()
         task = json.loads(messages[1]["content"])
         if "input" in task:
             properties = tools[0]["function"]["parameters"]["properties"]
             if "research_type" in properties:
-                return LLMResponse(
-                    content=None,
-                    tokens_in=2,
-                    tokens_out=3,
-                    tool_calls=[
+                return Reply(
+                    tool_calls=(
                         ToolCall(
                             id="infer",
                             name="submit",
                             arguments=json.dumps({"research_type": "unclear"}),
-                        )
-                    ],
+                        ),
+                    ),
+                    usage=Usage(2, 3),
                 )
             if "experiments" in properties:
                 payload = task["input"]
@@ -66,11 +65,9 @@ class EndlessProvider(Reader):
                 body = {"choices": [], "additions": []}
             else:
                 raise AssertionError("Unexpected structured model")
-            return LLMResponse(
-                content=None,
-                tokens_in=2,
-                tokens_out=3,
-                tool_calls=[ToolCall(id="structured", name="submit", arguments=json.dumps(body))],
+            return Reply(
+                tool_calls=(ToolCall(id="structured", name="submit", arguments=json.dumps(body)),),
+                usage=Usage(2, 3),
             )
         calls = self.reading_calls(messages)
         if not calls:
@@ -96,7 +93,7 @@ class EndlessProvider(Reader):
                     }
                 )
             calls = [ToolCall(id=f"submit-{self.answers}", name="submit", arguments=body)]
-        return LLMResponse(content=None, tool_calls=calls, tokens_in=2, tokens_out=3)
+        return Reply(tool_calls=tuple(calls), usage=Usage(2, 3))
 
     def close(self):
         pass

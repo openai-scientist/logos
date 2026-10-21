@@ -15,7 +15,7 @@ def test_pack_addenda_and_review_rubric_preserve_legacy_prompt():
         assert f"[{category}]" in review
     assert pack.role_addenda["skeptic"] in review
     assert prompt("design", pack).startswith(legacy["design"])
-    assert snapshot(pack)["pack_layers"] == "base,ml"
+    assert snapshot(pack)["pack_layers"] == "base,benchmark,ml"
 
 
 def test_finding_category_is_validated_and_old_output_still_parses():

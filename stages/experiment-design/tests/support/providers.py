@@ -3,7 +3,7 @@
 import json
 from types import SimpleNamespace
 
-from logos_experiment_design.runtime.llm import LLMResponse, ToolCall
+from logos_engine import Reply, ToolCall, Usage
 
 
 def totals_of(task: dict, name: str) -> int:
@@ -82,7 +82,7 @@ class Provider(Reader):
         super().__init__()
         self.outputs = iter(outputs)
 
-    def complete(self, messages, tools):
+    def complete(self, messages, tools, **kwargs):
         calls = self.reading_calls(messages)
         if not calls:
             body = dict(next(self.outputs))
@@ -98,9 +98,7 @@ class Provider(Reader):
                     for f in json.loads(documents.get("revision_findings", "[]"))
                 ]
             calls = [ToolCall(id="submit", name="submit", arguments=json.dumps(body))]
-        return LLMResponse(
-            content=None, tool_calls=calls, tokens_in=2, tokens_out=3, tokens_cached=1
-        )
+        return Reply(tool_calls=tuple(calls), usage=Usage(2, 3, 1))
 
 
 class TypeSafeClient:
@@ -123,7 +121,7 @@ class ToolProvider(Reader):
         super().__init__()
         self.calls = iter(calls)
 
-    def complete(self, messages, tools):
+    def complete(self, messages, tools, **kwargs):
         calls = self.reading_calls(messages)
         if not calls:
             name, args = next(self.calls)
@@ -145,7 +143,7 @@ class ToolProvider(Reader):
                     ]
                 }
             calls = [ToolCall(id=name, name=name, arguments=json.dumps(args))]
-        return LLMResponse(content=None, tool_calls=calls, tokens_in=2, tokens_out=3)
+        return Reply(tool_calls=tuple(calls), usage=Usage(2, 3))
 
 
 class Scripted:
@@ -156,11 +154,11 @@ class Scripted:
         self.inputs = []
         self.tools = []
 
-    def complete(self, messages, tools):
+    def complete(self, messages, tools, **kwargs):
         self.inputs.append(messages.copy())
         self.tools.append(tools)
         calls = [
             ToolCall(id=f"{len(self.inputs)}-{i}-{name}", name=name, arguments=json.dumps(args))
             for i, (name, args) in enumerate(next(self.turns))
         ]
-        return LLMResponse(content=None, tool_calls=calls, tokens_in=2, tokens_out=3)
+        return Reply(tool_calls=tuple(calls), usage=Usage(2, 3))

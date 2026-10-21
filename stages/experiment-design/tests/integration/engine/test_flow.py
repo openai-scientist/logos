@@ -166,6 +166,23 @@ async def test_comment_at_the_plan_gate_revises_and_reopens_it(make):
     assert _primary(h)[1] == revised
 
 
+async def test_a_change_request_the_runner_declines_keeps_the_reviewed_plan(make):
+    """Audit of live6: a declined change request rewound the workspace, published the S3 draft."""
+    h = await make(max_refinements=0)  # verify->critique allows exactly one researcher change
+    run_id = await create(h, "light")
+    first = await _next_gate(h, run_id)
+    await h.answer(run_id, first["gate_id"])
+    gate = await _next_gate(h, run_id, first["gate_id"])
+    await h.answer(run_id, gate["gate_id"], action="comment", findings=[FINDING])
+    second = await _next_gate(h, run_id, gate["gate_id"])
+    revised = h.platform.artifact(second["artifact_ids"][0])[1]
+    await h.answer(run_id, second["gate_id"], action="comment", findings=[FINDING])
+    await _published(h, run_id)
+    assert _primary(h)[1] == revised
+    stops = _events(workspace(h, run_id), "workflow.stop")
+    assert any("allowance is used up" in stop["reason"] for stop in stops)
+
+
 async def test_a_question_nobody_answers_becomes_an_assumption_and_the_run_goes_on(make):
     _ask_once.asked = False
     h = await make(_ask_once)

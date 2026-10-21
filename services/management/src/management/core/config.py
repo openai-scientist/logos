@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     # The AI PI service. Unset: no PI, and the pipeline runs as before.
     pi_service: EngineSettings | None = None
     default_pipeline: str = "default"
+    # The pipeline a run with a dataset starts.
+    dataset_pipeline: str = "dataset_first"
     # Email goes through Resend. Without a key, local and test write each message to the log.
     resend_api_key: SecretStr | None = None
     email_from: str = "AI Research Platform <no-reply@beyond8.io.vn>"

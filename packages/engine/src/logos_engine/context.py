@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
+import re
 import threading
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from logos_contract import (
     REVIEW_FINDINGS,
@@ -19,6 +20,7 @@ from logos_contract import (
     ArtifactRef,
     EventClass,
     Finding,
+    GateAnswer,
     InteractionMode,
     ModelConfig,
     ModelRole,
@@ -32,10 +34,11 @@ from logos_contract import (
     RevisionResponse,
     RunCreateRequest,
 )
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
+from .budget import TokenBudget
 from .spec import OutputValue, SpecError
-from .store import Assumption, RunStore, encode, sha256
+from .store import Assumption, RunStore, encode, sha256, write_atomic
 
 
 class RunInterrupted(Exception):
@@ -50,6 +53,10 @@ class RunPaused(RunInterrupted):
 
 class RunCancelled(RunInterrupted):
     pass
+
+
+class AskLimitReached(RuntimeError):
+    """The step has asked the researcher ``MAX_ASKS`` times already."""
 
 
 class StepError(Exception):
@@ -101,20 +108,48 @@ class RunControl:
 
 
 class UsageMeter:
-    """Token counts by role. The runner turns them into ``run.cost`` events."""
+    """Token counts by role. The runner turns them into ``run.cost`` events. Every ``add`` also
+    charges ``budget`` (the stage root), or ``to`` when the caller names a budget below it.
+    ``cached_tokens`` is the part of the input the provider served from its cache: it is kept
+    for reports and is not charged again."""
 
-    def __init__(self, start: Mapping[str, Mapping[str, int]] | None = None):
+    def __init__(
+        self,
+        start: Mapping[str, Mapping[str, int]] | None = None,
+        *,
+        budget: TokenBudget | None = None,
+    ):
         self._lock = threading.Lock()
         self._by_role: dict[str, dict[str, int]] = {
             role: dict(counts) for role, counts in (start or {}).items()
         }
+        self.budget = budget
+        #: Called after every ``add`` (any thread); the runner reports usage to the Platform.
+        self.on_add: Callable[[], None] | None = None
 
-    def add(self, role: ModelRole | str, input_tokens: int, output_tokens: int) -> None:
+    def add(
+        self,
+        role: ModelRole | str,
+        input_tokens: int,
+        output_tokens: int,
+        cached_tokens: int = 0,
+        *,
+        to: TokenBudget | None = None,
+    ) -> None:
         name = ModelRole(role).value
+        tokens_in, tokens_out = max(0, int(input_tokens)), max(0, int(output_tokens))
         with self._lock:
-            counts = self._by_role.setdefault(name, {"input_tokens": 0, "output_tokens": 0})
-            counts["input_tokens"] += max(0, int(input_tokens))
-            counts["output_tokens"] += max(0, int(output_tokens))
+            counts = self._by_role.setdefault(
+                name, {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
+            )
+            counts["input_tokens"] += tokens_in
+            counts["output_tokens"] += tokens_out
+            counts["cached_tokens"] = counts.get("cached_tokens", 0) + max(0, int(cached_tokens))
+        target = to or self.budget
+        if target is not None:
+            target.charge(tokens_in + tokens_out)
+        if self.on_add is not None:
+            self.on_add()
 
     def snapshot(self) -> dict[str, dict[str, int]]:
         with self._lock:
@@ -123,14 +158,48 @@ class UsageMeter:
     @property
     def total(self) -> int:
         with self._lock:
-            return sum(sum(c.values()) for c in self._by_role.values())
+            return sum(
+                c.get("input_tokens", 0) + c.get("output_tokens", 0) for c in self._by_role.values()
+            )
+
+
+class BudgetGuard:
+    """A model client that refuses a call once the stage budget is exhausted. A call that starts
+    with a token left runs; the next one raises ``BudgetExhausted`` (the run limit binds) or
+    ``StageCapReached`` (the stage cap binds). Everything else is the client's own."""
+
+    def __init__(self, client: Any, budget: TokenBudget):
+        self._client = client
+        self._budget = budget
+        complete = getattr(client, "complete", None)
+        if complete is not None:
+            self.complete = self._guard(complete)
+
+    def _guard(self, complete: Callable[..., Any]) -> Callable[..., Any]:
+        budget = self._budget
+        if inspect.iscoroutinefunction(complete):
+
+            @functools.wraps(complete)
+            async def acomplete(*args: Any, **kwargs: Any) -> Any:
+                budget.ensure_open()
+                return await complete(*args, **kwargs)
+
+            return acomplete
+
+        @functools.wraps(complete)
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            budget.ensure_open()
+            return complete(*args, **kwargs)
+
+        return guarded
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
 
 
 @dataclass(frozen=True)
 class Limits:
-    llm_token_cap: int
     max_auto_revisions: int
-    budget_usd: Decimal
 
 
 @dataclass(frozen=True)
@@ -157,6 +226,26 @@ REVISION_DIFF_FILE = "revision_diff.json"
 REVISION_RESPONSE_FILE = "revision_response.json"
 # (name, schema id, bytes, primary) -> the Platform artifact id. Bound by the runner.
 Uploader = Callable[[str, str, bytes, bool], Awaitable[str]]
+MAX_ASKS = 3  # per step
+ASKED_FILE = "asked.json"
+
+
+class AskOption(BaseModel):
+    id: str
+    label: str
+
+
+class Answer(BaseModel):
+    option_id: str
+    label: str
+    text: str  # what the researcher typed; empty unless they chose ``other``
+    by: Literal["researcher", "agent"]
+
+
+OTHER_OPTION = AskOption(id="other", label="None of these: type the answer")
+# (gate prompt, options with ``other``, default option id) -> the researcher's answer. Bound by the
+# runner, together with a call that closes the gate once the answer is stored.
+Asker = Callable[[str, list[AskOption], str], Awaitable[GateAnswer]]
 
 
 class RunContext:
@@ -170,12 +259,15 @@ class RunContext:
         client_factory: ClientFactory,
         control: RunControl,
         usage: UsageMeter,
+        budget: TokenBudget,
         settings: Any,
         limits: Limits,
         inputs: list[InputFile],
         history: list[InputFile] | None = None,
+        max_loops: dict[tuple[str, str], int] | None = None,
     ):
         self._engine_key = engine_key
+        self._max_loops = max_loops or {}
         self._store = store
         self._secrets = secrets
         self._factory = client_factory
@@ -185,6 +277,7 @@ class RunContext:
         self._deps: dict[str, str] = {}
         self.request = request
         self.usage = usage
+        self.budget = budget  # the stage root: tasks and agents take children
         self.settings = settings  # the engine's settings model, merged with EngineBaseSettings
         self.limits = limits
         self.inputs = inputs
@@ -193,11 +286,26 @@ class RunContext:
         self.new_assumptions: list[Assumption] = []
         self._uploader: Uploader | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._asker: Asker | None = None
+        self._ask_close: Callable[[], None] | None = None
+        self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
+        self._asked = 0
+
+    def passes_left(self, target: str) -> int:
+        """Passes the back edge from the current step to ``target`` still has. A gate offers a
+        send-back option only while this is above 0: past it the runner continues forward."""
+        allowed = self._max_loops.get((self.step_key, target), 0)
+        return max(0, allowed - self._store.record.loops.get(f"{self.step_key}->{target}", 0))
 
     def bind_uploader(self, uploader: Uploader, loop: asyncio.AbstractEventLoop) -> None:
         """Runner only: where ``upload`` sends artifacts, and the loop that owns the HTTP client."""
         self._uploader = uploader
         self._loop = loop
+
+    def bind_asker(self, asker: Asker, close: Callable[[], None]) -> None:
+        """Runner only: how ``ask`` opens a question gate and waits, and how it closes it."""
+        self._asker = asker
+        self._ask_close = close
 
     # -- run facts ----------------------------------------------------------------------
 
@@ -237,7 +345,8 @@ class RunContext:
         role = ModelRole(role)
         if role not in self._clients:
             config = getattr(self._secrets.models, role.value)
-            self._clients[role] = self._factory(role, config, self.usage, self.settings)
+            client = self._factory(role, config, self.usage, self.settings)
+            self._clients[role] = BudgetGuard(client, self.budget)
         return self._clients[role]
 
     def llm_tools(self, role: ModelRole | str = ModelRole.stage) -> Any:
@@ -263,6 +372,7 @@ class RunContext:
         self._written = {}
         self._deps = {}
         self.new_assumptions = []
+        self._asked = 0
 
     @property
     def written(self) -> dict[str, str]:
@@ -328,6 +438,11 @@ class RunContext:
         if not activity_type.startswith(self._engine_key + "."):
             raise ValueError(f"activity type must start with {self._engine_key + '.'!r}")
         self.checkpoint()
+        self._record_activity(activity_type, payload, summary)
+
+    def _record_activity(
+        self, activity_type: str, payload: dict[str, Any], summary: str | None
+    ) -> None:
         self._store.append_event(
             activity_type,
             klass=EventClass.activity,
@@ -451,6 +566,133 @@ class RunContext:
                 summary=f"Assumed {default!r} for: {question}",
             )
         return default
+
+    # -- asking the researcher ----------------------------------------------------------
+
+    def ask(self, question: str, options: list[AskOption], recommended: str, why: str) -> Answer:
+        """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(self.ask_async(question, options, recommended, why))
+
+    async def ask_async(
+        self, question: str, options: list[AskOption], recommended: str, why: str
+    ) -> Answer:
+        """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other``).
+        ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure.
+
+        In light mode a question gate opens inside the step and the call waits for the answer. In
+        auto mode no gate opens: the recommended option is applied and an assumption recorded.
+        Questions and answers are stored in the step directory, so a rerun of the step gets the
+        stored answer and never asks twice. Raises ``ValueError`` for bad options and
+        ``AskLimitReached`` after ``MAX_ASKS`` asks in the step."""
+        ids = [o.id for o in options]
+        if not 2 <= len(ids) <= 3:
+            raise ValueError(f"options must hold 2 or 3 entries, not {len(ids)}")
+        if len(set(ids)) != len(ids) or OTHER_OPTION.id in ids:
+            raise ValueError(
+                f"options need unique ids, none of them {OTHER_OPTION.id!r} (the engine adds it)"
+            )
+        if recommended not in ids:
+            raise ValueError("recommended must be the id of one of the options")
+        async with self._ask_lock:
+            if self._asked >= MAX_ASKS:
+                raise AskLimitReached("limit reached: decide and say so in your output")
+            n = self._asked
+            self._asked += 1
+            entries = self._read_asked()
+            fresh = n >= len(entries) or entries[n]["question"] != question
+            if fresh:
+                entries = [
+                    *entries[:n],
+                    {
+                        "question": question,
+                        "options": [o.model_dump() for o in options],
+                        "recommended": recommended,
+                        "why": why,
+                        "answer": None,
+                    },
+                ]
+                self._write_asked(entries)
+            entry = entries[n]
+            if entry["answer"] is None:
+                answer = await self._settle_ask(question, options, recommended, why, fresh)
+                entry["answer"] = answer.model_dump()
+                self._write_asked(entries)
+                if answer.by == "researcher" and self._ask_close is not None:
+                    self._ask_close()  # the answer is stored: now the gate may go
+                # no checkpoint here: a pause must not lose the record of an answer already stored
+                self._record_activity(
+                    f"{self._engine_key}.ask_user_answered",
+                    {"question": question, **answer.model_dump()},
+                    f"Answered by the {answer.by}: {answer.label}",
+                )
+            return Answer.model_validate(entry["answer"])
+
+    async def _settle_ask(
+        self, question: str, options: list[AskOption], recommended: str, why: str, fresh: bool
+    ) -> Answer:
+        labels = {o.id: o.label for o in options}
+        if fresh:
+            self.emit(
+                f"{self._engine_key}.ask_user",
+                {
+                    "question": question,
+                    "options": [o.model_dump() for o in options],
+                    "recommended": recommended,
+                    "why": why,
+                },
+                summary=f"Asking: {question}",
+            )
+        if self.mode == InteractionMode.auto:
+            self.assume(question, list(labels.values()), labels[recommended], why)
+            return Answer(option_id=recommended, label=labels[recommended], text="", by="agent")
+        if self._asker is None:
+            raise RuntimeError("ask is only available while a run is being driven")
+        prompt = f"{question}\n\nWhy the agent is unsure: {why}"
+        given = await self._asker(prompt, [*options, OTHER_OPTION], recommended)
+        option_id = given.option_id or recommended
+        labels[OTHER_OPTION.id] = OTHER_OPTION.label
+        return Answer(
+            option_id=option_id,
+            label=labels.get(option_id, OTHER_OPTION.label),
+            text=given.text or "",
+            by="researcher",
+        )
+
+    def _read_asked(self) -> list[dict[str, Any]]:
+        try:
+            data = json.loads((self._store.step_dir(self.step_key) / ASKED_FILE).read_bytes())
+        except (OSError, ValueError):
+            return []
+        return data if isinstance(data, list) else []
+
+    def _write_asked(self, entries: list[dict[str, Any]]) -> None:
+        write_atomic(self._store.step_dir(self.step_key) / ASKED_FILE, encode(entries))
+
+    # -- an agent's saved messages (see ``run_agent(ask_user=True)``) -------------------
+
+    def _agent_state_path(self, agent: str) -> Path:
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent)
+        return self._store.step_dir(self.step_key) / f"agent-{safe}.json"
+
+    def save_agent_state(self, agent: str, state: dict[str, Any]) -> None:
+        write_atomic(self._agent_state_path(agent), encode(state))
+
+    def load_agent_state(self, agent: str) -> dict[str, Any] | None:
+        state = self.load_step_state(agent)
+        keys = {"messages", "turns", "tokens", "pending"}
+        return state if state is not None and keys <= state.keys() else None
+
+    def load_step_state(self, name: str) -> dict[str, Any] | None:
+        """What a step saved (``save_agent_state``) before it asked: a rerun after a pause starts
+        from it instead of calling the model again. A back edge's archive deletes it."""
+        try:
+            state = json.loads(self._agent_state_path(name).read_bytes())
+        except (OSError, ValueError):
+            return None
+        return state if isinstance(state, dict) else None
+
+    def clear_agent_state(self, agent: str) -> None:
+        self._agent_state_path(agent).unlink(missing_ok=True)
 
     def checkpoint(self) -> None:
         """Call between slow units of work: raises when the run is paused or cancelled."""

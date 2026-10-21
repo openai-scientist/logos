@@ -3,7 +3,6 @@
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -513,17 +512,17 @@ async def test_the_override_is_visible_to_the_researcher_in_light_too(tmp_path):
         assert row.result["critic_response"] == []
 
 
-# --- models and cost ----------------------------------------------------------------------
+# --- models and tokens --------------------------------------------------------------------
 
 
-async def test_the_critic_runs_on_the_review_model_and_is_priced_by_it(tmp_path):
+async def test_the_critic_runs_on_the_review_model_and_its_tokens_are_counted(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         review = env.pi.of_kind("stage_review")[0]
         assert review.models.critic.model == "review"
-        usage = {"critic": {"input_tokens": 1_000_000, "output_tokens": 0}}
+        usage = {"critic": {"input_tokens": 1_000, "output_tokens": 200}}
         await env.pi.respond(review, critic_result(review, usage=usage))
-        assert (await env.consultation(review)).cost_usd == Decimal("1")
+        assert (await env.consultation(review)).tokens_used == 1_200
 
 
 # --- obligations --------------------------------------------------------------------------
@@ -659,16 +658,17 @@ async def test_the_next_stage_gets_the_other_artifacts_its_engine_accepts(tmp_pa
         assert refs[1].sha256 == hashlib.sha256(body).hexdigest()
 
 
-async def test_the_run_api_says_when_the_cost_is_unknown(tmp_path):
+async def test_the_run_api_reports_the_budget_and_the_tokens_used(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         url = f"{PROJECTS}/{env.project['id']}/runs"
-        assert (await env.client.get(env.url())).json()["data"]["cost_unknown"] is False
+        data = (await env.client.get(env.url())).json()["data"]
+        assert (data["token_budget"], data["tokens_used"]) == (4_000_000, 0)
         async with env.harness.factory() as db:
-            (await db.get(ResearchRun, env.run_id)).cost_unknown = True
+            (await db.get(ResearchRun, env.run_id)).tokens_used = 12_345
             await db.commit()
-        assert (await env.client.get(env.url())).json()["data"]["cost_unknown"] is True
+        assert (await env.client.get(env.url())).json()["data"]["tokens_used"] == 12_345
         listed = (await env.client.get(url)).json()["data"]
-        assert [item["cost_unknown"] for item in listed] == [True]
+        assert [item["tokens_used"] for item in listed] == [12_345]
 
 
 async def test_every_user_directive_stays_in_the_notebook_however_old(tmp_path):

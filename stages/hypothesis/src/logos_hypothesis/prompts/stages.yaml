@@ -49,6 +49,40 @@ blocks:
       "tension_ids": ["X1  (ids of synthesis tensions this hypothesis settles; [] when none)"]
     }
 
+  # Dataset runs only: shown with the variable list (see PromptLoader.dataset_variables).
+  dataset_intro: |
+    DATASET (the only variables you may use):
+
+  dataset_fields: |
+    This is a dataset run. Every hypothesis object also has the field "variables":
+      "variables": {"outcome": ["exact variable name"], "exposure": ["exact variable name"], "covariates": []}
+    Rules for "variables": copy every name exactly from the dataset block above; use only
+    variables listed there (not an identifier, free-text or personal-data column, and not one
+    that is constant or mostly missing); "outcome" and "exposure" each list at least one name and
+    never share a name; the "outcome" field of the hypothesis describes the same variable as
+    variables.outcome; at least one hypothesis of the set uses an outcome of the chosen question.
+    Hard rules (a hypothesis that breaks one is rejected): "variables" is an object, "outcome",
+    "exposure" and "covariates" are lists of names, every name is a variable of the dataset, and
+    "outcome" and "exposure" share no name. Soft rules (the answer is asked again, then kept with
+    a note): "variables" is present, "outcome" and "exposure" are not empty, every name is one
+    you may use, and one hypothesis of the set uses an outcome of the chosen question.
+
+  # Dataset runs only: the literature screen's relevance scale (see PromptLoader.dataset_rubric).
+  dataset_rubric: |
+    This is a dataset run: the topic is a question to answer from the survey data below, and
+    papers that study exactly this question rarely exist; the data will answer it. Score
+    relevance on THIS scale, which replaces the one above. Rule 2 here means: the paper studies
+    one of the constructs below, this survey or population, or a method for these constructs.
+    Never reject a paper, and never lower its score, because it does not compare the same
+    groups or answer the exact question. Rules 1, 3-6 still apply: a paper from another field
+    is still rejected under rule 3.
+      0.90-1.00 studies the same constructs in the same or a similar population.
+      0.70-0.89 studies one of the constructs in this field, uses this survey or population, or
+                measures or analyses these constructs with a method that applies here.
+      0.50-0.69 the same field and a neighbouring construct; background only.
+      0.30-0.49 shares a term, not the constructs.
+      0.00-0.29 unrelated.
+
   objection_rules: |
     HOW SERIOUS AN OBJECTION IS (pick one for every challenge):
     - "fatal": the hypothesis cannot go forward as written. Name the flaw, exactly one of
@@ -143,7 +177,7 @@ stages:
       - Check: would a reviewer say "this is already well known"? If so, find a sharper angle.
     user: |
       Topic: {{topic}}
-      Domains: {{domains}}
+      {{dataset_block}}Domains: {{domains}}
       Research constraints: {{constraints}}
       {{feedback}}
       {{domain_guidance}}
@@ -355,7 +389,7 @@ stages:
         0.50-0.69 a neighbouring problem; background, not direct evidence.
         0.30-0.49 shares a technique or a term, not the problem.
         0.00-0.29 unrelated.
-      quality_score: how much the record lets a reader trust and use the work.
+      {{dataset_rubric}}quality_score: how much the record lets a reader trust and use the work.
         0.85-1.00 peer-reviewed venue, abstract states method and results, cited by others.
         0.65-0.84 venue or an established preprint server (arXiv, bioRxiv, medRxiv, SSRN);
                   abstract states method and results.
@@ -519,7 +553,7 @@ stages:
 
       Topic: {{topic}}
       Research constraints: {{constraints}}
-      Allowed evidence references (use only these ids): {{valid_refs}}
+      {{dataset_block}}Allowed evidence references (use only these ids): {{valid_refs}}
       Allowed gap ids: {{valid_gaps}}
       {{domain_guidance}}
 
@@ -529,7 +563,7 @@ stages:
       cannot be tested under the stated constraints.
 
       {{> hypothesis_schema}}
-      In this final set every hypothesis object also has two more fields after "tension_ids":
+      {{dataset_schema}}In this final set every hypothesis object also has two more fields after "tension_ids":
         "from": ["innovator-1", "pragmatist-2"]   (the candidate ids it is built from; never empty)
         "merge_note": "innovator-1 gives ...; pragmatist-2 gives ..."
 
@@ -772,7 +806,7 @@ sub_prompts:
       Challenges to your hypotheses, numbered:
       {{challenges}}
 
-      Allowed evidence references: {{valid_refs}}
+      {{dataset_block}}Allowed evidence references: {{valid_refs}}
       Allowed gap ids: {{valid_gaps}}
       Synthesis the hypotheses must stay grounded in:
       {{synthesis_json}}
@@ -793,7 +827,7 @@ sub_prompts:
       reviewed like the others. Keep the same hypothesis schema and keep gap_id, evidence_refs and
       tension_ids valid.
       {{> hypothesis_schema}}
-      {{> json_rules}}
+      {{dataset_schema}}{{> json_rules}}
       Return {"answers": [{"challenge": 1, "action": "revise", "text": "..."}], "hypotheses": [ ... ], "withdrawn": []}
 
   debate_review:
@@ -906,7 +940,7 @@ sub_prompts:
       Goal:
       {{goal_json}}
 
-      Hypotheses under review (with the candidates held back or not used, the open tensions and
+      {{dataset_block}}Hypotheses under review (with the candidates held back or not used, the open tensions and
       the disagreements of the debate):
       {{hypotheses_json}}
 

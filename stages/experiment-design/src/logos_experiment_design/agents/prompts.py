@@ -98,6 +98,12 @@ with a concrete value and no proposal label, so it is frozen before any outcome 
 value no source states under Assumptions with a one-line justification. A
 change to a decision rule the source states stays a labelled proposal, as above.
 """
+_VALIDITY_RULE = (
+    "The plan has a section headed ## Threats to validity; "
+    "when it is missing, or does not mention each of the four lenses (benchmark choice, data "
+    "leakage, metric validity, selective reporting), code adds a MINOR finding naming the "
+    "lenses not covered. "
+)
 # Rules the code enforces on every plan; a violation becomes a finding (prompt/validator parity).
 _CODE_RULES = (
     " Code checks these rules and turns a violation into a MAJOR finding. Every number in the "
@@ -109,10 +115,14 @@ _CODE_RULES = (
     "supplied, it is that list with each row's verified revision, license, contamination "
     "label and URL: never find or write that these records are missing when it holds them. "
     "A revision changes a decision rule only to answer an objection that names it (a change "
-    "without one is a MINOR finding). The plan has a section headed ## Threats to validity; "
-    "when it is missing, or does not mention each of the four lenses (benchmark choice, data "
-    "leakage, metric validity, selective reporting), code adds a MINOR finding naming the "
-    "lenses not covered. "
+    "without one is a MINOR finding). "
+) + _VALIDITY_RULE
+# Data role "analysis": the same rule over the threats of a statistical analysis plan.
+_ANALYSIS_VALIDITY_RULE = (
+    "The plan has a section headed ## Threats to validity; when it is missing, or does not "
+    "mention each of the five threats (confounding, selection and non-response, measurement "
+    "validity, small cells, selective reporting), code adds a MINOR finding naming the "
+    "threats not covered. "
 )
 _DUE = (
     " Set due to 'later' on a finding whose subject exists only when the plan is executed "
@@ -135,6 +145,47 @@ _KIND = (
     "Otherwise leave kind as 'fix': the plan text can resolve it. A MAJOR finding must cite at "
     "least one evidence_ref from source (quote the plan or a supplied document); code marks a "
     "MAJOR without a valid ref, and any finding whose refs it rejects, as needs_evidence. "
+)
+_LENSES_CHECK = (
+    "Check the four validity lenses (benchmark choice, data leakage, metric validity, "
+    "selective reporting) and use the matching category for each finding. "
+)
+_ANALYSIS_LENSES_CHECK = (
+    "Check the validity threats of the rubric (variable validity, measurement level, missing "
+    "data, confounding, multiplicity, split discipline, effect size, small cells, selective "
+    "reporting) and use the matching category for each finding. "
+)
+# The designer of a statistical analysis plan (data role "analysis"); the benchmark designer is
+# _ROLES["design"].
+_ANALYSIS_DESIGN = (
+    "Write a specific statistical analysis plan for the uploaded dataset: data and unit of "
+    "analysis, variables, measurement levels, the prespecified analysis of each hypothesis, "
+    "interpretation (positive, null, inconclusive), missing data, power and feasibility. "
+    "For several hypotheses, write one plan: shared data section first, then one section per "
+    "hypothesis with its claim, variables, prespecified analysis and decision rule. The source "
+    "may hold several hypotheses, each under a heading '## <id>'. Write one plan that tests "
+    "every hypothesis and name each one by its hypothesis_id in the plan. "
+    "The required document resources is the register of approved resources, verified by "
+    "code: here one row, the dataset D1 the researcher uploaded, with its hash, size and "
+    "license. Name it by id or name and copy its hash and license into the plan. "
+    "When the source has a 'Previous plan (sent back)' section, revise that plan: keep "
+    "every decision rule, control and fix it already states unless the send-back note or "
+    "the hypotheses require a change, and resolve every point of the 'Research lead "
+    "send-back' section. "
+    "End the plan with a section headed ## Threats to validity: one short paragraph per "
+    "threat (confounding, selection and non-response, measurement validity, small cells, "
+    "selective reporting such as post-hoc choice of an outcome, subset, covariate or test), "
+    "plus any other threat the data raise. Each paragraph states how the plan controls the "
+    "threat and what risk remains. Say there that every prespecified analysis is reported, "
+    "including null and failed ones. "
+)
+_ANALYSIS_INDEXER = (
+    " The plan is a statistical analysis plan: give each analysis its own entry with type "
+    "'analysis', datasets ['D1'] and no baselines. List in outcome, exposure and covariates the "
+    "exact variable names the analysis uses; set test to the name of the test or model; set "
+    "missing_data to the plan's handling of missing values; set rows to 'confirmation', "
+    "'exploration' or 'all' for the rows the analysis uses; leave a field empty when the plan "
+    "does not state it. "
 )
 _ROLES = {
     "profile_inference": (
@@ -260,16 +311,12 @@ _ROLES = {
         "covered with its own decision rule. Identify material gaps and actionable "
         "suggestions. When the source has a 'Research lead send-back' section, check that the "
         "plan resolves each of its points and keeps the previous plan's decision rules; a "
-        "point not resolved is a major finding. "
-        "Check the four validity lenses (benchmark choice, data leakage, metric validity, "
-        "selective reporting) and use the matching category for each finding. "
+        "point not resolved is a major finding. " + _LENSES_CHECK
     ),
     "skeptic": (
         "Independently challenge the draft plan: competing explanations, "
         "falsifiability, confounding, feasibility, unsupported claims and departures from "
-        "source or intent, including a hypothesis dropped, merged or weakened. "
-        "Check the four validity lenses (benchmark choice, data leakage, metric validity, "
-        "selective reporting) and use the matching category for each finding. "
+        "source or intent, including a hypothesis dropped, merged or weakened. " + _LENSES_CHECK
     ),
     "revision": (
         "Address every objection document by grounded revision or explicit justified "
@@ -310,18 +357,27 @@ _ROLES = {
 
 
 CALCULATING_ROLES = frozenset({"design", "methodologist", "revision"})
+ASKING_ROLES = frozenset({"framing", "design"})  # get the ask_user tool
 _SUBMIT_ONLY = frozenset({"indexer", "surveyor", "selector", "profile_inference", "resource_scout"})
 
 
-def prompt(role: str, pack: Pack | None = None) -> str:
+def prompt(role: str, pack: Pack | None = None, *, analysis: bool = False) -> str:
+    """``analysis``: the data role is a statistical analysis plan; a pack with the layer
+    ``analysis`` implies it."""
+    analysis = analysis or (pack is not None and "analysis" in pack.layers)
     calculate = (
         "use calculate when a supported computation helps; " if role in CALCULATING_ROLES else ""
     )
+    body = _ANALYSIS_DESIGN if analysis and role == "design" else _ROLES[role]
+    if analysis:
+        body = body.replace(_LENSES_CHECK, _ANALYSIS_LENSES_CHECK)
+    if analysis and role == "indexer":
+        body += _ANALYSIS_INDEXER
     text = (
-        _ROLES[role]
+        body
         if role in _SUBMIT_ONLY
         else (_COMMON_REVIEW if role in REVIEW_ROLES else _COMMON).replace("{calculate}", calculate)
-        + _ROLES[role]
+        + body
     )
     if role not in _SUBMIT_ONLY:
         text += (
@@ -331,7 +387,11 @@ def prompt(role: str, pack: Pack | None = None) -> str:
             "entry. Rebutted and not_fixed require grounds in note. Never infer resolution."
         )
     if role not in _SUBMIT_ONLY:
-        text += _CODE_RULES
+        text += (
+            _CODE_RULES.replace(_VALIDITY_RULE, _ANALYSIS_VALIDITY_RULE)
+            if analysis
+            else _CODE_RULES
+        )
     if role in REVIEW_ROLES:
         text += _DUE + _KIND
     if pack is None:

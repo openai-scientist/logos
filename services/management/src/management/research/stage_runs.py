@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from sqlalchemy import func, select, update
 
@@ -76,6 +75,8 @@ async def sync_run_status(db, run, *, stage=None) -> None:
         )
         stage.open_gate = None
         stage.waiting_input = False
+    if run.status in {"failed", "stopped", "completed"}:
+        return  # a run that ended stays ended; rerun and send-back reopen it before the stage
     if stage.status in {"PENDING", "RUNNING"}:
         if run.status == "budget_exceeded":
             pass  # only a budget top-up (P1) moves the run on
@@ -95,17 +96,38 @@ async def sync_run_status(db, run, *, stage=None) -> None:
         run.finished_at = datetime.now(UTC)
 
 
-async def recompute_run_cost(db, run) -> None:
-    """The run's cost is what its stage runs and its PI consultations cost."""
+async def recompute_run_tokens(db, run) -> None:
+    """The run's tokens are what its stage runs and its PI consultations used."""
     await db.flush()
     stages = await db.scalar(
-        select(func.coalesce(func.sum(StageRun.cost_usd), 0)).where(
+        select(func.coalesce(func.sum(StageRun.tokens_used), 0)).where(
             StageRun.research_run_id == run.id
         )
     )
     consultations = await db.scalar(
-        select(func.coalesce(func.sum(PiConsultation.cost_usd), 0)).where(
+        select(func.coalesce(func.sum(PiConsultation.tokens_used), 0)).where(
             PiConsultation.research_run_id == run.id
         )
     )
-    run.cost_usd = Decimal(str(stages)) + Decimal(str(consultations))
+    run.tokens_used = int(stages) + int(consultations)
+
+
+def run_over_budget(run) -> bool:
+    return run.tokens_used >= run.token_budget
+
+
+async def pause_running_stage_over_budget(db, run) -> StageRun | None:
+    """P3: the run has no tokens left. Marks it `budget_exceeded` and returns the RUNNING stage
+    whose engine the caller pauses after commit; a budget top-up (P1) continues it."""
+    if run.status not in {"running", "awaiting_review"} or not run_over_budget(run):
+        return None
+    stage = await db.scalar(
+        select(StageRun)
+        .where(StageRun.research_run_id == run.id, StageRun.status == "RUNNING")
+        .order_by(StageRun.created_at.desc())
+        .limit(1)
+    )
+    if stage is None:
+        return None
+    run.status = "budget_exceeded"
+    return stage

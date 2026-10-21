@@ -33,9 +33,9 @@ from management.datasets.dataset_ingest import (
     append_version,
     create_dataset_with_version,
     dataset_by_name,
+    media_type_for,
     name_exists,
     name_taken,
-    storage_key,
 )
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.preview import mask, read_rows
@@ -216,7 +216,9 @@ async def create_dataset(
     request: Request,
     name: str = Form(min_length=2, max_length=160),
     description: str | None = Form(default=None, max_length=5000),
-    file: UploadFile = File(description="UTF-8 CSV or .xlsx workbook, with a header row"),
+    file: UploadFile = File(
+        description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
+    ),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
@@ -235,7 +237,8 @@ async def create_dataset(
         file,
         store,
         version_id,
-        storage_key(project_id, dataset_id, version_id),
+        project_id,
+        dataset_id,
         request.app.state.settings.dataset_max_upload_bytes,
         data,
     )
@@ -480,7 +483,9 @@ async def add_dataset_version(
     project_id: UUID,
     dataset_id: UUID,
     request: Request,
-    file: UploadFile = File(description="UTF-8 CSV or .xlsx workbook, with a header row"),
+    file: UploadFile = File(
+        description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
+    ),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
@@ -494,7 +499,8 @@ async def add_dataset_version(
         file,
         store,
         version_id,
-        storage_key(project_id, dataset_id, version_id),
+        project_id,
+        dataset_id,
         request.app.state.settings.dataset_max_upload_bytes,
         await effective_section(db, project_id, "data"),
     )
@@ -558,7 +564,7 @@ async def import_dataset_version(
     summary="Download the file of a dataset version",
     response_class=StreamingResponse,
     responses={
-        200: {"content": {"text/csv": {}}, "description": "The version's CSV file"},
+        200: {"content": {"*/*": {}}, "description": "The version's stored file"},
         **READ_ERRORS_403,
     },
 )
@@ -576,9 +582,10 @@ async def download_dataset_version(
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     # End the transaction now so a slow download does not hold a database connection.
     await db.commit()
+    media_type = media_type_for(version.original_filename)
     return StreamingResponse(
         store.open(version.storage_key),
-        media_type="text/csv; charset=utf-8",
+        media_type=media_type + "; charset=utf-8" if media_type.startswith("text/") else media_type,
         headers={
             **attachment_headers(version.original_filename),
             **NO_STORE,

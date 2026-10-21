@@ -220,3 +220,12 @@ def test_validity_categories_validate_and_map_one_to_one():
             finding, open_after_final=False, author="reviewer", artifact_id=None, finding_id="F1"
         )
         assert wire.category == FindingCategory(category)
+
+
+def test_precision_and_detectable_effect_sections_are_checked():
+    """Audit of live6: MDE numbers under 'Precision and detectable effects' had no check."""
+    plan = (
+        "# Plan\n## Precision and detectable effects\n"
+        "The minimum detectable difference is 0.37 years.\n"
+    )
+    assert unmatched_numbers(plan, [], [], []) == {"rule": [], "other": ["0.37"]}

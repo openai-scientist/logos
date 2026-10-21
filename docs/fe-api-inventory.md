@@ -8,9 +8,9 @@ Source: scout pass on `ai-research-platform-fe` `origin/dev` `e215116` (2026-10-
 
 | Method + path | FE caller | Body sent / fields read | BE route |
 |---|---|---|---|
-| GET `/runs?limit&offset` | `src/lib/api/services/fetch-runs.ts:70` | RunItem (`fetch-runs.ts:18-43`) | `research/router/runs.py:86` |
+| GET `/runs?limit&offset` | `src/lib/api/services/fetch-runs.ts:70` | RunItem (`fetch-runs.ts:18-43`; `token_budget`, `tokens_used`) | `research/router/runs.py:86` |
 | GET `/runs/{rid}` (polled 12 s while active) | `fetch-runs.ts:74`, `src/hooks/use-runs-query.ts:35-39` | RunItem | `runs.py:288` |
-| POST `/runs` | `fetch-runs.ts:78` | `topic, domains, review_mode` (+ optional `budget_usd`) | `runs.py:122`, `research/schemas/runs.py:31` |
+| POST `/runs` | `fetch-runs.ts:78` | `topic, domains, review_mode` (+ optional `token_budget`, tokens) | `runs.py:122`, `research/schemas/runs.py:31` |
 | POST `/runs/{rid}/sync`, `/abandon`, `/pause`, `/resume` | `fetch-runs.ts:82,86,136,140` | none → RunItem | `runs.py:787,866,617,678` |
 | GET `/runs/{rid}/events?after&limit` | `src/lib/realtime/run-events.ts:88` | envelope `seq, run_id, ts, type, stage_key, actor, payload, stage_run_id, step_key, phase` | `runs.py:304` |
 | GET `/runs/{rid}/events/stream?after` (SSE) | `run-events.ts:128-130` | events `run-event`, `run-ended` (`{status}`), `session-ended` (`{code}`) | `runs.py:338` |

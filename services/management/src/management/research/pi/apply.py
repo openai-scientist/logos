@@ -48,10 +48,10 @@ from management.research.pi.service import (
     info_attention,
     mark_overridden,
     request_consultation,
-    result_cost,
+    result_tokens,
     run_active,
 )
-from management.research.stage_runs import append_run_event, recompute_run_cost
+from management.research.stage_runs import append_run_event, recompute_run_tokens
 
 FIRST_STAGE_DONE = ("COMPLETED", "ACCEPTED", "SUPERSEDED")
 STUCK_AFTER = timedelta(minutes=10)
@@ -225,7 +225,7 @@ async def settle_charter(
             app_state,
             run,
             app_state.settings.pipelines[run.pipeline_key][0],
-            inputs=first_stage_inputs(run),
+            inputs=await first_stage_inputs(db, app_state, run),
         )
 
 
@@ -277,7 +277,7 @@ async def skip_charter(db, app_state, run, consultation, *, why=None) -> None:
         app_state,
         run,
         app_state.settings.pipelines[run.pipeline_key][0],
-        inputs=first_stage_inputs(run),
+        inputs=await first_stage_inputs(db, app_state, run),
     )
 
 
@@ -548,14 +548,11 @@ async def fallback_after_pi_failure(db, app_state, run, consultation, stage_run)
 
 
 async def _store(db, run, consultation, result):
-    """The result and its cost, kept even when the answer comes too late to act on."""
+    """The result and its tokens, kept even when the answer comes too late to act on."""
     consultation.result = _dump(result)
     consultation.decided_at = datetime.now(UTC)
-    cost, known = await result_cost(db, result, consultation.kind)
-    consultation.cost_usd = cost
-    if not known:
-        run.cost_unknown = True
-    await recompute_run_cost(db, run)
+    consultation.tokens_used = result_tokens(result)
+    await recompute_run_tokens(db, run)
 
 
 async def _record(db, run, consultation, stage_run, result):

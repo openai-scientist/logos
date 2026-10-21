@@ -76,6 +76,7 @@ async def run(ctx: StageContext) -> list[str]:
         domains=bullet_list(ctx.domains, "general"),
         constraints=bullet_list(ctx.constraints),
         feedback=ctx.feedback,
+        **ctx.prompts.dataset_variables(ctx.dataset.block if ctx.dataset else None),
     )
     data, warnings = await request_json(ctx, prompt, label="topic_init", validate=check_goal)
     goal: dict[str, Any] = {

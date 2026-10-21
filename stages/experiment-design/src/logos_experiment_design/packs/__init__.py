@@ -50,10 +50,15 @@ class Pack:
     min_baselines: int
 
 
-def load_pack(profile: Profile | None, *, root: Path | None = None) -> Pack:
+def load_pack(
+    profile: Profile | None,
+    *,
+    root: Path | None = None,
+    role: Literal["benchmark", "analysis"] = "benchmark",
+) -> Pack:
     root = root or Path(__file__).parent
-    requested = ["base"]
-    if profile:
+    requested = ["base", role]
+    if profile and role == "benchmark":
         requested.extend(name for name in (profile.domain, profile.research_type) if name)
     layers, notes = [], []
     addenda: dict[str, str] = {}
@@ -61,7 +66,7 @@ def load_pack(profile: Profile | None, *, root: Path | None = None) -> Pack:
     registry: dict[tuple[str, str], RegistryEntry] = {}
     validators: dict[str, None] = {}
     calculators: set[str] = set()
-    template, min_benchmarks, min_baselines = "", 1, 2
+    template, min_benchmarks, min_baselines = "", 0, 0
     for name in dict.fromkeys(requested):
         valid_name = re.fullmatch(r"[a-z][a-z0-9_]*", name)
         path = root / name / "pack.yaml" if valid_name else None

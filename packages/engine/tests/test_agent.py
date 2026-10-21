@@ -16,6 +16,7 @@ from logos_engine import (
     observe,
     run_agent,
 )
+from logos_engine.budget import TokenBudget
 from logos_engine.testing import EngineHarness, FakeLLMFactory, SampleHooks, sample_spec, tool_reply
 from logos_engine.testing.sample import CORPUS
 
@@ -54,7 +55,8 @@ class StubCtx:
 
     def __init__(self, replies):
         self.factory = FakeLLMFactory(tool_replies={"stage": replies})
-        self.usage = UsageMeter()
+        self.budget = TokenBudget(10**9, name="stage")
+        self.usage = UsageMeter(budget=self.budget)
         self.events: list[tuple[str, dict]] = []
         self.client = None
 
@@ -92,7 +94,11 @@ async def test_finish_ok_after_a_search():
     assert result.stopped == "finished" and result.output.ids == ["p1", "p3"]
     assert [c.tool for c in result.trace.calls] == ["search", "finish"]
     assert result.trace.seen("papers") == {"p1", "p3"}
-    assert ctx.usage.snapshot()["stage"] == {"input_tokens": 20, "output_tokens": 10}
+    assert ctx.usage.snapshot()["stage"] == {
+        "input_tokens": 20,
+        "output_tokens": 10,
+        "cached_tokens": 0,
+    }
 
 
 async def test_finish_with_problems_then_retry_ok():
@@ -114,7 +120,8 @@ async def test_ids_not_seen_are_rejected_and_fed_back():
     result = await go(ctx, AgentLimits(max_turns=2))
     assert result.stopped == "turns" and result.output is None
     assert result.problems == ["unseen ids: p9"]
-    assert "unseen ids: p9" in ctx.client.messages[1][-1]["content"]
+    rejected = [m for m in ctx.client.messages[1] if m["role"] == "tool"][-1]
+    assert "unseen ids: p9" in rejected["content"]
 
 
 async def test_turn_limit():
@@ -164,15 +171,16 @@ async def test_activities_one_per_call_and_one_done():
         [tool_reply(("search", {"query": "sleep"})), tool_reply(("finish", {"ids": ["p1"]}))]
     )
     await go(ctx)
-    assert [t for t, _ in ctx.events] == ["demo.agent.tool", "demo.agent.tool", "demo.agent.done"]
-    assert ctx.events[0][1] == {
+    events = [e for e in ctx.events if e[0] != "demo.agent.turn"]
+    assert [t for t, _ in events] == ["demo.agent.tool", "demo.agent.tool", "demo.agent.done"]
+    assert events[0][1] == {
         "agent": "picker",
         "turn": 1,
         "tool": "search",
         "args": '{"query": "sleep"}',
         "ok": True,
     }
-    assert ctx.events[-1][1] == {"agent": "picker", "stopped": "finished", "turns": 2, "tokens": 30}
+    assert events[-1][1] == {"agent": "picker", "stopped": "finished", "turns": 2, "tokens": 30}
 
 
 async def test_plain_text_reply_gets_a_nudge_and_counts_a_turn():

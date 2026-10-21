@@ -1,0 +1,255 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from logos_dataset.card import exploration_mask, make_split
+from logos_dataset.profiling import profile, repeat_gaps
+from logos_dataset.reading import Loaded, read_dataset
+
+
+@pytest.fixture
+def so(so_csv, settings):
+    loaded = read_dataset(so_csv, "so.csv")
+    return {v.name: v for v in profile(loaded.frame, loaded, settings)}
+
+
+def _values(variable):
+    return {v.value: v for v in variable.values}
+
+
+def test_jobsat_is_ordinal_numeric_with_na_as_user_missing(so):
+    v = so["JobSat"]
+    assert (v.type, v.measure, v.measure_source, v.kind) == ("numeric", "ordinal", "code", "single")
+    assert v.missing_values == ["NA"] and v.missing_source == "code"
+    assert v.summary.n_missing == 10 and v.summary.n_valid == 190
+    na = _values(v)["NA"]
+    assert na.missing and na.count == 10
+    assert v.summary.min == 1 and v.summary.max == 10
+
+
+def test_yearscode_is_scale_with_two_text_codes(so):
+    v = so["YearsCode"]
+    assert (v.type, v.measure, v.kind) == ("string", "scale", "single")
+    assert "numeric_with_text_codes" in v.flags
+    # both text codes have fewer than min_cell rows: one merged entry, no text
+    codes = {x.value for x in v.values if not x.missing}
+    assert codes == {"<2 levels below min_cell>"}
+    assert v.summary.mean is not None and v.summary.n_valid == 192
+
+
+def test_a_level_below_min_cell_has_no_count(so):
+    assert [x.count for x in so["YearsCode"].values if not x.missing] == [None]
+    assert all(x.count is not None for x in so["RemoteWork"].values)
+
+
+def test_language_is_multi_response_on_semicolon(so):
+    v = so["LanguageHaveWorkedWith"]
+    assert v.kind == "multi_response" and v.delimiter == ";" and v.measure == "nominal"
+    assert v.summary.n_distinct == 8 and {x.value for x in v.values} <= set(
+        ["Python", "SQL", "Rust", "Go", "Java", "C#", "Kotlin", "Ruby"]
+    )
+
+
+def test_remote_work_is_nominal_with_counts(so):
+    v = so["RemoteWork"]
+    assert (v.measure, v.kind, v.type) == ("nominal", "single", "string")
+    assert [x.value for x in v.values if not x.missing] == [
+        "Flexible",
+        "Hybrid",
+        "In-person",
+        "Remote",
+    ]
+    assert sum(x.count for x in v.values if not x.missing) == 192
+
+
+def test_comment_is_free_text_with_no_values(so):
+    v = so["Comment"]
+    assert v.kind == "free_text" and v.role == "none" and v.values == []
+
+
+def test_email_is_possible_pii_and_lists_nothing(so):
+    assert "possible_pii" in so["Email"].flags and so["Email"].values == []
+
+
+def test_pii_is_found_in_values_even_when_the_name_is_innocent(settings):
+    frame = pd.DataFrame({"contact": [f"p{i}@mail.org" for i in range(30)]})
+    loaded = Loaded(frame=frame, source=_source())
+    assert "possible_pii" in profile(frame, loaded, settings)[0].flags
+
+
+def test_constant_column_is_flagged(so):
+    assert "constant" in so["Constant"].flags
+
+
+def test_response_id_is_an_identifier_with_no_values(so):
+    v = so["ResponseId"]
+    assert v.kind == "identifier" and v.role == "none" and v.measure == "nominal" and v.values == []
+
+
+def test_sav_metadata_wins_and_user_missing_comes_from_the_file(sav_file, settings):
+    loaded = read_dataset(sav_file, "survey.sav")
+    got = {v.name: v for v in profile(loaded.frame, loaded, settings)}
+    sat = got["sat"]
+    assert (sat.measure, sat.measure_source) == ("ordinal", "file")
+    assert sat.missing_values == ["-99"] and sat.missing_source == "file"
+    assert sat.label == "Satisfaction" and sat.label_source == "file"
+    missing = _values(sat)["-99"]
+    assert missing.missing and missing.label == "no answer" and missing.count == 5
+    assert _values(sat)["1"].label == "very low"
+    assert sat.summary.n_valid == 55 and sat.summary.n_missing == 5
+    assert got["age"].measure_source == "file" and got["age"].values == []
+
+
+def test_high_missing_flag(settings):
+    frame = pd.DataFrame({"q": ["a"] * 4 + [""] * 6})
+    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    assert "high_missing" in v.flags and v.summary.n_missing == 6
+
+
+def test_date_column(settings):
+    frame = pd.DataFrame({"when": [f"2024-01-{d:02d}" for d in range(1, 29)]})
+    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    assert v.type == "date" and "date" in v.flags and v.measure == "scale"
+    assert v.summary.mean is None
+
+
+def test_repeating_id_column_adds_a_gap(settings):
+    frame = pd.DataFrame({"user_id": ["a", "b"] * 10, "x": ["1", "2"] * 10})
+    variables = profile(frame, Loaded(frame=frame, source=_source()), settings)
+    assert repeat_gaps(variables) == [
+        "user_id repeats: rows may not be independent (long or panel format); "
+        "this version treats rows as independent"
+    ]
+
+
+def test_split_is_reproducible_and_matches_the_counts(settings):
+    sha = "ab" * 32
+    split = make_split(sha, 1000, settings)
+    mask = exploration_mask(1000, split)
+    assert split.seed == int("abababab", 16)
+    assert mask.sum() == split.n_exploration and split.n_exploration + split.n_confirmation == 1000
+    assert np.array_equal(mask, exploration_mask(1000, split))
+    assert 200 < split.n_exploration < 400
+
+
+def test_ordinal_values_follow_the_scale_not_the_frequency(settings):
+    # 3 is the most frequent level, 1 the least: the scale order is 1, 2, 3, then the missing code
+    frame = pd.DataFrame({"q": ["3"] * 8 + ["2"] * 6 + ["1"] * 5 + ["NA"] * 6})
+    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    assert v.measure == "ordinal"
+    assert [x.value for x in v.values] == ["1", "2", "3", "NA"]
+    assert v.values[-1].missing
+
+
+def test_nominal_values_stay_most_frequent_first(settings):
+    frame = pd.DataFrame({"q": ["b"] * 8 + ["a"] * 6 + ["c"] * 5})
+    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    assert [x.value for x in v.values] == ["b", "a", "c"]
+
+
+def test_near_unique_is_for_text_only(settings):
+    numbers = pd.DataFrame({"x": [f"{i}.5" for i in range(100)]})
+    v = profile(numbers, Loaded(frame=numbers, source=_source()), settings)[0]
+    assert v.type == "numeric" and "near_unique" not in v.flags
+    words = pd.DataFrame({"x": [f"word{i}" for i in range(100)]})
+    v = profile(words, Loaded(frame=words, source=_source()), settings)[0]
+    assert v.type == "string" and "near_unique" in v.flags
+
+
+def test_pii_variable_lists_no_value_and_no_text_extreme(settings):
+    frame = pd.DataFrame({"first_name": ["Ann", "Bob", "Cy", "Di"] * 10})
+    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    assert "possible_pii" in v.flags and v.values == [] and v.values_source is None
+    assert (v.summary.min, v.summary.max, v.summary.median) == (None, None, None)
+    assert v.summary.n_valid == 40 and v.summary.n_distinct == 4
+
+
+def _source():
+    from logos_contract.artifacts import DataSource
+
+    return DataSource(filename="t.csv", format="csv", sha256="0" * 64)
+
+
+def _profile_one(frame, settings, **loaded_fields):
+    loaded = Loaded(frame=frame, source=_source(), **loaded_fields)
+    return profile(frame, loaded, settings)[0]
+
+
+def test_a_comment_column_of_distinct_sentences_is_free_text_with_no_values(settings):
+    sentences = [
+        f"Sentence number {i} says something very personal about case {i}" for i in range(40)
+    ]
+    v = _profile_one(pd.DataFrame({"comment": sentences}), settings)
+    assert (v.kind, v.role, v.values) == ("free_text", "none", [])
+    assert "near_unique" in v.flags
+
+
+def test_no_sentence_reaches_the_card_files_or_the_prompt(settings):
+    from logos_contract.artifacts import DataCard
+
+    from logos_dataset.card import build_card, render_markdown
+
+    sentences = [f"Distinct private sentence {i} about someone" for i in range(40)]
+    frame = pd.DataFrame({"comment": sentences, "q": ["a", "b"] * 20})
+    loaded = Loaded(frame=frame, source=_source())
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    card = DataCard.model_validate_json(card.model_dump_json())
+    from logos_dataset.steps import describe
+
+    texts = [
+        card.model_dump_json(),
+        render_markdown(card),
+        str(describe.variable_view(card.variables[0].model_dump(mode="json"))),
+    ]
+    assert all("Distinct private sentence" not in t for t in texts)
+
+
+def test_a_categorical_column_over_max_levels_lists_no_value(settings):
+    frame = pd.DataFrame({"q": [f"level{i % 40}" for i in range(400)]})
+    v = _profile_one(frame, settings)
+    assert v.values == [] and "many_levels" in v.flags and v.summary.n_distinct == 40
+
+
+def test_levels_below_min_cell_are_merged_and_their_text_is_not_listed(settings):
+    frame = pd.DataFrame(
+        {"q": ["common"] * 30 + ["other"] * 20 + ["rare one"] * 2 + ["rare two"] * 3}
+    )
+    v = _profile_one(frame, settings)
+    assert [(x.value, x.count) for x in v.values] == [
+        ("common", 30),
+        ("other", 20),
+        ("<2 levels below min_cell>", None),
+    ]
+    assert "rare" not in v.model_dump_json()
+
+
+def test_spss_value_labels_of_rare_levels_are_dropped(settings):
+    frame = pd.DataFrame({"q": ["1"] * 20 + ["2"] * 20 + ["3"] * 2})
+    labels = {"q": {"1": "yes", "2": "no", "3": "secret label"}}
+    v = _profile_one(frame, settings, value_labels=labels)
+    assert [x.label for x in v.values] == ["yes", "no", None]
+    assert "secret label" not in v.model_dump_json()
+
+
+def test_missing_codes_stay_listed_with_their_counts(settings):
+    frame = pd.DataFrame({"q": ["1"] * 20 + ["2"] * 20 + ["NA"] * 9 + ["N/A"] * 2})
+    v = _profile_one(frame, settings)
+    missing = {x.value: x.count for x in v.values if x.missing}
+    assert missing == {"NA": 9, "N/A": None}
+
+
+def test_multi_response_tokens_below_min_cell_are_merged(settings):
+    frame = pd.DataFrame({"q": ["Python;SQL"] * 20 + ["Python;Rust"] * 20 + ["Python;Zig"] * 2})
+    v = _profile_one(frame, settings)
+    assert v.kind == "multi_response"
+    assert [x.value for x in v.values] == ["Python", "Rust", "SQL", "<1 levels below min_cell>"]
+    assert "Zig" not in v.model_dump_json()
+
+
+def test_the_card_says_min_and_max_are_single_rows(so_csv, settings):
+    from logos_dataset.card import SCALE_EXTREMES_CAVEAT, build_card, render_markdown
+
+    loaded = read_dataset(so_csv, "so.csv")
+    card = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    assert card.caveats == [SCALE_EXTREMES_CAVEAT]
+    assert render_markdown(card).count(SCALE_EXTREMES_CAVEAT) == 1

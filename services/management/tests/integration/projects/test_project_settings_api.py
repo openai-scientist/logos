@@ -22,7 +22,7 @@ FRONTEND_DEFAULTS = {
     },
     "runs": {
         "mode": "light",
-        "budget": "5",
+        "token_budget": 4_000_000,
         "fields": [],
         "starters": "researchers",
         "concurrent": "2",
@@ -63,7 +63,7 @@ FRONTEND_DEFAULTS = {
     "data": {
         "pinning": "latest",
         "same_name": "version",
-        "types": ["CSV", "Excel"],
+        "types": ["CSV", "Excel", "SPSS", "Stata"],
         "pii": True,
         "mask": True,
         "artifacts": "forever",
@@ -185,16 +185,22 @@ async def test_settings_reject_stale_versions_and_values_the_web_app_cannot_send
                 f"{url}/{section}", json={"version": version, "values": values}, headers=headers
             )
 
-        assert (await patch("runs", {"budget": "12.5"})).status_code == 200
-        assert code(await patch("runs", {"budget": "8"})) == (409, "SETTINGS_VERSION_CONFLICT")
-        unchanged = await patch("runs", {"budget": "12.5"}, version=1)
+        assert (await patch("runs", {"token_budget": 6_000_000})).status_code == 200
+        assert code(await patch("runs", {"token_budget": 8_000_000})) == (
+            409,
+            "SETTINGS_VERSION_CONFLICT",
+        )
+        unchanged = await patch("runs", {"token_budget": 6_000_000}, version=1)
         assert unchanged.json()["data"]["version"] == 1
 
-        invalid = await patch("runs", {"budget": "25"}, version=1)
+        invalid = await patch("runs", {"token_budget": 20_000_001}, version=1)
         assert code(invalid) == (422, "VALIDATION_ERROR")
-        assert invalid.json()["error"]["details"][0]["field"] == "body.values.budget"
+        assert invalid.json()["error"]["details"][0]["field"] == "body.values.token_budget"
         for section, values in (
-            ("runs", {"budget": "1e1"}),
+            ("runs", {"token_budget": "1e1"}),
+            ("runs", {"token_budget": 0}),
+            ("runs", {"token_budget": "5"}),
+            ("runs", {"budget": "5"}),
             ("spending", {"limit": " 5"}),
             ("access", {"expiry_days": "5"}),
             ("access", {"domains": ["@example.com"]}),

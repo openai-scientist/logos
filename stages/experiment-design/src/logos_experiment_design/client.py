@@ -1,15 +1,16 @@
 """Model clients, built from the run request (keys never touch disk)."""
 
 from logos_contract import ModelConfig, ModelRole
-from logos_engine import StepError, UsageMeter
-
-from logos_experiment_design.config import (
+from logos_engine import (
     ConfigError,
-    ExperimentDesignSettings,
     LLMConfig,
+    OpenAIClient,
+    StepError,
+    UsageMeter,
     llm_config_from,
 )
-from logos_experiment_design.runtime.llm import LLMClient
+
+from logos_experiment_design.config import ExperimentDesignSettings
 
 
 def make_client_factory():
@@ -21,7 +22,7 @@ def make_client_factory():
 
     def factory(
         role: ModelRole, config: ModelConfig, usage: UsageMeter, settings: ExperimentDesignSettings
-    ) -> LLMClient:
+    ) -> OpenAIClient:
         key = config.api_key.get_secret_value() if config.api_key else ""
         if not key:
             raise StepError("VALIDATION_ERROR", f"missing api_key for the {role.value} model")
@@ -38,8 +39,9 @@ def make_client_factory():
         def on_call(call: dict) -> None:
             tokens = (call.get("tokens_in"), call.get("tokens_out"))
             if all(isinstance(n, int) and not isinstance(n, bool) for n in tokens):
-                usage.add(role, *tokens)
+                cached = call.get("tokens_cached")
+                usage.add(role, *tokens, cached if isinstance(cached, int) else 0)
 
-        return LLMClient(cfg, key, role=role.value, on_call=on_call)
+        return OpenAIClient(cfg, key, role=role.value, on_call=on_call)
 
     return factory

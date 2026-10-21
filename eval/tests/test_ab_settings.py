@@ -13,7 +13,7 @@ from logos_hypothesis.literature.models import Paper, SearchReport
 import logos_eval.run as run
 from logos_eval.cases import Case, Datasets, Target
 from logos_eval.env import ModelEnv, RunEnv
-from logos_eval.run import Plan, Price, parse_settings, run_novelty, settings_suffix
+from logos_eval.run import Plan, parse_settings, run_novelty, settings_suffix
 
 
 def test_parse_settings_reads_bool_int_float_and_string() -> None:
@@ -57,7 +57,7 @@ def test_case_settings_merge_extras_and_keep_the_bench_keys() -> None:
     case = _case()
     merged = run._case_settings(case, Path("c"), 1000, ("arxiv",), {"literature_scout": True})
     assert merged["literature_scout"] is True
-    assert merged["literature_sources"] == ["arxiv"] and merged["llm_token_cap"] == 1000
+    assert merged["literature_sources"] == ["arxiv"] and merged["stage_max_tokens"] == 1000
     assert "literature_scout" not in run._case_settings(case, Path("c"), 1000, ("arxiv",))
 
 
@@ -129,7 +129,7 @@ def _env() -> RunEnv:
 
 
 def _plan(extra: dict[str, Any]) -> Plan:
-    return Plan(frozenset({"verify"}), Price(1, 1), Path("."), ("arxiv",), extra)
+    return Plan(frozenset({"verify"}), Path("."), ("arxiv",), extra)
 
 
 def _patch(monkeypatch: pytest.MonkeyPatch, case: Case, llm: FakeLLM) -> None:
@@ -149,7 +149,7 @@ async def test_run_novelty_uses_the_probe_agent_when_the_setting_is_on(
     assert scored["method"] == "probe" and scored["score"] == 1.0
     assert llm.chats == 0 and llm.turns == 1
     assert scored["probe"]["claim"]["stopped"] == "finished"
-    assert result["usage"]["stage"] == {"input_tokens": 5, "output_tokens": 3}
+    assert result["usage"]["stage"] == {"input_tokens": 5, "output_tokens": 3, "cached_tokens": 0}
 
 
 async def test_run_novelty_keeps_the_one_shot_judge_when_the_setting_is_off(

@@ -1,11 +1,10 @@
 """decide() through the real client factory: the hypothesis client is a tool-calling client."""
 
-import functools
 import json
 
 import httpx
 from logos_contract import ModelConfig, ModelRole
-from logos_engine import Question, UsageMeter, decide
+from logos_engine import Question, TokenBudget, UsageMeter, decide
 
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.kit import Kit
@@ -21,11 +20,13 @@ class Ctx:
 
     def __init__(self, handler, monkeypatch):
         transport = httpx.MockTransport(handler)
+        real_client = httpx.Client  # the patch below replaces httpx.Client itself
         monkeypatch.setattr(
-            "logos_hypothesis.llm.openai_compatible.httpx.AsyncClient",
-            functools.partial(httpx.AsyncClient, transport=transport),
+            "logos_engine.llm.httpx.Client",
+            lambda **kwargs: real_client(**{**kwargs, "transport": transport}),
         )
-        self.usage = UsageMeter()
+        self.budget = TokenBudget(1_000_000, name="stage")
+        self.usage = UsageMeter(budget=self.budget)
         self.settings = HypothesisSettings(llm_max_retries=2, llm_retry_base_delay_sec=0)
         self._client = None
 
@@ -85,7 +86,11 @@ async def test_decide_uses_the_llm_and_charges_usage_once(monkeypatch):
     assert result["q"].choice == "B" and result["q"].source == "llm"
     assert len(seen) == 1 and seen[0]["stream"] is False
     assert seen[0]["tool_choice"] == "auto" and seen[0]["tools"]
-    assert ctx.usage.snapshot()["review"] == {"input_tokens": 11, "output_tokens": 4}
+    assert ctx.usage.snapshot()["review"] == {
+        "input_tokens": 11,
+        "output_tokens": 4,
+        "cached_tokens": 0,
+    }
 
 
 async def test_a_transient_error_is_retried(monkeypatch):

@@ -5,18 +5,18 @@ import hashlib
 import re
 from typing import Literal
 
+from logos_engine import OpenAIClient
 from pydantic import Field
 
 from logos_experiment_design.agents.structured import structured_call
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Finding, Record
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.runtime.llm import LLMClient
 
 
 class IndexedExperiment(Record):
     experiment_id: str
-    type: Literal["base", "comparative_benchmark", "controlled_experiment", "ablation"]
+    type: Literal["base", "comparative_benchmark", "controlled_experiment", "ablation", "analysis"]
     hypothesis_ids: list[str] = Field(min_length=1)
     datasets: list[str]
     baselines: list[str]
@@ -24,6 +24,13 @@ class IndexedExperiment(Record):
     controls: list[str]
     seeds: int | None = None
     compute_budget: str | None = None
+    # Data role "analysis": the variables of the data card an analysis uses, and its plan.
+    outcome: list[str] = Field(default_factory=list)
+    exposure: list[str] = Field(default_factory=list)
+    covariates: list[str] = Field(default_factory=list)
+    test: str | None = None
+    missing_data: str | None = None
+    rows: Literal["confirmation", "exploration", "all"] | None = None
     plan_section: str
 
 
@@ -36,7 +43,13 @@ class ExperimentIndex(Record):
 
 
 def extract_index(
-    store: RunStore, llm: LLMClient, cfg: RunConfig, plan_md: str, hypothesis_md: str
+    store: RunStore,
+    llm: OpenAIClient,
+    cfg: RunConfig,
+    plan_md: str,
+    hypothesis_md: str,
+    *,
+    analysis: bool = False,
 ) -> ExperimentIndex:
     digest = hashlib.sha256(plan_md.encode("utf-8")).hexdigest()
     index = structured_call(
@@ -50,6 +63,7 @@ def extract_index(
             "plan_sha256": digest,
         },
         ExperimentIndex,
+        analysis=analysis,
     )
     return index.model_copy(update={"plan_sha256": digest})
 

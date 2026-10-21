@@ -2,13 +2,21 @@
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import httpx
 from logos_contract import CONTRACT_VERSION, ConsultationRequest
+from logos_engine import Reply, TokenBudget, ToolCall, Usage
 
-from logos_oversight.llm import Meter, Reply, ToolCall
+from logos_oversight.llm import Meter
+
+
+def job_meter(tokens: int = 3_000_000) -> Meter:
+    """A Meter on a job budget, like the one ``Jobs`` builds from ``request.token_budget``."""
+    return Meter(TokenBudget(tokens, name="consultation", binding="run"))
+
 
 KEY = "k" * 40
 PLATFORM = "http://platform.test"
@@ -133,7 +141,7 @@ def request(kind: str = "stage_outcome", **overrides) -> ConsultationRequest:
                     "loop_back_to": ["hypothesis"],
                 },
             ],
-            "budget": {"limit_usd": "10", "spent_usd": "1.2"},
+            "budget": {"limit_tokens": 4_000_000, "spent_tokens": 120_000},
         },
         "allowed": [
             {"action": "accept", "selection_key": "hypothesis_ids"},
@@ -143,6 +151,7 @@ def request(kind: str = "stage_outcome", **overrides) -> ConsultationRequest:
         "artifacts": [],
         "notebook": [],
         "models": {"lead": model, "critic": model | {"model": "c"}},
+        "token_budget": 3_000_000,
         "callback_url": f"{PLATFORM}/callback/c-0001",
     }
     data.update(overrides)
@@ -168,14 +177,14 @@ def decision(action: str, **fields) -> dict:
 def call(name: str, **args) -> Reply:
     """A model reply that calls one tool."""
     call.counter += 1
-    return Reply(content=None, tool_calls=[ToolCall(f"t{call.counter}", name, json.dumps(args))])
+    return Reply(content="", tool_calls=(ToolCall(f"t{call.counter}", name, json.dumps(args)),))
 
 
 call.counter = 0
 
 
 def say(text: str) -> Reply:
-    return Reply(content=text, tool_calls=[])
+    return Reply(content=text)
 
 
 class ScriptedLLM:
@@ -185,14 +194,19 @@ class ScriptedLLM:
         self.replies = list(replies)
         self.role = role
         self.meter = meter
+        self.max_tokens = 4096
         self.calls: list[list[dict]] = []
+        self.tool_names: list[list[str]] = []
+        self.choices: list[str | dict | None] = []
 
-    async def chat(self, messages: list[dict], tools: list[dict]) -> Reply:
+    async def complete(self, messages: list[dict], tools: list[dict], *, tool_choice=None) -> Reply:
         self.calls.append([dict(m) for m in messages])
-        self.meter.add(self.role, 100, 10)
+        self.tool_names.append([t["function"]["name"] for t in tools])
+        self.choices.append(tool_choice)
         if not self.replies:
             raise AssertionError(f"{self.role} called more often than scripted")
-        return self.replies.pop(0)
+        # Like the real client: the usage is on the reply; the agent loop charges it.
+        return replace(self.replies.pop(0), usage=Usage(100, 10))
 
     def observations(self) -> list[str]:
         """Tool results the agent saw, in order, from the last call."""

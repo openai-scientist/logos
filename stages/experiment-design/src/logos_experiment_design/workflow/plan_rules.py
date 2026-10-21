@@ -12,7 +12,10 @@ from logos_experiment_design.publication.experiment_index import ExperimentIndex
 from logos_experiment_design.workflow.convergence import _matches, _norm, _sections
 
 #: Sections whose numbers must come from a calculation or a source.
-_NUMBER_SECTIONS = re.compile(r"decision[- ]rules?|stopping rules?|\bpower\b|sample[- ]size", re.I)
+_NUMBER_SECTIONS = re.compile(
+    r"decision[- ]rules?|stopping rules?|\bpower\b|sample[- ]size|precision|detectable|\bMDE\b",
+    re.I,
+)
 #: Sections that hold decision rules, frozen once the first plan is written.
 RULE_SECTIONS = re.compile(r"decision[- ]rules?|stopping rules?|failure rules?|falsification", re.I)
 RULE_WORDS = re.compile(r"decision[- ]rules?|stopping rules?|failure rules?|falsification", re.I)
@@ -169,15 +172,26 @@ VALIDITY_LENSES = {
 }
 
 
-def uncovered_validity_lenses(plan: str) -> list[str]:
+#: The threats of a statistical analysis plan (data role "analysis").
+ANALYSIS_VALIDITY_LENSES = {
+    "confounding": re.compile(r"confound", re.I),
+    "selection and non-response": re.compile(r"selection|non-?response", re.I),
+    "measurement validity": re.compile(r"measurement|construct validity", re.I),
+    "small cells": re.compile(r"small cell|sparse|min(?:imum)? cell", re.I),
+    "selective reporting": re.compile(r"post-hoc|selective|cherry|forking", re.I),
+}
+
+
+def uncovered_validity_lenses(plan: str, *, analysis: bool = False) -> list[str]:
     """The validity lenses the plan's Threats to validity section does not mention."""
+    lenses = ANALYSIS_VALIDITY_LENSES if analysis else VALIDITY_LENSES
     text = "\n".join(
         body
         for path, bodies in _sections(plan).items()
         if VALIDITY_SECTION.search(path.rsplit(" > ", 1)[-1])
         for body in bodies
     )
-    return [lens for lens, pattern in VALIDITY_LENSES.items() if not pattern.search(text)]
+    return [lens for lens, pattern in lenses.items() if not pattern.search(text)]
 
 
 def _words(text: str) -> str:

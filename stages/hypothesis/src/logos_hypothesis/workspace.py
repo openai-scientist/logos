@@ -233,6 +233,9 @@ class Workspace:
             )
 
         async def agent(name: str, **kwargs: Any) -> AgentResult[Any]:
+            limits = kwargs.get("limits")
+            if limits is not None:  # the agent's cap, under the stage budget
+                kwargs.setdefault("budget", ctx.budget.child(name, limits.max_tokens))
             return await run_agent(ctx, name, role="stage", **kwargs)
 
         return StageContext(
@@ -255,6 +258,7 @@ class Workspace:
             report=report,
             review_phase=True,
             agent=agent,
+            dataset=job.dataset,
         )
 
     async def run_stage(
@@ -304,7 +308,7 @@ class Workspace:
 
     def check(self, stage: Step, warnings: list[str] | tuple[str, ...] = ()) -> None:
         """The stage's output contract, on what the workspace holds now."""
-        findings = validate_stage(stage, self.art)
+        findings = validate_stage(stage, self.art, self.job.dataset)
         # Soft problems never fail the stage; the generator already reported them (deduplicated).
         self.warn(stage, list(dict.fromkeys([*warnings, *findings.warnings, *findings.soft])))
         if findings.errors:
