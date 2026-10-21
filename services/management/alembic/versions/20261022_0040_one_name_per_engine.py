@@ -6,9 +6,9 @@ Renames engine keys (`i2h` -> `hypothesis`, `exd` -> `experiment_design`), the s
 history (`run_events.type`, event payloads) is left as it was written. Deletes the `critic`
 model profiles. Drops `research_runs.popper_run_id`.
 
-Revision ID: 20261019_0033
-Revises: 20261017_0032
-Create Date: 2026-10-19
+Revision ID: 20261022_0040
+Revises: 20261021_0039
+Create Date: 2026-10-22
 """
 
 import json
@@ -17,8 +17,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261019_0033"
-down_revision = "20261017_0032"
+revision = "20261022_0040"
+down_revision = "20261021_0039"
 branch_labels = None
 depends_on = None
 

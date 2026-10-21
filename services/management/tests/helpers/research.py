@@ -12,7 +12,7 @@ from management.identity.models import User
 from management.infra.file_store import put_json
 from management.projects.models import Project
 from management.research.models import FrameReview, ModelProfile, ResearchRun, RunArtifact, StageRun
-from management.research.orchestrator import start_research_run
+from management.research.orchestrator import apply_engine_event, start_research_run
 from management.research.service import apply_run_status, pending_frame_review
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.datasets import upload_dataset
@@ -216,3 +216,28 @@ async def make_scheduled_stages_due(harness, run_id: str) -> None:
                     "start_after": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
                 }
         await db.commit()
+
+
+async def publish(db, run, stage, schema="hypothesis.hypotheses/v1"):
+    artifact = RunArtifact(
+        id=uuid4(),
+        run_id=run.id,
+        stage_run_id=stage.id,
+        schema_id=schema,
+        version=1,
+        is_primary=True,
+        kind="other",
+        filename="result.json",
+        content_type="application/json",
+        storage_key=uuid4().hex,
+        size_bytes=2,
+        sha256="0" * 64,
+    )
+    db.add(artifact)
+    await db.flush()
+    await apply_engine_event(
+        db,
+        stage,
+        lifecycle("run.published", phase="published", payload={"artifact_id": str(artifact.id)}),
+    )
+    return artifact

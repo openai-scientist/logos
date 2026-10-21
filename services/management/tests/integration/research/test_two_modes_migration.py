@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-PATH = Path("alembic/versions/20261020_0035_two_modes.py")
+PATH = Path("alembic/versions/20261022_0042_two_modes.py")
 
 
 def _load():

@@ -11,10 +11,12 @@ from sqlalchemy import func, select
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
+from management.research.cost_ledger import Part
 from management.research.model_profiles import load_models
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
     PI_OPEN_STATUSES,
+    ModelProfile,
     PiConsultation,
     PiNote,
     ResearchRun,
@@ -550,6 +552,28 @@ async def critic_unavailable(db, app_state, run, stage_run, reason) -> None:
 def result_tokens(result) -> int:
     """Tokens a PI result used: the lead and the Critic, input and output."""
     return sum(usage.input_tokens + usage.output_tokens for usage in result.usage.values())
+
+
+async def result_usage_parts(db, result) -> list[Part]:
+    """What each model role of a PI result used: the lead ran the review model, the
+    Critic the stage model."""
+    profiles = {
+        row.role: row
+        for row in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
+    }
+    parts = []
+    for role, usage in result.usage.items():
+        profile = profiles.get("review" if role == "lead" else "stage")
+        parts.append(
+            Part(
+                str(role),
+                profile.provider if profile else None,
+                profile.model if profile else "unknown",
+                usage.input_tokens,
+                usage.output_tokens,
+            )
+        )
+    return parts
 
 
 def describe_selection(selection: dict | None) -> str:

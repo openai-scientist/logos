@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from management.access.service import lock_project_scope
 from management.core.errors import APIError
+from management.research.cost_ledger import record_consultation_usage
 from management.research.models import (
     PiConsultation,
     ResearchRun,
@@ -49,6 +50,7 @@ from management.research.pi.service import (
     mark_overridden,
     request_consultation,
     result_tokens,
+    result_usage_parts,
     run_active,
 )
 from management.research.stage_runs import append_run_event, recompute_run_tokens
@@ -552,6 +554,7 @@ async def _store(db, run, consultation, result):
     consultation.result = _dump(result)
     consultation.decided_at = datetime.now(UTC)
     consultation.tokens_used = result_tokens(result)
+    await record_consultation_usage(db, run, consultation.id, await result_usage_parts(db, result))
     await recompute_run_tokens(db, run)
 
 

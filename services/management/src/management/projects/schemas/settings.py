@@ -5,6 +5,7 @@ own strings, so the web app can send its form state unchanged. Options and defau
 from `ai-research-platform-fe/src/app/(main)/projects/[projectId]/_components/`:
 `settings-section.tsx` (general), `settings-extra.tsx` (access, models, literature, review,
 data) and `settings-system.tsx` (runs, spending). Keep the lists here in step with them.
+`notifications` is a Platform section with no web app form yet.
 """
 
 import re
@@ -166,10 +167,26 @@ def _billing_email(value: str) -> str:
 
 class SpendingSettings(_Section):
     capped: bool = False
-    limit: Annotated[str, AfterValidator(_decimal_text)] = "100"
+    # Tokens all of the project's runs may use in one month (input and output).
+    token_limit: int = Field(40_000_000, strict=True, gt=0, le=1_000_000_000)
     warn_at: Literal["50", "75", "80", "90"] = "80"
     at_limit: Literal["stop", "pause", "notify"] = "stop"
     billing_email: Annotated[str, Field(max_length=320), AfterValidator(_billing_email)] = ""
+
+
+class NotificationSettings(_Section):
+    """Project Manager's email switch per notice group, for every member of the project.
+
+    Keys match the notice groups of members' preferences. All off until turned on; only
+    notices raised while a group is on are emailed. In-app notices are unaffected.
+    """
+
+    review: bool = False
+    finished: bool = False
+    comments: bool = False
+    members: bool = False
+    budget: bool = False
+    integrations: bool = False
 
 
 SECTIONS: dict[str, type[_Section]] = {
@@ -181,10 +198,19 @@ SECTIONS: dict[str, type[_Section]] = {
     "review": ReviewSettings,
     "data": DataSettings,
     "spending": SpendingSettings,
+    "notifications": NotificationSettings,
 }
 
 SettingsSection = Literal[
-    "general", "access", "runs", "models", "literature", "review", "data", "spending"
+    "general",
+    "access",
+    "runs",
+    "models",
+    "literature",
+    "review",
+    "data",
+    "spending",
+    "notifications",
 ]
 
 

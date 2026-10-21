@@ -41,7 +41,7 @@ Each project keeps its own `AGENTS.md`/`README.md` and test layout.
 
 ## Responsibilities
 
-- The Platform owns run state, gates and decisions, budget in USD, model keys (BYOK) and every
+- The Platform owns run state, gates and decisions, the token budget, model keys (BYOK) and every
   researcher action. Engines have no CLI and no researcher surface of their own.
 - An engine owns the science of its stage: steps, prompts, packs, its own draft → review → revise loop.
 - The contract (`packages/contract`) owns wire models, routes, versions and artifact schemas between

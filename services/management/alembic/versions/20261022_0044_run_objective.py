@@ -1,16 +1,16 @@
 """Add `research_runs.objective` (the researcher's text for a dataset run).
 
-Revision ID: 20261020_0037
-Revises: 20261020_0036
-Create Date: 2026-10-20
+Revision ID: 20261022_0044
+Revises: 20261022_0043
+Create Date: 2026-10-22
 """
 
 import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261020_0037"
-down_revision = "20261020_0036"
+revision = "20261022_0044"
+down_revision = "20261022_0043"
 branch_labels = None
 depends_on = None
 

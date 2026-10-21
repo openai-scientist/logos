@@ -52,6 +52,7 @@ from management.research.orchestrator import (
 )
 from management.research.pi.service import flush_consultations, mark_overridden, run_active
 from management.research.platform_settings import load_platform_settings
+from management.research.project_budget import ensure_within_budget
 from management.research.run_event_stream import RunEventHub, event_item, run_events_changed
 from management.research.schemas.runs import (
     RUN_ERRORS,
@@ -181,6 +182,7 @@ async def create_run(
     ensure_writable_project(project)
     if project.status == "completed":
         raise APIError(409, "PROJECT_COMPLETED", "Reopen the project before starting a run")
+    await ensure_within_budget(db, project_id)
 
     platform = await load_platform_settings(db)
     budget = (
@@ -662,6 +664,7 @@ async def resume_run(
         resume_request = await build_resume_request(
             db, request.app.state, stage.engine_key, run=run
         )
+    await ensure_within_budget(db, project_id)
 
     open_gate = await db.scalar(
         select(RunGate).where(RunGate.run_id == run.id, RunGate.answer.is_(None))

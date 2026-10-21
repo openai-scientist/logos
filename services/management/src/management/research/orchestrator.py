@@ -30,12 +30,14 @@ from logos_contract import (
 from sqlalchemy import func, select
 
 from management.access.service import ensure_writable_project, lock_project_scope
+from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.dataset_ingest import dataset_download_path
 from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
 from management.projects.project_status import refresh_project_status
+from management.research.cost_ledger import record_stage_usage
 from management.research.engines.client import (
     EngineContractMismatch,
     EngineError,
@@ -73,6 +75,7 @@ from management.research.platform_settings import (
     effective_engine_settings,
     load_platform_settings,
 )
+from management.research.project_budget import over_budget
 from management.research.reviews import validate_gate_action
 from management.research.stage_runs import (
     append_run_event,
@@ -365,6 +368,21 @@ async def start_stage(
         run.status, row.phase = "budget_exceeded", "paused"
         await db.commit()
         return row
+    if await over_budget(db, run.project_id):
+        # Stop the run rather than hold it, so the project is free for a new run once the
+        # limit is raised. Never raise here: an engine callback that leads to this stage
+        # still commits what it reported.
+        transition(row, "cancel")
+        append_run_event(
+            db,
+            run,
+            row,
+            "stage.status_changed",
+            {"status": "STOPPED", "reason": "project_budget_exceeded"},
+        )
+        await sync_run_status(db, run, stage=row)
+        await db.commit()
+        return row
     callback_base = (settings.engine_callback_base_url or settings.public_base_url).rstrip("/")
     req = RunCreateRequest(
         contract_version=CONTRACT_VERSION,
@@ -512,6 +530,16 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
             }
         }
         await recompute_run_tokens(db, run)
+        await record_stage_usage(
+            db,
+            run,
+            stage_run,
+            source_seq=event.source_seq,
+            usage={
+                str(role): (item.input_tokens, item.output_tokens)
+                for role, item in usage.usage.items()
+            },
+        )
     elif event.type == "run.published":
         artifact = await db.get(RunArtifact, UUID(event.payload["artifact_id"]))
         if artifact is None or artifact.stage_run_id != stage_run.id or not artifact.is_primary:
@@ -742,6 +770,7 @@ async def accept_stage(
         payload={"selection": selection, "note": note} | _consultation_payload(consultation_id),
     )
     db.add(decision)
+    _audit_decision(db, run, stage_run, decision)
     append_run_event(
         db,
         run,
@@ -865,7 +894,25 @@ def _consultation_payload(consultation_id) -> dict:
     return {"consultation_id": str(consultation_id)} if consultation_id else {}
 
 
+def _audit_decision(db, run, stage_run, decision) -> None:
+    """Every decision on a stage, by a person, the AI PI or the system, for the activity feed."""
+    record_audit(
+        db,
+        actor_user_id=decision.decided_by_user_id,
+        action="run.decision_recorded",
+        resource_type="run",
+        resource_id=run.id,
+        project_id=run.project_id,
+        details={
+            "decision": decision.action,
+            "stage_key": stage_run.stage_key,
+            "decided_by": decision.actor,
+        },
+    )
+
+
 def _decision_event(db, run, stage_run, decision, extra=None, *, actor):
+    _audit_decision(db, run, stage_run, decision)
     payload = (
         {"action": decision.action}
         | (extra or {})
