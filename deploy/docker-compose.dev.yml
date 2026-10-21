@@ -45,8 +45,7 @@ services:
       STORAGE_LOCAL_ROOT: /app/var/storage
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
-      DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@gmail.com}
-      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-12345@Abc}
+      DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
       ENGINES: >-
         {"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
