@@ -259,3 +259,50 @@ async def test_a_rerun_after_a_pause_gets_the_logged_decision_without_a_call():
     after = (await decide(rerun, "route", STATE, QUESTIONS))["next"]
     assert (after.choice, after.confidence, after.source) == (before.choice, 0.6, "llm")
     assert rerun.client is None or rerun.client.messages == []  # no client, or never called
+
+
+class SteppedCtx(StubCtx):
+    """A StubCtx with the step's key claims and kept state, shared by its reruns."""
+
+    def __init__(self, kept, **kwargs):
+        super().__init__(**kwargs)
+        self.kept = kept
+        self.keys: dict[str, int] = {}
+
+    def claim_key(self, key):
+        n = self.keys.get(key, 0)
+        self.keys[key] = n + 1
+        return key if n == 0 else f"{key}~{n}"
+
+    def load_step_state(self, name):
+        return self.kept.get(name)
+
+    def save_agent_state(self, name, state):
+        self.kept[name] = json.loads(json.dumps(state))
+
+
+async def test_a_rerun_gets_the_kept_typesafe_decision_without_a_call_or_charge(typesafe):
+    client = typesafe(FakeTypeSafe(("REFRAME", "REVISE")))
+    kept: dict = {}
+    first = SteppedCtx(kept)
+    before = (await decide(first, "route", STATE, QUESTIONS))["next"]
+    rerun = SteppedCtx(kept)
+    after = (await decide(rerun, "route", STATE, QUESTIONS))["next"]
+    assert after == before and after.source == "typesafe"
+    assert len(client.calls) == 1
+    assert rerun.usage.snapshot() == {} and rerun.events == []
+
+
+async def test_a_changed_state_or_a_second_decision_is_asked_again(typesafe):
+    client = typesafe(FakeTypeSafe(("REFRAME", "REVISE", "REVISE")))
+    kept: dict = {}
+    first = SteppedCtx(kept)
+    await decide(first, "route", STATE, QUESTIONS)
+    # the same name twice in one step run: its own key, its own call
+    second = (await decide(first, "route", STATE, QUESTIONS))["next"]
+    assert set(kept) == {"decision-route", "decision-route~1"} and len(client.calls) == 2
+    rerun = SteppedCtx(kept)
+    changed = (await decide(rerun, "route", {"findings": ["F2"]}, QUESTIONS))["next"]
+    assert len(client.calls) == 3 and changed.choice == "REVISE"
+    assert (await decide(rerun, "route", STATE, QUESTIONS))["next"] == second
+    assert len(client.calls) == 3

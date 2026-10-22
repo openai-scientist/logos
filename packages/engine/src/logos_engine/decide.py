@@ -6,6 +6,10 @@ lists the options and names the ``safe`` one. Providers, in order: TypeSafe (whe
 ``safe`` with ``source="default"`` and confidence 0. ``decide`` never raises for a provider
 failure (R1); only ``RunInterrupted`` (pause, cancel) propagates.
 
+The answer is kept in the step (``save_agent_state``). A rerun of the step after a pause or an
+outage that asks the same questions on the same state gets it back with no call and no charge,
+whichever provider gave it: a TypeSafe answer is not logged by ``run_call``.
+
 ``confidence`` of the LLM provider is the model's own statement, clipped to 0..1. It is NOT
 calibrated: read it, but do not branch on it until the bench measures it.
 """
@@ -15,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -267,6 +271,19 @@ def _sha256(value: Any) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _kept(ctx: RunContext, key: str | None, shas: dict[str, str]) -> dict[str, Decision] | None:
+    """The decisions an earlier run of this step kept under ``key`` for the same state and
+    options; None when there are none."""
+    load = getattr(ctx, "load_step_state", None)
+    saved = load(key) if key is not None and callable(load) else None
+    if not saved or any(saved.get(k) != v for k, v in shas.items()):
+        return None
+    try:
+        return {k: Decision(**d) for k, d in saved["decisions"].items()}
+    except (KeyError, TypeError, AttributeError):
+        return None  # an unreadable file is asked again
+
+
 async def decide(
     ctx: RunContext,
     name: str,
@@ -279,6 +296,15 @@ async def decide(
     """Answer every question. ``model`` names the TypeSafe model (default: the provider's own);
     ``max_attempts`` (at most 3) caps the TypeSafe calls, e.g. to a run's remaining allowance.
     Never raises for a provider failure: see the module doc."""
+    shas = {
+        "state_sha256": _sha256(state),
+        "options_sha256": _sha256({k: q.options for k, q in questions.items()}),
+    }
+    claim = getattr(ctx, "claim_key", None)
+    key = claim(f"decision-{name}") if callable(claim) else None
+    kept = _kept(ctx, key, shas)
+    if kept is not None and set(kept) == set(questions):
+        return kept
     problems: list[str] = []
     decisions, attempts = await _typesafe(
         ctx, name, state, questions, model, max_attempts, problems
@@ -293,6 +319,10 @@ async def decide(
         k: Decision(d.choice, d.probabilities, d.confidence, d.source, attempts)
         for k, d in decisions.items()
     }
+    if key is not None and callable(getattr(ctx, "save_agent_state", None)):
+        ctx.save_agent_state(
+            key, {**shas, "decisions": {k: asdict(d) for k, d in decisions.items()}}
+        )
     first = next(iter(decisions.values()), None)
     ctx.emit(
         f"{ctx.engine_key}.decision",
@@ -302,8 +332,7 @@ async def decide(
             "choice": {k: d.choice for k, d in decisions.items()},
             "confidence": {k: d.confidence for k, d in decisions.items()},
             "source": first.source if first else "default",
-            "state_sha256": _sha256(state),
-            "options_sha256": _sha256({k: q.options for k, q in questions.items()}),
+            **shas,
             "problems": [p[:_PROBLEM_CHARS] for p in problems[-3:]],
         },
         summary=f"Decision {name}: " + ", ".join(f"{k}={d.choice}" for k, d in decisions.items()),
