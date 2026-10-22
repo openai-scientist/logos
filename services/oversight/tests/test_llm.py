@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 from logos_contract import ModelConfig
-from logos_engine import ProviderUnavailable
+from logos_engine import ProviderUnavailable, StandaloneHost, charge
 
 from logos_oversight.llm import LLMError, SharedClientLLM
 from tests.helpers import job_meter
@@ -128,27 +128,43 @@ async def test_the_key_is_scrubbed_from_error_messages():
     assert KEY not in str(caught.value) and "***" in str(caught.value)
 
 
-async def test_failed_attempts_are_folded_into_the_reply_usage(monkeypatch):
+def _charge(llm, meter, outcome):
+    """What the agent loop does with a call's outcome."""
+    host = StandaloneHost(llm, budget=meter.budget, usage=meter, usage_role=llm.role)
+    return charge(host, "stage", outcome, meter.budget, agent="pi", llm=llm)
+
+
+async def test_a_reply_carries_every_attempt_and_the_client_charges_nothing(monkeypatch):
     # Two 503s (no work done: zero), a timeout (usage unknown: max_tokens), then a success.
-    # The agent loop charges the reply's usage, so the client must not charge it as well.
     llm, meter, _ = _llm([503, 503, httpx.ReadTimeout("x"), 200], monkeypatch)
     reply = await llm.complete([], [])
-    assert reply.usage.output_tokens == llm.max_tokens + 2 and reply.usage.input_tokens == 3
-    assert meter.total == 0
+    assert len(reply.attempts) == 4 and meter.total == 0
+    bound = reply.attempts[2]["tokens"]  # the timeout: its bound covers max_tokens
+    assert bound >= llm.max_tokens and reply.attempts[3]["tokens"] == 5
+    assert _charge(llm, meter, reply) == bound + 5
+    # The timeout is charged at its bound, the success as reported.
+    assert meter.usage["lead"].input_tokens == bound + 3
+    assert meter.usage["lead"].output_tokens == 2
+    assert meter.budget.used == bound + 5
 
 
-async def test_an_exhausted_retry_is_still_metered(monkeypatch):
+async def test_an_exhausted_retry_carries_its_attempts_and_is_charged_once(monkeypatch):
     llm, meter, _ = _llm([httpx.ReadTimeout("x")] * 5, monkeypatch)
-    with pytest.raises(LLMError):
+    with pytest.raises(LLMError) as caught:
         await llm.complete([], [])
-    assert meter.usage["lead"].output_tokens == 5 * llm.max_tokens
-    assert meter.budget.used == 5 * llm.max_tokens  # the job budget is charged too
+    assert len(caught.value.attempts) == 5 and meter.total == 0
+    _charge(llm, meter, caught.value)
+    bound = sum(a["tokens"] for a in caught.value.attempts)
+    assert bound >= 5 * llm.max_tokens and meter.total == bound
+    assert meter.budget.used == bound  # the job budget is charged too
 
 
 async def test_a_reply_without_usage_is_charged_at_max_tokens(monkeypatch):
     llm, meter, _ = _llm([200], monkeypatch, body={"choices": [{"message": {"content": "hi"}}]})
     reply = await llm.complete([], [])
-    assert reply.usage.output_tokens == llm.max_tokens and meter.total == 0
+    assert meter.total == 0
+    charged = _charge(llm, meter, reply)
+    assert charged >= llm.max_tokens and meter.total == charged
 
 
 def test_a_model_without_a_key_is_refused():

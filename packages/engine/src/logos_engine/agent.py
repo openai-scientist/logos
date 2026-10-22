@@ -622,6 +622,7 @@ class _Turn:
     reply: Reply
     calls: list[ToolCall]
     over: bool
+    projected: int | None = None  # the prompt size the loop projected for this call
     done: int = 0  # calls with a record
     ran: int = 0  # tool calls other than the terminal one
     repeats: int = 0  # of those, answered by the memo
@@ -700,7 +701,7 @@ class _Fold:
             s.metrics["truncated_replies"] += 1
         over = bool(record.get("over"))
         calls = [c for c in reply.tool_calls if not over or c.name == self.finish_name]
-        s.open = _Turn(record["turn"], reply, calls, over)
+        s.open = _Turn(record["turn"], reply, calls, over, record.get("projected_prompt"))
         if not calls and not over:
             s.messages.append(
                 {"role": "user", "content": _PLAIN_TEXT.format(tool=self.finish_name)}
@@ -1139,6 +1140,7 @@ class _Agent[T: BaseModel]:
                 "prompt_tokens": usage.input_tokens if usage else 0,
                 "completion_tokens": usage.output_tokens if usage else 0,
                 "cached_tokens": (usage.cached_tokens or 0) if usage else 0,
+                "projected_prompt": turn.projected,
                 "finish_reason": turn.reply.finish_reason,
                 "tools": [c.name for c in turn.reply.tool_calls],
                 "result_chars": turn.result_chars,
@@ -1237,6 +1239,12 @@ class _Agent[T: BaseModel]:
             if s.turn >= self.limits.max_turns:
                 self.stopped = "turns"
                 self.reason = f"no accepted answer within {self.limits.max_turns} turns"
+                return None
+            if budget.exhausted:  # a resumed task that spent its cap makes no new call
+                if budget.parent is not None:
+                    budget.parent.ensure_open()  # the stage or run budget: pause or end the stage
+                self.stopped = "tokens"
+                self.reason = f"token limit {budget.limit} reached"
                 return None
             await self._call_model(budget)
             if await self._finish_turn():

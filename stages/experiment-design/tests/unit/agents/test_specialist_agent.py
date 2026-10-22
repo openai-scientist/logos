@@ -21,23 +21,15 @@ class FakeCtx:
 
     engine_key = "experiment_design"
 
-    def __init__(self, usage):
-        self.usage = usage
+    def __init__(self, cfg):
+        self.usage = cfg.usage
+        self.budget = cfg.budget
         self.activities = []
 
     def emit(self, activity_type, payload, summary=None):
         self.activities.append(activity_type)
 
     def checkpoint(self):
-        pass
-
-    def load_agent_state(self, agent):
-        return None
-
-    def save_agent_state(self, agent, state):
-        pass
-
-    def clear_agent_state(self, agent):
         pass
 
     def _blocking(self, call):
@@ -50,7 +42,7 @@ def _events(store, kind):
 
 def test_a_specialist_runs_on_the_engine_agent_loop(tmp_path):
     cfg = RunConfig()
-    ctx = FakeCtx(cfg.usage)
+    ctx = FakeCtx(cfg)
     turns = [[("search", {"query": "plan"})], [("submit", {"markdown": "Plan"})]]
     output = run_specialist(
         "design", store_for(tmp_path), Scripted(turns), cfg, {"a": "plan text"}, [], ctx=ctx
@@ -82,7 +74,7 @@ class NoUsage:
 def test_unknown_usage_is_charged_once_at_max_tokens_and_says_so(tmp_path):
     """The agent loop charges the final reply and says so; the journal records the same bound."""
     cfg, store = RunConfig(), store_for(tmp_path)
-    ctx = FakeCtx(cfg.usage)
+    ctx = FakeCtx(cfg)
     run_specialist("design", store, NoUsage(), cfg, {}, [], ctx=ctx)
     assert cfg.budget.used == 77
     (response,) = _events(store, "provider.response")
@@ -95,14 +87,12 @@ class Failing:
 
     def __init__(self):
         self.calls = 0
-        self.last_attempts = []
 
     def complete(self, messages, tools, **_):
         self.calls += 1
-        self.last_attempts = [
-            {"status": "error", "tokens_in": 0, "tokens_out": 0, "status_code": 400},
-        ]
-        raise ProviderRejected("model request rejected: HTTP 400")
+        error = ProviderRejected("model request rejected: HTTP 400")
+        error.attempts = [{"status": "error", "tokens_in": 0, "tokens_out": 0, "status_code": 400}]
+        raise error
 
 
 def test_a_failed_call_is_journaled_and_a_designer_gets_a_workflow_error(tmp_path):
@@ -185,7 +175,6 @@ class Structured:
     def __init__(self, replies):
         self.replies = iter(replies)
         self.inputs = []
-        self.last_attempts = []
 
     def complete(self, messages, tools, **_):
         self.inputs.append(list(messages))

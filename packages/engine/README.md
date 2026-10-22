@@ -57,8 +57,10 @@ stages/<name>/src/logos_<name>/
    without a report (timeout, connection error, 408/504/524, a 2xx without usage) is charged the
    input of its successful identical retry plus `max_tokens`, else `max_tokens`, and
    `<engine_key>.usage.assumed` says so (declare it in `activity_types`). A 4xx rejection counts 0.
-   `complete(..., metered=False)` leaves the final reply to the caller (the agent loop) but still
-   charges the failed attempts.
+   `complete(..., metered=False)`: the client charges nothing; the caller charges every attempt in
+   `reply.attempts` (or `exc.attempts` on an error), as `charge` does for the agent loop and
+   `decide`. A call's attempts belong to the call, so one client serves threads. `complete(...,
+   max_attempts=n)` caps the tries of one call; `Reply.finish_reason` is the provider's.
 4. **Run it**: `serve(SPEC, client_factory)`. Infra comes from `<ENGINE_KEY>_RUNS_ROOT`,
    `_SERVICE_KEY` (required), `_PORT`; run settings, including the token cap `stage_max_tokens`, come
    from the Platform.
@@ -114,7 +116,7 @@ result = await run_agent(  # sync step: run_agent_blocking(ctx, ...)
     finish=Finish(Picked, only_seen),
     limits=AgentLimits(max_turns=12, max_tokens=150_000, max_calls_per_turn=8),
 )
-if result.stopped != "finished":  # "turns" | "tokens" | "error": never raises (R1)
+if result.stopped != "finished":  # "turns" | "tokens" | "rejected" | ...: never raises (R1)
     ...  # the step falls back or records a gap
 ```
 
@@ -125,14 +127,51 @@ if result.stopped != "finished":  # "turns" | "tokens" | "error": never raises (
 - `observe(key, values)` finds the running agent through a context variable; outside an agent it
   is a no-op. `Trace.calls` lists every call; `Trace.seen(key)` the observed values.
 - The client from the factory must have `complete(messages, tools) -> Reply` (OpenAI chat shapes,
-  `ToolCallingLLM`); `ctx.llm_tools(role)` raises `SpecError` otherwise. It must not meter these
-  calls itself: the loop adds `Reply.usage` to `ctx.usage`. A reply with `usage=None` is charged
-  the client's `max_tokens` (`cfg.max_tokens`, else 8192) and an activity says so.
+  `ToolCallingLLM`); `ctx.llm_tools(role)` raises `SpecError` otherwise. A client that takes
+  `metered` is called with `metered=False` and the loop charges `Reply.attempts`; any other client
+  must not meter these calls itself: the loop adds `Reply.usage` to `ctx.usage`. A reply with
+  `usage=None` is charged the client's `max_tokens` (`cfg.max_tokens`, else 8192) and an activity
+  says so. `charge(host, role, reply_or_exc, budget, agent=..., llm=...)` is that one rule.
+- **The log.** Every agent writes one append-only file in the step directory,
+  `agent-<key>.log.jsonl`: a record for each model call, tool call, context clear and stop. The
+  state of the loop (messages, trace, counters) changes only by applying records, so a rerun
+  after a pause, an outage or a dead process folds the log and goes on: no logged model call or
+  tool call runs again, `limits.max_turns` and `max_tokens` count the whole task, and an accepted
+  answer comes back with no model call (`metrics["replayed"]`). A torn last line is dropped. A
+  tool with `mutates=True` that was cut mid-call is not run again: the model is told the outcome
+  is unknown. `key` names the log (default: `name` plus a hash of system, task, tools and
+  finish; other inputs start a fresh segment in the same file). A back edge archives the logs
+  under `attempts/<n>/`; an adopted step keeps its logs.
+- `resume`: `"auto"` (default) continues a logged run and replays an accepted answer, after
+  checking it again with `Finish`; `"finished"` only replays an accepted answer (for tools whose
+  state the trace does not hold); `"never"` starts over.
+- **State the validator needs goes through `observe`.** A fold restores the trace, not the tool's
+  own memory (caches, counters). A tool may lose that on resume only at the price of more
+  tokens, never of another check result; if that cannot hold, use `resume="finished"`.
+- `ContextPolicy(clear_over=tokens, keep_turns=2)`: when the projected prompt passes `clear_over`,
+  tool results older than `keep_turns` turns become `{"stored": "r<turn>.<n>", ...}`, except
+  `finish` and `Tool(keep=True)` results. The agent gets a `recall(id)` tool that reads the full
+  text from the log (no tool runs again, no API call). Default: off. The clear is a log record, so
+  a resume sends the same messages.
+- `AgentResult` has `stopped` (`finished`, `turns`, `tokens`, `error`, `rejected`,
+  `no_progress`), `reason` (one readable line) and `metrics`. `no_progress` is three identical
+  finish rejections in a row, or three turns of only repeated calls. `max_rejections` gives
+  `rejected`.
+- Hosts: `ctx` (a `RunContext`) or `StandaloneHost(llm, budget=, usage=, logs=)` for code outside
+  an engine run; `run_agent_blocking` works with both. `logs=MemoryLogStore()` or
+  `DirectoryLogStore(path)` keeps the log. `llm=` replaces `ctx.llm_tools(role)`; `call_options`
+  go with every call (for example `{"max_attempts": 2}`). `AgentObserver.after_call_error` sees
+  a failed model call.
 - Activities (declare them in `activity_types`): `<engine_key>.agent.tool`
-  `{agent, turn, tool, args (truncated), ok}`, `<engine_key>.agent.done`
-  `{agent, stopped, turns, tokens}` and `<engine_key>.agent.usage_assumed`.
+  `{agent, turn, tool, args (truncated), ok}`, `<engine_key>.agent.turn` (tokens, cached tokens,
+  `finish_reason`), `<engine_key>.agent.done`
+  `{agent, stopped, turns, tokens}` plus `reason, rejections, tool_calls, tool_errors,
+  memo_hits, recalls, cleared, truncated_replies, resumed, replayed, cached_tokens, wall_ms`, and
+  `<engine_key>.agent.usage_assumed`. `agent.done` never raises a pause.
 - Tests: `FakeLLMFactory(tool_replies={"stage": [tool_reply(("search", {...})), ...]})`; the sample
-  engine runs a tiny agent in `collect` when `SampleHooks(agent=True)`.
+  engine runs a tiny agent in `collect` when `SampleHooks(agent=True)`. A log is also a regression
+  test: `TranscriptLLM(records, strict=True)` replays its replies and fails at the first turn
+  whose request differs (messages, tools, `tool_choice`).
 - The module exports `AgentLimits` (`logos_engine.Limits` is the run's limits).
 
 ## Decisions

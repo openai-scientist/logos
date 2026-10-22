@@ -1,5 +1,6 @@
 """exd specialists and structured calls follow the shared loop rules and the shared client."""
 
+import hashlib
 import json
 
 import pytest
@@ -9,7 +10,7 @@ from logos_engine import loop_rules as rules
 from logos_experiment_design.agents.structured import structured_call
 from logos_experiment_design.agents.tools import run_specialist
 from logos_experiment_design.config import RunConfig
-from logos_experiment_design.contracts import AgentOutput
+from logos_experiment_design.contracts import AgentOutput, WorkflowError
 from tests.support.stores import store_for
 
 
@@ -19,7 +20,6 @@ class Turns:
     def __init__(self, turns, attempts=None):
         self.turns = iter(turns)
         self.offered = []
-        self.last_attempts = []
         self._attempts = attempts
 
     def complete(self, messages, tools, *, tool_choice="required", **_):
@@ -42,11 +42,11 @@ class Down:
 
     def __init__(self):
         self.calls = 0
-        self.last_attempts = []
 
     def complete(self, messages, tools, **_):
         self.calls += 1
-        self.last_attempts = [
+        error = ProviderUnavailable("model request failed: HTTP 503")
+        error.attempts = [
             {
                 "status": "error",
                 "tokens_in": 0,
@@ -58,7 +58,7 @@ class Down:
                 "status_code": 503,
             }
         ] * 2
-        raise ProviderUnavailable("model request failed: HTTP 503")
+        raise error
 
 
 SUBMIT = ("submit", {"markdown": "Plan"})
@@ -131,25 +131,93 @@ def test_long_tool_result_is_capped(tmp_path):
     assert "truncated" in result["content"]
 
 
-def test_resume_counts_earlier_attempt_tokens(tmp_path):
+class Flaky:
+    """One search per turn; the call number ``fail_at`` raises an outage the first time."""
+
+    def __init__(self, fail_at, script=None, tag="q"):
+        self.fail_at = fail_at
+        self.tag = tag
+        self.script = script
+        self.calls = 0
+        self.offered = []
+
+    def complete(self, messages, tools, **_):
+        self.calls += 1
+        self.offered.append(json.loads(json.dumps(messages)))
+        if self.calls == self.fail_at:
+            raise ProviderUnavailable("model request failed: HTTP 503")
+        if self.script is not None:
+            return Reply(tool_calls=self.script(self.calls), usage=Usage(2, 3))
+        call = ToolCall(
+            id=f"c{self.calls}",
+            name="search",
+            arguments=json.dumps({"query": f"{self.tag}{self.calls}"}),
+        )
+        return Reply(tool_calls=(call,), usage=Usage(2, 3))
+
+
+def test_an_outage_mid_specialist_resumes_the_same_conversation(tmp_path):
+    store, cfg = store_for(tmp_path), RunConfig(task_max_turns=12)
+    first = Flaky(fail_at=8)
+    with pytest.raises(ProviderUnavailable):
+        run_specialist("design", store, first, cfg, {"a": "x"}, [])
+    assert first.calls == 8  # seven turns were answered
+    second = Flaky(fail_at=0, tag="r")
+    with pytest.raises(WorkflowError, match="turn allowance"):
+        run_specialist("design", store, second, cfg, {"a": "x"}, [])
+    # The rerun continues the earlier conversation and has 12 - 7 turns left.
+    assert second.offered[0] == first.offered[7]
+    assert len(second.offered[0]) > 2
+    assert second.calls == 12 - 7
+
+
+def test_a_resumed_validator_still_sees_the_refs_and_reads_from_before_the_pause(tmp_path):
     store = store_for(tmp_path)
-    cfg = RunConfig(task_max_tokens=80)
+    workspace = {"a": "first line of the plan\nsecond line of the plan"}
+    span = "first line of the plan"
+    ref = "document:" + hashlib.sha256(("a" + span).encode()).hexdigest()
+    finding = {
+        "id": "f1",
+        "severity": "MINOR",
+        "issue": "Issue",
+        "consequence": "Consequence",
+        "suggestion": "Suggestion",
+        "evidence_refs": [ref],
+    }
 
-    class Charged(Down):
-        """The first run: two failed attempts that reported 40 tokens each."""
-
-        def complete(self, messages, tools, **_):
-            try:
-                super().complete(messages, tools)
-            finally:
-                for attempt in self.last_attempts:
-                    attempt.update(tokens_in=30, tokens_out=10)
+    def script(call):
+        tools = {
+            1: [("read", {"names": ["a"]}), ("source", {"name": "a", "span": span})],
+            3: [("submit", {"markdown": "Review", "findings": [finding]})],
+        }[call]
+        return tuple(
+            ToolCall(id=f"c{call}-{i}", name=name, arguments=json.dumps(args))
+            for i, (name, args) in enumerate(tools)
+        )
 
     with pytest.raises(ProviderUnavailable):
-        run_specialist("skeptic", store, Charged(), cfg, {}, [])
-    # After the pause the task resumes with 80 tokens spent: the reviewer ends incomplete
-    # without a new call.
-    after = Down()
-    output = run_specialist("skeptic", store, after, cfg, {}, [])
-    assert after.calls == 0
-    assert output.findings[0].id == "review-incomplete"
+        run_specialist("skeptic", store, Flaky(2, script), RunConfig(), workspace, ["a"])
+    # The tools' own memory is gone; only the trace restored from the agent log is left.
+    rerun = Flaky(0, lambda call: script(3))
+    output = run_specialist("skeptic", store, rerun, RunConfig(), workspace, ["a"])
+    assert rerun.calls == 1
+    assert [f.evidence_refs for f in output.findings] == [[ref]]
+
+
+class Options:
+    """Keeps the call options the client received."""
+
+    def __init__(self):
+        self.options = []
+
+    def complete(self, messages, tools, *, max_attempts=None, **_):
+        self.options.append(max_attempts)
+        call = ToolCall(id="s", name="submit", arguments=json.dumps({"markdown": "Plan"}))
+        return Reply(tool_calls=(call,), usage=Usage(2, 3))
+
+
+@pytest.mark.parametrize(("role", "expected"), [("skeptic", 2), ("design", None)])
+def test_only_a_reviewer_call_is_limited_to_two_attempts(tmp_path, role, expected):
+    llm = Options()
+    run_specialist(role, store_for(tmp_path), llm, RunConfig(), {}, [])
+    assert llm.options == [expected]

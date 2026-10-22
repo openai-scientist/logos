@@ -2,6 +2,7 @@ import json
 
 from logos_contract import RunCreateRequest
 
+from logos_engine.host import DirectoryLogStore
 from logos_engine.store import RunRecord, RunStore, StepManifest, sha256
 from logos_engine.testing.harness import MODEL_KEY, keys
 
@@ -65,6 +66,32 @@ def test_archive_copies_and_invalidates(tmp_path):
     store.archive(["a"], 1)
     assert (store.path / "attempts" / "1" / "steps" / "01-a" / "x.md").read_text() == "v1"
     assert store.valid("a") is None and store.output_exists("a", "x.md")
+
+
+def test_archive_moves_the_agent_logs_to_the_attempt_so_the_step_samples_again(tmp_path):
+    store = _store(tmp_path)
+    store.write_manifest(StepManifest(step="a", attempt=1, outputs={}))
+    logs = DirectoryLogStore(store.step_dir("a"))
+    logs.append("picker", {"op": "invoke_agent"})
+    logs.append("picker", {"op": "done"})
+    store.archive(["a"], 1)
+    assert logs.read("picker") == []  # the step reruns with a fresh log
+    assert list(store.step_dir("a").glob("agent-*.log.jsonl")) == []
+    kept = DirectoryLogStore(store.path / "attempts" / "1" / "steps" / "01-a")
+    assert [r["op"] for r in kept.read("picker")] == ["invoke_agent", "done"]
+
+
+def test_adopted_steps_bring_their_agent_logs_for_the_evals(tmp_path):
+    prior = _store(tmp_path / "prior")
+    digest = prior.write_output("a", "x.md", "v1")
+    prior.write_manifest(StepManifest(step="a", attempt=1, outputs={"x.md": digest}))
+    DirectoryLogStore(prior.step_dir("a")).append("picker", {"op": "done", "stopped": "finished"})
+    (prior.step_dir("a") / "agent-picker.json").write_text("{}")  # an old saved state stays behind
+
+    fresh = _store(tmp_path / "fresh")
+    assert fresh.adopt_finished_steps(prior) == ["a"]
+    assert DirectoryLogStore(fresh.step_dir("a")).read("picker")[0]["stopped"] == "finished"
+    assert not (fresh.step_dir("a") / "agent-picker.json").exists()
 
 
 def test_event_sequence_is_monotonic_across_reopen(tmp_path):

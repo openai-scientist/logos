@@ -130,10 +130,22 @@ class Scout:
         self.found_via: dict[str, str] = {}
 
     def _seen(self, ref: str, how: str, url: str | None = None) -> None:
+        # Into the trace too: a resumed or replayed agent restores it from its log (``restore``).
         observe(_REF_KEY, [ref])
+        observe(f"{_REF_KEY}.via:{ref}", [how])
         self.found_via.setdefault(ref, how)
         if url:
+            observe(f"{_REF_KEY}.url:{ref}", [url])
             self.urls[ref] = url
+
+    def restore(self, trace: Trace) -> None:
+        """Fill what this process did not see itself from the agent's trace."""
+        for ref in trace.seen(_REF_KEY):
+            via, urls = trace.seen(f"{_REF_KEY}.via:{ref}"), trace.seen(f"{_REF_KEY}.url:{ref}")
+            if via:
+                self.found_via.setdefault(ref, min(via))
+            if urls and ref not in self.urls:
+                self.urls[ref] = min(urls)
 
     def search_hub(self, ctx: RunContext, args: SearchHub) -> Any:
         how = f"search_hub({args.kind}: {args.query!r})"
@@ -338,20 +350,6 @@ def _check(
     return check
 
 
-class _ScoutContext:
-    """The run context, except that ``llm_tools`` is the client the caller passed."""
-
-    def __init__(self, ctx: RunContext, llm: OpenAIClient):
-        self._ctx = ctx
-        self._llm = llm
-
-    def llm_tools(self, role: Any = "stage") -> OpenAIClient:
-        return self._llm
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._ctx, name)
-
-
 def scout_resources(
     ctx: RunContext,
     store: RunStore,
@@ -374,10 +372,8 @@ def scout_resources(
         return None
     registry = {f"registry:{resource_id(e.kind, e.name)}": e for e in pack.registry}
     scout = Scout(hf, github, pypi)
-    if hasattr(llm, "max_attempts"):  # an earlier structured call may have lowered it
-        llm.max_attempts = llm.cfg.max_retries + 1
     result = run_agent_blocking(
-        _ScoutContext(ctx, llm),  # type: ignore[arg-type] # everything else goes to ctx
+        ctx,
         AGENT,
         role="stage",
         system=prompt(AGENT),
@@ -398,7 +394,9 @@ def scout_resources(
         tools=scout.tools(),
         finish=Finish(ScoutAnswer, _check(limit, registry)),
         limits=AgentLimits(max_turns=cfg.task_max_turns, max_tokens=cfg.task_max_tokens),
+        llm=llm,
     )
+    scout.restore(result.trace)
     for call in result.trace.calls:
         store.event(
             "resources.scout.call",

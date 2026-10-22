@@ -123,6 +123,8 @@ class OpenAICompatibleLLM:
             model=self.model,
             prompt_tokens=usage.input_tokens if usage else 0,
             completion_tokens=usage.output_tokens if usage else 0,
+            finish_reason=reply.finish_reason,
+            truncated=reply.finish_reason == "length",
         )
 
     def complete(

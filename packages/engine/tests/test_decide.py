@@ -3,7 +3,9 @@
 import hashlib
 import importlib
 import json
-from types import SimpleNamespace
+import sys
+from dataclasses import dataclass
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from logos_contract import ModelConfig, ModelRole
@@ -73,9 +75,19 @@ class FakeTypeSafe:
         )
 
 
+@dataclass
+class FakeChoice:
+    instructions: str
+    criteria: dict
+
+
 @pytest.fixture
 def typesafe(monkeypatch):
     def install(client):
+        # the SDK is an optional extra: the tests need only its Choice type
+        sdk = ModuleType("typesafe_sdk")
+        sdk.Choice = FakeChoice
+        monkeypatch.setitem(sys.modules, "typesafe_sdk", sdk)
         monkeypatch.setattr(decide_module, "_typesafe_client", lambda key: client)
         return client
 
@@ -155,6 +167,34 @@ async def test_llm_falls_back_after_typesafe_fails_and_repairs(typesafe):
     sent = ctx.client.messages
     assert len(sent) == 2 and "rejected" in sent[1][-1]["content"]
     assert "MAYBE" not in json.dumps(sent[1])
+
+
+async def test_a_metered_capable_client_is_charged_once_per_llm_call():
+    from logos_engine.agent import Reply
+
+    class Metered:
+        """Like OpenAIClient: charges a call itself unless it is made with metered=False."""
+
+        def __init__(self, usage):
+            self.usage, self.sent = usage, []
+
+        def complete(self, messages, tools, *, metered=True):
+            self.sent.append(metered)
+            if metered:
+                self.usage.add("review", 10, 5)
+            attempt = {"status": "success", "tokens": 15, "usage_bound": None}
+            attempt |= {"tokens_in": 10, "tokens_out": 5, "tokens_cached": 0}
+            scripted = answer("REFRAME")
+            return Reply(tool_calls=scripted.tool_calls, usage=scripted.usage, attempts=(attempt,))
+
+    ctx = StubCtx(typesafe=False)
+    ctx.client = Metered(ctx.usage)
+    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
+    assert out.source == "llm" and ctx.client.sent == [False]
+    assert ctx.usage.snapshot() == {
+        "review": {"input_tokens": 10, "output_tokens": 5, "cached_tokens": 0}
+    }
+    assert ctx.budget.used == 15  # not 30: the reply is charged by decide alone
 
 
 async def test_both_fail_returns_safe_option(typesafe):

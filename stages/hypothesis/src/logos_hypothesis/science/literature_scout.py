@@ -127,6 +127,8 @@ async def run(
         tools=literature_tools(desk),
         finish=_finish(max_add),
         limits=AgentLimits(max_turns=MAX_TURNS, max_tokens=MAX_TOKENS),
+        # The tools keep state outside the trace, so only a finished answer is replayed.
+        resume="finished",
     )
 
     origin = _found_by(desk)

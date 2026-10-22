@@ -199,7 +199,9 @@ class ScriptedLLM:
         self.tool_names: list[list[str]] = []
         self.choices: list[str | dict | None] = []
 
-    async def complete(self, messages: list[dict], tools: list[dict], *, tool_choice=None) -> Reply:
+    async def complete(
+        self, messages: list[dict], tools: list[dict], *, tool_choice=None, **kwargs
+    ) -> Reply:
         self.calls.append([dict(m) for m in messages])
         self.tool_names.append([t["function"]["name"] for t in tools])
         self.choices.append(tool_choice)

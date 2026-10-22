@@ -5,6 +5,7 @@ repair, not an agent loop.
 """
 
 import hashlib
+import inspect
 import json
 
 from logos_engine import OpenAIClient, ProviderUnavailable, Reply
@@ -19,15 +20,19 @@ from logos_experiment_design.persistence.store import RunStore
 
 
 class _Spy:
-    """Hands the call through and keeps the reply, for a client that reports no attempts."""
+    """Hands the call through, with the attempts left for it, and keeps the reply."""
 
-    def __init__(self, llm: OpenAIClient) -> None:
+    def __init__(self, llm: OpenAIClient, turns_left: int) -> None:
         self.llm = llm
+        self.turns_left = turns_left
         self.reply: Reply | None = None
 
     def complete(self, messages: list[dict], tools: list[dict]) -> Reply:
         self.reply = None
-        self.reply = self.llm.complete(messages, tools)
+        options = {}
+        if "max_attempts" in inspect.signature(self.llm.complete).parameters:
+            options["max_attempts"] = min(self.llm.cfg.max_retries + 1, self.turns_left)
+        self.reply = self.llm.complete(messages, tools, **options)
         return self.reply
 
 
@@ -69,8 +74,6 @@ def structured_call[T: Record](
             raise WorkflowError("LLM token budget exhausted")
         if state["attempts"] >= cfg.task_max_turns:
             raise WorkflowError("LLM turn budget exhausted")
-        if hasattr(llm, "max_attempts"):
-            llm.max_attempts = min(llm.cfg.max_retries + 1, cfg.task_max_turns - state["attempts"])
         store.event(
             "provider.attempt",
             {
@@ -86,7 +89,7 @@ def structured_call[T: Record](
         raw: str | None = None
         problem = ""
         result: T | None = None
-        spy = _Spy(llm)
+        spy = _Spy(llm, cfg.task_max_turns - state["attempts"])
         try:
             data, raw = ask(spy, sent, schema)
             result = model.model_validate(data)
@@ -94,7 +97,9 @@ def structured_call[T: Record](
             failure = exc
         except (BadReply, ValidationError) as exc:
             problem = str(exc)
-        attempts = _attempts_of(llm, spy.reply, failure is not None)
+        # A CallFailed wraps the client's error, which carries the attempts.
+        source = spy.reply or (failure.__cause__ if isinstance(failure, CallFailed) else failure)
+        attempts = _attempts_of(source, failure is not None)
         state["attempts"] += len(attempts)
         state["tokens"] += journal_attempts(store, llm, task, turn, attempts)
         if isinstance(failure, ProviderUnavailable):

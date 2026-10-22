@@ -253,3 +253,18 @@ async def test_the_engine_client_charges_the_meter_once() -> None:
     assert usage.snapshot() == {
         "review": {"input_tokens": 100, "output_tokens": 50, "cached_tokens": 0}
     }
+
+
+async def test_length_finish_reason_marks_response_truncated() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = {
+            "model": "m",
+            "choices": [{"message": {"content": "cut"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        }
+        return httpx.Response(200, json=body)
+
+    response = await make_llm(handler).chat(USER)
+    assert (response.finish_reason, response.truncated) == ("length", True)
+    done = await make_llm(lambda r: ok()).chat(USER)
+    assert (done.finish_reason, done.truncated) == ("stop", False)

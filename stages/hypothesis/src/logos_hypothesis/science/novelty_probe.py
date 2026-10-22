@@ -105,6 +105,8 @@ async def _probe(
         tools=literature_tools(desk),
         finish=_finish(hid, {p.paper_id for p in given_papers}),
         limits=AgentLimits(max_turns=MAX_TURNS, max_tokens=MAX_TOKENS),
+        # The tools keep state outside the trace, so only a finished answer is replayed.
+        resume="finished",
     )
     record: dict[str, Any] = {
         "stopped": result.stopped,
