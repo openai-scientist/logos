@@ -74,3 +74,12 @@ def test_cli_json_parses(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert json.loads(capsys.readouterr().out)["scout"]["runs"] == 2
     assert main([str(tmp_path)]) == 0
     assert "scout" in capsys.readouterr().out
+
+
+def test_a_plain_call_gets_its_own_row(tmp_path: Path) -> None:
+    lines = [
+        {"op": "invoke_agent", "agent": "word", "kind": "call", "key": "w"},
+        {"op": "done", "stopped": "finished", "turns": 1, "tokens": 5},
+    ]
+    (tmp_path / "agent-w.log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
+    assert list(summarise(read_segments(tmp_path))) == ["call:word"]

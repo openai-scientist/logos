@@ -615,8 +615,14 @@ def test_run_agent_blocking_works_with_a_standalone_host_outside_an_event_loop()
     }
     result = run_agent_blocking(host, "a", **arguments)
     assert result.stopped == "finished" and result.output.answer == "ok" and llm.calls == 2
-    again = run_agent_blocking(host, "a", **arguments)  # the host's log answers the rerun
+    # A rerun is a new host over the same logs; the logged answer is returned.
+    rerun = StandaloneHost(llm, budget=budget, usage=UsageMeter(budget=budget), logs=logs)
+    again = run_agent_blocking(rerun, "a", **arguments)
     assert again.metrics["replayed"] is True and llm.calls == 2
+    # The same call again on the same host is a second call: it runs.
+    llm.script.extend([*searches(1), accept()])
+    second = run_agent_blocking(rerun, "a", **arguments)
+    assert second.metrics["replayed"] is False and llm.calls == 4
 
 
 async def test_an_emit_without_check_records_the_activity_of_a_paused_run(tmp_path):

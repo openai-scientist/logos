@@ -37,7 +37,7 @@ from logos_contract import (
 from pydantic import BaseModel, SecretStr
 
 from .budget import TokenBudget
-from .host import DirectoryLogStore
+from .host import DirectoryLogStore, claim
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
 
@@ -368,6 +368,8 @@ class RunContext:
         self._ask_close: Callable[[], None] | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
         self._asked = 0
+        self._keys: dict[str, int] = {}
+        self._keys_lock = threading.Lock()
 
     def passes_left(self, target: str) -> int:
         """Passes the back edge from the current step to ``target`` still has. A gate offers a
@@ -454,6 +456,7 @@ class RunContext:
         self._deps = {}
         self.new_assumptions = []
         self._asked = 0
+        self._keys = {}
 
     @property
     def written(self) -> dict[str, str]:
@@ -772,6 +775,17 @@ class RunContext:
     def agent_logs(self) -> DirectoryLogStore:
         """Where this step's agents keep their logs (``run_agent``): the step directory."""
         return DirectoryLogStore(self._store.step_dir(self.step_key))
+
+    def claim_key(self, key: str) -> str:
+        """The log key of the next agent or call named ``key`` in this step run: ``key``, then
+        ``key~1``, ``key~2`` for repeats. A rerun of the step counts from the start again."""
+        return claim(self._keys, self._keys_lock, key)
+
+    def rewind_keys(self) -> None:
+        """Count log keys from the start again: call it before a step runs its own code again
+        in the same step run (an in-step retry), so its finished calls are replayed."""
+        with self._keys_lock:
+            self._keys = {}
 
     def _agent_state_path(self, agent: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent)

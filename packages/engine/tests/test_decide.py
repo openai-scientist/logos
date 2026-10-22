@@ -165,8 +165,9 @@ async def test_llm_falls_back_after_typesafe_fails_and_repairs(typesafe):
     out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
     assert (out.choice, out.source, out.confidence, out.attempts) == ("REFRAME", "llm", 0.4, 3)
     sent = ctx.client.messages
-    assert len(sent) == 2 and "rejected" in sent[1][-1]["content"]
-    assert "MAYBE" not in json.dumps(sent[1])
+    assert len(sent) == 2 and sent[1][-1]["role"] == "tool"
+    assert "choice must be one of" in sent[1][-1]["content"]
+    assert sent[1][-2]["role"] == "assistant"  # the repair sees the answer it fixes
 
 
 async def test_a_metered_capable_client_is_charged_once_per_llm_call():
@@ -242,3 +243,17 @@ async def test_a_provider_outage_pauses_instead_of_taking_the_safe_option():
     ctx.client = Down()
     with pytest.raises(ProviderUnavailable):
         await decide(ctx, "route", STATE, QUESTIONS)
+
+
+async def test_a_rerun_after_a_pause_gets_the_logged_decision_without_a_call():
+    from logos_engine import MemoryLogStore
+
+    logs = MemoryLogStore()
+    first = StubCtx(typesafe=False, tool_replies=[answer("REFRAME", 0.6)])
+    first.agent_logs = lambda: logs
+    before = (await decide(first, "route", STATE, QUESTIONS))["next"]
+    rerun = StubCtx(typesafe=False, tool_replies=[answer("REVISE")])
+    rerun.agent_logs = lambda: logs
+    after = (await decide(rerun, "route", STATE, QUESTIONS))["next"]
+    assert (after.choice, after.confidence, after.source) == (before.choice, 0.6, "llm")
+    assert rerun.client is None or rerun.client.messages == []

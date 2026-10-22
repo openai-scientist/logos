@@ -18,7 +18,9 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from .agent import _accepts, _complete, charge
+from pydantic import BaseModel, ConfigDict
+
+from .agent import Finish, Trace, run_call
 from .budget import BudgetExhausted, StageCapReached
 from .context import RunInterrupted
 from .provider import ProviderUnavailable
@@ -205,11 +207,10 @@ def _llm_answers(raw: Any, questions: dict[str, Question]) -> tuple[dict[str, De
     return found, problems
 
 
-def _llm_payload(reply: Any) -> Any:
-    for call in reply.tool_calls:
-        if call.name == "answer":
-            return json.loads(call.arguments) if isinstance(call.arguments, str) else call.arguments
-    return json.loads(reply.content)  # a model that answered in plain JSON
+class _Answers(BaseModel):
+    """The model's answers as sent; ``_llm_answers`` reads them."""
+
+    model_config = ConfigDict(extra="allow")
 
 
 async def _llm(
@@ -219,64 +220,44 @@ async def _llm(
     questions: dict[str, Question],
     problems: list[str],
 ) -> dict[str, Decision] | None:
+    def validate(args: dict[str, Any], trace: Trace) -> tuple[_Answers | None, list[str]]:
+        _, bad = _llm_answers(args, questions)
+        return (None, [scrub(p) for p in bad]) if bad else (_Answers(**args), [])
+
+    tool = _llm_tool(questions)["function"]
     try:
-        llm = ctx.llm_tools("review")
-        tool = _llm_tool(questions)
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "system",
-                "content": "You decide for a research pipeline. Answer every question with "
-                "exactly one of its option keys, using the answer tool, and state your "
-                "confidence from 0 to 1.",
+        # A logged call: a rerun of the step after a pause gets the same decision back.
+        result = await run_call(
+            ctx,
+            f"decide-{name}",
+            role="review",
+            system="You decide for a research pipeline. Answer every question with exactly one "
+            "of its option keys, using the answer tool, and state your confidence from 0 to 1.",
+            task={
+                "decision": name,
+                "state": state,
+                "questions": {
+                    k: {"instructions": q.instructions, "options": q.options}
+                    for k, q in questions.items()
+                },
             },
-            {
-                "role": "user",
-                "content": json.dumps(
-                    {
-                        "decision": name,
-                        "state": state,
-                        "questions": {
-                            k: {"instructions": q.instructions, "options": q.options}
-                            for k, q in questions.items()
-                        },
-                    },
-                    default=str,
-                    ensure_ascii=False,
-                ),
-            },
-        ]
-        for repair in range(MAX_LLM_REPAIRS + 1):
-            ctx.checkpoint()
-            # unmetered: ``charge`` counts every attempt once (a metered client counted it too)
-            unmetered = {"metered": False} if _accepts(llm.complete, "metered") else {}
-            try:
-                reply = await _complete(llm, messages, [tool], **unmetered)
-            except BaseException as exc:  # its attempts still cost tokens
-                charge(ctx, "review", exc, ctx.budget, agent=name, llm=llm)
-                raise
-            charge(ctx, "review", reply, ctx.budget, agent=name, llm=llm)
-            try:
-                found, bad = _llm_answers(_llm_payload(reply), questions)
-            except (ValueError, TypeError) as exc:
-                found, bad = {}, [f"the answer is not valid JSON: {exc}"]
-            if not bad:
-                return found
-            problems.extend(scrub(p) for p in bad)
-            if repair < MAX_LLM_REPAIRS:
-                messages = [
-                    *messages[:2],
-                    {
-                        "role": "user",
-                        "content": "Your previous answer was rejected: "
-                        + "; ".join(bad)
-                        + ". Answer again with the answer tool.",
-                    },
-                ]
+            finish=Finish(_Answers, lambda out, trace: [], validate, tool["parameters"]),
+            finish_name="answer",
+            repairs=MAX_LLM_REPAIRS,
+        )
     except (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached):
         raise  # an outage or a spent budget stops the stage; it does not pick the safe option
-    except Exception as exc:  # noqa: BLE001 - a provider failure falls through to the safe option
+    except Exception as exc:  # noqa: BLE001 - a broken client falls through to the safe option
         problems.append(scrub(f"llm decision failed: {type(exc).__name__}: {exc}"))
-    return None
+        return None
+    for rejected in result.trace.rejections:
+        problems.extend(rejected)
+    if result.output is None:
+        if result.stopped == "error":
+            problems.append(scrub(f"llm decision failed: {result.reason}"))
+        return None
+    found, _ = _llm_answers(result.output.model_dump(), questions)
+    return found
 
 
 # -- the primitive ----------------------------------------------------------------------------

@@ -22,7 +22,8 @@ LOG_SUFFIX = ".log.jsonl"
 
 
 def safe_key(key: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]", "_", key)
+    # ``~`` stays: it marks a repeat (``claim``), so ``a~1`` never shares a file with ``a_1``.
+    return re.sub(r"[^A-Za-z0-9_.~-]", "_", key)
 
 
 def log_name(key: str) -> str:
@@ -110,6 +111,14 @@ class MemoryLogStore:
             self.logs.setdefault(key, []).append(json.loads(json.dumps(record, default=str)))
 
 
+def claim(seen: dict[str, int], lock: threading.Lock, key: str) -> str:
+    """``key`` the first time, then ``key~1``, ``key~2``: one log per call made under a key."""
+    with lock:
+        n = seen.get(key, 0)
+        seen[key] = n + 1
+    return key if n == 0 else f"{key}~{n}"
+
+
 class AgentHost(Protocol):
     """What ``run_agent`` uses from its caller. ``RunContext`` provides all of it.
 
@@ -130,6 +139,10 @@ class AgentHost(Protocol):
     def checkpoint(self) -> None: ...
 
     def agent_logs(self) -> AgentLogStore | None: ...
+
+    def claim_key(self, key: str) -> str:
+        """Optional: the log key of the next call named ``key`` (repeats get ``key~n``)."""
+        ...
 
 
 class StandaloneHost:
@@ -159,6 +172,12 @@ class StandaloneHost:
         self._logs = logs
         self._emit = emit
         self._checkpoint = checkpoint
+        self._keys: dict[str, int] = {}
+        self._keys_lock = threading.Lock()
+
+    def claim_key(self, key: str) -> str:
+        """The log key of the next agent or call named ``key`` on this host."""
+        return claim(self._keys, self._keys_lock, key)
 
     def llm_tools(self, role: str) -> Any:
         return self._llm

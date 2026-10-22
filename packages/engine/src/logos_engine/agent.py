@@ -14,6 +14,10 @@ call and context decision is a record, and the state (messages, trace, counters)
 applying records. A rerun folds the log and goes on where the last run stopped: no finished model
 call or tool call runs twice, and an accepted answer is returned without a model call. The same
 log is the agent's transcript and the input of trajectory evals (``logos_eval.trajectory``).
+
+``run_call`` is the same loop with no tools: one structured answer, checked by code and repaired
+at most ``repairs`` times. A step makes every model call through one of the two, so plain calls
+get the same log, budget, replay after a pause and metrics as agents.
 """
 
 from __future__ import annotations
@@ -66,6 +70,7 @@ _UNKNOWN_OUTCOME = (
 Stopped = Literal["finished", "turns", "tokens", "error", "rejected", "no_progress"]
 Resume = Literal["auto", "finished", "never"]
 _SUSPENDING = (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached)
+_REQUEST_OPTIONS = ("response_format", "temperature", "max_tokens")  # they change the request
 
 
 # -- the LLM protocol -------------------------------------------------------------------------
@@ -175,6 +180,9 @@ class Call:
 class Trace:
     calls: list[Call] = field(default_factory=list)
     _seen: dict[str, set[str]] = field(default_factory=dict)
+    #: The problems of each rejected answer, in order: a check that is more lenient on the last
+    #: try reads how many tries are gone here, so it keeps no state of its own.
+    rejections: list[list[str]] = field(default_factory=list)
 
     def seen(self, key: str) -> set[str]:
         """Values that tools recorded under ``key`` with ``observe``."""
@@ -188,11 +196,13 @@ class Trace:
         return {
             "calls": [asdict(c) for c in self.calls],
             "seen": {k: sorted(v) for k, v in self._seen.items()},
+            "rejections": [list(p) for p in self.rejections],
         }
 
     def restore(self, data: dict[str, Any]) -> None:
         self.calls = [Call(**c) for c in data["calls"]]
         self._seen = {k: set(v) for k, v in data["seen"].items()}
+        self.rejections = [list(p) for p in data.get("rejections", [])]
 
 
 class _Observed:
@@ -236,6 +246,9 @@ class Finish[T: BaseModel]:
     ) = None
     #: A raw JSON schema sent instead of ``schema``'s own.
     parameters: dict[str, Any] | None = None
+    #: The answer is the reply's text, read by this parser (e.g. ``json_object``), and no finish
+    #: tool is sent: for a model asked to reply with JSON. Only for an agent with no tools.
+    from_text: Callable[[str], dict[str, Any]] | None = None
 
 
 @dataclass
@@ -246,6 +259,9 @@ class AgentResult[T: BaseModel]:
     problems: list[str] = field(default_factory=list)  # why it did not finish, or last rejection
     reason: str = ""  # one readable line: why it stopped
     metrics: dict[str, Any] = field(default_factory=dict)
+    #: The provider error of ``stopped="error"`` (live runs only): a caller re-raises it to keep
+    #: its type, e.g. for its failure codes.
+    error: BaseException | None = field(default=None, repr=False)
 
 
 class AgentObserver:
@@ -387,6 +403,34 @@ def _parse(arguments: str | dict[str, Any]) -> dict[str, Any]:
     if not isinstance(args, dict):
         raise ValueError("tool arguments must be a JSON object")
     return args
+
+
+def json_object(text: str) -> dict[str, Any]:
+    """The JSON object a reply holds (a ``Finish.from_text`` parser): the whole text, else the
+    text in a code fence, else the first object in it. Raises ``ValueError``."""
+    body = text.strip()
+    if body.startswith("```"):
+        body = body.split("\n", 1)[1] if "\n" in body else ""
+        body = body.rsplit("```", 1)[0].strip()
+    try:
+        found = json.loads(body)
+    except ValueError:
+        start = body.find("{")
+        if start < 0:
+            raise ValueError("the reply holds no JSON object") from None
+        found, _ = json.JSONDecoder().raw_decode(body, start)
+    if not isinstance(found, dict):
+        raise ValueError("the reply is not a JSON object")
+    return found
+
+
+def _rejected_text(problems: list[str]) -> str:
+    """What a model that answers in text is told when its answer is rejected."""
+    return (
+        "Your previous reply was rejected for these reasons:\n- "
+        + "\n- ".join(problems[:12])
+        + "\nReply again with the corrected JSON object only."
+    )
 
 
 def _accepts(fn: Any, keyword: str) -> bool:
@@ -549,9 +593,12 @@ def inputs_digest(
     finish_name: str,
     limits: AgentLimits,
     context: ContextPolicy,
+    request: dict[str, Any] | None = None,
+    text_answer: bool = False,
 ) -> str:
-    """What makes two runs the same task: a log is resumed only for the same digest."""
-    body = {
+    """What makes two runs the same task: a log is resumed only for the same digest.
+    ``request`` holds the call options that change what the model is sent."""
+    body: dict[str, Any] = {
         "system": system,
         "task": task,
         "role": role,
@@ -561,6 +608,10 @@ def inputs_digest(
         "max_result_chars": limits.max_result_chars,
         "context": asdict(context),
     }
+    if request:
+        body["request"] = request
+    if text_answer:
+        body["answer"] = "text"
     text = json.dumps(body, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -679,9 +730,10 @@ class _State:
 class _Fold:
     """Applies records to a ``_State``: the only way the state changes, live or on resume."""
 
-    def __init__(self, state: _State, finish_name: str):
+    def __init__(self, state: _State, finish_name: str, text_answer: bool = False):
         self.s = state
         self.finish_name = finish_name
+        self.text_answer = text_answer  # the reply's text is the answer (``Finish.from_text``)
 
     def apply(self, record: dict[str, Any]) -> None:
         handler = getattr(self, "_" + record["op"], None)
@@ -714,6 +766,8 @@ class _Fold:
             s.metrics["truncated_replies"] += 1
         over = bool(record.get("over"))
         calls = [c for c in reply.tool_calls if not over or c.name == self.finish_name]
+        if self.text_answer:
+            calls = [ToolCall(f"answer-{record['turn']}", self.finish_name, reply.content)]
         s.open = _Turn(record["turn"], reply, calls, over, record.get("projected_prompt"))
         if not calls and not over:
             s.messages.append(
@@ -750,6 +804,10 @@ class _Fold:
             s.rejections += 1
             s.same_rejections = s.same_rejections + 1 if problems == s.last_problems else 1
             s.last_problems = problems
+            s.trace.rejections.append(problems)
+            if self.text_answer:  # no tool call to answer: the problems go back as a user turn
+                s.messages.append({"role": "user", "content": record["content"]})
+                return
         else:
             turn.ran += 1
             s.metrics["tool_calls"] += 1
@@ -807,11 +865,15 @@ class _Agent[T: BaseModel]:
         llm: Any,
         call_options: dict[str, Any] | None,
         restore: Callable[[Trace], None] | None,
+        kind: Literal["agent", "call"] = "agent",
     ):
-        self.host, self.name, self.role = host, name, role
+        self.host, self.name, self.role, self.kind = host, name, role, kind
         self.finish, self.limits, self.finish_name = finish, limits, finish_name
         self.max_rejections, self.watch, self.ask_user = max_rejections, observer, ask_user
         self.context, self.resume_mode = context, resume
+        self.text_answer = finish.from_text is not None
+        if self.text_answer and (tools or ask_user or context.clear_over is not None):
+            raise SpecError(f"agent {name}: an answer read from the reply's text takes no tools")
         if ask_user:
             tools = [*tools, _ask_tool()]
             system = system + "\n\n" + ASK_USER_PROMPT
@@ -822,16 +884,21 @@ class _Agent[T: BaseModel]:
             raise SpecError(f"agent {name}: tool names must be unique and not {finish_name!r}")
         self.llm = llm if llm is not None else host.llm_tools(role)  # SpecError: no tool calls
         self.tools = [_schema(t.name, t.description, t.args, t.parameters) for t in tools]
-        self.tools.append(
-            _schema(
-                finish_name,
-                "End the task with your final answer. Problems with it are returned; fix and "
-                f"call {finish_name} again.",
-                finish.schema,
-                finish.parameters,
+        if not self.text_answer:
+            self.tools.append(
+                _schema(
+                    finish_name,
+                    "End the task with your final answer. Problems with it are returned; fix and "
+                    f"call {finish_name} again.",
+                    finish.schema,
+                    finish.parameters,
+                )
             )
-        )
         self.system, self.task = system, task
+        options = dict(call_options or {})
+        if _accepts(self.llm.complete, "metered"):
+            options["metered"] = False
+        self.options = {k: v for k, v in options.items() if _accepts(self.llm.complete, k)}
         self.digest = inputs_digest(
             system=system,
             task=task,
@@ -840,19 +907,23 @@ class _Agent[T: BaseModel]:
             finish_name=finish_name,
             limits=limits,
             context=context,
+            request={k: self.options[k] for k in _REQUEST_OPTIONS if k in self.options},
+            text_answer=self.text_answer,
         )
-        self.key = key or f"{name}-{self.digest[:12]}"
+        # A second call with the same key in one step run gets its own log: a rerun of the step
+        # makes its calls in the same order, so each finds its own log again.
+        claim = getattr(host, "claim_key", None)
+        base = key or f"{name}-{self.digest[:12]}"
+        self.key = claim(base) if callable(claim) else base
         logs = host.agent_logs() if callable(getattr(host, "agent_logs", None)) else None
         self.logs: AgentLogStore = logs if logs is not None else MemoryLogStore()
-        self.reply_cap = _cap(self.llm)
-        options = dict(call_options or {})
-        if _accepts(self.llm.complete, "metered"):
-            options["metered"] = False
-        self.options = {k: v for k, v in options.items() if _accepts(self.llm.complete, k)}
+        sent_cap = self.options.get("max_tokens")
+        self.reply_cap = sent_cap if isinstance(sent_cap, int) else _cap(self.llm)
         self.can_choose = _accepts(self.llm.complete, "tool_choice")
         self.restore = restore
         self.state = _State(messages=self._opening())
-        self.fold = _Fold(self.state, finish_name)
+        self.fold = _Fold(self.state, finish_name, self.text_answer)
+        self.error: BaseException | None = None  # the provider error that ended the run
         self.deferred: RunInterrupted | None = None
         self.output: T | None = None  # the answer accepted live
         self.resumed = self.replayed = False
@@ -911,6 +982,7 @@ class _Agent[T: BaseModel]:
             "op": "invoke_agent",
             "v": LOG_VERSION,
             "agent": self.name,
+            "kind": self.kind,
             "key": self.key,
             "role": self.role,
             "inputs_sha": self.digest,
@@ -929,7 +1001,10 @@ class _Agent[T: BaseModel]:
     # -- safe points --------------------------------------------------------------------------
 
     def _note(self, kind: str, payload: dict[str, Any], summary: str) -> None:
-        """An activity of this agent; a pause raised by it waits for the next safe point."""
+        """An activity of this agent; a pause raised by it waits for the next safe point. A plain
+        call emits none: its log holds the same."""
+        if self.kind == "call":
+            return
         found = _emit_quietly(self.host, f"{self.host.engine_key}.{kind}", payload, summary)
         self.deferred = self.deferred or found
 
@@ -973,7 +1048,8 @@ class _Agent[T: BaseModel]:
         send_tools = self.tools
         messages = s.messages
         choice: Any = None
-        final = rules.needs_final_turn(
+        # With no tool but the answer there is nothing to stop using on a last turn.
+        final = bool(self.by_name) and rules.needs_final_turn(
             used=0,
             messages=messages,
             reply_cap=self.reply_cap,
@@ -1006,6 +1082,7 @@ class _Agent[T: BaseModel]:
         except Exception as exc:  # noqa: BLE001 - a provider failure ends the agent, not the run
             self._charge_failure(turn, exc, budget)
             self.stopped, self.reason = "error", scrub(f"model call failed: {exc}")
+            self.error = exc
             raise _Stop from exc
         charged = charge(self.host, self.role, reply, budget, agent=self.name, llm=self.llm)
         usage = reply.usage
@@ -1075,7 +1152,11 @@ class _Agent[T: BaseModel]:
         else:
             try:
                 try:
-                    args = _parse(call.arguments)
+                    if self.text_answer:
+                        assert self.finish.from_text is not None
+                        args = self.finish.from_text(str(call.arguments))
+                    else:
+                        args = _parse(call.arguments)
                 except ValueError as exc:
                     if turn.reply.finish_reason == "length":
                         raise _CutReply(_CUT) from exc
@@ -1135,7 +1216,13 @@ class _Agent[T: BaseModel]:
                 result, ok = {"error": scrub(f"{type(exc).__name__}: {exc}")}, False
             if isinstance(result, dict) and "error" in result:
                 ok = False
-        text = self.watch.tool_result_text(call, result)
+        if call.name == self.finish_name and not record.get("accepted"):
+            # An answer that does not parse is a rejection with that problem.
+            record.setdefault("problems", [str(result.get("error", "no answer"))])
+        if self.text_answer and call.name == self.finish_name and not record.get("accepted"):
+            text = _rejected_text(record["problems"])
+        else:
+            text = self.watch.tool_result_text(call, result)
         if text is None:
             text = result if isinstance(result, str) else _dumps(result)
         record.update(
@@ -1233,7 +1320,7 @@ class _Agent[T: BaseModel]:
             return self._result(None)
         if how == "fresh":
             self.state = _State(messages=self._opening())
-            self.fold = _Fold(self.state, self.finish_name)
+            self.fold = _Fold(self.state, self.finish_name, self.text_answer)
             self._write(self._invoke_record(), apply=False)
         else:
             self.resumed = True
@@ -1360,6 +1447,7 @@ class _Agent[T: BaseModel]:
             problems,
             self.reason,
             self._metrics(),
+            self.error,
         )
 
 
@@ -1437,9 +1525,72 @@ async def run_agent[T: BaseModel](
     return await agent.run()
 
 
-def run_agent_blocking(ctx: Any, *args: Any, **kwargs: Any) -> AgentResult[Any]:
-    """``run_agent`` for sync steps (run in a worker thread); never call it from async code.
-    A host without a run's event loop (``StandaloneHost``) runs it with ``asyncio.run``."""
+async def run_call[T: BaseModel](
+    ctx: Any,
+    name: str,
+    *,
+    role: Literal["stage", "review"] | str,
+    system: str,
+    task: str | dict[str, Any],
+    finish: Finish[T],
+    repairs: int = 2,
+    max_tokens: int = AgentLimits.max_tokens,
+    max_attempts: int | None = None,
+    finish_name: str = FINISH_TOOL,
+    resume: Resume = "auto",
+    key: str | None = None,
+    llm: Any = None,
+    call_options: dict[str, Any] | None = None,
+) -> AgentResult[T]:
+    """One structured answer: ``run_agent`` with no tools, so a plain call gets the same log,
+    budget, replay and metrics as an agent.
+
+    The model answers by calling ``finish_name``; with ``finish.from_text`` it answers in its
+    reply's text instead (sent with a JSON response format, unless ``call_options`` sets
+    ``response_format``). A rejected answer goes back to the model with its problems, at most
+    ``repairs`` times; ``Trace.rejections`` tells a check how many tries are gone. Returns like
+    ``run_agent`` and raises what it raises; ``AgentResult.error`` holds a provider error.
+    ``max_tokens`` caps the tokens of all tries, ``max_attempts`` the provider attempts.
+    A call emits no activity: its log is its record."""
+    options = dict(call_options or {})
+    if finish.from_text is not None:
+        options.setdefault("response_format", {"type": "json_object"})
+    agent = _Agent(
+        ctx,
+        name,
+        role=role,
+        system=system,
+        task=task if isinstance(task, str) else _dumps(task),
+        tools=[],
+        finish=finish,
+        limits=AgentLimits(max_turns=repairs + 1, max_tokens=max_tokens, max_attempts=max_attempts),
+        finish_name=finish_name,
+        max_rejections=repairs + 1,
+        observer=AgentObserver(),
+        ask_user=False,
+        context=ContextPolicy(),
+        resume=resume,
+        key=key,
+        llm=llm,
+        call_options=options,
+        restore=None,
+        kind="call",
+    )
+    return await agent.run()
+
+
+def _blocking(ctx: Any, call: Awaitable[AgentResult[Any]]) -> AgentResult[Any]:
+    """Run ``call`` from a sync step (a worker thread); never from async code. A host without a
+    run's event loop (``StandaloneHost``) runs it with ``asyncio.run``."""
     blocking = getattr(ctx, "_blocking", None)
-    call = run_agent(ctx, *args, **kwargs)
-    return blocking(call) if blocking is not None else asyncio.run(call)
+    return blocking(call) if blocking is not None else asyncio.run(call)  # type: ignore[arg-type]
+
+
+def run_agent_blocking(ctx: Any, *args: Any, **kwargs: Any) -> AgentResult[Any]:
+    """``run_agent`` for sync steps (run in a worker thread); never call it from async code."""
+    return _blocking(ctx, run_agent(ctx, *args, **kwargs))
+
+
+def run_call_blocking(ctx: Any, *args: Any, **kwargs: Any) -> AgentResult[Any]:
+    """``run_call`` for sync steps (run in a worker thread); never call it from async code."""
+    return _blocking(ctx, run_call(ctx, *args, **kwargs))

@@ -20,14 +20,18 @@ from logos_engine.host import read_lines
 
 
 def read_segments(root: Path) -> list[tuple[str, list[dict[str, Any]]]]:
-    """(agent name, records) per run. A torn or non-object line is skipped."""
+    """(agent name, records) per run; a plain call (``run_call``) is named ``call:<name>``.
+    A torn or non-object line is skipped."""
     segments: list[tuple[str, list[dict[str, Any]]]] = []
     for path in sorted(root.rglob("agent-*.log.jsonl")):
         current: list[dict[str, Any]] | None = None
         for record in read_lines(path.read_text(encoding="utf-8", errors="replace")):
             if record.get("op") == "invoke_agent":
                 current = [record]
-                segments.append((str(record.get("agent", path.stem)), current))
+                name = str(record.get("agent", path.stem))
+                if record.get("kind") == "call":
+                    name = f"call:{name}"
+                segments.append((name, current))
             elif current is not None:
                 current.append(record)
     return segments

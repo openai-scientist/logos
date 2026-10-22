@@ -14,9 +14,12 @@ from .agent import (
     Trace,
     Usage,
     charge,
+    json_object,
     observe,
     run_agent,
     run_agent_blocking,
+    run_call,
+    run_call_blocking,
 )
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
@@ -85,6 +88,9 @@ __all__ = [
     "observe",
     "run_agent",
     "run_agent_blocking",
+    "run_call",
+    "run_call_blocking",
+    "json_object",
     "REVIEW_FINDINGS_FILE",
     "REVISION_DIFF_FILE",
     "REVISION_RESPONSE_FILE",
