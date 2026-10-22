@@ -299,6 +299,9 @@ class Workspace:
         if missing:
             raise StepError("MISSING_INPUT", f"missing upstream artifacts: {', '.join(missing)}")
         sctx = self.stage_context(stage, feedback)
+        # Said before the model is called: a stage that shows its result in one piece is not
+        # silent until then.
+        await sctx.progress("started")
         settings = self.ctx.settings
         attempts = 1 + settings.stage_max_retries
         warnings: list[str] = []
