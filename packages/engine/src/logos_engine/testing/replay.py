@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..agent import Reply, _reply_of, request_digest
+from ..host import read_lines
 from ..llm import reply_from_body
 from ..spec import SpecError
 
@@ -95,8 +96,7 @@ class TranscriptLLM:
 
     @classmethod
     def from_file(cls, path: Path, *, strict: bool = True) -> TranscriptLLM:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
-        return cls([json.loads(line) for line in lines if line.strip()], strict=strict)
+        return cls(read_lines(Path(path).read_text(encoding="utf-8")), strict=strict)
 
     def complete(self, messages: list[dict], tools: list[dict], **kwargs: Any) -> Reply:
         assert self._next < len(self._chats), "transcript exhausted: more calls than logged"

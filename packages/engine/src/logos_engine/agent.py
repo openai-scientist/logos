@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from . import loop_rules as rules
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
@@ -50,7 +50,7 @@ ASK_USER_PROMPT = (
     "is right. Never ask what the inputs already answer."
 )
 DEFAULT_MAX_TOKENS = 8192  # charged for a call whose provider reports no usage and sets no cap
-LOG_VERSION = 1
+LOG_VERSION = 2
 NO_PROGRESS_STREAK = 3  # identical rejections, or turns of only repeated calls, before stopping
 _SUMMARY_CHARS = 200
 _PLAIN_TEXT = (
@@ -163,6 +163,9 @@ class Call:
     args: dict[str, Any]
     result_summary: str
     ok: bool
+    #: What the call recorded with ``observe``, in order: a ``restore`` hook rebuilds tool state
+    #: from it.
+    observed: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -432,6 +435,11 @@ async def _finish[T: BaseModel](
     return output, {"accepted": True}
 
 
+def _dump_output(output: Any) -> Any:
+    """An accepted output as JSON; a replay validates it again with the finish schema."""
+    return TypeAdapter(type(output)).dump_python(output, mode="json")
+
+
 def _cap(llm: Any) -> int:
     """The reply limit a call sends: what the client says it sends (``reply_cap``), else its
     configured ``max_tokens``."""
@@ -640,7 +648,7 @@ class _State:
     last_problems: list[str] = field(default_factory=list)
     repeat_streak: int = 0
     asks: int | None = None  # the host's ask count after the last logged ask
-    accepted: dict[str, Any] | None = None  # the accepted finish arguments
+    accepted: Any = None  # the accepted output as logged (JSON); None until one is accepted
     open: _Turn | None = None
     memo: dict[str, str] = field(default_factory=dict)  # call key -> result ref
     results: dict[str, tuple[str, str, int]] = field(
@@ -720,14 +728,17 @@ class _Fold:
         assert turn is not None and turn.number == record["turn"], "a tool record needs its turn"
         name, ok, ref = record["tool"], record["ok"], _ref(record["turn"], record["index"])
         args = record.get("args") or {}
-        s.trace.calls.append(Call(record["turn"], name, args, record.get("summary", ""), ok))
-        for key, values in (record.get("observed") or {}).items():
+        observed = dict(record.get("observed") or {})
+        s.trace.calls.append(
+            Call(record["turn"], name, args, record.get("summary", ""), ok, observed)
+        )
+        for key, values in observed.items():
             s.trace._observe(key, values)
         turn.done = record["index"] + 1
         turn.result_chars += record.get("chars", 0)
         if name == self.finish_name:
             if record.get("accepted"):
-                s.accepted = args
+                s.accepted = record.get("output")
                 return  # an accepted answer ends the agent: no tool message
             problems = list(record.get("problems") or [])
             s.rejections += 1
@@ -781,7 +792,6 @@ class _Agent[T: BaseModel]:
         finish: Finish[T],
         limits: AgentLimits,
         finish_name: str,
-        budget: TokenBudget | None,
         max_rejections: int | None,
         observer: AgentObserver,
         ask_user: bool,
@@ -790,6 +800,7 @@ class _Agent[T: BaseModel]:
         key: str | None,
         llm: Any,
         call_options: dict[str, Any] | None,
+        restore: Callable[[Trace], None] | None,
     ):
         self.host, self.name, self.role = host, name, role
         self.finish, self.limits, self.finish_name = finish, limits, finish_name
@@ -833,11 +844,11 @@ class _Agent[T: BaseModel]:
             options["metered"] = False
         self.options = {k: v for k, v in options.items() if _accepts(self.llm.complete, k)}
         self.can_choose = _accepts(self.llm.complete, "tool_choice")
-        self.caller_budget = budget
+        self.restore = restore
         self.state = _State(messages=self._opening())
         self.fold = _Fold(self.state, finish_name)
         self.deferred: RunInterrupted | None = None
-        self.output: T | None = None  # the answer accepted live (a resume checks it again)
+        self.output: T | None = None  # the answer accepted live
         self.resumed = self.replayed = False
         self.started = time.monotonic()
         self.stopped: Stopped = "turns"
@@ -857,27 +868,37 @@ class _Agent[T: BaseModel]:
         """The records of the last run of this key with the same inputs, else None."""
         records = self.logs.read(self.key)
         starts = [i for i, r in enumerate(records) if r.get("op") == "invoke_agent"]
-        if not starts or records[starts[-1]].get("inputs_sha") != self.digest:
+        if not starts:
             return None
+        first = records[starts[-1]]
+        if first.get("v") != LOG_VERSION or first.get("inputs_sha") != self.digest:
+            return None  # other inputs, or a log this code cannot read: start over
         return records[starts[-1] :]
 
     def _restore(self) -> str:
         """Fold the last run into the state. Returns how to go on: ``fresh``, ``replay`` (an
-        accepted answer is logged) or ``continue``."""
+        accepted answer is logged), ``stopped`` (the run ended at a limit that is still the same:
+        the same inputs end the same way, with no new spending) or ``continue``."""
         segment = None if self.resume_mode == "never" else self._segment()
         if segment is None:
             return "fresh"
-        last = segment[-1]["op"]
-        if last == "abort" or (last == "done" and segment[-1].get("stopped") != "finished"):
-            return "fresh"
-        if self.resume_mode == "finished" and last != "done":
+        end = segment[-1]
+        if end["op"] == "abort" or (end["op"] == "done" and end.get("stopped") == "error"):
+            return "fresh"  # a bug or a failed model call: try again
+        if self.resume_mode == "finished" and end["op"] != "done":
             return "fresh"
         for record in segment[1:]:
             self.fold.apply(record)
         if self.ask_user:
             asked = self.state.asks
             self.host.asks_used = segment[0].get("asks_used", 0) if asked is None else asked
-        return "replay" if self.state.accepted is not None else "continue"
+        if self.state.accepted is not None:
+            return "replay"
+        limits = [r["limits"] for r in segment if r["op"] in ("invoke_agent", "resume")]
+        if end["op"] == "done" and limits[-1] == asdict(self.limits):
+            self.stopped, self.reason = end["stopped"], end.get("reason", "")
+            return "stopped"
+        return "continue"  # a suspended run, or a stopped one given new limits
 
     def _invoke_record(self) -> dict[str, Any]:
         record: dict[str, Any] = {
@@ -976,7 +997,6 @@ class _Agent[T: BaseModel]:
             self.stopped, self.reason = "error", scrub(f"model call failed: {exc}")
             raise _Stop from exc
         charged = charge(self.host, self.role, reply, budget, agent=self.name, llm=self.llm)
-        self.watch.after_reply(turn, reply, self.llm)
         usage = reply.usage
         self._write(
             {
@@ -1002,6 +1022,7 @@ class _Agent[T: BaseModel]:
                 "latency_ms": round((time.monotonic() - started) * 1000),
             }
         )
+        self.watch.after_reply(turn, reply, self.llm)  # after the record: a raise loses nothing
 
     def _charge_failure(self, turn: int, exc: BaseException, budget: TokenBudget) -> None:
         charged = charge(self.host, self.role, exc, budget, agent=self.name, llm=self.llm)
@@ -1051,6 +1072,8 @@ class _Agent[T: BaseModel]:
                     output, result = await _finish(self.finish, args, s.trace)
                     self.output = output
                     record["accepted"] = output is not None
+                    if output is not None:
+                        record["output"] = _dump_output(output)
                     if output is None:
                         ok = False
                         record["problems"] = result["problems"]
@@ -1174,22 +1197,24 @@ class _Agent[T: BaseModel]:
             return True
         return False
 
-    async def _accept(self) -> T | None:
-        """The logged accepted answer, checked again on the restored trace."""
-        output, _ = await _finish(self.finish, self.state.accepted or {}, self.state.trace)
-        return output
+    def _logged_output(self) -> T:
+        """The logged accepted answer. Its check is not run again: a check may keep state or
+        write events, and it accepted this answer when the answer was given."""
+        return TypeAdapter(self.finish.schema).validate_python(self.state.accepted)
 
     # -- the run ------------------------------------------------------------------------------
 
     async def run(self) -> AgentResult[T]:
         how = self._restore()
+        if how != "fresh" and self.restore is not None:
+            self.restore(self.state.trace)
         if how == "replay":
-            output = await self._accept()
-            if output is not None:
-                self.replayed = True
-                self.stopped, self.reason = "finished", "accepted (replayed from the log)"
-                return self._result(output)
-            how = "fresh"  # the check changed its mind: start over
+            self.replayed = True
+            self.stopped, self.reason = "finished", "accepted (replayed from the log)"
+            return self._result(self._logged_output())
+        if how == "stopped":
+            self.replayed = True
+            return self._result(None)
         if how == "fresh":
             self.state = _State(messages=self._opening())
             self.fold = _Fold(self.state, self.finish_name)
@@ -1200,14 +1225,13 @@ class _Agent[T: BaseModel]:
             self._write(
                 {
                     "op": "resume",
+                    "limits": asdict(self.limits),
                     "from_turn": self.state.turn,
                     "pending": None if pending is None else len(pending.calls) - pending.done,
                 },
                 apply=False,
             )
-        budget = self.caller_budget or self.host.budget.child(
-            self.name, self.limits.max_tokens, used=self.state.tokens
-        )
+        budget = self.host.budget.child(self.name, self.limits.max_tokens, used=self.state.tokens)
         token = _current.set(self.state.trace)
         try:
             output = await self._loop(budget)
@@ -1217,6 +1241,9 @@ class _Agent[T: BaseModel]:
             self._write({"op": "suspend", "reason": type(exc).__name__}, apply=False)
             raise
         except BaseException as exc:
+            if not isinstance(exc, Exception):  # cancelled or shut down: the work is resumable
+                self._write({"op": "suspend", "reason": type(exc).__name__}, apply=False)
+                raise
             self._write(
                 {"op": "abort", "error": scrub(f"{type(exc).__name__}: {exc}")}, apply=False
             )
@@ -1253,12 +1280,8 @@ class _Agent[T: BaseModel]:
                 return None
 
     async def _accepted_or_none(self) -> T | None:
-        output = self.output if self.output is not None else await self._accept()
-        if output is None:  # the check is not deterministic: it rejected what it accepted
-            self.stopped, self.reason = "error", "the accepted answer failed its check again"
-            return None
         self.stopped, self.reason = "finished", "accepted"
-        return output
+        return self.output if self.output is not None else self._logged_output()
 
     def _metrics(self) -> dict[str, Any]:
         s = self.state
@@ -1338,7 +1361,6 @@ async def run_agent[T: BaseModel](
     finish: Finish[T],
     limits: AgentLimits = AgentLimits(),  # noqa: B008 - frozen
     finish_name: str = FINISH_TOOL,
-    budget: TokenBudget | None = None,
     max_rejections: int | None = None,
     observer: AgentObserver | None = None,
     ask_user: bool = False,
@@ -1347,22 +1369,25 @@ async def run_agent[T: BaseModel](
     key: str | None = None,
     llm: Any = None,
     call_options: dict[str, Any] | None = None,
+    restore: Callable[[Trace], None] | None = None,
 ) -> AgentResult[T]:
     """Run the loop. Never raises for limits or errors; see ``AgentResult.stopped`` and
     ``reason``. A pause, a provider outage and a spent stage budget propagate; the log keeps the
     work, so a rerun of the step continues it.
 
     ``ctx`` is the host (``RunContext``, or ``host.StandaloneHost``). ``finish_name`` names the
-    terminal tool. ``budget`` is the agent's token budget; without one the agent gets a child of
-    ``ctx.budget`` capped at ``limits.max_tokens`` that counts what the logged run already spent.
+    terminal tool. The agent's token budget is a child of ``ctx.budget`` capped at
+    ``limits.max_tokens`` that counts what the logged run already spent.
     ``limits.max_turns`` counts every turn of the task, resumed turns included. After
     ``max_rejections`` rejected finish calls the loop stops with ``stopped="rejected"``; three
     identical rejections in a row, or three turns of only repeated calls, stop it with
     ``"no_progress"``.
 
-    ``resume``: ``"auto"`` continues a logged run of the same inputs and returns a logged
-    accepted answer without a model call; ``"finished"`` only returns a logged accepted answer
-    (for tools whose state the trace does not hold); ``"never"`` always starts over. ``key``
+    ``resume``: ``"auto"`` continues a logged run of the same inputs, and returns a logged
+    accepted answer, or the stop of a run that ended at a limit, without a model call;
+    ``"finished"`` only returns logged ends; ``"never"`` always starts over. A run that failed
+    (a model call error or a bug) starts over. ``restore(trace)`` runs before anything else when
+    a log was folded: a tool set rebuilds its in-process state from ``Call.observed``. ``key``
     names the log (default: ``name`` plus a hash of the inputs). ``llm`` replaces
     ``ctx.llm_tools(role)``; ``call_options`` go with every call the client accepts them for.
 
@@ -1378,7 +1403,6 @@ async def run_agent[T: BaseModel](
         finish=finish,
         limits=limits,
         finish_name=finish_name,
-        budget=budget,
         max_rejections=max_rejections,
         observer=observer or AgentObserver(),
         ask_user=ask_user,
@@ -1387,6 +1411,7 @@ async def run_agent[T: BaseModel](
         key=key,
         llm=llm,
         call_options=call_options,
+        restore=restore,
     )
     return await agent.run()
 

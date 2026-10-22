@@ -1,6 +1,7 @@
 """The agent's log: one append-only record per model call, tool call and decision. A rerun folds
 it and goes on exactly where the last run stopped; the stop rules and the metrics read it too."""
 
+import asyncio
 import json
 
 import pytest
@@ -21,7 +22,16 @@ from agent_support import (
     step,
 )
 
-from logos_engine import AgentLimits, Finish, Reply, Tool, UsageMeter, observe, run_agent_blocking
+from logos_engine import (
+    AgentLimits,
+    AgentObserver,
+    Finish,
+    Reply,
+    Tool,
+    UsageMeter,
+    observe,
+    run_agent_blocking,
+)
 from logos_engine import loop_rules as rules
 from logos_engine.agent import ToolCall, Usage
 from logos_engine.budget import StageCapReached, TokenBudget
@@ -125,6 +135,18 @@ async def test_a_torn_last_line_is_dropped_and_only_that_call_runs_again(tmp_pat
     assert result.stopped == "finished" and result.metrics["resumed"] is True
     assert rest.calls == 1  # the model call of turn 3 was logged; only turn 4 is new
     assert ran == ["x0", "x1", "x2", "x2"]  # the tool call without a record ran once more
+    assert store.read("a")[-1]["op"] == "done"  # records after the cut line are read
+    again = ScriptLLM([])
+    host.llm = again
+    assert (await go(host, tools=tools)).metrics["replayed"] is True and again.calls == 0
+
+
+def test_a_record_with_a_unicode_line_separator_is_one_line(tmp_path):
+    store = DirectoryLogStore(tmp_path)
+    records = [{"op": "a"}, {"op": "b", "text": "one two three"}, {"op": "c"}]
+    for record in records:
+        store.append("k", record)
+    assert store.read("k") == records
 
 
 @pytest.mark.parametrize(("mutates", "times"), [(True, 1), (False, 2)])
@@ -217,18 +239,31 @@ async def test_resume_finished_replays_an_accepted_answer_but_does_not_continue_
     assert ops(suspended).count("invoke_agent") == 2
 
 
-async def test_a_logged_answer_that_the_validator_now_rejects_runs_fresh():
+async def test_a_logged_answer_replays_without_running_its_check_again():
+    checks: list[str] = []
+
+    def check(out: Out, trace) -> list[str]:  # a check with state: it accepts the 2nd try
+        checks.append(out.answer)
+        return [] if len(checks) > 1 else ["try again"]
+
+    logs = MemoryLogStore()
+    finish = Finish(Out, check)
+    first = await go(Host(ScriptLLM([accept("a"), accept("a")]), logs), finish=finish)
+    assert first.stopped == "finished" and checks == ["a", "a"]
+
+    none = ScriptLLM([])
+    replay = await go(Host(none, logs), finish=Finish(Out, check))
+    assert replay.output == Out(answer="a") and replay.metrics["replayed"] is True
+    assert none.calls == 0 and checks == ["a", "a"]  # the check did not run again
+
+
+async def test_a_log_of_another_version_is_not_folded():
     logs = MemoryLogStore()
     await go(Host(ScriptLLM([accept("old")]), logs))
-
-    stricter = Finish(
-        Out, lambda out, trace: ["that answer is out of date"] * (out.answer == "old")
-    )
+    logs.logs["a"] = [{**r, "v": 1} if r["op"] == "invoke_agent" else r for r in logs.read("a")]
     llm = ScriptLLM([accept("new")])
-    result = await go(Host(llm, logs), finish=stricter)
-    assert result.stopped == "finished" and result.output.answer == "new"
-    assert result.metrics["replayed"] is False and llm.calls == 1
-    assert ops(logs).count("invoke_agent") == 2
+    result = await go(Host(llm, logs))
+    assert result.output.answer == "new" and llm.calls == 1
 
 
 async def test_observed_values_are_restored_so_the_validator_sees_them_after_a_fold():
@@ -256,8 +291,95 @@ async def test_observed_values_are_restored_so_the_validator_sees_them_after_a_f
 
     none = ScriptLLM([])
     host.llm = none
-    replay = await go(host, tools=tools, finish=finish)  # the accepted answer is checked again
+    replay = await go(host, tools=tools, finish=finish)
     assert replay.metrics["replayed"] is True and none.calls == 0
+
+
+async def test_restore_gets_each_calls_observed_values_in_order_before_any_tool_runs():
+    def look(ctx, args: Q):
+        observe("seen", [args.q, args.q + "!"])
+        return {"seen": args.q}
+
+    tools = [Tool("look", "look", Q, look)]
+    script = [step(("look", {"q": "b"})), step(("look", {"q": "a"})), accept()]
+    logs = MemoryLogStore()
+    host = Host(ScriptLLM(script), logs, pause_on=at_turn(2))
+    restored: list[list[dict]] = []
+    restore = lambda trace: restored.append([c.observed for c in trace.calls])  # noqa: E731
+    with pytest.raises(RunInterrupted):
+        await go(host, tools=tools, restore=restore)
+    assert restored == []  # a fresh run has nothing to restore
+
+    host.llm = ScriptLLM(script[2:])
+    result = await go(host, tools=tools, restore=restore)
+    assert result.stopped == "finished"
+    assert restored == [[{"seen": ["b", "b!"]}, {"seen": ["a", "a!"]}]]
+
+
+async def test_a_run_that_stopped_at_a_limit_ends_the_same_way_without_a_call():
+    logs = MemoryLogStore()
+    first = await go(Host(ScriptLLM(searches(2)), logs), limits=AgentLimits(max_turns=2))
+    assert first.stopped == "turns"
+
+    none = ScriptLLM([])
+    again = await go(Host(none, logs), limits=AgentLimits(max_turns=2))
+    assert (again.stopped, again.reason) == ("turns", first.reason)
+    assert none.calls == 0 and again.metrics["replayed"] is True
+    assert len(again.trace.calls) == 2
+
+
+async def test_a_stopped_run_given_a_higher_limit_continues_where_it_stopped():
+    logs = MemoryLogStore()
+    script = [*searches(2), accept()]
+    first = await go(Host(ScriptLLM(script), logs), limits=AgentLimits(max_turns=2))
+    assert first.stopped == "turns"
+
+    rest = ScriptLLM(script[2:])
+    more = await go(Host(rest, logs), limits=AgentLimits(max_turns=4))
+    assert more.stopped == "finished" and rest.calls == 1  # turns 1-2 were not asked again
+    assert more.metrics["resumed"] is True and len(more.trace.calls) == 3
+    none = ScriptLLM([])
+    again = await go(Host(none, logs), limits=AgentLimits(max_turns=4))
+    assert again.metrics["replayed"] is True and none.calls == 0
+
+
+async def test_a_run_that_failed_its_model_call_starts_over():
+    logs = MemoryLogStore()
+    failed = await go(Host(ScriptLLM([RuntimeError("bad gateway")]), logs))
+    assert failed.stopped == "error"
+    llm = ScriptLLM([accept()])
+    assert (await go(Host(llm, logs))).stopped == "finished" and llm.calls == 1
+
+
+async def test_a_cancelled_agent_suspends_and_a_rerun_continues_it():
+    class Cancelling(ScriptLLM):
+        def complete(self, messages, tools, **kwargs):
+            if self.calls == 1:
+                raise asyncio.CancelledError
+            return super().complete(messages, tools, **kwargs)
+
+    logs = MemoryLogStore()
+    with pytest.raises(asyncio.CancelledError):
+        await go(Host(Cancelling(searches(1)), logs))
+    assert ops(logs)[-1] == "suspend"
+    llm = ScriptLLM([accept()])
+    result = await go(Host(llm, logs))
+    assert result.stopped == "finished" and result.metrics["resumed"] is True and llm.calls == 1
+
+
+async def test_an_observer_that_raises_after_a_reply_loses_no_model_call():
+    class Raising(AgentObserver):
+        def after_reply(self, turn, reply, llm):
+            if turn == 1:
+                raise RunInterrupted("paused")
+
+    logs = MemoryLogStore()
+    script = [*searches(1), accept()]
+    with pytest.raises(RunInterrupted):
+        await go(Host(ScriptLLM(script), logs), observer=Raising())
+    rest = ScriptLLM(script[1:])
+    result = await go(Host(rest, logs), observer=Raising())
+    assert result.stopped == "finished" and rest.calls == 1  # turn 1 was not asked again
 
 
 # -- stop rules ---------------------------------------------------------------------------------

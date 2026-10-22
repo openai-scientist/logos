@@ -18,7 +18,7 @@ from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import Paper
 from logos_hypothesis.literature.tools import LiteratureTools, paper_view
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science.agent_tools import SEEN, literature_tools
+from logos_hypothesis.science.agent_tools import SEEN, literature_tools, restore_desk
 from logos_hypothesis.science.base import StageFailure, compact_json
 
 NAME = "literature_scout"
@@ -127,8 +127,7 @@ async def run(
         tools=literature_tools(desk),
         finish=_finish(max_add),
         limits=AgentLimits(max_turns=MAX_TURNS, max_tokens=MAX_TOKENS),
-        # The tools keep state outside the trace, so only a finished answer is replayed.
-        resume="finished",
+        restore=restore_desk(desk),
     )
 
     origin = _found_by(desk)

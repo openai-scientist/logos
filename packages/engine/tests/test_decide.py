@@ -197,6 +197,20 @@ async def test_a_metered_capable_client_is_charged_once_per_llm_call():
     assert ctx.budget.used == 15  # not 30: the reply is charged by decide alone
 
 
+async def test_a_failed_llm_call_is_charged_its_attempts():
+    class Failing:
+        def complete(self, messages, tools, *, metered=True):
+            exc = RuntimeError("timed out")
+            exc.attempts = ({"status": "timeout", "tokens": 40, "usage_bound": 40},)
+            raise exc
+
+    ctx = StubCtx(typesafe=False)
+    ctx.client = Failing()
+    out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
+    assert out.source == "default"
+    assert ctx.budget.used == 40  # the failed call, charged at its bound
+
+
 async def test_both_fail_returns_safe_option(typesafe):
     typesafe(FakeTypeSafe((RuntimeError("down"),)))
     ctx = StubCtx(tool_replies=[answer("MAYBE")])

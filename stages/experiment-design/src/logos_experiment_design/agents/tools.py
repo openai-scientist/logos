@@ -409,13 +409,13 @@ class _Specialist:
         self.given = given
         self.pack = pack
         self.task = task
-        # What the tools saw in this process, for the advisory ``check`` tool. Submit reads the
-        # same state from the trace (``observe``), which a resume restores from the agent log.
+        # What the tools saw, for the advisory ``check`` tool. Submit reads the same state from
+        # the trace (``observe``); ``restore`` refills it when a resume folds the agent log.
         self.covered = {name: set(lines) for name, lines in given.items()}
         self.accepted_refs: set[str] = set()
         # Live: a rejoinder issued the same read nine times in one turn and its next prompt
         # passed the task token ceiling. A repeated identical read returns a pointer instead.
-        # These counters are not restored on a resume: it may cost an extra read or rejection.
+        # The rejection counters are not restored on a resume: it may cost an extra rejection.
         self.reads_done: set[str] = set()
         self.ref_rejections = 0
         self.contract_rejections = 0
@@ -474,6 +474,13 @@ class _Specialist:
                 )
             )
         return tools
+
+    def restore(self, trace: Trace) -> None:
+        """The tool state of an earlier process, from the agent's trace."""
+        self.accepted_refs |= trace.seen("refs")
+        for name, lines in _covered(self.given, self.required, trace).items():
+            self.covered.setdefault(name, set()).update(lines)
+        self.reads_done |= {_read_key(c.args) for c in trace.calls if c.tool == "read" and c.ok}
 
     # -- tools: an exception is the model's error result ---------------------------------------
 
@@ -773,6 +780,7 @@ def run_specialist(
         key=task,
         llm=llm,
         call_options={"max_attempts": 2} if reviewer else None,
+        restore=spec.restore,
     )
     if result.stopped == "error":
         cause = RuntimeError(result.reason)

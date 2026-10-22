@@ -244,6 +244,7 @@ def test_sse_reply_is_parsed():
             ]
         },
         {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"a"}'}}]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "length"}]},
         {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2}},
     )
     headers = {"content-type": "text/event-stream"}
@@ -254,6 +255,7 @@ def test_sse_reply_is_parsed():
     call = reply.tool_calls[0]
     assert (call.id, call.name, call.arguments) == ("c1", "finish", '{"x":"a"}')
     assert (reply.usage.input_tokens, reply.usage.output_tokens) == (5, 2)
+    assert reply.finish_reason == "length"
 
 
 def test_unmetered_call_does_not_report_success_usage():

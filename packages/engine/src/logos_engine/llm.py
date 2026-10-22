@@ -139,6 +139,7 @@ def _parse_sse(text: str) -> dict:
     content: list[str] = []
     calls: dict[int, dict[str, str]] = {}
     usage = None
+    finish_reason = None
     for line in text.splitlines():
         if not line.startswith("data:"):
             continue
@@ -149,6 +150,7 @@ def _parse_sse(text: str) -> dict:
         if chunk.get("usage"):
             usage = chunk["usage"]
         for choice in chunk.get("choices") or []:
+            finish_reason = choice.get("finish_reason") or finish_reason
             delta = choice.get("delta") or {}
             if delta.get("content"):
                 content.append(delta["content"])
@@ -168,7 +170,7 @@ def _parse_sse(text: str) -> dict:
             }
             for _, slot in sorted(calls.items())
         ]
-    body: dict[str, Any] = {"choices": [{"message": message}]}
+    body: dict[str, Any] = {"choices": [{"message": message, "finish_reason": finish_reason}]}
     if usage:
         body["usage"] = usage
     return body

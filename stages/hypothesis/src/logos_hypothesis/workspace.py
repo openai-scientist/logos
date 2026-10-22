@@ -247,9 +247,6 @@ class Workspace:
             )
 
         async def agent(name: str, **kwargs: Any) -> AgentResult[Any]:
-            limits = kwargs.get("limits")
-            if limits is not None:  # the agent's cap, under the stage budget
-                kwargs.setdefault("budget", ctx.budget.child(name, limits.max_tokens))
             return await run_agent(ctx, name, role="stage", **kwargs)
 
         return StageContext(

@@ -249,7 +249,11 @@ async def _llm(
             ctx.checkpoint()
             # unmetered: ``charge`` counts every attempt once (a metered client counted it too)
             unmetered = {"metered": False} if _accepts(llm.complete, "metered") else {}
-            reply = await _complete(llm, messages, [tool], **unmetered)
+            try:
+                reply = await _complete(llm, messages, [tool], **unmetered)
+            except BaseException as exc:  # its attempts still cost tokens
+                charge(ctx, "review", exc, ctx.budget, agent=name, llm=llm)
+                raise
             charge(ctx, "review", reply, ctx.budget, agent=name, llm=llm)
             try:
                 found, bad = _llm_answers(_llm_payload(reply), questions)

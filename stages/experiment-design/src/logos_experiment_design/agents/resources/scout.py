@@ -139,13 +139,14 @@ class Scout:
             self.urls[ref] = url
 
     def restore(self, trace: Trace) -> None:
-        """Fill what this process did not see itself from the agent's trace."""
-        for ref in trace.seen(_REF_KEY):
-            via, urls = trace.seen(f"{_REF_KEY}.via:{ref}"), trace.seen(f"{_REF_KEY}.url:{ref}")
-            if via:
-                self.found_via.setdefault(ref, min(via))
-            if urls and ref not in self.urls:
-                self.urls[ref] = min(urls)
+        """What the tools of an earlier process saw, from the agent's trace (first call first)."""
+        via, url = f"{_REF_KEY}.via:", f"{_REF_KEY}.url:"
+        for call in trace.calls:
+            for key, values in call.observed.items():
+                if key.startswith(via) and values:
+                    self.found_via.setdefault(key.removeprefix(via), values[0])
+                elif key.startswith(url) and values:
+                    self.urls.setdefault(key.removeprefix(url), values[0])
 
     def search_hub(self, ctx: RunContext, args: SearchHub) -> Any:
         how = f"search_hub({args.kind}: {args.query!r})"
@@ -395,9 +396,10 @@ def scout_resources(
         finish=Finish(ScoutAnswer, _check(limit, registry)),
         limits=AgentLimits(max_turns=cfg.task_max_turns, max_tokens=cfg.task_max_tokens),
         llm=llm,
+        restore=scout.restore,
     )
-    scout.restore(result.trace)
-    for call in result.trace.calls:
+    # A replayed answer's calls were written when it was given.
+    for call in [] if result.metrics.get("replayed") else result.trace.calls:
         store.event(
             "resources.scout.call",
             {

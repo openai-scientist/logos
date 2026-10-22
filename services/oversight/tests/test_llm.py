@@ -171,3 +171,43 @@ def test_a_model_without_a_key_is_refused():
     cfg = ModelConfig(provider="openai_compatible", base_url="http://llm.test/v1", model="m")
     with pytest.raises(LLMError, match="api_key"):
         SharedClientLLM(cfg, role="lead", meter=job_meter())
+
+
+async def test_the_production_client_runs_a_whole_agent(monkeypatch):
+    """The agent loop sends ``metered=False`` itself: the client must take it once."""
+    from logos_engine import Finish
+    from pydantic import BaseModel
+
+    from logos_oversight.agent import run_consultation_agent
+
+    class Out(BaseModel):
+        answer: str
+
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "done", "arguments": '{"answer":"ok"}'},
+    }
+    body = {
+        "choices": [
+            {"message": {"content": None, "tool_calls": [call]}, "finish_reason": "tool_calls"}
+        ],
+        "usage": {"prompt_tokens": 30, "completion_tokens": 5},
+    }
+    llm, meter, _ = _llm([200], monkeypatch, body=body)
+    output = await run_consultation_agent(
+        llm,
+        system="s",
+        user="u",
+        tools=[],
+        finish=Finish(Out, lambda out, trace: []),
+        finish_name="done",
+        finish_summary=lambda args: "done",
+        actor="pi",
+        trace=[],
+        meter=meter,
+        max_steps=3,
+        token_cap=10_000,
+    )
+    assert output == Out(answer="ok")
+    assert meter.budget.used == 35  # charged once, by the loop

@@ -16,19 +16,15 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from logos_engine.host import read_lines
+
 
 def read_segments(root: Path) -> list[tuple[str, list[dict[str, Any]]]]:
     """(agent name, records) per run. A torn or non-object line is skipped."""
     segments: list[tuple[str, list[dict[str, Any]]]] = []
     for path in sorted(root.rglob("agent-*.log.jsonl")):
         current: list[dict[str, Any]] | None = None
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(record, dict):
-                continue
+        for record in read_lines(path.read_text(encoding="utf-8", errors="replace")):
             if record.get("op") == "invoke_agent":
                 current = [record]
                 segments.append((str(record.get("agent", path.stem)), current))
@@ -73,7 +69,8 @@ def _row(runs: list[list[dict[str, Any]]]) -> dict[str, Any]:
     projection: list[float] = []
     for records in runs:
         done = next((r for r in reversed(records) if r.get("op") == "done"), None)
-        stopped[str(done.get("stopped")) if done else "open"] += 1
+        aborted = any(r.get("op") == "abort" for r in records)
+        stopped[str(done.get("stopped")) if done else "aborted" if aborted else "open"] += 1
         if done and isinstance(done.get("turns"), (int, float)):
             turns.append(float(done["turns"]))
         if done and isinstance(done.get("tokens"), (int, float)):

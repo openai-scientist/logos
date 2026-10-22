@@ -33,15 +33,35 @@ def log_name(key: str) -> str:
 @runtime_checkable
 class AgentLogStore(Protocol):
     def read(self, key: str) -> list[dict[str, Any]]:
-        """Every record of ``key`` in order; a torn last line (a crash mid-write) is dropped."""
+        """Every record of ``key`` in order; a record cut by a crash mid-write is dropped."""
         ...
 
     def append(self, key: str, record: dict[str, Any]) -> None: ...
 
 
+#: Records synced to disk: a crash of the machine keeps them. Every record is flushed, so a crash
+#: of the process keeps all of them. ``tool_begin`` guards a tool that changes things (it never
+#: runs twice); the others end a segment.
+_SYNCED = frozenset({"tool_begin", "suspend", "done", "abort"})
+
+
+def read_lines(text: str) -> list[dict[str, Any]]:
+    """The records of a log's text. Lines split on LF only (a record may hold U+2028); a line
+    that does not parse (cut by a crash mid-write) is skipped."""
+    records: list[dict[str, Any]] = []
+    for line in text.split("\n"):
+        try:
+            record = json.loads(line) if line.strip() else None
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
 class DirectoryLogStore:
-    """``agent-<key>.log.jsonl`` files in one directory. Each append is flushed and synced, so a
-    record that ``append`` returned for survives a crash of the process."""
+    """``agent-<key>.log.jsonl`` files in one directory. Each append is flushed (see
+    ``_SYNCED`` for the records also synced)."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -51,26 +71,27 @@ class DirectoryLogStore:
 
     def read(self, key: str) -> list[dict[str, Any]]:
         try:
-            lines = self.file(key).read_text(encoding="utf-8").splitlines()
+            return read_lines(self.file(key).read_text(encoding="utf-8"))
         except FileNotFoundError:
             return []
-        records: list[dict[str, Any]] = []
-        for line in lines:
-            try:
-                record = json.loads(line)
-            except ValueError:
-                break  # a torn line is only ever the last one; nothing after it is trusted
-            if isinstance(record, dict):
-                records.append(record)
-        return records
 
     def append(self, key: str, record: dict[str, Any]) -> None:
         self.path.mkdir(parents=True, exist_ok=True)
         line = json.dumps(record, ensure_ascii=False, default=str, separators=(",", ":"))
-        with self.file(key).open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(line + "\n")
+        path = self.file(key)
+        with path.open("ab") as handle:
+            if handle.tell() and not _ends_line(path):
+                handle.write(b"\n")  # a crash cut the last record: it stays a line of its own
+            handle.write((line + "\n").encode("utf-8"))
             handle.flush()
-            os.fsync(handle.fileno())
+            if record.get("op") in _SYNCED:
+                os.fsync(handle.fileno())
+
+
+def _ends_line(path: Path) -> bool:
+    with path.open("rb") as handle:
+        handle.seek(-1, os.SEEK_END)
+        return handle.read(1) == b"\n"
 
 
 class MemoryLogStore:

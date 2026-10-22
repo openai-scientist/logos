@@ -96,25 +96,6 @@ async def test_finish_name_in_final_turn_notice():
     assert "submit" in ctx.client.messages[0][-1]["content"]
 
 
-async def test_run_agent_uses_its_budget():
-    replies = [tool_reply(("search", {"query": "sleep"}), usage=(10, 5))]
-    ctx = StubCtx(replies)
-    ctx.llm_tools("stage").max_tokens = 10
-    task = ctx.budget.child("task", 100, used=95)  # a resumed task: 95 spent before the pause
-    result = await run(ctx, limits=AgentLimits(max_tokens=10**6), budget=task)
-    assert result.stopped == "tokens"  # 95 + 15 > 100
-    assert "Budget nearly used" in ctx.client.messages[0][-1]["content"]  # projection counts them
-    assert ctx.usage.snapshot()["stage"] == {
-        "input_tokens": 10,
-        "output_tokens": 5,
-        "cached_tokens": 0,
-    }
-    assert (task.used, ctx.budget.used) == (110, 15)  # the stage root holds only the new tokens
-    base = StubCtx(replies)
-    base.llm_tools("stage").max_tokens = 10
-    assert (await run(base, limits=AgentLimits(max_tokens=100, max_turns=2))).stopped == "turns"
-
-
 async def test_without_a_budget_the_agent_gets_a_child_of_the_stage():
     ctx = StubCtx([tool_reply(("search", {"query": "sleep"}), usage=(10, 5))])
     ctx.llm_tools("stage").max_tokens = 10

@@ -129,8 +129,7 @@ class SharedClientLLM:
                     messages,
                     tools,
                     tool_choice=choice,
-                    **kwargs,
-                    metered=False,  # the agent loop charges every attempt
+                    **{**kwargs, "metered": False},  # the agent loop charges every attempt
                 )
             )
         except ProviderError as exc:

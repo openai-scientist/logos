@@ -137,17 +137,25 @@ if result.stopped != "finished":  # "turns" | "tokens" | "rejected" | ...: never
   state of the loop (messages, trace, counters) changes only by applying records, so a rerun
   after a pause, an outage or a dead process folds the log and goes on: no logged model call or
   tool call runs again, `limits.max_turns` and `max_tokens` count the whole task, and an accepted
-  answer comes back with no model call (`metrics["replayed"]`). A torn last line is dropped. A
-  tool with `mutates=True` that was cut mid-call is not run again: the model is told the outcome
-  is unknown. `key` names the log (default: `name` plus a hash of system, task, tools and
+  answer comes back with no model call (`metrics["replayed"]`). A line cut by a crash is dropped
+  (lines split on LF only; a record may hold U+2028). Every record is flushed; `tool_begin`,
+  `suspend`, `done` and `abort` are also synced. A tool with `mutates=True` that was cut mid-call
+  is not run again: the model is told the outcome is unknown. A cancelled task (`CancelledError`)
+  suspends like a pause. `key` names the log (default: `name` plus a hash of system, task, tools and
   finish; other inputs start a fresh segment in the same file). A back edge archives the logs
   under `attempts/<n>/`; an adopted step keeps its logs.
-- `resume`: `"auto"` (default) continues a logged run and replays an accepted answer, after
-  checking it again with `Finish`; `"finished"` only replays an accepted answer (for tools whose
-  state the trace does not hold); `"never"` starts over.
-- **State the validator needs goes through `observe`.** A fold restores the trace, not the tool's
-  own memory (caches, counters). A tool may lose that on resume only at the price of more
-  tokens, never of another check result; if that cannot hold, use `resume="finished"`.
+- `resume`: `"auto"` (default) continues a logged run, replays the logged accepted output (its
+  check does not run again: a check may keep counters or write events), and returns a run that
+  stopped at a limit (`turns`, `tokens`, `rejected`, `no_progress`) the same way, with no model
+  call. A failed model call or a bug starts over. `"finished"` only replays logged ends;
+  `"never"` always starts over.
+- **Tool state goes through `observe`.** A fold restores the trace, not the tool's own memory.
+  `Call.observed` holds what each call observed, in order; `restore=fn(trace)` runs after a fold,
+  before any tool, so a tool set rebuilds what later tools or the caller need (papers seen, URLs).
+  Caches and counters may be lost on resume only at the price of more tokens, never of another
+  check result.
+- The agent's token budget is a child of `ctx.budget` capped at `limits.max_tokens`; a resume
+  counts what the log already spent, and a task that spent its cap makes no new call.
 - `ContextPolicy(clear_over=tokens, keep_turns=2)`: when the projected prompt passes `clear_over`,
   tool results older than `keep_turns` turns become `{"stored": "r<turn>.<n>", ...}`, except
   `finish` and `Tool(keep=True)` results. The agent gets a `recall(id)` tool that reads the full

@@ -134,6 +134,7 @@ class OpenAICompatibleLLM:
         *,
         tool_choice: str | dict | None = "auto",
     ) -> Reply:
-        """``logos_engine.ToolCallingLLM``; the agent loop runs it in a thread and charges the
-        final reply itself (the client still charges failed attempts). Provider errors propagate."""
+        """``logos_engine.ToolCallingLLM``; the agent loop runs it in a thread and charges every
+        attempt itself, of a reply and of a failure (the client charges none). Provider errors
+        propagate."""
         return self._client.complete(messages, tools, tool_choice=tool_choice, metered=False)

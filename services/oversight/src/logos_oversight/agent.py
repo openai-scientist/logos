@@ -138,7 +138,6 @@ async def run_consultation_agent(
     """Run one agent to its accepted answer. The agent's budget is a child of the job budget
     (``meter.budget``) capped at ``token_cap``. Raises ``AgentLimit`` (step_limit, token_limit) or
     ``LLMError``; the caller turns them into a failed consultation."""
-    budget = meter.budget.child(actor, token_cap)
     host = StandaloneHost(
         BudgetGuard(llm, meter.budget),  # a call after the job budget ends is refused
         budget=meter.budget,
@@ -159,7 +158,6 @@ async def run_consultation_agent(
                 max_turns=max_steps, max_tokens=token_cap, max_result_chars=OBSERVATION_LIMIT
             ),
             finish_name=finish_name,
-            budget=budget,
             observer=_Journal(actor, trace, tools, finish_name, finish_summary),
         )
     except (BudgetExhausted, StageCapReached) as exc:  # the job budget ended before a call
@@ -169,7 +167,7 @@ async def run_consultation_agent(
             return result.output
         case "tokens":
             raise AgentLimit(
-                "token_limit", f"{actor} used up its token budget ({budget.limit} tokens)"
+                "token_limit", f"{actor} used up its token budget ({token_cap} tokens)"
             )
         case "error":
             raise LLMError("; ".join(result.problems))
