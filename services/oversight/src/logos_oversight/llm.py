@@ -35,6 +35,7 @@ class Meter:
 
     budget: TokenBudget
     usage: dict[str, TokenUsage] = field(default_factory=dict)
+    assumed: dict[str, int] = field(default_factory=dict)  # tokens charged at a bound, per role
 
     def add(
         self,
@@ -50,6 +51,12 @@ class Meter:
         current.output_tokens += tokens_out
         current.cached_tokens += max(0, cached_tokens)
         (to or self.budget).charge(tokens_in + tokens_out)
+
+    def assume(self, role: str, tokens: int, bound: str, *, to: TokenBudget | None = None) -> None:
+        """Charge tokens the provider did not report (as the engine does: input tokens) and
+        keep them apart in ``assumed``."""
+        self.add(role, tokens, 0, to=to)
+        self.assumed[role] = self.assumed.get(role, 0) + tokens
 
     @property
     def total(self) -> int:

@@ -2,6 +2,7 @@
 it and goes on exactly where the last run stopped; the stop rules and the metrics read it too."""
 
 import asyncio
+import dataclasses
 import json
 
 import pytest
@@ -341,6 +342,39 @@ async def test_a_stopped_run_given_a_higher_limit_continues_where_it_stopped():
     none = ScriptLLM([])
     again = await go(Host(none, logs), limits=AgentLimits(max_turns=4))
     assert again.metrics["replayed"] is True and none.calls == 0
+
+
+class Retrying(ScriptLLM):
+    """A client with its own retry limit: each reply took ``tries`` provider attempts."""
+
+    max_attempts = 3
+
+    def __init__(self, script, tries):
+        super().__init__(script)
+        self.tries = tries
+
+    def complete(self, messages, tools, *, max_attempts=None, **kwargs):
+        reply = super().complete(messages, tools, max_attempts=max_attempts, **kwargs)
+        attempt = {"status": "success", "tokens": 30, "usage_bound": None}
+        attempt |= {"tokens_in": 20, "tokens_out": 10, "tokens_cached": 0}
+        return dataclasses.replace(reply, attempts=(attempt,) * self.tries)
+
+
+async def test_max_attempts_counts_provider_retries_across_a_resume():
+    limits = AgentLimits(max_attempts=5)
+    logs = MemoryLogStore()
+    llm = Retrying(searches(4), tries=2)
+    host = Host(llm, logs, pause_on=at_turn(2))
+    with pytest.raises(RunInterrupted):
+        await go(host, limits=limits)  # two replies, two attempts each: 4 of 5
+    assert [k["max_attempts"] for k in llm.kwargs] == [3, 3]  # the client's own limit is lower
+
+    rest = Retrying(searches(4, start=2), tries=1)
+    host.llm = rest
+    result = await go(host, limits=limits)
+    assert rest.kwargs[0]["max_attempts"] == 1  # only one attempt left
+    assert result.stopped == "turns" and "5 provider attempts" in result.reason
+    assert rest.calls == 1
 
 
 async def test_a_run_that_failed_its_model_call_starts_over():

@@ -139,6 +139,9 @@ class AgentLimits:
     max_tokens: int = 150_000
     max_calls_per_turn: int = 8
     max_result_chars: int = 12_000
+    #: Provider attempts of the whole task, retries included (None: only each call's own retry
+    #: limit). A call is sent with no more attempts than are left.
+    max_attempts: int | None = None
 
 
 #: The name in the spec; ``logos_engine.Limits`` is the run's limits, so the root exports
@@ -643,6 +646,7 @@ class _State:
     trace: Trace = field(default_factory=Trace)
     turn: int = 0
     tokens: int = 0  # charged to the agent, failed calls too
+    attempts: int = 0  # provider attempts, failed calls too
     rejections: int = 0
     same_rejections: int = 0
     last_problems: list[str] = field(default_factory=list)
@@ -700,6 +704,7 @@ class _Fold:
             s.messages.append(rules.final_notice(self.finish_name))
         s.messages.append(_assistant(reply))
         s.turn = record["turn"]
+        s.attempts += record.get("attempts", 1)
         s.tokens += record.get("charged", 0)
         usage = record.get("usage") or {}
         if usage.get("prompt") is not None:
@@ -717,6 +722,7 @@ class _Fold:
 
     def _call_failed(self, record: dict[str, Any]) -> None:
         self.s.tokens += record.get("charged", 0)
+        self.s.attempts += record.get("attempts", 0)
         self.s.metrics["failed_calls"] += 1
 
     def _tool_begin(self, record: dict[str, Any]) -> None:
@@ -982,6 +988,11 @@ class _Agent[T: BaseModel]:
             if self.can_choose:
                 choice = rules.forced_choice(self.finish_name)
         kwargs = dict(self.options)
+        allowed = self.limits.max_attempts
+        if allowed is not None and _accepts(self.llm.complete, "max_attempts"):
+            own = kwargs.get("max_attempts", getattr(self.llm, "max_attempts", None))
+            left = allowed - s.attempts
+            kwargs["max_attempts"] = min(own, left) if isinstance(own, int) else left
         if choice is not None:
             kwargs["tool_choice"] = choice
         projected = self._projected(messages)
@@ -1033,6 +1044,7 @@ class _Agent[T: BaseModel]:
                 "turn": turn,
                 "error": scrub(f"{type(exc).__name__}: {exc}"),
                 "charged": charged,
+                "attempts": len(getattr(exc, "attempts", None) or ()),
             }
         )
 
@@ -1069,7 +1081,11 @@ class _Agent[T: BaseModel]:
                         raise _CutReply(_CUT) from exc
                     raise
                 if call.name == self.finish_name:
-                    output, result = await _finish(self.finish, args, s.trace)
+                    token = _current.set(observed)  # a check's observe goes into this record
+                    try:
+                        output, result = await _finish(self.finish, args, s.trace)
+                    finally:
+                        _current.reset(token)
                     self.output = output
                     record["accepted"] = output is not None
                     if output is not None:
@@ -1266,6 +1282,11 @@ class _Agent[T: BaseModel]:
             if s.turn >= self.limits.max_turns:
                 self.stopped = "turns"
                 self.reason = f"no accepted answer within {self.limits.max_turns} turns"
+                return None
+            allowed = self.limits.max_attempts
+            if allowed is not None and s.attempts >= allowed:
+                self.stopped = "turns"
+                self.reason = f"{s.attempts} provider attempts used; the task allows {allowed}"
                 return None
             if budget.exhausted:  # a resumed task that spent its cap makes no new call
                 if budget.parent is not None:

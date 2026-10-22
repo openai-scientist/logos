@@ -151,6 +151,50 @@ def test_unknown_refs_are_kept_marked_and_recorded_never_silently_stripped(tmp_p
     assert event["findings"][0]["unknown_refs"] == [bogus]
 
 
+def test_a_resumed_reviewer_keeps_its_one_unknown_ref_correction(tmp_path):
+    import asyncio
+
+    from logos_engine import RunInterrupted
+    from logos_engine.host import DirectoryLogStore
+
+    from tests.support.providers import Scripted
+
+    class PausingCtx:
+        """A run that is paused right after the first tool result."""
+
+        engine_key = "experiment_design"
+
+        def __init__(self, cfg, pause):
+            self.usage, self.budget, self.pause = cfg.usage, cfg.budget, pause
+
+        def emit(self, activity_type, payload, summary=None):
+            if self.pause and activity_type.endswith("agent.tool"):
+                self.pause = False
+                raise RunInterrupted("paused")
+
+        def checkpoint(self):
+            pass
+
+        def agent_logs(self):
+            return DirectoryLogStore(tmp_path / "logs")
+
+        def _blocking(self, call):
+            return asyncio.run(call)
+
+    store = store_for(tmp_path)
+    bogus = "source:" + "c" * 32
+    submit = ("submit", {"markdown": "Review", "findings": [_finding("F1", bogus)]})
+    cfg = RunConfig()
+    with pytest.raises(RunInterrupted):  # the first submit was rejected, then the run paused
+        run_specialist(
+            "skeptic", store, Scripted([[submit]]), cfg, {}, [], ctx=PausingCtx(cfg, True)
+        )
+    cfg = RunConfig()
+    again = Scripted([[submit]])
+    output = run_specialist("skeptic", store, again, cfg, {}, [], ctx=PausingCtx(cfg, False))
+    assert output.findings[0].kind == "needs_evidence" and len(again.inputs) == 1
+
+
 def test_reviewer_major_needs_a_valid_ref_unless_it_is_an_integrity_defect(tmp_path):
     from tests.support.providers import Scripted
 

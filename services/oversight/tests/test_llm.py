@@ -211,3 +211,43 @@ async def test_the_production_client_runs_a_whole_agent(monkeypatch):
     )
     assert output == Out(answer="ok")
     assert meter.budget.used == 35  # charged once, by the loop
+
+
+async def test_tokens_charged_at_a_bound_are_kept_apart_and_traced(monkeypatch):
+    from logos_engine import Finish
+    from pydantic import BaseModel
+
+    from logos_oversight.agent import run_consultation_agent
+
+    class Out(BaseModel):
+        answer: str
+
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "done", "arguments": '{"answer":"ok"}'},
+    }
+    body = {
+        "choices": [{"message": {"tool_calls": [call]}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+    }
+    llm, meter, _ = _llm([httpx.ReadTimeout("x"), 200], monkeypatch, body=body)
+    trace: list = []
+    await run_consultation_agent(
+        llm,
+        system="s",
+        user="u",
+        tools=[],
+        finish=Finish(Out, lambda out, trace: []),
+        finish_name="done",
+        finish_summary=lambda args: "done",
+        actor="pi",
+        trace=trace,
+        meter=meter,
+        max_steps=3,
+        token_cap=10**6,
+    )
+    bound = meter.assumed["lead"]
+    assert bound >= llm.max_tokens and meter.budget.used == bound + 5
+    (step,) = [s for s in trace if s.tool == "usage_assumed"]
+    assert step.summary.startswith(f"{bound} tokens charged at a bound (ceiling)")

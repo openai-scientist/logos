@@ -3,6 +3,7 @@ and keep their own journal, evidence checks and reviewer rules."""
 
 import asyncio
 import json
+from collections import Counter
 
 import pytest
 from logos_engine import LLMConfig, Reply, StageCapReached, TokenBudget, ToolCall, Usage
@@ -50,6 +51,22 @@ def test_a_specialist_runs_on_the_engine_agent_loop(tmp_path):
     assert output.markdown == "Plan"
     assert ctx.activities.count("experiment_design.agent.tool") == 2
     assert ctx.activities[-1] == "experiment_design.agent.done"
+
+
+def test_a_step_rerun_replays_its_finished_specialists_under_the_same_keys(tmp_path):
+    store = store_for(tmp_path)
+    plans = [[("submit", {"markdown": "Plan A"})], [("submit", {"markdown": "Plan B"})]]
+    first, calls = Scripted(plans), Counter()
+    a = run_specialist("design", store, first, RunConfig(), {}, [], calls=calls)
+    b = run_specialist("design", store, first, RunConfig(), {}, [], calls=calls)
+    assert (a.markdown, b.markdown) == ("Plan A", "Plan B")  # the 2nd identical call is its own
+    assert len(first.inputs) == 2
+
+    again = Scripted([])  # the step runs again after a pause: a new step run counts from zero
+    rerun = Counter()
+    a2 = run_specialist("design", store, again, RunConfig(), {}, [], calls=rerun)
+    b2 = run_specialist("design", store, again, RunConfig(), {}, [], calls=rerun)
+    assert (a2.markdown, b2.markdown) == ("Plan A", "Plan B") and again.inputs == []
 
 
 def test_tokens_are_charged_once_and_journaled(tmp_path):

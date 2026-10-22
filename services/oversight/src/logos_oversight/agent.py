@@ -105,6 +105,21 @@ class _Journal(AgentObserver):
                 return "error: " + "; ".join(result["problems"])
         return result if isinstance(result, str) else None
 
+    def after_reply(self, turn: int, reply: Any, llm: Any) -> None:
+        self._assumed(getattr(reply, "attempts", ()))
+
+    def after_call_error(self, turn: int, exc: BaseException) -> None:
+        self._assumed(getattr(exc, "attempts", ()))
+
+    def _assumed(self, attempts: Any) -> None:
+        """A call charged at a bound (the provider reported no usage) is a trace step."""
+        bounded = [a for a in attempts or () if a.get("usage_bound") is not None]
+        if bounded:
+            tokens = sum(int(a.get("tokens") or 0) for a in bounded)
+            how = ", ".join(sorted({str(a["usage_bound"]) for a in bounded}))
+            summary = f"{tokens} tokens charged at a bound ({how}): no usage was reported"
+            self.trace.append(TraceStep(actor=self.actor, tool="usage_assumed", summary=summary))
+
     def after_tool(
         self, turn: int, call: ToolCall, args: dict[str, Any], result: Any, ok: bool
     ) -> None:

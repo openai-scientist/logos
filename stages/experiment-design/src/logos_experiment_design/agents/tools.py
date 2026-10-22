@@ -7,11 +7,13 @@ validator (evidence, revision and question rules) and the observer that keeps th
 import hashlib
 import json
 import re
+from collections import Counter
 from dataclasses import asdict
 from typing import Any
 
 from logos_engine import (
     AgentLimits,
+    ContextPolicy,
     DirectoryLogStore,
     Finish,
     LLMConfig,
@@ -85,6 +87,10 @@ def _ranges(numbers: list[int]) -> str:
         else:
             spans.append([number, number])
     return ",".join(f"{a}-{b}" if a != b else str(a) for a, b in spans)
+
+
+#: The ``observe`` key of the rejection counters a submit moved; ``restore`` adds them up again.
+_COUNTED = "submit.counted"
 
 
 def _covered(given: dict[str, set[int]], required: list[str], trace: Trace) -> dict[str, set[int]]:
@@ -415,8 +421,8 @@ class _Specialist:
         self.accepted_refs: set[str] = set()
         # Live: a rejoinder issued the same read nine times in one turn and its next prompt
         # passed the task token ceiling. A repeated identical read returns a pointer instead.
-        # The rejection counters are not restored on a resume: it may cost an extra rejection.
         self.reads_done: set[str] = set()
+        self.recall = False  # old results can leave the prompt (``context_clear_over``)
         self.ref_rejections = 0
         self.contract_rejections = 0
         self.contract_failure = False
@@ -481,13 +487,22 @@ class _Specialist:
         for name, lines in _covered(self.given, self.required, trace).items():
             self.covered.setdefault(name, set()).update(lines)
         self.reads_done |= {_read_key(c.args) for c in trace.calls if c.tool == "read" and c.ok}
+        for call in trace.calls:  # each submit records which counters it moved
+            counted = call.observed.get(_COUNTED, [])
+            self.ref_rejections += "ref" in counted
+            self.contract_rejections += "contract" in counted
 
     # -- tools: an exception is the model's error result ---------------------------------------
 
     def read(self, ctx: object, args: dict) -> dict:
         key = _read_key(args)
         if key in self.reads_done:
-            return {"repeated": "Same read as an earlier call; its result is above."}
+            where = (
+                "above, or, if it was removed to save space, call recall with its stored id"
+                if self.recall
+                else "above"
+            )
+            return {"repeated": f"Same read as an earlier call; its result is {where}."}
         if not self.reviewer and _given(args) <= set(self.required):
             # Live: a designer read the 2600-line data card it already had up front.
             return {"given": "Full text is in required_documents; read it there."}
@@ -577,6 +592,7 @@ class _Specialist:
             # Unknown refs alone get one correction; then the submission is accepted and
             # enforce_evidence keeps each finding, marked.
             self.ref_rejections += 1
+            observe(_COUNTED, ["ref"])
             if self.ref_rejections > 1:
                 problems = []
         expected = (
@@ -607,6 +623,7 @@ class _Specialist:
         )
         if contract_problem:
             self.contract_rejections += 1
+            observe(_COUNTED, ["contract"])
             if (
                 self.contract_rejections >= _CONTRACT_REJECTIONS
                 and missing_responses
@@ -708,7 +725,10 @@ def run_specialist(
     *,
     pack: Pack | None = None,
     ctx: Any = None,
+    calls: Counter[str] | None = None,
 ) -> AgentOutput:
+    """``calls`` counts the invocations of this step run; a rerun of the step counts from zero,
+    so each invocation gets the key it had and a finished one is replayed from its log."""
     missing = [name for name in required if name not in workspace]
     if missing:
         raise WorkflowError(f"Required documents missing from workspace: {', '.join(missing)}")
@@ -737,14 +757,15 @@ def run_specialist(
     closed = asking_closed(store)
     if closed:
         brief["asking"] = _ASKING_CLOSED
+    system = prompt(role, pack)
+    # The task key: role, attempt, stage, the inputs, and which identical call of this step run
+    # it is. A step rerun after a pause asks its finished specialists again under the same key.
+    inputs = json.dumps({"system": system, "brief": brief}, sort_keys=True, default=str)
     scope = f"{role}:{store.state.attempt}:{store.state.stage}"
-    # Each invocation has its own allowance; an interrupted one keeps its number until accepted.
-    accepted = sum(
-        1
-        for e in store.events()
-        if e["kind"] == "agent.accepted" and e["data"]["task"].rsplit(":", 1)[0] == scope
-    )
-    task = f"{scope}:{accepted}"
+    scope += ":" + hashlib.sha256(inputs.encode()).hexdigest()[:12]
+    seen = calls if calls is not None else Counter()
+    task = f"{scope}:{seen[scope]}"
+    seen[scope] += 1
 
     cfg.budget.ensure_open()
     # Without an engine run the agent log still lives in the run folder, so a rerun resumes.
@@ -760,12 +781,13 @@ def run_specialist(
         )
     )
     spec = _Specialist(role, store, workspace, required, covered, pack, task)
+    spec.recall = cfg.context_clear_over > 0
     journal = _Journal(spec, cfg, llm)
     result = run_agent_blocking(
         host,
         role,
         role=journal.usage_role,
-        system=prompt(role, pack),
+        system=system,
         task=brief,
         tools=spec.tools(),
         finish=Finish(AgentOutput, lambda output, trace: [], validate=spec.validate),
@@ -773,8 +795,10 @@ def run_specialist(
             max_turns=cfg.task_max_turns,
             max_tokens=cfg.task_max_tokens,
             max_result_chars=_NO_RESULT_CAP,
+            max_attempts=cfg.task_max_turns,  # provider retries count against the allowance
         ),
         finish_name="submit",
+        context=ContextPolicy(clear_over=cfg.context_clear_over or None),
         observer=journal,
         ask_user=role in ASKING_ROLES,
         key=task,

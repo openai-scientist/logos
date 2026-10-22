@@ -216,8 +216,34 @@ class Options:
         return Reply(tool_calls=(call,), usage=Usage(2, 3))
 
 
-@pytest.mark.parametrize(("role", "expected"), [("skeptic", 2), ("design", None)])
-def test_only_a_reviewer_call_is_limited_to_two_attempts(tmp_path, role, expected):
+@pytest.mark.parametrize(("role", "expected"), [("skeptic", 2), ("design", 12)])
+def test_a_reviewer_call_has_two_attempts_and_a_designer_the_task_allowance(
+    tmp_path, role, expected
+):
     llm = Options()
-    run_specialist(role, store_for(tmp_path), llm, RunConfig(), {}, [])
+    run_specialist(role, store_for(tmp_path), llm, RunConfig(task_max_turns=12), {}, [])
     assert llm.options == [expected]
+
+
+def test_context_clearing_is_a_setting_and_keeps_old_reads_recallable(tmp_path):
+    from tests.support.providers import Scripted
+
+    workspace = {n: f"{n} line\n" * 400 for n in ("a", "b", "c")}
+    turns = [[("read", {"name": n})] for n in ("a", "b", "c")]
+    turns += [[("submit", {"markdown": "Review"})]]
+    llm = Scripted(turns)
+    cfg = RunConfig(context_clear_over=500)
+    output = run_specialist("skeptic", store_for(tmp_path), llm, cfg, workspace, [])
+    assert output.markdown == "Review"
+    assert "recall" in [t["function"]["name"] for t in llm.tools[0]]
+    first_read = next(m for m in llm.inputs[-1] if m["role"] == "tool")
+    assert json.loads(first_read["content"])["stored"] == "r1.0"  # turn 1's read left the prompt
+    assert "a line" not in first_read["content"]
+
+
+def test_context_clearing_is_off_by_default(tmp_path):
+    from tests.support.providers import Scripted
+
+    llm = Scripted([[("submit", {"markdown": "Review"})]])
+    run_specialist("skeptic", store_for(tmp_path), llm, RunConfig(), {}, [])
+    assert "recall" not in [t["function"]["name"] for t in llm.tools[0]]
