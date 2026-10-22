@@ -1,16 +1,16 @@
 """Admin settings: engine setting overrides and the Platform behaviour settings.
 
-Revision ID: 20261020_0034
-Revises: 20261019_0033
-Create Date: 2026-10-20
+Revision ID: 20261022_0041
+Revises: 20261022_0040
+Create Date: 2026-10-22
 """
 
 import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261020_0034"
-down_revision = "20261019_0033"
+revision = "20261022_0041"
+down_revision = "20261022_0040"
 branch_labels = None
 depends_on = None
 

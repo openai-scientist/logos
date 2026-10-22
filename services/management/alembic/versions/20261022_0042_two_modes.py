@@ -5,9 +5,9 @@
 `runs.mode` value of the project settings. Event history is left as it was written. The
 downgrade restores the wider constraint only: the old values are not recoverable.
 
-Revision ID: 20261020_0035
-Revises: 20261020_0034
-Create Date: 2026-10-20
+Revision ID: 20261022_0042
+Revises: 20261022_0041
+Create Date: 2026-10-22
 """
 
 import json
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261020_0035"
-down_revision = "20261020_0034"
+revision = "20261022_0042"
+down_revision = "20261022_0041"
 branch_labels = None
 depends_on = None
 

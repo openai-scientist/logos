@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
 from management.audit.router import router as audit_router
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
@@ -41,21 +42,27 @@ from management.identity.router.users import router as users_router
 from management.infra.email_sender import build_email_sender
 from management.infra.file_store import build_file_store
 from management.infra.secret_box import SecretBox
+from management.integrations.router import router as integrations_router
+from management.integrations.sender import WebhookSender
 from management.monitoring.alerts import MonitoringAlertEvaluator
 from management.monitoring.events import MonitoringTelemetry
 from management.monitoring.router.admin_log_monitoring import router as admin_log_monitoring_router
 from management.monitoring.router.admin_overview import router as admin_overview_router
 from management.monitoring.router.admin_usage import router as admin_usage_router
 from management.monitoring.stream import MonitoringHub
+from management.notifications.email_dispatch import dispatch_forever
 from management.notifications.notification_stream import NotificationHub
+from management.notifications.preferences_router import router as notification_preferences_router
 from management.notifications.router import router as notifications_router
 from management.projects.invite_candidates_stream import InviteCandidatesHub
+from management.projects.router.activity import router as project_activity_router
 from management.projects.router.comments import router as comments_router
 from management.projects.router.invitations import router as invitations_router
 from management.projects.router.ownership import router as project_ownership_router
 from management.projects.router.project_files import router as project_files_router
 from management.projects.router.projects import router as projects_router
 from management.projects.router.settings import router as project_settings_router
+from management.projects.router.spending import router as project_spending_router
 from management.research.engines.registry import build_engine_registry
 from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
@@ -83,10 +90,14 @@ v1_router.include_router(users_router)
 v1_router.include_router(audit_router)
 v1_router.include_router(projects_router)
 v1_router.include_router(project_settings_router)
+v1_router.include_router(project_activity_router)
+v1_router.include_router(project_spending_router)
+v1_router.include_router(notification_preferences_router)
 v1_router.include_router(project_ownership_router)
 v1_router.include_router(invitations_router)
 v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
+v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)
@@ -149,9 +160,11 @@ def create_app(
         await ensure_default_admin(app_session_factory, settings)
         await monitoring_telemetry.start()
         sweeper = asyncio.create_task(sweep_forever(app.state))
+        notice_emails = asyncio.create_task(dispatch_forever(app.state))
         try:
             yield
         finally:
+            notice_emails.cancel()
             sweeper.cancel()
             try:
                 await monitoring_telemetry.close()
@@ -192,6 +205,7 @@ def create_app(
     app.state.email_sender = build_email_sender(settings)
     app.state.google_oauth = build_google_oauth(settings)
     app.state.google_drive_oauth = build_google_drive_oauth(settings)
+    app.state.webhook_sender = WebhookSender()
     app.state.notification_hub = notification_hub
     app.state.invite_candidates_hub = invite_candidates_hub
     app.state.run_event_hub = run_event_hub

@@ -7,9 +7,9 @@ not converted: every existing run gets the default budget (4,000,000) and no usa
 `runs.budget` project setting becomes `runs.token_budget` (the old amount is dropped).
 The downgrade restores the dropped columns empty; budgets and usage are not recoverable.
 
-Revision ID: 20261021_0038
-Revises: 20261020_0037
-Create Date: 2026-10-21
+Revision ID: 20261022_0045
+Revises: 20261022_0044
+Create Date: 2026-10-22
 """
 
 import json
@@ -18,8 +18,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261021_0038"
-down_revision = "20261020_0037"
+revision = "20261022_0045"
+down_revision = "20261022_0044"
 branch_labels = None
 depends_on = None
 

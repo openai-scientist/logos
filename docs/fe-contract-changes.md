@@ -9,6 +9,25 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-22: project spending counts tokens
+
+Why: management from `ai-research-platform-be` main (passwordless sign-in, integrations, notices, spending)
+is merged here, and its monthly spending follows the token budget instead of USD.
+
+1. **`GET /api/v1/projects/{pid}/spending/usage`.** `currency: "USD"` becomes `unit: "tokens"`.
+   `totals.spent` (money string) becomes `totals.tokens` (int); `totals.average_cost_per_run` becomes
+   `totals.average_tokens_per_run` (int or null); `totals.input_tokens`/`output_tokens` are ints.
+   `budget.limit` and `budget.remaining` (money strings) become `budget.token_limit` and `budget.remaining`
+   (ints). Each `by_model` item loses `cost` and gets `tokens` (int); its token counts are ints. A month is
+   `partial` only when the ledger began inside it.
+2. **Spending settings.** `spending.limit` (USD text) is replaced by `spending.token_limit` (int, 1 to
+   1,000,000,000, default 40,000,000 tokens a month). Saving `limit` answers `422 VALIDATION_ERROR`. Stored
+   limits were dropped, so every project shows the default.
+3. **Unchanged.** `409 PROJECT_BUDGET_EXCEEDED`, `capped`, `warn_at`, `at_limit`, the alert notices and the
+   activity feed entry (`spending.token_limit` is its field name).
+
+FE: show the spending screen and its setting in tokens and rename the fields above.
+
 ## 2026-10-21: targeted revision (additive)
 
 Why: a researcher can ask a stage to change specific places of its last result, instead of starting the stage again. All changes are additive and optional.

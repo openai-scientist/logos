@@ -1,9 +1,9 @@
-# Production stack of the engine services, deployed by Dokploy from images on Docker Hub.
-# The Platform (ai-research-platform-be) is deployed on its own and reaches these services over
-# the shared external network `capstone-net`; no port is published on the host.
-# Create the network once on the server: docker network create capstone-net
+# Production stack deployed by Dokploy from images on Docker Hub: the Platform (management API,
+# its migration job and integration worker), Postgres, the stage engines and oversight (the AI PI).
+# The web app runs on its own and reaches the API as `api` over the shared external network
+# `capstone-net`. Create the network once on the server: docker network create capstone-net
 # Environment: see deploy/.env.example.
-name: capstone-ai
+name: capstone
 
 x-service: &service
   restart: unless-stopped
@@ -17,7 +17,167 @@ x-service: &service
       max-size: 10m
       max-file: "3"
 
+x-engine-health: &engine-health
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+  interval: 10s
+  timeout: 3s
+  retries: 20
+
+x-platform-environment: &platform-environment
+  APP_ENV: ${APP_ENV:-production}
+  DEBUG: "false"
+  APP_NAME: ${APP_NAME:-AI Research Platform API}
+  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?Set CORS_ALLOWED_ORIGINS}
+  SESSION_SIGNING_SECRET: ${SESSION_SIGNING_SECRET:?Set SESSION_SIGNING_SECRET}
+  SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-platform_session}
+  COOKIE_SECURE: ${COOKIE_SECURE:-true}
+  COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
+  SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-10080}
+  SESSION_ABSOLUTE_DAYS: ${SESSION_ABSOLUTE_DAYS:-30}
+  AUTH_SESSION_RATE_LIMIT: ${AUTH_SESSION_RATE_LIMIT:-10}
+  AUTH_SESSION_RATE_WINDOW_SECONDS: ${AUTH_SESSION_RATE_WINDOW_SECONDS:-60}
+  AUTH_CODE_RATE_LIMIT: ${AUTH_CODE_RATE_LIMIT:-20}
+  OTP_TTL_MINUTES: ${OTP_TTL_MINUTES:-10}
+  OTP_MAX_ATTEMPTS: ${OTP_MAX_ATTEMPTS:-5}
+  OTP_RESEND_COOLDOWN_SECONDS: ${OTP_RESEND_COOLDOWN_SECONDS:-60}
+  REQUEST_MAX_BODY_BYTES: ${REQUEST_MAX_BODY_BYTES:-1048576}
+  STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+  STORAGE_LOCAL_ROOT: /app/var/storage
+  R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+  R2_ENDPOINT_URL: ${R2_ENDPOINT_URL:-}
+  R2_BUCKET: ${R2_BUCKET:-}
+  R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+  R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+  DATASET_MAX_UPLOAD_BYTES: ${DATASET_MAX_UPLOAD_BYTES:-52428800}
+  ARTIFACT_MAX_UPLOAD_BYTES: ${ARTIFACT_MAX_UPLOAD_BYTES:-52428800}
+  PROJECT_FILE_MAX_UPLOAD_BYTES: ${PROJECT_FILE_MAX_UPLOAD_BYTES:-52428800}
+  AVATAR_MAX_UPLOAD_BYTES: ${AVATAR_MAX_UPLOAD_BYTES:-4194304}
+  RESEND_API_KEY: ${RESEND_API_KEY:?Set RESEND_API_KEY}
+  EMAIL_FROM: ${EMAIL_FROM:-AI Research Platform <no-reply@beyond8.io.vn>}
+  EMAIL_TIMEOUT_SECONDS: ${EMAIL_TIMEOUT_SECONDS:-10}
+  APP_URL: ${APP_URL:?Set APP_URL}
+  GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+  GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+  GOOGLE_OAUTH_REDIRECT_URI: ${GOOGLE_OAUTH_REDIRECT_URI:-}
+  GOOGLE_OAUTH_CONNECTIONS_REDIRECT_URI: ${GOOGLE_OAUTH_CONNECTIONS_REDIRECT_URI:-}
+  GOOGLE_PICKER_API_KEY: ${GOOGLE_PICKER_API_KEY:-}
+  GOOGLE_PICKER_APP_ID: ${GOOGLE_PICKER_APP_ID:-}
+  PROJECT_INVITE_TTL_HOURS: ${PROJECT_INVITE_TTL_HOURS:-720}
+  INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
+  # Engines and the AI PI, as JSON. Their addresses are the service names below; the service
+  # keys must equal the *_SERVICE_KEY values given to each service.
+  ENGINES: ${ENGINES:?Set ENGINES}
+  PIPELINES: ${PIPELINES:?Set PIPELINES}
+  DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-default}
+  PI_SERVICE: ${PI_SERVICE:?Set PI_SERVICE}
+  # Engines call back over the stack network, not through the public address.
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://api:8080}
+  ENGINE_CALLBACK_BASE_URL: ${ENGINE_CALLBACK_BASE_URL:-http://api:8080}
+  CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
+  CONNECTION_CONNECT_TIMEOUT_SECONDS: ${CONNECTION_CONNECT_TIMEOUT_SECONDS:-10}
+  CONNECTION_QUERY_TIMEOUT_SECONDS: ${CONNECTION_QUERY_TIMEOUT_SECONDS:-60}
+  CONNECTION_IMPORT_TIMEOUT_SECONDS: ${CONNECTION_IMPORT_TIMEOUT_SECONDS:-300}
+  CONNECTION_MAX_CONCURRENT_QUERIES: ${CONNECTION_MAX_CONCURRENT_QUERIES:-4}
+  CONNECTION_MAX_CONCURRENT_PER_OWNER: ${CONNECTION_MAX_CONCURRENT_PER_OWNER:-2}
+  CONNECTION_PROBE_RATE_LIMIT: ${CONNECTION_PROBE_RATE_LIMIT:-30}
+  CONNECTION_QUERY_RATE_LIMIT: ${CONNECTION_QUERY_RATE_LIMIT:-120}
+  CONNECTION_PREVIEW_MAX_ROWS: ${CONNECTION_PREVIEW_MAX_ROWS:-100}
+  CONNECTION_BIGQUERY_MAX_BYTES_BILLED: ${CONNECTION_BIGQUERY_MAX_BYTES_BILLED:-1073741824}
+
+x-platform-image: &platform-image ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-be:${IMAGE_TAG:-latest}
+
 services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks:
+      - default
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - platform_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Brings the schema to the latest migration, then exits. The API and the worker start after it.
+  migrate:
+    image: *platform-image
+    pull_policy: always
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    restart: "no"
+    networks:
+      - default
+    environment: *platform-environment
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *service
+    image: *platform-image
+    networks:
+      - default
+      - capstone-net
+    # A read from an external database can return a value of up to 1 GB. With a limit, only
+    # this container is stopped and restarted; without one the whole host runs out of memory.
+    mem_limit: ${API_MEMORY_LIMIT:-1g}
+    stop_grace_period: 40s
+    environment: *platform-environment
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      # The tunnel reaches the API on the host; keep it off other interfaces.
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"
+    volumes:
+      - platform_storage:/app/var/storage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # Posts project events to Slack, Teams and Discord.
+  integration-worker:
+    <<: *service
+    image: *platform-image
+    networks:
+      - default
+    command: ["python", "-m", "management.integrations.worker"]
+    mem_limit: ${WORKER_MEMORY_LIMIT:-256m}
+    stop_grace_period: 20s
+    environment: *platform-environment
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib, time; assert time.time() - float(pathlib.Path('/tmp/integration-worker.heartbeat').read_text()) < 30"]
+      interval: 15s
+      timeout: 3s
+      retries: 4
+
+  dataset:
+    <<: *service
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-dataset:${IMAGE_TAG:-latest}
+    mem_limit: ${DATASET_MEMORY_LIMIT:-1g}
+    environment:
+      DATASET_SERVICE_KEY: ${DATASET_SERVICE_KEY:?Set DATASET_SERVICE_KEY}
+      DATASET_PORT: "8000"
+      DATASET_RUNS_ROOT: /app/project/runs
+    volumes:
+      - dataset_runs:/app/project/runs
+    healthcheck: *engine-health
+
   hypothesis:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-hypothesis:${IMAGE_TAG:-latest}
@@ -28,11 +188,7 @@ services:
       HYPOTHESIS_RUNS_ROOT: /app/project/runs
     volumes:
       - hypothesis_runs:/app/project/runs
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 20
+    healthcheck: *engine-health
 
   experiment-design:
     <<: *service
@@ -44,11 +200,7 @@ services:
       EXPERIMENT_DESIGN_RUNS_ROOT: /app/project/runs
     volumes:
       - experiment_design_runs:/app/project/runs
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 20
+    healthcheck: *engine-health
 
   oversight:
     <<: *service
@@ -68,10 +220,14 @@ services:
       retries: 20
 
 networks:
+  default:
   capstone-net:
     external: true
 
 volumes:
+  platform_db_data:
+  platform_storage:
+  dataset_runs:
   hypothesis_runs:
   experiment_design_runs:
   oversight_runs:

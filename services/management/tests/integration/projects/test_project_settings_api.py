@@ -72,10 +72,18 @@ FRONTEND_DEFAULTS = {
     },
     "spending": {
         "capped": False,
-        "limit": "100",
+        "token_limit": 40_000_000,
         "warn_at": "80",
         "at_limit": "stop",
         "billing_email": "",
+    },
+    "notifications": {
+        "review": False,
+        "finished": False,
+        "comments": False,
+        "members": False,
+        "budget": False,
+        "integrations": False,
     },
 }
 
@@ -108,6 +116,16 @@ async def test_settings_start_at_the_web_app_defaults_and_save_by_section(
             "data.same_name",
             "data.pii",
             "data.mask",
+            "spending.capped",
+            "spending.token_limit",
+            "spending.warn_at",
+            "spending.at_limit",
+            "notifications.review",
+            "notifications.finished",
+            "notifications.comments",
+            "notifications.members",
+            "notifications.budget",
+            "notifications.integrations",
         }
         assert {key for key, c in fresh["capabilities"].items() if c["supported"]} == supported
         assert fresh["capabilities"]["access.join_link"] == {
@@ -201,7 +219,9 @@ async def test_settings_reject_stale_versions_and_values_the_web_app_cannot_send
             ("runs", {"token_budget": 0}),
             ("runs", {"token_budget": "5"}),
             ("runs", {"budget": "5"}),
-            ("spending", {"limit": " 5"}),
+            ("spending", {"token_limit": "5"}),
+            ("spending", {"token_limit": 0}),
+            ("spending", {"limit": "5"}),
             ("access", {"expiry_days": "5"}),
             ("access", {"domains": ["@example.com"]}),
             ("general", {"timezone": "Mars/Base"}),
