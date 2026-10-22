@@ -94,6 +94,7 @@ def test_a_server_that_accepts_and_stays_silent_times_out_and_frees_its_slot(run
     run(scenario())
 
 
+@pytest.mark.slow
 def test_a_server_that_signs_the_user_in_and_then_stalls_times_out(run) -> None:
     async def scenario() -> None:
         release = asyncio.Event()

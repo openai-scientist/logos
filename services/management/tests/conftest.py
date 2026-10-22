@@ -53,7 +53,12 @@ def _release_apps():
     clear_fastapi_callable_caches()
 
 
-@pytest.fixture(params=[pytest.param(asyncio.run, id="asyncio"), _uvloop_runner])
+# Production runs on uvloop, so the asyncio run is the second loop: the quick lanes leave it out
+# with `-m "not second_loop"` and the full suite runs both.
+_asyncio_runner = pytest.param(asyncio.run, marks=pytest.mark.second_loop, id="asyncio")
+
+
+@pytest.fixture(params=[_asyncio_runner, _uvloop_runner])
 def run(request):
     return request.param
 
