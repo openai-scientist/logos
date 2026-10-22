@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "TopicScores": {
+      "additionalProperties": true,
+      "properties": {
+        "feasibility": {
+          "title": "Feasibility",
+          "type": "number"
+        },
+        "novelty": {
+          "title": "Novelty",
+          "type": "number"
+        },
+        "specificity": {
+          "title": "Specificity",
+          "type": "number"
+        }
+      },
+      "required": [
+        "novelty",
+        "specificity",
+        "feasibility"
+      ],
+      "title": "TopicScores",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:3.3.0:hypothesis.topic.evaluated",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "The model's prior on the topic, before any paper was read.",
+  "properties": {
+    "advice": {
+      "default": "",
+      "title": "Advice",
+      "type": "string"
+    },
+    "basis": {
+      "title": "Basis",
+      "type": "string"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "overall": {
+      "title": "Overall",
+      "type": "number"
+    },
+    "reasons": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "title": "Reasons",
+      "type": "object"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "scores": {
+      "$ref": "#/$defs/TopicScores"
+    },
+    "threshold": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Threshold"
+    },
+    "waived": {
+      "default": false,
+      "title": "Waived",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "scores",
+    "overall",
+    "basis"
+  ],
+  "title": "TopicEvaluated",
+  "type": "object"
+}

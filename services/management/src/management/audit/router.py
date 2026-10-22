@@ -2,35 +2,20 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.models import AuditEvent
+from management.audit.projection import AuditItem, audit_items
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, paginated
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_principal
 from management.db.session import get_db
-from management.identity.models import User, UserPlatformRole
+from management.identity.models import UserPlatformRole
 from management.projects.models import ProjectMembership
 
 router = APIRouter(prefix="/audit", tags=["audit"])
-
-
-class AuditItem(BaseModel):
-    id: str
-    actor_user_id: str | None
-    actor_display_name: str | None = Field(
-        default=None, description="The actor's display name, or null for system events."
-    )
-    action: str
-    resource_type: str
-    resource_id: str
-    project_id: str | None
-    request_id: str | None
-    details: dict
-    created_at: datetime
 
 
 @router.get("", response_model=ApiResponse[list[AuditItem]])
@@ -96,29 +81,8 @@ async def list_audit_events(
             .offset(offset)
         )
     ).all()
-    actor_ids = {row.actor_user_id for row in rows if row.actor_user_id}
-    names: dict = {}
-    if actor_ids:
-        name_rows = await db.execute(
-            select(User.id, User.display_name).where(User.id.in_(actor_ids))
-        )
-        names = {user_id: name for user_id, name in name_rows.all()}
     return paginated(
-        [
-            AuditItem(
-                id=str(row.id),
-                actor_user_id=str(row.actor_user_id) if row.actor_user_id else None,
-                actor_display_name=names.get(row.actor_user_id),
-                action=row.action,
-                resource_type=row.resource_type,
-                resource_id=row.resource_id,
-                project_id=str(row.project_id) if row.project_id else None,
-                request_id=row.request_id,
-                details=row.details,
-                created_at=row.created_at,
-            )
-            for row in rows
-        ],
+        await audit_items(db, rows),
         total=total,
         limit=limit,
         offset=offset,

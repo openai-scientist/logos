@@ -11,6 +11,8 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from management.audit.models import AuditEvent
+from management.audit.service import record_audit
+from management.audit.stream import AuditHub
 from management.connections.connectors.base import Column
 from management.core.config import Settings
 from management.db.base import Base
@@ -866,3 +868,28 @@ async def test_two_connections_cannot_be_made_from_one_google_grant_at_once(
     harness.settings.app_url = "http://localhost:3000"
     harness.app.state.google_drive_oauth = harness.google_drive
     await one_grant_makes_one_connection(harness)
+
+
+@pytest.mark.db
+@pytest.mark.asyncio
+async def test_postgres_audit_commit_wakes_a_hub_in_another_worker(
+    postgres_harness: Harness,
+) -> None:
+    reader_hub = AuditHub(postgres_harness.app.state.engine)
+    user_id = uuid4()
+    try:
+        queue = await reader_hub.reserve(user_id)
+        async with postgres_harness.factory() as db:
+            record_audit(db, actor_user_id=None, action="t", resource_type="t", resource_id="1")
+            await db.flush()
+            await db.rollback()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(queue.get(), timeout=0.2)
+
+        async with postgres_harness.factory() as db:
+            record_audit(db, actor_user_id=None, action="t", resource_type="t", resource_id="1")
+            await db.commit()
+        assert await asyncio.wait_for(queue.get(), timeout=5) is True
+        reader_hub.release(user_id, queue)
+    finally:
+        await reader_hub.close()

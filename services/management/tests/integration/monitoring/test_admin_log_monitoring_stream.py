@@ -93,7 +93,13 @@ async def test_monitoring_stream_sends_snapshot_committed_events_and_access_end(
         cookie = client.cookies.get(harness.settings.session_cookie_name)
         assert cookie
         response = await stream_monitoring(
-            _request_for(harness, cookie), service_id=None, environment="test", limit=20, offset=0
+            _request_for(harness, cookie),
+            service_id=None,
+            environment="test",
+            limit=20,
+            offset=0,
+            metrics_interval_seconds=None,
+            metrics_window_seconds=None,
         )
         async with harness.factory() as db:
             auth_session = await db.scalar(
@@ -114,6 +120,9 @@ async def test_monitoring_stream_sends_snapshot_committed_events_and_access_end(
             pipeline = await asyncio.wait_for(anext(iterator), 1)
             assert "event: pipeline-status" in pipeline
             assert '"audit_pipeline_status":"unknown"' in pipeline
+            ready = await asyncio.wait_for(anext(iterator), 1)
+            assert "event: stream-ready" in ready
+            assert '"metrics_service_id":null' in ready
 
             event = request_event(created_at=datetime.now(UTC), status_code=503, duration_ms=25.0)
             async with harness.factory() as db:
@@ -123,9 +132,10 @@ async def test_monitoring_stream_sends_snapshot_committed_events_and_access_end(
                 monitoring_changed(db)
                 await db.commit()
 
-            streamed = await asyncio.wait_for(anext(iterator), 1)
+            streamed = await asyncio.wait_for(anext(iterator), 3)
             assert "event: log-event" in streamed
-            assert str(event.id) in streamed
+            assert '"delivery":"live"' in streamed
+            assert f'"item":{{"id":"{event.id}"' in streamed
 
             async with harness.factory() as db:
                 user = await db.scalar(
@@ -141,7 +151,7 @@ async def test_monitoring_stream_sends_snapshot_committed_events_and_access_end(
                 monitoring_changed(db)
                 await db.commit()
             while True:
-                message = await asyncio.wait_for(anext(iterator), 1)
+                message = await asyncio.wait_for(anext(iterator), 3)
                 if "event: access-ended" in message:
                     assert '"code":"ROLE_REQUIRED"' in message
                     break

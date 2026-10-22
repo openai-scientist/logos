@@ -34,7 +34,9 @@ from logos_hypothesis.pipeline.contracts import CONTRACTS, missing_inputs, valid
 from logos_hypothesis.pipeline.gates import apply_screen_drops, quality_advisories
 from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.science.base import StageFailure
+from logos_hypothesis.steps import upstream
 from logos_hypothesis.storage.artifacts import ArtifactStore
+from logos_hypothesis.timeline import STEP_STAGES, Timeline
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,14 @@ def gate_feedback(ctx: RunContext, source_step: str) -> dict[str, Any]:
         return {}
     doc = ctx.read_json(source_step, FEEDBACK)
     return doc if doc.get("attempt") == ctx.attempt - 1 else {}
+
+
+async def replay(ctx: RunContext, kit: Kit, step_key: str) -> None:
+    """The content of a step the runner skips (resumed, or reused from a prior run)."""
+    with Workspace(ctx, kit, step_key, (*upstream(step_key), step_key)) as ws:
+        timeline = Timeline(ctx, ws.art, step_key=step_key)
+        for stage in STEP_STAGES.get(step_key, ()):
+            timeline.done(stage)
 
 
 def file_name(stage: int, relpath: str) -> str:
@@ -158,6 +168,8 @@ class Workspace:
         self._tmp = tempfile.TemporaryDirectory(prefix="hypothesis-")
         self._side: list[str] = []
         self.art = MirroredArtifacts(Path(self._tmp.name), self._save_side)
+        #: Sends what the stages find as content events (it only reads the stage files).
+        self.timeline = Timeline(ctx, self.art)
         self._load(upstream)
         self._baseline = self._snapshot()
         if revises:
@@ -245,6 +257,7 @@ class Workspace:
                 {"kind": kind, "stage": int(stage), **data},
                 summary=f"{stage.name.lower()}: {kind}",
             )
+            self.timeline.progress(int(stage), kind, data)
 
         async def agent(name: str, **kwargs: Any) -> AgentResult[Any]:
             limits = kwargs.get("limits")
@@ -286,12 +299,16 @@ class Workspace:
         if missing:
             raise StepError("MISSING_INPUT", f"missing upstream artifacts: {', '.join(missing)}")
         sctx = self.stage_context(stage, feedback)
+        # Said before the model is called: a stage that shows its result in one piece is not
+        # silent until then.
+        await sctx.progress("started")
         settings = self.ctx.settings
         attempts = 1 + settings.stage_max_retries
         warnings: list[str] = []
         for attempt in range(attempts):
             if reset:
                 self.art.reset_stage(int(stage))
+                self.timeline.reset(int(stage))
             sctx.try_index = attempt
             if attempt:
                 await sctx.progress("restart")
@@ -327,6 +344,7 @@ class Workspace:
         self.warn(stage, list(dict.fromkeys([*warnings, *findings.warnings, *findings.soft])))
         if findings.errors:
             raise StepError(CONTRACTS[stage].error_code, "; ".join(findings.errors[:8]))
+        self.timeline.done(int(stage))
 
     def warn(self, stage: Step | int, warnings: list[str] | tuple[str, ...]) -> None:
         self.warnings.extend((int(stage), w) for w in warnings)
@@ -354,6 +372,8 @@ class Workspace:
         """Hand the step's files to the engine and report what the science code warned about."""
         outputs: dict[str, Any] = dict(self.collect())
         outputs[FILES_INDEX] = sorted(outputs)
+        for stage in sorted({split_file_name(name)[0] for name in outputs if name != FILES_INDEX}):
+            self.timeline.done(stage)  # what changed after its contract check (labels, a review)
         outputs.update(extra or {})
         self._report_warnings()
         return StepResult(

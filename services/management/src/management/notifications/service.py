@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -87,6 +88,12 @@ async def drop_invitation_notices(
     notifications_changed(db, user_id)
 
 
+# One event can reach the same notice from two places in one transaction (a stop opening
+# also moves the run to awaiting review). A run notice the recipient already has, unread
+# and this recent, is not sent again.
+DUPLICATE_WINDOW = timedelta(seconds=10)
+
+
 async def notify_project_members(
     db: AsyncSession,
     project_id: UUID,
@@ -121,6 +128,30 @@ async def notify_project_members(
     if only_user_id is not None:
         query = query.where(ProjectMembership.user_id == only_user_id)
     recipients = list((await db.scalars(query)).all())
+    if recipients and run_id is not None:
+        already = set(
+            (
+                await db.scalars(
+                    select(Notification.recipient_user_id).where(
+                        Notification.recipient_user_id.in_(recipients),
+                        Notification.kind == kind,
+                        Notification.run_id == run_id,
+                        Notification.read_at.is_(None),
+                        Notification.created_at >= datetime.now(UTC) - DUPLICATE_WINDOW,
+                    )
+                )
+            ).all()
+        )
+        # Notices this transaction added and has not flushed yet are not in the query's reach.
+        already |= {
+            obj.recipient_user_id
+            for obj in db.new
+            if isinstance(obj, Notification)
+            and obj.kind == kind
+            and obj.run_id == run_id
+            and obj.read_at is None
+        }
+        recipients = [user_id for user_id in recipients if user_id not in already]
     if not recipients:
         return
     muted = await muted_users(db, project_id, kind, recipients)

@@ -14,7 +14,7 @@ Python 3.12+, uv, repository root `logos/` (the uv workspace):
 - Service: `EXPERIMENT_DESIGN_SERVICE_KEY=<secret> uv run experiment-design-api` (no CLI, no config file)
 - Fast check: `task verify:fast P=logos-experiment-design`
 - Targeted tests: `task test P=logos-experiment-design -- -k name`
-- Full deterministic checks: `task test P=logos-experiment-design` (runs `-n 8`); never run them serially
+- Full deterministic checks: `task test P=logos-experiment-design` (runs `-n 4`, `N=8` to override); never run them serially
 - Style: `uv run ruff check .` and `uv run ruff format --check .`
 
 The engine runtime comes from `logos_engine` (`packages/engine`). This project owns `engine.py` (the

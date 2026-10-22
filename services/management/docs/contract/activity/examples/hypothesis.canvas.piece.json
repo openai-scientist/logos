@@ -1,0 +1,11 @@
+{
+  "key": "piece:problem",
+  "piece": {
+    "id": "problem",
+    "items": [
+      "Recall drops on long documents."
+    ],
+    "status": "filled"
+  },
+  "scope": "stage-09"
+}

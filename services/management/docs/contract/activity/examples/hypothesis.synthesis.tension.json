@@ -1,0 +1,26 @@
+{
+  "key": "tension:X1",
+  "scope": "stage-07",
+  "tension": {
+    "between": [
+      "C1",
+      "C2"
+    ],
+    "id": "X1",
+    "sides": [
+      {
+        "card_ids": [
+          "card-W1"
+        ],
+        "claim": "It degrades."
+      },
+      {
+        "card_ids": [
+          "card-W2"
+        ],
+        "claim": "It holds."
+      }
+    ],
+    "text": "Whether dense retrieval degrades with length."
+  }
+}

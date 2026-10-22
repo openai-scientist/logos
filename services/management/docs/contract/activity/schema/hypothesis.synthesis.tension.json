@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "Tension": {
+      "additionalProperties": true,
+      "properties": {
+        "between": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Between",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "sides": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/TensionSide"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sides"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "between",
+        "text"
+      ],
+      "title": "Tension",
+      "type": "object"
+    },
+    "TensionSide": {
+      "additionalProperties": true,
+      "properties": {
+        "card_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Card Ids",
+          "type": "array"
+        },
+        "claim": {
+          "title": "Claim",
+          "type": "string"
+        }
+      },
+      "required": [
+        "claim",
+        "card_ids"
+      ],
+      "title": "TensionSide",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:3.3.0:hypothesis.synthesis.tension",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "tension": {
+      "$ref": "#/$defs/Tension"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "tension"
+  ],
+  "title": "SynthesisTension",
+  "type": "object"
+}

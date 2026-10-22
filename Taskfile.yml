@@ -2,6 +2,8 @@ version: '3'
 
 # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
 vars:
+  # Test workers; 8 used up to 4.5GB on a laptop. Override with N=8.
+  N: '{{.N | default 4}}'
   PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
@@ -42,7 +44,7 @@ tasks:
         sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-dataset) echo stages/dataset;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; logos-eval) echo eval;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
     dir: '{{.D}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n 8 -p no:cacheprovider -m "not slow and not db and not live" {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live" {{.CLI_ARGS}}
 
   test:all:
     desc: "Every test of one project, slow and db ones too, never live (db tests skip without their server): task test:all P=<project>"
@@ -53,7 +55,35 @@ tasks:
         sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-dataset) echo stages/dataset;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; logos-eval) echo eval;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
     dir: '{{.D}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n 8 -p no:cacheprovider -m "not live" {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not live" {{.CLI_ARGS}}
+
+  # Management test tiers, picked from what changed (services/management/docs/testing.md).
+  # Other projects: `task test` is their light/impact lane and `task test:all` their critical one.
+  test:light:
+    desc: "management: unit tests of what you changed, uncommitted work (seconds; every edit)"
+    dir: services/management
+    cmds:
+      - uv run python scripts/affected_tests.py --local --tier light --run -- -p no:cacheprovider {{.CLI_ARGS}}
+
+  test:impact:
+    desc: "management: quick tests of every lane your uncommitted work touches (before a commit)"
+    dir: services/management
+    cmds:
+      - uv run python scripts/affected_tests.py --local --tier impact --run -- -n {{.N}} -p no:cacheprovider {{.CLI_ARGS}}
+
+  test:feature:
+    desc: "management: all tests, slow ones too, of lanes the branch touches against BASE (default origin/main; before a push)"
+    dir: services/management
+    vars:
+      BASE: '{{.BASE | default "origin/main"}}'
+    cmds:
+      - uv run python scripts/affected_tests.py --base {{.BASE}} --tier feature --run -- -n {{.N}} -p no:cacheprovider {{.CLI_ARGS}}
+
+  test:critical:
+    desc: "management: the whole suite, both event loops, never live (before a merge; CI also runs the whole suite)"
+    dir: services/management
+    cmds:
+      - uv run python scripts/affected_tests.py --full --tier critical --run -- -n {{.N}} -p no:cacheprovider {{.CLI_ARGS}}
 
   verify:fast:
     desc: "lint-imports + ruff + tests of the project you changed: task verify:fast P=<project>"

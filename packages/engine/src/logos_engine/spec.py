@@ -125,6 +125,10 @@ class EngineSpec:
     # Called when the stage completes: the ids the Platform accepts at accept time, from the
     # published outputs. It replaces the selection of the gates. None means no final selection.
     final_selection: Callable[[RunContext], GateSelection | None] | None = None
+    # Called for a step the runner skips because its outputs are still valid (a resumed run, or
+    # steps reused from a prior run), with the step key: the engine sends that step's content
+    # events again (``RunContext.content`` drops what this run already sent). None: no replay.
+    replay: Callable[[RunContext, str], Awaitable[None]] | None = None
 
     def __post_init__(self) -> None:
         self.steps = tuple(self.steps)

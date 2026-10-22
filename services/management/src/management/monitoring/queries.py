@@ -3,10 +3,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.search import contains_text
+from management.core.telemetry import CATALOGUE, SAMPLE_EVENT_TYPES, sanitize_attributes
 from management.monitoring.models import (
     MonitoringAlert,
     MonitoringCaptureGap,
@@ -16,6 +17,18 @@ from management.monitoring.models import (
 
 SERVICE_CODE = "platform-api"
 REQUEST_EVENT = "http.request.completed"
+RESOURCE_EVENT = "resource.sampled"
+# Telemetry source by emitting service, for events outside the core catalogue.
+SOURCE_BY_SERVICE = {SERVICE_CODE: "api", "integration-worker": "worker"}
+
+
+def event_source(service: str, event_type: str | None = None) -> str:
+    spec = CATALOGUE.get(event_type or "")
+    if spec is not None:
+        return spec.source
+    return SOURCE_BY_SERVICE.get(service, service)
+
+
 MAX_EVENT_ROWS = 100_000
 P95_MIN_SAMPLES = 20
 WORKER_STALE_SECONDS = 45
@@ -250,6 +263,8 @@ def event_filters(
     run_id: str | None,
     start: datetime,
     end: datetime,
+    event_type: str | None = None,
+    source: str | None = None,
 ) -> list[Any]:
     filters: list[Any] = [
         MonitoringEvent.environment == environment,
@@ -269,6 +284,25 @@ def event_filters(
     ):
         if field:
             filters.append(column == field)
+    if event_type:
+        filters.append(MonitoringEvent.event_type == event_type)
+    else:
+        # Periodic samples feed the metrics, not the log feed, unless asked for by type.
+        filters.append(MonitoringEvent.event_type.notin_(SAMPLE_EVENT_TYPES))
+    if source:
+        services = [name for name, value in SOURCE_BY_SERVICE.items() if value == source]
+        if source not in SOURCE_BY_SERVICE.values():
+            services.append(source)
+        catalogued = [name for name, spec in CATALOGUE.items() if spec.source == source]
+        filters.append(
+            or_(
+                and_(
+                    MonitoringEvent.service.in_(services),
+                    MonitoringEvent.event_type.notin_(CATALOGUE),
+                ),
+                MonitoringEvent.event_type.in_(catalogued),
+            )
+        )
     if q:
         term = q.strip()
         filters.append(
@@ -322,6 +356,9 @@ def request_bucket_points(
         points.append(
             {
                 "timestamp": bucket_start,
+                "request_count": counts[index],
+                "error_count": errors[index],
+                "latency_sample_count": len(bucket_latency),
                 "request_rate_per_second": counts[index] / bucket_duration
                 if bucket_duration
                 else 0,
@@ -338,13 +375,16 @@ def request_bucket_points(
 
 
 def event_to_public(event: MonitoringEvent, *, environment: str) -> dict[str, Any]:
-    safe_attributes: dict[str, Any] = {}
-    # This schema currently accepts no user-provided attributes; keep the response allowlist empty.
+    # Re-applied on read so rows written before an allowlist change stay safe.
+    safe_attributes = sanitize_attributes(event.event_type, event.attributes)
     return {
         "id": str(event.id),
         "service_id": monitoring_service_id(environment),
         "service": event.service,
         "environment": event.environment,
+        "event_type": event.event_type,
+        "source": event_source(event.service, event.event_type),
+        "attributes": safe_attributes,
         "level": {"warning": "WARN"}.get(event.level, event.level.upper()),
         "message": event.message[:160],
         "created_at": _utc(event.created_at),
@@ -360,3 +400,63 @@ def event_to_public(event: MonitoringEvent, *, environment: str) -> dict[str, An
         "route": event.route,
         "payload": safe_attributes,
     }
+
+
+async def resource_samples(
+    db: AsyncSession,
+    *,
+    environment: str,
+    start: datetime,
+    end: datetime,
+    max_rows: int = MAX_EVENT_ROWS,
+) -> list[tuple[datetime, dict[str, Any]]]:
+    """API ``resource.sampled`` rows in the window, oldest first."""
+    rows = (
+        await db.execute(
+            select(MonitoringEvent.created_at, MonitoringEvent.attributes)
+            .where(
+                MonitoringEvent.service == SERVICE_CODE,
+                MonitoringEvent.environment == environment,
+                MonitoringEvent.event_type == RESOURCE_EVENT,
+                MonitoringEvent.created_at >= start,
+                MonitoringEvent.created_at < end,
+            )
+            .order_by(MonitoringEvent.created_at, MonitoringEvent.id)
+            .limit(max_rows)
+        )
+    ).all()
+    return [(created_at, attributes or {}) for created_at, attributes in rows]
+
+
+RESOURCE_METRICS = ("cpu_percent", "memory_percent", "queue_depth")
+
+
+def fill_resource_points(
+    points: list[dict[str, Any]],
+    samples: list[tuple[datetime, dict[str, Any]]],
+    *,
+    start: datetime,
+    interval_seconds: int,
+) -> dict[str, bool]:
+    """Set each bucket's resource values to the mean of its samples; which metrics had any."""
+    sums = [dict.fromkeys(RESOURCE_METRICS, 0.0) for _ in points]
+    counts = [dict.fromkeys(RESOURCE_METRICS, 0) for _ in points]
+    seen = dict.fromkeys(RESOURCE_METRICS, False)
+    for created_at, attributes in samples:
+        index = int((_utc(created_at) - start).total_seconds() // interval_seconds)
+        if index < 0 or index >= len(points):
+            continue
+        for name in RESOURCE_METRICS:
+            value = attributes.get(name)
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                continue
+            if not math.isfinite(float(value)):
+                continue
+            sums[index][name] += float(value)
+            counts[index][name] += 1
+            seen[name] = True
+    for index, point in enumerate(points):
+        for name in RESOURCE_METRICS:
+            count = counts[index][name]
+            point[name] = round(sums[index][name] / count, 2) if count else None
+    return seen

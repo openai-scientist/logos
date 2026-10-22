@@ -43,7 +43,7 @@
     ]
   },
   "consultation_id": "c1",
-  "contract_version": "3.2.0",
+  "contract_version": "3.3.0",
   "critique": {
     "model": "openai_compatible/critic-example",
     "model_shared_with": null,

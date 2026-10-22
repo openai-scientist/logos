@@ -1,0 +1,11 @@
+{
+  "key": "ranking",
+  "ranking": [
+    {
+      "gap_id": "G1",
+      "priority": 1,
+      "text": "No comparison above 16,000 tokens."
+    }
+  ],
+  "scope": "stage-07"
+}

@@ -1,0 +1,10 @@
+{
+  "key": "risk:R1",
+  "risk": {
+    "id": "R1",
+    "level": "medium",
+    "sq_id": "Q1",
+    "text": "Few long-document benchmarks."
+  },
+  "scope": "stage-02"
+}

@@ -1,0 +1,9 @@
+{
+  "key": "strategy:S1",
+  "scope": "stage-03",
+  "strategy": {
+    "id": "S1",
+    "title": "Benchmarks",
+    "why": "Find long-document test sets."
+  }
+}

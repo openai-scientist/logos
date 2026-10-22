@@ -853,6 +853,7 @@ async def test_a_job_that_fails_after_it_started_is_reported(
     assert (error.reason, error.message) == ("query_timeout", REASON_MESSAGES["query_timeout"])
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_a_passing_failure_of_the_service_is_tried_again(
     pool: ThreadPoolExecutor, api: BigQueryApi
@@ -879,6 +880,7 @@ async def test_a_passing_failure_of_the_service_is_tried_again(
     assert_idle(pool)
 
 
+@pytest.mark.slow
 def test_a_service_that_stops_answering_is_given_up_on(
     run, pool: ThreadPoolExecutor, api: BigQueryApi
 ) -> None:
@@ -906,6 +908,7 @@ def test_a_service_that_stops_answering_is_given_up_on(
     run(scenario())
 
 
+@pytest.mark.slow
 def test_a_caller_that_gives_up_first_leaves_nothing_behind(
     run, pool: ThreadPoolExecutor, api: BigQueryApi
 ) -> None:
@@ -926,6 +929,7 @@ def test_a_caller_that_gives_up_first_leaves_nothing_behind(
     run(scenario())
 
 
+@pytest.mark.slow
 def test_nothing_is_tried_again_once_the_caller_has_gone(
     run, pool: ThreadPoolExecutor, api: BigQueryApi
 ) -> None:
