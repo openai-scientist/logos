@@ -14,7 +14,7 @@ The Platform does not run experiments, host a frontend, or manage organizations.
 
 - Accounts: passwordless sign-in with an emailed 6-digit code or link (the first one creates the account), optional Google sign-in, cookie sessions with CSRF protection, profile pictures, accounts created by an admin.
 - Projects: five fixed roles, invitations by email, archive and restore. There is no hard delete.
-- Research inputs: versioned CSV datasets, uploaded or imported through a data connection (PostgreSQL, MySQL, BigQuery, Google Sheets, Google Drive, Prometheus, InfluxDB). Project files, a topic and domains.
+- Research inputs: versioned CSV datasets, uploaded or imported through a data connection (PostgreSQL, MySQL, BigQuery, Google Sheets, Google Drive, Prometheus, InfluxDB). Project files, a research case (intent, problem, context, constraints, references) and domains.
 - Runs: one active run per project, staged through engines, with a spending cap, gates for human review and result files.
 - Collaboration: comments, notifications over SSE, an audit log of every change.
 - Administration: admin overview, redacted request events, usage, error-rate alerts.
@@ -113,7 +113,7 @@ Sign in with an emailed code
   -> create a project               the creator is its Project Manager
   -> invite members by email        role: project_manager, researcher or reviewer; accept within 24 hours
   -> add data (optional)            upload a CSV, or import through a data connection
-  -> start a run                    topic, domains, optional token_budget
+  -> start a run                    research case, domains, optional token_budget
   -> engines work, stage by stage   the run asks for review at gates
   -> a Project Manager or Researcher answers each gate
   -> engines deliver result files   members read, download and comment

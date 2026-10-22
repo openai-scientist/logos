@@ -21,6 +21,7 @@ system: |
   - Prefer variables with few missing values.
   - A difference question needs a scale or ordinal outcome and a nominal or ordinal predictor with 2 to 10 listed levels.
   - Ask questions the data can answer without new data collection.
+  - In rationale, say how the question serves the researcher's intent.
   - Association is not causation: word questions as association, difference or prediction.
 
   The user message may hold an exploration section: notes and tables from an exploratory analysis
@@ -32,6 +33,8 @@ system: |
 user: |
   Objective: {{objective}}
   Domains: {{domains}}
+  Researcher's intent ({{intent_kind}}): {{intent_text}}
+  Context: {{context}}
   Researcher notes: {{notes}}
   Exploration (exploratory, on the exploration rows only; not evidence):
   {{exploration}}

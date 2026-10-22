@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from logos_contract.case import ResearchCase
 
 from logos_eval.build import eligible, pick, split_counts, write_cases
 from logos_eval.cases import (
@@ -12,6 +13,7 @@ from logos_eval.cases import (
     claim_sentence,
     extract_datasets,
     make_topic,
+    research_case,
     short_id,
     split_sentences,
 )
@@ -72,6 +74,26 @@ def test_datasets_match_known_names_on_word_boundaries() -> None:
 def test_topic_is_title_plus_first_sentence_verbatim() -> None:
     assert make_topic("A title", "First one.") == "A title. First one."
     assert make_topic("Why?", "First one.") == "Why? First one."
+
+
+def test_a_bench_case_becomes_a_settled_research_case() -> None:
+    case = build_case(work(), [], "se")
+    wire = research_case(case, ["software engineering"])
+    parsed = ResearchCase.from_params({"case": wire})  # the form every stage reads (settled)
+    assert parsed.status == "settled" and parsed.intent.kind == "compare"
+    assert (
+        parsed.intent.text
+        == "Benchmark case: compare methods and generate testable hypotheses for this topic"
+    )
+    assert parsed.problem is not None and parsed.problem.text == case.topic
+    assert parsed.domains == ["software engineering"]
+    assert not (parsed.context or parsed.constraints or parsed.references or parsed.charter)
+
+
+def test_a_topic_too_short_for_a_problem_is_refused() -> None:
+    case = build_case(work(), [], "se").model_copy(update={"topic": "Too short"})
+    with pytest.raises(ValueError):
+        research_case(case, [])
 
 
 def test_build_case_fields() -> None:

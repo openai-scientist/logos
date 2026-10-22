@@ -155,8 +155,6 @@ def test_the_critic_report_sets_status_locator_note_and_checker():
 async def test_obligation_lines_come_after_the_capped_lines():
     run = SimpleNamespace(
         id=1,
-        topic="t",
-        charter={"question": "q" * 20, "objectives": ["o"] * 10, "success_criteria": ["s"] * 10},
         obligations=[item(f"R{n}") for n in range(1, 6)],
     )
 
@@ -198,8 +196,6 @@ def test_controlled_without_a_locator_leaves_the_obligation_unchanged():
 async def test_an_unresolved_obligation_stays_in_the_guidance():
     run = SimpleNamespace(
         id=1,
-        topic="t",
-        charter={"question": "q" * 20, "objectives": [], "success_criteria": []},
         obligations=[
             item("R1", status="unresolved", note="n"),
             item("R2", status="controlled", locator="x"),

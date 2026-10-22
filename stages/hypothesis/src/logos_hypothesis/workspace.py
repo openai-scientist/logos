@@ -273,6 +273,7 @@ class Workspace:
             review_phase=True,
             agent=agent,
             dataset=job.dataset,
+            case=job.case,
         )
 
     async def run_stage(

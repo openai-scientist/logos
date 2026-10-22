@@ -85,8 +85,10 @@ The environment holds only the infrastructure:
 
 Model keys and literature keys arrive with each run (`models.stage`, `models.review`,
 `integrations.semantic_scholar`, `integrations.openalex`). The engine reads no key from the
-environment. Run parameters come in `inputs.params`: `topic` (12 to 2000 characters), `domains`
-(at most 6) and `guidance` (at most 20 lines).
+environment. Run parameters come in `inputs.params`: `case` (the settled research case; its problem
+is the topic of every prompt, and its context, constraints, charter and references shape them; a
+reference with a DOI is looked up and joins the candidate papers marked as given by the researcher,
+a lookup that fails is a gap in `search_meta.json`) and `guidance` (at most 20 lines).
 
 ## Configure the science
 

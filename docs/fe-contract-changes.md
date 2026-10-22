@@ -9,6 +9,153 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-22: research case replaces topic (breaking)
+
+Why: a run was started from one `topic` and its aim lived in six places (spec §19). Now each run has one
+research case: what the researcher wants, the problem, the limits, and (later) the PI's charter. Every stage
+reads it from the same place. Contract 4.0.0.
+
+1. **`POST /api/v1/projects/{pid}/runs`: `topic` is removed.** Old body: `{topic, domains, dataset_version_id?,
+   review_mode, interaction_mode?, token_budget?}`. New body: `{problem?, intent, context?, constraints?,
+   references?, domains, dataset_version_id?, review_mode, interaction_mode?, token_budget?}`.
+   - `problem`: string, 12..2000 characters after trimming, or `null`/absent. A blank string counts as absent.
+     The research problem. Required unless `intent.kind` is `explore_dataset`.
+   - `intent` (required): `{kind: "test" | "compare" | "explain" | "explore_dataset", text: 12..2000 characters}`.
+     `text` says what the researcher will do with the result. `explore_dataset` means "find which questions this
+     dataset can answer" and needs `dataset_version_id`.
+   - `context`: string, up to 4000 characters, default `""`.
+   - `constraints`: up to 20 strings of 1..500 characters, default `[]`.
+   - `references`: up to 30 of `{citation: 3..500 characters (a DOI, a URL or a title), note?: up to 500}`,
+     default `[]`.
+   - `domains` keeps its rule: at least one without a dataset; optional with one. The Platform trims them and
+     drops repeats that differ only in case.
+   - Extra keys are refused, so a client that still sends `topic` gets `422 VALIDATION_ERROR`.
+2. **Errors on create (all `422`).** `CASE_PROBLEM_REQUIRED` (no problem, and the intent is not `explore_dataset`;
+   the message says to state the problem or choose `explore_dataset` with a dataset). `CASE_DATASET_REQUIRED`
+   (`explore_dataset` without `dataset_version_id`). `VALIDATION_ERROR` for any other bad field (length, unknown
+   `intent.kind`, empty constraint, missing `intent`, no domain without a dataset). A dataset version of another
+   project is still `404 NOT_FOUND`; the case is checked first, so that answer needs a valid case.
+3. **Run item (`GET .../runs`, `GET .../runs/{rid}`, and every route that answers a run).** `topic` is removed.
+   New: `title` (string: the problem text, or `Explore dataset <dataset name>` while an `explore_dataset` run has
+   no problem yet) and `case` (the research case):
+   `{version, status: "draft" | "settled", intent: {kind, text}, problem: {text, source: "researcher" |
+   "dataset_proposed"} | null, context, constraints, references: [{citation, note}], domains, dataset_version_id,
+   charter: {...} | null}`. The old `topic` text for a dataset run without text ("Research questions the dataset X
+   can answer") is gone; use `title`.
+4. **The case settles, then never changes.** `status` is `draft` while the run can still learn its problem and
+   `settled` after. Without a dataset it settles when the PI settles the charter, or at once when the PI is off.
+   With a dataset it settles when the researcher accepts the `dataset` stage: the Platform copies the brief's
+   objective into `problem` (`source: "researcher"` when the researcher typed or refined it, `"dataset_proposed"`
+   when it is a question the dataset stage proposed) and `version` goes up. `problem` can therefore change once, at
+   that accept. FE: show `case.problem` after each refresh of the run; do not cache it from creation. Refresh the run
+   on the events `decision.recorded` (action `accept`) and `pi.charter_settled`.
+5. **New errors.** `409 CASE_PROBLEM_MISSING` on `POST .../stages/{sid}/accept` of the `dataset` stage when its
+   brief is missing or unreadable; the stage stays `COMPLETED` (redo it, then accept). `409 CASE_NOT_SETTLED` if a
+   stage other than the first would start on a draft case (the Platform starts stages itself, so the FE should not
+   see it). `409 CASE_SETTLED` on `PUT .../runs/{rid}/pi/charter` once the case is settled (the message points to
+   the amendments route, see 13).
+6. **`GET .../runs/{rid}/pi`.** `charter` is now `case.charter`: `{objectives, scope_in, scope_out,
+   success_criteria, kill_criteria, risk_posture, assumptions, profile: {domain, research_type}}`. It no longer
+   has `question`, `motivation`, `constraints`, `version`, `author`, `post_hoc` or `reason`; the question is
+   `case.problem`, the limits are `case.constraints`, and the author and reason are in the notebook note and in the
+   `pi.charter_settled` event. `PUT .../pi/charter` answers `{charter_status, charter}` in the same shape and its
+   body is the same `Charter` without `question`, `motivation` and `constraints` (the Platform ignores those keys if a client still sends them).
+7. **Run events.** `pi.charter_settled` payload is `{version, author, consultation_id?}`: `version` is the case
+   version, and `post_hoc` is removed (a settled case takes no new charter).
+8. **Stage `config_snapshot.inputs.params`** (shown in stage details) has `case` instead of `topic`, `objective`
+   and `domains`. `params.dataset` and `params.guidance` stay; `guidance` now holds only PI directives, hand-offs
+   and known risks.
+9. **Old runs.** A migration builds a case for every existing run: problem from the old objective, else the topic
+   (not the generated dataset text); intent `explain` with the text "Not stated (run created before research
+   cases)", or `explore_dataset` for a dataset run that had no objective; the old charter without its question,
+   motivation and constraints; domains trimmed, without repeats, at most 10. A run without a dataset is `settled`
+   unless it had no stage run and its charter was pending. A run with a dataset stays `draft` (its problem is in
+   the dataset brief): accepting its dataset stage settles it as usual; if it accepted that stage before this
+   change, the Platform settles it from that brief on its next sweep (within minutes of the deploy), or when its
+   next stage starts, whichever comes first. Until then such a run has `case.problem` = `null` (explore runs) or
+   the old objective, and `title` = `Explore dataset <name>` for explore runs.
+
+10. **The PI reads the chosen question (spec §19.1 rule 4).** For an `explore_dataset` run with the AI PI on, no
+    charter is asked at the start: the `dataset` stage starts at once on the draft case and `charter_status`
+    stays `pending`. When the researcher (or the PI, in auto) accepts the `dataset` stage, the Platform sets
+    `case.problem` from the brief (the case stays `draft`), asks the PI for the charter, and does **not** start
+    the next stage. The next stage appears as a stage run with `status: "PENDING"`, no engine run and
+    `case_version: null`; it starts when the charter settles (PI decision, `endorse`, or `PUT .../pi/charter`) or is
+    skipped (auto, after two failed tries). Then the case becomes `settled` in one version, with the charter.
+    A run whose case already has a problem keeps today's order: charter first, then the first stage.
+    - `PUT .../pi/charter` before the question is chosen answers `409 CHARTER_WAITS_FOR_PROBLEM`.
+    - A failed consultation: light mode shows `needs_you` and the researcher uses `POST .../pi/consultations/{id}/retry`
+      as at the start; auto retries once and then skips the charter.
+    - `POST .../runs/{rid}/stop` while the stage waits stops that stage run (`STOPPED`). `POST .../stages/{sid}/rerun`
+      on it asks the PI for the charter again and holds the stage again; the response `new_stage_run_id` is the
+      new waiting row.
+    - The Critic and the PI outcome consultations of the `dataset` stage see a stand-in charter built from the case
+      (as for a skipped charter).
+11. **One clarification round (rule 8), light mode.** The PI's charter may have `open_questions` (up to 5 strings;
+    `case.charter.open_questions`, and in the consultation result). New optional field on
+    `POST .../pi/consultations/{id}/endorse`: `answers: [{question, answer}]` (up to 5; `question` must be one of the
+    charter's `open_questions`, `answer` 1..2000 characters). With `answers` the charter is **not** settled: the
+    answers go into `case.clarifications` (case `version` + 1, still `draft`), the consultation becomes
+    `endorsed`, and the PI is asked for the charter once more. The response is
+    `{consultation_id, status: "endorsed", next_consultation_id}`; the next charter is final (its `open_questions`
+    are dropped even if the PI asks again) and is endorsed as usual. Endorsing without `answers` is allowed: the
+    charter settles as it is, `open_questions` included. Errors (`422`): `CLARIFICATION_NOT_ASKED` (the result has no
+    open questions, or the round is used), `CLARIFICATION_UNKNOWN_QUESTION`, `CLARIFICATION_DUPLICATE`.
+    `case.clarifications` is `[{question, answer}]`, empty by default. New run events: `pi.charter_questions_answered`
+    `{consultation_id, answered, unanswered: [question], version}`, `pi.charter_questions_unanswered`
+    `{consultation_id, questions}`, `pi.charter_questions_dropped` `{consultation_id, reason:
+    "clarification_round_used" | "auto_never_asks", questions}`.
+12. **Auto mode asks nothing.** A charter with `open_questions` is applied with each question moved to
+    `assumptions` as `"Unasked: <question>"`, and `open_questions` is empty (event `pi.charter_questions_dropped`,
+    reason `auto_never_asks`).
+13. **Amendments (rule 5): `POST .../runs/{rid}/case/amendments`.** Body `{changes, reason}`. `reason` is at least
+    12 characters. `changes` is an object that replaces fields by name: `problem` (the text; the source becomes
+    `researcher`), `intent` (`{kind, text}`), `context`, `constraints`, `references`, `domains`, and the charter
+    fields `objectives`, `scope_in`, `scope_out`, `success_criteria`, `kill_criteria`, `risk_posture`, `assumptions`,
+    `open_questions`, `profile`. Not allowed: `dataset_version_id`, `status`, `version`, `amendments`,
+    `clarifications`, or any other name. Needs a Manager or Researcher role, an active run (`409 RUN_FINISHED`
+    otherwise) and a settled case (`409 CASE_NOT_SETTLED` on a draft). The whole new case is validated; any problem
+    (also: empty `changes`, a reason that is too short, nothing actually changed) is `422 CASE_AMENDMENT_INVALID`
+    with a message that names the field. On success: case `version` + 1, a new item in `case.amendments`
+    (`{version, fields, reason, at}`, oldest first), run event `case.amended` `{version, fields, reason}`, an audit
+    entry `run.case_amended`, and a notebook note for the PI. Answer: `{case, amendment}`. A stage run that has
+    started keeps the case it started on and is not restarted; the next stage run to start gets the new case.
+    `PUT .../pi/charter` on a settled case stays `409 CASE_SETTLED`; its message now points to this route.
+14. **Run item: `case_gaps` and `quality`.** `case_gaps`: the optional parts of the case left empty, a list of
+    `"context" | "constraints" | "references" | "domains"`. Hint only; it never blocks a run. `quality`:
+    `{blocking, major, minor, obligations_open}`. The three finding counts are the open findings of the latest
+    review of each accepted stage, summed; they are all `null` when one of those reviews cannot be read (unknown is
+    never shown as 0). `obligations_open` counts the obligations whose status is not `controlled`. `quality` is
+    sent on single-run reads and on every route that answers one run; **in the run list (`GET .../runs`) it is
+    `null`** because it reads review files. `case_gaps` is in the list too. Status does not change: a completed
+    run can still have open findings.
+15. **Stage items (`GET .../stages`, and `current_stage` of a run).** New `case_version` (int or `null`): the case
+    version this stage run started on, from its `config_snapshot`; `null` while it has not started. New `quality` on
+    `GET .../stages` items (same shape as the run's): the open findings of the stage run's latest review and the
+    obligations aimed at its stage; `null` until the stage run is `COMPLETED` or `ACCEPTED`. `current_stage` has
+    `case_version` only.
+16. **Review fixes.**
+    - (a) A `dataset` stage redone after the case settled (send-back to itself) and accepted with another question
+      changes `case.problem` through an amendment the Platform writes: `fields: ["problem"]`, reason "The dataset
+      stage was redone and accepted with another research question; …", `version` + 1. Run event `case.amended`
+      with `actor: "system"`. Same question: nothing changes.
+    - (b) `risk_posture: "confirmatory"` needs `case.intent.kind` `test` or `compare`.
+      `PUT .../pi/charter` answers `422 CHARTER_POSTURE_INVALID` otherwise. An amendment that breaks the rule
+      (either field) answers `422 CASE_AMENDMENT_INVALID`.
+    - (c) `case_version` of a stage run is `null` until its engine run starts (also for a scheduled rerun row, which
+      before showed the old version).
+    - (d) The run's `domains` are now always `case.domains` (an amendment of `domains` shows in both).
+    - (e) Labels that showed the old `topic` now show the case problem, and are `null`/empty for an `explore_dataset`
+      run before its question is chosen: admin overview `recent_runs[].topic`, the run label in the activity feed,
+      the email field `run_topic` and the integration field `run_name`.
+
+FE: replace the topic field of the create-run form with `intent` (kind and text), `problem` (optional for
+`explore_dataset`), and optional context, constraints and references; show `title` where `topic` was; read the
+aim from `case`; handle the three new error codes; drop `question`, `motivation`, `constraints` from the charter
+view and the charter editor. Then: show a waiting `PENDING` stage as "waiting for the charter" (10); let the
+researcher answer `open_questions` when endorsing (11); add an amendment form for a settled case (13); show
+`case_gaps` as hints and `quality` as a note on a finished run (14); show `case_version` on each stage run (15).
+
 ## 2026-10-22: project spending counts tokens
 
 Why: management from `ai-research-platform-be` main (passwordless sign-in, integrations, notices, spending)

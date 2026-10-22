@@ -9,6 +9,7 @@ from logos_engine import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
 
 from logos_experiment_design.engine import ENGINE_KEY, build_spec
+from tests.support.case import PARAMS
 from tests.support.providers import TypeSafeClient
 from tests.support.scripted_llm import EndlessProvider
 
@@ -100,7 +101,11 @@ async def make(tmp_path, monkeypatch):
 
 async def create(h: EngineHarness, mode="auto", **overrides) -> str:
     ref = h.platform.add_input(HYPOTHESIS_HYPOTHESES, hypotheses_document())
-    body = {"stage_key": ENGINE_KEY, "inputs": {"artifacts": [ref]}, **overrides}
+    body = {
+        "stage_key": ENGINE_KEY,
+        "inputs": {"artifacts": [ref], "params": PARAMS},
+        **overrides,
+    }
     return await h.create(mode, **body)
 
 

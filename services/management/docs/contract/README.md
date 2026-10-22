@@ -1,6 +1,6 @@
 # Research engine HTTP contract
 
-Contract version: **3.1.0** (semantic versioning). This directory is the public
+Contract version: **4.0.0** (semantic versioning). This directory is the public
 contract; Python implementations belong to each service. Engines copy `schema/`,
 `examples/`, and this README into `tests/contract/vendor/`, with the management
 commit in `vendor/SOURCE`. The PI service copies `pi/` and this README the same way. No service imports code from another repository.
@@ -180,6 +180,20 @@ visible gate is approved.
 `authority = decide` means Platform applies the decision; `advise` means a researcher decides.
 On the engine wire, a PI decision has `actor=system` and `decided_by=pi:<consultation_id>`;
 PI findings have `author=researcher`. Platform stores the actor `pi` for the PI.
+
+### Research case (4.0.0, breaking)
+
+Every stage gets the run's research case at `inputs.params.case` (`ResearchCase`, `schema/ResearchCase.json`):
+the researcher's `intent` (`kind`: `test`, `compare`, `explain`, `explore_dataset`; `text`), `problem`
+(`text`, `source`: `researcher` or `dataset_proposed`; empty only while an `explore_dataset` case is a draft),
+`context`, `constraints`, `references` (`citation`, `note`), `domains`, `dataset_version_id`,
+`clarifications`, plus the PI's `charter`, and `version`, `status` (`draft`, `settled`) and `amendments`.
+`params.topic`, `params.objective` and `params.domains` are gone. Only the first stage of a dataset pipeline
+runs on a draft case; every later stage gets a settled one. A settled case changes only by a researcher
+amendment (`version` rises, an `Amendment` is appended); engines and the PI never change it.
+`Charter` moved to `schema/` (part of the case): no `question`, `motivation` or `constraints`; new
+`assumptions` and `open_questions`. `ConsultationRequest.topic` and `.charter` → `case` (the charter is
+`case.charter`). `params.guidance` carries only PI directives, hand-offs and obligations.
 
 ### Data card decisions (3.1.0, additive)
 

@@ -21,6 +21,7 @@ from logos_dataset.profiling import merged_value, profile, settled_mask, valid_m
 from logos_dataset.reading import read_dataset
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.steps import explore
+from tests.fakes import case_params
 from tests.fakes_df import FakeWorkspace, fake_df, table_events
 
 
@@ -56,7 +57,7 @@ class Stage:
 class Context:
     def __init__(self, settings, stage=None, **params):
         self.settings = settings
-        self.params = params
+        self.params = {**case_params(), **params}
         self.stage = stage or Stage()
         self.budget = TokenBudget(1_000_000, name="stage")
         self.checkpoints = 0

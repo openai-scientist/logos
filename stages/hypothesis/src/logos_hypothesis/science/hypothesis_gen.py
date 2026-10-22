@@ -49,6 +49,7 @@ from logos_hypothesis.science import novelty_probe
 from logos_hypothesis.science.base import (
     StageFailure,
     bullet_list,
+    case_block,
     compact_json,
     gather_limited,
     request_json,
@@ -201,18 +202,8 @@ def _evidence_view(card: dict[str, Any]) -> dict[str, Any]:
 #: Why a candidate with no fatal objection standing is left out of the final set.
 NOT_USED_REASONS = ("duplicate", "over_limit", "lead_direction")
 #: Run-constraint prefixes that carry the research lead's direction to this stage.
-#: The lead's framing lines ("Research lead: Research question: ...") are not direction.
+#: Other "Research lead:" lines (a directive, a known risk) are not direction.
 LEAD_DIRECTION_PREFIXES = ("Research lead: Handoff:", "Feedback from a later stage: ")
-#: Lines the Platform derives from the charter: they frame the question stages 1-7 answer.
-CHARTER_PREFIXES = tuple(
-    f"Research lead: {name}: "
-    for name in (
-        "Research question",
-        "Topic given by the researcher",
-        "Success criterion",
-        "Objective",
-    )
-)
 
 
 #: The sign of a prediction follows the estimand's subtraction order, so a sign clash may be
@@ -581,6 +572,7 @@ async def generate(ctx: StageContext) -> list[str]:
     dataset_vars = ctx.prompts.dataset_variables(ctx.dataset.block if ctx.dataset else None)
     variables: dict[str, Any] = {
         "topic": ctx.topic,
+        "case_block": case_block(ctx),
         "constraints": bullet_list(ctx.constraints),
         "feedback": ctx.feedback,
         "synthesis_json": compact_json(synthesis_view),
@@ -598,6 +590,7 @@ async def generate(ctx: StageContext) -> list[str]:
     prompt = ctx.prompts.render(
         "hypothesis_gen",
         topic=ctx.topic,
+        case_block=variables["case_block"],
         constraints=variables["constraints"],
         feedback=ctx.feedback,
         valid_refs=variables["valid_refs"],
@@ -634,10 +627,11 @@ async def generate(ctx: StageContext) -> list[str]:
     )
 
     # What a number in a hypothesis may rest on: the synthesis, the cards, the researcher's own
-    # words and the allowed ids (an id such as card-p-12 is not a claim).
+    # words (the case block of the prompt included) and the allowed ids (an id such as card-p-12
+    # is not a claim).
     number_source = " ".join([
         written_text(synthesis), written_text(cards), ctx.topic, " ".join(ctx.constraints),
-        ctx.feedback, " ".join(sorted(valid_refs | valid_gaps | valid_tensions)),
+        case_block(ctx), ctx.feedback, " ".join(sorted(valid_refs | valid_gaps | valid_tensions)),
     ])  # fmt: skip
 
     def validate(data: dict[str, Any]) -> Findings:
@@ -821,12 +815,11 @@ def _plain(text: Any) -> str:
 
 def _named_ids(ctx: StageContext, prior: dict[str, str]) -> set[str]:
     """Prior ids the research lead's lines of this attempt name as a whole token. Every
-    "Research lead:" line counts (directive, handoff, known risk), except the charter framing."""
+    "Research lead:" line counts (directive, handoff, known risk)."""
     lines = [
         c
         for c in ctx.constraints
-        if (c.startswith("Research lead: ") and not c.startswith(CHARTER_PREFIXES))
-        or c.startswith(LEAD_DIRECTION_PREFIXES)
+        if c.startswith("Research lead: ") or c.startswith(LEAD_DIRECTION_PREFIXES)
     ] + ctx.feedback.splitlines()
     # The "Previous hypotheses: ..." list lists every id; it names none.
     text = "\n".join(re.sub(r"Previous hypotheses.*", "", line) for line in lines)

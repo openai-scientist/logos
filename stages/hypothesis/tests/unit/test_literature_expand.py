@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 from collections.abc import Callable
 from datetime import date
@@ -12,6 +13,7 @@ import httpx
 
 from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import (
+    RESEARCHER_PROVIDER,
     Author,
     Paper,
     SearchReport,
@@ -25,6 +27,7 @@ from logos_hypothesis.pipeline.contracts import check_screen
 from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
 from logos_hypothesis.science import literature_expand, literature_screen
+from logos_hypothesis.science.base import StageFailure
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from tests.fixtures import FixtureLiterature, FixtureLLM
@@ -391,3 +394,23 @@ async def test_requery_repairs_a_duplicate_query_then_gives_up_as_a_gap(tmp_path
     assert lit.calls == []
     meta = ctx.artifacts.read_json(4, "search_meta.json")["expansion"]
     assert meta["requery_queries"] == [] and "requery" in meta["gaps"][0]
+
+
+async def test_the_prefilter_is_bypassed_when_only_a_given_paper_passes_it(tmp_path: Path) -> None:
+    given = dataclasses.replace(
+        new_paper(1, title="Zebra migration patterns"),
+        abstract="Zebras cross the plains each year in large herds.",
+        source_records=(SourceRecord(RESEARCHER_PROVIDER, "10.7777/new.1"),),
+    )
+    other = dataclasses.replace(
+        new_paper(2, title="Basalt cooling rates"),
+        abstract="Basalt flows cool slowly in thick sheets.",
+    )
+    ctx = stage_ctx(tmp_path, SnowballLiterature([]))
+    ctx.artifacts.write_jsonl(4, "candidates.jsonl", [given.to_dict(), other.to_dict()])
+    # the given paper passes the keyword test by itself, the other has no overlap: no real paper
+    # passed, so every paper with an abstract goes to the reviewer
+    with contextlib.suppress(StageFailure):  # an empty shortlist is not what this test looks at
+        await literature_screen.run(ctx)
+    meta = ctx.artifacts.read_json(5, "screen_meta.json")
+    assert meta["prefilter_bypassed"] is True and meta["prefiltered"] == 0

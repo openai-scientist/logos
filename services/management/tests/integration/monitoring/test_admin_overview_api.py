@@ -10,6 +10,7 @@ from management.projects.models import Project
 from management.research.models import FrameReview, ResearchRun, StageRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
+from tests.helpers.research import case_dict
 
 OVERVIEW = "/api/v1/admin/overview"
 ADMIN_EMAIL = "overview-admin@example.com"
@@ -65,6 +66,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=first_run_id,
                         project_id=active_project.id,
                         created_by_user_id=admin.id,
+                        research_case=case_dict(),
                         token_budget=1_000_000,
                         tokens_used=2_500,
                         status="completed",
@@ -76,6 +78,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=uuid4(),
                         project_id=completed_project.id,
                         created_by_user_id=admin.id,
+                        research_case=case_dict(),
                         token_budget=1_000_000,
                         tokens_used=0,
                         status="completed",
@@ -87,6 +90,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=uuid4(),
                         project_id=completed_project.id,
                         created_by_user_id=admin.id,
+                        research_case=case_dict(),
                         token_budget=1_000_000,
                         status="failed",
                         created_at=previous_start,
@@ -96,6 +100,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=uuid4(),
                         project_id=completed_project.id,
                         created_by_user_id=admin.id,
+                        research_case=case_dict(),
                         token_budget=1_000_000,
                         status="failed",
                         created_at=end,
@@ -105,6 +110,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                         id=uuid4(),
                         project_id=active_project.id,
                         created_by_user_id=admin.id,
+                        research_case=case_dict(),
                         token_budget=1_000_000,
                         status="running",
                         created_at=start + timedelta(hours=1),
@@ -115,6 +121,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                 id=uuid4(),
                 project_id=active_project.id,
                 created_by_user_id=admin.id,
+                research_case=case_dict(),
                 token_budget=1_000_000,
                 status="failed",
                 created_at=previous_start,

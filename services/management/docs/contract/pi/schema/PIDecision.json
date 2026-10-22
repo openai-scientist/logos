@@ -27,13 +27,13 @@
       "type": "object"
     },
     "Charter": {
-      "description": "`pi.charter/v1`: fixed before results exist, in the spirit of a pre-registration.",
+      "description": "`pi.charter/v1`: the PI's reading of the case, fixed before results exist, in the spirit\nof a pre-registration. No field repeats the researcher's part of the case.",
       "properties": {
-        "constraints": {
+        "assumptions": {
           "items": {
             "type": "string"
           },
-          "title": "Constraints",
+          "title": "Assumptions",
           "type": "array"
         },
         "kill_criteria": {
@@ -43,11 +43,6 @@
           "title": "Kill Criteria",
           "type": "array"
         },
-        "motivation": {
-          "default": "",
-          "title": "Motivation",
-          "type": "string"
-        },
         "objectives": {
           "items": {
             "type": "string"
@@ -56,13 +51,16 @@
           "title": "Objectives",
           "type": "array"
         },
+        "open_questions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Open Questions",
+          "type": "array"
+        },
         "profile": {
           "$ref": "#/$defs/ResearchProfile"
-        },
-        "question": {
-          "minLength": 1,
-          "title": "Question",
-          "type": "string"
         },
         "risk_posture": {
           "default": "exploratory",
@@ -97,7 +95,6 @@
         }
       },
       "required": [
-        "question",
         "objectives",
         "success_criteria"
       ],
@@ -261,7 +258,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:3.2.0:PIDecision",
+  "$id": "urn:research-contract:4.0.0:PIDecision",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "action": {

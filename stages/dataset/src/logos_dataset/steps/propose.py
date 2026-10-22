@@ -15,9 +15,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import AccessRecord, DataCard, Question
+from logos_contract.case import ResearchCase
 from logos_engine import RunContext, StepError, StepResult
 
 from logos_dataset.ask import BadReply, CallFailed, ask, obj, repair_messages, strings
+from logos_dataset.case import objective_of, read_case
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged, settled_mask, valid_mask
 from logos_dataset.prompts import load, render, with_lead_feedback
@@ -132,6 +134,8 @@ def concerns(card: DataCard, question: Question) -> list[str]:
     found = []
     for name in question.variables:
         found.extend(card.concerns(name, as_outcome=name in question.outcome))
+    if not (question.rationale or "").strip():
+        found.append("no rationale says how the question serves the researcher's intent")
     return list(dict.fromkeys([*found, *family_concerns(card, question)]))
 
 
@@ -212,16 +216,25 @@ QUESTIONS_SCHEMA = obj(
 )
 
 
+def _context_text(case: ResearchCase) -> str:
+    """The case context, then the researcher's clarifications when there are any."""
+    parts = [case.context.strip()] if case.context.strip() else []
+    if case.clarifications:
+        answers = " ".join(f"Q: {c.question} A: {c.answer}" for c in case.clarifications)
+        parts.append(f"Researcher's clarifications: {answers}")
+    return "\n".join(parts) or "none"
+
+
 def ask_questions(
     ctx: RunContext,
     card: DataCard,
-    objective: str | None,
-    domains: list[str],
+    case: ResearchCase,
     notes: str,
     exploration: str = "none",
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Valid questions (still in the model's order), the unmeasured concepts and a log."""
     template = load("propose")
+    objective = objective_of(case)
     client = ctx.llm("stage")
     max_questions = ctx.settings.max_questions
     messages = [
@@ -231,7 +244,10 @@ def ask_questions(
             "content": render(
                 template["user"],
                 objective=objective or "No objective was given",
-                domains=_json(domains),
+                domains=_json(case.domains),
+                intent_kind=case.intent.kind.value,
+                intent_text=case.intent.text,
+                context=_context_text(case),
                 notes=notes or "none",
                 exploration=exploration,
                 variables=_json([variable_view(v) for v in card.variables]),
@@ -304,8 +320,8 @@ def complete_cases(ctx: RunContext, card: DataCard, questions: list[Question]) -
 
 def run(ctx: RunContext) -> StepResult:
     card = DataCard.model_validate(ctx.read_json("describe", CARD))
-    objective = (ctx.params.get("objective") or "").strip() or None
-    domains = [d for d in ctx.params.get("domains") or [] if isinstance(d, str)]
+    case = read_case(ctx)
+    objective = objective_of(case)
     notes = ""
     if ctx.exists(STEP, FEEDBACK):
         doc = ctx.read_json(STEP, FEEDBACK)
@@ -314,7 +330,7 @@ def run(ctx: RunContext) -> StepResult:
     if ctx.exists(EXPLORE_STEP, EXPLORE):
         exploration = propose_text(ctx.read_json(EXPLORE_STEP, EXPLORE))
     accepted, unmeasured, log = ask_questions(
-        ctx, card, objective, domains, with_lead_feedback(notes, ctx), exploration
+        ctx, card, case, with_lead_feedback(notes, ctx), exploration
     )
     if not accepted:
         raise StepError(

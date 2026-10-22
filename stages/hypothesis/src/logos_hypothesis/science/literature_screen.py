@@ -9,13 +9,20 @@ from typing import Any
 from logos_engine import ServiceUnavailable
 
 from logos_hypothesis.dataset_inputs import scope_terms, screen_scope
+from logos_hypothesis.literature.models import RESEARCHER_PROVIDER
 from logos_hypothesis.literature.novelty import extract_keywords
 from logos_hypothesis.literature.providers.http import is_transient_error
 from logos_hypothesis.literature.search import NO_CITATION_COUNTS
 from logos_hypothesis.pipeline.contracts import Findings
 from logos_hypothesis.pipeline.models import StageContext
 from logos_hypothesis.science import literature_expand
-from logos_hypothesis.science.base import StageFailure, compact_json, gather_limited, request_json
+from logos_hypothesis.science.base import (
+    StageFailure,
+    case_block,
+    compact_json,
+    gather_limited,
+    request_json,
+)
 from logos_hypothesis.steps import SEARCH
 from logos_hypothesis.storage.artifacts import utc_now
 
@@ -53,6 +60,11 @@ def topic_keywords(topic: str, domains: tuple[str, ...]) -> list[str]:
     return keywords
 
 
+def is_given(row: dict[str, Any]) -> bool:
+    """True for a paper the researcher named in the case's references."""
+    return any(r.get("provider") == RESEARCHER_PROVIDER for r in row.get("source_records") or [])
+
+
 def has_abstract(row: dict[str, Any]) -> bool:
     """Cards are built from the abstract, so a paper without one cannot be read at stage 6."""
     return bool(str(row.get("abstract") or "").strip())
@@ -68,7 +80,8 @@ def prefilter(
     candidates: list[dict[str, Any]], keywords: list[str], min_overlap: int | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split into ``(to_screen, prefiltered)``: papers without an abstract, and papers sharing too
-    few keywords with the topic and domains, are not sent to the reviewer.
+    few keywords with the topic and domains, are not sent to the reviewer. A paper the researcher
+    gave skips the keyword test.
 
     ``min_overlap`` defaults to 2 when there are at least 3 keywords, else 1."""
     if min_overlap is None:
@@ -81,7 +94,7 @@ def prefilter(
             continue
         blob = f"{row.get('title', '')} {row.get('abstract', '')}".lower()
         overlap = keyword_overlap(blob, keywords)
-        if overlap >= min_overlap:
+        if overlap >= min_overlap or is_given(row):
             to_screen.append((overlap, row))
         else:
             dropped.append(row)
@@ -128,16 +141,18 @@ def _abstract_cut(row: dict[str, Any]) -> bool:
 
 
 def citations_known(row: dict[str, Any]) -> bool:
-    """False when only sources without citation counts (arXiv) found the paper."""
+    """False when only sources without citation counts (arXiv, or the researcher's own reference)
+    found the paper."""
     records = row.get("source_records") or []
-    return not records or any(r.get("provider") not in NO_CITATION_COUNTS for r in records)
+    counting = [r for r in records if r.get("provider") != RESEARCHER_PROVIDER]
+    return not records or any(r.get("provider") not in NO_CITATION_COUNTS for r in counting)
 
 
 def _prompt_view(row: dict[str, Any]) -> dict[str, Any]:
     abstract = str(row.get("abstract") or "")
     if _abstract_cut(row):
         abstract = abstract[:MAX_ABSTRACT_CHARS] + "..."
-    return {
+    view = {
         "paper_id": row["paper_id"],
         "title": row.get("title", ""),
         "year": row.get("year") or None,
@@ -146,6 +161,9 @@ def _prompt_view(row: dict[str, Any]) -> dict[str, Any]:
         "citation_count": row.get("citation_count", 0) if citations_known(row) else None,
         "abstract": abstract or None,
     }
+    if is_given(row):
+        view["given_by_researcher"] = True
+    return view
 
 
 def check_screen_batch(data: Any, expected: set[str]) -> Findings:
@@ -214,6 +232,7 @@ async def _request_batch(
     prompt = ctx.prompts.render(
         "literature_screen",
         topic=ctx.topic,
+        case_block=case_block(ctx),
         domains=", ".join(ctx.domains) or "general",
         min_relevance=settings.min_relevance,
         min_quality=settings.min_quality,
@@ -279,6 +298,22 @@ def _prefiltered(row: dict[str, Any]) -> dict[str, Any]:
         "relevance_score": None, "quality_score": None, "false_friend": None,
         "decision": "prefiltered", "reason": reason,
     }  # fmt: skip
+
+
+def _given_outcomes(candidates: list[dict[str, Any]], decisions: list[dict[str, Any]]) -> list[str]:
+    """Mark the decisions on papers the researcher named, and say why each one left out is out."""
+    given = {str(r["paper_id"]) for r in candidates if is_given(r)}
+    notes: list[str] = []
+    for decision in decisions:
+        if decision["paper_id"] not in given:
+            continue
+        decision["given_by_researcher"] = True
+        if decision["decision"] != "kept":
+            notes.append(
+                f"reference {decision['title']!r} (named by the researcher) is not on the "
+                f"shortlist ({decision['decision']}): {decision['reason']}"
+            )
+    return notes
 
 
 def _cut_reason(reason: str, cap: int) -> str:
@@ -384,7 +419,9 @@ async def run(ctx: StageContext) -> list[str]:
         candidates, keywords, settings.max_shortlist
     )
     bypassed = False
-    if not to_screen:  # nothing overlaps: let the reviewer model judge every paper it can read
+    # Nothing overlaps (a paper the researcher gave always passes): let the reviewer model judge
+    # every paper it can read.
+    if not any(not is_given(r) for r in to_screen):
         to_screen = [r for r in candidates if has_abstract(r)]
         dropped = [r for r in candidates if not has_abstract(r)]
         bypassed = True
@@ -426,6 +463,8 @@ async def run(ctx: StageContext) -> list[str]:
                 decision["decision"] = "below_cutoff"
                 decision["reason"] = _cut_reason(decision["reason"], cap)
 
+    warnings += _given_outcomes(candidates, decisions)
+
     counts = {
         "candidates": len(candidates),
         "kept": len(shortlist),
@@ -446,7 +485,14 @@ async def run(ctx: StageContext) -> list[str]:
         },
         # What the reviewer model was shown of each paper.
         "reviewer_view": {
-            "fields": ["title", "year", "venue", "citation_count", "abstract"],
+            "fields": [
+                "title",
+                "year",
+                "venue",
+                "citation_count",
+                "abstract",
+                "given_by_researcher",
+            ],
             "abstract_max_chars": MAX_ABSTRACT_CHARS,
         },
         "summary": counts,

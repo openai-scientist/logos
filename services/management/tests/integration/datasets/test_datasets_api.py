@@ -12,6 +12,7 @@ from tests.helpers.datasets import CSV, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
+from tests.helpers.research import case_dict
 
 
 @pytest.mark.asyncio
@@ -303,6 +304,7 @@ async def test_delete_dataset_only_when_no_run_used_it(harness: Harness, tmp_pat
                     project_id=UUID(project["id"]),
                     created_by_user_id=owner.id,
                     dataset_version_id=UUID(used["latest_version"]["id"]),
+                    research_case=case_dict(),
                     token_budget=1_000_000,
                     status="completed",
                 )

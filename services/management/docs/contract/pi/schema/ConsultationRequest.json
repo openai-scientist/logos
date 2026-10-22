@@ -39,6 +39,43 @@
       "title": "AllowedAction",
       "type": "object"
     },
+    "Amendment": {
+      "description": "A change the researcher made to a settled case, disclosed like a deviation from a\npre-registration. Stages started before ``version`` ran on the earlier case.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "reason": {
+          "maxLength": 2000,
+          "minLength": 12,
+          "title": "Reason",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 2,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "fields",
+        "reason",
+        "at"
+      ],
+      "title": "Amendment",
+      "type": "object"
+    },
     "Authority": {
       "description": "`decide`: the Platform applies the PI decision. `advise`: a researcher decides.",
       "enum": [
@@ -69,13 +106,13 @@
       "type": "object"
     },
     "Charter": {
-      "description": "`pi.charter/v1`: fixed before results exist, in the spirit of a pre-registration.",
+      "description": "`pi.charter/v1`: the PI's reading of the case, fixed before results exist, in the spirit\nof a pre-registration. No field repeats the researcher's part of the case.",
       "properties": {
-        "constraints": {
+        "assumptions": {
           "items": {
             "type": "string"
           },
-          "title": "Constraints",
+          "title": "Assumptions",
           "type": "array"
         },
         "kill_criteria": {
@@ -85,11 +122,6 @@
           "title": "Kill Criteria",
           "type": "array"
         },
-        "motivation": {
-          "default": "",
-          "title": "Motivation",
-          "type": "string"
-        },
         "objectives": {
           "items": {
             "type": "string"
@@ -98,13 +130,16 @@
           "title": "Objectives",
           "type": "array"
         },
+        "open_questions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Open Questions",
+          "type": "array"
+        },
         "profile": {
           "$ref": "#/$defs/ResearchProfile"
-        },
-        "question": {
-          "minLength": 1,
-          "title": "Question",
-          "type": "string"
         },
         "risk_posture": {
           "default": "exploratory",
@@ -139,11 +174,33 @@
         }
       },
       "required": [
-        "question",
         "objectives",
         "success_criteria"
       ],
       "title": "Charter",
+      "type": "object"
+    },
+    "Clarification": {
+      "description": "A PI question and the researcher's answer: part of the researcher's side of the case.",
+      "properties": {
+        "answer": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Answer",
+          "type": "string"
+        },
+        "question": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "answer"
+      ],
+      "title": "Clarification",
       "type": "object"
     },
     "ConsultArtifact": {
@@ -580,6 +637,35 @@
       "title": "GateSelection",
       "type": "object"
     },
+    "Intent": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/IntentKind"
+        },
+        "text": {
+          "maxLength": 2000,
+          "minLength": 12,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "title": "Intent",
+      "type": "object"
+    },
+    "IntentKind": {
+      "enum": [
+        "test",
+        "compare",
+        "explain",
+        "explore_dataset"
+      ],
+      "title": "IntentKind",
+      "type": "string"
+    },
     "InteractionMode": {
       "enum": [
         "light",
@@ -915,6 +1001,18 @@
     },
     "PipelineStageView": {
       "properties": {
+        "case_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Case Version"
+        },
         "engine": {
           "title": "Engine",
           "type": "string"
@@ -948,6 +1046,157 @@
         "engine"
       ],
       "title": "PipelineStageView",
+      "type": "object"
+    },
+    "Problem": {
+      "properties": {
+        "source": {
+          "default": "researcher",
+          "enum": [
+            "researcher",
+            "dataset_proposed"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 2000,
+          "minLength": 12,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "Problem",
+      "type": "object"
+    },
+    "Reference": {
+      "properties": {
+        "citation": {
+          "maxLength": 500,
+          "minLength": 3,
+          "title": "Citation",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "citation"
+      ],
+      "title": "Reference",
+      "type": "object"
+    },
+    "ResearchCase": {
+      "properties": {
+        "amendments": {
+          "items": {
+            "$ref": "#/$defs/Amendment"
+          },
+          "title": "Amendments",
+          "type": "array"
+        },
+        "charter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Charter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "clarifications": {
+          "items": {
+            "$ref": "#/$defs/Clarification"
+          },
+          "maxItems": 10,
+          "title": "Clarifications",
+          "type": "array"
+        },
+        "constraints": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Constraints",
+          "type": "array"
+        },
+        "context": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Context",
+          "type": "string"
+        },
+        "dataset_version_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dataset Version Id"
+        },
+        "domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "title": "Domains",
+          "type": "array"
+        },
+        "intent": {
+          "$ref": "#/$defs/Intent"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Problem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "references": {
+          "items": {
+            "$ref": "#/$defs/Reference"
+          },
+          "maxItems": 30,
+          "title": "References",
+          "type": "array"
+        },
+        "status": {
+          "default": "draft",
+          "enum": [
+            "draft",
+            "settled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "version": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "title": "ResearchCase",
       "type": "object"
     },
     "ResearchProfile": {
@@ -1049,7 +1298,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:3.2.0:ConsultationRequest",
+  "$id": "urn:research-contract:4.0.0:ConsultationRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -1074,16 +1323,8 @@
       "title": "Callback Url",
       "type": "string"
     },
-    "charter": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Charter"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
+    "case": {
+      "$ref": "#/$defs/ResearchCase"
     },
     "consultation_id": {
       "title": "Consultation Id",
@@ -1166,10 +1407,6 @@
       "exclusiveMinimum": 0,
       "title": "Token Budget",
       "type": "integer"
-    },
-    "topic": {
-      "title": "Topic",
-      "type": "string"
     }
   },
   "required": [
@@ -1179,7 +1416,7 @@
     "kind",
     "interaction_mode",
     "authority",
-    "topic",
+    "case",
     "situation",
     "models",
     "token_budget",

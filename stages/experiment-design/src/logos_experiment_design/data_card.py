@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 
 from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, DataCard, DatasetBrief
+from logos_contract.case import ResearchCase
 from logos_engine import RunContext, StepError
 from pydantic import ValidationError
 
@@ -48,12 +49,26 @@ def read_brief(ctx: RunContext) -> DatasetBrief | None:
         return None
 
 
+def _objective_label(ctx: RunContext, brief: DatasetBrief) -> str:
+    """``Objective``, or a superseded label when the case problem says something else (an amended
+    or refined case), so the plan never reads two aims as equals. A case that does not parse is
+    reported by the case section, not here."""
+    try:
+        case = ResearchCase.from_params(ctx.params)
+    except ValueError:
+        return "Objective"
+    if case.problem is None or case.problem.text.strip() == brief.objective.text.strip():
+        return "Objective"
+    return f"Objective at the dataset stage (superseded by research case v{case.version})"
+
+
 def brief_text(ctx: RunContext) -> str:
     """The objective and the chosen question of the dataset brief, for the research brief."""
     brief = read_brief(ctx)
     if brief is None:
         return ""
-    lines = ["", "## Dataset brief", "", f"- **Objective:** {brief.objective.text}"]
+    label = _objective_label(ctx, brief)
+    lines = ["", "## Dataset brief", "", f"- **{label}:** {brief.objective.text}"]
     if brief.objective.unmeasured:
         lines.append(
             "- **Concepts no variable measures:** " + ", ".join(brief.objective.unmeasured)

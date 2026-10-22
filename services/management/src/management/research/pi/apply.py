@@ -7,6 +7,7 @@ from uuid import UUID
 from logos_contract import (
     AllowedAction,
     Charter,
+    Clarification,
     ConsultationResult,
     Escalation,
     FindingKind,
@@ -16,6 +17,14 @@ from sqlalchemy import select
 
 from management.access.service import lock_project_scope
 from management.core.errors import APIError
+from management.research.case import (
+    SETTLED_MESSAGE,
+    add_clarifications,
+    posture_error,
+    settle,
+    write_charter,
+)
+from management.research.case import load as load_case
 from management.research.cost_ledger import record_consultation_usage
 from management.research.models import (
     PiConsultation,
@@ -28,10 +37,10 @@ from management.research.orchestrator import (
     _decision_event,
     _relock,
     accept_stage,
-    first_stage_inputs,
+    begin_after_charter,
     rerun_stage,
     send_back,
-    start_stage,
+    stage_awaiting_charter,
     stop_research_run,
     validate_selection,
 )
@@ -55,7 +64,6 @@ from management.research.pi.service import (
 )
 from management.research.stage_runs import append_run_event, recompute_run_tokens
 
-FIRST_STAGE_DONE = ("COMPLETED", "ACCEPTED", "SUPERSEDED")
 STUCK_AFTER = timedelta(minutes=10)
 # The PI is asked about a failed stage or a finished run, so these kinds skip the active check.
 FINISHED_OK_KINDS = ("failure", "close")
@@ -180,35 +188,25 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
 async def settle_charter(
     db, app_state, run, charter: Charter, *, author, reason=None, consultation_id=None
 ):
-    """Store the charter (a new version) and, the first time, start the first stage."""
-    first_key = app_state.settings.pipelines[run.pipeline_key][0].stage_key
-    post_hoc = (
-        await db.scalar(
-            select(StageRun.id)
-            .where(
-                StageRun.research_run_id == run.id,
-                StageRun.stage_key == first_key,
-                StageRun.status.in_(FIRST_STAGE_DONE),
-            )
-            .limit(1)
-        )
-        is not None
-    )
-    version = ((run.charter or {}).get("version") or 0) + 1
+    """Store the charter in the research case (a new case version) and, the first time, start
+    what waits for it: the first stage, or the stage held after the dataset stage (the chosen
+    question is known then). A case without a dataset, and a case with a held stage, is settled
+    with its charter; with a dataset and no held stage it stays a draft until the dataset stage is
+    accepted. Raises 409 CASE_SETTLED on a settled case."""
     starting = run.charter_status == "pending"
-    run.charter = charter.model_dump(mode="json") | {
-        "version": version,
-        "author": author,
-        "post_hoc": post_hoc,
-        "reason": reason,
-    }
+    waiting = await stage_awaiting_charter(db, run) if starting else None
+    if run.dataset_version_id is None or waiting is not None:
+        settle(run, charter=charter)
+    else:
+        write_charter(run, charter)
+    version = run.research_case["version"]
     run.charter_status = "settled"
     append_run_event(
         db,
         run,
         None,
         "pi.charter_settled",
-        {"version": version, "author": author, "post_hoc": post_hoc}
+        {"version": version, "author": author}
         | ({"consultation_id": str(consultation_id)} if consultation_id else {}),
         actor="pi" if author == "pi" else "user",
     )
@@ -216,26 +214,24 @@ async def settle_charter(
         db,
         run,
         "decision",
-        f"Charter v{version} settled by {author}{' (after results)' if post_hoc else ''}: "
-        f"{charter.question}" + (f" Reason: {reason}" if reason else ""),
+        f"Charter settled by {author} (case v{version}): {charter.objectives[0]}"
+        + (f" Reason: {reason}" if reason else ""),
         "pi" if author == "pi" else "user",
         consultation_id=consultation_id,
     )
     if starting:
-        await start_stage(
-            db,
-            app_state,
-            run,
-            app_state.settings.pipelines[run.pipeline_key][0],
-            inputs=await first_stage_inputs(db, app_state, run),
-        )
+        await begin_after_charter(db, app_state, run, waiting)
 
 
 async def skip_charter(db, app_state, run, consultation, *, why=None) -> None:
     """Auto mode: the PI could not write a charter. Go on without one and start the first stage.
 
-    The researcher may still write a charter later (`PUT .../pi/charter`).
+    A case without a dataset settles here, with no charter, so later stages can start; the
+    researcher cannot write a charter after that (`CASE_SETTLED`). A case with a dataset stays a
+    draft, and `PUT .../pi/charter` still works until the dataset stage is accepted. When the
+    charter was asked for after the dataset stage, the case settles here and the held stage starts.
     """
+    waiting = await stage_awaiting_charter(db, run)
     run.charter_status = "skipped"
     failure = consultation.failure or {}
     reason = (
@@ -251,6 +247,8 @@ async def skip_charter(db, app_state, run, consultation, *, why=None) -> None:
         {"consultation_id": str(consultation.id), "code": failure.get("code")},
         actor="system",
     )
+    if run.dataset_version_id is None or waiting is not None:
+        settle(run)  # nothing else will complete the case
     add_note(
         db,
         run,
@@ -274,13 +272,7 @@ async def skip_charter(db, app_state, run, consultation, *, why=None) -> None:
             "blocking": False,
         },
     )
-    await start_stage(
-        db,
-        app_state,
-        run,
-        app_state.settings.pipelines[run.pipeline_key][0],
-        inputs=await first_stage_inputs(db, app_state, run),
-    )
+    await begin_after_charter(db, app_state, run, waiting)
 
 
 async def apply_decision(
@@ -651,6 +643,48 @@ async def _apply_critic_report(db, app_state, run, consultation, stage_run, resu
     await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
 
 
+def _close_open_questions(db, run, consultation, result: ConsultationResult) -> ConsultationResult:
+    """Keep a charter's `open_questions` only where the researcher can still answer them: light
+    mode, first round (spec §19.1 rule 8). In auto the PI asks nothing: each question becomes an
+    assumption ("Unasked: ..."). In the second round the charter is final: its questions are
+    dropped. A run event records the questions in both cases."""
+    decision = result.decision
+    if consultation.kind != "charter" or decision is None or decision.charter is None:
+        return result
+    charter = decision.charter
+    if not charter.open_questions:
+        return result
+    if run_mode(run) == "auto":
+        reason = "auto_never_asks"
+        charter = charter.model_copy(
+            update={
+                "open_questions": [],
+                "assumptions": [
+                    *charter.assumptions,
+                    *(f"Unasked: {q}" for q in charter.open_questions),
+                ],
+            }
+        )
+    elif load_case(run).clarifications:
+        reason = "clarification_round_used"
+        charter = charter.model_copy(update={"open_questions": []})
+    else:
+        return result
+    append_run_event(
+        db,
+        run,
+        None,
+        "pi.charter_questions_dropped",
+        {
+            "consultation_id": str(consultation.id),
+            "reason": reason,
+            "questions": decision.charter.open_questions,
+        },
+        actor="pi",
+    )
+    return result.model_copy(update={"decision": decision.model_copy(update={"charter": charter})})
+
+
 async def handle_result(db, app_state, consultation_id: UUID, result: ConsultationResult) -> bool:
     """Process a PI callback. Returns False when this result was already processed."""
     consultation = await db.get(PiConsultation, consultation_id)
@@ -666,6 +700,7 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
     stage_run = (
         await db.get(StageRun, stage_run_id, populate_existing=True) if stage_run_id else None
     )
+    result = _close_open_questions(db, run, consultation, result)
     await _store(db, run, consultation, result)
     if result.status == "failed":
         if consultation.status in {"queued", "sent"}:
@@ -824,7 +859,70 @@ async def _apply_and_finish(
     consultation.applied_decision_id = decision_id
 
 
-async def endorse(db, app_state, consultation_id: UUID, *, user_id, project_id, reason=None):
+def _questions_of(consultation, result) -> list[str]:
+    """The open questions of a charter the PI recommended; none for any other result."""
+    decision = result.decision
+    if consultation.kind != "charter" or decision is None or decision.charter is None:
+        return []
+    return decision.charter.open_questions
+
+
+async def _answer_and_ask_again(
+    db, app_state, run, consultation, questions: list[str], answers: list[Clarification]
+) -> None:
+    """The researcher answered the PI's open questions: store the answers in the case and ask for
+    the charter once more. That charter is final (`_close_open_questions`)."""
+    unknown = [a.question for a in answers if a.question not in questions]
+    if unknown:
+        raise APIError(
+            422,
+            "CLARIFICATION_UNKNOWN_QUESTION",
+            f"The PI did not ask this question: {unknown[0]}",
+        )
+    if len({a.question for a in answers}) != len(answers):
+        raise APIError(422, "CLARIFICATION_DUPLICATE", "Answer each question only once")
+    add_clarifications(run, answers)
+    answered = {a.question for a in answers}
+    consultation.status, consultation.resolved_at = "endorsed", datetime.now(UTC)
+    await db.flush()
+    unanswered = [q for q in questions if q not in answered]
+    append_run_event(
+        db,
+        run,
+        None,
+        "pi.charter_questions_answered",
+        {
+            "consultation_id": str(consultation.id),
+            "answered": len(answers),
+            "unanswered": unanswered,
+            "version": run.research_case["version"],
+        },
+        actor="user",
+    )
+    add_note(
+        db,
+        run,
+        "decision",
+        f"The researcher answered {len(answers)} of the PI's {len(questions)} open questions; "
+        "the PI writes the charter again with the answers.",
+        "user",
+        consultation_id=consultation.id,
+    )
+    await request_consultation(db, app_state, run, "charter")
+
+
+async def endorse(
+    db,
+    app_state,
+    consultation_id: UUID,
+    *,
+    user_id,
+    project_id,
+    reason=None,
+    answers: list[Clarification] | None = None,
+):
+    """Use the PI's recommendation. With `answers` to the charter's open questions, the answers
+    go into the case and the PI is asked for the charter once more instead (the one round)."""
     consultation = await _consultation(db, consultation_id, project_id)
     run_id, stage_run_id = consultation.research_run_id, consultation.stage_run_id
     run = await _relock(db, ResearchRun, run_id)
@@ -839,6 +937,23 @@ async def endorse(db, app_state, consultation_id: UUID, *, user_id, project_id, 
         consultation.status, consultation.resolved_at = "stale", datetime.now(UTC)
         await db.commit()
         raise APIError(409, "CONSULTATION_STALE", "The situation changed after the PI answered")
+    questions = _questions_of(consultation, result)
+    if answers:
+        if not questions:
+            raise APIError(
+                422, "CLARIFICATION_NOT_ASKED", "The PI has no open questions to answer here"
+            )
+        await _answer_and_ask_again(db, app_state, run, consultation, questions, answers)
+        return consultation
+    if questions:
+        append_run_event(
+            db,
+            run,
+            None,
+            "pi.charter_questions_unanswered",
+            {"consultation_id": str(consultation.id), "questions": questions},
+            actor="user",
+        )
     # Set before applying: the next stage start reads the hand-off of endorsed consultations.
     consultation.status, consultation.resolved_at = "endorsed", datetime.now(UTC)
     await db.flush()
@@ -916,6 +1031,17 @@ async def put_charter(db, app_state, run, charter: Charter, *, reason=None):
         raise APIError(409, "PI_NOT_ACTIVE", "This run has no PI charter")
     if not run_active(run):
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
+    if run.research_case["status"] == "settled":
+        raise APIError(409, "CASE_SETTLED", SETTLED_MESSAGE)
+    if run.research_case["problem"] is None:
+        raise APIError(
+            409,
+            "CHARTER_WAITS_FOR_PROBLEM",
+            "The charter reads the chosen research question, and the dataset stage has not "
+            "chosen it yet. Accept the dataset stage first.",
+        )
+    if error := posture_error(load_case(run).intent, charter):
+        raise APIError(422, "CHARTER_POSTURE_INVALID", error)
     await mark_overridden(
         db, app_state, run, kinds=("charter",), what="wrote the charter", reason=reason
     )

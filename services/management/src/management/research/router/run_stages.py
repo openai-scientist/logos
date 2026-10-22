@@ -31,9 +31,10 @@ from management.research.orchestrator import (
 from management.research.orchestrator import answer_stage_gate as answer_gate_service
 from management.research.pi.service import flush_consultations, mark_overridden, pi_active
 from management.research.project_budget import ensure_within_budget
+from management.research.quality import stage_quality
 from management.research.reviews import normalize_comment, review_history
 from management.research.schemas.reviews import ReviewRoundItem
-from management.research.schemas.runs import RUN_ERRORS, CurrentStage
+from management.research.schemas.runs import RUN_ERRORS, CurrentStage, Quality
 from management.research.service import current_stage_item, get_run
 from management.research.stage_runs import previous_published_artifact
 
@@ -48,6 +49,11 @@ class StageItem(CurrentStage):
         description="The primary artifact the prior stage run published; null when none.",
     )
     failure: dict[str, Any] | None = None
+    quality: Quality | None = Field(
+        default=None,
+        description="Open findings of this stage run's latest review and the obligations aimed "
+        "at its stage; null until the stage run is completed.",
+    )
     created_at: datetime
     finished_at: datetime | None = None
 
@@ -111,13 +117,16 @@ class RerunIn(BaseModel):
     )
 
 
-def stage_item(stage: StageRun, previous_artifact_id: str | None = None) -> StageItem:
+def stage_item(
+    stage: StageRun, previous_artifact_id: str | None = None, quality: Quality | None = None
+) -> StageItem:
     return StageItem(
         **current_stage_item(stage).model_dump(),
         iteration=stage.iteration,
         prior_stage_run_id=str(stage.prior_stage_run_id) if stage.prior_stage_run_id else None,
         previous_artifact_id=previous_artifact_id,
         failure=stage.failure,
+        quality=quality,
         created_at=stage.created_at,
         finished_at=stage.finished_at,
     )
@@ -142,6 +151,7 @@ async def _stage(db: AsyncSession, run, stage_run_id: UUID, *, lock: bool = Fals
 async def list_stages(
     project_id: UUID,
     run_id: UUID,
+    request: Request,
     iteration: int | None = Query(default=None, ge=1),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db),
@@ -154,7 +164,17 @@ async def list_stages(
     stages = list(await db.scalars(query.order_by(StageRun.iteration, StageRun.created_at)))
     every = await db.scalars(select(StageRun).where(StageRun.research_run_id == run.id))
     by_id = {s.id: s for s in every}
-    return ok([stage_item(s, previous_published_artifact(by_id, s)) for s in stages])
+    # One run has a handful of stage runs, so a review file per completed row is affordable here.
+    return ok(
+        [
+            stage_item(
+                s,
+                previous_published_artifact(by_id, s),
+                await stage_quality(db, request.app.state, run, s),
+            )
+            for s in stages
+        ]
+    )
 
 
 @router.post(

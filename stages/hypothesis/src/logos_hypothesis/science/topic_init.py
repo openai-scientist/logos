@@ -6,7 +6,7 @@ from typing import Any
 
 from logos_hypothesis.pipeline.contracts import check_goal
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science.base import StageFailure, bullet_list, request_json
+from logos_hypothesis.science.base import StageFailure, bullet_list, case_block, request_json
 from logos_hypothesis.storage.artifacts import utc_now
 
 STAGE = 1
@@ -73,6 +73,7 @@ async def run(ctx: StageContext) -> list[str]:
     prompt = ctx.prompts.render(
         "topic_init",
         topic=ctx.topic,
+        case_block=case_block(ctx),
         domains=bullet_list(ctx.domains, "general"),
         constraints=bullet_list(ctx.constraints),
         feedback=ctx.feedback,

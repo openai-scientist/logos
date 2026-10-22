@@ -198,7 +198,8 @@ async def test_deleting_a_project_removes_a_run_with_stages_and_decisions(tmp_pa
             started = await client.post(
                 f"{PROJECTS}/{project['id']}/runs",
                 json={
-                    "topic": "Compare two methods",
+                    "problem": "Compare two methods",
+                    "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
                     "domains": ["ml"],
                     "interaction_mode": "light",
                 },

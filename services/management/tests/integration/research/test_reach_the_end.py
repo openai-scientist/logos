@@ -125,7 +125,11 @@ def run_url(ctx, tail=""):
 async def start_run(ctx):
     response = await ctx.client.post(
         f"{PROJECTS}/{ctx.project['id']}/runs",
-        json={"domains": ["education"], "dataset_version_id": ctx.version["id"]},
+        json={
+            "domains": ["education"],
+            "dataset_version_id": ctx.version["id"],
+            "intent": {"kind": "explore_dataset", "text": "Find the questions the data can answer"},
+        },
         headers=headers(ctx),
     )
     assert response.status_code == 201, response.text

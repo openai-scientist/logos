@@ -5,13 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract.artifacts import DataCard, Question
-from logos_engine import ProviderUnavailable
+from logos_contract.case import ResearchCase
+from logos_engine import ProviderUnavailable, StepError
 
 from logos_dataset.card import build_card
 from logos_dataset.profiling import profile, settled_mask
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import propose
-from tests.fakes import Call, ScriptedLLM
+from tests.fakes import Call, ScriptedLLM, case_params
 
 
 @pytest.fixture
@@ -21,9 +22,10 @@ def card(so_csv, settings):
     return DataCard.model_validate(json.loads(built.model_dump_json()))
 
 
-def ask(card, settings, llm, objective=None):
+def ask(card, settings, llm, objective=None, **case):
     ctx = SimpleNamespace(llm=lambda role: llm, settings=settings)
-    return propose.ask_questions(ctx, card, objective, [], "")
+    given = ResearchCase.from_params(case_params(objective, **case), settled=False)
+    return propose.ask_questions(ctx, card, given, "")
 
 
 def question(qid="Q1", **fields):
@@ -33,6 +35,7 @@ def question(qid="Q1", **fields):
         "family": "difference",
         "outcome": ["JobSat"],
         "predictors": ["RemoteWork"],
+        "rationale": "It shows whether remote work goes with satisfaction.",
     }
     return {**base, **fields}
 
@@ -242,7 +245,7 @@ class _RunContext:
 
     def __init__(self, card, settings, llm, loaded, objective):
         self.settings = settings
-        self.params = {"objective": objective} if objective else {}
+        self.params = case_params(objective)
         self.attempt = 1
         self.request = SimpleNamespace(inputs=SimpleNamespace(feedback=[]))
         self._llm = llm
@@ -283,3 +286,57 @@ def test_no_objective_means_no_match_even_when_the_model_says_so(so_csv, setting
 def test_with_an_objective_the_match_is_kept(so_csv, settings):
     doc = _run(so_csv, settings, "How does coding experience relate to satisfaction?")
     assert [q["matches_objective"] for q in doc["questions"]].count(True) == 1
+
+
+def test_the_intent_and_the_context_reach_the_propose_prompt(card, settings):
+    llm = ScriptedLLM()
+    ask(
+        card,
+        settings,
+        llm,
+        "Does salary change satisfaction?",
+        kind="compare",
+        intent="Choose between two pay schemes for our team",
+        context="A small team of remote developers",
+        domains=("software engineering",),
+    )
+    (call,) = llm.of("propose")
+    assert "Researcher's intent (compare): Choose between two pay schemes for our team" in call.user
+    assert "Context: A small team of remote developers" in call.user
+    assert "Objective: Does salary change satisfaction?" in call.user
+    assert 'Domains: ["software engineering"]' in call.user
+
+
+def test_the_clarifications_reach_the_propose_prompt_only_when_there_are_any(card, settings):
+    llm = ScriptedLLM()
+    ask(card, settings, llm, context="A small team", clarifications=(("Which team?", "Backend"),))
+    ask(card, settings, llm)
+    with_answers, without = llm.of("propose")
+    assert "Context: A small team\nResearcher's clarifications: Q: Which team? A: Backend" in (
+        with_answers.user
+    )
+    assert "clarifications" not in without.user and "Context: none" in without.user
+
+
+def test_a_case_without_a_problem_gives_no_objective_and_an_empty_context(card, settings):
+    llm = ScriptedLLM()
+    ask(card, settings, llm)
+    (call,) = llm.of("propose")
+    assert "Objective: No objective was given" in call.user and "Context: none" in call.user
+
+
+def test_a_question_without_a_rationale_is_a_concern_not_a_rejection(card):
+    q = Question.model_validate(question(rationale="  "))
+    assert any("rationale" in c for c in propose.concerns(card, q))
+
+
+def test_a_missing_or_invalid_case_fails_the_step(so_csv, settings):
+    loaded = read_dataset(so_csv, "so.csv")
+    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    card = DataCard.model_validate(json.loads(built.model_dump_json()))
+    for params in ({}, {"case": {"intent": {"kind": "test", "text": "short"}}}):
+        ctx = _RunContext(card, settings, ScriptedLLM(), loaded, None)
+        ctx.params = params
+        with pytest.raises(StepError) as raised:
+            propose.run(ctx)
+        assert raised.value.code == "VALIDATION_ERROR" and "case" in str(raised.value)

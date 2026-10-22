@@ -48,11 +48,15 @@ string. Timestamps use ISO 8601. Unknown additional response fields can be ignor
 Start example:
 
 ```json
-{"topic":"Compare sparse and dense retrieval on a public ML benchmark","domains":["ml"],"interaction_mode":"light","token_budget":6000000}
+{"problem":"Does sparse retrieval beat dense retrieval on long documents?","intent":{"kind":"compare","text":"Choose a retrieval method for the lab search tool"},"context":"","constraints":["Public benchmarks only"],"references":[{"citation":"10.1000/example.1","note":"The dense baseline"}],"domains":["ml"],"interaction_mode":"light","token_budget":6000000}
 ```
 
-`topic` is 12–2000 characters; `domains` must contain at least one nonempty value,
-with at most six values. `token_budget` (tokens, input + output) is optional and uses the server default. A run item carries `token_budget` and `tokens_used`.
+The body is a research case (see `docs/fe-contract-changes.md`, 2026-10-22). `problem` is 12–2000
+characters and is required unless `intent.kind` is `explore_dataset` (which needs `dataset_version_id`);
+`intent.text` is 12–2000 characters; `context` has at most 4000, `constraints` at most 20 items and
+`references` at most 30. `domains` must contain at least one nonempty value without a dataset, with at most
+ten values. The answer's `title` is the problem and `case` is the stored case (`draft` until the problem is
+known, then `settled`). `token_budget` (tokens, input + output) is optional and uses the server default. A run item carries `token_budget` and `tokens_used`.
 `interaction_mode` accepts `light` (the researcher decides at the key gates) and
 `auto` (no gate stops the run). With configured engines it overrides the legacy
 `review_mode`; otherwise `review_mode` retains the legacy behavior. When omitted,

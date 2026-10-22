@@ -8,7 +8,7 @@ from management.research.models import ResearchRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
-from tests.helpers.research import REVIEW, ready_project, report, start_run
+from tests.helpers.research import REVIEW, case_dict, ready_project, report, start_run
 
 SLACK = "https://hooks.slack.com/services/T000/B000/secretTOKEN9876"
 ALL_EVENTS = ["run.awaiting_review", "run.finished", "run.commented", "member.joined"]
@@ -70,8 +70,8 @@ async def test_every_ending_posts_run_finished_from_any_code_path(
         run = ResearchRun(
             project_id=UUID(project["id"]),
             created_by_user_id=UUID(session["user"]["id"]),
-            topic="T",
             status="running",
+            research_case=case_dict(),
             token_budget=5_000,
         )
         db.add(run)
@@ -96,6 +96,7 @@ async def test_rollback_queues_nothing(harness: Harness) -> None:
             project_id=UUID(project["id"]),
             created_by_user_id=UUID(session["user"]["id"]),
             status="running",
+            research_case=case_dict(),
             token_budget=5_000,
         )
         db.add(run)

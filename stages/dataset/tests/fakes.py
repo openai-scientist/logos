@@ -40,6 +40,28 @@ class Call:
 Handler = Callable[[Call], "dict[str, Any] | Exception"]
 
 
+def case_params(
+    problem: str | None = None,
+    *,
+    kind: str = "explore_dataset",
+    intent: str = "Find which questions this dataset can answer",
+    context: str = "",
+    domains: tuple[str, ...] = (),
+    clarifications: tuple[tuple[str, str], ...] = (),
+) -> dict[str, Any]:
+    """``inputs.params`` holding a draft research case, as the Platform sends it."""
+    case: dict[str, Any] = {
+        "intent": {"kind": kind, "text": intent},
+        "context": context,
+        "domains": list(domains),
+        "clarifications": [{"question": q, "answer": a} for q, a in clarifications],
+        "dataset_version_id": "dv-1",
+    }
+    if problem:
+        case["problem"] = {"text": problem, "source": "researcher"}
+    return {"case": case}
+
+
 def default_describe(call: Call) -> dict[str, Any]:
     return {
         "variables": [
@@ -62,6 +84,7 @@ def default_propose(call: Call) -> dict[str, Any]:
             "family": "difference",
             "outcome": ["JobSat"],
             "predictors": ["RemoteWork"],
+            "rationale": "It shows whether working remotely goes with satisfaction.",
             "matches_objective": False,
         },
         {
@@ -70,6 +93,7 @@ def default_propose(call: Call) -> dict[str, Any]:
             "family": "association",
             "outcome": ["JobSat"],
             "predictors": ["YearsCode"],
+            "rationale": "It shows whether experience goes with satisfaction.",
             "matches_objective": True,
         },
         {
@@ -78,6 +102,7 @@ def default_propose(call: Call) -> dict[str, Any]:
             "family": "association",
             "outcome": ["JobSat"],
             "predictors": ["Comment"],
+            "rationale": "It shows whether the comment goes with satisfaction.",
             "matches_objective": False,
         },
     ]

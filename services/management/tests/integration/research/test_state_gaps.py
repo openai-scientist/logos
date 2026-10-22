@@ -57,7 +57,12 @@ async def run_row(harness, run):
 async def start_run(client, session, project):
     return await client.post(
         f"{PROJECTS}/{project['id']}/runs",
-        json={"topic": "Another topic", "domains": ["ml"], "interaction_mode": "light"},
+        json={
+            "problem": "Another topic",
+            "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+            "domains": ["ml"],
+            "interaction_mode": "light",
+        },
         headers=csrf(session),
     )
 

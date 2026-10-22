@@ -1,0 +1,33 @@
+{
+  "$defs": {
+    "IntentKind": {
+      "enum": [
+        "test",
+        "compare",
+        "explain",
+        "explore_dataset"
+      ],
+      "title": "IntentKind",
+      "type": "string"
+    }
+  },
+  "$id": "urn:research-contract:4.0.0:Intent",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/IntentKind"
+    },
+    "text": {
+      "maxLength": 2000,
+      "minLength": 12,
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "text"
+  ],
+  "title": "Intent",
+  "type": "object"
+}

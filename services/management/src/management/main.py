@@ -72,6 +72,7 @@ from management.research.router.frame_reviews import router as frame_reviews_rou
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.run_artifacts import router as run_artifacts_router
+from management.research.router.run_case import router as run_case_router
 from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
@@ -114,6 +115,7 @@ v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
+v1_router.include_router(run_case_router)
 
 
 def create_app(

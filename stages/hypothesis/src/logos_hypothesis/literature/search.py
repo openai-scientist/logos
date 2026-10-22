@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import logging
@@ -226,6 +227,51 @@ class MultiSourceSearch:
         report.duplicates_removed = removed
         return report
 
+    async def lookup(self, dois: Sequence[str]) -> SearchReport:
+        """The papers with these DOIs. Each DOI is asked of the providers in order until one has
+        a record. A DOI no provider could give is in ``skipped``; why is in ``per_source`` errors
+        (a 404 is such an error), so the caller can state the gap."""
+        before = self._published_before
+        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
+        finders = [p for p in self._providers if hasattr(p, "lookup")]
+        calls = 0
+        for doi in dois:
+            found: list[Paper] = []
+            for provider in finders:
+                if calls > 0 and self._delay > 0:
+                    await self._sleep(self._delay)
+                calls += 1
+                fetch = _lookup_call(provider, doi)
+                key = f"doi:{doi}"
+                found = await self._guarded(provider.name, key, fetch, 1, 0, before, report)
+                if found:
+                    break
+            if found:
+                report.papers.append(dataclasses.replace(found[0], doi=found[0].doi or doi))
+            else:
+                report.skipped.append(doi)
+        report.raw_count = len(report.papers)
+        return report
+
+    async def lookup_id(self, provider: str, source_id: str) -> SearchReport:
+        """The paper with this id in one provider's own scheme (an OpenAlex work id or a Semantic
+        Scholar paper id). A provider that is not configured, or cannot look ids up, leaves the id
+        in ``skipped``; a failed request is a gap in ``per_source[...].errors``, as in
+        :meth:`lookup`."""
+        before = self._published_before
+        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
+        target = next((p for p in self._providers if p.name == provider), None)
+        if target is None or not hasattr(target, "lookup_id"):
+            report.skipped.append(source_id)
+            return report
+        fetch = _lookup_id_call(target, source_id)
+        found = await self._guarded(provider, f"id:{source_id}", fetch, 1, 0, before, report)
+        report.papers = found[:1]
+        if not found:
+            report.skipped.append(source_id)
+        report.raw_count = len(report.papers)
+        return report
+
     async def follow(
         self, seed: Paper, edge: Literal["references", "citations"], *, limit: int
     ) -> SearchReport:
@@ -249,6 +295,20 @@ class MultiSourceSearch:
         report.papers, report.duplicates_removed = deduplicate(titled)
         report.papers.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         return report
+
+
+def _lookup_call(provider: Any, doi: str) -> Callable[[], Awaitable[list[Paper]]]:
+    async def fetch() -> list[Paper]:
+        return await provider.lookup(doi)
+
+    return fetch
+
+
+def _lookup_id_call(provider: Any, source_id: str) -> Callable[[], Awaitable[list[Paper]]]:
+    async def fetch() -> list[Paper]:
+        return await provider.lookup_id(source_id)
+
+    return fetch
 
 
 def _edge_call(

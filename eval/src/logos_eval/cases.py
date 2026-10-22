@@ -6,6 +6,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
+from logos_contract.case import Intent, IntentKind, Problem, ResearchCase
 from logos_hypothesis.literature.models import normalise_doi
 from logos_hypothesis.literature.providers.openalex import reconstruct_abstract
 from pydantic import BaseModel
@@ -58,6 +59,20 @@ class Case(BaseModel):
     #: The abstract's main claim. Searched without the date filter, ``target`` should test it.
     novelty_claim: str
     datasets: Datasets
+
+
+def research_case(case: Case, domains: list[str]) -> dict[str, Any]:
+    """The settled research case a stage receives in ``inputs.params.case`` for a bench case: the
+    case topic is the problem, nothing else is given."""
+    return ResearchCase(
+        status="settled",
+        intent=Intent(
+            kind=IntentKind.compare,
+            text="Benchmark case: compare methods and generate testable hypotheses for this topic",
+        ),
+        problem=Problem(text=case.topic),
+        domains=domains,
+    ).model_dump(mode="json")
 
 
 def short_id(openalex_url: str) -> str:

@@ -15,12 +15,11 @@ from management.research.models import (
     StageDecision,
     StageRun,
 )
-from management.research.orchestrator import first_stage_inputs
 from management.research.pi import service as pi_service
 from management.research.pi.apply import _risk_stated, check_decision
 from management.research.pi.context import allowed_actions
 from management.research.pi.guidance import build_guidance
-from management.research.pi.service import flush_consultations, request_consultation
+from management.research.pi.service import add_note, flush_consultations, request_consultation
 from tests.helpers.identity import login
 from tests.helpers.pi_env import (
     CHARTER,
@@ -50,14 +49,28 @@ async def test_charter_auto_starts_first_stage(tmp_path):
         await env.settle_charter()
         sent = env.fakes["hypothesis"].requests[0]
         assert sent.interaction_mode == "auto"
-        assert sent.inputs.params["guidance"][0] == f"Research question: {CHARTER['question']}"
-        assert "Success criterion: A wins by 3 points" in sent.inputs.params["guidance"]
+        # The charter reaches the stage inside the case, not as guidance lines.
+        case = sent.inputs.params["case"]
+        assert case["status"] == "settled" and case["charter"]["objectives"] == ["Compare A and B"]
+        assert case["charter"]["success_criteria"] == ["A wins by 3 points"]
+        assert "guidance" not in sent.inputs.params
         async with env.harness.factory() as db:
             run = await db.get(ResearchRun, env.run_id)
         assert run.charter_status == "settled"
-        assert run.charter["author"] == "pi" and run.charter["version"] == 1
-        assert run.charter["post_hoc"] is False
-        assert env.pi.of_kind("stage_review")[0].charter.question == CHARTER["question"]
+        assert run.research_case == case
+        assert run.research_case["version"] == 2  # the draft was v1; the charter settled it
+        review = env.pi.of_kind("stage_review")[0]
+        assert review.charter.objectives == CHARTER["objectives"]
+        assert review.case.status == "settled" and review.case.problem.text == (
+            "Compare two retrieval methods"
+        )
+        (settled,) = await env.events("pi.charter_settled")
+        assert settled.payload == {
+            "version": 2,
+            "author": "pi",
+            "consultation_id": request.consultation_id,
+        }
+        assert "post_hoc" not in settled.payload
 
 
 async def test_charter_light_waits_for_researcher_then_endorse(tmp_path):
@@ -78,7 +91,9 @@ async def test_charter_light_waits_for_researcher_then_endorse(tmp_path):
         assert row.status == "endorsed"
         assert len(env.fakes["hypothesis"].requests) == 1
         state = (await env.client.get(env.url("/pi"))).json()["data"]
-        assert state["charter_status"] == "settled" and state["charter"]["version"] == 1
+        assert state["charter_status"] == "settled"
+        assert state["charter"]["objectives"] == CHARTER["objectives"]
+        assert "question" not in state["charter"] and "author" not in state["charter"]
 
 
 async def test_researcher_writes_charter_instead(tmp_path):
@@ -96,13 +111,17 @@ async def test_researcher_writes_charter_instead(tmp_path):
         # A late answer from the PI changes nothing.
         late = await env.pi.respond(
             request,
-            decided(request, {"action": "charter", "charter": CHARTER | {"question": "Other"}}),
+            decided(request, {"action": "charter", "charter": CHARTER | {"objectives": ["Other"]}}),
         )
         assert late.status_code == 200
         async with env.harness.factory() as db:
-            assert (await db.get(ResearchRun, env.run_id)).charter["question"] == CHARTER[
-                "question"
-            ]
+            case = (await db.get(ResearchRun, env.run_id)).research_case
+        assert case["charter"]["objectives"] == CHARTER["objectives"]
+        assert case["status"] == "settled"
+        # The author and the reason are in the notebook, not in the case.
+        notes = await env.rows(PiNote, PiNote.kind == "decision")
+        assert any("settled by researcher" in n.text and "My own question" in n.text for n in notes)
+        assert "author" not in case["charter"] and "reason" not in case["charter"]
 
 
 async def test_an_auto_stage_opens_no_gate_and_goes_to_the_critic(tmp_path):
@@ -341,7 +360,8 @@ async def test_pi_unavailable_escalates(tmp_path):
         response = await env.client.post(
             f"{PROJECTS}/{env.project['id']}/runs",
             json={
-                "topic": "Compare two retrieval methods",
+                "problem": "Compare two retrieval methods",
+                "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
                 "domains": ["ml"],
                 "interaction_mode": "light",
             },
@@ -400,7 +420,8 @@ async def test_auto_charter_failing_twice_skips_it_and_starts_the_first_stage(
         assert len([c for c in await env.consultations() if c.kind == "charter"]) == 2
         async with env.harness.factory() as db:
             run = await db.get(ResearchRun, env.run_id)
-        assert run.charter_status == "skipped" and run.charter is None
+        assert run.charter_status == "skipped" and run.research_case["charter"] is None
+        assert run.research_case["status"] == "settled"  # a case without a dataset settles here
         assert len(env.fakes["hypothesis"].requests) == 1
         assert len(await env.events("pi.charter_skipped")) == 1
         (attention,) = [
@@ -873,7 +894,8 @@ async def test_dispatch_error_after_the_pi_answered_keeps_the_answer(tmp_path):
         response = await env.client.post(
             f"{PROJECTS}/{env.project['id']}/runs",
             json={
-                "topic": "Compare two retrieval methods",
+                "problem": "Compare two retrieval methods",
+                "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
                 "domains": ["ml"],
                 "interaction_mode": "light",
             },
@@ -1047,50 +1069,92 @@ async def test_a_second_send_back_to_the_same_stage_is_not_offered(tmp_path):
         assert [a.action for a in second.allowed] == ["accept"]
 
 
-async def test_the_engine_gets_the_charter_question_and_the_guidance_the_topic(tmp_path):
+async def test_the_guidance_has_no_lines_from_the_case_or_the_charter(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         sent = env.fakes["hypothesis"].requests[0]
-        assert sent.inputs.params["topic"] == CHARTER["question"]
-        assert (
-            "Topic given by the researcher: Compare two retrieval methods"
-            in sent.inputs.params["guidance"]
-        )
-
-
-@pytest.mark.parametrize("question", ["", "too short", "   short    "])
-async def test_a_short_charter_question_falls_back_to_the_topic(question):
-    run = SimpleNamespace(
-        charter={"question": question},
-        topic="Compare two retrieval methods",
-        domains=[],
-        dataset_version_id=None,
-    )
-    inputs = await first_stage_inputs(None, None, run)
-    assert inputs.params["topic"] == "Compare two retrieval methods"
-
-
-async def test_the_charter_question_is_sent_stripped_and_clipped():
-    question = "q" * 2500
-    run = SimpleNamespace(
-        charter={"question": f"  {question}  "}, topic="t", domains=[], dataset_version_id=None
-    )
-    inputs = await first_stage_inputs(None, None, run)
-    assert inputs.params["topic"] == question[:2000]
-
-
-async def test_guidance_has_no_topic_line_without_a_topic(tmp_path):
-    async with pi_env(tmp_path, "auto") as env:
-        run = SimpleNamespace(
-            id=UUID(int=1),
-            charter={"question": "A long enough question"},
-            topic="",
-            obligations=[],
-        )
+        assert "guidance" not in sent.inputs.params  # no directive, hand-off or obligation yet
+        assert set(sent.inputs.params) == {"case"}
         async with env.harness.factory() as db:
+            run = await db.get(ResearchRun, env.run_id)
+            assert await build_guidance(db, run, "hypothesis") == []
+            add_note(db, run, "directive", "Small models only", "user")
+            await db.flush()
             lines = await build_guidance(db, run, "hypothesis")
-        assert lines[0] == "Research question: A long enough question"
-        assert not any(line.startswith("Topic given") for line in lines)
+    assert lines == ["Directive: Small models only"]  # still no question, topic or criteria
+
+
+async def test_the_pi_request_carries_the_case_and_the_domain_from_it(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
+        request = env.pi.of_kind("charter")[0]
+        assert request.case.status == "draft" and request.case.charter is None
+        assert request.case.problem.text == "Compare two retrieval methods"
+        assert request.case.intent.kind == "compare" and request.case.domains == ["ml"]
+        assert request.profile.domain == "ml"
+        assert request.charter is None and "topic" not in request.model_dump()
+        await env.settle_charter()
+        later = env.pi.of_kind("stage_review") or env.pi.of_kind("stage_outcome")
+        assert all(item.case.status == "settled" and item.charter for item in later)
+
+
+async def test_the_profile_domain_is_the_first_case_domain_in_lower_case(tmp_path):
+    async with pi_env(tmp_path, "light", start=False) as env:
+        response = await env.client.post(
+            f"{PROJECTS}/{env.project['id']}/runs",
+            json={
+                "problem": "Compare two retrieval methods",
+                "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+                "domains": ["Information Retrieval", "ml"],
+                "interaction_mode": "light",
+            },
+            headers=env.csrf(),
+        )
+        assert response.status_code == 201, response.text
+        request = env.pi.of_kind("charter")[0]
+        assert request.profile.domain == "information retrieval"
+        env.run = response.json()["data"]
+        await env.settle_charter()
+        # The domain of the stored charter comes from the case too; the PI does not choose it.
+        async with env.harness.factory() as db:
+            case = (await db.get(ResearchRun, env.run_id)).research_case
+        assert case["charter"]["profile"]["domain"] == "information retrieval"
+
+
+async def test_a_settled_case_refuses_a_new_charter(tmp_path):
+    async with pi_env(tmp_path, "light") as env:
+        first = await env.client.put(
+            env.url("/pi/charter"), json={"charter": CHARTER}, headers=env.csrf()
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["data"]["charter"]["objectives"] == CHARTER["objectives"]
+        again = await env.client.put(
+            env.url("/pi/charter"),
+            json={"charter": CHARTER | {"objectives": ["Another aim"]}},
+            headers=env.csrf(),
+        )
+        assert again.status_code == 409
+        assert again.json()["error"]["code"] == "CASE_SETTLED"
+        assert "POST .../case/amendments" in again.json()["message"]
+        async with env.harness.factory() as db:
+            case = (await db.get(ResearchRun, env.run_id)).research_case
+        assert case["charter"]["objectives"] == CHARTER["objectives"]
+        assert case["version"] == 2  # the second write changed nothing
+
+
+async def test_a_skipped_charter_gives_the_pi_a_stand_in_built_from_the_case(tmp_path, monkeypatch):
+    from management.research.pi.context import charter_for
+
+    monkeypatch.setattr(pi_service, "CHARTER_RETRY_DELAY", timedelta(0))
+    async with pi_env(tmp_path, "auto", start=False) as env:
+        await _charter_unavailable_start(env, "auto")
+        await pi_service.sweep(env.harness.app.state)  # the retry fails as well
+        await pi_service.sweep(env.harness.app.state)  # no third try: the charter is skipped
+        async with env.harness.factory() as db:
+            run = await db.get(ResearchRun, env.run_id)
+            assert run.charter_status == "skipped"
+            stand_in = charter_for(run)
+        assert stand_in.objectives == ["Compare two retrieval methods"]
+        assert run.research_case["charter"] is None  # the stand-in is not stored
 
 
 async def test_pi_accept_of_a_blocked_hypothesis_escalates(tmp_path):

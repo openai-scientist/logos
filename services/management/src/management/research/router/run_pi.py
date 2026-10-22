@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_contract import Charter
+from logos_contract import Charter, Clarification
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,7 @@ from management.db.session import get_db
 from management.research.models import PI_OPEN_STATUSES, PiConsultation, PiNote
 from management.research.pi.apply import endorse, put_charter, retry
 from management.research.pi.authority import KINDS, authority_for
-from management.research.pi.service import add_note, flush_consultations
+from management.research.pi.service import add_note, flush_consultations, open_consultation
 from management.research.project_budget import ensure_within_budget
 from management.research.schemas.runs import RUN_ERRORS
 from management.research.service import get_run
@@ -71,6 +71,15 @@ class EndorseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str | None = Field(default=None, max_length=2000)
+    answers: list[Clarification] = Field(
+        default_factory=list,
+        max_length=5,
+        description=(
+            "Answers to the PI's open questions (light mode, charter). The question must be "
+            "one the PI asked. With answers the charter is not settled: the PI is asked for it "
+            "once more, with the answers in the case, and that charter is final."
+        ),
+    )
 
 
 class CharterIn(BaseModel):
@@ -152,7 +161,7 @@ async def overview(
     return ok(
         PiOverview(
             enabled=enabled,
-            charter=run.charter,
+            charter=run.research_case.get("charter"),
             charter_status=run.charter_status,
             obligations=run.obligations or [],
             authority={kind: authority_for(run, kind) for kind in KINDS if kind != "stage_outcome"},
@@ -240,10 +249,19 @@ async def endorse_consultation(
         user_id=principal.user.id,
         project_id=project_id,
         reason=body.reason if body else None,
+        answers=body.answers if body else None,
     )
     status = row.status
+    again = await open_consultation(db, run, "charter", None) if body and body.answers else None
+    again_id = str(again.id) if again is not None else None
     await flush_consultations(db, request.app.state, run.id)
-    return ok({"consultation_id": str(consultation_id), "status": status}, "Recommendation used")
+    data = {"consultation_id": str(consultation_id), "status": status}
+    if again_id is not None:
+        data["next_consultation_id"] = again_id
+    return ok(
+        data,
+        "Answers recorded; the PI writes the charter again" if again_id else "Recommendation used",
+    )
 
 
 @router.post(
@@ -286,7 +304,10 @@ async def write_charter(
     run = await _writable_run(db, request, principal, project_id, run_id)
     await put_charter(db, request.app.state, run, body.charter, reason=body.reason)
     await flush_consultations(db, request.app.state, run.id)
-    return ok({"charter_status": run.charter_status, "charter": run.charter}, "Charter saved")
+    return ok(
+        {"charter_status": run.charter_status, "charter": run.research_case.get("charter")},
+        "Charter saved",
+    )
 
 
 @router.post(

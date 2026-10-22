@@ -9,13 +9,18 @@ from logos_hypothesis.prompts import DOMAINS, PromptError, PromptLoader
 from logos_hypothesis.prompts.loader import run_domain
 
 STAGE_VARIABLES = {
-    "topic_init": dict(topic="t", domains="d", constraints="c", feedback="", dataset_block=""),
+    "topic_init": dict(
+        topic="t", domains="d", constraints="c", feedback="", dataset_block="", case_block=""
+    ),
     "topic_evaluation": dict(topic="t", goal_json="{}"),
     "problem_decompose": dict(topic="t", goal_json="{}", feedback=""),
-    "search_strategy": dict(topic="t", problem_tree_json="{}", feedback="", year_hint=""),
+    "search_strategy": dict(
+        topic="t", problem_tree_json="{}", feedback="", year_hint="", case_block=""
+    ),
     "literature_screen": dict(
         topic="t",
         domains="d",
+        case_block="",
         min_relevance=0.7,
         min_quality=0.5,
         dataset_rubric="",
@@ -26,6 +31,7 @@ STAGE_VARIABLES = {
     "synthesis": dict(topic="t", problem_tree_json="{}", cards_json="[]"),
     "hypothesis_gen": dict(
         topic="t",
+        case_block="",
         constraints="c",
         valid_refs="r",
         valid_gaps="g",
@@ -70,6 +76,7 @@ STAGE_VARIABLES = {
 }
 ROLE_VARIABLES = dict(
     topic="t",
+    case_block="",
     constraints="c",
     feedback="",
     synthesis_json="{}",

@@ -4,10 +4,12 @@ One uv workspace, one lockfile (`uv.lock`). Python >= 3.12. Commit only when ask
 (remote `origin` = openai-scientist/logos; `main` is the default branch). Never rewrite history.
 
 The design in force is `E:\Working\capstone\docs\superpowers\specs\2026-10-19-monorepo-architecture-design.md`.
-Two pipelines: `default` = Platform → `hypothesis` → `experiment_design` (objective first; ML/SE
-benchmark research, paused while the dataset branch is built), and `dataset_first` = `dataset` →
-`hypothesis` → `experiment_design` (a researcher's table; experiment_design writes a statistical
-analysis plan, data role `analysis`; spec §18). One name per
+Every run starts from one research case (`logos_contract.case.ResearchCase`, spec §19): the researcher's intent,
+problem, context, constraints, references, domains and dataset, plus the PI's charter. Every stage reads it from
+`inputs.params.case`; nothing else carries the aim. A case with a dataset runs pipeline `dataset_first` = `dataset` →
+`hypothesis` → `experiment_design` (experiment_design writes a statistical analysis plan, data role `analysis`;
+spec §18); a case without one runs `default` = `hypothesis` → `experiment_design` (ML/SE benchmark research,
+paused). The pipelines are routing, not two kinds of input. One name per
 component: directory, distribution, import, `engine_key` = `stage_key`, schema and event prefix and
 env prefix agree (spec §9.6).
 Logos v1 (observational statistics, harness, science, objective/discovery split) is parked on tag

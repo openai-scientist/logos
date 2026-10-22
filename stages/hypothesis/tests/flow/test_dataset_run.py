@@ -7,7 +7,7 @@ import json
 import pytest
 from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
 
-from tests.conftest import params
+from tests.conftest import TOPIC, params
 from tests.fixtures import FixtureLLM
 from tests.fixtures.dataset import OBJECTIVE, DatasetFiles, brief_dict, card_dict
 from tests.support import primary, published
@@ -50,9 +50,11 @@ async def test_a_dataset_run_publishes_hypotheses_that_name_card_variables(make)
     for hyp in doc["hypotheses"]:
         names = {*hyp["variables"]["outcome"], *hyp["variables"]["exposure"]}
         assert names and names <= CARD_NAMES
-    # the objective of the brief is the topic, and the model sees the variables
+    # the problem of the case is the topic (not the objective of the brief), and the model sees
+    # the variables
     topic = next(c for c in llm.calls if c.key == "topic_init")
-    assert topic.topic == OBJECTIVE and "commute time" in topic.user
+    assert topic.topic == TOPIC and f"Topic: {TOPIC}" in topic.user
+    assert f"Topic: {OBJECTIVE}" not in topic.user and "commute time" in topic.user
     gen = next(c for c in llm.calls if c.key == "hypothesis_gen")
     assert "DATASET (the only variables you may use)" in gen.user
     assert "remote — Works remotely" in gen.user and "respondent_id" not in gen.user

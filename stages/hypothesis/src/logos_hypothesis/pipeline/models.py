@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any
+
+from logos_contract.case import Amendment, Clarification, Reference
 
 from logos_hypothesis.dataset_inputs import DatasetContext
 from logos_hypothesis.literature.models import LiteraturePort
@@ -32,6 +34,27 @@ class Step(IntEnum):
     SYNTHESIS = 7
     HYPOTHESIS_GEN = 8
     ARGUMENT_MAP = 9
+
+
+@dataclass(frozen=True)
+class CaseContext:
+    """What the settled research case says beyond the problem and the constraints.
+
+    The problem becomes ``StageContext.topic`` and the constraints join
+    ``StageContext.constraints``; the rest is here. The default is an empty case (nothing to show).
+    """
+
+    intent_kind: str = ""
+    intent_text: str = ""
+    context: str = ""
+    #: What the PI inferred because the case did not say it (empty without a charter).
+    assumptions: tuple[str, ...] = ()
+    success_criteria: tuple[str, ...] = ()
+    references: tuple[Reference, ...] = ()
+    #: The researcher's answers to the research lead's open questions.
+    clarifications: tuple[Clarification, ...] = ()
+    #: Changes the researcher made after the case settled (empty for a case never amended).
+    amendments: tuple[Amendment, ...] = ()
 
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -70,6 +93,8 @@ class StageContext:
     agent: Callable[..., Awaitable[AgentResult[Any]]] | None = None
     #: The brief and the data card of a dataset run; None for a literature-only run.
     dataset: DatasetContext | None = None
+    #: The settled research case beyond the problem; empty where a test builds no case.
+    case: CaseContext = field(default_factory=CaseContext)
 
     async def safe_point(self) -> None:
         """Raise when the run was paused or cancelled (``RunContext.checkpoint``)."""
