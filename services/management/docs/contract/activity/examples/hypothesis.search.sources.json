@@ -1,0 +1,15 @@
+{
+  "delay_ms": 1000,
+  "key": "sources",
+  "scope": "stage-03",
+  "sources": [
+    {
+      "id": "openalex",
+      "name": "OpenAlex"
+    },
+    {
+      "id": "arxiv",
+      "name": "arXiv"
+    }
+  ]
+}

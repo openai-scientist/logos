@@ -308,6 +308,8 @@ class Runner:
                     self.budget.ensure_open()
                     where = "during"
                     manifest = await self._run_step(step)
+                else:
+                    await self._replay(step)
                 where = "in a gate after"
                 override = await self._gates(step, manifest)
             except StageCapReached:
@@ -316,6 +318,17 @@ class Runner:
                 break
             key = self._advance(step, manifest, override)
         await self._publish()
+
+    async def _replay(self, step: Step) -> None:
+        """A skipped step's content events, so a viewer of this run sees what it holds."""
+        if self.spec.replay is None:
+            return
+        try:
+            await self.spec.replay(self.ctx, step.key)
+        except RunInterrupted:
+            raise
+        except Exception:  # noqa: BLE001 - content never fails the run
+            logger.exception("replay of step %s failed", step.key)
 
     def _limit(self, gap: str) -> None:
         self.store.update(incomplete=True)

@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "CollectedFile": {
+      "additionalProperties": true,
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "detail"
+      ],
+      "title": "CollectedFile",
+      "type": "object"
+    },
+    "Expansion": {
+      "additionalProperties": true,
+      "properties": {
+        "hits": {
+          "title": "Hits",
+          "type": "integer"
+        },
+        "queries": {
+          "title": "Queries",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queries",
+        "hits"
+      ],
+      "title": "Expansion",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:3.3.0:hypothesis.literature.collected",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "collected_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Collected At"
+    },
+    "duplicates": {
+      "title": "Duplicates",
+      "type": "integer"
+    },
+    "errors": {
+      "default": [],
+      "items": {},
+      "title": "Errors",
+      "type": "array"
+    },
+    "expansion": {
+      "$ref": "#/$defs/Expansion"
+    },
+    "files": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/CollectedFile"
+      },
+      "title": "Files",
+      "type": "array"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "per_source": {
+      "additionalProperties": true,
+      "default": {},
+      "title": "Per Source",
+      "type": "object"
+    },
+    "raw": {
+      "title": "Raw",
+      "type": "integer"
+    },
+    "repeats": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Repeats"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "unique": {
+      "title": "Unique",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "raw",
+    "unique",
+    "duplicates",
+    "expansion"
+  ],
+  "title": "LiteratureCollected",
+  "type": "object"
+}

@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "ScreenPoint": {
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "quality": {
+          "title": "Quality",
+          "type": "number"
+        },
+        "relevance": {
+          "title": "Relevance",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "relevance",
+        "quality"
+      ],
+      "title": "ScreenPoint",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:3.3.0:hypothesis.screen.scored",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Scores of one screened batch (at most 48 points).",
+  "properties": {
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "points": {
+      "items": {
+        "$ref": "#/$defs/ScreenPoint"
+      },
+      "title": "Points",
+      "type": "array"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "points"
+  ],
+  "title": "ScreenScored",
+  "type": "object"
+}

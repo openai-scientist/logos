@@ -1,0 +1,37 @@
+{
+  "hypothesis": {
+    "caveats": [],
+    "contested": [],
+    "estimand": "",
+    "evidence_refs": [
+      "card-W1"
+    ],
+    "evidence_support": "supported",
+    "exposure": "",
+    "falsify": {
+      "text": "The 95% interval of the difference includes or falls below 0.",
+      "unit": "recall@10 difference",
+      "zone": [
+        null,
+        0.0
+      ]
+    },
+    "from": [
+      "T1"
+    ],
+    "gap": "G1",
+    "id": "H1",
+    "method": "",
+    "novelty": "No study compares fusion above 16k tokens.",
+    "outcome": "recall@10 difference",
+    "prediction": "> 0",
+    "quantities": [],
+    "rationale": "Lexical matching does not decay with length.",
+    "short": "BM25+dense fusion beats dense retrieval on recall@10 above 16k tokens.",
+    "statement": "BM25+dense fusion beats dense retrieval on recall@10 above 16k tokens.",
+    "sub_question": "",
+    "tension_ids": []
+  },
+  "key": "hypothesis:H1",
+  "scope": "stage-08"
+}

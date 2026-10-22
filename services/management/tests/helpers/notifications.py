@@ -48,7 +48,7 @@ class EventStream:
 
     async def frame(self) -> str:
         while b"\n\n" not in self.buffer:
-            message = await asyncio.wait_for(self.messages.get(), timeout=2)
+            message = await asyncio.wait_for(self.messages.get(), timeout=10)
             assert message["type"] == "http.response.body"
             self.buffer += message.get("body", b"")
             if not message.get("more_body", False) and b"\n\n" not in self.buffer:

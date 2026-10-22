@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import logos_contract as c
+from logos_contract.activity import _REGISTRY as CONTENT_KINDS
 from logos_contract.events import (
     EmptyPayload,
     PhaseChanged,
@@ -25,7 +26,14 @@ def _models(parent: type[c.ContractModel]) -> dict[str, type[c.ContractModel]]:
 
 
 WIRE_MODELS = _models(c.ContractModel)
-DIRECTORIES = ("schema", "examples", "pi/schema", "pi/examples")
+DIRECTORIES = (
+    "schema",
+    "examples",
+    "pi/schema",
+    "pi/examples",
+    "activity/schema",
+    "activity/examples",
+)
 
 
 def folder(model: type[c.ContractModel]) -> str:
@@ -436,6 +444,18 @@ def render_contract() -> dict[str, str]:
         output[f"examples/event-{kind}.json"] = render(
             c.EventEnvelope.model_validate(event).model_dump(mode="json", by_alias=True)
         )
+    # Content events: one schema and one example per kind, named by the activity type.
+    for engine_key, kinds in sorted(CONTENT_KINDS.items()):
+        for kind, model in sorted(kinds.items()):
+            name = f"{engine_key}.{kind}"
+            schema = model.model_json_schema(by_alias=True)
+            schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+            schema["$id"] = f"urn:research-contract:{c.CONTRACT_VERSION}:{name}"
+            example = model.model_validate(model.EXAMPLE).model_dump(
+                mode="json", by_alias=True, exclude_none=True
+            )
+            output[f"activity/schema/{name}.json"] = render(schema)
+            output[f"activity/examples/{name}.json"] = render(example)
     return output
 
 

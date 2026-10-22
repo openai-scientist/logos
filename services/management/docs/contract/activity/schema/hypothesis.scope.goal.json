@@ -1,0 +1,46 @@
+{
+  "$id": "urn:research-contract:3.3.0:hypothesis.scope.goal",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "One part of the research goal.",
+  "properties": {
+    "field": {
+      "enum": [
+        "title",
+        "problem",
+        "objective",
+        "scope",
+        "success"
+      ],
+      "title": "Field",
+      "type": "string"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "label": {
+      "title": "Label",
+      "type": "string"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "value": {
+      "title": "Value",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "field",
+    "label",
+    "value"
+  ],
+  "title": "GoalField",
+  "type": "object"
+}

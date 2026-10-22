@@ -75,6 +75,7 @@ from logos_hypothesis.workspace import (
     feedback_findings,
     read_doc,
     read_rows,
+    replay,
 )
 
 ENGINE_KEY = names.ENGINE_KEY
@@ -257,10 +258,12 @@ def build_spec(kit: Kit) -> EngineSpec:
             names.DECISION,
             names.DECISION_USAGE_ASSUMED,
             names.USAGE_ASSUMED,
+            *names.CONTENT,
         ],
         auto_revision=True,
         reuses_prior_run=True,
         revise_entry=CRITIQUE,
         settings_model=HypothesisSettings,
         final_selection=_final_selection,
+        replay=lambda ctx, step_key: replay(ctx, kit, step_key),
     )

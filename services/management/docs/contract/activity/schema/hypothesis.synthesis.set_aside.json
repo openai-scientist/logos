@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "SetAside": {
+      "additionalProperties": true,
+      "properties": {
+        "card_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Card Ids",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "card_ids"
+      ],
+      "title": "SetAside",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:3.3.0:hypothesis.synthesis.set_aside",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "aside": {
+      "$ref": "#/$defs/SetAside"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "aside"
+  ],
+  "title": "SynthesisSetAside",
+  "type": "object"
+}

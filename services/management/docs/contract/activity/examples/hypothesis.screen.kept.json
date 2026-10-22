@@ -1,0 +1,16 @@
+{
+  "key": "kept:W1",
+  "paper": {
+    "citation": "Liu et al., 2023",
+    "citations": 900,
+    "id": "W1",
+    "quality": 0.8,
+    "reason": "Measures recall by position in long contexts.",
+    "relevance": 0.9,
+    "source": "openalex",
+    "title": "Lost in the Middle",
+    "venue": "TACL",
+    "year": 2023
+  },
+  "scope": "stage-05"
+}
