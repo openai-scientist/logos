@@ -527,3 +527,36 @@ def test_the_last_try_keeps_the_valid_part_and_records_the_rest_as_gaps_and_a_re
     assert len(llm.calls) == 2  # the replay made no model call
     assert (replayed.gaps, replayed.repairs) == (log.gaps, log.repairs)
     assert var(fresh, "JobSat")["description"] == "Self-rated satisfaction"
+
+
+def first_try_then(repair):
+    """JobSat is valid on the first try and RemoteWork is not; ``repair`` answers the repair."""
+
+    def reply(call: Call):
+        if call.repair:
+            return repair
+        return {
+            "variables": [
+                {"name": "JobSat", "description": "How satisfied the respondent is"},
+                {"name": "RemoteWork", "measure": "ordinal", "order": ["Remote"]},
+            ]
+        }
+
+    return reply
+
+
+def test_a_variable_valid_on_the_first_try_and_left_out_of_the_repair_keeps_its_fields(data):
+    fixed = {"variables": [{"name": "RemoteWork", "measure": "ordinal", "order": REMOTE}]}
+    log = batch(ScriptedLLM(describe=first_try_then(fixed)), data, ["JobSat", "RemoteWork"])
+    assert var(data, "JobSat")["description"] == "How satisfied the respondent is"
+    assert var(data, "RemoteWork")["measure"] == "ordinal" and log.gaps == []
+    errors = log.repairs[0]["errors"]["RemoteWork"]
+    assert len(errors) >= 1 and all("; " not in e for e in errors)  # one entry per error
+
+
+def test_a_provider_error_on_the_repair_keeps_the_first_tries_valid_fields(data):
+    llm = ScriptedLLM(describe=first_try_then(RuntimeError("boom")))
+    log = batch(llm, data, ["JobSat", "RemoteWork"])
+    assert var(data, "JobSat")["description"] == "How satisfied the respondent is"
+    assert var(data, "RemoteWork")["measure"] == "nominal"
+    assert [g.split(":")[1].strip() for g in log.gaps] == ["RemoteWork"] and log.errors

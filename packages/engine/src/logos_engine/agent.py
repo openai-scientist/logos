@@ -27,6 +27,7 @@ import contextvars
 import hashlib
 import inspect
 import json
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
@@ -180,9 +181,11 @@ class Call:
 class Trace:
     calls: list[Call] = field(default_factory=list)
     _seen: dict[str, set[str]] = field(default_factory=dict)
-    #: The problems of each rejected answer, in order: a check that is more lenient on the last
-    #: try reads how many tries are gone here, so it keeps no state of its own.
+    #: The problems of each rejected answer, in order.
     rejections: list[list[str]] = field(default_factory=list)
+    #: Set by the harness while a check runs: no turn or rejection is left after this answer.
+    #: A check that is more lenient on the last try reads it, so it keeps no state of its own.
+    final: bool = False
 
     def seen(self, key: str) -> set[str]:
         """Values that tools recorded under ``key`` with ``observe``."""
@@ -453,11 +456,44 @@ def _accepts(fn: Any, keyword: str) -> bool:
 
 
 async def _complete(
-    llm: Any, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any
+    llm: Any,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    *,
+    on_abandoned: Callable[[Reply | BaseException], Any] | None = None,
+    **kwargs: Any,
 ) -> Reply:
+    """One model call. A sync client runs in a worker thread, which a cancelled caller cannot
+    stop: the provider still bills it, so ``on_abandoned`` gets its outcome (reply or error)
+    when the caller is gone, whichever side finishes last."""
     if inspect.iscoroutinefunction(llm.complete):
         return await llm.complete(messages, tools, **kwargs)
-    reply = await asyncio.to_thread(llm.complete, messages, tools, **kwargs)
+    lock = threading.Lock()
+    state: dict[str, Any] = {}
+
+    def run() -> Any:
+        try:
+            outcome: Any = llm.complete(messages, tools, **kwargs)
+        except BaseException as exc:
+            outcome = exc
+        with lock:
+            state["outcome"] = outcome
+            abandoned = state.get("abandoned", False)
+        if abandoned and on_abandoned is not None:
+            on_abandoned(outcome)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    try:
+        reply = await asyncio.to_thread(run)
+    except asyncio.CancelledError:
+        with lock:
+            state["abandoned"] = True
+            outcome = state.get("outcome")
+        if outcome is not None and on_abandoned is not None:  # it ended as the caller left
+            on_abandoned(outcome)
+        raise
     return await reply if inspect.isawaitable(reply) else reply
 
 
@@ -1088,7 +1124,15 @@ class _Agent[T: BaseModel]:
         self.watch.before_call(turn, messages)
         started = time.monotonic()
         try:
-            reply = await _complete(self.llm, messages, send_tools, **kwargs)
+            reply = await _complete(
+                self.llm,
+                messages,
+                send_tools,
+                on_abandoned=lambda outcome: charge(
+                    self.host, self.role, outcome, budget, agent=self.name, llm=self.llm
+                ),
+                **kwargs,
+            )
         except (*_SUSPENDING, SpecError) as exc:
             self._charge_failure(turn, exc, budget)
             raise
@@ -1176,10 +1220,14 @@ class _Agent[T: BaseModel]:
                     raise
                 if call.name == self.finish_name:
                     token = _current.set(observed)  # a check's observe goes into this record
+                    s.trace.final = turn.number >= self.limits.max_turns or (
+                        self.max_rejections is not None and s.rejections + 1 >= self.max_rejections
+                    )
                     try:
                         output, result = await _finish(self.finish, args, s.trace)
                     finally:
                         _current.reset(token)
+                        s.trace.final = False
                     self.output = output
                     record["accepted"] = output is not None
                     if output is not None:
@@ -1231,6 +1279,7 @@ class _Agent[T: BaseModel]:
                 ok = False
         if call.name == self.finish_name and not record.get("accepted"):
             # An answer that does not parse is a rejection with that problem.
+            record["accepted"] = False
             record.setdefault("problems", [str(result.get("error", "no answer"))])
         if self.text_answer and call.name == self.finish_name and not record.get("accepted"):
             text = _rejected_text(record["problems"])
@@ -1296,7 +1345,8 @@ class _Agent[T: BaseModel]:
             self.stopped = "rejected"
             self.reason = f"rejected {s.rejections} times: " + "; ".join(s.last_problems[:3])
             return True
-        if s.same_rejections >= NO_PROGRESS_STREAK:
+        if s.same_rejections >= NO_PROGRESS_STREAK and self.kind != "call":
+            # A call is bounded by its repairs; its last, lenient try must still come.
             self.stopped = "no_progress"
             self.reason = (
                 f"rejected {s.same_rejections} times with the same problems: "
@@ -1561,10 +1611,13 @@ async def run_call[T: BaseModel](
     The model answers by calling ``finish_name``; with ``finish.from_text`` it answers in its
     reply's text instead (sent with a JSON response format, unless ``call_options`` sets
     ``response_format``). A rejected answer goes back to the model with its problems, at most
-    ``repairs`` times; ``Trace.rejections`` tells a check how many tries are gone. Returns like
+    ``repairs`` times; ``Trace.final`` tells a check that no try is left after this one (it may
+    then accept a partly valid answer), and repeated identical problems do not cut the tries
+    short. Returns like
     ``run_agent`` and raises what it raises; ``AgentResult.error`` holds a provider error.
     ``max_tokens`` caps the tokens of all tries, ``max_attempts`` the provider attempts.
-    A call emits no activity: its log is its record."""
+    A call emits no progress activity: its log is its record (a reply without reported usage
+    is still announced, as for an agent)."""
     options = dict(call_options or {})
     if finish.from_text is not None:
         options.setdefault("response_format", {"type": "json_object"})

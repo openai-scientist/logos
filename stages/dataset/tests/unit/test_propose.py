@@ -290,3 +290,25 @@ def test_a_rerun_replays_the_call_with_the_same_questions_and_log(card, settings
     again = propose.ask_questions(host(llm, settings, logs), card, None, [], "")
     assert len(llm.calls) == 2 and again == first
     assert [q["id"] for q in again[0]] == ["Q1"] and again[2]["repairs"]
+
+
+def first_try_then(repair):
+    """Q1 is valid on the first try and Q2 is not; ``repair`` answers the repair."""
+
+    def reply(call: Call):
+        bad = question("Q2", predictors=["Salary"])
+        return repair if call.repair else {"questions": [question("Q1"), bad]}
+
+    return reply
+
+
+def test_a_repair_with_only_broken_questions_keeps_the_first_tries_valid_ones(card, settings):
+    broken = {"questions": [question("Q2", predictors=["Salary"])]}
+    accepted, _, log = ask(card, settings, ScriptedLLM(propose=first_try_then(broken)))
+    assert [q["id"] for q in accepted] == ["Q1"] and log["repairs"]
+
+
+def test_a_provider_error_on_the_repair_keeps_the_first_tries_valid_questions(card, settings):
+    llm = ScriptedLLM(propose=first_try_then(RuntimeError("boom")))
+    accepted, _, log = ask(card, settings, llm)
+    assert [q["id"] for q in accepted] == ["Q1"] and log["errors"]

@@ -18,7 +18,16 @@ from logos_contract.artifacts import AccessRecord, DataCard, Question
 from logos_engine import Finish, RunContext, StepError, StepResult, run_call_blocking
 from pydantic import BaseModel, Field
 
-from logos_dataset.ask import REPAIRS, SUBMIT, obj, repair_errors, repair_problems, strings
+from logos_dataset.ask import (
+    REPAIRS,
+    SUBMIT,
+    keep,
+    kept,
+    obj,
+    repair_errors,
+    repair_problems,
+    strings,
+)
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged, settled_mask, valid_mask
 from logos_dataset.prompts import load, render, with_lead_feedback
@@ -203,8 +212,8 @@ class QuestionsAnswer(BaseModel):
 
 
 def _questions_check(card: DataCard, repair: str):
-    """The first try is rejected when any question breaks provenance or shape; the last try keeps
-    the traceable ones."""
+    """A try before the last is rejected when any question breaks provenance or shape, and its
+    traceable questions are kept; the last try adds those it does not hold to its own."""
 
     def validate(args: dict[str, Any], trace: Any) -> tuple[QuestionsAnswer | None, list[str]]:
         accepted: list[dict[str, Any]] = []
@@ -220,10 +229,13 @@ def _questions_check(card: DataCard, repair: str):
                     invalid[str(item["id"]) if named else f"#{position}"] = errors
                 else:
                     accepted.append(_build(card, item))
-        if invalid and len(trace.rejections) < REPAIRS:
+        if invalid and not trace.final:
+            keep(trace, {q["id"]: q for q in accepted})
             return None, repair_problems(repair, invalid)
+        taken = {q["id"] for q in accepted}
+        earlier = [q for qid, q in kept(trace).items() if qid not in taken]
         return QuestionsAnswer(
-            reply=args, questions=accepted, unmeasured=_strings(args.get("unmeasured"))
+            reply=args, questions=accepted + earlier, unmeasured=_strings(args.get("unmeasured"))
         ), []
 
     return validate
@@ -264,7 +276,8 @@ def ask_questions(
         finish_name=SUBMIT,
         llm=ctx.llm("stage"),
     )
-    if result.stopped == "error":
+    earlier = list(kept(result.trace).values())  # a rejected try's questions, if the call stopped
+    if result.stopped == "error" and not earlier:
         raise StepError(
             "LLM_ERROR", f"The model call for research questions failed: {result.reason}"
         ) from result.error
@@ -276,7 +289,7 @@ def ask_questions(
     answer = result.output
     if answer is None:
         log["errors"].append(result.reason)
-        return [], [], log
+        return earlier[:max_questions], [], log
     log["replies"].append(answer.reply)
     return answer.questions[:max_questions], answer.unmeasured, log
 

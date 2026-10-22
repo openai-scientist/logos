@@ -76,7 +76,7 @@ async def request_json(
         findings = validate(data) if validate else Findings()
         if findings.ok:
             return JsonAnswer(data=data, warnings=list(findings.warnings)), []
-        if not findings.errors and len(trace.rejections) == repairs:
+        if not findings.errors and trace.final:
             # Only soft problems remain on the last attempt: accept the data, keep them visible.
             warnings = [*findings.warnings, *findings.soft]
             return JsonAnswer(data=data, warnings=warnings), []

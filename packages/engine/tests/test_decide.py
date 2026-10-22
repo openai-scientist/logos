@@ -218,7 +218,9 @@ async def test_both_fail_returns_safe_option(typesafe):
     out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
     assert (out.choice, out.source, out.confidence) == ("REVISE", "default", 0.0)
     assert len(ctx.client.messages) == 3  # one call and two repairs
-    assert ctx.events[-1][1]["source"] == "default" and ctx.events[-1][1]["problems"]
+    problems = ctx.events[-1][1]["problems"]
+    assert ctx.events[-1][1]["source"] == "default"
+    assert any(p.startswith("llm decision failed (rejected)") for p in problems)
 
 
 async def test_llm_that_cannot_call_tools_falls_to_safe():
@@ -256,4 +258,4 @@ async def test_a_rerun_after_a_pause_gets_the_logged_decision_without_a_call():
     rerun.agent_logs = lambda: logs
     after = (await decide(rerun, "route", STATE, QUESTIONS))["next"]
     assert (after.choice, after.confidence, after.source) == (before.choice, 0.6, "llm")
-    assert rerun.client is None or rerun.client.messages == []
+    assert rerun.client is None or rerun.client.messages == []  # no client, or never called

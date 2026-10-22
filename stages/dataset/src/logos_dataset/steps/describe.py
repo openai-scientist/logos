@@ -22,7 +22,16 @@ from logos_engine import (
 )
 from pydantic import BaseModel, Field
 
-from logos_dataset.ask import REPAIRS, SUBMIT, obj, repair_errors, repair_problems, strings
+from logos_dataset.ask import (
+    REPAIRS,
+    SUBMIT,
+    keep,
+    kept,
+    obj,
+    repair_errors,
+    repair_problems,
+    strings,
+)
 from logos_dataset.card import render_markdown
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged
@@ -486,12 +495,30 @@ class DatasetAnswer(BaseModel):
     description: str | None = None
 
 
+def _merged(
+    earlier: dict[str, Any], items: list[dict[str, Any]], invalid: dict[str, list[str]]
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """The items to apply and the errors to record, with the valid fields an earlier, rejected
+    try gave (``kept``): they are applied first, so the last try's fields win, and a variable
+    that was valid before is no gap because the last try broke or left it out."""
+    present = {item["name"] for item in items}
+    dropped = dict(invalid)
+    for name, entry in earlier.items():
+        if not entry["errors"]:
+            dropped.pop(name, None)
+        elif name not in present and name not in dropped:
+            dropped[name] = entry["errors"]
+    return [entry["part"] for entry in earlier.values()] + items, dropped
+
+
 def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: str):
-    """The check of one batch. The first try is rejected when any item is invalid; the last try
-    keeps the valid fields and returns the errors of the others in ``dropped``."""
+    """The check of one batch. A try before the last is rejected when any item is invalid, and
+    its valid fields are kept; the last try adds its valid fields and returns the errors of the
+    others in ``dropped``."""
 
     def validate(args: dict[str, Any], trace: Any) -> tuple[BatchAnswer | None, list[str]]:
         items: list[dict[str, Any]] = []
+        entries: dict[str, Any] = {}
         invalid: dict[str, list[str]] = {}
         if isinstance(args.get("variables"), list):
             for item in args["variables"]:
@@ -502,15 +529,18 @@ def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: 
                 errors = field_errors(v, item)
                 if v is not None:
                     items.append(valid_part(item, errors))
+                    entries[name] = {"part": items[-1], "errors": list(errors.values())}
                 if errors:
                     invalid[str(name)] = list(errors.values())
                 else:
                     invalid.pop(str(name), None)
         else:
             invalid = {n: ["the reply has no list 'variables'"] for n in sorted(allowed)}
-        if invalid and len(trace.rejections) < REPAIRS:
+        if invalid and not trace.final:
+            keep(trace, entries)
             return None, repair_problems(repair, invalid)
-        return BatchAnswer(reply=args, items=items, dropped=invalid), []
+        items, dropped = _merged(kept(trace), items, invalid)
+        return BatchAnswer(reply=args, items=items, dropped=dropped), []
 
     return validate
 
@@ -558,13 +588,18 @@ def _describe_batch(
     answer = result.output
     if answer is None:
         log.errors.append(f"{label}: {result.reason}")
-        if result.stopped == "rejected":
-            for name in names:
-                log.gaps.append(f"describe: {name}: {'; '.join(result.problems)}")
-        else:
+        earlier = kept(result.trace)  # what a rejected try gave before the call stopped
+        if not earlier and result.stopped == "rejected":  # no try could be read
+            log.gaps.extend(f"describe: {n}: {'; '.join(result.problems)}" for n in names)
+            return
+        if not earlier:
             log.gaps.append(f"describe: variables {names[0]}..{names[-1]} not described")
-        return
-    log.replies.append({"call": label, "reply": answer.reply})
+            return
+        items, dropped = _merged(earlier, [], {})
+        answer = BatchAnswer(reply={}, items=items, dropped=dropped)
+        log.gaps.extend(f"describe: {name}: not described" for name in names if name not in earlier)
+    else:
+        log.replies.append({"call": label, "reply": answer.reply})
     if isinstance(answer.reply.get("open_questions"), list):
         log.open_questions.extend(answer.reply["open_questions"])
     for item in answer.items:

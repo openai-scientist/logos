@@ -21,8 +21,9 @@ from logos_experiment_design.persistence.store import RunStore
 
 
 def agent_host(store: RunStore, llm: OpenAIClient, cfg: RunConfig, ctx: Any = None) -> Any:
-    """The engine run's context; without one the agent log still lives in the run folder, so a
-    rerun resumes."""
+    """The engine run's context; without one (tests, local use) a new host whose agent log lives
+    in the run folder. Each call is then a new step run: it resumes the log of an earlier call
+    with the same key, so identical repeats within one step need the run's context."""
     if ctx is not None:
         return ctx
     return StandaloneHost(

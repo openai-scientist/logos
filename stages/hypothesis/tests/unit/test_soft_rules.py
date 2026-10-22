@@ -64,12 +64,18 @@ async def test_soft_only_problems_are_accepted_as_warnings_on_the_last_attempt(t
     )
     assert data["quality"] == "bad" and len(llm.calls) == 3  # retried until the last attempt
     assert warnings == ("advice", "quality is poor")
-    assert [m["role"] for m in llm.calls[1]] == [
-        "user",
-        "assistant",
-        "user",
-    ]  # an empty system prompt is not sent
+    # an empty system prompt is not sent
+    assert [m["role"] for m in llm.calls[1]] == ["user", "assistant", "user"]
     assert "quality is poor" in llm.calls[1][-1]["content"]  # the retry message lists it
+
+
+async def test_the_same_soft_problem_on_every_try_is_still_accepted_on_the_last(tmp_path):
+    llm = Scripted('{"shape": "ok", "quality": "bad"}')  # identical on all four tries
+    data, warnings = await request_json(
+        ctx_for(tmp_path, llm, retries=3), PROMPT, label="x", validate=validator
+    )
+    assert data["quality"] == "bad" and len(llm.calls) == 4
+    assert warnings == ("advice", "quality is poor")
 
 
 async def test_soft_problems_are_repaired_on_an_earlier_attempt(tmp_path):

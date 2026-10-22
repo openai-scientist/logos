@@ -252,9 +252,8 @@ async def _llm(
         return None
     for rejected in result.trace.rejections:
         problems.extend(rejected)
-    if result.output is None:
-        if result.stopped == "error":
-            problems.append(scrub(f"llm decision failed: {result.reason}"))
+    if result.output is None:  # why no answer came: the reason of every stop
+        problems.append(scrub(f"llm decision failed ({result.stopped}): {result.reason}"))
         return None
     found, _ = _llm_answers(result.output.model_dump(), questions)
     return found

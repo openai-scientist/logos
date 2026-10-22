@@ -1,6 +1,9 @@
 """A plain structured call is ``run_agent`` with no tools: it is checked, repaired, logged and
 replayed like an agent."""
 
+import asyncio
+import threading
+
 import pytest
 from agent_support import USAGE, Host, Out, ScriptLLM, accept
 from pydantic import BaseModel
@@ -70,13 +73,54 @@ async def test_only_the_answer_tool_is_offered_and_no_final_notice_is_added():
     assert "tool_choice" not in llm.kwargs[0]  # the client's default (required) applies
 
 
-async def test_the_last_try_can_be_more_lenient_by_reading_the_rejections():
-    def lenient_at_the_end(out: Out, trace) -> list[str]:
-        return [] if len(trace.rejections) == 2 else ["not yet"]
+def lenient_at_the_end(out: Out, trace) -> list[str]:
+    return [] if trace.final else ["not yet"]
 
+
+async def test_the_last_try_can_be_more_lenient_by_reading_trace_final():
     llm = ScriptLLM([accept("a"), accept("b"), accept("c")])
     result = await call(Host(llm, MemoryLogStore()), finish=Finish(Out, lenient_at_the_end))
     assert result.output == Out(answer="c") and llm.calls == 3
+
+
+async def test_identical_rejections_do_not_cut_the_lenient_last_try_short():
+    llm = ScriptLLM([accept("a")] * 4)
+    finish = Finish(Out, lenient_at_the_end)
+    result = await call(Host(llm, MemoryLogStore()), finish=finish, repairs=3)
+    assert result.stopped == "finished" and llm.calls == 4
+
+
+async def test_a_turn_without_an_answer_still_leaves_the_last_try_final():
+    llm = ScriptLLM([text("thinking aloud"), accept("b")])
+    finish = Finish(Out, lenient_at_the_end)
+    result = await call(Host(llm, MemoryLogStore()), finish=finish, repairs=1)
+    assert result.output == Out(answer="b")
+
+
+async def test_a_cancelled_call_is_still_charged_when_the_provider_replies():
+    started, release = threading.Event(), threading.Event()
+
+    class Slow:
+        max_tokens = 1
+
+        def complete(self, messages, tools, **kwargs):
+            started.set()
+            release.wait(5)
+            return accept("ok")
+
+    host = Host(Slow(), MemoryLogStore())
+    task = asyncio.create_task(call(host))
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert host.budget.used == 0
+    release.set()
+    for _ in range(100):  # the worker thread charges once the reply arrives
+        if host.budget.used:
+            break
+        await asyncio.sleep(0.01)
+    assert host.budget.used == 30
 
 
 async def test_repairs_run_out():
@@ -101,11 +145,12 @@ async def test_a_text_answer_sends_no_tool_and_repairs_in_a_user_turn():
 
 async def test_a_text_answer_that_does_not_parse_is_a_rejection():
     llm = ScriptLLM([text("I cannot"), text('{"answer": "ok"}')])
-    result = await call(
-        Host(llm, MemoryLogStore()), finish=Finish(Out, answer_is_ok, from_text=json_object)
-    )
+    logs = MemoryLogStore()
+    result = await call(Host(llm, logs), finish=Finish(Out, answer_is_ok, from_text=json_object))
     assert result.output == Out(answer="ok")
     assert "no JSON object" in result.trace.rejections[0][0]
+    answers = [r for r in logs.read("c") if r["op"] == "tool"]
+    assert [r["accepted"] for r in answers] == [False, True]  # metrics count it as a rejection
 
 
 async def test_a_cut_text_answer_says_so():

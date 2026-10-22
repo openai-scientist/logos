@@ -281,12 +281,13 @@ class Workspace:
         settings = self.ctx.settings
         attempts = 1 + settings.stage_max_retries
         warnings: list[str] = []
+        mark = self.ctx.key_mark()  # the calls of earlier stages in this step keep their keys
         for attempt in range(attempts):
             if reset:
                 self.art.reset_stage(int(stage))
             sctx.try_index = attempt
             if attempt:
-                self.ctx.rewind_keys()  # the retry replays the calls the failed try finished
+                self.ctx.rewind_keys(mark)  # the retry replays the calls the failed try finished
                 await sctx.progress("restart")
             try:
                 warnings = await fn(sctx)
