@@ -16,7 +16,7 @@ build/
 Thumbs.db
 *.log
 *.py[cod]
-.coverage
+.coverage/
 htmlcov/
 .mypy_cache/
 .env.*
@@ -24,3 +24,4 @@ htmlcov/
 runs/
 .cache/
 services/management/docker/prod.env.local
+plans/

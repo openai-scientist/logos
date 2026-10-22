@@ -58,6 +58,7 @@ markers = [
     "slow: more than a few seconds each; run before a merge, not on every edit",
     "db: needs a database server (PLATFORM_POSTGRES_TEST_URL, PLATFORM_MYSQL_TEST_URL)",
     "live: needs an external service or account, skipped unless its environment variable is set",
+    "second_loop: the asyncio run of a test that runs on both event loops; quick lanes skip it",
 ]
 
 [tool.ruff]

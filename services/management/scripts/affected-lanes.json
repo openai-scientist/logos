@@ -13,6 +13,7 @@
     "integration-connections": "tests/integration/connections",
     "integration-datasets": "tests/integration/datasets",
     "integration-db": "tests/integration/db",
+    "integration-harness": "tests/integration/harness",
     "integration-identity": "tests/integration/identity",
     "integration-integrations": "tests/integration/integrations",
     "integration-monitoring": "tests/integration/monitoring",

@@ -145,7 +145,7 @@ def test_deleted_owner_runs_full_instead_of_skipping(monkeypatch, tmp_path):
     monkeypatch.setattr(affected, "ROOT", tmp_path)
     monkeypatch.setattr(affected.subprocess, "run", run)
     assert affected.run_plan(plan) == 0
-    assert commands == [[affected.sys.executable, "-m", "pytest", "-q"]]
+    assert commands == [[affected.sys.executable, "-m", "pytest", "-q", "-m", "not live"]]
 
 
 def test_ignored_executable_source_is_included_but_caches_and_secrets_are_excluded(
@@ -166,3 +166,82 @@ def test_ignored_executable_source_is_included_but_caches_and_secrets_are_exclud
     assert "src/.env.local" not in paths
     assert "src/__pycache__/generated.pyc" not in paths
     assert affected.select_paths([path for path in paths if path.startswith("src/")])["full"]
+
+
+def test_light_tier_keeps_only_unit_lanes():
+    plan = affected.apply_tier(
+        affected.select_paths(["src/management/connections/connectors/values.py"]), "light"
+    )
+    assert plan["lanes"] == ["unit-connections"]
+    assert plan["marks"] == affected.QUICK
+
+
+def test_light_tier_on_a_shared_change_runs_every_unit_test_not_nothing():
+    plan = affected.apply_tier(affected.select_paths(["src/management/core/config.py"]), "light")
+    paths = affected.load_map()["lanes"]
+    assert plan["lanes"] == sorted(lane for lane in paths if paths[lane].startswith("tests/unit"))
+    assert "integration-research" not in plan["lanes"]
+
+
+def test_light_tier_without_unit_tests_widens_instead_of_skipping():
+    plan = affected.apply_tier(affected.select_paths(["src/management/audit/service.py"]), "light")
+    assert plan["lanes"] == ["integration-audit"]
+
+
+@pytest.mark.parametrize("tier", ["impact", "feature"])
+def test_impact_and_feature_keep_the_selection_and_differ_in_markers(tier):
+    selection = affected.select_paths(["src/management/research/orchestrator.py"])
+    plan = affected.apply_tier(selection, tier)
+    assert plan["lanes"] == selection["lanes"] == ["integration-research", "unit-research"]
+    assert plan["marks"] == affected.TIER_MARKS[tier]
+    assert ("slow" in plan["marks"]) is (tier == "impact")
+
+
+def test_critical_tier_runs_everything_even_for_a_docs_change():
+    plan = affected.apply_tier(affected.select_paths(["README.md"]), "critical")
+    assert plan["full"] is True and plan["paths"] == []
+
+
+def test_every_tier_runs_tests_for_a_source_change():
+    for path in ("src/management/core/config.py", "src/management/research/service.py"):
+        for tier in affected.TIERS:
+            assert affected.apply_tier(affected.select_paths([path]), tier)["lanes"], (path, tier)
+
+
+def test_a_saved_plan_with_altered_markers_is_refused(tmp_path):
+    plan = affected.apply_tier(affected.select_paths(["src/management/research/a.py"]), "impact")
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(dict(plan, marks="not live")), encoding="utf-8")
+    assert affected.main(["--run-plan", str(path)]) == 1
+
+
+def test_tier_markers_reach_pytest(monkeypatch):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(affected.subprocess, "run", run)
+    assert (
+        affected.main(["--paths", "src/management/research/a.py", "--tier", "impact", "--run"]) == 0
+    )
+    assert commands[0][4:6] == ["-m", affected.QUICK]
+
+
+@pytest.mark.parametrize(("tier", "expected"), [("impact", 0), ("feature", 5)])
+def test_a_quick_tier_whose_lanes_are_all_slow_passes_but_a_wide_one_does_not(
+    monkeypatch, tier, expected
+):
+    def run(command, **kwargs):
+        return subprocess.CompletedProcess(command, affected.NO_TESTS_COLLECTED)
+
+    monkeypatch.setattr(affected.subprocess, "run", run)
+    plan = affected.apply_tier(affected.select_paths(["src/management/research/a.py"]), tier)
+    assert affected.run_plan(plan) == expected
+
+
+def test_a_saved_plan_refuses_a_tier(tmp_path):
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(affected.select_paths(["README.md"])), encoding="utf-8")
+    assert affected.main(["--run-plan", str(path), "--tier", "light"]) == 1

@@ -29,9 +29,41 @@ def load_map():
     return json.loads(MAP.read_text(encoding="utf-8"))
 
 
+# How far each tier reaches. light and impact leave out what is slow, the second event loop, and
+# what needs a database server or a live service; feature and critical keep all but live tests,
+# which skip themselves without their service anyway.
+QUICK = "not slow and not second_loop and not db and not live"
+TIER_MARKS = {"light": QUICK, "impact": QUICK, "feature": "not live", "critical": "not live"}
+TIERS = tuple(TIER_MARKS)
+NO_TESTS_COLLECTED = 5
+
+
 def full_plan(reason):
     config = load_map()
     return {"full": True, "lanes": sorted(config["lanes"]), "paths": [], "reason": reason}
+
+
+def unit_lanes(config, lanes):
+    return sorted(lane for lane in lanes if config["lanes"][lane].startswith("tests/unit"))
+
+
+def apply_tier(plan, tier):
+    """Narrow a selection to a tier; never to nothing when there was something to run."""
+    config = load_map()
+    if tier == "critical":
+        plan = full_plan("critical tier runs everything")
+    elif tier == "light" and plan["lanes"]:
+        lanes = unit_lanes(config, plan["lanes"])
+        if lanes:
+            plan = {
+                "full": False,
+                "lanes": lanes,
+                "paths": [config["lanes"][lane] for lane in lanes],
+                "reason": f"light tier: unit tests of {plan['reason']}",
+            }
+        else:
+            plan = dict(plan, reason=f"no unit tests own this change; {plan['reason']}")
+    return dict(plan, tier=tier, marks=TIER_MARKS[tier])
 
 
 def select_paths(paths):
@@ -125,6 +157,9 @@ def validate_plan(plan):
     expected = [] if plan["full"] else [config["lanes"][lane] for lane in lanes]
     if plan.get("paths") != expected or (plan["full"] and lanes != sorted(config["lanes"])):
         raise ValueError("selection paths do not match the lane map")
+    tier = plan.get("tier", "feature")
+    if tier not in TIER_MARKS or plan.get("marks", TIER_MARKS[tier]) != TIER_MARKS[tier]:
+        raise ValueError("unknown tier or tier markers")
     return plan
 
 
@@ -137,9 +172,17 @@ def run_plan(plan, pytest_args=()):
     if any(not (ROOT / path).exists() for path in paths):
         print("A selected test owner was deleted; running the full suite.", file=sys.stderr)
         paths = []
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", *paths, *pytest_args], cwd=ROOT, check=False
+    marks = plan.get("marks", TIER_MARKS["feature"])
+    code = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-m", marks, *paths, *pytest_args],
+        cwd=ROOT,
+        check=False,
     ).returncode
+    if code == NO_TESTS_COLLECTED and marks == QUICK:
+        # Every selected test is slow, db or live: nothing broke, a wider tier runs them.
+        print(f"Every selected test is left out by '{marks}'; run a wider tier.", file=sys.stderr)
+        return 0
+    return code
 
 
 def gate_passes(needs):
@@ -164,6 +207,12 @@ def main(argv=None):
     mode.add_argument(
         "--gate", help="GitHub needs JSON; reject failure, cancellation or missing result"
     )
+    parser.add_argument(
+        "--tier",
+        choices=TIERS,
+        help="light: unit only; impact: quick tests of affected lanes; "
+        "feature (default): all their tests; critical: everything",
+    )
     parser.add_argument("--output", type=Path, help="save a selection plan as JSON")
     parser.add_argument("--run", action="store_true", help="execute the selection")
     parser.add_argument(
@@ -171,6 +220,8 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     try:
+        if args.run_plan and args.tier:
+            raise ValueError("a saved plan keeps its own tier; drop --tier")
         if args.gate is not None:
             return 0 if gate_passes(json.loads(args.gate)) else 1
         if args.run_plan:
@@ -181,6 +232,8 @@ def main(argv=None):
             plan = select_paths(args.paths)
         else:
             plan = plan_changes(args.base)
+        if not args.run_plan:
+            plan = apply_tier(plan, args.tier or "feature")
         rendered = json.dumps(plan, ensure_ascii=True)
         print(rendered, flush=True)
         if args.output:

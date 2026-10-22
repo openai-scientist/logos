@@ -60,7 +60,7 @@ Each project keeps its own `AGENTS.md`/`README.md` and test layout.
 
 | Command | When |
 |---|---|
-| `task verify:fast P=<project>` | every change: import rules + ruff + that project's tests (`-n 8`) |
+| `task verify:fast P=<project>` | every change: import rules + ruff + that project's tests (`-n 4`, override `N=8`) |
 | `task verify:contract` | after a contract change: import rules + contract, management re-export and engine `tests/contract` |
 | `task verify:full` | after each migration step; slow, run it in the background |
 | `task test P=<project> -- -k name` | fast lane (not `slow`, `db`, `live`) while iterating |
