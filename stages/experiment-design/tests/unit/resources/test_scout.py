@@ -4,7 +4,15 @@ import asyncio
 import json
 
 import httpx
-from logos_engine import Trace, UsageMeter
+from logos_engine import (
+    ProviderRejected,
+    Reply,
+    TokenBudget,
+    ToolCall,
+    Trace,
+    Usage,
+    UsageMeter,
+)
 
 from logos_experiment_design.agents.resources.github import GitHubClient
 from logos_experiment_design.agents.resources.hf import HFClient
@@ -25,7 +33,6 @@ from logos_experiment_design.agents.resources.step import run_resources
 from logos_experiment_design.config import LLMConfig, RunConfig
 from logos_experiment_design.contracts import Profile
 from logos_experiment_design.packs import load_pack
-from logos_experiment_design.runtime.llm import LLMError, LLMResponse, ToolCall
 from tests.unit.resources.test_survey_select import _store
 
 README = "# Card\n## Usage\n" + "load_dataset('acme/sst')\n" * 200 + "## Other\nx\n"
@@ -161,6 +168,7 @@ class FakeCtx:
 
     def __init__(self):
         self.usage = UsageMeter()
+        self.budget = TokenBudget(1_000_000, name="stage")
         self.activities = []
 
     def emit(self, activity_type, payload, summary=None):
@@ -174,14 +182,12 @@ class FakeCtx:
 
 
 def _calls(*calls):
-    return LLMResponse(
-        content=None,
-        tool_calls=[
+    return Reply(
+        tool_calls=tuple(
             ToolCall(id=f"c{i}", name=name, arguments=json.dumps(args))
             for i, (name, args) in enumerate(calls)
-        ],
-        tokens_in=4,
-        tokens_out=2,
+        ),
+        usage=Usage(4, 2),
     )
 
 
@@ -195,10 +201,10 @@ class ScriptedLLM:
         self.script, self.n = list(script), 0
         self.structured = list(structured)
 
-    def complete(self, messages, tools, *, metered=True):
+    def complete(self, messages, tools, *, metered=True, **kwargs):
         if any(t["function"]["name"] == "finish" for t in tools):
             if not self.script:
-                raise LLMError("provider down")
+                raise ProviderRejected("provider down")
             reply = self.script[min(self.n, len(self.script) - 1)]
             self.n += 1
             return reply

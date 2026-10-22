@@ -12,12 +12,26 @@ What the detector finds, and nothing more is promised:
 Names and identifiers written in a column with some other header are not detected.
 """
 
+import asyncio
 import csv
 import io
+import math
 import re
+import shutil
+import tempfile
+import zipfile
 from contextlib import aclosing
 from dataclasses import dataclass
+from pathlib import Path
 
+import pyreadstat
+
+from management.core.errors import APIError
+from management.datasets.table_inspection import (
+    MAX_ZIP_MEMBER_BYTES,
+    extension_of,
+    zip_data_member,
+)
 from management.infra.file_store import FileStore
 
 REDACTED = "[REDACTED]"
@@ -81,21 +95,101 @@ def mask(columns: list[str], rows: list[list[str]]) -> Preview:
 
 
 async def read_rows(store: FileStore, key: str, limit: int) -> tuple[list[str], list[list[str]]]:
-    """The header and up to `limit` rows, reading no more than PREVIEW_MAX_BYTES."""
+    """The header and up to `limit` rows. Text files are read from no more than
+    PREVIEW_MAX_BYTES. SPSS and Stata files (also inside a zip) are copied to a temporary file
+    off the event loop and read for `limit` rows only."""
+    extension = extension_of(key)
+    if extension in (".csv", ".tsv"):
+        buffer, complete = await _head(store, key)
+        return _text_rows(buffer, complete, "\t" if extension == ".tsv" else ",", limit)
+    with tempfile.TemporaryDirectory(prefix="logos-preview-") as folder:
+        path = Path(folder) / f"data{extension}"
+        with path.open("wb") as target:
+            async with aclosing(store.open(key)) as chunks:
+                async for chunk in chunks:
+                    await asyncio.to_thread(target.write, chunk)
+        return await asyncio.to_thread(_file_rows, path, extension, limit)
+
+
+async def _head(store: FileStore, key: str) -> tuple[bytes, bool]:
     buffer = bytearray()
-    complete = True
     async with aclosing(store.open(key)) as chunks:
         async for chunk in chunks:
             buffer += chunk
             if len(buffer) >= PREVIEW_MAX_BYTES:
-                complete = False
-                break
+                return bytes(buffer), False
+    return bytes(buffer), True
+
+
+def _text_rows(
+    buffer: bytes, complete: bool, delimiter: str, limit: int
+) -> tuple[list[str], list[list[str]]]:
     if not complete:
         # Cut at a line end so no character is split; the last row may still be partial.
         buffer = buffer[: buffer.rfind(b"\n") + 1]
-    reader = csv.reader(io.StringIO(buffer.decode("utf-8-sig"), newline=""))
+    reader = csv.reader(
+        io.StringIO(buffer.decode("utf-8-sig", errors="replace"), newline=""), delimiter=delimiter
+    )
     header = next(reader, [])
     rows = [row for row in reader if row]
     if not complete and rows:
         rows.pop()
     return [name.strip() for name in header], rows[:limit]
+
+
+def _cell(value: object) -> str:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _statistical_rows(path: Path, extension: str, limit: int) -> tuple[list[str], list[list[str]]]:
+    reader = pyreadstat.read_dta if extension == ".dta" else pyreadstat.read_sav
+    frame, meta = reader(str(path), row_limit=limit)
+    rows = [[_cell(v) for v in row] for row in frame.itertuples(index=False, name=None)]
+    return [str(name) for name in meta.column_names], rows
+
+
+def _file_rows(path: Path, extension: str, limit: int) -> tuple[list[str], list[list[str]]]:
+    if extension != ".zip":
+        return _statistical_rows(path, extension, limit)
+    with zipfile.ZipFile(path) as archive:
+        # The data member, chosen as at upload.
+        data = zip_data_member(archive.infolist())
+        if data is None:
+            raise APIError(422, "INVALID_DATASET", "The zip file has no data file")
+        inner = extension_of(data.filename)
+        if data.file_size > MAX_ZIP_MEMBER_BYTES:
+            raise _too_large()
+        with archive.open(data) as member:
+            if inner in (".csv", ".tsv"):
+                buffer = member.read(PREVIEW_MAX_BYTES + 1)
+                complete = len(buffer) <= PREVIEW_MAX_BYTES
+                return _text_rows(
+                    buffer[:PREVIEW_MAX_BYTES], complete, "	" if inner == ".tsv" else ",", limit
+                )
+            target = path.with_name(f"member{inner}")
+            with target.open("wb") as out:
+                # The size in the header can lie: stop at the cap while copying.
+                shutil.copyfileobj(_Capped(member, MAX_ZIP_MEMBER_BYTES), out)
+    return _statistical_rows(target, inner, limit)
+
+
+def _too_large() -> APIError:
+    return APIError(413, "DATASET_TOO_LARGE", "The data file in this zip is too large to preview")
+
+
+class _Capped:
+    """Reads from `source` and raises when more than `limit` bytes have come out."""
+
+    def __init__(self, source, limit: int) -> None:
+        self._source, self._left = source, limit
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self._source.read(size if size > 0 else 1024 * 1024)
+        self._left -= len(chunk)
+        if self._left < 0:
+            raise _too_large()
+        return chunk

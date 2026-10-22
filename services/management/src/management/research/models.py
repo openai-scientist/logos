@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -12,7 +11,6 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
-    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -99,6 +97,8 @@ class ResearchRun(Base):
     )
     # Topic-to-hypothesis additions
     topic: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The researcher's text for a dataset run; None when the run has no text or no dataset.
+    objective: Mapped[str | None] = mapped_column(Text, nullable=True)
     domains: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     review_mode: Mapped[str | None] = mapped_column(String(20), nullable=True, default="light")
     last_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -107,7 +107,6 @@ class ResearchRun(Base):
     current_stage_key: Mapped[str | None] = mapped_column(String(100))
     interaction_mode: Mapped[str | None] = mapped_column(String(20))
     iteration: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    cost_unknown: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # The AI PI's research charter (current version) and whether it still awaits a decision.
     charter: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     charter_status: Mapped[str] = mapped_column(
@@ -120,8 +119,9 @@ class ResearchRun(Base):
 
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
     auto_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    budget_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
-    cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 4), nullable=False, default=Decimal("0"))
+    # Tokens (input + output) the run may spend, and what its stage runs and PI consultations used.
+    token_budget: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     failure_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
@@ -318,7 +318,7 @@ class StageRun(Base):
     open_gate: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     input_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     config_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=Decimal("0"))
+    tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_source_seq: Mapped[int] = mapped_column(Integer, default=0)
     failure: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     engine_unreachable_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -403,7 +403,7 @@ class PiConsultation(Base):
     applied_decision_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("stage_decisions.id", ondelete="SET NULL")
     )
-    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False, default=Decimal("0"))
+    tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
@@ -463,8 +463,6 @@ class ModelProfile(Base):
     api_key_encrypted: Mapped[str | None] = mapped_column(Text)
     extra: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     scope: Mapped[str] = mapped_column(String(20), default="global")
-    input_usd_per_mtok: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
-    output_usd_per_mtok: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     updated_by_user_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -520,3 +518,46 @@ class PlatformSettingsRow(Base):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
     )
+
+
+class CostEntry(Base):
+    """Tokens one model role used, as the increase since the last entry of the same source.
+
+    Engines and the AI PI report running totals; each entry is the increase, so a month's
+    usage is the sum of its entries. `source_key` makes a replayed report add nothing.
+    """
+
+    __tablename__ = "cost_entries"
+    __table_args__ = (
+        CheckConstraint("source IN ('stage','consultation')", name="ck_cost_entries_source"),
+        UniqueConstraint("source_key", name="uq_cost_entries_source_key"),
+        Index("ix_cost_entries_project_occurred", "project_id", "occurred_at"),
+        Index("ix_cost_entries_source_id", "source_id"),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
+    )
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    # The stage run or consultation the totals belong to.
+    source_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    source_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    role: Mapped[str | None] = mapped_column(String(20))
+    provider: Mapped[str | None] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(200))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class CostLedgerStart(Base):
+    """When the ledger began. Spend before this moment was never recorded by month."""
+
+    __tablename__ = "cost_ledger_start"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

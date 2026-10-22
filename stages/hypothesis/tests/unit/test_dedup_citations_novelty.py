@@ -267,3 +267,18 @@ async def test_novelty_searches_the_given_queries_and_reads_the_closest_paper() 
 
 def test_extract_keywords_drops_stop_words_and_short_tokens() -> None:
     assert extract_keywords("The effect of sleep on an exam, ok") == ["effect", "sleep", "exam"]
+
+
+def test_dedup_and_the_candidates_check_agree_on_a_hyphenated_title() -> None:
+    from logos_hypothesis.pipeline.contracts import check_candidates
+
+    papers = [
+        mk("Linear and non-linear regression methods", "openalex", "W1", doi="10.1/a"),
+        mk("Linear and nonlinear regression methods", "crossref", "C2", doi="10.1/b"),
+        mk("Clean code", "openalex", "W3"),
+        mk("Cléan-code", "arxiv", "A4"),
+    ]
+    unique, removed = deduplicate(papers)
+    assert (len(unique), removed) == (2, 2)
+    rows = [p.to_dict() for p in unique]
+    assert check_candidates(rows).errors == []

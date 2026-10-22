@@ -1,5 +1,4 @@
 from datetime import datetime
-from decimal import Decimal
 from typing import Any, Literal, Self
 
 from pydantic import ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -70,6 +69,9 @@ class Inputs(ContractModel):
     feedback: list[PipelineFeedback] = Field(default_factory=list)
     prior_engine_run_id: str | None = None
     history: list[ArtifactRef] = Field(default_factory=list)
+    # True: revise the accepted artifact of ``prior_engine_run_id`` with ``feedback``; the engine
+    # reruns only its revise entry step and the steps after it.
+    revision: bool = False
 
 
 class ReviewPolicy(ContractModel):
@@ -89,7 +91,8 @@ class RunCreateRequest(ContractModel):
     inputs: Inputs = Field(default_factory=Inputs)
     models: Models
     integrations: dict[str, SecretStr] = Field(default_factory=dict)
-    budget_usd: Decimal = Field(gt=0)
+    #: Tokens the run still has when this stage run starts (input + output).
+    token_budget: int = Field(gt=0)
     callback_url: str
     settings: dict[str, Any] = Field(default_factory=dict)
 
@@ -116,6 +119,8 @@ class RunResumeRequest(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     models: Models | None = None
     integrations: dict[str, SecretStr] | None = None
+    #: A raised budget: the tokens the run still has now. Absent keeps the earlier limit.
+    token_budget: int | None = Field(None, gt=0)
 
     def to_wire(self) -> dict[str, Any]:
         """Reveal credentials only for an outgoing engine HTTP request."""
@@ -203,7 +208,6 @@ class RunState(ContractModel):
     step_key: str | None
     waiting_input: bool
     open_gate: Gate | None
-    cost_usd: Decimal = Decimal("0")
     last_source_seq: int = Field(0, ge=0)
     failure: FailureInfo | None = None
     pause_reason: PauseReason | None = None

@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import importlib
 import logging
+import pathlib
 import re
+import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from decimal import Decimal
 from uuid import uuid4
 
 import httpx
 from logos_contract import (
     TERMINAL_PHASES,
+    EventClass,
     EventEnvelope,
     GateAnswer,
     GateKind,
@@ -29,7 +33,7 @@ from ..publish import PlatformClient
 from ..redact import register
 from ..runner import Runner, finish, set_phase
 from ..spec import EngineSpec
-from ..store import RunRecord, RunStore
+from ..store import RunRecord, RunStore, open_prior
 from .outbox import Outbox
 from .settings import Settings
 
@@ -40,6 +44,7 @@ RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 RUN_NOT_FOUND = "RUN_NOT_FOUND"
 RUN_CLOSED = "RUN_CLOSED"
 RUN_NOT_PAUSED = "RUN_NOT_PAUSED"
+RUN_STOPPING = "RUN_STOPPING"  # 503: the old runner has not stopped yet; the Platform retries
 GATE_NOT_OPEN = "GATE_NOT_OPEN"
 GATE_ACTION_INVALID = "GATE_ACTION_INVALID"
 GATE_OPTION_INVALID = "GATE_OPTION_INVALID"
@@ -68,6 +73,43 @@ class RunHandle:
         return self.task is not None and not self.task.done()
 
 
+_SOURCE_SUFFIXES = {".py", ".yaml", ".yml", ".md", ".json", ".txt", ".j2"}
+
+
+def code_fingerprint(engine_key: str) -> str:
+    """A hash of the code a run of this engine executes: logos_contract, logos_engine and the
+    engine's own package (``logos_<engine_key>``), prompts included. Equal code gives an equal
+    hash."""
+    digest = hashlib.sha256()
+    for name in ("logos_contract", "logos_engine", f"logos_{engine_key}"):
+        try:
+            package = importlib.import_module(name)
+        except ImportError:
+            continue
+        base = pathlib.Path(package.__file__).parent
+        for path in sorted(p for p in base.rglob("*") if p.suffix in _SOURCE_SUFFIXES):
+            if "__pycache__" in path.parts:
+                continue
+            digest.update(f"{name}/{path.relative_to(base).as_posix()}\0".encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def _asked(request) -> tuple:
+    """What a run was asked to do, as far as reuse of its steps cares. Model keys are left out."""
+    models = {
+        role: (getattr(request.models, role).provider, getattr(request.models, role).model)
+        for role in ("stage", "review")
+    }
+    return (
+        request.stage_key,
+        request.settings,
+        models,
+        request.profile,
+        request.review_policy,
+    )
+
+
 class RunManager:
     def __init__(
         self,
@@ -79,14 +121,17 @@ class RunManager:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         delivery_attempts: int = 4,
         settle_seconds: float = 1.0,
+        stop_seconds: float = 10.0,
     ):
         self.spec = spec
         self.client_factory = client_factory
         self.settings = settings
+        self.build = code_fingerprint(spec.engine_key)
         self._transport = transport
         self._sleep = sleep
         self._attempts = delivery_attempts
         self._settle_seconds = settle_seconds
+        self._stop_seconds = stop_seconds
         self.runs: dict[str, RunHandle] = {}
         self.by_stage_run: dict[str, str] = {}
         self.outbox = Outbox(self._platform_closed)
@@ -167,17 +212,131 @@ class RunManager:
                 engine_run_id=run_id,
                 stage_run_id=request.stage_run_id,
                 mode=request.interaction_mode,
+                build=self.build,
             )
             store = RunStore.create(
                 self.settings.runs_root, request, record, [s.key for s in self.spec.steps]
             )
             handle = self._handle(store)
             handle.secrets = self._secrets_of(request.models, request.integrations)
+            store.append_event("run.phase_changed", payload={"from": None}, phase=Phase.drafting)
+            # The copy runs off the event loop. The run is not listed yet, so no route can touch
+            # it half-copied; the lock keeps a second create of the same stage run waiting.
+            await self._reuse_prior(store)
             self.runs[run_id] = handle
             self.by_stage_run[request.stage_run_id] = run_id
-            store.append_event("run.phase_changed", payload={"from": None}, phase=Phase.drafting)
             self._spawn(handle)
             return RunCreateResponse(engine_run_id=run_id, phase=Phase.drafting, created=True)
+
+    def _prior_store(self, store: RunStore) -> RunStore | None:
+        """The run named by ``prior_engine_run_id`` when this run may continue from it: the
+        engine opted in, the prior run finished, and it asked the same (stage, inputs, settings,
+        models, profile, review policy) with the same code."""
+        if not self.spec.reuses_prior_run:
+            return None
+        prior = open_prior(
+            store,
+            on_unfinished=lambda run_id: self._not_reused(
+                store,
+                run_id,
+                "prior_running",
+                f"Run {run_id} is still running: every step runs again.",
+            ),
+        )
+        if prior is None:
+            return None
+        prior_id = prior.record.engine_run_id
+        new, old = store.request, prior.request
+        # A revision of an engine with a revise entry asks for new feedback by definition: the
+        # steps before the entry do not read it, so only the other inputs must be equal.
+        ignored = {"prior_engine_run_id": None}
+        if self._revising(store):
+            ignored |= {"feedback": [], "history": [], "revision": False}
+        same_inputs = new.inputs.model_copy(update=ignored) == old.inputs.model_copy(update=ignored)
+        if _asked(new) != _asked(old) or not same_inputs:
+            return None
+        if prior.record.build != self.build:
+            # A fix to a finished step must run: its old output would hide the fix. A prior run
+            # that recorded no build cannot be compared, so its steps are not trusted either.
+            reason = "unknown_code" if prior.record.build is None else "code_changed"
+            self._not_reused(
+                store,
+                prior_id,
+                reason,
+                f"The engine code changed since run {prior_id}: every step runs again."
+                if reason == "code_changed"
+                else f"Run {prior_id} has no code record: every step runs again.",
+            )
+            return None
+        return prior
+
+    def _not_reused(self, store: RunStore, prior_id: str, reason: str, summary: str) -> None:
+        store.append_event(
+            f"{self.spec.engine_key}.run_not_reused",
+            klass=EventClass.activity,
+            payload={"prior_engine_run_id": prior_id, "reason": reason},
+            phase=store.record.phase,
+            step_key=self.spec.steps[0].key,
+            actor=self.spec.engine_key,
+            summary=summary,
+        )
+
+    def _revising(self, store: RunStore) -> bool:
+        return store.request.inputs.revision and self.spec.revise_entry is not None
+
+    async def _reuse_prior(self, store: RunStore) -> None:
+        """Start from the finished steps of the prior run, so a rerun does not redo them."""
+        prior = self._prior_store(store)
+        if prior is None:
+            return
+        run_id, prior_id = store.record.engine_run_id, prior.record.engine_run_id
+        revising = self._revising(store)
+
+        def copy() -> list[str]:
+            steps = store.adopt_finished_steps(
+                prior, stop_at=self.spec.revise_entry if revising else None
+            )
+            if steps and self.spec.reuse_prior is not None:
+                self.spec.reuse_prior(prior.path, store.path, prior_id, run_id)
+            return steps
+
+        try:
+            steps = await asyncio.to_thread(copy)
+        except (OSError, ValueError):
+            logger.exception("cannot reuse run %s for %s; starting fresh", prior_id, run_id)
+            shutil.rmtree(store.path / "steps", ignore_errors=True)
+            return
+        if not steps:
+            return  # nothing adopted: the loop and attempt counts of the prior run do not apply
+        if revising:
+            # A revision starts a new pass: no loop or attempt count carries over.
+            store.update(revision_reused=True)
+            count = sum(len(item.findings) for item in store.request.inputs.feedback)
+            store.append_event(
+                f"{self.spec.engine_key}.run_revising",
+                klass=EventClass.activity,
+                payload={"prior_engine_run_id": prior_id, "steps": steps, "findings": count},
+                phase=store.record.phase,
+                step_key=steps[-1],
+                actor=self.spec.engine_key,
+                summary=(
+                    f"Revising from run {prior_id}: reused step(s) "
+                    + ", ".join(steps)
+                    + f"; {count} finding(s) to address"
+                ),
+            )
+            return
+        # Back edges keep counting; usage, artifacts and gaps stay with the prior run.
+        store.update(loops=dict(prior.record.loops), attempt=prior.record.attempt)
+        store.append_event(
+            f"{self.spec.engine_key}.run_reused",
+            klass=EventClass.activity,
+            payload={"prior_engine_run_id": prior_id, "steps": steps},
+            phase=store.record.phase,
+            step_key=steps[-1],
+            actor=self.spec.engine_key,
+            summary=f"Continuing from run {prior_id}: reused finished step(s) " + ", ".join(steps),
+        )
 
     @staticmethod
     def _secrets_of(models, integrations) -> Secrets:
@@ -222,7 +381,6 @@ class RunManager:
             step_key=rec.step_key,
             waiting_input=rec.phase == Phase.awaiting_researcher and rec.open_gate is not None,
             open_gate=rec.open_gate,
-            cost_usd=Decimal("0"),
             last_source_seq=store.last_seq,
             failure=rec.failure,
             pause_reason=rec.pause_reason,
@@ -265,9 +423,12 @@ class RunManager:
         )
         if record.phase == Phase.awaiting_researcher:
             set_phase(store, gate_phase)
-            if not handle.alive and handle.secrets is None:
-                # The process restarted while the gate was open: no keys to continue with.
-                set_phase(store, Phase.paused, PauseReason.interrupted)
+            if not handle.alive:
+                if handle.secrets is None:
+                    # The process restarted while the gate was open: no keys to continue with.
+                    set_phase(store, Phase.paused, PauseReason.interrupted)
+                else:
+                    self._spawn(handle)  # nothing else would run the answered gate
         handle.wake.set()
         return self.state(engine_run_id)
 
@@ -293,22 +454,35 @@ class RunManager:
         record = store.record
         if record.phase in TERMINAL_PHASES:
             raise ApiError(409, RUN_CLOSED, "the run has ended")
+        if record.phase != Phase.paused:
+            if handle.alive:
+                handle.control.clear_pause()  # a pause request that has not landed yet
+                return self.state(engine_run_id)  # already running
+            raise ApiError(409, RUN_NOT_PAUSED, "the run is not paused")
         if body is not None and body.models is not None:
             handle.secrets = self._secrets_of(body.models, body.integrations)
         elif body is not None and body.integrations is not None and handle.secrets is not None:
             handle.secrets = self._secrets_of(handle.secrets.models, body.integrations)
-        if record.phase != Phase.paused:
-            if handle.alive:
-                return self.state(engine_run_id)  # already running
-            raise ApiError(409, RUN_NOT_PAUSED, "the run is not paused")
         if handle.secrets is None:
             raise ApiError(
                 409, CREDENTIALS_REQUIRED, "send models and integrations to resume this run"
             )
-        if handle.alive:  # a pause still settling: let it finish, then continue
-            await self._settle(handle)
+        if handle.alive:  # a pause still settling: stop it for good before a new runner starts
+            assert handle.task is not None
+            handle.task.cancel()
+            await asyncio.wait({handle.task}, timeout=self._stop_seconds)
+            if handle.alive:
+                raise ApiError(503, RUN_STOPPING, "the run is still stopping; retry the resume")
+            if store.record.phase != Phase.paused:  # another request moved the run meanwhile
+                return self.state(engine_run_id)
         handle.control.clear_pause()
         record = store.record
+        if body is not None and body.token_budget is not None:
+            # A raised budget is what the run has left now; what this stage already used is kept.
+            used = sum(
+                c.get("input_tokens", 0) + c.get("output_tokens", 0) for c in record.usage.values()
+            )
+            record = store.update(token_limit=used + body.token_budget)
         if record.open_gate is not None:
             set_phase(store, Phase.awaiting_researcher)
         else:

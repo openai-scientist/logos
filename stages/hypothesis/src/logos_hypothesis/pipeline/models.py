@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any
 
+from logos_hypothesis.dataset_inputs import DatasetContext
 from logos_hypothesis.literature.models import LiteraturePort
 from logos_hypothesis.llm.models import LLMPort
 from logos_hypothesis.prompts.loader import PromptLoader
@@ -67,6 +68,8 @@ class StageContext:
     #: ``logos_engine.run_agent`` bound to the run and the stage model: ``agent(name, system=...,
     #: task=..., tools=..., finish=..., limits=...)``. None where no tool-calling client exists.
     agent: Callable[..., Awaitable[AgentResult[Any]]] | None = None
+    #: The brief and the data card of a dataset run; None for a literature-only run.
+    dataset: DatasetContext | None = None
 
     async def safe_point(self) -> None:
         """Raise when the run was paused or cancelled (``RunContext.checkpoint``)."""

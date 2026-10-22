@@ -11,12 +11,12 @@ STEPS = ["a", "b"]
 def _store(tmp_path):
     request = RunCreateRequest.model_validate(
         {
-            "contract_version": "2.0.0",
+            "contract_version": "3.0.0",
             "platform_run_id": "p",
             "stage_run_id": "s",
             "stage_key": "x",
             "interaction_mode": "auto",
-            "budget_usd": "1",
+            "token_budget": 1000,
             "callback_url": "http://p/cb",
             **keys(),
         }

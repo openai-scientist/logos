@@ -15,12 +15,16 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from logos_hypothesis.literature.models import title_key
 from logos_hypothesis.pipeline.models import Step
 from logos_hypothesis.storage.artifacts import ArtifactStore
+
+if TYPE_CHECKING:
+    from logos_hypothesis.dataset_inputs import DatasetContext
 
 SCHEMA_VERSION = 1
 #: The expected effect: positive, negative, non-zero, or negligible (within ± equivalence_margin).
@@ -378,7 +382,7 @@ def check_candidates(rows: list[dict[str, Any]]) -> Findings:
         for key in (
             str(row.get("doi") or "").lower(),
             str(row.get("arxiv_id") or ""),
-            _normalise_text(str(row.get("title", ""))),
+            title_key(str(row.get("title", ""))),
         ):
             if key:
                 f.require(key not in identities, f"candidates contain a duplicate of {key[:60]!r}")
@@ -640,6 +644,7 @@ def check_hypotheses(
     valid_gaps: set[str],
     valid_refs: set[str],
     valid_tensions: set[str] | None = None,
+    dataset: DatasetContext | None = None,
 ) -> Findings:
     """Validate the hypothesis list (``data`` is the parsed ``hypotheses.json`` object).
 
@@ -649,6 +654,14 @@ def check_hypotheses(
     Hard (traceability and contract): the shape, ids, ``statement``, ``evidence_refs`` that
     resolve, ``prediction`` and ``falsification_criteria`` present. Everything about content
     quality is soft (``Findings.soft``): retried, then accepted and recorded.
+
+    ``dataset``: in a dataset run each hypothesis also names its variables. Hard only when
+    ``variables`` is present and broken: not an object, ``outcome``/``exposure``/``covariates``
+    not lists of names, a name that is not a variable of the data card, or a name in both
+    ``outcome`` and ``exposure``. Soft: ``variables`` missing, an empty ``outcome`` or
+    ``exposure``, a name that is not allowed or has a concern, and no hypothesis on an outcome of
+    the chosen question. A hypothesis a researcher keeps is therefore never refused for a
+    missing ``variables``.
     """
     tensions = valid_tensions or set()
     settled: set[str] = set()
@@ -708,6 +721,8 @@ def check_hypotheses(
                 f"{tag}: chosen_values must be a list of {{field, value, why}} with a why of at "
                 "least four words",
             )
+        if dataset is not None:
+            _check_variables(f, h, tag, dataset)
         lim = h.get("limitations")
         f.expect(_text(lim) or _str_list(lim), f"{tag}: limitations are required")
         named = h.get("tension_ids")
@@ -726,10 +741,75 @@ def check_hypotheses(
             f"the synthesis lists tensions {sorted(tensions)}; at least one hypothesis must settle "
             "one of them and name it in tension_ids"
         )
+    if dataset is not None:
+        _check_question_outcome(f, items, dataset)
     _check_distinct(f, items, "novelty")
     _check_distinct(f, items, "rationale")
     # The predicted directions follow the evidence; a set that all points one way is not a fault.
     return f
+
+
+def _variable_names(h: dict[str, Any], key: str) -> list[str]:
+    value = h.get("variables")
+    names = value.get(key) if isinstance(value, dict) else None
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def _check_variables(f: Findings, h: dict[str, Any], tag: str, dataset: DatasetContext) -> None:
+    """The ``variables`` of a hypothesis against the data card (see ``check_hypotheses``)."""
+    variables = h.get("variables")
+    if variables is None:
+        f.soft_error(f"{tag}: variables is missing")
+        return
+    if not f.require(isinstance(variables, dict), f"{tag}: variables must be an object"):
+        return
+    ok = True
+    for key in ("outcome", "exposure"):
+        value = variables.get(key)
+        if value in (None, []):
+            f.soft_error(f"{tag}: variables.{key} needs at least one name")
+        else:
+            ok &= f.require(_str_list(value), f"{tag}: variables.{key} must be a list of names")
+    covariates = variables.get("covariates")
+    if covariates not in (None, []):
+        ok &= f.require(
+            _str_list(covariates), f"{tag}: variables.covariates must be a list of names"
+        )
+    if not ok:
+        return
+    outcome = variables.get("outcome") or []
+    exposure = variables.get("exposure") or []
+    seen: set[str] = set()
+    for role, group in (("outcome", outcome), ("exposure", exposure),
+                        ("covariates", covariates or [])):  # fmt: skip
+        unknown = sorted({n for n in group if dataset.card.variable(n) is None})
+        f.require(
+            not unknown, f"{tag}: variables.{role} {unknown} are not variables of the dataset"
+        )
+        for name in group:
+            if name in seen or dataset.card.variable(name) is None:
+                continue
+            seen.add(name)
+            why = dataset.card.concerns(name, as_outcome=name in outcome)
+            if name not in dataset.allowed or why:
+                f.soft_error(
+                    f"{tag}: variable {name} is a poor choice: "
+                    + ("; ".join(why) if why else "it is not in the dataset block")
+                )
+    both = sorted(set(outcome) & set(exposure))
+    f.require(not both, f"{tag}: {both} are both outcome and exposure; they must differ")
+
+
+def _check_question_outcome(f: Findings, items: list[Any], dataset: DatasetContext) -> None:
+    question = dataset.brief.question
+    if question is None:
+        return
+    used = {n for h in items if isinstance(h, dict) for n in _variable_names(h, "outcome")}
+    f.expect(
+        used & set(question.outcome),
+        f"at least one hypothesis must use an outcome of the chosen question "
+        f"{question.id}: {question.outcome}",
+    )
 
 
 def _check_distinct(f: Findings, items: list[Any], key: str) -> None:
@@ -823,9 +903,9 @@ def hypothesis_quantities(h: dict[str, Any], cards: list[dict[str, Any]]) -> lis
 
     Each ``chosen_values`` entry is a chosen quantity (``check_hypotheses`` requires a ``why`` of
     four words or more, as the contract does). Each number in the statement, prediction or
-    falsification criteria that a card states is a source quantity with that card's id (the cards
-    the hypothesis cites are tried first). Conventional levels, single digits and numbers the
-    hypothesis declares as chosen are not listed as sources.
+    falsification criteria that a cited card's content states is a source quantity with that
+    card's id; a card's title, venue or DOI backs no number. Conventional levels, single digits
+    and numbers the hypothesis declares as chosen are not listed as sources.
     """
     out: list[dict[str, Any]] = []
     chosen_values: set[str] = set()
@@ -845,10 +925,13 @@ def hypothesis_quantities(h: dict[str, Any], cards: list[dict[str, Any]]) -> lis
                 }
             )
     cited = {str(r) for r in h.get("evidence_refs") or []}
-    ordered = sorted(
-        (c for c in cards if c.get("card_id")), key=lambda c: str(c["card_id"]) not in cited
-    )
-    texts = [(str(c["card_id"]), set(_NUMBER_TOKEN.findall(written_text(c)))) for c in ordered]
+    # Only a cited card's content backs a number. Live: "2025" (the survey's year) was credited
+    # to an uncited card whose venue read "2025 IEEE/ACM 47th ...".
+    texts = [
+        (str(c["card_id"]), set(_NUMBER_TOKEN.findall(card_source_text([c]))))
+        for c in cards
+        if str(c.get("card_id") or "") in cited
+    ]
     listed: set[str] = set()
     for key, label in QUANTITY_LABELS.items():
         for token in _NUMBER_TOKEN.findall(str(h.get(key) or "")):
@@ -1221,9 +1304,12 @@ def missing_inputs(stage: Step, artifacts: ArtifactStore) -> list[str]:
 
 
 class _Loader:
-    def __init__(self, art: ArtifactStore, f: Findings) -> None:
+    def __init__(
+        self, art: ArtifactStore, f: Findings, dataset: DatasetContext | None = None
+    ) -> None:
         self.art = art
         self.f = f
+        self.dataset = dataset
 
     def json(self, stage: Step, name: str) -> Any:
         try:
@@ -1396,7 +1482,7 @@ def _v_hypothesis_gen(ld: _Loader, f: Findings) -> None:
     if synthesis is None or data is None:
         return
     gaps, refs = hypothesis_reference_sets(synthesis, _card_rows(ld))
-    f.extend(check_hypotheses(data, gaps, refs, tension_ids(synthesis)))
+    f.extend(check_hypotheses(data, gaps, refs, tension_ids(synthesis), ld.dataset))
     if ld.art.exists(stage, "novelty_report.json"):
         report = ld.json(Step.HYPOTHESIS_GEN, "novelty_report.json")
         f.require(
@@ -1441,10 +1527,12 @@ _VALIDATORS: dict[Step, Callable[[_Loader, Findings], None]] = {
 }
 
 
-def validate_stage(stage: Step, artifacts: ArtifactStore) -> Findings:
+def validate_stage(
+    stage: Step, artifacts: ArtifactStore, dataset: DatasetContext | None = None
+) -> Findings:
     """Validate the on-disk artifacts of ``stage`` against its contract."""
     findings = Findings()
-    loader = _Loader(artifacts, findings)
+    loader = _Loader(artifacts, findings, dataset)
     for name in CONTRACTS[stage].outputs:
         loader.exists(stage, name)
     if findings.ok:

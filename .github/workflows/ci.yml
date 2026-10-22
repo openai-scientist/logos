@@ -44,6 +44,7 @@ jobs:
           - {project: logos-oversight, dir: services/oversight}
           - {project: logos-hypothesis, dir: stages/hypothesis}
           - {project: logos-experiment-design, dir: stages/experiment-design}
+          - {project: logos-dataset, dir: stages/dataset}
           - {project: logos-contract, dir: packages/contract}
           - {project: logos-engine, dir: packages/engine}
     services:
@@ -96,6 +97,7 @@ jobs:
           - services/oversight/Dockerfile
           - stages/hypothesis/Dockerfile
           - stages/experiment-design/Dockerfile
+          - stages/dataset/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - run: docker build --file ${{ matrix.dockerfile }} --tag logos-ci:test .

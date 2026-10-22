@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from pathlib import PurePosixPath
 from typing import IO, Any
 from uuid import UUID, uuid4
 
@@ -38,9 +37,17 @@ from management.datasets.dataset_ingest import (
     ensure_file_type_allowed,
     storage_key,
     store_csv,
+    store_file,
 )
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetItem, DatasetVersionItem, ImportVersion
+from management.datasets.table_inspection import (
+    DATA_TYPES,
+    ZipMemberTooLarge,
+    extension_of,
+    inspect_by_extension,
+    inspect_zip,
+)
 from management.infra.file_store import (
     FileStore,
     safe_filename,
@@ -48,7 +55,8 @@ from management.infra.file_store import (
 from management.projects.service import ProjectAccess, project_access
 
 # Uploaded file extensions the Platform reads, by the name `data.types` gives them.
-FILE_TYPES = {".csv": "CSV", ".xlsx": "Excel"}
+FILE_TYPES = DATA_TYPES
+ACCEPTED_EXTENSIONS = [*DATA_TYPES, ".zip"]
 
 
 async def require_dataset_reader(
@@ -162,29 +170,50 @@ async def _receive_csv(
     upload: UploadFile,
     store: FileStore,
     version_id: UUID,
-    key: str,
+    project_id: UUID,
+    dataset_id: UUID,
     max_bytes: int,
     data: dict[str, Any],
 ) -> StoredCsv:
-    """Validate the uploaded CSV or Excel file and store it as CSV.
+    """Validate the uploaded file and store it.
 
-    The extension picks the parser and the parser must read the file, so a renamed file
-    fails as INVALID_DATASET. Nothing is stored when the file is rejected.
+    CSV, TSV, SPSS, Stata and zip files are stored as uploaded; an Excel workbook is stored
+    as the CSV of its first sheet. The extension picks the parser and the parser must read
+    the file, so a renamed file fails as INVALID_DATASET. Nothing is stored when the file
+    is rejected.
     """
     filename = safe_filename(upload.filename, "dataset.csv")
-    extension = PurePosixPath(filename).suffix.lower()
-    if extension not in FILE_TYPES:
-        raise APIError(415, "UNSUPPORTED_FILE_TYPE", "Only .csv and .xlsx files are accepted")
-    # Checked before reading so a refused file is never stored; again under the lock.
-    ensure_file_type_allowed(data, FILE_TYPES[extension])
-    if extension == ".csv":
-        summary, stored = await store_csv(upload.file, store, key)
-    elif extension == ".xlsx":
+    extension = extension_of(filename)
+    if extension != ".zip" and extension not in FILE_TYPES:
+        raise APIError(
+            415,
+            "UNSUPPORTED_FILE_TYPE",
+            "Only " + ", ".join(ACCEPTED_EXTENSIONS) + " files are accepted",
+        )
+    if extension == ".xlsx":
+        ensure_file_type_allowed(data, FILE_TYPES[extension])
         with await _workbook_csv(upload.file, max_bytes) as handle:
+            key = storage_key(project_id, dataset_id, version_id)
             summary, stored = await store_csv(handle, store, key)
         # What is stored and downloaded is the CSV, so the name says so.
         filename = filename[: -len(extension)] + ".csv"
-    return StoredCsv(version_id, key, filename, summary, stored, file_type=FILE_TYPES[extension])
+        return StoredCsv(version_id, key, filename, summary, stored, file_type="Excel")
+    key = storage_key(project_id, dataset_id, version_id, extension)
+    try:
+        if extension == ".zip":
+            summary, inner = await run_in_threadpool(inspect_zip, upload.file, max_bytes)
+            file_type = FILE_TYPES[inner]
+        else:
+            summary = await run_in_threadpool(inspect_by_extension, upload.file, extension)
+            file_type = FILE_TYPES[extension]
+    except ZipMemberTooLarge as exc:
+        raise APIError(413, "DATASET_TOO_LARGE", str(exc)) from exc
+    except InvalidCsv as exc:
+        raise APIError(422, "INVALID_DATASET", str(exc)) from exc
+    # Checked before storing so a refused file is never stored; again under the lock.
+    ensure_file_type_allowed(data, file_type)
+    stored = await store_file(upload.file, store, key)
+    return StoredCsv(version_id, key, filename, summary, stored, file_type=file_type)
 
 
 def _import_filename(source: Source) -> str:

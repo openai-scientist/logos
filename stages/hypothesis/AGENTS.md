@@ -22,7 +22,7 @@ Instructions for coding agents and humans working in this package.
 | `science/` | research logic, one module per stage | know the engine, gates or the HTTP layer |
 | `pipeline/` | contract checks, gate content, stage models | contain prompts or provider code |
 | `literature/` | providers, dedup, BibTeX, novelty | depend on the engine |
-| `llm/` | providers, retry, parsing, the metered client | know which step is running |
+| `llm/` | the async adapter over `logos_engine.OpenAIClient` (retry and usage are the engine's), parsing | know which step is running |
 | `prompts/` | prompt YAML and loader | contain flow logic |
 | `storage/` | stage files (atomic writes come from `logos_engine.store`) | import science |
 | `settings.py` | `HypothesisSettings`, the admin-editable knobs | read the environment or a file |
@@ -30,7 +30,7 @@ Instructions for coding agents and humans working in this package.
 
 No `utils/` package and no catch-all `_helpers.py`.
 
-The run store, outbox, webhooks, recovery and USD budget belong to `logos_engine` and the
+The run store, outbox, webhooks, recovery and token budget belong to `logos_engine` and the
 Platform. Do not rebuild them here. The engine reports tokens by role (`ctx.usage`).
 
 ## Evidence rules

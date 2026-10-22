@@ -1,7 +1,6 @@
 import hashlib
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -13,7 +12,7 @@ from management.identity.models import User
 from management.infra.file_store import put_json
 from management.projects.models import Project
 from management.research.models import FrameReview, ModelProfile, ResearchRun, RunArtifact, StageRun
-from management.research.orchestrator import start_research_run
+from management.research.orchestrator import apply_engine_event, start_research_run
 from management.research.service import apply_run_status, pending_frame_review
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.datasets import upload_dataset
@@ -64,7 +63,7 @@ async def report(
     run_id: str,
     *,
     status: str,
-    cost_usd: str | None = None,
+    tokens_used: int | None = None,
     message: str | None = None,
     review: dict | None = None,
     review_sequence: int | None = None,
@@ -81,7 +80,7 @@ async def report(
             db,
             run,
             state,
-            cost_usd=Decimal(cost_usd) if cost_usd is not None else None,
+            tokens_used=tokens_used,
             message=message or (f"Failed at stage: {stage}" if stage else None),
         )
         if (
@@ -168,7 +167,7 @@ async def open_pipeline(tmp_path):
                 principal=SimpleNamespace(user=user),
                 topic="Compare two retrieval methods",
                 interaction_mode="light",
-                budget_usd=5,
+                token_budget=4_000_000,
                 pipeline_key="default",
                 domains=["ml"],
             )
@@ -201,3 +200,44 @@ async def open_pipeline_api(tmp_path, *, scripted=False):
             assert response.status_code == 201, response.text
             run = response.json()["data"]
             yield harness, client, session, project, run, fakes
+
+
+async def make_scheduled_stages_due(harness, run_id: str) -> None:
+    """Move time past the wait of every automatic rerun that still waits (`start_after`)."""
+    async with harness.factory() as db:
+        rows = await db.scalars(
+            select(StageRun).where(
+                StageRun.research_run_id == UUID(run_id), StageRun.status == "PENDING"
+            )
+        )
+        for row in rows:
+            if "start_after" in row.config_snapshot:
+                row.config_snapshot = row.config_snapshot | {
+                    "start_after": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+                }
+        await db.commit()
+
+
+async def publish(db, run, stage, schema="hypothesis.hypotheses/v1"):
+    artifact = RunArtifact(
+        id=uuid4(),
+        run_id=run.id,
+        stage_run_id=stage.id,
+        schema_id=schema,
+        version=1,
+        is_primary=True,
+        kind="other",
+        filename="result.json",
+        content_type="application/json",
+        storage_key=uuid4().hex,
+        size_bytes=2,
+        sha256="0" * 64,
+    )
+    db.add(artifact)
+    await db.flush()
+    await apply_engine_event(
+        db,
+        stage,
+        lifecycle("run.published", phase="published", payload={"artifact_id": str(artifact.id)}),
+    )
+    return artifact

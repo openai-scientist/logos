@@ -21,6 +21,16 @@ class FindingCategory(StrEnum):
     benchmark_choice = "benchmark_choice"
     metric_validity = "metric_validity"
     selective_reporting = "selective_reporting"
+    framing = "framing"
+    # Data role "analysis" (a statistical analysis plan for an uploaded dataset).
+    variable_validity = "variable_validity"
+    measurement_level = "measurement_level"
+    missing_data = "missing_data"
+    confounding = "confounding"
+    multiplicity = "multiplicity"
+    split_discipline = "split_discipline"
+    effect_size = "effect_size"
+    small_cells = "small_cells"
     other = "other"
 
 
@@ -32,8 +42,10 @@ class Finding(ContractModel):
     category: FindingCategory = FindingCategory.other
     issue: str = Field(min_length=1)
     suggestion: str | None = None
-    author: Literal["reviewer", "researcher"]
+    author: Literal["reviewer", "researcher", "pi"]
     evidence_refs: list[str] = Field(default_factory=list)
+    # False once the finding is fixed or resolved; the Platform counts only open findings.
+    open: bool = True
 
 
 class ReviewFindings(ContractModel):
@@ -113,9 +125,13 @@ class PipelineRecommendation(ContractModel):
 
 
 class PipelineFeedback(ContractModel):
+    """What a later stage (or the researcher, or the PI) asks the target stage to change. In a
+    revision (``Inputs.revision``) each finding is anchored to the target's accepted artifact."""
+
     source_stage_key: str
     note: str | None = None
     artifact_ids: list[str] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
 
 
 class GateSelection(ContractModel):

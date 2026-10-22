@@ -65,7 +65,7 @@ class EngineHarness:
         self.delivery_attempts = delivery_attempts
         values = dict(settings or {})
         if token_cap is not None:
-            values["llm_token_cap"] = token_cap
+            values["stage_max_tokens"] = token_cap
         self.platform = FakePlatform(SERVICE_KEY, settings=values)
         self.client: httpx.AsyncClient
         self.manager: RunManager
@@ -124,7 +124,7 @@ class EngineHarness:
             "stage_run_id": stage_run_id,
             "stage_key": self.spec.engine_key,
             "interaction_mode": mode,
-            "budget_usd": "10",
+            "token_budget": 4_000_000,
             "callback_url": self.platform.callback_url,
             "settings": dict(self.platform.settings),
             **keys(),

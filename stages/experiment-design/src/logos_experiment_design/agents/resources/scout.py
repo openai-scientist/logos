@@ -11,7 +11,16 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from logos_engine import AgentLimits, Finish, RunContext, Tool, Trace, observe, run_agent_blocking
+from logos_engine import (
+    AgentLimits,
+    Finish,
+    OpenAIClient,
+    RunContext,
+    Tool,
+    Trace,
+    observe,
+    run_agent_blocking,
+)
 from pydantic import Field
 
 from logos_experiment_design.agents.prompts import prompt
@@ -36,8 +45,6 @@ from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Record
 from logos_experiment_design.packs import Pack, RegistryEntry
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.runtime.agent_client import AgentContext
-from logos_experiment_design.runtime.llm import LLMClient
 
 AGENT = "resource_scout"
 _HITS = 8  # results per search call
@@ -331,10 +338,24 @@ def _check(
     return check
 
 
+class _ScoutContext:
+    """The run context, except that ``llm_tools`` is the client the caller passed."""
+
+    def __init__(self, ctx: RunContext, llm: OpenAIClient):
+        self._ctx = ctx
+        self._llm = llm
+
+    def llm_tools(self, role: Any = "stage") -> OpenAIClient:
+        return self._llm
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ctx, name)
+
+
 def scout_resources(
     ctx: RunContext,
     store: RunStore,
-    llm: LLMClient,
+    llm: OpenAIClient,
     cfg: RunConfig,
     pack: Pack,
     hf: HFClient,
@@ -353,8 +374,10 @@ def scout_resources(
         return None
     registry = {f"registry:{resource_id(e.kind, e.name)}": e for e in pack.registry}
     scout = Scout(hf, github, pypi)
+    if hasattr(llm, "max_attempts"):  # an earlier structured call may have lowered it
+        llm.max_attempts = llm.cfg.max_retries + 1
     result = run_agent_blocking(
-        AgentContext(ctx, llm),  # type: ignore[arg-type] # everything else goes to ctx
+        _ScoutContext(ctx, llm),  # type: ignore[arg-type] # everything else goes to ctx
         AGENT,
         role="stage",
         system=prompt(AGENT),

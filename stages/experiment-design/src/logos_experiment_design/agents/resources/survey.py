@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping
 from typing import Literal
 
+from logos_engine import OpenAIClient
 from pydantic import Field
 
 from logos_experiment_design.agents.resources.hf import HFClient, HFUnavailable
@@ -14,7 +15,6 @@ from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Record
 from logos_experiment_design.packs import Pack, RegistryEntry
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.runtime.llm import LLMClient
 
 _SOURCE_CHARS = 4000
 _EVIDENCE_LINE = re.compile(r"^\s+- (?:Data|Metrics): (.+)$", re.MULTILINE)
@@ -136,7 +136,7 @@ def registry_resource(entry: RegistryEntry) -> Resource:
 
 def survey(
     store: RunStore,
-    llm: LLMClient,
+    llm: OpenAIClient,
     cfg: RunConfig,
     pack: Pack,
     hf: HFClient,

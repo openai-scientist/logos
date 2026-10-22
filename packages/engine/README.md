@@ -49,9 +49,19 @@ stages/<name>/src/logos_<name>/
    A step returns `StepResult(outputs={name: bytes | str | dict | list}, next, review_complete, gaps)`.
 3. **`client_factory(role, model_config, usage, settings) -> client`**: builds the engine's LLM client
    from the `ModelConfig` and the run's settings (the engine's settings model) the Platform sent.
-   The client reports tokens with `usage.add`.
-4. **Run it**: `serve(SPEC, client_factory)`. Settings come from `<ENGINE_KEY>_RUNS_ROOT`,
-   `_SERVICE_KEY` (required), `_LLM_TOKEN_CAP`, `_PORT`.
+   `OpenAIClient(..., usage=usage)` charges the meter: one retry policy (`LLMConfig`, overridden per
+   model by `ModelConfig.extra`: `timeout_sec`, `max_retries`, `temperature` (none is sent unless set),
+   `max_tokens`, `deadline_sec` (one deadline for a call: requests and waits; default
+   `retry_budget_sec` + `timeout_sec`)) and one
+   usage policy for every engine. Reported input (cached included) and output count. A call
+   without a report (timeout, connection error, 408/504/524, a 2xx without usage) is charged the
+   input of its successful identical retry plus `max_tokens`, else `max_tokens`, and
+   `<engine_key>.usage.assumed` says so (declare it in `activity_types`). A 4xx rejection counts 0.
+   `complete(..., metered=False)` leaves the final reply to the caller (the agent loop) but still
+   charges the failed attempts.
+4. **Run it**: `serve(SPEC, client_factory)`. Infra comes from `<ENGINE_KEY>_RUNS_ROOT`,
+   `_SERVICE_KEY` (required), `_PORT`; run settings, including the token cap `stage_max_tokens`, come
+   from the Platform.
 
 ## Rules the skeleton enforces
 
@@ -60,6 +70,12 @@ stages/<name>/src/logos_<name>/
 - Questions never block a run. `ctx.assume` records the default and nothing more (R3).
 - A step is skipped on resume when its manifest still matches the hashes of its outputs and of the
   upstream outputs it read. A back edge copies the affected steps to `attempts/<n>/` and reruns them.
+- A revision (`inputs.revision`) reuses the steps before `revise_entry`; its findings and notes reach
+  the entry step through `ctx.revision`. A note that needs an earlier step to rerun is a redo, not
+  a revise.
+- A run reads its prior run (`prior_engine_run_id`) only when that run has finished, and with the
+  step list the prior run recorded. A prior run still running is not reused (`run_not_reused`,
+  reason `prior_running`).
 - Keys live in memory only. After a restart a running run is `paused` with reason `interrupted`; the
   Platform resumes it with keys (`409 CREDENTIALS_REQUIRED` without them).
 

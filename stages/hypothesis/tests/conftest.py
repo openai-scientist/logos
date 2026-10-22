@@ -13,8 +13,8 @@ from logos_engine.testing import EngineHarness
 
 from logos_hypothesis.engine import build_spec
 from logos_hypothesis.kit import Kit
-from logos_hypothesis.llm.metered import MeteredLLM
 from tests.fixtures import FixtureLiterature, FixtureLLM
+from tests.fixtures.metered import MeteredLLM
 
 TOPIC = "Effect of sleep duration on exam performance in university students"
 STAGE_KEY = "hypothesis"

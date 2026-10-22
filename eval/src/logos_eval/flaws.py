@@ -28,10 +28,9 @@ from typing import Any, Literal
 import yaml
 from logos_contract import ModelConfig, ModelRole
 from logos_contract.artifacts import HypothesesArtifact
-from logos_engine import UsageMeter
+from logos_engine import TokenBudget, UsageMeter
 from logos_experiment_design.agents.prompts import snapshot
 from logos_experiment_design.agents.tools import run_specialist
-from logos_experiment_design.budget import Budget
 from logos_experiment_design.client import make_client_factory
 from logos_experiment_design.config import ExperimentDesignSettings, RunConfig
 from logos_experiment_design.contracts import Finding, Profile
@@ -193,7 +192,7 @@ class ReviewRunner:
         return await asyncio.to_thread(self._run, plan, critic, f"flaw-{self._count:05d}")
 
     def _run(self, plan: str, critic: str, run_id: str) -> list[Finding]:
-        cfg = RunConfig(budget=Budget(TOKEN_CAP, self.usage))
+        cfg = RunConfig(budget=TokenBudget(TOKEN_CAP, name=run_id), usage=self.usage)
         store = RunStore.create(
             self._scratch / "runs",
             [self._hypotheses],

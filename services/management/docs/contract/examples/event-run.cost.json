@@ -3,7 +3,6 @@
   "class": "lifecycle",
   "occurred_at": "2026-10-14T00:00:00Z",
   "payload": {
-    "cost_usd": null,
     "usage": {
       "stage": {
         "input_tokens": 10,

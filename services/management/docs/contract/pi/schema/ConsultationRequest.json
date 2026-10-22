@@ -50,37 +50,20 @@
     },
     "BudgetView": {
       "properties": {
-        "cost_unknown": {
-          "default": false,
-          "title": "Cost Unknown",
-          "type": "boolean"
+        "limit_tokens": {
+          "minimum": 0,
+          "title": "Limit Tokens",
+          "type": "integer"
         },
-        "limit_usd": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "string"
-            }
-          ],
-          "title": "Limit Usd"
-        },
-        "spent_usd": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "string"
-            }
-          ],
-          "default": "0",
-          "title": "Spent Usd"
+        "spent_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Spent Tokens",
+          "type": "integer"
         }
       },
       "required": [
-        "limit_usd"
+        "limit_tokens"
       ],
       "title": "BudgetView",
       "type": "object"
@@ -1066,7 +1049,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:2.0.0:ConsultationRequest",
+  "$id": "urn:research-contract:3.2.0:ConsultationRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -1179,6 +1162,11 @@
     "situation": {
       "$ref": "#/$defs/Situation"
     },
+    "token_budget": {
+      "exclusiveMinimum": 0,
+      "title": "Token Budget",
+      "type": "integer"
+    },
     "topic": {
       "title": "Topic",
       "type": "string"
@@ -1194,6 +1182,7 @@
     "topic",
     "situation",
     "models",
+    "token_budget",
     "callback_url"
   ],
   "title": "ConsultationRequest",

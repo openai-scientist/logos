@@ -10,6 +10,7 @@ from typing import Any
 
 from logos_engine import RunContext, StepError
 
+from logos_hypothesis.dataset_inputs import DatasetContext, read_dataset
 from logos_hypothesis.literature.models import LiteraturePort, Paper, SearchReport
 from logos_hypothesis.literature.search import build_literature
 from logos_hypothesis.pipeline.models import Sleep
@@ -74,6 +75,19 @@ class Job:
     domains: tuple[str, ...]
     constraints: tuple[str, ...]
     prompts: PromptLoader
+    #: The brief and the data card of a dataset run; None for a literature-only run.
+    dataset: DatasetContext | None = None
+
+
+DATASET_RULE = (
+    "Dataset: hypotheses must be testable with the variables listed in the dataset block; the "
+    "data are observational, so a claim is an association or a group difference, not an effect "
+    "of an intervention."
+)
+
+
+def _unmeasured(dataset: DatasetContext) -> list[str]:
+    return [f"Not measured in the dataset: {c}" for c in dataset.brief.objective.unmeasured]
 
 
 def _invalid(message: str) -> StepError:
@@ -95,12 +109,18 @@ def _strings(params: dict[str, Any], key: str, limit: int, chars: int | None = N
 def read_job(ctx: RunContext) -> Job:
     """Topic, domains and the research-lead lines (guidance, then send-back feedback)."""
     params = ctx.params
-    topic = params.get("topic")
+    dataset = read_dataset(ctx)
+    # With a dataset the objective of the brief is the topic; params.topic is display only.
+    topic = dataset.brief.objective.text if dataset is not None else params.get("topic")
     if not isinstance(topic, str) or not TOPIC_MIN <= len(topic.strip()) <= TOPIC_MAX:
-        raise _invalid(f"inputs.params.topic must be {TOPIC_MIN} to {TOPIC_MAX} characters")
+        where = "the objective of the brief" if dataset is not None else "inputs.params.topic"
+        raise _invalid(f"{where} must be {TOPIC_MIN} to {TOPIC_MAX} characters")
     domains = [d.strip() for d in _strings(params, "domains", MAX_DOMAINS) if d.strip()]
+    if dataset is not None and not domains:
+        domains = [d.strip() for d in dataset.brief.domains if d.strip()][:MAX_DOMAINS]
     guidance = _strings(params, "guidance", MAX_GUIDANCE_LINES, MAX_GUIDANCE_CHARS)
-    notes = [f"Research lead: {g.strip()}" for g in guidance if g.strip()]
+    notes = [DATASET_RULE, *_unmeasured(dataset)] if dataset is not None else []
+    notes += [f"Research lead: {g.strip()}" for g in guidance if g.strip()]
     notes += [
         f"Feedback from a later stage: {f.note.strip()}"
         for f in ctx.request.inputs.feedback
@@ -108,4 +128,4 @@ def read_job(ctx: RunContext) -> Job:
     ]
     roles = run_domain([*domains, ctx.profile.domain or ""], ctx.settings.prompt_domain)
     prompts = PromptLoader(ctx.settings.prompt_domain, None, roles)
-    return Job(topic.strip(), tuple(domains), tuple(notes), prompts)
+    return Job(topic.strip(), tuple(domains), tuple(notes), prompts, dataset)

@@ -14,10 +14,11 @@ import hashlib
 import json
 import logging
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from logos_contract import Finding
 from logos_engine import AgentResult, RunContext, StepError, StepResult, run_agent
 from logos_engine.store import write_atomic
 
@@ -45,6 +46,19 @@ STAGE_COUNT = 9
 StageFn = Callable[[StageContext], Awaitable[list[str]]]
 SCREEN_DECISION = "decision.json"  # papers dropped at the shortlist gate (a file of ``screen``)
 FEEDBACK = "feedback.json"  # written by a gate that sends a step back; read by the rerun
+
+
+def feedback_findings(findings: Iterable[Finding]) -> list[dict[str, Any]]:
+    """Researcher findings in the shape ``revision_feedback`` reads (and a gate sends back)."""
+    return [
+        {
+            "finding_id": f.finding_id,
+            "locator": f.anchor.locator,
+            "issue": f.issue,
+            "suggestion": f.suggestion,
+        }
+        for f in findings
+    ]
 
 
 def gate_feedback(ctx: RunContext, source_step: str) -> dict[str, Any]:
@@ -233,6 +247,9 @@ class Workspace:
             )
 
         async def agent(name: str, **kwargs: Any) -> AgentResult[Any]:
+            limits = kwargs.get("limits")
+            if limits is not None:  # the agent's cap, under the stage budget
+                kwargs.setdefault("budget", ctx.budget.child(name, limits.max_tokens))
             return await run_agent(ctx, name, role="stage", **kwargs)
 
         return StageContext(
@@ -255,6 +272,7 @@ class Workspace:
             report=report,
             review_phase=True,
             agent=agent,
+            dataset=job.dataset,
         )
 
     async def run_stage(
@@ -304,7 +322,7 @@ class Workspace:
 
     def check(self, stage: Step, warnings: list[str] | tuple[str, ...] = ()) -> None:
         """The stage's output contract, on what the workspace holds now."""
-        findings = validate_stage(stage, self.art)
+        findings = validate_stage(stage, self.art, self.job.dataset)
         # Soft problems never fail the stage; the generator already reported them (deduplicated).
         self.warn(stage, list(dict.fromkeys([*warnings, *findings.warnings, *findings.soft])))
         if findings.errors:

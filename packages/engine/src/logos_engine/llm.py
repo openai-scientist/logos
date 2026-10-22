@@ -1,0 +1,471 @@
+"""The one model client of every engine: OpenAI-compatible chat completions with tools.
+
+Synchronous (callers run it in a worker thread). Transient failures retry within a time budget; an
+outage that outlasts it raises ``ProviderUnavailable`` and the runner pauses the run. The client
+never reads a key from the environment: the Platform request carries it.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .agent import Reply, ToolCall, Usage
+from .provider import ProviderMalformed, ProviderRejected, ProviderUnavailable
+from .spec import SpecError
+
+if TYPE_CHECKING:
+    from logos_contract import ModelConfig
+
+    from .context import UsageMeter
+
+
+class LLMConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    base_url: str
+    model: str
+    timeout_sec: float = Field(default=120, gt=0)
+    max_retries: int = Field(default=4, ge=0)
+    retry_base_delay: float = Field(default=2.0, ge=0)
+    retry_budget_sec: float = Field(default=60.0, ge=0)
+    #: None: no ``temperature`` is sent (gpt-5 and o-series reject any value but 1).
+    temperature: float | None = None
+    max_tokens: int = Field(default=4096, gt=0)
+    #: One deadline for a call: its requests and its waits. None: ``retry_budget_sec`` plus one
+    #: ``timeout_sec``.
+    deadline_sec: float | None = Field(default=None, gt=0)
+
+    @property
+    def call_deadline(self) -> float:
+        if self.deadline_sec is not None:
+            return self.deadline_sec
+        return self.retry_budget_sec + self.timeout_sec
+
+
+class ConfigError(ValueError):
+    pass
+
+
+_MODEL_OVERRIDES = ("timeout_sec", "max_retries", "temperature", "max_tokens", "deadline_sec")
+
+
+def llm_config_from(model: ModelConfig, base: LLMConfig) -> LLMConfig:
+    """Provider settings from a run request; the API key stays out of the returned config."""
+    if model.provider != "openai_compatible" or not model.base_url:
+        raise ConfigError("unsupported model provider")
+    values = base.model_dump() | {"base_url": model.base_url, "model": model.model}
+    values |= {name: model.extra[name] for name in _MODEL_OVERRIDES if name in model.extra}
+    try:
+        return LLMConfig.model_validate(values)
+    except ValidationError as exc:
+        fields = ", ".join(str(error["loc"][0]) for error in exc.errors())
+        raise ConfigError(f"invalid model settings: {fields}") from None
+
+
+def check_tools(tools: list[dict]) -> None:
+    """Refuse an object schema with no ``properties`` key: a provider sent ``{}`` for one (live
+    defect). ``"properties": {}`` declares a tool without arguments and is fine."""
+    for tool in tools:
+        function = tool.get("function") or {}
+        params = function.get("parameters")
+        if (
+            isinstance(params, dict)
+            and params.get("type") == "object"
+            and "properties" not in params
+        ):
+            raise SpecError(f"tool {function.get('name')!r}: object schema has no properties")
+
+
+# Backoff multipliers of retry_base_delay: 2, 5, 15, 30 s at the default.
+_BACKOFF = (1.0, 2.5, 7.5, 15.0)
+_RETRY_AFTER_CAP = 30.0
+_TRANSIENT_400 = ("rate limit", "ratelimit", "overloaded", "temporarily", "capacity", "throttl")
+_UNKNOWN_USAGE_CODES = (408, 504, 524)  # the provider may have billed the completion
+
+
+def _known(tokens: object) -> bool:
+    return isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0
+
+
+def settle_attempts(attempts: list[dict], max_tokens: int) -> None:
+    """The one usage policy: set ``tokens`` and ``usage_bound`` on every attempt of a call.
+
+    Input and output the provider reported count as they are (cached input is part of input) and
+    have no bound. An attempt without a report (timeout, connection error, 408, 504, 524, a 2xx
+    without usage) is bounded over rather than under: ``"ceiling"`` when the last attempt is a
+    success that reported its input (that input plus ``max_tokens``), else ``"max_tokens"``. A 4xx
+    rejection reports zero and counts zero.
+    """
+    final = attempts[-1] if attempts else {}
+    ceiling = None
+    if final.get("status") == "success" and _known(final.get("tokens_in")):
+        ceiling = final["tokens_in"] + max_tokens
+    for attempt in attempts:
+        if _known(attempt.get("tokens_in")) and _known(attempt.get("tokens_out")):
+            attempt["tokens"] = attempt["tokens_in"] + attempt["tokens_out"]
+            attempt["usage_bound"] = None
+        elif ceiling is not None:
+            attempt["tokens"], attempt["usage_bound"] = ceiling, "ceiling"
+        else:
+            attempt["tokens"], attempt["usage_bound"] = max_tokens, "max_tokens"
+
+
+def _is_transient(code: int, text: str) -> bool:
+    if code in (408, 429, 529) or 500 <= code <= 599:
+        return True
+    return code == 400 and any(marker in text.lower() for marker in _TRANSIENT_400)
+
+
+def _retry_after(response: httpx.Response | None) -> float | None:
+    if response is None:
+        return None
+    try:
+        value = float(response.headers.get("retry-after", ""))
+    except ValueError:
+        return None
+    return min(max(value, 0.0), _RETRY_AFTER_CAP)
+
+
+def _parse_sse(text: str) -> dict:
+    """Fold ``data:`` chunks into a non-streaming body."""
+    content: list[str] = []
+    calls: dict[int, dict[str, str]] = {}
+    usage = None
+    for line in text.splitlines():
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        chunk = json.loads(payload)
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                content.append(delta["content"])
+            for piece in delta.get("tool_calls") or []:
+                slot = calls.setdefault(piece.get("index", 0), {"id": "", "name": "", "args": ""})
+                slot["id"] = piece.get("id") or slot["id"]
+                function = piece.get("function") or {}
+                slot["name"] += function.get("name") or ""
+                slot["args"] += function.get("arguments") or ""
+    message: dict[str, Any] = {"content": "".join(content) or None}
+    if calls:
+        message["tool_calls"] = [
+            {
+                "id": slot["id"],
+                "type": "function",
+                "function": {"name": slot["name"], "arguments": slot["args"]},
+            }
+            for _, slot in sorted(calls.items())
+        ]
+    body: dict[str, Any] = {"choices": [{"message": message}]}
+    if usage:
+        body["usage"] = usage
+    return body
+
+
+# Reasoning models want ``max_completion_tokens`` with room to think; o3/o4-mini reject temperature.
+_REASONING_MODELS = ("o1", "o3", "o4-mini", "gpt-5")
+_NO_TEMPERATURE_MODELS = ("o1", "o3", "o4-mini")
+REASONING_MIN_TOKENS = 32768
+
+
+def request_max_tokens(model: str, max_tokens: int) -> int:
+    """The reply limit a request to ``model`` really sends (reasoning models get room to think)."""
+    name = model.rsplit("/", 1)[-1].lower()
+    if name.startswith(_REASONING_MODELS):
+        return max(max_tokens, REASONING_MIN_TOKENS)
+    return max_tokens
+
+
+def sampling(model: str, temperature: float | None, max_tokens: int) -> dict[str, Any]:
+    """The temperature and token-limit fields the model accepts (a ``provider/`` prefix ignored).
+    ``temperature`` None sends none: the provider's own default applies."""
+    name = model.rsplit("/", 1)[-1].lower()
+    if not name.startswith(_REASONING_MODELS):
+        fields: dict[str, Any] = {"max_tokens": max_tokens}
+    else:
+        fields = {"max_completion_tokens": request_max_tokens(model, max_tokens)}
+        if name.startswith(_NO_TEMPERATURE_MODELS):
+            return fields
+    if temperature is not None:
+        fields["temperature"] = temperature
+    return fields
+
+
+def _count(value: object) -> int | None:
+    return value if _known(value) else None  # type: ignore[return-value]  # _known checks int
+
+
+def _usage_of(raw: object) -> Usage | None:
+    """The usage block of a reply, read leniently: ``prompt_tokens``/``completion_tokens`` or
+    ``input_tokens``/``output_tokens``. A missing, null or malformed count makes the whole usage
+    unknown (None), which the usage policy charges at the ceiling."""
+    if not isinstance(raw, dict):
+        return None
+    tokens_in = _count(raw.get("prompt_tokens", raw.get("input_tokens")))
+    tokens_out = _count(raw.get("completion_tokens", raw.get("output_tokens")))
+    if tokens_in is None or tokens_out is None:
+        return None
+    details = raw.get("prompt_tokens_details") or raw.get("input_tokens_details")
+    cached = _count(details.get("cached_tokens")) if isinstance(details, dict) else None
+    return Usage(input_tokens=tokens_in, output_tokens=tokens_out, cached_tokens=cached)
+
+
+def reply_from_body(body: dict) -> Reply:
+    """A chat-completion body as a ``Reply``; KeyError, IndexError, TypeError, ValueError if bad."""
+    message = body["choices"][0]["message"]
+    calls = tuple(
+        ToolCall(id=t["id"], name=t["function"]["name"], arguments=t["function"]["arguments"])
+        for t in message.get("tool_calls") or []
+    )
+    return Reply(
+        content=message.get("content") or "", tool_calls=calls, usage=_usage_of(body.get("usage"))
+    )
+
+
+class OpenAIClient:
+    def __init__(
+        self,
+        cfg: LLMConfig,
+        api_key: str,
+        *,
+        role: str = "stage",
+        on_call: Callable[[dict], None] | None = None,
+        transport: httpx.BaseTransport | None = None,
+        recorder: Callable[[dict], None] | None = None,
+        usage: UsageMeter | None = None,
+    ):
+        """``usage``: the run's meter. The client charges what it reports (see ``complete``)."""
+        self.cfg = cfg
+        self.usage = usage
+        self.role = role
+        self.on_call = on_call
+        self.recorder = recorder
+        self.last_attempts: list[dict] = []
+        self.max_attempts = cfg.max_retries + 1
+        self.checkpoint: Callable[[], None] | None = None
+        self._http = httpx.Client(
+            timeout=cfg.timeout_sec,
+            transport=transport,
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+
+    def close(self) -> None:
+        self._http.close()
+
+    def bind_checkpoint(self, checkpoint: Callable[[], None]) -> None:
+        """``checkpoint`` runs between the tries of a call; it raises when the run must stop."""
+        self.checkpoint = checkpoint
+
+    @property
+    def reply_cap(self) -> int:
+        """The reply limit a call sends when it does not override ``max_tokens``."""
+        return request_max_tokens(self.cfg.model, self.cfg.max_tokens)
+
+    def _report(self, started: float, outcome: str, tokens_in, tokens_out, cached=None) -> None:
+        """Usage and timing only: never the key, messages or content."""
+        if self.on_call is not None:
+            self.on_call(
+                {
+                    "role": self.role,
+                    "model": self.cfg.model,
+                    "tokens_in": tokens_in,
+                    "tokens_out": tokens_out,
+                    "tokens_cached": cached,
+                    "latency_ms": round((time.monotonic() - started) * 1000),
+                    "outcome": outcome,
+                }
+            )
+
+    def _attempt(self, status: str, tokens, code, error_type=None, **extra) -> None:
+        self.last_attempts.append(
+            {
+                "status": status,
+                "tokens_in": tokens[0],
+                "tokens_out": tokens[1],
+                "tokens_cached": tokens[2],
+                "content": None,
+                "tool_calls": [],
+                "error_type": error_type,
+                "status_code": code,
+            }
+            | extra
+        )
+
+    def _delay(self, attempt: int, response: httpx.Response | None) -> float:
+        header = _retry_after(response)
+        if header is not None:
+            return header
+        base = self.cfg.retry_base_delay * _BACKOFF[min(attempt, len(_BACKOFF) - 1)]
+        return base * random.uniform(0.8, 1.2)
+
+    def complete(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        *,
+        tool_choice: str | dict | None = "required",
+        metered: bool = True,
+        record: bool = True,
+        response_format: dict | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> Reply:
+        """With a ``usage`` meter the client charges the call (``settle_attempts`` is the policy):
+        reported usage, and for attempts without a report the bound, with a ``usage.assumed``
+        activity. ``metered=False``: the caller charges the final reply (the agent loop does);
+        the failed attempts are still charged here.
+        ``response_format``, ``max_tokens`` and ``temperature`` override the config for one call."""
+        check_tools(tools)
+        self.last_attempts = []
+        request: dict[str, Any] = {
+            "model": self.cfg.model,
+            "messages": messages,
+            "stream": False,  # some providers stream unless told not to
+        }
+        request_max = request_max_tokens(
+            self.cfg.model, self.cfg.max_tokens if max_tokens is None else max_tokens
+        )
+        request |= sampling(
+            self.cfg.model,
+            self.cfg.temperature if temperature is None else temperature,
+            request_max,
+        )
+        if response_format is not None:
+            request["response_format"] = response_format
+        use_tools = bool(tools) and tool_choice is not None
+        if use_tools:
+            request |= {"tools": tools, "tool_choice": tool_choice}
+        recorded = {
+            "model": self.cfg.model,
+            "messages": messages,
+            "tools": tools if use_tools else [],
+            "tool_choice": tool_choice if use_tools else None,
+        }
+        url = self.cfg.base_url.rstrip("/") + "/chat/completions"
+        slept = 0.0
+        began = time.monotonic()
+        deadline = self.cfg.call_deadline
+        failure: Exception = RuntimeError("no attempt made")
+
+        def note(status, body) -> None:
+            if self.recorder is not None and record:
+                self.recorder({"request": recorded, "status": status, "response": body})
+
+        try:
+            for attempt in range(self.max_attempts):
+                if self.checkpoint is not None:
+                    self.checkpoint()
+                started = time.monotonic()
+                left = deadline - (started - began)
+                if attempt and left <= 0:
+                    raise ProviderUnavailable(
+                        f"model call outlasted its deadline ({deadline:g}s): {failure}"
+                    ) from failure
+                response: httpx.Response | None = None
+                try:
+                    response = self._http.post(
+                        url, json=request, timeout=min(self.cfg.timeout_sec, left)
+                    )
+                    code = response.status_code
+                    text = response.text
+                except httpx.RequestError as exc:
+                    # A timeout or dropped connection may hide processed work: usage is unknown.
+                    timed_out = isinstance(exc, httpx.TimeoutException)
+                    self._report(started, "timeout" if timed_out else "error", None, None)
+                    self._attempt("error", (None, None, None), None, type(exc).__name__)
+                    note(None, None)
+                    failure = exc
+                    code = None
+                else:
+                    if code < 400:
+                        return self._success(response, started, metered, note)
+                    # Any other error response did no work: zero, so an outage of retried 503s does
+                    # not use up the review's token cap.
+                    usage = None if code in _UNKNOWN_USAGE_CODES else 0
+                    self._report(started, "timeout" if code == 408 else "error", usage, usage)
+                    self._attempt("error", (usage, usage, usage), code, "HTTPStatusError")
+                    try:
+                        note(code, response.json())
+                    except ValueError:
+                        note(code, text)
+                    if not _is_transient(code, text):
+                        raise ProviderRejected(f"model request rejected: HTTP {code} {text[:200]}")
+                    failure = RuntimeError(f"HTTP {code}")
+                if attempt == self.max_attempts - 1:
+                    raise ProviderUnavailable(f"model request failed: {failure}") from failure
+                delay = self._delay(attempt, response)
+                if time.monotonic() - began + delay >= deadline:
+                    raise ProviderUnavailable(
+                        f"model call outlasted its deadline ({deadline:g}s): {failure}"
+                    ) from failure
+                if slept + delay > self.cfg.retry_budget_sec:
+                    raise ProviderUnavailable(
+                        f"model outage outlasted the retry budget ({self.cfg.retry_budget_sec}s): "
+                        f"{failure}"
+                    ) from failure
+                time.sleep(delay)
+                slept += delay
+            raise ProviderUnavailable("model retry budget exhausted")  # max_attempts >= 1
+        finally:
+            self._settle(metered, request_max)
+
+    def _settle(self, metered: bool, max_tokens: int) -> None:
+        """Charge the call to the usage meter once it is over (success, failure or pause)."""
+        settle_attempts(self.last_attempts, max_tokens)
+        if self.usage is None:
+            return
+        last = len(self.last_attempts) - 1
+        for index, attempt in enumerate(self.last_attempts):
+            if attempt["usage_bound"] is None:
+                continue  # reported usage was charged when it arrived; a 4xx counts zero
+            if index == last and attempt["status"] == "success" and not metered:
+                continue  # the caller charges the final reply
+            self.usage.assume(self.role, attempt["tokens"], attempt["usage_bound"])
+
+    def _success(self, response: httpx.Response, started: float, metered: bool, note) -> Reply:
+        sse = "text/event-stream" in response.headers.get("content-type", "")
+        try:
+            body = _parse_sse(response.text) if sse else response.json()
+            reply = reply_from_body(body)
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            self._report(started, "error", None, None)
+            self._attempt("error", (None, None, None), response.status_code, type(exc).__name__)
+            note(response.status_code, response.text[:2000])
+            raise ProviderMalformed(f"malformed model response: {exc!r}") from exc
+        note(response.status_code, body)
+        usage = reply.usage
+        if metered:
+            if self.usage is not None and usage is not None:
+                self.usage.add(
+                    self.role, usage.input_tokens, usage.output_tokens, usage.cached_tokens or 0
+                )
+            self._report(
+                started,
+                "ok",
+                usage and usage.input_tokens,
+                usage and usage.output_tokens,
+                usage and usage.cached_tokens,
+            )
+        self._attempt(
+            "success",
+            (
+                usage and usage.input_tokens,
+                usage and usage.output_tokens,
+                usage and usage.cached_tokens,
+            ),
+            response.status_code,
+            content=reply.content or None,
+            tool_calls=body["choices"][0]["message"].get("tool_calls") or [],
+        )
+        return reply

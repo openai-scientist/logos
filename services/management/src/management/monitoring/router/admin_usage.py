@@ -1,5 +1,4 @@
 from datetime import datetime
-from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -23,19 +22,17 @@ class ProjectUsageItem(BaseModel):
     archived: bool
     run_count: int
     runs_by_status: dict[str, int] = Field(description="Only statuses that occur are listed.")
-    cost_usd: Decimal = Field(
-        description="What the runs have cost so far, as the engines reported."
-    )
-    budget_usd: Decimal = Field(description="The sum of the caps the runs were started with.")
+    tokens_used: int = Field(description="Tokens (input + output) the runs have used so far.")
+    token_budget: int = Field(description="The sum of the token budgets the runs have.")
     last_run_at: datetime | None
 
 
 @router.get(
     "/projects",
     response_model=ApiResponse[list[ProjectUsageItem]],
-    summary="Runs and cost per project",
+    summary="Runs and tokens per project",
     description=(
-        "Platform Admin only. Projects with the highest cost come first. `q` finds "
+        "Platform Admin only. Projects with the most tokens used come first. `q` finds "
         "projects by name. `from` and `to` "
         "limit which runs are counted by the time they were created; projects with no "
         "run in the range are still listed, with zeros."
@@ -68,8 +65,8 @@ async def project_usage(
         select(
             ResearchRun.project_id.label("project_id"),
             func.count().label("run_count"),
-            func.sum(ResearchRun.cost_usd).label("cost_usd"),
-            func.sum(ResearchRun.budget_usd).label("budget_usd"),
+            func.sum(ResearchRun.tokens_used).label("tokens_used"),
+            func.sum(ResearchRun.token_budget).label("token_budget"),
             func.max(ResearchRun.created_at).label("last_run_at"),
         )
         .where(*in_range)
@@ -83,7 +80,7 @@ async def project_usage(
             select(Project, totals)
             .outerjoin(totals, totals.c.project_id == Project.id)
             .where(*named)
-            .order_by(func.coalesce(totals.c.cost_usd, 0).desc(), Project.created_at.desc())
+            .order_by(func.coalesce(totals.c.tokens_used, 0).desc(), Project.created_at.desc())
             .limit(limit)
             .offset(offset)
         )
@@ -106,11 +103,11 @@ async def project_usage(
                 archived=project.archived_at is not None,
                 run_count=int(run_count or 0),
                 runs_by_status=by_status.get(str(project.id), {}),
-                cost_usd=Decimal(cost_usd or 0),
-                budget_usd=Decimal(budget_usd or 0),
+                tokens_used=int(tokens_used or 0),
+                token_budget=int(token_budget or 0),
                 last_run_at=last_run_at,
             )
-            for project, _project_id, run_count, cost_usd, budget_usd, last_run_at in rows
+            for project, _project_id, run_count, tokens_used, token_budget, last_run_at in rows
         ],
         total=total,
         limit=limit,

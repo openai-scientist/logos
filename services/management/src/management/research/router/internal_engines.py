@@ -8,13 +8,17 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.core.security import service_key_matches
+from management.datasets.dataset_ingest import media_type_for
+from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import apply_engine_event, engine_action_safely
-from management.research.pi.review_gate import answer_review_gates_safely
 from management.research.pi.service import flush_consultations, pi_active
 from management.research.stage_runs import append_run_event
+
+# A stage run in one of these states is over: its engine no longer reads the run's inputs.
+CLOSED_STAGE_STATUSES = ("ACCEPTED", "SUPERSEDED", "STOPPED", "FAILED")
 
 
 def require_engine_service(engine_key: str, request: Request):
@@ -100,8 +104,7 @@ async def events(
         stage.last_source_seq = event.source_seq
     await db.flush()
     if accepted and pi_active(request.app.state, run):
-        await flush_consultations(db, request.app.state, run.id, answer_gates=False)
-        background.add_task(answer_review_gates_safely, request.app.state, run.id)
+        await flush_consultations(db, request.app.state, run.id)
     if "pause" in actions:
         background.add_task(engine_action_safely, request.app.state, stage.id, "pause")
     elif "resume" in actions:
@@ -197,5 +200,38 @@ async def download(engine_key: str, artifact_id: UUID, request: Request, db=Depe
         headers={
             **attachment_headers(artifact.filename),
             "Content-Length": str(artifact.size_bytes),
+        },
+    )
+
+
+@router.get("/{engine_key}/datasets/{version_id}")
+async def download_dataset(engine_key: str, version_id: UUID, request: Request, db=Depends(get_db)):
+    """The stored file of a dataset version, for an engine with an open stage in a run using it."""
+    version = await db.get(DatasetVersion, version_id)
+    if (
+        version is None
+        or await db.scalar(
+            select(ResearchRun.id)
+            .join(StageRun, StageRun.research_run_id == ResearchRun.id)
+            .where(
+                ResearchRun.dataset_version_id == version_id,
+                StageRun.engine_key == engine_key,
+                StageRun.status.not_in(CLOSED_STAGE_STATUSES),
+            )
+            .limit(1)
+        )
+        is None
+    ):
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    store = request.app.state.file_store
+    if not await store.exists(version.storage_key):
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    await db.commit()
+    return StreamingResponse(
+        store.open(version.storage_key),
+        media_type=media_type_for(version.original_filename),
+        headers={
+            **attachment_headers(version.original_filename),
+            "Content-Length": str(version.size_bytes),
         },
     )

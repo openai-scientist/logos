@@ -7,16 +7,10 @@ from typing import Any
 import httpx
 import pytest
 from logos_contract import ModelConfig, ModelRole
-from logos_engine import UsageMeter
+from logos_engine import LLMConfig, ProviderRejected, ProviderUnavailable, UsageMeter
 
 from logos_hypothesis.llm.factory import build_llm, client_factory
-from logos_hypothesis.llm.models import (
-    ChatMessage,
-    LLMConfigError,
-    LLMRateLimited,
-    LLMResponseError,
-    LLMTimeout,
-)
+from logos_hypothesis.llm.models import ChatMessage, LLMConfigError, LLMResponseError
 from logos_hypothesis.llm.openai_compatible import OpenAICompatibleLLM
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -35,22 +29,15 @@ def ok(text: str = "hi", **extra: Any) -> httpx.Response:
 
 def make_llm(
     handler: Callable[[httpx.Request], httpx.Response], **kwargs: Any
-) -> tuple[OpenAICompatibleLLM, list[float]]:
-    sleeps: list[float] = []
-
-    async def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    llm = OpenAICompatibleLLM(
+) -> OpenAICompatibleLLM:
+    kwargs.setdefault("retry_base_delay", 0)
+    return build_llm(
+        model=kwargs.pop("model", "m"),
         base_url="https://llm.test/v1",
         api_key="key",
-        model=kwargs.pop("model", "m"),
-        client=client,
-        sleep=fake_sleep,
+        transport=httpx.MockTransport(handler),
         **kwargs,
     )
-    return llm, sleeps
 
 
 async def test_successful_call_and_usage() -> None:
@@ -60,8 +47,7 @@ async def test_successful_call_and_usage() -> None:
         seen.append(request)
         return ok("hello back")
 
-    llm, _ = make_llm(handler)
-    response = await llm.chat(USER, system="be brief")
+    response = await make_llm(handler).chat(USER, system="be brief")
     assert response.text == "hello back"
     assert (response.prompt_tokens, response.completion_tokens) == (100, 50)
     body = json.loads(seen[0].content)
@@ -71,175 +57,133 @@ async def test_successful_call_and_usage() -> None:
 
 
 async def test_thinking_tags_are_stripped() -> None:
-    llm, _ = make_llm(lambda r: ok("<think>plan</think>answer"))
-    assert (await llm.chat(USER)).text == "answer"
+    assert (await make_llm(lambda r: ok("<think>plan</think>answer")).chat(USER)).text == "answer"
 
 
-async def test_rate_limit_is_retried_with_retry_after() -> None:
-    attempts = {"n": 0}
+async def test_per_call_max_tokens_and_temperature_are_sent() -> None:
+    bodies: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        attempts["n"] += 1
-        if attempts["n"] < 3:
-            return httpx.Response(429, headers={"Retry-After": "7"})
+        bodies.append(json.loads(request.content))
         return ok()
 
-    llm, sleeps = make_llm(handler, max_retries=3, retry_base_delay=1.0)
-    assert (await llm.chat(USER)).text == "hi"
-    assert attempts["n"] == 3
-    assert len(sleeps) == 2 and all(s >= 7 for s in sleeps)
+    await make_llm(handler).chat(USER, max_tokens=77, temperature=0.9)
+    assert (bodies[0]["max_tokens"], bodies[0]["temperature"]) == (77, 0.9)
+    assert "response_format" not in bodies[0] and "tools" not in bodies[0]
 
 
-async def test_rate_limit_exhaustion_raises_typed_error() -> None:
-    llm, _ = make_llm(lambda r: httpx.Response(429), max_retries=2)
-    with pytest.raises(LLMRateLimited):
-        await llm.chat(USER)
-
-
-async def test_server_errors_are_retried_then_raised() -> None:
-    calls = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        return httpx.Response(503, text="down")
-
-    llm, _ = make_llm(handler, max_retries=3)
-    with pytest.raises(LLMResponseError) as info:
-        await llm.chat(USER)
-    assert info.value.status == 503 and info.value.retryable
-    assert calls["n"] == 3
-
-
-async def test_non_retryable_error_is_raised_immediately() -> None:
-    calls = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        return httpx.Response(401, json={"error": {"message": "bad key"}})
-
-    llm, _ = make_llm(handler, max_retries=3)
-    with pytest.raises(LLMResponseError) as info:
-        await llm.chat(USER)
-    assert info.value.status == 401 and not info.value.retryable
-    assert calls["n"] == 1
-
-
-async def test_overload_reported_as_400_is_treated_as_transient() -> None:
-    attempts = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        attempts["n"] += 1
-        if attempts["n"] == 1:
-            return httpx.Response(400, text="Server is overloaded, retry later")
-        return ok()
-
-    llm, _ = make_llm(handler)
-    assert (await llm.chat(USER)).text == "hi"
-
-
-async def test_timeout_is_typed_and_retried() -> None:
-    calls = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        raise httpx.ReadTimeout("too slow", request=request)
-
-    llm, _ = make_llm(handler, max_retries=2)
-    with pytest.raises(LLMTimeout):
-        await llm.chat(USER)
-    assert calls["n"] == 2
-
-
-async def test_connection_errors_are_retryable() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused", request=request)
-
-    llm, _ = make_llm(handler, max_retries=2)
-    with pytest.raises(LLMResponseError) as info:
-        await llm.chat(USER)
-    assert info.value.retryable
-
-
-async def test_malformed_payloads_are_response_errors() -> None:
-    llm, _ = make_llm(lambda r: httpx.Response(200, json={"choices": []}), max_retries=1)
-    with pytest.raises(LLMResponseError, match="missing choices"):
-        await llm.chat(USER)
-    llm, _ = make_llm(lambda r: httpx.Response(200, text="<html>"), max_retries=1)
-    with pytest.raises(LLMResponseError, match="non-JSON"):
-        await llm.chat(USER)
-
-
-async def test_json_mode_uses_response_format_or_a_system_hint() -> None:
+async def test_chat_json_mode_sends_response_format() -> None:
     bodies: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         bodies.append(json.loads(request.content))
         return ok("{}")
 
-    llm, _ = make_llm(handler, model="gpt-4o-mini")
-    await llm.chat(USER, json_mode=True)
+    await make_llm(handler, model="gpt-4o-mini").chat(USER, json_mode=True)
     assert bodies[-1]["response_format"] == {"type": "json_object"}
+    await make_llm(handler, model="gpt-4o-mini").chat(USER)
+    assert "response_format" not in bodies[-1]
 
-    llm, _ = make_llm(handler, model="claude-3-haiku")
-    await llm.chat(USER, json_mode=True)
+
+async def test_no_response_format_prefix_is_respected() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return ok("{}")
+
+    await make_llm(handler, model="claude-3-haiku").chat(USER, json_mode=True)
     assert "response_format" not in bodies[-1]
     assert bodies[-1]["messages"][0]["role"] == "system"
     assert "valid JSON only" in bodies[-1]["messages"][0]["content"]
+    await make_llm(handler, model="deepseek-chat").chat(USER, system="sys", json_mode=True)
+    first = bodies[-1]["messages"][0]["content"]
+    assert first.startswith("You MUST respond") and first.endswith("sys")
 
 
-async def test_reasoning_models_use_max_completion_tokens() -> None:
+async def test_provider_unavailable_propagates_through_chat() -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(503, text="down")
+
+    llm = make_llm(handler, max_retries=2)
+    with pytest.raises(ProviderUnavailable):
+        await llm.chat(USER)
+    assert calls["n"] == 3
+
+
+async def test_connection_errors_are_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(ProviderUnavailable):
+        await make_llm(handler, max_retries=1).chat(USER)
+
+
+async def test_rejected_maps_to_llm_response_error() -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(401, json={"error": {"message": "bad key"}})
+
+    with pytest.raises(LLMResponseError) as info:
+        await make_llm(handler, max_retries=3).chat(USER)
+    assert not info.value.retryable and isinstance(info.value.__cause__, ProviderRejected)
+    assert calls["n"] == 1
+
+
+async def test_malformed_maps_to_llm_response_error() -> None:
+    with pytest.raises(LLMResponseError, match="malformed"):
+        await make_llm(lambda r: httpx.Response(200, json={"choices": []})).chat(USER)
+    with pytest.raises(LLMResponseError, match="malformed"):
+        await make_llm(lambda r: httpx.Response(200, text="<html>")).chat(USER)
+
+
+async def test_a_streamed_answer_is_parsed() -> None:
+    chunks = [
+        {"choices": [{"delta": {"content": '{"ok": '}}]},
+        {"choices": [{"delta": {"content": "true}"}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 3}},
+    ]
+    text = "\n\n".join([": PROCESSING"] + [f"data: {json.dumps(c)}" for c in chunks])
+    text += "\n\ndata: [DONE]\n\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=text)
+
+    response = await make_llm(handler).chat(USER, json_mode=True)
+    assert response.text == '{"ok": true}'
+    assert (response.prompt_tokens, response.completion_tokens) == (7, 3)
+
+
+async def test_complete_passes_tools_unmetered() -> None:
     bodies: list[dict[str, Any]] = []
+    reported: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         bodies.append(json.loads(request.content))
-        return ok()
+        return ok("done")
 
-    llm, _ = make_llm(handler, model="gpt-5.2")
-    await llm.chat(USER, max_tokens=100)
-    assert bodies[0]["max_completion_tokens"] >= 32768 and "max_tokens" not in bodies[0]
-
-
-def sse(*chunks: Any, done: bool = True) -> httpx.Response:
-    lines = [": PROCESSING"] + [f"data: {json.dumps(c)}" for c in chunks]
-    text = "\n\n".join(lines + (["data: [DONE]"] if done else [])) + "\n\n"
-    return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=text)
-
-
-def delta(text: str, finish: str | None = None) -> dict[str, Any]:
-    return {"model": "m-1", "choices": [{"delta": {"content": text}, "finish_reason": finish}]}
-
-
-async def test_streamed_chunks_are_joined_with_their_usage() -> None:
-    bodies: list[dict[str, Any]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        bodies.append(json.loads(request.content))
-        usage = {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 50}}
-        return sse(delta('{"ok": '), delta("true}", "stop"), usage)
-
-    llm, _ = make_llm(handler)
-    response = await llm.chat(USER, json_mode=True)
-    assert response.text == '{"ok": true}' and response.model == "m-1"
-    assert (response.prompt_tokens, response.completion_tokens) == (100, 50)
-    assert bodies[0]["stream"] is True
-    assert bodies[0]["stream_options"] == {"include_usage": True}
-
-
-async def test_a_stream_cut_by_the_token_limit_is_truncated() -> None:
-    llm, _ = make_llm(lambda r: sse(delta("partial", "length")))
-    response = await llm.chat(USER)
-    assert response.text == "partial" and response.truncated
-
-
-async def test_stream_errors_and_empty_streams_are_response_errors() -> None:
-    failing = {"error": {"message": "provider overloaded"}, "choices": []}
-    llm, _ = make_llm(lambda r: sse(delta("x"), failing), max_retries=1)
-    with pytest.raises(LLMResponseError, match="provider overloaded") as info:
-        await llm.chat(USER)
-    assert info.value.retryable
-    llm, _ = make_llm(lambda r: sse(done=True), max_retries=1)
-    with pytest.raises(LLMResponseError, match="missing choices"):
-        await llm.chat(USER)
+    llm = make_llm(handler)
+    llm._client.on_call = reported.append
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "t",
+                "parameters": {"type": "object", "properties": {"a": {"type": "string"}}},
+            },
+        }
+    ]
+    reply = llm.complete([{"role": "user", "content": "x"}], tools)
+    assert reply.content == "done" and reply.usage and reply.usage.input_tokens == 100
+    assert bodies[0]["tools"] == tools and bodies[0]["tool_choice"] == "auto"
+    assert reported == []
+    llm.complete([{"role": "user", "content": "x"}], tools, tool_choice="required")
+    assert bodies[1]["tool_choice"] == "required"
 
 
 def test_missing_key_fails_at_build_time() -> None:
@@ -255,18 +199,57 @@ def test_missing_model_and_base_url_are_config_errors() -> None:
 
 
 def test_factory_builds_the_client() -> None:
-    assert isinstance(
-        build_llm(model="m", base_url="https://x.test/v1", api_key="k"), OpenAICompatibleLLM
+    llm = build_llm(model="m", base_url="https://x.test/v1", api_key="k")
+    assert isinstance(llm, OpenAICompatibleLLM)
+
+
+def _model(**extra: Any) -> ModelConfig:
+    return ModelConfig(
+        provider="openai_compatible",
+        base_url="https://x.test/v1",
+        model="m",
+        api_key="k",
+        **({"extra": extra} if extra else {}),
     )
 
 
-def test_the_factory_builds_the_client_from_the_run_settings() -> None:
-    model = ModelConfig(
-        provider="openai_compatible", base_url="https://x.test/v1", model="m", api_key="k"
+def test_the_factory_uses_the_engine_defaults() -> None:
+    llm = client_factory()(ModelRole.stage, _model(), UsageMeter(), HypothesisSettings())
+    assert isinstance(llm, OpenAICompatibleLLM)
+    assert (llm.cfg.timeout_sec, llm.cfg.max_retries, llm.cfg.retry_budget_sec) == (
+        LLMConfig.model_fields["timeout_sec"].default,
+        LLMConfig.model_fields["max_retries"].default,
+        LLMConfig.model_fields["retry_budget_sec"].default,
     )
-    metered = client_factory()(
-        ModelRole.stage, model, UsageMeter(), HypothesisSettings(llm_max_retries=9)
+    assert llm.temperature == LLMConfig.model_fields["temperature"].default
+
+
+def test_model_config_extra_sets_the_timeout_and_retries() -> None:
+    model = _model(timeout_sec=33.0, max_retries=9, temperature=0.1, max_tokens=999)
+    llm = client_factory()(ModelRole.review, model, UsageMeter(), HypothesisSettings())
+    assert (llm.cfg.timeout_sec, llm.cfg.max_retries) == (33.0, 9)
+    assert (llm.temperature, llm.max_tokens) == (0.1, 999)
+    assert llm._client.max_attempts == 10 and llm._client.role == "review"
+
+
+def test_an_invalid_extra_is_a_config_error() -> None:
+    with pytest.raises(LLMConfigError, match="max_retries"):
+        client_factory()(
+            ModelRole.stage, _model(max_retries=-1), UsageMeter(), HypothesisSettings()
+        )
+
+
+async def test_the_engine_client_charges_the_meter_once() -> None:
+    usage = UsageMeter()
+    llm = build_llm(
+        model="m",
+        base_url="https://x.test/v1",
+        api_key="k",
+        transport=httpx.MockTransport(lambda r: ok()),
+        usage=usage,
+        role="review",
     )
-    llm = metered._inner
-    assert isinstance(llm, OpenAICompatibleLLM) and llm.max_retries == 9
-    assert llm.temperature == 0.4 and llm._client.timeout == httpx.Timeout(120.0)
+    await llm.chat(USER)
+    assert usage.snapshot() == {
+        "review": {"input_tokens": 100, "output_tokens": 50, "cached_tokens": 0}
+    }

@@ -11,11 +11,15 @@ def test_defaults_are_the_deployed_values() -> None:
     assert (s.min_relevance, s.min_quality, s.min_topic_score) == (0.7, 0.5, 5.0)
     assert (s.max_shortlist, s.min_hypotheses, s.max_hypotheses, s.debate_rounds) == (20, 3, 6, 1)
     assert (s.stage_max_retries, s.stage_retry_delay_sec, s.concurrency) == (2, 30.0, 4)
-    assert (s.llm_max_retries, s.llm_retry_base_delay_sec, s.llm_timeout_sec) == (6, 5.0, 120.0)
     assert s.literature_sources == ["openalex", "semantic_scholar", "arxiv"]
     assert s.literature_cache is True
     # the agents are off until a bench says otherwise
     assert (s.literature_scout, s.novelty_probe, s.literature_scout_max_add) == (False, False, 40)
+
+
+def test_the_model_call_policy_is_not_a_setting() -> None:
+    """Timeout, retries, temperature and max tokens come from ``ModelConfig.extra``."""
+    assert not [name for name in HypothesisSettings.model_fields if name.startswith("llm_")]
 
 
 def test_the_engine_parses_platform_settings_and_rejects_bad_ones() -> None:

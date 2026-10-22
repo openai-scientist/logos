@@ -1,3 +1,4 @@
+import httpx
 import pytest
 from logos_contract import ModelConfig, ModelRole
 from logos_engine import StepError, UsageMeter
@@ -17,7 +18,7 @@ def _model(**extra):
     )
 
 
-def test_client_reports_known_tokens_to_the_usage_meter_by_role():
+def test_client_charges_the_usage_meter_by_role():
     usage = UsageMeter()
     client = make_client_factory()(
         ModelRole.review,
@@ -27,9 +28,17 @@ def test_client_reports_known_tokens_to_the_usage_meter_by_role():
     )
     assert client.role == "review" and client.cfg.max_tokens == 99
     assert client.cfg.retry_base_delay == 0.5  # a run setting reaches the client
-    client.on_call({"tokens_in": 7, "tokens_out": 3, "outcome": "ok"})
-    client.on_call({"tokens_in": None, "tokens_out": None, "outcome": "error"})
-    assert usage.snapshot() == {"review": {"input_tokens": 7, "output_tokens": 3}}
+    body = {
+        "choices": [{"message": {"content": "hi"}}],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+    }
+    client._http = httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body))
+    )
+    client.complete([{"role": "user", "content": "x"}], [], tool_choice=None)
+    assert usage.snapshot() == {
+        "review": {"input_tokens": 7, "output_tokens": 3, "cached_tokens": 0}
+    }
 
 
 def test_client_needs_a_key_and_a_base_url():
@@ -49,3 +58,13 @@ def test_journal_events_become_activity_under_a_persona():
     assert routed["payload"] == {"choice": "CHECK", "automatic": True}
     assert activity_of("provider.response", {}) is None
     assert activity_of("calculation", {"result": {"status": "not_computed"}}) is None
+
+
+def test_client_factory_builds_the_shared_client():
+    from logos_engine import OpenAIClient
+
+    client = make_client_factory()(
+        ModelRole.stage, _model(), UsageMeter(), ExperimentDesignSettings()
+    )
+    assert isinstance(client, OpenAIClient)
+    assert client.cfg.base_url == "http://llm.test/v1" and client.role == "stage"

@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from uuid import uuid4
 
 from logos_contract import ConsultationRequest, PIModels
@@ -12,6 +11,7 @@ from sqlalchemy import func, select
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
+from management.research.cost_ledger import Part
 from management.research.model_profiles import load_models
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
@@ -235,22 +235,12 @@ async def request_consultation(
     return consultation
 
 
-async def flush_consultations(db, app_state, run_id, *, answer_gates=True) -> None:
-    """Commit, then send what is queued and let the review-gate rule answer its gates.
-
-    The PI may answer at once, so nothing stays locked. The engine event endpoint sets
-    `answer_gates=False` and runs the rule after its response, so the rule's call to the engine
-    does not nest inside the engine's own event delivery.
-    """
+async def flush_consultations(db, app_state, run_id) -> None:
+    """Commit, then send what is queued. The PI may answer at once, so nothing stays locked."""
     await db.commit()
     # After the caller's commit: an error while expiring must not roll the caller's work back.
     await expire_stage_reviews(db, app_state, run_id)
     await dispatch_queued(app_state, run_id)
-    if answer_gates:
-        from management.research.pi.review_gate import answer_review_gates_safely  # noqa: PLC0415
-
-        # The caller's own change is committed: a rule failure goes to the researcher, not to it.
-        await answer_review_gates_safely(app_state, run_id)
 
 
 def _late_filter(cutoff):
@@ -305,8 +295,24 @@ async def expire_stage_reviews(db, app_state, run_id) -> None:
 async def sweep(app_state) -> None:
     """Recover what no event triggers: a consultation that never answered, a failed one to ask
     again (auto), a review gate whose background answer was lost (for example, a restart between
-    the engine event and the task), a stage whose engine could not be reached, and an engine run
-    that an engine restart left paused."""
+    the engine event and the task), a stage whose engine could not be reached, an engine run that
+    an engine restart left paused, and a running stage whose engine lost its run."""
+    if app_state.settings.pi_service is not None:
+        await _sweep_consultations(app_state)
+    from management.research.orchestrator import (  # noqa: PLC0415
+        detect_lost_engine_runs,
+        restart_unreached_stages,
+        resume_interrupted_runs,
+        start_scheduled_stages,
+    )
+
+    await detect_lost_engine_runs(app_state)
+    await start_scheduled_stages(app_state)
+    await restart_unreached_stages(app_state)
+    await resume_interrupted_runs(app_state)
+
+
+async def _sweep_consultations(app_state) -> None:
     cutoff = datetime.now(UTC) - STAGE_REVIEW_TIMEOUT
     async with app_state.session_factory() as db:
         late = await db.scalars(
@@ -327,13 +333,6 @@ async def sweep(app_state) -> None:
         except Exception:  # noqa: BLE001 - one run must not stop the sweep of the others
             logger.exception("PI sweep failed for run %s", run_id)
     await retry_failed_consultations(app_state)
-    from management.research.orchestrator import (  # noqa: PLC0415
-        restart_unreached_stages,
-        resume_interrupted_runs,
-    )
-
-    await restart_unreached_stages(app_state)
-    await resume_interrupted_runs(app_state)
 
 
 async def sweep_forever(app_state, interval: float = 60.0) -> None:
@@ -377,8 +376,13 @@ async def _send(db, app_state, client, rows) -> None:
         request = None
         if models is not None:
             try:
+                run = await db.get(ResearchRun, row.research_run_id)
                 request = ConsultationRequest.model_validate(row.request).model_copy(
-                    update={"models": await pi_models(db, app_state, row.kind, models)}
+                    update={
+                        "models": await pi_models(db, app_state, row.kind, models),
+                        # The run spent tokens since the request was built.
+                        "token_budget": max(1, run.token_budget - run.tokens_used),
+                    }
                 )
             except APIError:
                 pass
@@ -535,35 +539,31 @@ async def critic_unavailable(db, app_state, run, stage_run, reason) -> None:
     await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
 
 
-async def result_cost(db, result, kind) -> tuple[Decimal, bool]:
-    """Cost of a PI result: the lead ran the review model, the critic the stage model.
+def result_tokens(result) -> int:
+    """Tokens a PI result used: the lead and the Critic, input and output."""
+    return sum(usage.input_tokens + usage.output_tokens for usage in result.usage.values())
 
-    The Critic of a `stage_review` ran the review profile. (usd, known).
-    """
+
+async def result_usage_parts(db, result) -> list[Part]:
+    """What each model role of a PI result used: the lead ran the review model, the
+    Critic the stage model."""
     profiles = {
         row.role: row
         for row in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
     }
-    total, known = Decimal("0"), True
+    parts = []
     for role, usage in result.usage.items():
-        if role == "lead":
-            profile = profiles.get("review")
-        elif kind == "stage_review":
-            profile = profiles.get("review")
-        else:
-            profile = profiles.get("stage")
-        if (
-            profile is None
-            or profile.input_usd_per_mtok is None
-            or profile.output_usd_per_mtok is None
-        ):
-            known = False
-            continue
-        total += (
-            Decimal(profile.input_usd_per_mtok) * usage.input_tokens
-            + Decimal(profile.output_usd_per_mtok) * usage.output_tokens
-        ) / 1_000_000
-    return total, known
+        profile = profiles.get("review" if role == "lead" else "stage")
+        parts.append(
+            Part(
+                str(role),
+                profile.provider if profile else None,
+                profile.model if profile else "unknown",
+                usage.input_tokens,
+                usage.output_tokens,
+            )
+        )
+    return parts
 
 
 def describe_selection(selection: dict | None) -> str:

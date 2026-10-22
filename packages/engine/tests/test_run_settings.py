@@ -21,13 +21,13 @@ async def _create(h, **settings):
 def test_capabilities_carry_the_merged_schema_with_defaults():
     schema = capabilities_of(sample_spec()).settings_schema
     props = schema["properties"]
-    assert props["tone"]["default"] == "plain" and props["llm_token_cap"]["default"] == 2_000_000
+    assert props["tone"]["default"] == "plain" and props["stage_max_tokens"]["default"] == 2_000_000
 
 
 def test_an_engine_without_a_model_still_has_the_base_settings():
     spec = replace(sample_spec(), settings_model=None)
     assert spec.settings_cls is EngineBaseSettings
-    assert set(capabilities_of(spec).settings_schema["properties"]) == {"llm_token_cap"}
+    assert set(capabilities_of(spec).settings_schema["properties"]) == {"stage_max_tokens"}
 
 
 def test_a_settings_model_needs_defaults():
@@ -44,9 +44,9 @@ async def test_ctx_settings_is_the_typed_instance_with_defaults_filled(make):
     run_id = await h.create("auto")
     await h.wait_phase(run_id, "published")
     seen = hooks.settings[0]
-    assert (seen.tone, seen.max_words, seen.llm_token_cap) == ("formal", 100, 2_000_000)
+    assert (seen.tone, seen.max_words, seen.stage_max_tokens) == ("formal", 100, 2_000_000)
     stored = json.loads((h.runs_root / run_id / "request.json").read_text())
-    assert stored["settings"] == {"tone": "formal", "max_words": 100, "llm_token_cap": 2_000_000}
+    assert stored["settings"] == {"tone": "formal", "max_words": 100, "stage_max_tokens": 2_000_000}
 
 
 @pytest.mark.parametrize(

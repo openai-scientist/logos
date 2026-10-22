@@ -57,8 +57,16 @@ def normalise_arxiv_id(arxiv_id: str) -> str:
 
 def normalise_title(title: str) -> str:
     folded = unicodedata.normalize("NFKD", title.lower()).encode("ascii", "ignore").decode()
+    # A hyphen is a word break: "clean-code" and "clean code" are one title (audit of live6).
+    folded = re.sub(r"-", " ", folded)
     folded = re.sub(r"[^a-z0-9\s]", "", folded)
     return re.sub(r"\s+", " ", folded).strip()
+
+
+def title_key(title: str) -> str:
+    """The one key that says two titles name the same work: the normalised title without spaces,
+    so "non-linear", "non linear" and "nonlinear" match. Dedup and the candidates check share it."""
+    return normalise_title(title).replace(" ", "")
 
 
 def make_paper_id(doi: str, arxiv_id: str, title: str) -> str:

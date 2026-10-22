@@ -1,0 +1,103 @@
+"""The dataset engine: read the researcher's table, publish an SPSS-style data card and a brief.
+
+    ingest -> profile -> describe -> explore -> propose -> brief
+                            |                      |
+                      (describe)              (propose)   back edges, at most 2 passes each
+
+``ingest`` reads the file and its labels; ``profile`` computes every number with code;
+``describe`` lets a model fill what code could not settle (it sees the card, never a data row);
+``explore`` lets a Data Formulator analyst explore the exploration rows only (optional);
+``propose`` writes research questions in exact variable names; ``brief`` ties the objective to
+one question. Gates (``light`` mode only; ``auto`` opens none):
+
+    data_card_review   after describe   artifact_review   approve, or comment and describe reruns
+    question_choice    after propose    question          pick a question, or send back a note
+
+Read this file to know what the engine does; the work of each step is in ``steps/``.
+"""
+
+from importlib import metadata
+from pathlib import Path
+
+from logos_contract import PLATFORM_DATASET, GateKind, InteractionMode, Phase
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
+from logos_engine import EngineSpec, GateSpec, Step
+
+from logos_dataset import gates
+from logos_dataset.settings import DatasetSettings
+from logos_dataset.steps import brief, describe, explore, ingest, profile, propose
+
+ENGINE_KEY = "dataset"
+DATA_CARD_MARKDOWN = "dataset.data_card_markdown/v1"
+BRIEF_MARKDOWN = "dataset.brief_markdown/v1"
+EXPLORE_REPORT = "dataset.explore_report/v1"
+MAX_REVISIONS = 2  # passes through each back edge
+LIGHT = frozenset({InteractionMode.light})
+
+
+def _version() -> str:
+    try:
+        return metadata.version("logos-dataset")
+    except metadata.PackageNotFoundError:
+        return "0+unknown"
+
+
+def build_spec(runs_root: Path | None = None) -> EngineSpec:
+    """``runs_root`` is the engine runs folder; this engine keeps no workspace outside it."""
+    return EngineSpec(
+        engine_key=ENGINE_KEY,
+        version=_version(),
+        steps=[
+            Step("ingest", "Ingest", Phase.drafting, ingest.run),
+            Step("profile", "Profile", Phase.drafting, profile.run),
+            Step(describe.STEP, "Describe", Phase.drafting, describe.run),
+            Step(explore.STEP, "Explore", Phase.drafting, explore.run),
+            Step(propose.STEP, "Propose questions", Phase.drafting, propose.run),
+            Step("brief", "Brief", Phase.drafting, brief.run),
+        ],
+        edges={describe.STEP: [describe.STEP], propose.STEP: [propose.STEP]},
+        max_loops={
+            (describe.STEP, describe.STEP): MAX_REVISIONS,
+            (propose.STEP, propose.STEP): MAX_REVISIONS,
+        },
+        gates=[
+            GateSpec(
+                gates.GATE_CARD,
+                GateKind.artifact_review,
+                describe.STEP,
+                LIGHT,
+                gates.card_payload,
+                gates.card_apply,
+            ),
+            GateSpec(
+                gates.GATE_QUESTION,
+                GateKind.question,
+                propose.STEP,
+                LIGHT,
+                gates.question_payload,
+                gates.question_apply,
+            ),
+        ],
+        primary_artifact=brief.BRIEF,
+        # Only the files below are published; table.parquet, ingest.json, profile.json,
+        # describe.json, explore.json and questions.json are step outputs the runner keeps but
+        # never uploads (explore.md holds the same report as text).
+        # The last step publishes data_card.json again: the brief names its exact bytes.
+        output_schemas={
+            profile.CARD: DATASET_DATA_CARD,
+            profile.CARD_MD: DATA_CARD_MARKDOWN,
+            brief.BRIEF: DATASET_BRIEF,
+            brief.BRIEF_MD: BRIEF_MARKDOWN,
+            explore.EXPLORE_MD: EXPLORE_REPORT,
+        },
+        input_schemas=[PLATFORM_DATASET],
+        activity_types=[
+            f"{ENGINE_KEY}.assumption",
+            f"{ENGINE_KEY}.step_retry",
+            f"{ENGINE_KEY}.usage.assumed",
+            f"{ENGINE_KEY}.ask_user",
+            f"{ENGINE_KEY}.ask_user_answered",
+        ],
+        reuses_prior_run=True,
+        settings_model=DatasetSettings,
+    )

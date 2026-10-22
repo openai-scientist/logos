@@ -32,6 +32,7 @@ from logos_contract import (
     InteractionMode,
     Phase,
 )
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -68,7 +69,13 @@ from logos_hypothesis.steps import (
     understand,
     verify,
 )
-from logos_hypothesis.workspace import FEEDBACK, SCREEN_DECISION, read_doc, read_rows
+from logos_hypothesis.workspace import (
+    FEEDBACK,
+    SCREEN_DECISION,
+    feedback_findings,
+    read_doc,
+    read_rows,
+)
 
 ENGINE_KEY = names.ENGINE_KEY
 GATE_SHORTLIST, GATE_HYPOTHESES = "shortlist", "hypotheses"
@@ -95,11 +102,13 @@ def _send_back(ctx: RunContext, **fields: Any) -> None:
 
 def _shortlist_payload(ctx: RunContext) -> tuple[str, list[GateOption]]:
     prompt = gates.screen_prompt(read_rows(ctx, SCREEN, 5, "shortlist.jsonl"))
-    return prompt, [
+    options = [
         GateOption(option_id=gates.APPROVE, label="Approve"),
         GateOption(option_id=gates.DROP, label="Drop selected papers"),
-        GateOption(option_id=gates.REJECT, label="Reject"),
     ]
+    if ctx.passes_left(SEARCH):  # past the last pass a reject would go forward unseen
+        options.append(GateOption(option_id=gates.REJECT, label="Reject"))
+    return prompt, options
 
 
 def _shortlist_selection(ctx: RunContext) -> GateSelection:
@@ -166,16 +175,7 @@ def _hypotheses_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
             },
         )
         return None
-    findings = [
-        {
-            "finding_id": f.finding_id,
-            "locator": f.anchor.locator,
-            "issue": f.issue,
-            "suggestion": f.suggestion,
-        }
-        for f in answer.findings
-    ]
-    _send_back(ctx, findings=findings, note=answer.text or "")
+    _send_back(ctx, findings=feedback_findings(answer.findings), note=answer.text or "")
     return CRITIQUE
 
 
@@ -237,6 +237,8 @@ def build_spec(kit: Kit) -> EngineSpec:
                 _hypotheses_selection,
             ),  # fmt: skip
         ],
+        # Both are optional: only a dataset run sends them (read in ``dataset_inputs``).
+        input_schemas=[DATASET_BRIEF, DATASET_DATA_CARD],
         primary_artifact=names.HYPOTHESES_FILE,
         output_schemas={
             names.HYPOTHESES_FILE: names.HYPOTHESES,
@@ -254,8 +256,11 @@ def build_spec(kit: Kit) -> EngineSpec:
             names.REVIEW_FINDING,
             names.DECISION,
             names.DECISION_USAGE_ASSUMED,
+            names.USAGE_ASSUMED,
         ],
         auto_revision=True,
+        reuses_prior_run=True,
+        revise_entry=CRITIQUE,
         settings_model=HypothesisSettings,
         final_selection=_final_selection,
     )

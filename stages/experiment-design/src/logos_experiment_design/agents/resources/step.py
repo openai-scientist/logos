@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import datetime
 
-from logos_engine import RunContext
+from logos_engine import OpenAIClient, RunContext
 
 from logos_experiment_design.agents.resources.acquire import acquire
 from logos_experiment_design.agents.resources.github import GitHubClient
@@ -18,7 +18,6 @@ from logos_experiment_design.agents.resources.zenodo import ZenodoClient
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.packs import Pack
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.runtime.llm import LLMClient
 
 STEP_KEY = "s2b_resources"
 
@@ -68,7 +67,7 @@ def render(doc: ResourcesDoc) -> str:
 
 def run_resources(
     store: RunStore,
-    llm: LLMClient,
+    llm: OpenAIClient,
     cfg: RunConfig,
     pack: Pack,
     hf: HFClient,

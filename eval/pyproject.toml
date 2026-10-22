@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.6,<3",
     "logos-contract",
     "logos-engine",
+    "logos-dataset",
     "logos-hypothesis",
     "logos-experiment-design",
     "pyyaml>=6",
@@ -34,6 +35,7 @@ addopts = "-ra"
 
 [tool.uv.sources]
 logos-contract = { workspace = true }
+logos-dataset = { workspace = true }
 logos-engine = { workspace = true }
 logos-experiment-design = { workspace = true }
 logos-hypothesis = { workspace = true }

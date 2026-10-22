@@ -1,4 +1,4 @@
-"""decide: TypeSafe first, then one LLM call, then the safe option; never raises (R1)."""
+"""decide: TypeSafe, then one LLM call, then the safe option; only an outage raises."""
 
 import hashlib
 import importlib
@@ -10,6 +10,7 @@ from logos_contract import ModelConfig, ModelRole
 from pydantic import SecretStr
 
 from logos_engine import Question, SpecError, UsageMeter, decide
+from logos_engine.budget import TokenBudget
 from logos_engine.testing import FakeLLMFactory, tool_reply
 
 # the package attribute `decide` is the function, so the module is imported by name
@@ -27,7 +28,8 @@ class StubCtx:
 
     def __init__(self, *, typesafe=True, tool_replies=()):
         self.integrations = {"typesafe": SecretStr("k")} if typesafe else {}
-        self.usage = UsageMeter()
+        self.budget = TokenBudget(10**9, name="stage")
+        self.usage = UsageMeter(budget=self.budget)
         self.events: list[tuple[str, dict]] = []
         self.factory = FakeLLMFactory(tool_replies={"review": list(tool_replies)})
         self.client = None
@@ -92,7 +94,9 @@ async def test_typesafe_choice_usage_and_activity(typesafe):
     assert out.probabilities == {"REVISE": 0.7, "REFRAME": 0.3} and out.confidence == 0.7
     assert client.calls[0]["model"] == "m1" and client.calls[0]["state"] == STATE
     assert client.calls[0]["questions"]["next"].criteria == OPTIONS
-    assert ctx.usage.snapshot() == {"review": {"input_tokens": 12, "output_tokens": 3}}
+    assert ctx.usage.snapshot() == {
+        "review": {"input_tokens": 12, "output_tokens": 3, "cached_tokens": 0}
+    }
     (kind, payload) = ctx.events[-1]
     assert kind == "demo.decision"
     assert payload["name"] == "route" and payload["questions"] == ["next"]
@@ -136,7 +140,9 @@ async def test_llm_runs_without_the_integration():
     out = (await decide(ctx, "route", STATE, QUESTIONS))["next"]
     assert (out.choice, out.source, out.probabilities) == ("REFRAME", "llm", {"REFRAME": 1.0})
     assert out.confidence == 1.0  # clipped
-    assert ctx.usage.snapshot() == {"review": {"input_tokens": 10, "output_tokens": 5}}
+    assert ctx.usage.snapshot() == {
+        "review": {"input_tokens": 10, "output_tokens": 5, "cached_tokens": 0}
+    }
     schema = decide_module._llm_tool(QUESTIONS)["function"]["parameters"]
     assert schema["properties"]["next"]["properties"]["choice"]["enum"] == list(OPTIONS)
 
@@ -169,3 +175,16 @@ async def test_llm_that_cannot_call_tools_falls_to_safe():
 def test_safe_must_be_one_of_the_options():
     with pytest.raises(SpecError, match="safe"):
         Question("Pick", OPTIONS, safe="STOP")
+
+
+async def test_a_provider_outage_pauses_instead_of_taking_the_safe_option():
+    from logos_engine.provider import ProviderUnavailable
+
+    class Down:
+        def complete(self, messages, tools, **kwargs):
+            raise ProviderUnavailable("503 for 30 minutes")
+
+    ctx = StubCtx(typesafe=False)
+    ctx.client = Down()
+    with pytest.raises(ProviderUnavailable):
+        await decide(ctx, "route", STATE, QUESTIONS)

@@ -1,4 +1,3 @@
-from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -21,7 +20,7 @@ async def stage_data(harness):
             created_by_user_id=UUID(session["user"]["id"]),
             topic="Compare two retrieval methods",
             status="running",
-            budget_usd=Decimal("5"),
+            token_budget=4_000_000,
             pipeline_key="default",
             current_stage_key="hypothesis",
             interaction_mode="light",
@@ -71,7 +70,7 @@ async def test_budget_pause_keeps_project_slot(stage_data):
             project_id=run.project_id,
             created_by_user_id=run.created_by_user_id,
             status="running",
-            budget_usd=Decimal("5"),
+            token_budget=4_000_000,
         )
     )
     with pytest.raises(IntegrityError):

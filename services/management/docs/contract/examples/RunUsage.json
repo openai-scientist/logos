@@ -1,0 +1,9 @@
+{
+  "usage": {
+    "stage": {
+      "cached_tokens": 0,
+      "input_tokens": 10,
+      "output_tokens": 2
+    }
+  }
+}

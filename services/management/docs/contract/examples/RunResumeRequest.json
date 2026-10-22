@@ -15,5 +15,6 @@
       "model": "draft-example",
       "provider": "openai_compatible"
     }
-  }
+  },
+  "token_budget": 8000000
 }

@@ -1,0 +1,113 @@
+"""Minimum detectable effects for a fixed sample, the planning question of secondary data.
+
+``mde_two_groups`` solves the standardized difference d that a two-sample pooled t test detects
+with the target power at the given group sizes (noncentral t, as ``independent_pooled_t`` does
+for the sample size). ``correlation_mde`` solves the smallest |r| a test of zero correlation
+detects, by the Fisher z approximation. Neither assesses whether the plan is valid.
+"""
+
+import hashlib
+import json
+import math
+
+from logos_experiment_design.contracts import CalculationRequest, CalculationResult
+
+_METHODS = ("mde_two_groups", "correlation_mde")
+
+
+def _checked(request: CalculationRequest, result: CalculationResult) -> bool:
+    reasons = result.reasons
+    if request.alpha is None or not 0 < request.alpha < 1:
+        reasons.append("alpha must be between 0 and 1")
+    if request.sidedness not in {"one_sided", "two_sided"}:
+        reasons.append("sidedness unsupported")
+    if request.target_power is None or not 0 < request.target_power < 1:
+        reasons.append("target power must be between zero and one")
+    if request.calculator_id == "mde_two_groups":
+        groups = request.n_groups
+        if groups is None or len(groups) != 2 or any(n < 2 for n in groups):
+            reasons.append("n_groups needs the two group sizes, each at least 2")
+    elif request.n_total is None or request.n_total < 4:
+        reasons.append("n_total must be at least 4")
+    return not reasons
+
+
+def _two_groups(request: CalculationRequest, result: CalculationResult) -> None:
+    from scipy.optimize import brentq  # lazy: scipy dominates import time
+    from scipy.stats import nct, t
+
+    n1, n2 = request.n_groups
+    df = n1 + n2 - 2
+    two_sided = request.sidedness == "two_sided"
+    critical = float(t.isf(request.alpha / (2 if two_sided else 1), df))
+    scale = math.sqrt(1 / n1 + 1 / n2)
+
+    def power(d: float) -> float:
+        nc = d / scale
+        # scipy returns nan at a very large noncentrality: the upper tail is then 1, the lower 0
+        upper = nct.sf(critical, df, nc)
+        lower = nct.cdf(-critical, df, nc) if two_sided else 0.0
+        return float((1.0 if math.isnan(upper) else upper) + (0.0 if math.isnan(lower) else lower))
+
+    if power(0.0) >= request.target_power:
+        result.reasons.append("target power must exceed alpha")
+        return
+    high = 1.0
+    while power(high) < request.target_power:
+        high *= 2
+        if high > 1e6:
+            result.reasons.append("target power is unattainable at the stated sample")
+            return
+    result.mde = float(brentq(lambda d: power(d) - request.target_power, 0.0, high, xtol=1e-10))
+    result.df = df
+    result.normalized_inputs = {"n1": float(n1), "n2": float(n2), "alpha": request.alpha}
+    result.assumptions = [
+        "Normal outcomes; common variance; two independent groups of the stated sizes",
+        "The result is the minimum detectable standardized difference (Cohen's d)",
+    ]
+    result.applicability = ["Supported pooled t planning model under declared assumptions"]
+
+
+def _correlation(request: CalculationRequest, result: CalculationResult) -> None:
+    from scipy.stats import norm
+
+    n = request.n_total
+    tail = 2 if request.sidedness == "two_sided" else 1
+    z = float(norm.isf(request.alpha / tail) + norm.ppf(request.target_power))
+    if z <= 0:
+        result.reasons.append("target power must exceed alpha")
+        return
+    result.mde = math.tanh(z / math.sqrt(n - 3))
+    result.implementation = "fisher-z-approximation"
+    result.normalized_inputs = {"n_total": float(n), "alpha": request.alpha}
+    result.assumptions = [
+        "Bivariate normal variables; independent observations",
+        "Fisher z approximation: the result is the minimum detectable |r|",
+    ]
+    result.applicability = ["Fisher z planning approximation under declared assumptions"]
+
+
+def calculate(request: CalculationRequest) -> CalculationResult:
+    raw = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    method = request.calculator_id or "unsupported"
+    result = CalculationResult(
+        id="calc:" + digest,
+        request_hash=digest,
+        method_id=method,
+        implementation="scipy-noncentral-t",
+        status="not_computed",
+    )
+    if method not in _METHODS:
+        result.implementation = "unavailable"
+        result.reasons.append("calculator_id is missing or unsupported")
+        return result
+    if not _checked(request, result):
+        result.applicability = list(result.reasons)
+        return result
+    (_two_groups if method == "mde_two_groups" else _correlation)(request, result)
+    if result.reasons:
+        result.applicability = list(result.reasons)
+        return result
+    result.status = "computed"
+    return result

@@ -38,9 +38,10 @@ Layers, high to low. A module imports only from lower layers. `lint-imports` enf
 2. `datasets`
 3. `connections`
 4. `projects`
-5. `identity`, `notifications`
-6. `audit`, `access`
-7. `core`, `db`, `infra`
+5. `integrations`
+6. `identity`, `notifications`
+7. `audit`, `access`
+8. `core`, `db`, `infra`
 
 Rules:
 
@@ -64,7 +65,7 @@ Rules:
 
 The Platform owns the HTTP contract between itself and the research engines.
 
-- Wire models, routes and artifact schema ids live in `packages/contract` (`logos_contract`). `management.research.contracts` only re-exports them.
+- Wire models, routes and artifact schema ids live in `packages/contract` (`logos_contract`). Management imports them straight from `logos_contract`; it keeps no copy and no re-export module.
 - After any change to them, run `uv run python scripts/export_contract.py` and keep the result in `docs/contract/`. From the repo root, run `task verify:contract`.
 - `tests/unit/research/contracts/test_export_is_current.py` fails when `docs/contract/` is stale.
 - An additive change raises the minor `contract_version`. A breaking change needs the user's decision first.
@@ -72,7 +73,7 @@ The Platform owns the HTTP contract between itself and the research engines.
 ## Settings and secrets
 
 - Settings are in `src/management/core/config.py`. A new setting needs an entry in `.env.example` with a one-line comment and its code default.
-- Never read or commit `.env`, `.env.local` or `docker/prod.env.local`. Use `.env.example` and `docker/prod.env.example`.
+- Never read or commit `.env` or `.env.local`. Use `.env.example`; production settings are in `deploy/.env.example` at the repo root.
 - Secrets stored in the database go through `SecretBox` (`src/management/infra`). Never log or return them.
 
 ## Errors

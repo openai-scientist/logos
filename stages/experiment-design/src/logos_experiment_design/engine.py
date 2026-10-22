@@ -23,7 +23,7 @@ from logos_contract import (
     Phase,
     ResearchProfile,
 )
-from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, HYPOTHESIS_EVIDENCE
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -35,6 +35,7 @@ from logos_engine import (
 )
 
 from logos_experiment_design.config import ExperimentDesignSettings
+from logos_experiment_design.data_card import is_analysis
 from logos_experiment_design.publication.findings import (
     PLAN_DRAFT,
 )
@@ -47,7 +48,7 @@ from logos_experiment_design.vocabulary import (
     OPTIONAL_INTEGRATIONS,
     PROFILES,
 )
-from logos_experiment_design.workspace import Workspaces
+from logos_experiment_design.workspace import Workspaces, reuse_workspace
 
 ENGINE_KEY = "experiment_design"
 PLAN = "exp_plan.md"
@@ -127,8 +128,18 @@ def build_spec(
             text = _comment_text(answer)
             if not text.strip():
                 return None
+            if not ctx.passes_left("critique"):
+                # The runner declines the back edge: keep the plan the researcher reviewed.
+                store.event(
+                    "workflow.stop",
+                    {
+                        "reason": "the researcher asked for changes but the revision allowance "
+                        "is used up: " + text
+                    },
+                )
+                return None
             reserve = refine_reserve("REQUEST_CHANGES", run.cfg.task_max_tokens, profiled=True)
-            if run.cfg.budget.left < reserve:
+            if run.cfg.budget.remaining < reserve:
                 reason = (
                     "the researcher asked for changes but the token allowance does not cover "
                     "a revision"
@@ -174,7 +185,8 @@ def build_spec(
                 modes=REVIEW_MODES,
                 payload=resources_payload,
                 apply=resources_apply,
-                when=lambda ctx: ctx.exists("ground", RESOURCES),
+                # One dataset the researcher uploaded (data role "analysis") needs no review.
+                when=lambda ctx: ctx.exists("ground", RESOURCES) and not is_analysis(ctx),
             ),
             GateSpec(
                 key="plan_review",
@@ -195,7 +207,13 @@ def build_spec(
             REVISION_DIFF_FILE: REVISION_DIFF,
             REVISION_RESPONSE_FILE: REVISION_RESPONSE,
         },
-        input_schemas=[HYPOTHESIS_HYPOTHESES, HYPOTHESIS_EVIDENCE, REVIEW_FINDINGS],
+        input_schemas=[
+            HYPOTHESIS_HYPOTHESES,
+            HYPOTHESIS_EVIDENCE,
+            REVIEW_FINDINGS,
+            DATASET_DATA_CARD,
+            DATASET_BRIEF,
+        ],
         profiles=[ResearchProfile(**p) for p in PROFILES],
         integrations=list(INTEGRATIONS),
         optional_integrations=list(OPTIONAL_INTEGRATIONS),
@@ -205,7 +223,15 @@ def build_spec(
             f"{ENGINE_KEY}.step_retry",
             f"{ENGINE_KEY}.decision",
             f"{ENGINE_KEY}.decision.usage_assumed",
+            f"{ENGINE_KEY}.agent.turn",
+            f"{ENGINE_KEY}.agent.tool",
+            f"{ENGINE_KEY}.agent.done",
+            f"{ENGINE_KEY}.agent.usage_assumed",
+            f"{ENGINE_KEY}.ask_user",
+            f"{ENGINE_KEY}.ask_user_answered",
         ],
         auto_revision=True,
-        reuses_prior_run=False,
+        reuses_prior_run=True,
+        reuse_prior=reuse_workspace,
+        revise_entry="critique",
     )

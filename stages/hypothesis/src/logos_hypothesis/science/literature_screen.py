@@ -6,12 +6,17 @@ import hashlib
 import re
 from typing import Any
 
+from logos_engine import ServiceUnavailable
+
+from logos_hypothesis.dataset_inputs import scope_terms, screen_scope
 from logos_hypothesis.literature.novelty import extract_keywords
+from logos_hypothesis.literature.providers.http import is_transient_error
 from logos_hypothesis.literature.search import NO_CITATION_COUNTS
 from logos_hypothesis.pipeline.contracts import Findings
 from logos_hypothesis.pipeline.models import StageContext
 from logos_hypothesis.science import literature_expand
 from logos_hypothesis.science.base import StageFailure, compact_json, gather_limited, request_json
+from logos_hypothesis.steps import SEARCH
 from logos_hypothesis.storage.artifacts import utc_now
 
 STAGE = 5
@@ -36,6 +41,11 @@ SCREEN_RULES = [
 
 def topic_keywords(topic: str, domains: tuple[str, ...]) -> list[str]:
     keywords = extract_keywords(topic)
+    # Audit of live6: "developer-status" matched none of 341 papers; its parts do.
+    for word in list(keywords):
+        for part in word.split("-") if "-" in word else ():
+            if len(part) >= 3 and part not in keywords:
+                keywords.append(part)
     for domain in domains:
         for part in re.findall(r"[a-zA-Z][a-zA-Z0-9_-]+", domain.lower()):
             if len(part) >= 2 and part not in keywords:
@@ -192,6 +202,11 @@ async def _screen_batch(
     return scored
 
 
+def _scope(ctx: StageContext) -> str | None:
+    ds = ctx.dataset
+    return screen_scope(ds.card, ds.brief) if ds is not None else None
+
+
 async def _request_batch(
     ctx: StageContext, batch: list[dict[str, Any]], index: int
 ) -> dict[str, dict[str, Any]]:
@@ -202,6 +217,7 @@ async def _request_batch(
         domains=", ".join(ctx.domains) or "general",
         min_relevance=settings.min_relevance,
         min_quality=settings.min_quality,
+        dataset_rubric=ctx.prompts.dataset_rubric(_scope(ctx)),
         candidates_json=compact_json([_prompt_view(r) for r in batch]),
     )
     expected = {str(r["paper_id"]) for r in batch}
@@ -360,7 +376,10 @@ async def run(ctx: StageContext) -> list[str]:
     ]
     originals = candidates
     settings = ctx.settings
-    keywords = topic_keywords(ctx.topic, ctx.domains)
+    # A dataset run also matches the survey and the question's concepts: live6 dropped the
+    # papers on this very survey because they shared one word with the question.
+    terms = scope_terms(ctx.dataset.card, ctx.dataset.brief) if ctx.dataset is not None else ""
+    keywords = topic_keywords(f"{ctx.topic} {terms}", ctx.domains)
     to_screen, dropped, warnings = select_for_screening(
         candidates, keywords, settings.max_shortlist
     )
@@ -418,6 +437,8 @@ async def run(ctx: StageContext) -> list[str]:
     review = {
         "schema_version": 1,
         "rules": SCREEN_RULES,
+        # Which relevance scale the reviewer used: the topic's question, or a dataset's constructs.
+        "rubric": "dataset" if ctx.dataset is not None else "topic",
         "thresholds": {
             "min_relevance": settings.min_relevance,
             "min_quality": settings.min_quality,
@@ -449,19 +470,7 @@ async def run(ctx: StageContext) -> list[str]:
         },
     )
     if not shortlist:
-        if down := _sources_down(ctx):
-            # Live: OpenAlex hit its daily limit and only off-topic arXiv papers came back. A new
-            # search strategy cannot help; the source has to come back.
-            raise StageFailure(
-                "SOURCES_UNAVAILABLE",
-                f"screening kept 0 of {len(candidates)} papers, and these sources returned "
-                f"nothing: {'; '.join(down)}. Retry when they are back; changing the search "
-                "strategy will not help",
-            )
-        raise StageFailure(
-            "EMPTY_SHORTLIST",
-            f"screening kept 0 of {len(candidates)} papers; refine the search strategy",
-        )
+        raise _no_shortlist_error(ctx, len(candidates))
     if counts["unscored"]:
         warnings.append(
             f"{counts['unscored']} papers were not scored by the reviewer and were excluded"
@@ -469,17 +478,53 @@ async def run(ctx: StageContext) -> list[str]:
     return warnings
 
 
-def _sources_down(ctx: StageContext) -> list[str]:
-    """Sources of the collected literature that failed every request, with their first error."""
+#: Papers from the working sources above which a source outage no longer explains an empty
+#: shortlist. Live: Semantic Scholar was rate limited while OpenAlex and arXiv returned 284 papers;
+#: the run waited and searched again seven times, about 80k tokens each, and kept 0 every time.
+MIN_PAPERS_WITHOUT_DOWN_SOURCES = 50
+
+
+def _no_shortlist_error(ctx: StageContext, candidates: int) -> Exception:
+    """Why screening kept nothing. Sources that returned nothing for transient reasons (rate limit,
+    open circuit breaker, 5xx, timeout) are an outage when the working sources returned too little
+    to screen: the run waits and resumes. Otherwise the step fails."""
+    down, working = _sources_down(ctx)
+    if down and working < MIN_PAPERS_WITHOUT_DOWN_SOURCES:
+        # Live: OpenAlex hit its daily limit and only off-topic arXiv papers came back. A new
+        # search strategy cannot help; the source has to come back.
+        message = (
+            f"screening kept 0 of {candidates} papers, and these sources returned "
+            f"nothing: {'; '.join(down)}. Retry when they are back; changing the search "
+            "strategy will not help"
+        )
+        if all(is_transient_error(d) for d in down):
+            # The outage is in the search's record: the resume searches again, then screens.
+            return ServiceUnavailable(message, rerun_from=SEARCH)
+        return StageFailure("SOURCES_UNAVAILABLE", message)
+    also = f" ({'; '.join(down)} returned nothing)" if down else ""
+    return StageFailure(
+        "EMPTY_SHORTLIST",
+        f"screening kept 0 of {candidates} papers{also}; refine the search strategy",
+    )
+
+
+def _sources_down(ctx: StageContext) -> tuple[list[str], int]:
+    """Sources of the collected literature that failed every request, with their first error,
+    and the number of papers the other sources returned."""
     try:
         per_source = ctx.artifacts.read_json(STAGE - 1, "search_meta.json").get("per_source") or {}
     except (OSError, ValueError, AttributeError):
-        return []
-    return [
-        f"{name} ({stats['errors'][0]})"
-        for name, stats in sorted(per_source.items())
-        if isinstance(stats, dict)
-        and not stats.get("papers")
-        and stats.get("errors")
-        and len(stats["errors"]) >= stats.get("requests", 0)
-    ]
+        return [], 0
+    down, working = [], 0
+    for name, stats in sorted(per_source.items()):
+        if not isinstance(stats, dict):
+            continue
+        if (
+            not stats.get("papers")
+            and stats.get("errors")
+            and len(stats["errors"]) >= stats.get("requests", 0)
+        ):
+            down.append(f"{name} ({stats['errors'][0]})")
+        else:
+            working += int(stats.get("papers") or 0)
+    return down, working

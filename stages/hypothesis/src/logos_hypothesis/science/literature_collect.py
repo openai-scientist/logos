@@ -5,9 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from logos_engine import ServiceUnavailable
+
 from logos_hypothesis.literature.citations import papers_to_bibtex
 from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
+from logos_hypothesis.literature.providers.http import is_transient_error
 from logos_hypothesis.pipeline.models import StageContext
 from logos_hypothesis.science import literature_scout
 from logos_hypothesis.science.base import StageFailure
@@ -28,7 +31,11 @@ _FILLER = frozenset(
 )  # fmt: skip
 
 
-def expand_queries(queries: list[str], topic: str) -> list[str]:
+def expand_queries(
+    queries: list[str],
+    topic: str,
+    suffixes: tuple[str, ...] = ("survey", "benchmark", "comparison"),
+) -> list[str]:
     """Broader variants of the planned queries (shorter topic windows, survey/benchmark forms)."""
     expanded: list[str] = []
     seen = {q.lower().strip() for q in queries}
@@ -50,7 +57,7 @@ def expand_queries(queries: list[str], topic: str) -> list[str]:
     if len(words) > 5:
         add(" ".join(words[:5]))
         add(" ".join(words[-5:]))
-    for suffix in ("survey", "benchmark", "comparison"):
+    for suffix in suffixes:
         add(f"{' '.join(words[:4])} {suffix}")
     return expanded
 
@@ -68,7 +75,15 @@ async def run(ctx: StageContext) -> list[str]:
     queries_doc = ctx.artifacts.read_json(3, "queries.json")
     year_min = int(queries_doc.get("year_min") or 0)
     planned = [q["text"] for q in queries_doc["queries"]]
-    extra = expand_queries(planned, ctx.topic)
+    # Audit of live6: in a dataset run the "benchmark" form drew only benchmark papers (19, none
+    # kept); a survey question has no benchmark.
+    extra = expand_queries(
+        planned,
+        ctx.topic,
+        ("survey", "comparison")
+        if ctx.dataset is not None
+        else ("survey", "benchmark", "comparison"),
+    )
     all_queries = [*planned, *extra]
     limit = ctx.settings.literature_max_results_per_query
 
@@ -133,11 +148,14 @@ async def run(ctx: StageContext) -> list[str]:
 
     if not unique:
         ctx.artifacts.write_json(STAGE, "search_meta.json", meta)
-        raise StageFailure(
-            "NO_LITERATURE",
-            "no papers were retrieved from any configured source"
-            + (f" (errors: {'; '.join(errors[:5])})" if errors else ""),
+        message = "no papers were retrieved from any configured source" + (
+            f" (errors: {'; '.join(errors[:5])})" if errors else ""
         )
+        if errors and all(is_transient_error(e) for e in errors):
+            # Every search failed because a source is down (rate limit, open breaker, 5xx,
+            # timeout): the run waits and resumes instead of failing.
+            raise ServiceUnavailable(message)
+        raise StageFailure("NO_LITERATURE", message)
 
     ctx.artifacts.write_jsonl(STAGE, "candidates.jsonl", [p.to_dict() for p in unique])
     ctx.artifacts.write_text(STAGE, "references.bib", papers_to_bibtex(unique))

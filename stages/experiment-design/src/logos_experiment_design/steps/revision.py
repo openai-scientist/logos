@@ -4,6 +4,8 @@ import difflib
 import hashlib
 import json
 
+from logos_engine import StepError
+
 from logos_experiment_design.contracts import AgentOutput, WorkflowError
 from logos_experiment_design.persistence.store import RunStore
 from logos_experiment_design.publication.findings import deliver_revision
@@ -14,11 +16,12 @@ from logos_experiment_design.steps.common import (
     index_plan,
     inputs,
     plan_text,
+    record_reply,
     resource_notes,
     with_replies,
     with_resources,
 )
-from logos_experiment_design.workspace import Run, set_plan
+from logos_experiment_design.workspace import Run, keep_best_plan, set_plan
 
 
 def changes_requested(store: RunStore) -> bool:
@@ -57,7 +60,138 @@ def revision_input_plan(store: RunStore) -> str:
     return old_plan
 
 
-def with_finding_records(store: RunStore, objections: dict[str, str]) -> dict[str, str]:
+REOPENED = "revision.reopened"
+OPENING = "revision.opening"
+
+
+def _opened(store: RunStore, run_id: str) -> dict | None:
+    """The record of the researcher revision this run opened, if it did."""
+    found = [
+        e["data"] for e in store.events() if e["kind"] == REOPENED and e["data"]["run_id"] == run_id
+    ]
+    return found[-1] if found else None
+
+
+def _opening(store: RunStore, run_id: str) -> dict | None:
+    """The marker written before the reopen began: what was decided and at which attempt."""
+    found = [
+        e["data"] for e in store.events() if e["kind"] == OPENING and e["data"]["run_id"] == run_id
+    ]
+    return found[-1] if found else None
+
+
+def _request_recorded(store: RunStore, run_id: str) -> bool:
+    """True when the researcher's request was journaled after this run's opening marker."""
+    started = False
+    for e in store.events():
+        if e["kind"] == OPENING and e["data"]["run_id"] == run_id:
+            started = True
+        elif (
+            started
+            and e["kind"] == "researcher.response"
+            and e["data"].get("action") == "REQUEST_CHANGES"
+        ):
+            return True
+    return False
+
+
+def serving_researcher(run: Run) -> bool:
+    """True while the attempt that opened this run's researcher revision has not queued it yet."""
+    opened = _opened(run.store, run.ctx.run_id)
+    return opened is not None and opened["attempt"] == run.store.state.attempt
+
+
+def _locked_plan_matches(run: Run) -> bool:
+    """The copied workspace is the state the prior run locked: its published plan has the locked
+    bytes, and the plan under revision is the one that plan was published from (an incomplete
+    plan is published with its open findings appended, so the two hashes differ then)."""
+    store, revision = run.store, run.ctx.revision
+    prior = revision.prior if revision else None
+    if prior is None or not prior.exists("lock", "lock.json"):
+        return False
+    lock = prior.read_json("lock", "lock.json")
+    try:
+        published = (store.path / "stage-07" / "exp_plan.md").read_bytes()
+        plan = hashlib.sha256(plan_text(store).encode()).hexdigest()
+    except (OSError, TypeError, WorkflowError):
+        return False
+    return (
+        hashlib.sha256(published).hexdigest() == lock["plan_sha256"]
+        and plan == lock["reviewed_plan_sha256"]
+    )
+
+
+def open_revision(run: Run) -> None:
+    """Start a researcher revision (``ctx.revision``) once per run.
+
+    The workspace copied from the prior run is in its locked state: it must hold the plan the
+    prior run locked, and it is reopened the way a change request at the plan gate reopens it.
+    Without a copied lock (every step ran fresh) the findings are only journaled. Feedback with
+    no finding and no note asks for nothing: the run goes on as it would without a revision.
+
+    The reopen is written in three journaled steps (marker, request, archive) that each skip
+    what an interrupted attempt already did, so a resume finishes it instead of repeating it."""
+    store, revision = run.store, run.ctx.revision
+    if revision is None or not (revision.findings or revision.notes):
+        return
+    if _opened(store, run.ctx.run_id):
+        return
+    opening = _opening(store, run.ctx.run_id)
+    if opening is None:
+        reopen = revision.reused and store.state.stage == 7
+        if reopen and not _locked_plan_matches(run):
+            raise StepError(
+                "PLAN_PROVENANCE",
+                "the plan to revise differs from the plan the prior run locked",
+            )
+        opening = {"run_id": run.ctx.run_id, "attempt": store.state.attempt, "reopen": reopen}
+        store.event(OPENING, opening)
+    if not _request_recorded(store, run.ctx.run_id):
+        lines = [
+            f"{f.finding_id} [{f.severity.value}] {f.anchor.locator}: {f.issue}"
+            + (f" (suggestion: {f.suggestion})" if f.suggestion else "")
+            for f in revision.findings
+        ]
+        pi = any(f.author == "pi" for f in revision.findings)
+        record_reply(
+            run,
+            action="REQUEST_CHANGES",
+            text="\n".join([*revision.notes, *lines]),
+            researcher="pi" if pi else "researcher",
+        )
+        # The request opens its own revision: the allowance counted before it was recorded.
+        run.cfg.max_refinements += 1
+    if opening["reopen"]:
+        if store.state.attempt == opening["attempt"]:
+            store.archive_from(4)
+        store.update(stage=4)
+    else:
+        keep_best_plan(store)
+    store.event(REOPENED, {"run_id": run.ctx.run_id, "attempt": store.state.attempt})
+
+
+def researcher_records(run: Run) -> list[dict]:
+    """The researcher findings the reviser must answer, while this attempt serves them."""
+    revision = run.ctx.revision
+    if revision is None or not serving_researcher(run):
+        return []
+    return [
+        {
+            "finding_id": f.finding_id,
+            "author": f.author,
+            "anchor": f.anchor.locator,
+            "severity": f.severity.value,
+            "category": f.category.value,
+            "issue": f.issue,
+            "suggestion": f.suggestion or "",
+        }
+        for f in revision.findings
+    ]
+
+
+def with_finding_records(
+    store: RunStore, objections: dict[str, str], extra: list[dict] | None = None
+) -> dict[str, str]:
     records = []
     for stage, name in (
         (4, "methodologist_review.json"),
@@ -70,6 +204,7 @@ def with_finding_records(store: RunStore, objections: dict[str, str]) -> dict[st
             continue
         # The reviser answers by finding_id; a raw reviewer id (F1 from both critics) misleads it.
         records.extend({k: v for k, v in f.items() if k != "id"} for f in found)
+    records.extend(extra or [])
     return objections | {"revision_findings": json.dumps(records, ensure_ascii=False)}
 
 
@@ -108,7 +243,7 @@ def queue_revision(
 ) -> None:
     """Record a revision to do and archive the stages it replaces; the next critique does it."""
     store = run.store
-    objections = with_finding_records(store, objections)
+    objections = with_finding_records(store, objections, researcher_records(run))
     store.event(
         "revision.pending", {"attempt": store.state.attempt, "plan": plan, "objections": objections}
     )

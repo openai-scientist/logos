@@ -47,8 +47,8 @@ async def test_auto_runs_to_the_end_without_a_mid_gate(make):
     # the secondary output went up first, the primary last
     assert [m.primary for m, _ in h.platform.artifacts.values()] == [False, True]
     cost = h.platform.of_type("run.cost")[-1].payload["usage"]
-    assert cost["stage"] == {"input_tokens": 10, "output_tokens": 5}
-    assert cost["review"] == {"input_tokens": 10, "output_tokens": 5}
+    assert cost["stage"] == {"input_tokens": 10, "output_tokens": 5, "cached_tokens": 0}
+    assert cost["review"] == {"input_tokens": 10, "output_tokens": 5, "cached_tokens": 0}
 
 
 async def test_assumption_is_recorded_and_published(make):
@@ -144,7 +144,7 @@ async def test_exhausted_loops_publish_with_review_complete_false(make):
     assert "run.failed" not in h.platform.types()
 
 
-async def test_token_cap_ends_the_run_early_like_loops(make):
+async def test_stage_cap_publishes_incomplete(make):
     hooks = SampleHooks()
     h = await make(hooks=hooks, token_cap=5)
     run_id = await h.create("auto")
@@ -153,6 +153,33 @@ async def test_token_cap_ends_the_run_early_like_loops(make):
     meta, content = _primary(h)
     assert content == b"ok [narrow]" and meta.metadata["review_complete"] is False
     assert any("token cap" in gap for gap in meta.metadata["gaps"])
+
+
+async def test_run_budget_exhausted_pauses_budget(make):
+    hooks = SampleHooks()
+    h = await make(hooks=hooks)
+    run_id = await h.create("auto", token_budget=15)  # `write` spends all 15
+    state = await h.wait_phase(run_id, "paused")
+    assert state["pause_reason"] == "budget"
+    assert hooks.calls["review"] == 0
+    assert "run.failed" not in h.platform.types() and "run.published" not in h.platform.types()
+    assert h.platform.of_type("run.cost")[-1].payload["usage"]["stage"]["output_tokens"] == 5
+
+
+async def test_resume_with_a_raised_budget_continues(make):
+    hooks = SampleHooks()
+    h = await make(hooks=hooks)
+    run_id = await h.create("auto", token_budget=15)
+    await h.wait_phase(run_id, "paused")
+    assert hooks.calls["write"] == 1
+    raised = await h.resume(run_id, {"token_budget": 100})
+    assert raised.status_code == 200
+    await _published(h, run_id)
+    assert hooks.calls["write"] == 1 and hooks.calls["review"] == 1  # the journal was kept
+    usage = h.platform.of_type("run.cost")[-1].payload["usage"]
+    assert (
+        usage["stage"]["input_tokens"] + usage["review"]["input_tokens"] == 20
+    )  # not charged twice
 
 
 async def test_input_artifacts_are_downloaded_for_the_steps(make):

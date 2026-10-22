@@ -1,27 +1,29 @@
 """Model clients, built from the run request (keys never touch disk)."""
 
 from logos_contract import ModelConfig, ModelRole
-from logos_engine import StepError, UsageMeter
-
-from logos_experiment_design.config import (
+from logos_engine import (
     ConfigError,
-    ExperimentDesignSettings,
     LLMConfig,
+    OpenAIClient,
+    StepError,
+    UsageMeter,
     llm_config_from,
 )
-from logos_experiment_design.runtime.llm import LLMClient
+
+from logos_experiment_design.config import ExperimentDesignSettings
 
 
 def make_client_factory():
     """The engine ``ClientFactory`` for the roles ``stage`` and ``review``.
 
-    Provider tokens go to the run's usage meter, which the runner turns into ``run.cost``.
+    The client charges the run's usage meter (reported tokens, and a bound for unreported ones),
+    which the runner turns into ``run.cost``.
     The retry delay is a run setting.
     """
 
     def factory(
         role: ModelRole, config: ModelConfig, usage: UsageMeter, settings: ExperimentDesignSettings
-    ) -> LLMClient:
+    ) -> OpenAIClient:
         key = config.api_key.get_secret_value() if config.api_key else ""
         if not key:
             raise StepError("VALIDATION_ERROR", f"missing api_key for the {role.value} model")
@@ -35,11 +37,6 @@ def make_client_factory():
         except ConfigError as exc:
             raise StepError("VALIDATION_ERROR", str(exc)) from None
 
-        def on_call(call: dict) -> None:
-            tokens = (call.get("tokens_in"), call.get("tokens_out"))
-            if all(isinstance(n, int) and not isinstance(n, bool) for n in tokens):
-                usage.add(role, *tokens)
-
-        return LLMClient(cfg, key, role=role.value, on_call=on_call)
+        return OpenAIClient(cfg, key, role=role.value, usage=usage)
 
     return factory

@@ -1,6 +1,7 @@
 """Translate current scientific findings with persistent engine-assigned identities."""
 
 import json
+from collections.abc import Callable
 from contextlib import suppress
 from typing import Literal
 
@@ -16,6 +17,7 @@ def to_contract_finding(
     f: Finding,
     *,
     open_after_final: bool,
+    open: bool = True,
     author: Literal["reviewer", "researcher"],
     artifact_id: str | None,
     finding_id: str,
@@ -35,6 +37,7 @@ def to_contract_finding(
         issue=f.issue + " Consequence: " + f.consequence,
         suggestion=f.suggestion,
         evidence_refs=f.evidence_refs,
+        open=open,
     )
 
 
@@ -44,6 +47,25 @@ CRITIC_REVIEWS = ("methodologist_review.json", "skeptic_review.json")
 REJOINDERS = ("methodologist_rejoinder.json", "skeptic_rejoinder.json")
 
 
+def _norm(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _closed_by(store: RunStore, rejoinder: str) -> Callable[[Finding], bool]:
+    """Which of a critic's objections its rejoinder closed.
+
+    The rejoinder lists only the objections it maintains (as findings, no per-objection status),
+    so an objection is closed when the rejoinder exists and none of its findings has the same
+    anchor. An objection without an anchor cannot be matched: it stays open while the rejoinder
+    maintains anything.
+    """
+    if not (store.path / "stage-04" / rejoinder).is_file():
+        return lambda _: False
+    maintained = json.loads(store.read(4, rejoinder)).get("findings", [])
+    anchors = {_norm(m.get("anchor", "")) for m in maintained}
+    return lambda f: not maintained or (bool(f.anchor.strip()) and _norm(f.anchor) not in anchors)
+
+
 def mapped_findings(
     store: RunStore,
     stage: int,
@@ -51,6 +73,7 @@ def mapped_findings(
     *,
     round: int,
     open_after_final: bool | None = None,
+    closed: Callable[[Finding], bool] = lambda _: False,
 ):
     result = []
     for record in store.bound_findings(stage, name, round):
@@ -60,6 +83,7 @@ def mapped_findings(
             to_contract_finding(
                 finding,
                 open_after_final=stage == 5 if open_after_final is None else open_after_final,
+                open=not closed(finding),
                 author="reviewer",
                 artifact_id=None,
                 finding_id=finding_id,
@@ -79,12 +103,27 @@ def review_outcome(store: RunStore, *, round: int) -> tuple[list[WireFinding], b
         for name in CRITIC_REVIEWS:
             with suppress(FileNotFoundError):
                 stopped += mapped_findings(store, 4, name, round=round, open_after_final=True)
+        if not any(f.severity == "blocking" for f in stopped):
+            # `passed: false` needs a blocking finding (the contract checks it); say why.
+            stopped.append(
+                WireFinding(
+                    finding_id=f"F{round}-review-incomplete",
+                    author="reviewer",
+                    anchor=Anchor(locator="document:exp_plan.md"),
+                    severity="blocking",
+                    category="other",
+                    kind="fix",
+                    issue="review incomplete: the run stopped before the final check",
+                )
+            )
         return stopped, False
     final = mapped_findings(store, 5, "final_review.json", round=round)
     original = []
-    for name in CRITIC_REVIEWS:
+    for name, rejoinder in zip(CRITIC_REVIEWS, REJOINDERS, strict=True):
         with suppress(FileNotFoundError):
-            original += mapped_findings(store, 4, name, round=round)
+            original += mapped_findings(
+                store, 4, name, round=round, closed=_closed_by(store, rejoinder)
+            )
     # A rejoinder's maintained MAJOR fix, or an unfinished rejoinder, stops the run as well
     # (engine `_final_options`), so it stays open.
     held = []

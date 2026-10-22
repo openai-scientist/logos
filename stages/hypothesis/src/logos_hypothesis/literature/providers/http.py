@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -21,6 +22,17 @@ _RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
 
 class ProviderError(Exception):
     """A provider request failed after bounded retries."""
+
+
+#: What ``ProviderError`` messages say when the service, not the request, is the problem.
+_TRANSIENT_ERROR = re.compile(
+    r"HTTP (?:429|5\d\d)|timeout|transport error|circuit breaker|Retry-After"
+)
+
+
+def is_transient_error(message: str) -> bool:
+    """Whether a recorded provider error is a rate limit, open breaker, 5xx or timeout."""
+    return _TRANSIENT_ERROR.search(message) is not None
 
 
 class CircuitBreaker:

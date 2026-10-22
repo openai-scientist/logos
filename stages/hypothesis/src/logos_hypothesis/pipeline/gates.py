@@ -12,6 +12,7 @@ from typing import Any
 
 from logos_engine import StepError
 
+from logos_hypothesis.dataset_inputs import DatasetContext
 from logos_hypothesis.pipeline.contracts import (
     check_hypotheses,
     hypothesis_reference_sets,
@@ -117,6 +118,7 @@ def review_hypotheses(
     dropped: tuple[str, ...],
     kept: tuple[str, ...],
     note: str,
+    dataset: DatasetContext | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Apply the reviewer's changes to the final set; returns ``(doc, problems)``.
 
@@ -162,7 +164,9 @@ def review_hypotheses(
             if h["contested"]
             else "Kept by the reviewer although the set had left it out."
         )
-        found = check_hypotheses({"hypotheses": [h, *remaining]}, gaps, refs, tensions).errors
+        found = check_hypotheses(
+            {"hypotheses": [h, *remaining]}, gaps, refs, tensions, dataset
+        ).errors
         # Only what is wrong with the kept hypothesis itself (or that it repeats another).
         mine = [p for p in found if re.search(rf"\b{h['id']}\b", p)]
         if mine:

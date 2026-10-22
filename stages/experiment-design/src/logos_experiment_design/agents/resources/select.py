@@ -2,6 +2,7 @@
 
 from typing import Literal
 
+from logos_engine import OpenAIClient
 from pydantic import Field
 
 from logos_experiment_design.agents.resources.models import Resource
@@ -11,7 +12,6 @@ from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Record
 from logos_experiment_design.packs import Pack
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.runtime.llm import LLMClient
 
 
 class Choice(Record):
@@ -40,7 +40,7 @@ class Selection(Record):
 
 def select(
     store: RunStore,
-    llm: LLMClient,
+    llm: OpenAIClient,
     cfg: RunConfig,
     pack: Pack,
     candidates: list[Resource],

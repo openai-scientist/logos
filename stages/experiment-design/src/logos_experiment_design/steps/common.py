@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 
 from logos_experiment_design.agents.tools import run_specialist
 from logos_experiment_design.contracts import AgentOutput, Finding, WorkflowError
-from logos_experiment_design.packs import load_pack, validators
+from logos_experiment_design.data_card import stored_card
+from logos_experiment_design.packs import Pack, load_pack, validators
 from logos_experiment_design.persistence.store import RunStore
 from logos_experiment_design.publication.experiment_index import (
     ExperimentIndex,
@@ -94,6 +95,14 @@ def load(store: RunStore, stage: int, name: str) -> AgentOutput:
     )
 
 
+def _pack(store: RunStore) -> Pack | None:
+    """The methodology of the run; the analysis role always has its pack."""
+    state = store.state
+    if state.role == "analysis":
+        return load_pack(state.profile, role="analysis")
+    return load_pack(state.profile) if state.profile is not None else None
+
+
 def agent(
     run: Run,
     role: str,
@@ -113,7 +122,8 @@ def agent(
         run.cfg,
         workspace,
         required,
-        pack=load_pack(store.state.profile) if store.state.profile is not None else None,
+        pack=_pack(store),
+        ctx=run.ctx,
     )
     if role in REVIEW_ROLES:
         due_later(output)
@@ -166,7 +176,7 @@ def record_reply(
 def assume(run: Run, outputs: Sequence[AgentOutput]) -> None:
     """R3: settle the agents' question with its default option and carry on.
 
-    The assumption goes to the engine (artifact metadata, the question gate in ``full``) and to
+    The assumption goes to the engine (artifact metadata) and to
     the workspace journal (publication headers, the replies the agents read).
     """
     found = asking(outputs)
@@ -219,9 +229,21 @@ def major_fix(finding: Finding) -> bool:
 def index_plan(run: Run, stage: int, document: str) -> None:
     store = run.store
     index = rebind_index(
-        extract_index(store, run.llm, run.cfg, document, store.read(1, "hypothesis.md")), document
+        extract_index(
+            store,
+            run.llm,
+            run.cfg,
+            document,
+            store.read(1, "hypothesis.md"),
+            analysis=store.state.role == "analysis",
+        ),
+        document,
     )
-    if store.state.profile and store.state.profile.research_type:
+    if (
+        store.state.role == "benchmark"
+        and store.state.profile
+        and store.state.profile.research_type
+    ):
         for experiment in index.experiments:
             if experiment.type == "base":
                 experiment.type = store.state.profile.research_type
@@ -323,7 +345,7 @@ def _plan_rule_findings(
         )
         finding.severity = "MINOR"
         findings.append(finding)
-    if lenses := uncovered_validity_lenses(plan):
+    if lenses := uncovered_validity_lenses(plan, analysis=store.state.role == "analysis"):
         # MINOR: coverage is disclosure, not correctness; the finding makes the gap visible.
         finding = _code_finding(
             "validity-1",
@@ -365,9 +387,10 @@ def deterministic_findings(
     except FileNotFoundError:
         resources = {}
     ids = re.findall(r"^## (H\d+)\b", store.read(1, "hypothesis.md"), re.M)
-    findings = check_index(index, plan, ids) + validators.run(
-        load_pack(store.state.profile), index, resources
-    )
+    if store.state.role == "analysis":
+        resources = resources | {"data_card": stored_card(store.path), "plan": plan}
+    pack = load_pack(store.state.profile, role=store.state.role)
+    findings = check_index(index, plan, ids) + validators.run(pack, index, resources)
     findings += _plan_rule_findings(
         store, plan, index, resources, revised=stage == 4 and plan_name in {None, "revised_plan.md"}
     )
@@ -409,6 +432,8 @@ def refine_reserve(path: str, task_max_tokens: int, *, profiled: bool = False) -
 
 def can_refine(run: Run, path: str) -> bool:
     state = run.store.state
-    return state.refinements < run.cfg.max_refinements and run.cfg.budget.left >= refine_reserve(
-        path, run.cfg.task_max_tokens, profiled=state.profile is not None
+    return (
+        state.refinements < run.cfg.max_refinements
+        and run.cfg.budget.remaining
+        >= refine_reserve(path, run.cfg.task_max_tokens, profiled=state.profile is not None)
     )

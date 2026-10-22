@@ -9,6 +9,8 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, TypeVar
 
+from logos_engine import ProviderUnavailable
+
 from logos_hypothesis.llm.models import ChatMessage, LLMError, LLMPort, LLMResponse
 from logos_hypothesis.llm.parsing import extract_json_object
 from logos_hypothesis.pipeline.contracts import Findings
@@ -76,7 +78,7 @@ async def request_json(
                 max_tokens=tokens,
                 temperature=prompt.temperature,
             )
-        except LLMError as exc:
+        except (LLMError, ProviderUnavailable) as exc:
             _log_call(
                 ctx, label, attempt, prompt, sent, tokens, temperature, started, clock,
                 outcome="provider_error", problems=[f"{type(exc).__name__}: {exc}"],
@@ -127,11 +129,12 @@ async def request_json(
     )
 
 
-def _temperature(ctx: StageContext, prompt: RenderedPrompt) -> float:
-    """The temperature the call runs at: the prompt's own, else the ``llm_temperature`` setting."""
+def _temperature(ctx: StageContext, prompt: RenderedPrompt) -> float | None:
+    """The temperature the call runs at: the prompt's own, else the model's (``ModelConfig.extra``);
+    ``None`` when the client does not say."""
     if prompt.temperature is not None:
         return float(prompt.temperature)
-    return float(ctx.settings.llm_temperature)
+    return getattr(ctx.llm, "temperature", None)
 
 
 def _log_call(
@@ -141,7 +144,7 @@ def _log_call(
     prompt: RenderedPrompt,
     messages: list[ChatMessage],
     max_tokens: int | None,
-    temperature: float,
+    temperature: float | None,
     started: str,
     clock: float,
     *,

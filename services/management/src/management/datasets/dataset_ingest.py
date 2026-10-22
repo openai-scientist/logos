@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import IO, Any, Literal
 from uuid import UUID, uuid4
 
@@ -44,8 +45,29 @@ class StoredCsv:
     audit_details: dict[str, Any] = field(default_factory=dict)
 
 
-def storage_key(project_id: UUID, dataset_id: UUID, version_id: UUID) -> str:
-    return f"projects/{project_id}/datasets/{dataset_id}/{version_id}/original.csv"
+def storage_key(
+    project_id: UUID, dataset_id: UUID, version_id: UUID, extension: str = ".csv"
+) -> str:
+    return f"projects/{project_id}/datasets/{dataset_id}/{version_id}/original{extension}"
+
+
+def dataset_download_path(engine_key: str, version_id: UUID) -> str:
+    """Where an engine downloads the stored file of a dataset version, without the API prefix."""
+    return f"/internal/engines/{engine_key}/datasets/{version_id}"
+
+
+MEDIA_TYPES = {
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
+    ".sav": "application/x-spss-sav",
+    ".zsav": "application/x-spss-sav",
+    ".dta": "application/x-stata-dta",
+    ".zip": "application/zip",
+}
+
+
+def media_type_for(filename: str) -> str:
+    return MEDIA_TYPES.get(PurePosixPath(filename).suffix.lower(), "application/octet-stream")
 
 
 async def name_taken(
@@ -124,13 +146,19 @@ async def store_csv(handle: IO[bytes], store: FileStore, key: str) -> tuple[CsvS
         summary = await run_in_threadpool(inspect_csv, handle)
     except InvalidCsv as exc:
         raise APIError(422, "INVALID_DATASET", str(exc)) from exc
+    return summary, await store_file(handle, store, key)
+
+
+async def store_file(handle: IO[bytes], store: FileStore, key: str) -> StoredFile:
+    """Store a file that was already checked, byte for byte. Nothing is stored when it raises."""
+    handle.seek(0)
     try:
         stored = await store.put(key, iter_file(handle))
     except BaseException:
         # Also when cancelled, which can arrive after the file is in place.
         await asyncio.shield(_discard(store, key))
         raise
-    return summary, stored
+    return stored
 
 
 async def _discard(store: FileStore, key: str) -> None:

@@ -1,7 +1,7 @@
 name: Deploy
 
-# Runs after CI passes on main: builds the engine images, pushes them to Docker Hub and asks
-# Dokploy to redeploy the stack (deploy/docker-compose.prod.yml), which pulls the new images.
+# Runs after CI passes on main: builds the Platform and engine images, pushes them to Docker Hub
+# and asks Dokploy to redeploy the stack (deploy/docker-compose.prod.yml), which pulls them.
 on:
   workflow_run:
     workflows: [CI]
@@ -27,6 +27,10 @@ jobs:
       fail-fast: true
       matrix:
         include:
+          - image: capstone-be
+            dockerfile: services/management/Dockerfile
+          - image: capstone-dataset
+            dockerfile: stages/dataset/Dockerfile
           - image: capstone-hypothesis
             dockerfile: stages/hypothesis/Dockerfile
           - image: capstone-experiment-design

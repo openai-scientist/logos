@@ -21,7 +21,7 @@ EVENT_PAYLOADS = {
     "run.published": cm.RunPublished,
     "run.failed": cm.FailureInfo,
     "run.cancelled": events.EmptyPayload,
-    "run.cost": cm.RunCost,
+    "run.cost": cm.RunUsage,
 }
 MODELS = {name: getattr(cm, name, None) or getattr(events, name, None) for name in SCHEMAS}
 

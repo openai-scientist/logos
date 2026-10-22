@@ -8,6 +8,10 @@ from typing import IO
 # The column names are stored and returned with every dataset, so their size is bounded.
 MAX_COLUMNS = 2000
 MAX_COLUMN_NAME_LENGTH = 200
+# Survey free-text answers can exceed the csv module's default of 128 KiB per field (one cell of
+# the 2025 Stack Overflow survey is 175 KB). The limit is process-wide; preview reads CSV too.
+MAX_FIELD_CHARS = 16 * 1024 * 1024
+csv.field_size_limit(MAX_FIELD_CHARS)
 
 
 class InvalidCsv(ValueError):
@@ -38,12 +42,12 @@ def check_header(header: list[str]) -> list[str]:
     return columns
 
 
-def inspect_csv(handle: IO[bytes]) -> CsvSummary:
+def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
     """Read the whole file once and return its shape. Leaves the file at position 0."""
     handle.seek(0)
     text = io.TextIOWrapper(handle, encoding="utf-8-sig", newline="")
     try:
-        reader = csv.reader(text)
+        reader = csv.reader(text, delimiter=delimiter)
         header = next(reader, None)
         if header is None:
             raise InvalidCsv("The file is empty")

@@ -1,6 +1,5 @@
 import re
 from datetime import datetime
-from decimal import Decimal
 from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
@@ -27,10 +26,11 @@ LIFECYCLE_TYPES = frozenset(
 class TokenUsage(ContractModel):
     input_tokens: int = Field(0, ge=0)
     output_tokens: int = Field(0, ge=0)
+    #: Part of ``input_tokens`` that the provider served from its cache; informational.
+    cached_tokens: int = Field(0, ge=0)
 
 
-class RunCost(ContractModel):
-    cost_usd: Decimal | None = None
+class RunUsage(ContractModel):
     usage: dict[ModelRole, TokenUsage] = Field(default_factory=dict)
 
 
@@ -88,7 +88,7 @@ _PAYLOAD_MODELS = {
     "artifact.delivered": ArtifactDelivered,
     "run.published": RunPublished,
     "run.cancelled": EmptyPayload,
-    "run.cost": RunCost,
+    "run.cost": RunUsage,
 }
 
 

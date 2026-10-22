@@ -1,5 +1,4 @@
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -22,6 +21,7 @@ from management.research.models import PI_OPEN_STATUSES, PiConsultation, PiNote
 from management.research.pi.apply import endorse, put_charter, retry
 from management.research.pi.authority import KINDS, authority_for
 from management.research.pi.service import add_note, flush_consultations
+from management.research.project_budget import ensure_within_budget
 from management.research.schemas.runs import RUN_ERRORS
 from management.research.service import get_run
 
@@ -40,7 +40,7 @@ class ConsultationItem(BaseModel):
     trace: list[dict[str, Any]] = Field(default_factory=list)
     failure: dict[str, Any] | None = None
     applied_decision_id: str | None = None
-    cost_usd: Decimal
+    tokens_used: int
     created_at: datetime
     sent_at: datetime | None = None
     decided_at: datetime | None = None
@@ -101,7 +101,7 @@ def consultation_item(row: PiConsultation) -> ConsultationItem:
         trace=trace,
         failure=row.failure,
         applied_decision_id=str(row.applied_decision_id) if row.applied_decision_id else None,
-        cost_usd=row.cost_usd,
+        tokens_used=row.tokens_used,
         created_at=row.created_at,
         sent_at=row.sent_at,
         decided_at=row.decided_at,
@@ -263,6 +263,7 @@ async def retry_consultation(
     consultation = await db.get(PiConsultation, consultation_id)
     if consultation is None or consultation.research_run_id != run.id:
         raise APIError(404, "NOT_FOUND", "Consultation was not found")
+    await ensure_within_budget(db, project_id)
     new = await retry(db, request.app.state, consultation_id, project_id=project_id)
     new_id = str(new.id)
     await flush_consultations(db, request.app.state, run.id)

@@ -32,14 +32,6 @@ class Metric(BaseModel):
     )
 
 
-class MoneyMetric(BaseModel):
-    value_usd: str | None
-    previous_value_usd: str | None
-    change_percent: float | None
-    available: bool
-    attribution: str | None = None
-
-
 class Window(BaseModel):
     from_time: datetime = Field(alias="from")
     to_time: datetime = Field(alias="to")
@@ -124,7 +116,6 @@ class AdminOverviewData(BaseModel):
     window: Window
     comparison_window: ComparisonWindow
     metrics: dict[str, Metric]
-    money_metrics: dict[str, MoneyMetric]
     series: list[ChartSeries]
     breakdowns: list[Breakdown]
     recent_runs: list[RecentRun]

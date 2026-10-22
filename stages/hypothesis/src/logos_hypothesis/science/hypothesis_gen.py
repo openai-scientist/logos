@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from logos_hypothesis.literature.novelty import Judge, check_novelty
@@ -577,6 +578,7 @@ async def generate(ctx: StageContext) -> list[str]:
         # evidence it cites (already shown, or contradicted).
         "cards": [_evidence_view(c) for c in cards],
     }
+    dataset_vars = ctx.prompts.dataset_variables(ctx.dataset.block if ctx.dataset else None)
     variables: dict[str, Any] = {
         "topic": ctx.topic,
         "constraints": bullet_list(ctx.constraints),
@@ -584,6 +586,7 @@ async def generate(ctx: StageContext) -> list[str]:
         "synthesis_json": compact_json(synthesis_view),
         "valid_refs": ", ".join(sorted(valid_refs)),
         "valid_gaps": ", ".join(sorted(valid_gaps)),
+        **dataset_vars,
     }
 
     positions = await _generate_perspectives(ctx, variables, warnings)
@@ -604,6 +607,7 @@ async def generate(ctx: StageContext) -> list[str]:
         judge_assessment=debate.assessment,
         min_hypotheses=str(settings.min_hypotheses),
         max_hypotheses=str(settings.max_hypotheses),
+        **dataset_vars,
     )
 
     owed = (
@@ -616,6 +620,18 @@ async def generate(ctx: StageContext) -> list[str]:
 
     prior = _prior_statements(ctx)
     named = _named_ids(ctx, prior)
+    # A finding may name a hypothesis the set no longer has (the set was written again).
+    gone = (
+        [
+            fid
+            for fid, hid in re.findall(
+                r"^- finding (\S+) at item:([^/\s]+)", ctx.feedback, re.MULTILINE
+            )
+            if hid not in prior
+        ]
+        if prior
+        else []
+    )
 
     # What a number in a hypothesis may rest on: the synthesis, the cards, the researcher's own
     # words and the allowed ids (an id such as card-p-12 is not a claim).
@@ -627,7 +643,7 @@ async def generate(ctx: StageContext) -> list[str]:
     def validate(data: dict[str, Any]) -> Findings:
         normalise_hypotheses(data)
         drop_redundant_not_used(data, candidates)
-        f = check_hypotheses(data, valid_gaps, valid_refs, valid_tensions)
+        f = check_hypotheses(data, valid_gaps, valid_refs, valid_tensions, ctx.dataset)
         # An invented number is repaired in the repair rounds; if the last attempt still has one,
         # it passes as a warning and the review raises a blocking finding (R1: no crashed run).
         # That finding is the record, so the number is not listed again as "left unresolved".
@@ -650,7 +666,7 @@ async def generate(ctx: StageContext) -> list[str]:
             )
         )
         if owed:
-            f.extend(_check_revision_responses(data, owed))
+            f.extend(_check_revision_responses(data, owed, gone))
         if prior:
             f.extend(_check_ids_bound(data, prior, named))
         return f
@@ -789,8 +805,7 @@ def _prior_statements(ctx: StageContext) -> dict[str, str]:
     """Id -> statement of the set this attempt revises; empty when it revises none."""
     if _KEEP_MARK not in ctx.feedback:
         return {}
-    if ctx.attempt < 2:
-        return {}
+    # A revision run seeds the accepted set as attempt 0, so no attempt guard: a missing file is {}.
     doc = ctx.artifacts.read_archived_json(ctx.attempt - 1, STAGE, "hypotheses.json")
     items = doc.get("hypotheses") if isinstance(doc, dict) else None
     if not isinstance(items, list):
@@ -838,7 +853,11 @@ def _check_ids_bound(data: dict[str, Any], prior: dict[str, str], named: set[str
     return f
 
 
-def _check_revision_responses(data: dict[str, Any], owed: list[str]) -> Findings:
+def _check_revision_responses(
+    data: dict[str, Any], owed: list[str], gone: Sequence[str] = ()
+) -> Findings:
+    """Every owed finding is answered. A finding on a hypothesis the previous set lacks (``gone``)
+    cannot be fixed: it is answered ``not_fixed``."""
     f = Findings()
     items = data.get("revision_responses")
     if not f.require(isinstance(items, list), "the answer needs a 'revision_responses' list"):
@@ -852,6 +871,11 @@ def _check_revision_responses(data: dict[str, Any], owed: list[str]) -> Findings
         if item["outcome"] != "fixed" and not (isinstance(note, str) and note.strip()):
             f.error(f"revision response for {item.get('finding_id')} needs a note: say why")
         answered.add(str(item.get("finding_id")))
+        if str(item.get("finding_id")) in gone and item["outcome"] != "not_fixed":
+            f.error(
+                f"finding {item.get('finding_id')} names a hypothesis the previous set does not "
+                'have: answer it "not_fixed" with a note that says so'
+            )
     missing = [i for i in owed if i not in answered]
     f.require(not missing, f"revision_responses does not answer findings: {', '.join(missing)}")
     return f
@@ -1134,6 +1158,9 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         cards_json=compact_json([_evidence_view(c) for c in load_cards(ctx)]),
         categories=", ".join(FINDING_CATEGORIES),
         previous_json=compact_json(previous_view) if previous_view else "none",
+        dataset_block=ctx.prompts.dataset_variables(ctx.dataset.block if ctx.dataset else None)[
+            "dataset_block"
+        ],
     )
     result: dict[str, Any] = {
         "round": ctx.attempt,

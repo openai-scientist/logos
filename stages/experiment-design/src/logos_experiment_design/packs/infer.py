@@ -2,11 +2,12 @@
 
 from typing import Literal
 
+from logos_engine import OpenAIClient
+
 from logos_experiment_design.agents.structured import structured_call
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import AgentOutput, Record
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.runtime.llm import LLMClient
 
 RESEARCH_TYPES = ("comparative_benchmark", "controlled_experiment", "ablation")
 
@@ -16,7 +17,7 @@ class Inference(Record):
 
 
 def infer_research_type(
-    store: RunStore, llm: LLMClient, cfg: RunConfig, brief: AgentOutput
+    store: RunStore, llm: OpenAIClient, cfg: RunConfig, brief: AgentOutput
 ) -> str | None:
     profile = store.state.profile
     if profile is None or profile.research_type is not None:

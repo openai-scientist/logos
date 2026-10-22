@@ -31,6 +31,8 @@ class HypothesisSettings(BaseModel):
     #: Each perspective answers the others this many times, then a judge ranks them.
     debate_rounds: int = Field(1, ge=0)
     prompt_domain: Literal["ml", "hep", "biology", "se"] = "ml"
+    #: Dataset runs: most characters of the variable list shown to the model.
+    dataset_block_chars: int = Field(24_000, ge=2_000)
 
     # -- runtime
     #: Stage-level retries after the LLM retries are exhausted.
@@ -38,13 +40,6 @@ class HypothesisSettings(BaseModel):
     stage_retry_delay_sec: float = Field(30.0, ge=0.0)
     #: Parallel LLM calls inside a step.
     concurrency: int = Field(4, ge=1)
-
-    # -- LLM transport
-    llm_timeout_sec: float = Field(120.0, ge=1.0)
-    llm_max_retries: int = Field(6, ge=1)
-    llm_retry_base_delay_sec: float = Field(5.0, ge=0.0)
-    llm_temperature: float = Field(0.4, ge=0.0)
-    llm_max_tokens: int = Field(4096, ge=1)
 
     # -- literature
     literature_sources: list[Literal["openalex", "semantic_scholar", "arxiv"]] = Field(

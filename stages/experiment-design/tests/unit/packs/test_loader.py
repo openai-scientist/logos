@@ -14,15 +14,17 @@ def layer(root, name, text):
 
 def test_base_is_always_loaded(tmp_path):
     layer(tmp_path, "base", "min_baselines: 2\n")
+    layer(tmp_path, "benchmark", "{}")
     pack = load_pack(None, root=tmp_path)
-    assert pack.layers == ("base",)
+    assert pack.layers == ("base", "benchmark")
     assert pack.notes == ()
 
 
 def test_unknown_overlay_reports_fallback(tmp_path):
     layer(tmp_path, "base", "{}")
+    layer(tmp_path, "benchmark", "{}")
     pack = load_pack(Profile(domain="robotics"), root=tmp_path)
-    assert pack.layers == ("base",)
+    assert pack.layers == ("base", "benchmark")
     assert len(pack.notes) == 1 and "robotics" in pack.notes[0]
 
 
@@ -49,10 +51,11 @@ validators: [seed_policy, split_overlap]
 rubric: [{category: statistics, check: Updated}]
 """,
     )
+    layer(tmp_path, "benchmark", "{}")
     layer(tmp_path, "ablation", "role_addenda: {design: Ablation}\n")
     (tmp_path / "ablation" / "template.md").write_text("# Ablation\n", encoding="utf-8")
     pack = load_pack(Profile(domain="ml", research_type="ablation"), root=tmp_path)
-    assert pack.layers == ("base", "ml", "ablation")
+    assert pack.layers == ("base", "benchmark", "ml", "ablation")
     assert pack.min_baselines == 4
     assert pack.role_addenda["design"] == "General\n\nML\n\nAblation"
     assert pack.calculators == {"independent_pooled_t", "paired_t"}
@@ -70,4 +73,6 @@ def test_invalid_pack_is_workflow_error(tmp_path, text):
 
 def test_overlay_name_cannot_escape_pack_root(tmp_path):
     layer(tmp_path, "base", "{}")
-    assert load_pack(Profile(domain="../outside"), root=tmp_path).layers == ("base",)
+    layer(tmp_path, "benchmark", "{}")
+    pack = load_pack(Profile(domain="../outside"), root=tmp_path)
+    assert pack.layers == ("base", "benchmark")

@@ -32,11 +32,21 @@ SUPPORTED_FIELDS = frozenset(
         "data.same_name",
         "data.pii",
         "data.mask",
+        "spending.capped",
+        "spending.token_limit",
+        "spending.warn_at",
+        "spending.at_limit",
+        "notifications.review",
+        "notifications.finished",
+        "notifications.comments",
+        "notifications.members",
+        "notifications.budget",
+        "notifications.integrations",
     }
 )
 
 # File types the Platform can read. The form offers more; those cannot be saved yet.
-READABLE_FILE_TYPES = frozenset({"CSV", "Excel"})
+READABLE_FILE_TYPES = frozenset({"CSV", "Excel", "SPSS", "Stata"})
 
 # Free-text fields: the audit log records that they changed, never their values.
 PRIVATE_FIELDS = frozenset({"domains", "billing_email", "languages", "exclude", "fields"})
@@ -110,13 +120,20 @@ async def patch_section(
             "SETTING_UNSUPPORTED",
             "Organization-wide visibility is not available yet. Keep the project to members.",
         )
+    if section == "spending" and values.get("at_limit") == "pause":
+        raise APIError(
+            422,
+            "SETTING_UNSUPPORTED",
+            "Pausing runs at the limit is not available yet. Choose stop or notify.",
+        )
     if section == "data" and isinstance(values.get("types"), list):
         unreadable = sorted({str(t) for t in values["types"]} - READABLE_FILE_TYPES)
         if unreadable:
             raise APIError(
                 422,
                 "SETTING_UNSUPPORTED",
-                f"{', '.join(unreadable)} files can't be read yet. Allow CSV or Excel.",
+                f"{', '.join(unreadable)} files can't be read yet. "
+                "Allow CSV, Excel, SPSS or Stata.",
             )
 
     row = await _row(db, project_id)

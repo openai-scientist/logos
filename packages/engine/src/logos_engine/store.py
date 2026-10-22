@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from logos_contract import (
+    TERMINAL_PHASES,
     EventClass,
     EventEnvelope,
     FailureInfo,
@@ -116,10 +118,14 @@ class RunRecord(BaseModel):
     engine_run_id: str
     stage_run_id: str
     mode: InteractionMode
+    #: Fingerprint of the engine code that ran it; a rerun reuses steps only from the same code.
+    build: str | None = None
     phase: Phase = Phase.drafting
     step_key: str | None = None
     attempt: int = 1
     loops: dict[str, int] = Field(default_factory=dict)
+    provider_pauses: int = 0  # consecutive provider pauses on the current step
+    provider_step: str | None = None  # the step that paused; its completion resets the count
     pause_reason: PauseReason | None = None
     failure: FailureInfo | None = None
     open_gate: Gate | None = None
@@ -129,11 +135,18 @@ class RunRecord(BaseModel):
     pending_answer: GateAnswer | None = None
     pending_gate_key: str | None = None
     usage: dict[str, dict[str, int]] = Field(default_factory=dict)
+    #: Tokens this stage run may use under the run budget; None: ``request.token_budget``.
+    #: A resume with a raised budget sets it to the tokens already used plus the new budget.
+    token_limit: int | None = None
     uploaded: dict[str, str] = Field(default_factory=dict)  # "<name>@<sha>@<primary>" -> id
     versions: dict[str, int] = Field(default_factory=dict)  # schema id -> last version
     incomplete: bool = False  # a limit ended the run early (R1)
     gaps: list[str] = Field(default_factory=list)
     inputs_fetched: bool = False
+    #: A revision run adopted steps of its prior run; a restart rebuilds ``ctx.revision`` from it.
+    revision_reused: bool = False
+    #: The step keys in order when the run was made; a run that reads this one opens it with them.
+    step_keys: list[str] | None = None
     created_at: datetime = Field(default_factory=now)
 
 
@@ -145,7 +158,7 @@ class RunStore:
         self._subscribers: list[Callable[[EventEnvelope], None]] = []
         self.request = RunCreateRequest.model_validate_json((path / "request.json").read_bytes())
         self.record = RunRecord.model_validate_json((path / "run.json").read_bytes())
-        self._last_seq = self._scan_last_seq()
+        self._last_seq: int | None = None  # read from the event log on first use
 
     # -- creation -----------------------------------------------------------------------
 
@@ -162,6 +175,7 @@ class RunStore:
         for role in ("stage", "review"):
             wire["models"][role]["api_key"] = None  # keys live in memory only
         wire["integrations"] = {}
+        record = record.model_copy(update={"step_keys": list(step_keys)})
         write_atomic(path / "request.json", json.dumps(wire).encode())
         write_atomic(path / "run.json", record.model_dump_json().encode())
         return cls(path, step_keys)
@@ -236,7 +250,8 @@ class RunStore:
             return None
 
     def archive(self, step_keys: Sequence[str], attempt: int) -> None:
-        """Copy the steps to attempts/<attempt>/ and drop their manifests so they rerun."""
+        """Copy the steps to attempts/<attempt>/ and drop their manifests, stored questions and
+        saved agent messages so they rerun."""
         for key in step_keys:
             source = self.step_dir(key)
             if source.is_dir():
@@ -244,6 +259,23 @@ class RunStore:
                 shutil.copytree(source, target, dirs_exist_ok=True)
             with suppress(FileNotFoundError):
                 (source / "manifest.json").unlink()
+            for stale in [source / "asked.json", *source.glob("agent-*.json")]:
+                stale.unlink(missing_ok=True)
+
+    def adopt_finished_steps(self, prior: RunStore, *, stop_at: str | None = None) -> list[str]:
+        """Copy the leading steps of ``prior`` that are valid there; stop at the first that is not,
+        or before ``stop_at``.
+
+        A step's stored questions and saved agent messages stay behind, so a step that failed
+        starts clean. Returns the copied step keys."""
+        copied: list[str] = []
+        skip = shutil.ignore_patterns("asked.json", "agent-*.json", ".tmp-*")
+        for key in self.step_keys:
+            if key == stop_at or key not in prior.step_keys or prior.valid(key) is None:
+                break
+            shutil.copytree(prior.step_dir(key), self.step_dir(key), ignore=skip)
+            copied.append(key)
+        return copied
 
     def find_output(self, name: str) -> tuple[str, bytes] | None:
         """The latest valid step output called ``name``: (step key, content)."""
@@ -257,11 +289,11 @@ class RunStore:
 
     @property
     def last_seq(self) -> int:
-        return self._last_seq
-
-    def _scan_last_seq(self) -> int:
-        events = self.events(0, 10**9)
-        return events[-1].source_seq if events else 0
+        with self._lock:
+            if self._last_seq is None:
+                events = self.events(0, 10**9)
+                self._last_seq = events[-1].source_seq if events else 0
+            return self._last_seq
 
     def append_event(
         self,
@@ -277,7 +309,7 @@ class RunStore:
     ) -> EventEnvelope:
         with self._lock:
             event = EventEnvelope(
-                source_seq=self._last_seq + 1,
+                source_seq=self.last_seq + 1,
                 type=type,
                 event_class=klass,
                 phase=phase,
@@ -362,3 +394,31 @@ class RunStore:
             if closed is not None:
                 state["closed"] = closed
             write_atomic(self.path / "delivery.json", json.dumps(state).encode())
+
+
+_RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def open_prior(
+    store: RunStore, *, on_unfinished: Callable[[str], None] | None = None
+) -> RunStore | None:
+    """The run named by ``store.request.inputs.prior_engine_run_id``, opened read-only with the
+    step list it recorded itself. None when there is no such run, it cannot be read, it recorded
+    no step list, or it has not finished (``on_unfinished`` hears the run id of that last case).
+    Never raises: a step must not fail because its prior run is damaged."""
+    prior_id = store.request.inputs.prior_engine_run_id
+    if not prior_id or not _RUN_ID.match(prior_id) or prior_id == store.record.engine_run_id:
+        return None
+    path = store.path.parent / prior_id
+    try:
+        record = RunRecord.model_validate_json((path / "run.json").read_bytes())
+        if record.step_keys is None:
+            return None
+        prior = RunStore(path, record.step_keys)
+    except (OSError, ValueError):
+        return None
+    if prior.record.phase not in TERMINAL_PHASES:
+        if on_unfinished is not None:
+            on_unfinished(prior_id)
+        return None
+    return prior

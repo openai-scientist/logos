@@ -4,7 +4,10 @@ One uv workspace, one lockfile (`uv.lock`). Python >= 3.12. Commit only when ask
 (remote `origin` = openai-scientist/logos; `main` is the default branch). Never rewrite history.
 
 The design in force is `E:\Working\capstone\docs\superpowers\specs\2026-10-19-monorepo-architecture-design.md`.
-The main path is Platform → `hypothesis` → `experiment_design`, for ML and SE research. One name per
+Two pipelines: `default` = Platform → `hypothesis` → `experiment_design` (objective first; ML/SE
+benchmark research, paused while the dataset branch is built), and `dataset_first` = `dataset` →
+`hypothesis` → `experiment_design` (a researcher's table; experiment_design writes a statistical
+analysis plan, data role `analysis`; spec §18). One name per
 component: directory, distribution, import, `engine_key` = `stage_key`, schema and event prefix and
 env prefix agree (spec §9.6).
 Logos v1 (observational statistics, harness, science, objective/discovery split) is parked on tag
@@ -14,7 +17,8 @@ Logos v1 (observational statistics, harness, science, objective/discovery split)
 
 ```
 packages/   shared libraries, no service: contract (logos_contract), engine (logos_engine)
-stages/     one HTTP engine per stage: hypothesis (logos_hypothesis), experiment-design (logos_experiment_design)
+stages/     one HTTP engine per stage: dataset (logos_dataset), hypothesis (logos_hypothesis),
+            experiment-design (logos_experiment_design)
 services/   management (the Platform), oversight (logos_oversight: the AI PI; its Critic is off by default)
 deploy/     docker-compose.dev.yml (build context: repo root)
 eval/       logos_eval: scored benches (hypothesis cases; `python -m logos_eval.flaws`, seeded-flaw
@@ -28,6 +32,7 @@ Each project keeps its own `AGENTS.md`/`README.md` and test layout.
 
 | Directory | Distribution | Import | Env prefix |
 |---|---|---|---|
+| `stages/dataset` | `logos-dataset` | `logos_dataset` | `DATASET_` |
 | `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` |
 | `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` |
 | `services/oversight` | `logos-oversight` | `logos_oversight` | `OVERSIGHT_` |
@@ -36,12 +41,12 @@ Each project keeps its own `AGENTS.md`/`README.md` and test layout.
 
 ## Responsibilities
 
-- The Platform owns run state, gates and decisions, budget in USD, model keys (BYOK) and every
+- The Platform owns run state, gates and decisions, the token budget, model keys (BYOK) and every
   researcher action. Engines have no CLI and no researcher surface of their own.
 - An engine owns the science of its stage: steps, prompts, packs, its own draft → review → revise loop.
 - The contract (`packages/contract`) owns wire models, routes, versions and artifact schemas between
-  stages. Wire names (`stage_key`, `engine_key`, schema ids, routes) are fixed by contract 2.0.0;
-  changing one needs a major version.
+  stages. Wire names (`stage_key`, `engine_key`, schema ids, routes) were fixed by contract 2.0.0
+  (the current version is `logos_contract.base.CONTRACT_VERSION`); changing one needs a major version.
 - Share code only when at least two live copies exist; align behaviour first, then extract.
 
 ## Import rules (`.importlinter`, checked by `task lint-imports`)
@@ -61,7 +66,7 @@ Each project keeps its own `AGENTS.md`/`README.md` and test layout.
 | `task test P=<project> -- -k name` | fast lane (not `slow`, `db`, `live`) while iterating |
 | `task test:all P=<project>` | every test of one project except `live`; run before a merge |
 
-Projects: `management`, `logos-oversight`, `logos-hypothesis`, `logos-experiment-design`,
+Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`, `logos-experiment-design`,
 `logos-contract`, `logos-engine`. CI (`.github/workflows/ci.yml`) runs the same checks.
 
 ## Hard rules

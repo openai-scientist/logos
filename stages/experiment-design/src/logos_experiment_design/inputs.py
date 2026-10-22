@@ -21,6 +21,8 @@ from logos_contract.review import ReviewFindings
 from logos_engine import RunContext, StepError
 from pydantic import ValidationError
 
+from logos_experiment_design.data_card import brief_text
+
 VALIDATION_ERROR = "VALIDATION_ERROR"
 _SKIPPED_FIELDS = {"id", "statement", "quantities"}
 _LOGGER = logging.getLogger(__name__)
@@ -197,6 +199,16 @@ def _selected(ctx: RunContext) -> tuple[list[Hypothesis], str]:
     return [h for h in document.hypotheses if h.id in set(chosen)], item.ref.artifact_id
 
 
+def selected_hypotheses(ctx: RunContext) -> list[dict]:
+    """The chosen hypotheses as plain dicts, extra fields such as ``variables`` included."""
+    return [h.model_dump() for h in _selected(ctx)[0]]
+
+
+def selected_ids(ctx: RunContext) -> list[str]:
+    """The ids of the chosen hypotheses."""
+    return [h.id for h in _selected(ctx)[0]]
+
+
 def quantity_values(ctx: RunContext) -> list[str]:
     """Values of the chosen hypotheses' typed quantities, every provenance."""
     return [q.value for h in _selected(ctx)[0] for q in h.quantities]
@@ -211,7 +223,11 @@ def write_hypotheses(ctx: RunContext, workdir: Path) -> Path:
     issues = _known_issues(ctx, {h["id"] for h in kept}, artifact_id)
     path = workdir / "hypotheses.md"
     path.write_text(
-        _render(kept, cards, issues) + _brief(ctx) + _send_back_note(ctx) + _previous_plan(ctx),
+        _render(kept, cards, issues)
+        + brief_text(ctx)
+        + _brief(ctx)
+        + _send_back_note(ctx)
+        + _previous_plan(ctx),
         encoding="utf-8",
     )
     return path

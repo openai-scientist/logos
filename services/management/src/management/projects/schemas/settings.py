@@ -5,6 +5,7 @@ own strings, so the web app can send its form state unchanged. Options and defau
 from `ai-research-platform-fe/src/app/(main)/projects/[projectId]/_components/`:
 `settings-section.tsx` (general), `settings-extra.tsx` (access, models, literature, review,
 data) and `settings-system.tsx` (runs, spending). Keep the lists here in step with them.
+`notifications` is a Platform section with no web app form yet.
 """
 
 import re
@@ -21,7 +22,7 @@ NamedModel = Literal[
     "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-5", "gemini-2-5-pro"
 ]
 Model = Literal["default"] | NamedModel
-FileType = Literal["CSV", "Excel", "Parquet", "JSON"]
+FileType = Literal["CSV", "Excel", "SPSS", "Stata", "Parquet", "JSON"]
 Count = Literal["1", "2", "3", "5"]
 Tags = Annotated[list[Annotated[str, Field(min_length=1, max_length=120)]], Field(max_length=50)]
 
@@ -83,7 +84,7 @@ class AccessSettings(_Section):
 
 class RunsSettings(_Section):
     mode: Literal["light", "auto"] = "light"
-    budget: Annotated[str, AfterValidator(lambda v: _decimal_text(v, maximum=Decimal(20)))] = "5"
+    token_budget: int = Field(4_000_000, strict=True, gt=0, le=20_000_000)
     fields: Tags = []
     starters: Literal["researchers", "managers"] = "researchers"
     concurrent: Count = "2"
@@ -140,10 +141,12 @@ class ReviewSettings(_Section):
 class DataSettings(_Section):
     pinning: Literal["latest", "pinned"] = "latest"
     same_name: Literal["version", "copy"] = "version"
-    # Both file types the Platform reads, so a project that never saved this keeps accepting them.
+    # Every file type the Platform reads, so a project that never saved this keeps accepting them.
     types: Annotated[list[FileType], Field(min_length=1), AfterValidator(_unique)] = [
         "CSV",
         "Excel",
+        "SPSS",
+        "Stata",
     ]
     pii: bool = True
     mask: bool = True
@@ -164,10 +167,26 @@ def _billing_email(value: str) -> str:
 
 class SpendingSettings(_Section):
     capped: bool = False
-    limit: Annotated[str, AfterValidator(_decimal_text)] = "100"
+    # Tokens all of the project's runs may use in one month (input and output).
+    token_limit: int = Field(40_000_000, strict=True, gt=0, le=1_000_000_000)
     warn_at: Literal["50", "75", "80", "90"] = "80"
     at_limit: Literal["stop", "pause", "notify"] = "stop"
     billing_email: Annotated[str, Field(max_length=320), AfterValidator(_billing_email)] = ""
+
+
+class NotificationSettings(_Section):
+    """Project Manager's email switch per notice group, for every member of the project.
+
+    Keys match the notice groups of members' preferences. All off until turned on; only
+    notices raised while a group is on are emailed. In-app notices are unaffected.
+    """
+
+    review: bool = False
+    finished: bool = False
+    comments: bool = False
+    members: bool = False
+    budget: bool = False
+    integrations: bool = False
 
 
 SECTIONS: dict[str, type[_Section]] = {
@@ -179,10 +198,19 @@ SECTIONS: dict[str, type[_Section]] = {
     "review": ReviewSettings,
     "data": DataSettings,
     "spending": SpendingSettings,
+    "notifications": NotificationSettings,
 }
 
 SettingsSection = Literal[
-    "general", "access", "runs", "models", "literature", "review", "data", "spending"
+    "general",
+    "access",
+    "runs",
+    "models",
+    "literature",
+    "review",
+    "data",
+    "spending",
+    "notifications",
 ]
 
 

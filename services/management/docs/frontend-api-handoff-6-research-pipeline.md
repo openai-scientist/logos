@@ -48,11 +48,11 @@ string. Timestamps use ISO 8601. Unknown additional response fields can be ignor
 Start example:
 
 ```json
-{"topic":"Compare sparse and dense retrieval on a public ML benchmark","domains":["ml"],"interaction_mode":"light","budget_usd":"10.00"}
+{"topic":"Compare sparse and dense retrieval on a public ML benchmark","domains":["ml"],"interaction_mode":"light","token_budget":6000000}
 ```
 
 `topic` is 12–2000 characters; `domains` must contain at least one nonempty value,
-with at most six values. `budget_usd` is optional and uses the server default.
+with at most six values. `token_budget` (tokens, input + output) is optional and uses the server default. A run item carries `token_budget` and `tokens_used`.
 `interaction_mode` accepts `light` (the researcher decides at the key gates) and
 `auto` (no gate stops the run). With configured engines it overrides the legacy
 `review_mode`; otherwise `review_mode` retains the legacy behavior. When omitted,
@@ -64,7 +64,7 @@ RunItem retains the previous fields and adds `pipeline_key`, `iteration`,
 `interaction_mode`, `current_stage`. A current stage has this shape:
 
 ```json
-{"stage_run_id":"stage-uuid","stage_key":"hypothesis","engine_key":"hypothesis","status":"RUNNING","phase":"drafting","step_key":"literature_screen","waiting_input":true,"open_gate":{},"cost_usd":"0.0420"}
+{"stage_run_id":"stage-uuid","stage_key":"hypothesis","engine_key":"hypothesis","status":"RUNNING","phase":"drafting","step_key":"literature_screen","waiting_input":true,"open_gate":{},"tokens_used":42000}
 ```
 
 `open_gate` is the Gate object below or null. StageItem from the stages route also
@@ -209,7 +209,7 @@ writes need the same role as accept (Project Manager or Researcher).
 |---|---|---|
 | GET | `/pi` | `enabled`, `charter`, `charter_status`, `authority` per kind, `stage_outcome_authority` per stage, open consultations. |
 | GET | `/pi/notebook` | The lab notebook: `decision`, `lesson`, `risk`, `observation`, `question`, `directive`, `override`, `brief` entries (`actor` is `pi` or `user`). |
-| GET | `/pi/consultations` | Every consultation: `kind`, `authority`, `status`, `result` (decision, rationale, confidence, escalate, handoff, brief), `trace` (steps the PI took: `{actor, tool, summary}`), `failure`, `cost_usd`. |
+| GET | `/pi/consultations` | Every consultation: `kind`, `authority`, `status`, `result` (decision, rationale, confidence, escalate, handoff, brief), `trace` (steps the PI took: `{actor, tool, summary}`), `failure`, `tokens_used`. |
 | POST | `/pi/consultations/{id}/endorse` | Use the PI recommendation as your decision. Body `{reason?}`. 409 `CONSULTATION_STALE` when the situation changed. |
 | POST | `/pi/consultations/{id}/retry` | Ask again after `failed` or `stale`. Makes a new consultation with a new id; the old one stays. |
 | PUT | `/pi/charter` | Write or approve the charter. Body `{charter, reason?}`. After a stage completed, the new version has `post_hoc: true`. |
@@ -246,7 +246,7 @@ These existing S1 routes require Platform Admin; writes also require CSRF.
 | DELETE | `/api/v1/admin/integrations/{name}` | Deletes that integration. |
 
 Model input: `provider` (`openai_compatible`), `model`, optional
-`base_url`, `api_key`, `extra`, `input_usd_per_mtok`, `output_usd_per_mtok`.
+`base_url`, `api_key`, `extra`.
 The review model must differ from the stage model by `(provider,model)`, otherwise
 422 `REVIEW_MODEL_SAME_AS_STAGE`. A blank or omitted key preserves the saved key.
 Responses include `has_api_key` and configuration metadata, never the saved key.

@@ -10,15 +10,16 @@ from logos_contract import (
     Obligation,
 )
 
-from logos_oversight.agent import AgentLimit, Outcome, run_agent
+from logos_oversight.agent import AgentLimit, run_consultation_agent
 from logos_oversight.critic import run_critic
 from logos_oversight.guards import Draft, directive_entries, selectable
 from logos_oversight.llm import ChatLLM, LLMError
 from logos_oversight.request_rules import allowed_for
-from logos_oversight.tools import Session, pi_tools
+from logos_oversight.tools import Session, decide_summary, pi_finish, pi_tools
 from logos_oversight.workspace import ArtifactError
 
 PI_MAX_STEPS = 24
+#: What the lead or the critic loop may use at most; the job budget may be smaller.
 TOKEN_CAP = 600_000
 
 AUTHORITY_TEXT = {
@@ -99,8 +100,8 @@ def briefing(
         )
     b = s.budget
     out.append(
-        f"Budget: spent {b.spent_usd} of {b.limit_usd} USD"
-        + (" (some costs unknown)" if b.cost_unknown else "")
+        f"Budget: spent {b.spent_tokens:,} of {b.limit_tokens:,} tokens. "
+        f"This consultation may use at most {req.token_budget:,} tokens."
     )
     out += ["", f"# Decision to make: {req.kind}"]
     if s.failure is not None:
@@ -215,20 +216,20 @@ async def deliberate(
     if req.kind == "stage_review":
         return await _review(req, session, critic, start)
 
-    outcome = Outcome()
     try:
-        draft: Draft = await run_agent(
+        draft: Draft = await run_consultation_agent(
             lead,
             system=pi_system(req.kind),
             user=start,
-            tools=pi_tools(session, outcome),
-            outcome=outcome,
+            tools=pi_tools(session),
+            finish=pi_finish(session),
+            finish_name="decide",
+            finish_summary=decide_summary,
             actor="pi",
             trace=session.trace,
             meter=session.meter,
             max_steps=PI_MAX_STEPS,
             token_cap=TOKEN_CAP,
-            terminal="decide",
         )
     except AgentLimit as exc:
         raise DeliberationError(exc.code, str(exc)) from exc

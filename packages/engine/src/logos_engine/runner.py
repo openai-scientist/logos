@@ -17,19 +17,23 @@ from typing import Any
 from logos_contract import (
     TERMINAL_PHASES,
     ArtifactMeta,
+    EventClass,
     FailureInfo,
     Gate,
+    GateAnswer,
     GateKind,
     GateOption,
     ModelRole,
     PauseReason,
     Phase,
-    RunCost,
     RunPublished,
+    RunUsage,
     TokenUsage,
 )
 
+from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
+    AskOption,
     ClientFactory,
     InputFile,
     Limits,
@@ -42,12 +46,44 @@ from .context import (
     StepError,
     UsageMeter,
 )
+from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
 from .redact import scrub
 from .spec import EngineSpec, GateSpec, Step, StepResult
 from .store import RunStore, StepManifest, now, sha256, write_atomic
 
 logger = logging.getLogger("logos_engine.runner")
+
+# Waits before each provider pause, seconds. The Platform resumes an interrupted run at once, so
+# the engine waits first: about 25 minutes plus the client's retries ride out a long outage (an
+# `ag/` backend once returned 503 for 30+ minutes). The pause after the last wait fails the run.
+PROVIDER_WAITS: tuple[float, ...] = (30, 60, 120, 240, 480, 600)
+ASK_GATE_KEY = "ask_user"  # the question gate a step opens with ``ctx.ask``
+USAGE_REPORT_TOKENS = 10_000  # a run.cost event at least this often within a step
+MAX_PROVIDER_PAUSES = len(PROVIDER_WAITS) + 1  # consecutive provider pauses before the run fails
+
+
+def _budget_cause(exc: BaseException) -> BudgetExhausted | StageCapReached | None:
+    """The budget error that is ``exc`` or sits in its cause/context chain."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, BudgetExhausted | StageCapReached):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def _provider_cause(exc: BaseException) -> ServiceUnavailable | None:
+    """The ServiceUnavailable (a model provider or another outside service) that is ``exc`` or
+    sits in its cause/context chain."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, ServiceUnavailable):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
 
 
 # -- phase changes, shared with the runtime when no runner is alive -------------------------
@@ -103,8 +139,17 @@ class Runner:
         self.wake = wake
         request = store.request
         settings = spec.parse_settings(request.settings)
-        self.token_cap: int = settings.llm_token_cap
         self.usage = UsageMeter(store.record.usage)
+        # The stage root: the smaller of the stage cap and the run's tokens for this stage run.
+        # Tokens the stage already spent (a resume) count once, from the persisted usage.
+        run_tokens = store.record.token_limit or request.token_budget
+        self.budget = TokenBudget.stage_root(settings.stage_max_tokens, run_tokens)
+        self.budget.charge(self.usage.total)
+        # Report usage every USAGE_REPORT_TOKENS too, not only at step ends: the Platform pauses
+        # the run when its total (stages and PI together) passes the run budget.
+        self._reported = self.usage.total
+        self.usage.on_add = self._report_usage
+        self.usage.budget = self.budget
         self._inputs_dir = store.path / "inputs"
         inputs = [
             InputFile(ref, self._inputs_dir / _file_name(ref.artifact_id))
@@ -122,14 +167,12 @@ class Runner:
             client_factory=client_factory,
             control=control,
             usage=self.usage,
+            budget=self.budget,
             settings=settings,
-            limits=Limits(
-                llm_token_cap=self.token_cap,
-                max_auto_revisions=request.review_policy.max_auto_revisions,
-                budget_usd=request.budget_usd,
-            ),
+            limits=Limits(max_auto_revisions=request.review_policy.max_auto_revisions),
             inputs=inputs,
             history=history,
+            max_loops=dict(spec.max_loops),
         )
 
     # -- entry --------------------------------------------------------------------------
@@ -141,6 +184,9 @@ class Runner:
         except RunPaused as exc:
             self._flush_usage()
             set_phase(self.store, Phase.paused, exc.reason)
+        except BudgetExhausted:
+            self._flush_usage()
+            set_phase(self.store, Phase.paused, PauseReason.budget)
         except RunCancelled:
             self._end(Phase.cancelled)
         except asyncio.CancelledError:
@@ -148,6 +194,8 @@ class Runner:
                 self._end(Phase.cancelled)
                 return
             raise  # the process is stopping: leave the run as it is, recovery handles it
+        except ServiceUnavailable as exc:
+            await self._provider_pause(exc)
         except PlatformClosed:
             self._end(Phase.cancelled)
         except PlatformError as exc:
@@ -157,6 +205,84 @@ class Runner:
         except Exception as exc:  # noqa: BLE001 - the run must end in a recorded phase
             logger.exception("run %s crashed", self.store.record.engine_run_id)
             self._end(Phase.failed, "ENGINE_ERROR", f"{type(exc).__name__}: {exc}")
+
+    async def _provider_pause(self, exc: ServiceUnavailable) -> None:
+        """The provider stayed down past the client's retries: pause so the Platform resumes the
+        run, or fail it after MAX_PROVIDER_PAUSES in a row on this step."""
+        store = self.store
+        pauses = store.record.provider_pauses + 1
+        if pauses >= MAX_PROVIDER_PAUSES:
+            store.update(provider_pauses=pauses)
+            self._end(
+                Phase.failed,
+                "PROVIDER_UNAVAILABLE",
+                f"a service was unavailable {pauses} times in a row: {exc}",
+            )
+            return
+        self._flush_usage()
+        step_key = store.record.step_key
+        rerun_from = getattr(exc, "rerun_from", None)
+        if rerun_from and not self._rerun_target_ok(rerun_from, step_key):
+            logger.warning(
+                "ignoring rerun_from=%r: not a step at or before %r", rerun_from, step_key
+            )
+            rerun_from = None
+        # An earlier step that fails while it reruns for a later one keeps the later one as the
+        # step whose completion resets the counter.
+        paused_step = store.record.provider_step
+        if (
+            pauses > 1
+            and paused_step
+            and step_key
+            and self.spec.index(paused_step) > self.spec.index(step_key)
+        ):
+            step_key_for_reset = paused_step
+        else:
+            step_key_for_reset = step_key
+        store.update(provider_pauses=pauses, provider_step=step_key_for_reset)
+        if rerun_from and step_key:
+            steps = self.spec.steps[self.spec.index(rerun_from) : self.spec.index(step_key) + 1]
+            record = store.record
+            store.archive([s.key for s in steps], record.attempt)
+            store.update(attempt=record.attempt + 1)  # the next pause archives apart
+        store.append_event(
+            f"{self.spec.engine_key}.provider_unavailable",
+            klass=EventClass.activity,
+            payload={"step": step_key, "pauses": pauses, "rerun_from": rerun_from},
+            phase=store.record.phase,
+            step_key=step_key,
+            actor=self.spec.engine_key,
+            summary=f"Service unavailable ({scrub(str(exc))[:120]}); waiting "
+            f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f} s, then the run resumes "
+            f"({pauses}/{MAX_PROVIDER_PAUSES})",
+        )
+        if not await self._wait(PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]):
+            return
+        set_phase(store, Phase.paused, PauseReason.interrupted)
+
+    def _rerun_target_ok(self, rerun_from: str, step_key: str | None) -> bool:
+        try:
+            return step_key is not None and self.spec.index(rerun_from) <= self.spec.index(step_key)
+        except (KeyError, ValueError):
+            return False
+
+    async def _wait(self, seconds: float) -> bool:
+        """Sleep, checking for a pause or cancel each second. False when one came (handled)."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + seconds
+        while True:
+            try:
+                self.control.check()
+            except RunPaused as exc:
+                set_phase(self.store, Phase.paused, exc.reason)
+                return False
+            except RunCancelled:
+                self._end(Phase.cancelled)
+                return False
+            left = end - loop.time()
+            if left <= 0:
+                return True
+            await asyncio.sleep(min(1.0, left))
 
     def _end(self, phase: Phase, code: str | None = None, message: str = "") -> None:
         self._flush_usage()
@@ -169,18 +295,25 @@ class Runner:
         store, spec = self.store, self.spec
         self.control.check()
         self.ctx.bind_uploader(self._upload_for_step, asyncio.get_running_loop())
+        self.ctx.bind_asker(self._ask, self._close_ask)
         await self._fetch_inputs()
         key: str | None = spec.steps[0].key
         while key is not None:
             self.control.check()
             step = spec.step(key)
             manifest = store.valid(key)
-            if manifest is None:
-                if self.token_cap and self.usage.total >= self.token_cap:
-                    self._limit(f"token cap {self.token_cap} reached before step {key}")
-                    break
-                manifest = await self._run_step(step)
-            override = await self._gates(step, manifest)
+            where = "before"
+            try:
+                if manifest is None:
+                    self.budget.ensure_open()
+                    where = "during"
+                    manifest = await self._run_step(step)
+                where = "in a gate after"
+                override = await self._gates(step, manifest)
+            except StageCapReached:
+                self._flush_usage()
+                self._limit(f"token cap {self.budget.limit} reached {where} step {key}")
+                break
             key = self._advance(step, manifest, override)
         await self._publish()
 
@@ -246,6 +379,16 @@ class Runner:
             except RunInterrupted:
                 raise
             except Exception as exc:  # noqa: BLE001 - reported as the step's failure
+                spent = _budget_cause(exc)
+                if spent is not None:
+                    if spent is exc:
+                        raise
+                    raise spent from exc
+                unavailable = _provider_cause(exc)
+                if unavailable is not None:
+                    if unavailable is exc:
+                        raise
+                    raise unavailable from exc
                 if step.retryable and attempt == 1:
                     logger.warning("step %s failed once, retrying: %s", step.key, scrub(str(exc)))
                     ctx.emit(
@@ -280,6 +423,8 @@ class Runner:
         )
         self._flush_usage()
         store.write_manifest(manifest)
+        if store.record.provider_pauses and store.record.provider_step in (None, step.key):
+            store.update(provider_pauses=0, provider_step=None)
         self._add_gaps(result.gaps)
         return manifest
 
@@ -290,17 +435,22 @@ class Runner:
         result = await asyncio.to_thread(fn, *args)
         return await result if inspect.isawaitable(result) else result
 
+    def _report_usage(self) -> None:
+        if self.usage.total - self._reported >= USAGE_REPORT_TOKENS:
+            self._reported = self.usage.total
+            self._flush_usage()
+
     def _flush_usage(self) -> None:
-        """Persist token counts and tell the Platform (it computes the USD)."""
+        """Persist token counts and tell the Platform."""
         snapshot = self.usage.snapshot()
         if snapshot == self.store.record.usage or self.store.record.phase in TERMINAL_PHASES:
             return
         self.store.update(usage=snapshot)
-        cost = RunCost(
+        usage = RunUsage(
             usage={ModelRole(role): TokenUsage(**counts) for role, counts in snapshot.items()}
         )
         self.store.append_event(
-            "run.cost", payload=cost.model_dump(mode="json"), phase=self.store.record.phase
+            "run.cost", payload=usage.model_dump(mode="json"), phase=self.store.record.phase
         )
 
     # -- gates --------------------------------------------------------------------------
@@ -401,6 +551,50 @@ class Runner:
             if record.pending_answer is not None and record.pending_gate_key == gate_key:
                 return record.pending_answer
             await self.wake.wait()
+
+    async def _ask(self, prompt: str, options: list[AskOption], default: str) -> GateAnswer:
+        """``ctx.ask`` in light mode: a question gate inside the running step. A gate that stayed
+        open across a pause or a restart, or an answer that came meanwhile, is used as it is."""
+        store = self.store
+        record = store.record
+        if record.pending_answer is None or record.pending_gate_key != ASK_GATE_KEY:
+            gate = record.open_gate
+            if gate is not None and record.open_gate_key == ASK_GATE_KEY and gate.prompt == prompt:
+                set_phase(store, Phase.awaiting_researcher)
+            else:
+                self._open_ask_gate(prompt, options, default)
+        return await self._await_answer(ASK_GATE_KEY)
+
+    def _open_ask_gate(self, prompt: str, options: list[AskOption], default: str) -> None:
+        store = self.store
+        step = self.spec.step(self.ctx.step_key)
+        seq = store.record.gate_seq + 1
+        model = Gate(
+            gate_id=f"{ASK_GATE_KEY}-{seq}",
+            kind=GateKind.question,
+            step_key=step.key,
+            prompt=prompt,
+            options=[GateOption(option_id=o.id, label=o.label) for o in options],
+            default_option_id=default,
+            opened_at=now(),
+        )
+        store.update(
+            open_gate=model, open_gate_key=ASK_GATE_KEY, gate_seq=seq, gate_phase=step.phase
+        )
+        set_phase(store, Phase.awaiting_researcher)
+        store.append_event(
+            "run.gate_opened",
+            payload=model.model_dump(mode="json"),
+            phase=Phase.awaiting_researcher,
+            step_key=step.key,
+        )
+
+    def _close_ask(self) -> None:
+        """The answer is stored: drop it and go back to the phase of the step."""
+        store = self.store
+        phase = store.record.gate_phase or self.spec.step(self.ctx.step_key).phase
+        store.update(pending_answer=None, pending_gate_key=None, open_gate=None, open_gate_key=None)
+        set_phase(store, phase)
 
     # -- inputs and artifacts -----------------------------------------------------------
 

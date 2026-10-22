@@ -4,7 +4,6 @@ Infrastructure (database URL, keys, URLs, ports) stays in the environment: `core
 """
 
 import logging
-from decimal import Decimal
 from typing import Any, Self
 
 from jsonschema import Draft202012Validator
@@ -25,10 +24,9 @@ class PlatformSettings(BaseModel):
     pi_critic_enabled: bool = False
     max_auto_revisions: int = Field(2, ge=0)
     max_iterations: int = Field(3, ge=1)
-    run_default_budget_usd: Decimal = Field(Decimal("5"), gt=0)
-    run_max_budget_usd: Decimal = Field(Decimal("20"), gt=0)
-    # Off: runs never stop on USD cost, and engines get a nominal cap of 100x the maximum budget.
-    run_budget_enforced: bool = False
+    # Tokens (input + output) a run may spend: the default for a new run and the most it may have.
+    run_default_token_budget: int = Field(4_000_000, gt=0)
+    run_max_token_budget: int = Field(20_000_000, gt=0)
     # Sent to the PI service with each consultation.
     oversight_llm_timeout_seconds: float = Field(180, gt=0)
     # Sent to OpenAlex as `mailto` by the PI literature search.
@@ -36,8 +34,8 @@ class PlatformSettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:
-        if self.run_default_budget_usd > self.run_max_budget_usd:
-            raise ValueError("run_default_budget_usd must not exceed run_max_budget_usd")
+        if self.run_default_token_budget > self.run_max_token_budget:
+            raise ValueError("run_default_token_budget must not exceed run_max_token_budget")
         return self
 
 
@@ -102,12 +100,25 @@ async def engine_overrides(db: AsyncSession, engine_key: str) -> dict[str, Any]:
     return dict(row.values) if row else {}
 
 
+def drop_stale_overrides(
+    engine_key: str, overrides: dict[str, Any], schema: dict[str, Any]
+) -> dict[str, Any]:
+    """The overrides the engine's schema still declares. A key a past release saved and the
+    engine no longer declares is dropped with a log line, so it cannot fail a run or show up."""
+    known = schema.get("properties", {})
+    stale = sorted(set(overrides) - set(known))
+    if stale:
+        logger.warning(
+            "dropping stale %s settings the engine no longer declares: %s", engine_key, stale
+        )
+    return {k: v for k, v in overrides.items() if k in known}
+
+
 async def effective_engine_settings(
     db: AsyncSession, engine_key: str, schema: dict[str, Any]
 ) -> dict[str, Any]:
     """Defaults of the engine's schema, then the admin's overrides on top.
 
     An override the engine no longer declares is dropped, so it cannot fail the run."""
-    known = schema.get("properties", {})
-    saved = {k: v for k, v in (await engine_overrides(db, engine_key)).items() if k in known}
+    saved = drop_stale_overrides(engine_key, await engine_overrides(db, engine_key), schema)
     return {**schema_defaults(schema), **saved}

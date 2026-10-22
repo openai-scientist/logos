@@ -164,3 +164,51 @@ def test_reviewer_major_needs_a_valid_ref_unless_it_is_an_integrity_defect(tmp_p
     output = run_specialist("skeptic", store, Scripted(turns), RunConfig(), {}, [])
     assert [f.kind for f in output.findings] == ["fix", "needs_evidence", "fix"]
     assert output.findings[0].evidence_refs == [ref]
+
+
+def test_a_submit_on_the_turn_that_passes_the_token_ceiling_is_kept(tmp_path):
+    """Live: the designer's plan arrived on the turn past the ceiling and the run had no plan."""
+    from tests.support.providers import Scripted
+
+    turns = [[("submit", {"markdown": "Plan"})]]
+    cfg = RunConfig(task_max_tokens=4)  # one scripted turn costs 5 tokens
+    output = run_specialist("design", store_for(tmp_path), Scripted(turns), cfg, {}, [])
+    assert output.markdown == "Plan"
+
+
+def test_a_turn_past_the_ceiling_without_a_submit_still_ends_the_task(tmp_path):
+    from tests.support.providers import Scripted
+
+    turns = [[("search", {"query": "x"})], [("submit", {"markdown": "Plan"})]]
+    cfg = RunConfig(task_max_tokens=4)
+    with pytest.raises(WorkflowError, match="budget"):
+        run_specialist("design", store_for(tmp_path), Scripted(turns), cfg, {"a": "x"}, [])
+
+
+def test_a_drafting_read_of_a_document_given_up_front_returns_no_second_copy(tmp_path):
+    from tests.support.providers import Scripted
+
+    workspace = {"card": "line one\nline two", "other": "o"}
+    turns = [
+        [("read", {"names": ["card"]}), ("read", {"name": "other"})],
+        [("submit", {"markdown": "Plan"})],
+    ]
+    provider = Scripted(turns)
+    run_specialist("design", store_for(tmp_path), provider, RunConfig(), workspace, ["card"])
+    results = [m for m in provider.inputs[1] if m.get("role") == "tool"]
+    assert "Full text is in required_documents" in results[0]["content"]
+    assert "line one" not in results[0]["content"] and '"o"' not in results[0]["content"]
+    assert "1: o" in results[1]["content"]
+
+
+def test_the_calculate_tool_lists_only_the_calculators_of_the_pack(tmp_path):
+    """Live: a designer guessed ``independent_means`` and the plan had no computed MDE."""
+    from logos_experiment_design.packs import load_pack
+    from tests.support.providers import Scripted
+
+    pack = load_pack(None, role="analysis")
+    provider = Scripted([[("submit", {"markdown": "Plan"})]])
+    run_specialist("design", store_for(tmp_path), provider, RunConfig(), {}, [], pack=pack)
+    (calculate,) = [t for t in provider.tools[0] if t["function"]["name"] == "calculate"]
+    enum = calculate["function"]["parameters"]["properties"]["calculator_id"]["enum"]
+    assert enum == sorted(pack.calculators) and "mde_two_groups" in enum

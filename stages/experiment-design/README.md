@@ -55,7 +55,7 @@ intent. Assumptions are listed in the primary artifact metadata and in `publicat
 ## Platform service
 
 `experiment-design-api` serves the research-engine HTTP contract from `logos_engine`. The Platform starts runs,
-answers gates, pauses, resumes and cancels them, and owns the USD budget and the model keys. Keys
+answers gates, pauses, resumes and cancels them, and owns the token budget and the model keys. Keys
 arrive in the run request (or the resume body) and live only in memory.
 
 ```
@@ -70,11 +70,11 @@ EXPERIMENT_DESIGN_SERVICE_KEY=<secret> uv run experiment-design-api
 
 Run settings are not environment variables. The Platform sends them with each run; an admin edits
 them with `/api/v1/admin/engines/experiment_design/settings`. They are the fields of
-`ExperimentDesignSettings` (`config.py`) and the engine's `llm_token_cap`:
+`ExperimentDesignSettings` (`config.py`) and the engine's `stage_max_tokens`:
 
 | Setting | Meaning |
 |---|---|
-| `llm_token_cap` | Safety cap of LLM tokens per run. Default `2000000`. |
+| `stage_max_tokens` | Safety cap of LLM tokens per run. Default `2000000`. |
 | `jev_max_calls` | JEV calls per run. Default `24`. |
 | `task_max_turns` | Turns per specialist. Default `12`. |
 | `task_max_tokens` | Tokens per specialist. Default `120000`. |

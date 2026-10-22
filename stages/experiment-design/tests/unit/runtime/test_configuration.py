@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from logos_engine import UsageMeter
+from logos_engine import TokenBudget, UsageMeter
 from logos_engine.runtime import Settings, SettingsError
 
 from logos_experiment_design.config import ExperimentDesignSettings, RunConfig
@@ -19,10 +19,10 @@ def test_defaults_match_run_config():
     assert settings.jev_model is None and settings.retry_base_delay == 2.0
 
 
-def test_engine_spec_merges_the_settings_with_the_token_cap():
+def test_engine_spec_merges_the_settings_with_the_stage_cap():
     spec = build_spec(Path("runs"))
-    parsed = spec.parse_settings({"jev_max_calls": 3, "llm_token_cap": 777})
-    assert (parsed.jev_max_calls, parsed.llm_token_cap) == (3, 777)
+    parsed = spec.parse_settings({"jev_max_calls": 3, "stage_max_tokens": 777})
+    assert (parsed.jev_max_calls, parsed.stage_max_tokens) == (3, 777)
     assert parsed.task_max_turns == 12 and parsed.task_max_tokens == 120_000
 
 
@@ -37,7 +37,7 @@ def test_env_settings_are_infra_only(monkeypatch, tmp_path):
     monkeypatch.setenv("EXPERIMENT_DESIGN_RUNS_ROOT", str(tmp_path))
     settings = Settings.from_env("experiment_design")
     assert settings.runs_root == tmp_path
-    assert not hasattr(settings, "llm_token_cap")
+    assert not hasattr(settings, "stage_max_tokens")
     monkeypatch.delenv("EXPERIMENT_DESIGN_SERVICE_KEY")
     with pytest.raises(SettingsError, match="EXPERIMENT_DESIGN_SERVICE_KEY"):
         Settings.from_env("experiment_design")
@@ -76,9 +76,9 @@ def test_run_config_takes_run_settings_and_the_engine_cap():
     ctx = SimpleNamespace(
         usage=usage,
         settings=ExperimentDesignSettings(jev_max_calls=3, task_max_turns=4, task_max_tokens=5000),
-        limits=SimpleNamespace(llm_token_cap=900),
+        budget=TokenBudget(900, name="stage"),
     )
     cfg = _run_config(ctx, max_refinements=1)
     assert (cfg.jev_max_calls, cfg.task_max_turns, cfg.task_max_tokens) == (3, 4, 5000)
     assert cfg.max_refinements == 1
-    assert cfg.budget.cap == 900 and cfg.budget.usage is usage
+    assert cfg.budget.limit == 900 and cfg.usage is usage

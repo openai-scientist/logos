@@ -1,0 +1,170 @@
+"""The data card: build it from the profile, split the rows once, and write it as Markdown."""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from logos_contract.artifacts import AccessRecord, DataCard, Split, Variable
+
+from logos_dataset.profiling import is_merged
+
+if TYPE_CHECKING:
+    from logos_dataset.reading import Loaded
+    from logos_dataset.settings import DatasetSettings
+
+SOURCE_MARKS = {"file": "ᶠ", "codebook": "ᶜᵇ", "code": "ᶜ", "llm": "ᵐ", "researcher": "ʳ"}
+LEGEND = "Source of an attribute: ᶠ data file, ᶜᵇ codebook, ᶜ rule in code, ᵐ model, ʳ researcher."
+_VALUES_SHOWN = 6
+SCALE_EXTREMES_CAVEAT = "min and max of scale variables are single values of one row each"
+_COLUMNS = "# | Name | Label | Type | Measure | Role | Values | Missing | Valid | Flags"
+
+
+def exploration_mask(n_rows: int, split: Split) -> np.ndarray:
+    """True for the exploration rows. The same seed and size give the same rows in any step."""
+    return np.random.default_rng(split.seed).random(n_rows) < split.exploration_fraction
+
+
+def make_split(sha256: str, n_rows: int, settings: DatasetSettings) -> Split:
+    seed = int(sha256[:8], 16)
+    draft = Split(
+        seed=seed,
+        exploration_fraction=settings.exploration_fraction,
+        n_exploration=0,
+        n_confirmation=0,
+    )
+    n_exploration = int(exploration_mask(n_rows, draft).sum())
+    return draft.model_copy(
+        update={"n_exploration": n_exploration, "n_confirmation": n_rows - n_exploration}
+    )
+
+
+def build_card(
+    loaded: Loaded,
+    variables: list[Variable],
+    settings: DatasetSettings,
+    params: dict[str, Any],
+    gaps: list[str],
+) -> DataCard:
+    """Validate the card with the contract model; raises ``ValidationError`` when it is wrong."""
+    dataset = params.get("dataset") or {}
+    source = loaded.source
+    if dataset.get("dataset_version_id"):
+        source = source.model_copy(update={"dataset_version_id": dataset["dataset_version_id"]})
+    n_rows = len(loaded.frame)
+    return DataCard(
+        title=dataset.get("name") or PurePosixPath(source.filename).stem,
+        description=dataset.get("description") or None,
+        n_rows=n_rows,
+        n_columns=len(variables),
+        min_cell=settings.min_cell,
+        source=source,
+        variables=variables,
+        access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
+        split=make_split(source.sha256, n_rows, settings),
+        caveats=[SCALE_EXTREMES_CAVEAT],
+        gaps=gaps,
+    )
+
+
+# -- Markdown ----------------------------------------------------------------------------
+
+
+def _cell(text: object) -> str:
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
+def _mark(source: str | None) -> str:
+    return SOURCE_MARKS.get(source or "", "")
+
+
+def _values_cell(v: Variable, min_cell: int) -> str:
+    shown = [x for x in v.values if not x.missing]
+    parts = []
+    for x in shown[:_VALUES_SHOWN]:
+        if is_merged(x.value):  # the merged entry has no count to show
+            parts.append(x.value)
+            continue
+        label = f" ({x.label})" if x.label else ""
+        count = f" {x.count}" if x.count is not None else f" <{min_cell}"
+        parts.append(f"{x.value}{label}{count}")
+    if len(shown) > _VALUES_SHOWN:
+        parts.append(f"+{len(shown) - _VALUES_SHOWN} more")
+    return ("; ".join(parts) + _mark(v.values_source)) if parts else ""
+
+
+def _missing_cell(v: Variable) -> str:
+    codes = ", ".join(v.missing_values)
+    text = f"{v.summary.n_missing}" + (f" ({codes}){_mark(v.missing_source)}" if codes else "")
+    return text
+
+
+def _number(value: float | None) -> str:
+    return "" if value is None else f"{value:.6g}"
+
+
+def render_markdown(card: DataCard) -> str:
+    """The card as text a researcher reads. Aggregates only; never a data row."""
+    source = card.source
+    facts = [
+        f"File: {source.filename} ({source.format}, {source.size_bytes or 0} bytes)",
+        *([f"Member: {source.member}"] if source.member else []),
+        *([f"Sheet: {source.sheet}"] if source.sheet else []),
+        f"Rows: {card.n_rows}; columns: {card.n_columns}",
+        f"Codebook: {source.codebook or 'none'}",
+    ]
+    if card.split:
+        facts.append(
+            f"Split: seed {card.split.seed}; {card.split.n_exploration} exploration rows, "
+            f"{card.split.n_confirmation} confirmation rows"
+        )
+    lines = [f"# {_cell(card.title)}", ""]
+    if card.description:
+        lines += [card.description.strip(), ""]
+    lines += [f"- {fact}" for fact in facts]
+    lines += ["", "## Access before the plan", ""]
+    lines += [
+        f"- {a.actor} saw {'no' if a.rows == 'none' else a.rows} rows: {a.what}"
+        for a in card.access
+    ] or ["- none"]
+    lines += ["", "## Gaps", ""]
+    lines += [f"- {gap}" for gap in card.gaps] or ["- none"]
+    if card.decisions:
+        lines += ["", "## Decisions", ""]
+        lines += [
+            f"- {_cell(d.question)} → {_cell(d.label)}"
+            + (f" ({_cell(d.note)})" if d.note else "")
+            + f", {d.by}"
+            for d in card.decisions
+        ]
+    if card.caveats:
+        lines += ["", "## Caveats", "", *[f"- {c}" for c in card.caveats]]
+    lines += ["", "## Variable View", "", LEGEND, ""]
+    lines += [f"| {_COLUMNS} |", "|" + " --- |" * 10]
+    for v in card.variables:
+        label = f"{v.label}{_mark(v.label_source)}" if v.label else ""
+        row = [
+            v.position + 1,
+            v.name,
+            label,
+            v.type,
+            f"{v.measure}{_mark(v.measure_source)}",
+            v.role,
+            _values_cell(v, card.min_cell),
+            _missing_cell(v),
+            v.summary.n_valid,
+            ", ".join(v.flags),
+        ]
+        lines.append("| " + " | ".join(_cell(c) for c in row) + " |")
+    scale = [v for v in card.variables if v.measure == "scale" and v.summary.mean is not None]
+    if scale:
+        lines += ["", "## Scale variables", ""]
+        lines += ["| Name | Valid | Mean | SD | Min | P25 | Median | P75 | Max |"]
+        lines += ["|" + " --- |" * 9]
+        for v in scale:
+            s = v.summary
+            cells = [v.name, s.n_valid, *(_number(x) for x in (s.mean, s.sd, s.min, s.p25))]
+            cells += [_number(s.median), _number(s.p75), _number(s.max)]
+            lines.append("| " + " | ".join(_cell(c) for c in cells) + " |")
+    return "\n".join(lines) + "\n"

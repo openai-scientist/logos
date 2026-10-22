@@ -39,7 +39,7 @@ class RenderedPrompt:
     user: str
     json_mode: bool = False
     max_tokens: int | None = None
-    #: ``None`` uses the ``llm_temperature`` setting.
+    #: ``None`` uses the model's temperature (``ModelConfig.extra``).
     temperature: float | None = None
 
 
@@ -169,6 +169,22 @@ class PromptLoader:
             return self._prompts[key]
         except KeyError:
             raise PromptError(f"unknown prompt key {key!r}") from None
+
+    def dataset_variables(self, block: str | None) -> dict[str, str]:
+        """``dataset_block`` and ``dataset_schema`` for the prompts that take them: both empty
+        without a dataset, so those prompts render exactly as in a literature-only run."""
+        if block is None:
+            return {"dataset_block": "", "dataset_schema": ""}
+        return {
+            "dataset_block": f"{self._blocks['dataset_intro']}{block}\n\n",
+            "dataset_schema": f"{self._blocks['dataset_fields']}\n",
+        }
+
+    def dataset_rubric(self, scope: str | None) -> str:
+        """The literature screen's relevance scale for a dataset run; empty without a dataset."""
+        if scope is None:
+            return ""
+        return f"{self._blocks['dataset_rubric']}{scope}\n"
 
     # -- rendering --------------------------------------------------------
 

@@ -1,8 +1,8 @@
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from sqlalchemy import func, select, update
 
+from management.audit.service import record_audit
 from management.research.models import PiConsultation, RunEvent, RunGate, StageRun
 from management.research.run_event_stream import run_events_changed
 
@@ -19,6 +19,19 @@ PLATFORM_EVENT_TYPES = frozenset(
         "pi.recommendation",
     }
 )
+
+
+def previous_published_artifact(by_id: dict, stage) -> str | None:
+    """The artifact the nearest earlier row of the `prior_stage_run_id` chain published. A rerun
+    row's prior is the failed row, which published nothing: walk on to the row that did."""
+    seen = {stage.id}
+    prior_id = stage.prior_stage_run_id
+    while prior_id is not None and prior_id not in seen and (row := by_id.get(prior_id)):
+        if artifact_id := (row.config_snapshot or {}).get("published_artifact_id"):
+            return artifact_id
+        seen.add(prior_id)
+        prior_id = row.prior_stage_run_id
+    return None
 
 
 def append_run_event(
@@ -68,6 +81,7 @@ async def sync_run_status(db, run, *, stage=None) -> None:
         )
     if stage is None:
         return
+    before = run.status
     if stage.status in {"FAILED", "STOPPED", "SUPERSEDED"}:
         await db.execute(
             update(RunGate)
@@ -76,6 +90,8 @@ async def sync_run_status(db, run, *, stage=None) -> None:
         )
         stage.open_gate = None
         stage.waiting_input = False
+    if run.status in {"failed", "stopped", "completed"}:
+        return  # a run that ended stays ended; rerun and send-back reopen it before the stage
     if stage.status in {"PENDING", "RUNNING"}:
         if run.status == "budget_exceeded":
             pass  # only a budget top-up (P1) moves the run on
@@ -93,19 +109,52 @@ async def sync_run_status(db, run, *, stage=None) -> None:
             run.failure_message = stage.failure.get("message")
     if run.status in {"failed", "stopped", "completed"}:
         run.finished_at = datetime.now(UTC)
+    if run.status != before and run.status in {"completed", "failed"}:
+        # Stage-engine runs end here, not through the Popper status path. Other changes
+        # (gates opening, pauses, a stop) are already told by the decision that caused them.
+        record_audit(
+            db,
+            actor_user_id=None,
+            action="run.status_changed",
+            resource_type="run",
+            resource_id=run.id,
+            project_id=run.project_id,
+            details={"before": before, "after": run.status},
+        )
 
 
-async def recompute_run_cost(db, run) -> None:
-    """The run's cost is what its stage runs and its PI consultations cost."""
+async def recompute_run_tokens(db, run) -> None:
+    """The run's tokens are what its stage runs and its PI consultations used."""
     await db.flush()
     stages = await db.scalar(
-        select(func.coalesce(func.sum(StageRun.cost_usd), 0)).where(
+        select(func.coalesce(func.sum(StageRun.tokens_used), 0)).where(
             StageRun.research_run_id == run.id
         )
     )
     consultations = await db.scalar(
-        select(func.coalesce(func.sum(PiConsultation.cost_usd), 0)).where(
+        select(func.coalesce(func.sum(PiConsultation.tokens_used), 0)).where(
             PiConsultation.research_run_id == run.id
         )
     )
-    run.cost_usd = Decimal(str(stages)) + Decimal(str(consultations))
+    run.tokens_used = int(stages) + int(consultations)
+
+
+def run_over_budget(run) -> bool:
+    return run.tokens_used >= run.token_budget
+
+
+async def pause_running_stage_over_budget(db, run) -> StageRun | None:
+    """P3: the run has no tokens left. Marks it `budget_exceeded` and returns the RUNNING stage
+    whose engine the caller pauses after commit; a budget top-up (P1) continues it."""
+    if run.status not in {"running", "awaiting_review"} or not run_over_budget(run):
+        return None
+    stage = await db.scalar(
+        select(StageRun)
+        .where(StageRun.research_run_id == run.id, StageRun.status == "RUNNING")
+        .order_by(StageRun.created_at.desc())
+        .limit(1)
+    )
+    if stage is None:
+        return None
+    run.status = "budget_exceeded"
+    return stage

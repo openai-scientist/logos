@@ -1,7 +1,6 @@
 """Run lifecycle: one place decides how a run's status may change and what follows from it."""
 
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -55,7 +54,7 @@ async def apply_run_status(
     run: ResearchRun,
     status: str,
     *,
-    cost_usd: Decimal | None = None,
+    tokens_used: int | None = None,
     message: str | None = None,
     actor_user_id: UUID | None = None,
     request_id: str | None = None,
@@ -63,10 +62,10 @@ async def apply_run_status(
     """Move a run to ``status`` and do what follows. Returns False when nothing changed.
 
     Reporting the current status again is harmless, so callbacks can be retried.
-    A finished run never changes, and the reported cost only ever goes up.
+    A finished run never changes, and the reported tokens only ever go up.
     """
-    if cost_usd is not None and cost_usd > run.cost_usd:
-        run.cost_usd = cost_usd
+    if tokens_used is not None and tokens_used > run.tokens_used:
+        run.tokens_used = tokens_used
     if status == run.status:
         return False
     if run.status in FINISHED_RUN_STATUSES or status == "queued":
@@ -185,7 +184,7 @@ def current_stage_item(stage: StageRun) -> CurrentStage:
         step_key=stage.step_key,
         waiting_input=bool(stage.waiting_input),
         open_gate=stage.open_gate,
-        cost_usd=stage.cost_usd,
+        tokens_used=stage.tokens_used,
     )
 
 
@@ -217,9 +216,8 @@ def _run_item(
         created_by_user_id=str(run.created_by_user_id),
         status=run.status,
         auto_review=run.auto_review,
-        budget_usd=run.budget_usd,
-        cost_usd=run.cost_usd,
-        cost_unknown=bool(run.cost_unknown),
+        token_budget=run.token_budget,
+        tokens_used=run.tokens_used,
         failure_message=run.failure_message,
         created_at=run.created_at,
         started_at=run.started_at,

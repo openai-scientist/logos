@@ -5,10 +5,10 @@ from collections import Counter
 
 import pytest
 from logos_contract import HYPOTHESIS_HYPOTHESES
+from logos_engine import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
 
 from logos_experiment_design.engine import ENGINE_KEY, build_spec
-from logos_experiment_design.runtime.llm import LLMResponse, ToolCall
 from tests.support.providers import TypeSafeClient
 from tests.support.scripted_llm import EndlessProvider
 
@@ -29,19 +29,17 @@ class RoleProvider(EndlessProvider):
         super().__init__(lambda: usage.add(role, 2, 3))
         self.tweak = tweak
 
-    def complete(self, messages, tools):
-        response = super().complete(messages, tools)
+    def complete(self, messages, tools, **kwargs):
+        response = super().complete(messages, tools, **kwargs)
         task = json.loads(messages[1]["content"])
         match = re.match(r"Role: (\w+)\.", task.get("task", ""))
         call = response.tool_calls[0] if response.tool_calls else None
         if not (match and call and call.name == "submit"):
             return response
         body = self.tweak(match[1], json.loads(call.arguments))
-        return LLMResponse(
-            content=None,
-            tokens_in=2,
-            tokens_out=3,
-            tool_calls=[ToolCall(id=call.id, name="submit", arguments=json.dumps(body))],
+        return Reply(
+            tool_calls=(ToolCall(id=call.id, name="submit", arguments=json.dumps(body)),),
+            usage=Usage(2, 3),
         )
 
 

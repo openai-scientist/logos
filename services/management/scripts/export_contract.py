@@ -76,7 +76,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "stage_key": "hypothesis",
         "interaction_mode": "light",
         "models": models,
-        "budget_usd": "10",
+        "token_budget": 4000000,
         "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
         "inputs": {"params": {"topic": "Compare retrieval methods for research", "domains": []}},
     }
@@ -153,7 +153,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "pipeline": [
                 {"stage_key": "hypothesis", "engine": "hypothesis", "status": "COMPLETED"}
             ],
-            "budget": {"limit_usd": "10"},
+            "budget": {"limit_tokens": 4000000},
         },
         "allowed": [{"action": "accept", "selection_key": "hypothesis_ids"}],
         "artifacts": [consult_ref],
@@ -170,6 +170,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "critique": critic_report,
         "models": {"lead": model, "critic": model | {"model": "critic-example"}},
         "settings": {"llm_timeout_seconds": 180, "contact_email": "lab@example.org"},
+        "token_budget": 600000,
         "callback_url": "http://platform.test/api/v1/internal/pi/consultations/c1/result",
     }
     activity = {
@@ -191,7 +192,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
     samples = {
         "Charter": charter,
         "PipelineStageView": {"stage_key": "hypothesis", "engine": "hypothesis", "status": None},
-        "BudgetView": {"limit_usd": "10"},
+        "BudgetView": {"limit_tokens": 4000000},
         "Situation": consult_request["situation"],
         "AllowedAction": {"action": "accept", "selection_key": "hypothesis_ids"},
         "ConsultArtifact": consult_ref,
@@ -269,7 +270,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "PipelineFeedback": {"source_stage_key": "experiment_design", "note": "Revisit baseline"},
         "TokenUsage": {"input_tokens": 10, "output_tokens": 2},
-        "RunCost": {"cost_usd": None, "usage": {"stage": {"input_tokens": 10, "output_tokens": 2}}},
+        "RunUsage": {"usage": {"stage": {"input_tokens": 10, "output_tokens": 2}}},
         "PhaseChanged": {"from": "drafting", "reason": "interrupted"},
         "StepChanged": {"from": None},
         "GateClosed": {"gate_id": "g1", "action": "approve", "actor": "user"},
@@ -291,7 +292,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "Inputs": {"artifacts": [ref]},
         "ReviewPolicy": {"max_auto_revisions": 2},
         "RunCreateRequest": request,
-        "RunResumeRequest": {"models": models, "integrations": {}},
+        "RunResumeRequest": {"models": models, "integrations": {}, "token_budget": 8000000},
         "RunCreateResponse": {"engine_run_id": "e1", "phase": "drafting", "created": True},
         "GateOption": {"option_id": "yes", "label": "Yes"},
         "Gate": gate,
@@ -347,7 +348,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "run.published": "RunPublished",
         "run.failed": "FailureInfo",
         "run.cancelled": "EmptyPayload",
-        "run.cost": "RunCost",
+        "run.cost": "RunUsage",
     }
     events = {activity["type"]: activity}
     for kind, name in payload_names.items():
@@ -379,7 +380,7 @@ _PAYLOADS = {
     "run.published": c.RunPublished,
     "run.failed": c.FailureInfo,
     "run.cancelled": EmptyPayload,
-    "run.cost": c.RunCost,
+    "run.cost": c.RunUsage,
 }
 
 

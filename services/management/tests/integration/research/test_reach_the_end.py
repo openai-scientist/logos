@@ -1,0 +1,423 @@
+"""Every run can reach experiment design: one disruption at one stage, the recovery the spec
+gives, and the run ends with experiment_design ACCEPTED and `completed`.
+
+Light mode, the `dataset_first` pipeline (dataset, hypothesis, experiment_design) on fake engines.
+Gate answers and stage accepts are normal flow. A recovery step by the researcher is counted in
+`Ctx.actions`; a transient case that needs one fails. A case that cannot get the stage going again
+is a dead end and fails on the assertion that the stage is running again.
+"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from uuid import UUID
+
+import httpx
+import pytest
+from logos_contract import PLATFORM_DATASET
+from logos_contract.base import REVIEW_FINDINGS
+from sqlalchemy import select
+
+from management.core.engine_settings import EngineSettings
+from management.research.engines.client import EngineClient
+from management.research.engines.registry import EngineRegistry
+from management.research.healing import MAX_HEALS
+from management.research.models import ResearchRun, RunEvent, StageRun
+from management.research.orchestrator import ENGINE_UNREACHABLE_LIMIT
+from management.research.pi.service import sweep
+from tests.fakes.engines import seed_models
+from tests.fakes.fake_engine import FakeEngine
+from tests.helpers.datasets import upload_dataset
+from tests.helpers.harness import open_harness
+from tests.helpers.identity import login, mutation_headers
+from tests.helpers.projects import PROJECTS, create_project
+from tests.helpers.research import make_scheduled_stages_due
+
+PROFILE = "dataset.profile/v1"
+HYPOTHESES = "hypothesis.hypotheses/v1"
+PLAN = "experiment_design.exp_plan/v1"
+KEYS = ("dataset", "hypothesis", "experiment_design")
+ENGINES = {
+    key: {"base_url": f"http://{key}.test", "service_key": "test-service-key"} for key in KEYS
+}
+PIPELINES = {
+    "default": [
+        {"stage_key": "hypothesis", "engine": "hypothesis"},
+        {"stage_key": "experiment_design", "engine": "experiment_design"},
+    ],
+    "dataset_first": [{"stage_key": key, "engine": key} for key in KEYS],
+}
+TRANSIENT = "PROVIDER_UNAVAILABLE"
+
+
+def _fakes(harness):
+    return {
+        "dataset": FakeEngine(
+            engine_key="dataset",
+            stage_keys=["dataset"],
+            output_schema=PROFILE,
+            callback_transport=harness.transport,
+        ),
+        "hypothesis": FakeEngine(
+            engine_key="hypothesis",
+            output_schema=HYPOTHESES,
+            input_schemas=[PROFILE, PLATFORM_DATASET],
+            auto_revision=False,
+            callback_transport=harness.transport,
+        ),
+        "experiment_design": FakeEngine(
+            engine_key="experiment_design",
+            stage_keys=["experiment_design"],
+            output_schema=PLAN,
+            input_schemas=[HYPOTHESES, PROFILE, REVIEW_FINDINGS, PLATFORM_DATASET],
+            callback_transport=harness.transport,
+        ),
+    }
+
+
+@pytest.fixture
+async def ctx(tmp_path):
+    async with open_harness(tmp_path, engines=ENGINES, pipelines=PIPELINES) as harness:
+        fakes = _fakes(harness)
+        registry = EngineRegistry(
+            {
+                key: EngineClient(
+                    key,
+                    EngineSettings(**ENGINES[key]),
+                    transport=httpx.ASGITransport(app=fake.app),
+                )
+                for key, fake in fakes.items()
+            }
+        )
+        harness.app.state.engines = registry
+        harness.engines = registry
+        async with harness.client() as client:
+            session = await login(harness, client, uid="owner", email="owner@example.com")
+            project = await create_project(client, session)
+            await seed_models(harness, session["user"]["id"])
+            version = (await upload_dataset(client, session, project["id"])).json()["data"][
+                "latest_version"
+            ]
+            yield SimpleNamespace(
+                harness=harness,
+                client=client,
+                session=session,
+                project=project,
+                version=version,
+                fakes=fakes,
+                run=None,
+                actions=0,
+            )
+
+
+# --- helpers ---------------------------------------------------------------------------------
+
+
+def headers(ctx):
+    return mutation_headers(ctx.session["csrf_token"])
+
+
+def run_url(ctx, tail=""):
+    return f"{PROJECTS}/{ctx.project['id']}/runs/{ctx.run['id']}{tail}"
+
+
+async def start_run(ctx):
+    response = await ctx.client.post(
+        f"{PROJECTS}/{ctx.project['id']}/runs",
+        json={"domains": ["education"], "dataset_version_id": ctx.version["id"]},
+        headers=headers(ctx),
+    )
+    assert response.status_code == 201, response.text
+    ctx.run = response.json()["data"]
+
+
+async def run_data(ctx):
+    return (await ctx.client.get(run_url(ctx))).json()["data"]
+
+
+async def rows(ctx, key=None):
+    async with ctx.harness.factory() as db:
+        query = select(StageRun).where(StageRun.research_run_id == UUID(ctx.run["id"]))
+        if key:
+            query = query.where(StageRun.stage_key == key)
+        return list(await db.scalars(query.order_by(StageRun.created_at)))
+
+
+async def newest(ctx, key):
+    return (await rows(ctx, key))[-1]
+
+
+async def events(ctx, event_type):
+    async with ctx.harness.factory() as db:
+        return list(
+            await db.scalars(
+                select(RunEvent)
+                .where(RunEvent.run_id == UUID(ctx.run["id"]), RunEvent.type == event_type)
+                .order_by(RunEvent.seq)
+            )
+        )
+
+
+async def act(ctx, method, tail, **body):
+    """A recovery step by the researcher: counted, and it must succeed."""
+    ctx.actions += 1
+    response = await ctx.client.request(method, run_url(ctx, tail), json=body, headers=headers(ctx))
+    assert response.status_code == 200, f"{tail}: {response.status_code} {response.text}"
+    return response
+
+
+async def heal(ctx):
+    """The sweep at its time: once now, once after every scheduled wait has passed."""
+    state = ctx.harness.app.state
+    await sweep(state)
+    await make_scheduled_stages_due(ctx.harness, ctx.run["id"])
+    await sweep(state)
+
+
+async def assert_running_again(ctx, key):
+    row = await newest(ctx, key)
+    assert row.status == "RUNNING" and row.engine_run_id, (
+        f"dead end: the {key} stage is {row.status} (failure {row.failure}) and nothing "
+        "in the system or for the researcher starts it again"
+    )
+    return row
+
+
+async def fail(ctx, key, code="PROVIDER_UNAVAILABLE"):
+    row = await newest(ctx, key)
+    await ctx.fakes[key].fail(row.engine_run_id, code, "It broke")
+
+
+async def finish(ctx, key):
+    """Normal flow: answer the review gate if the stage waits on it, then accept the stage."""
+    row = await newest(ctx, key)
+    stage_url = run_url(ctx, f"/stages/{row.id}")
+    if row.status == "RUNNING":
+        await ctx.fakes[key].open_review_gate(row.engine_run_id)
+        gate = (await run_data(ctx))["current_stage"]["open_gate"]["gate_id"]
+        approved = await ctx.client.post(
+            f"{stage_url}/gates/{gate}", json={"action": "approve"}, headers=headers(ctx)
+        )
+        assert approved.status_code == 200, approved.text
+    body = {"selection": {"hypothesis_ids": ["H1"]}} if key == "hypothesis" else {}
+    accepted = await ctx.client.post(f"{stage_url}/accept", json=body, headers=headers(ctx))
+    assert accepted.status_code == 200, accepted.text
+
+
+async def reopen(fake, engine_run_id):
+    """The outbox of the fake delivers again (its gap handling catches the Platform up)."""
+    fake._closed.discard(engine_run_id)  # noqa: SLF001 - the fake keeps this state private
+
+
+# --- disruptions with their recovery ---------------------------------------------------------
+# Each takes the running stage `key`, disturbs it, applies the recovery, and returns once the
+# stage can go on (RUNNING with an engine run, or COMPLETED when the work was already published).
+
+
+async def provider(ctx, key):
+    await fail(ctx, key)
+    await heal(ctx)
+    await assert_running_again(ctx, key)
+
+
+async def engine_error(ctx, key):
+    await fail(ctx, key, "ENGINE_ERROR")
+    await heal(ctx)
+    await assert_running_again(ctx, key)
+
+
+async def lost(ctx, key):
+    row = await newest(ctx, key)
+    ctx.fakes[key].forget(row.engine_run_id)
+    await heal(ctx)
+    await assert_running_again(ctx, key)
+
+
+async def events_lost_failed(ctx, key):
+    row = await newest(ctx, key)
+    fake = ctx.fakes[key]
+    fake._closed.add(row.engine_run_id)  # noqa: SLF001 - no callback reaches the Platform
+    await fake.fail(row.engine_run_id, TRANSIENT, "It broke")
+    assert (await newest(ctx, key)).status == "RUNNING"
+    await heal(ctx)
+    await assert_running_again(ctx, key)
+
+
+async def events_lost_published(ctx, key):
+    row = await newest(ctx, key)
+    fake = ctx.fakes[key]
+    fake._closed.add(row.engine_run_id)  # noqa: SLF001
+    await fake.publish(row.engine_run_id)
+    await heal(ctx)
+    after = await newest(ctx, key)
+    assert after.status == "COMPLETED", f"dead end: the published {key} stage is {after.status}"
+
+
+async def unreachable_arm(ctx, key):
+    await ctx.harness.engines.get(key).capabilities()  # warm the cache
+    ctx.fakes[key].set_unreachable(True)
+
+
+async def unreachable(ctx, key):
+    row = await newest(ctx, key)
+    assert row.status == "PENDING" and row.engine_unreachable_since is not None
+    async with ctx.harness.factory() as db:
+        waiting = await db.get(StageRun, row.id)
+        waiting.engine_unreachable_since = datetime.now(UTC) - ENGINE_UNREACHABLE_LIMIT * 2
+        await db.commit()
+    await sweep(ctx.harness.app.state)  # still unreachable: the stage fails and a rerun waits
+    failed = [r for r in await rows(ctx, key) if r.status == "FAILED"]
+    status = (await run_data(ctx))["status"]
+    assert failed and failed[0].failure["code"] == "ENGINE_UNREACHABLE", status
+    ctx.fakes[key].set_unreachable(False)
+    await heal(ctx)
+    await assert_running_again(ctx, key)
+
+
+async def interrupted(ctx, key):
+    row = await newest(ctx, key)
+    fake = ctx.fakes[key]
+    fake._closed.add(row.engine_run_id)  # noqa: SLF001 - the paused event is lost
+    await fake.interrupt(row.engine_run_id)
+    await sweep(ctx.harness.app.state)
+    assert fake.resumes, f"dead end: nothing resumed the interrupted {key} run"
+    await reopen(fake, row.engine_run_id)
+    after = await assert_running_again(ctx, key)
+    assert after.id == row.id
+
+
+async def repeated(ctx, key):
+    for _ in range(MAX_HEALS):
+        await fail(ctx, key)
+        await heal(ctx)
+        await assert_running_again(ctx, key)
+
+
+async def exhausted(ctx, key):
+    await repeated(ctx, key)
+    await fail(ctx, key)
+    await heal(ctx)
+    assert len(await events(ctx, "stage.heal_exhausted")) == 1
+    failed = await newest(ctx, key)
+    assert failed.status == "FAILED" and (await run_data(ctx))["status"] == "failed"
+    await act(ctx, "POST", f"/stages/{failed.id}/rerun")
+    await assert_running_again(ctx, key)
+
+
+async def defect(ctx, key):
+    await fail(ctx, key, "STEP_OUTPUT_INVALID")
+    await heal(ctx)
+    failed = await newest(ctx, key)
+    assert failed.status == "FAILED"
+    await act(ctx, "POST", f"/stages/{failed.id}/rerun")
+    await assert_running_again(ctx, key)
+
+
+async def stop(ctx, key):
+    await ctx.client.post(run_url(ctx, "/stop"), json={}, headers=headers(ctx))
+    stopped = await newest(ctx, key)
+    assert stopped.status == "STOPPED"
+    await act(ctx, "POST", f"/stages/{stopped.id}/rerun")
+    await assert_running_again(ctx, key)
+
+
+async def abandon(ctx, key):
+    response = await ctx.client.post(run_url(ctx, "/abandon"), headers=headers(ctx))
+    assert response.status_code == 200, response.text
+    failed = await newest(ctx, key)
+    assert failed.status == "FAILED"
+    await act(ctx, "POST", f"/stages/{failed.id}/rerun")
+    await assert_running_again(ctx, key)
+
+
+async def budget(ctx, key):
+    row = await newest(ctx, key)
+    await ctx.fakes[key].report_usage(row.engine_run_id, tokens=4_000_000)
+    assert (await run_data(ctx))["status"] == "budget_exceeded"
+    await act(ctx, "POST", "/budget", token_budget=8_000_000)
+    after = await assert_running_again(ctx, key)
+    assert after.id == row.id
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    recover: Callable[..., Awaitable[None]]
+    actions: int
+    heals: int = 0
+    arm: Callable[..., Awaitable[None]] | None = None  # runs while the stage is not started yet
+
+
+CASES = [
+    Case("provider", provider, 0, 1),
+    Case("engine_error", engine_error, 0, 1),
+    Case("lost", lost, 0, 1),
+    Case("events_lost_failed", events_lost_failed, 0, 1),
+    Case("events_lost_published", events_lost_published, 0),
+    Case("unreachable", unreachable, 0, 1, arm=unreachable_arm),
+    Case("interrupted", interrupted, 0),
+    Case("repeated", repeated, 0, MAX_HEALS),
+    Case("exhausted", exhausted, 1, MAX_HEALS),
+    Case("defect", defect, 1),
+    Case("stop", stop, 1),
+    Case("abandon", abandon, 1),
+    Case("budget", budget, 1),
+]
+
+
+# --- the end ---------------------------------------------------------------------------------
+
+
+async def assert_the_end(ctx, *, actions, heals):
+    data = await run_data(ctx)
+    assert data["status"] == "completed", data["status"]
+    assert data["recovery"]["state"] == "none"
+    assert (await newest(ctx, "experiment_design")).status == "ACCEPTED"
+    leftover = [r.stage_key for r in await rows(ctx) if r.status in {"PENDING", "RUNNING"}]
+    assert leftover == []
+    async with ctx.harness.factory() as db:
+        project_runs = list(
+            await db.scalars(
+                select(ResearchRun).where(ResearchRun.project_id == UUID(ctx.project["id"]))
+            )
+        )
+    assert [r.status for r in project_runs] == ["completed"]
+    attempts = [e.payload["attempt"] for e in await events(ctx, "stage.healing")]
+    assert attempts == list(range(1, heals + 1))
+    assert ctx.actions == actions, f"{ctx.actions} researcher actions, expected {actions}"
+
+
+@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
+async def test_disruption_then_recovery_reaches_experiment_design(ctx, case, key):
+    first = key == KEYS[0]
+    if case.arm and first:
+        await case.arm(ctx, key)
+    await start_run(ctx)
+    if case.arm and not first:
+        await case.arm(ctx, key)
+    for earlier in KEYS[: KEYS.index(key)]:
+        await finish(ctx, earlier)
+
+    await case.recover(ctx, key)
+    for later in KEYS[KEYS.index(key) :]:
+        await finish(ctx, later)
+
+    await assert_the_end(ctx, actions=case.actions, heals=case.heals)
+
+
+@pytest.mark.parametrize("key", KEYS)
+async def test_redo_a_finished_stage_reaches_experiment_design_again(ctx, key):
+    await start_run(ctx)
+    for each in KEYS:
+        await finish(ctx, each)
+    assert (await run_data(ctx))["status"] == "completed"
+
+    done = await newest(ctx, key)
+    await act(ctx, "POST", f"/stages/{done.id}/send-back", target_stage_key=key, note="redo")
+    assert (await newest(ctx, key)).status == "RUNNING"
+    for later in KEYS[KEYS.index(key) :]:
+        await finish(ctx, later)
+
+    await assert_the_end(ctx, actions=1, heals=0)

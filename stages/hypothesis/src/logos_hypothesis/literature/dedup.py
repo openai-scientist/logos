@@ -11,7 +11,7 @@ from logos_hypothesis.literature.models import (
     make_paper_id,
     normalise_arxiv_id,
     normalise_doi,
-    normalise_title,
+    title_key,
 )
 
 
@@ -69,7 +69,7 @@ def deduplicate(papers: Iterable[Paper]) -> tuple[list[Paper], int]:
         return (
             normalise_doi(paper.doi),
             normalise_arxiv_id(paper.arxiv_id),
-            normalise_title(paper.title),
+            title_key(paper.title),
         )
 
     for paper in map(_stamped, papers):

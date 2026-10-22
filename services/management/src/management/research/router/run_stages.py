@@ -3,7 +3,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from logos_contract import Finding, GateAnswer
+from logos_contract import Finding, FindingCategory, GateAnswer, Severity
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,10 +30,12 @@ from management.research.orchestrator import (
 )
 from management.research.orchestrator import answer_stage_gate as answer_gate_service
 from management.research.pi.service import flush_consultations, mark_overridden, pi_active
+from management.research.project_budget import ensure_within_budget
 from management.research.reviews import normalize_comment, review_history
 from management.research.schemas.reviews import ReviewRoundItem
 from management.research.schemas.runs import RUN_ERRORS, CurrentStage
 from management.research.service import current_stage_item, get_run
+from management.research.stage_runs import previous_published_artifact
 
 router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/stages", tags=["run stages"])
 
@@ -41,6 +43,10 @@ router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/stages", tags=["
 class StageItem(CurrentStage):
     iteration: int
     prior_stage_run_id: str | None = None
+    previous_artifact_id: str | None = Field(
+        default=None,
+        description="The primary artifact the prior stage run published; null when none.",
+    )
     failure: dict[str, Any] | None = None
     created_at: datetime
     finished_at: datetime | None = None
@@ -67,6 +73,18 @@ class AcceptIn(BaseModel):
     reason: str | None = Field(default=None, max_length=2000)
 
 
+class SendBackFinding(BaseModel):
+    """A change the researcher asks for in a revision; the server sets the id, anchor and author."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    locator: str = Field(min_length=1, max_length=200)
+    issue: str = Field(min_length=1, max_length=2000)
+    suggestion: str | None = Field(default=None, max_length=2000)
+    severity: Severity = Severity.major
+    category: FindingCategory = FindingCategory.other
+
+
 class SendBackIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -74,19 +92,31 @@ class SendBackIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
     artifact_ids: list[str] = Field(default_factory=list, max_length=50)
     reason: str | None = Field(default=None, max_length=2000)
+    mode: Literal["revise", "redo"] | None = Field(
+        default=None,
+        description=(
+            "revise changes the last published result where the findings point; redo starts the "
+            "stage again. Without it: revise when there are findings, otherwise redo."
+        ),
+    )
+    findings: list[SendBackFinding] = Field(default_factory=list, max_length=20)
 
 
 class RerunIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str | None = Field(default=None, max_length=2000)
+    fresh: bool = Field(
+        default=False, description="Start from step 1 instead of keeping the finished steps."
+    )
 
 
-def stage_item(stage: StageRun) -> StageItem:
+def stage_item(stage: StageRun, previous_artifact_id: str | None = None) -> StageItem:
     return StageItem(
         **current_stage_item(stage).model_dump(),
         iteration=stage.iteration,
         prior_stage_run_id=str(stage.prior_stage_run_id) if stage.prior_stage_run_id else None,
+        previous_artifact_id=previous_artifact_id,
         failure=stage.failure,
         created_at=stage.created_at,
         finished_at=stage.finished_at,
@@ -121,8 +151,10 @@ async def list_stages(
     query = select(StageRun).where(StageRun.research_run_id == run.id)
     if iteration is not None:
         query = query.where(StageRun.iteration == iteration)
-    stages = await db.scalars(query.order_by(StageRun.iteration, StageRun.created_at))
-    return ok([stage_item(stage) for stage in stages])
+    stages = list(await db.scalars(query.order_by(StageRun.iteration, StageRun.created_at)))
+    every = await db.scalars(select(StageRun).where(StageRun.research_run_id == run.id))
+    by_id = {s.id: s for s in every}
+    return ok([stage_item(s, previous_published_artifact(by_id, s)) for s in stages])
 
 
 @router.post(
@@ -243,12 +275,15 @@ async def accept(
 
 
 async def _started_by(db: AsyncSession, decision: StageDecision) -> StageRun | None:
-    return await db.scalar(select(StageRun).where(StageRun.origin_decision_id == decision.id))
+    started = await db.scalar(select(StageRun).where(StageRun.origin_decision_id == decision.id))
+    if started is None and (now := decision.payload.get("started_now")):
+        started = await db.get(StageRun, UUID(now))  # a waiting automatic rerun, started at once
+    return started
 
 
 @router.post(
     "/{stage_run_id}/send-back",
-    summary="Send a completed stage back to an earlier stage or to itself",
+    summary="Send a completed or accepted stage back to an earlier stage or to itself",
     responses=RUN_ERRORS,
 )
 async def send_back_stage(
@@ -275,6 +310,8 @@ async def send_back_stage(
         actor="user",
         user_id=principal.user.id,
         reason=body.reason,
+        mode=body.mode,
+        findings=body.findings,
     )
     await mark_overridden(
         db,
@@ -301,7 +338,7 @@ async def send_back_stage(
 
 @router.post(
     "/{stage_run_id}/rerun",
-    summary="Start a failed stage again with the same inputs",
+    summary="Start a failed or stopped stage again with the same inputs",
     responses=RUN_ERRORS,
 )
 async def rerun(
@@ -317,9 +354,16 @@ async def rerun(
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     run = await get_run(db, project_id, run_id, lock=True)
+    await ensure_within_budget(db, project_id)
     stage = await _stage(db, run, stage_run_id, lock=True)
     decision = await rerun_stage(
-        db, request.app.state, stage, actor="user", user_id=principal.user.id, reason=body.reason
+        db,
+        request.app.state,
+        stage,
+        actor="user",
+        user_id=principal.user.id,
+        reason=body.reason,
+        fresh=body.fresh,
     )
     await mark_overridden(
         db,

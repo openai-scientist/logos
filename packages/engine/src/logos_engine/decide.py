@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from .agent import _charge, _complete
+from .budget import BudgetExhausted, StageCapReached
 from .context import RunInterrupted
+from .provider import ProviderUnavailable
 from .redact import scrub
 from .spec import SpecError
 
@@ -128,6 +130,7 @@ async def _typesafe(
         kwargs["model"] = model
     for _ in range(max(0, min(max_attempts, MAX_TYPESAFE_ATTEMPTS))):
         ctx.checkpoint()
+        ctx.budget.ensure_open()
         attempts += 1
         try:
             response = await asyncio.to_thread(client.system_one, **kwargs)
@@ -245,7 +248,7 @@ async def _llm(
         for repair in range(MAX_LLM_REPAIRS + 1):
             ctx.checkpoint()
             reply = await _complete(llm, messages, [tool])
-            _charge(ctx, ctx.engine_key, name, "review", llm, reply)
+            _charge(ctx, ctx.engine_key, name, "review", llm, reply, ctx.budget)
             try:
                 found, bad = _llm_answers(_llm_payload(reply), questions)
             except (ValueError, TypeError) as exc:
@@ -263,8 +266,8 @@ async def _llm(
                         + ". Answer again with the answer tool.",
                     },
                 ]
-    except RunInterrupted:
-        raise
+    except (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached):
+        raise  # an outage or a spent budget stops the stage; it does not pick the safe option
     except Exception as exc:  # noqa: BLE001 - a provider failure falls through to the safe option
         problems.append(scrub(f"llm decision failed: {type(exc).__name__}: {exc}"))
     return None

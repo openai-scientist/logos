@@ -1,41 +1,56 @@
 import logging
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
 from logos_contract import (
     CONTRACT_VERSION,
     FAILURE_ENGINE_RUN_LOST,
+    PLATFORM_DATASET,
+    REVISION_RESPONSE,
+    TERMINAL_PHASES,
+    Anchor,
     ArtifactRef,
     Decisions,
+    Finding,
     Gate,
     GateAnswer,
     Inputs,
     PauseReason,
+    Phase,
     PipelineFeedback,
     ResearchProfile,
-    RunCost,
+    RevisionResponse,
     RunCreateRequest,
     RunResumeRequest,
+    RunUsage,
     parse_schema_id,
     paths,
 )
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from management.access.service import ensure_writable_project, lock_project_scope
+from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
+from management.datasets.dataset_ingest import dataset_download_path
+from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
 from management.projects.project_status import refresh_project_status
+from management.research.cost_ledger import record_stage_usage
 from management.research.engines.client import (
     EngineContractMismatch,
+    EngineError,
     EngineRejected,
     EngineUnavailable,
 )
+from management.research.healing import (
+    FAILURE_ENGINE_EVENTS_LOST,
+    FAILURE_ENGINE_UNREACHABLE,
+    after_stage_failed,
+)
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
-    ModelProfile,
     ResearchRun,
     RunArtifact,
     RunEvent,
@@ -44,11 +59,13 @@ from management.research.models import (
     StageRun,
     active_run_filter,
 )
-from management.research.pi.authority import authority_for, engine_mode, review_gate_applies
+from management.research.pi.authority import authority_for, engine_mode
+from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.guidance import build_guidance, with_guidance
 from management.research.pi.obligations import carry_forward
 from management.research.pi.service import (
     emit_attention,
+    flush_consultations,
     pi_active,
     request_consultation,
     run_active,
@@ -58,12 +75,29 @@ from management.research.platform_settings import (
     effective_engine_settings,
     load_platform_settings,
 )
+from management.research.project_budget import over_budget
 from management.research.reviews import validate_gate_action
-from management.research.stage_runs import append_run_event, recompute_run_cost, sync_run_status
+from management.research.stage_runs import (
+    append_run_event,
+    pause_running_stage_over_budget,
+    recompute_run_tokens,
+    sync_run_status,
+)
 
 logger = logging.getLogger(__name__)
 
 Actor = Literal["user", "pi", "system"]
+
+#: Stage runs the sweep asks their engine about in one pass.
+LOST_RUN_CHECKS_PER_SWEEP = 50
+
+#: How long a stage may wait for an engine that cannot be reached before it fails.
+ENGINE_UNREACHABLE_LIMIT = timedelta(hours=1)
+
+#: A running stage with no run event for this long is looked at by the watchdog.
+STALL_AFTER = timedelta(minutes=20)
+#: Engine events fetched per request when the watchdog replays a run (the engine caps it at this).
+EVENT_PAGE = 500
 
 DECISION_ACTION = {"answer": "answer_gate", "approve": "approve", "comment": "comment"}
 
@@ -71,6 +105,7 @@ ALLOWED = {
     ("RUNNING", "publish"): "COMPLETED",
     ("RUNNING", "fail"): "FAILED",
     ("PENDING", "fail"): "FAILED",
+    ("COMPLETED", "fail"): "FAILED",  # abandon closes a stage that waits for the review
     ("RUNNING", "cancel"): "STOPPED",
     ("PENDING", "cancel"): "STOPPED",
     ("COMPLETED", "accept"): "ACCEPTED",
@@ -107,12 +142,16 @@ async def start_research_run(
     principal,
     topic,
     interaction_mode,
-    budget_usd,
+    token_budget,
     pipeline_key=None,
     domains=None,
+    dataset_version=None,
+    objective=None,
 ):
     settings = app_state.settings
-    pipeline_key = pipeline_key or settings.default_pipeline
+    pipeline_key = pipeline_key or (
+        settings.dataset_pipeline if dataset_version is not None else settings.default_pipeline
+    )
     pipeline = settings.pipelines.get(pipeline_key)
     if not pipeline:
         raise APIError(422, "PIPELINE_NOT_FOUND", "Unknown pipeline")
@@ -133,12 +172,14 @@ async def start_research_run(
         project_id=project.id,
         created_by_user_id=principal.user.id,
         topic=topic,
+        objective=objective,
+        dataset_version_id=dataset_version.id if dataset_version is not None else None,
         domains=domains or [],
         status="running",
         pipeline_key=pipeline_key,
         interaction_mode=interaction_mode,
         iteration=1,
-        budget_usd=Decimal(str(budget_usd)),
+        token_budget=token_budget,
         started_at=datetime.now(UTC),
         review_mode="auto" if interaction_mode == "auto" else "light",
         charter_status="pending" if settings.pi_service else "none",
@@ -149,16 +190,44 @@ async def start_research_run(
         # The first stage starts when the charter is settled.
         await request_consultation(db, app_state, run, "charter")
     else:
-        await start_stage(db, app_state, run, pipeline[0], inputs=first_stage_inputs(run))
+        await start_stage(
+            db,
+            app_state,
+            run,
+            pipeline[0],
+            inputs=await first_stage_inputs(db, app_state, run),
+        )
     await refresh_project_status(db, project)
     return run
 
 
-def first_stage_inputs(run) -> Inputs:
+async def first_stage_inputs(db, app_state, run) -> Inputs:
     # The engine requires a topic of 12..2000 characters after strip.
     question = ((run.charter or {}).get("question") or "").strip()
     topic = question[:2000] if len(question) >= 12 else run.topic
-    return Inputs(params={"topic": topic, "domains": run.domains})
+    params = {"topic": topic, "domains": run.domains}
+    if run.dataset_version_id is None:
+        return Inputs(params=params)
+    version = await db.get(DatasetVersion, run.dataset_version_id)
+    dataset = await db.get(Dataset, version.dataset_id)
+    engine_key = app_state.settings.pipelines[run.pipeline_key][0].engine
+    params |= {
+        "objective": run.objective,
+        "dataset": {
+            "dataset_version_id": str(version.id),
+            "version_number": version.version_number,
+            "original_filename": version.original_filename,
+            "sha256": version.sha256,
+            "size_bytes": version.size_bytes,
+            "row_count": version.row_count,
+            "source_type": version.source_type,
+            "name": dataset.name,
+            "description": dataset.description,
+        },
+    }
+    return Inputs(
+        params=params, artifacts=[dataset_ref(app_state, engine_key, version, primary=True)]
+    )
 
 
 def _engine_profile(run, caps) -> ResearchProfile:
@@ -190,10 +259,21 @@ async def _engine_keys(db, app_state, caps):
     return models, integrations
 
 
-async def build_resume_request(db, app_state, engine_key) -> RunResumeRequest:
+def tokens_left(run) -> int:
+    """The tokens the run may still spend; below zero when its last call went past the budget."""
+    return run.token_budget - run.tokens_used
+
+
+async def build_resume_request(
+    db, app_state, engine_key, *, run, token_budget=None
+) -> RunResumeRequest:
+    """`token_budget` is the tokens the run has left now (the run's own remainder by default)."""
     caps = await engine_capabilities(app_state, engine_key)
     models, integrations = await _engine_keys(db, app_state, caps)
-    return RunResumeRequest(models=models, integrations=integrations)
+    left = tokens_left(run) if token_budget is None else token_budget
+    return RunResumeRequest(
+        models=models, integrations=integrations, token_budget=left if left > 0 else None
+    )
 
 
 async def start_stage(
@@ -206,38 +286,58 @@ async def start_stage(
     prior_stage_run_id=None,
     origin_decision_id=None,
     pending_row=None,
+    start_after: datetime | None = None,
 ):
-    """Start a stage. `pending_row` stopped on budget before it reached the engine."""
+    """Start a stage. `pending_row` stopped on budget before it reached the engine.
+
+    With `start_after` the row is only created (PENDING, no engine call); the sweep starts it
+    once that moment has passed (`start_scheduled_stages`)."""
     settings = app_state.settings
+    if start_after is not None and pending_row is None:
+        # Nothing is asked of the engine now: it may be the reason for the rerun (it is down).
+        # The sweep's start (`pending_row`) fills in the models, profile and settings.
+        row = StageRun(
+            research_run_id=run.id,
+            iteration=run.iteration,
+            stage_key=stage.stage_key,
+            engine_key=stage.engine,
+            prior_stage_run_id=prior_stage_run_id,
+            origin_decision_id=origin_decision_id,
+            status="PENDING",
+            input_refs=[ref.model_dump(mode="json", by_alias=True) for ref in inputs.artifacts],
+            config_snapshot={
+                "inputs": inputs.model_dump(mode="json", by_alias=True),
+                "start_after": start_after.isoformat(),
+            },
+        )
+        run.current_stage_key = stage.stage_key
+        db.add(row)
+        await db.flush()
+        append_run_event(
+            db, run, row, "stage.status_changed", {"status": "PENDING", "stage_run_id": str(row.id)}
+        )
+        return row
     caps = await engine_capabilities(app_state, stage.engine)
     pi = pi_active(app_state, run)
     if pi:
         inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
     models, integrations = await _engine_keys(db, app_state, caps)
-    pricing = {
-        profile.role: {
-            "input": str(profile.input_usd_per_mtok)
-            if profile.input_usd_per_mtok is not None
-            else None,
-            "output": str(profile.output_usd_per_mtok)
-            if profile.output_usd_per_mtok is not None
-            else None,
-        }
-        for profile in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
-    }
-    if any(value is None for prices in pricing.values() for value in prices.values()):
-        run.cost_unknown = True
     platform = await load_platform_settings(db)
-    enforced = platform.run_budget_enforced
-    remaining = Decimal(run.budget_usd) - Decimal(run.cost_usd or 0)
-    # Not enforced: engines get a large nominal cap, so they never pause on their own.
-    engine_budget = (
-        (remaining if remaining > 0 else run.budget_usd)
-        if enforced
-        else platform.run_max_budget_usd * 100
-    )
+    remaining = tokens_left(run)
     engine_settings = await effective_engine_settings(db, stage.engine, caps.settings_schema)
     profile = _engine_profile(run, caps)
+    snapshot = {
+        "models": {
+            role: {
+                "provider": getattr(models, role).provider,
+                "model": getattr(models, role).model,
+            }
+            for role in ("stage", "review")
+        },
+        "inputs": inputs.model_dump(mode="json", by_alias=True),
+        "profile": profile.model_dump(mode="json"),
+        "settings": engine_settings,
+    }
     row = pending_row or StageRun(
         research_run_id=run.id,
         iteration=run.iteration,
@@ -247,19 +347,7 @@ async def start_stage(
         origin_decision_id=origin_decision_id,
         status="PENDING",
         input_refs=[ref.model_dump(mode="json", by_alias=True) for ref in inputs.artifacts],
-        config_snapshot={
-            "models": {
-                role: {
-                    "provider": getattr(models, role).provider,
-                    "model": getattr(models, role).model,
-                }
-                for role in ("stage", "review")
-            },
-            "pricing": pricing,
-            "inputs": inputs.model_dump(mode="json", by_alias=True),
-            "profile": profile.model_dump(mode="json"),
-            "settings": engine_settings,
-        },
+        config_snapshot=snapshot,
     )
     run.current_stage_key = stage.stage_key
     if pending_row is None:
@@ -270,8 +358,29 @@ async def start_stage(
         )
     else:
         row.phase = None
-    if enforced and remaining <= 0 and not run.cost_unknown:
+        # A scheduled row was made without the engine; record what this start really uses. The
+        # row stops waiting (`start_after`) before the commit below, so a researcher's rerun
+        # cannot take it for a row that still waits.
+        kept = {k: v for k, v in (row.config_snapshot or {}).items() if k != "start_after"}
+        row.config_snapshot = {**kept, **snapshot}
+        row.input_refs = [ref.model_dump(mode="json", by_alias=True) for ref in inputs.artifacts]
+    if remaining <= 0:
         run.status, row.phase = "budget_exceeded", "paused"
+        await db.commit()
+        return row
+    if await over_budget(db, run.project_id):
+        # Stop the run rather than hold it, so the project is free for a new run once the
+        # limit is raised. Never raise here: an engine callback that leads to this stage
+        # still commits what it reported.
+        transition(row, "cancel")
+        append_run_event(
+            db,
+            run,
+            row,
+            "stage.status_changed",
+            {"status": "STOPPED", "reason": "project_budget_exceeded"},
+        )
+        await sync_run_status(db, run, stage=row)
         await db.commit()
         return row
     callback_base = (settings.engine_callback_base_url or settings.public_base_url).rstrip("/")
@@ -287,7 +396,7 @@ async def start_stage(
         inputs=inputs,
         profile=profile,
         review_policy={"max_auto_revisions": platform.max_auto_revisions},
-        budget_usd=engine_budget,
+        token_budget=remaining,
         settings=engine_settings,
         callback_url=callback_base
         + settings.api_prefix
@@ -299,6 +408,9 @@ async def start_stage(
         response = await app_state.engines.get(stage.engine).create_run(req)
     except EngineUnavailable:
         row.engine_unreachable_since = row.engine_unreachable_since or datetime.now(UTC)
+        await sync_run_status(
+            db, run, stage=row
+        )  # `awaiting_review` is over; the sweeps need `running`
         await db.flush()
         return row
     # Callbacks can still be committing when create returns. Lock the rows as callbacks do and
@@ -360,6 +472,16 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
             and old_run_status == "running"
         ):
             after_commit = "resume"  # the researcher did not pause it, and the budget did not
+        elif (
+            event.phase == "paused"
+            and event.payload.get("reason") == PauseReason.budget
+            and old_run_status in {"running", "awaiting_review"}
+        ):
+            if tokens_left(run) > 0:
+                # The budget was raised while the engine ran: it stopped at the old limit.
+                after_commit = "resume" if old_run_status == "running" else None
+            else:
+                run.status = "budget_exceeded"  # the engine stopped itself; a raise goes on
     elif event.type == "run.gate_opened":
         gate = Gate.model_validate(event.payload)
         opened_gate = gate
@@ -398,27 +520,26 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         stage_run.open_gate = None
         stage_run.waiting_input = False
     elif event.type == "run.cost":
-        cost = RunCost.model_validate(event.payload)
-        if cost.cost_usd is not None:
-            stage_run.cost_usd = cost.cost_usd
-        else:
-            prices = stage_run.config_snapshot.get("pricing", {})
-            total = Decimal("0")
-            known = True
-            for role, usage in cost.usage.items():
-                price = prices.get(role, {})
-                if price.get("input") is None or price.get("output") is None:
-                    known = False
-                    break
-                total += (
-                    Decimal(price["input"]) * usage.input_tokens
-                    + Decimal(price["output"]) * usage.output_tokens
-                ) / 1_000_000
-            if known:
-                stage_run.cost_usd = total
-            else:
-                run.cost_unknown = True
-        await recompute_run_cost(db, run)
+        usage = RunUsage.model_validate(event.payload)
+        total = sum(item.input_tokens + item.output_tokens for item in usage.usage.values())
+        stage_run.tokens_used = max(stage_run.tokens_used, total)  # the engine reports a total
+        stage_run.config_snapshot = stage_run.config_snapshot | {
+            "usage": {
+                role: {"input": item.input_tokens, "output": item.output_tokens}
+                for role, item in usage.usage.items()
+            }
+        }
+        await recompute_run_tokens(db, run)
+        await record_stage_usage(
+            db,
+            run,
+            stage_run,
+            source_seq=event.source_seq,
+            usage={
+                str(role): (item.input_tokens, item.output_tokens)
+                for role, item in usage.usage.items()
+            },
+        )
     elif event.type == "run.published":
         artifact = await db.get(RunArtifact, UUID(event.payload["artifact_id"]))
         if artifact is None or artifact.stage_run_id != stage_run.id or not artifact.is_primary:
@@ -446,21 +567,35 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         append_run_event(db, run, stage_run, "stage.status_changed", {"status": stage_run.status})
     changed = old_status != stage_run.status
     if (
+        changed
+        and stage_run.status == "COMPLETED"
+        and stage_run.iteration > 1
+        and app_state is not None
+        and (stage_run.config_snapshot or {}).get("inputs", {}).get("feedback")
+    ):
+        try:  # display only: a storage error must never block the publish
+            async with db.begin_nested():
+                await append_iteration_summary(db, app_state, run, stage_run)
+        except Exception:
+            logger.warning("No iteration summary for stage run %s", stage_run.id, exc_info=True)
+    if (
         event.type == "run.cost"
         and stage_run.status == "RUNNING"
-        and run.status in {"running", "awaiting_review"}
         and app_state is not None
-        and run_over_budget(await load_platform_settings(db), run)
+        and await pause_running_stage_over_budget(db, run) is not None
     ):
-        # P3: only the Platform prices a run. Stop the engine; a budget top-up (P1) continues it.
-        run.status = "budget_exceeded"
-        after_commit = "pause"
+        after_commit = "pause"  # P3: the engine stops; a budget top-up (P1) continues it
+    if (
+        event.type == "run.failed"
+        and changed
+        and app_state is not None
+        and await after_stage_failed(db, app_state, run, stage_run, was=old_run_status)
+    ):
+        await db.flush()
+        return after_commit  # the Platform repairs it: nobody is asked
     if app_state is not None and pi_active(app_state, run):
         if opened_gate is not None:
-            # The review-gate rule answers a review gate after this transaction commits; the
-            # researcher owns every other gate, in every mode.
-            if not review_gate_applies(run, opened_gate.kind):
-                await _attention(db, run, stage_run)
+            await _attention(db, run, stage_run)  # the researcher owns every gate
         elif changed and stage_run.status == "COMPLETED":
             critic = (await load_platform_settings(db)).pi_critic_enabled
             if critic:
@@ -492,14 +627,6 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
     return after_commit
 
 
-def run_over_budget(platform, run) -> bool:
-    return bool(
-        platform.run_budget_enforced
-        and not run.cost_unknown
-        and Decimal(run.cost_usd or 0) >= Decimal(run.budget_usd)
-    )
-
-
 async def _engine_action_after_commit(app_state, stage_id, action) -> None:
     """P2 and P3 engine calls. They run after the callback committed, in their own session."""
     async with app_state.session_factory() as db:
@@ -517,7 +644,7 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
         try:
             client = app_state.engines.get(stage.engine_key)
             if action == "resume":
-                req = await build_resume_request(db, app_state, stage.engine_key)
+                req = await build_resume_request(db, app_state, stage.engine_key, run=run)
                 await db.commit()  # the engine calls back while it resumes
                 await client.resume(engine_run_id, req)
             else:
@@ -541,21 +668,25 @@ async def engine_action_safely(app_state, stage_id, action) -> None:
         logger.exception("Engine %s failed for stage run %s", action, stage_id)
 
 
-async def mark_engine_run_lost(db, app_state, run_id, stage_id) -> None:
-    """The engine has no record of an active stage run (it restarted without its state)."""
+async def mark_engine_run_lost(db, app_state, run_id, stage_id, *, failure=None) -> None:
+    """The engine has no record of an active stage run (it restarted without its state).
+    `failure` replaces the default `engine_run_lost` failure when a stage is cut off otherwise."""
     run = await _relock(db, ResearchRun, run_id)
     stage_run = await _relock(db, StageRun, stage_id)
     if stage_run.status not in {"PENDING", "RUNNING"}:
         return
+    was = run.status
     transition(stage_run, "fail")
     stage_run.phase = "failed"
-    stage_run.failure = {
+    stage_run.failure = failure or {
         "code": FAILURE_ENGINE_RUN_LOST,
         "message": "The engine no longer has this run. Start the stage again with rerun.",
     }
     append_run_event(db, run, stage_run, "stage.status_changed", {"status": "FAILED"})
     await sync_run_status(db, run, stage=stage_run)
-    if pi_active(app_state, run):
+    if await after_stage_failed(db, app_state, run, stage_run, was=was):
+        pass  # the Platform repairs it: nobody is asked
+    elif pi_active(app_state, run):
         await request_consultation(db, app_state, run, "failure", stage_run=stage_run)
     elif run.interaction_mode != "auto":
         await _attention(db, run, stage_run)
@@ -569,17 +700,31 @@ def wire_actor(actor: Actor, user_id, decided_by: str | None = None):
     return "system", decided_by or ("pi" if actor == "pi" else None)
 
 
+def _engine_api_base(app_state) -> str:
+    settings = app_state.settings
+    base = (settings.engine_callback_base_url or settings.public_base_url).rstrip("/")
+    return f"{base}{settings.api_prefix}"
+
+
+def dataset_ref(app_state, engine_key, version, *, primary) -> ArtifactRef:
+    return ArtifactRef(
+        artifact_id=str(version.id),
+        schema=PLATFORM_DATASET,
+        version=version.version_number,
+        sha256=version.sha256,
+        primary=primary,
+        download_url=_engine_api_base(app_state) + dataset_download_path(engine_key, version.id),
+    )
+
+
 def artifact_ref(app_state, engine_key, artifact, *, primary=True):
-    base = (
-        app_state.settings.engine_callback_base_url or app_state.settings.public_base_url
-    ).rstrip("/")
     return ArtifactRef(
         artifact_id=str(artifact.id),
         schema=artifact.schema_id,
         version=artifact.version,
         sha256=artifact.sha256,
         primary=primary,
-        download_url=f"{base}{app_state.settings.api_prefix}/internal/engines/{engine_key}/artifacts/{artifact.id}",
+        download_url=f"{_engine_api_base(app_state)}/internal/engines/{engine_key}/artifacts/{artifact.id}",
     )
 
 
@@ -614,7 +759,7 @@ async def accept_stage(
             raise APIError(
                 409, "SCHEMA_MISMATCH", "Next engine does not accept the primary artifact schema"
             )
-    extra_refs = await _extra_input_refs(db, app_state, stage_run, artifact, next_config)
+    extra_refs = await _extra_input_refs(db, app_state, run, stage_run, artifact, next_config)
     transition(stage_run, "accept")
     if pi_active(app_state, run):
         await carry_forward(db, app_state, run, stage_run, selection, next_config)
@@ -627,6 +772,7 @@ async def accept_stage(
         payload={"selection": selection, "note": note} | _consultation_payload(consultation_id),
     )
     db.add(decision)
+    _audit_decision(db, run, stage_run, decision)
     append_run_event(
         db,
         run,
@@ -659,28 +805,67 @@ async def accept_stage(
     )
 
 
-async def _extra_input_refs(db, app_state, stage_run, primary, next_config) -> list[ArtifactRef]:
-    """The latest version of each other artifact of the stage that the next engine accepts."""
+async def _latest_by_schema(db, stage_run_id, skip_id=None) -> dict[str, RunArtifact]:
+    rows = await db.scalars(
+        select(RunArtifact)
+        .where(RunArtifact.stage_run_id == stage_run_id, RunArtifact.schema_id.is_not(None))
+        .order_by(RunArtifact.schema_id, RunArtifact.version)
+    )
+    return {a.schema_id: a for a in rows if a.id != skip_id}
+
+
+async def _extra_input_refs(
+    db, app_state, run, stage_run, primary, next_config
+) -> list[ArtifactRef]:
+    """What else the next engine gets, of the schemas it accepts: the latest version of each other
+    artifact of the stage just accepted, then of each earlier accepted stage, nearest first. One
+    artifact per schema: the nearest wins. The primary's schema is never repeated. A dataset run
+    adds its dataset when the engine accepts it."""
     if next_config is None:
         return []
     caps = await engine_capabilities(app_state, next_config.engine)
     accepted = {parse_schema_id(schema) for schema in caps.input_schemas}
-    rows = await db.scalars(
-        select(RunArtifact)
-        .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.id != primary.id)
-        .order_by(RunArtifact.schema_id, RunArtifact.version)
-    )
-    latest = {}
-    for artifact in rows:
-        if (
-            artifact.schema_id != primary.schema_id
-            and parse_schema_id(artifact.schema_id) in accepted
-        ):
-            latest[artifact.schema_id] = artifact
-    return [
+    chosen: dict[str, RunArtifact] = {}
+
+    def take(found):
+        for schema_id, artifact in found.items():
+            if (
+                schema_id != primary.schema_id
+                and schema_id not in chosen
+                and parse_schema_id(schema_id) in accepted
+            ):
+                chosen[schema_id] = artifact
+
+    take(await _latest_by_schema(db, stage_run.id, skip_id=primary.id))
+    pipeline = app_state.settings.pipelines[run.pipeline_key]
+    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage_run.stage_key)
+    for config in reversed(pipeline[:index]):
+        # The newest accepted run of the stage; a send-back supersedes the runs it replaces.
+        earlier = await db.scalar(
+            select(StageRun)
+            .where(
+                StageRun.research_run_id == run.id,
+                StageRun.stage_key == config.stage_key,
+                StageRun.status == "ACCEPTED",
+                StageRun.iteration <= stage_run.iteration,
+            )
+            .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+            .limit(1)
+        )
+        if earlier is not None:
+            take(await _latest_by_schema(db, earlier.id))
+    refs = [
         artifact_ref(app_state, next_config.engine, artifact, primary=False)
-        for artifact in latest.values()
+        for artifact in chosen.values()
     ]
+    if (
+        run.dataset_version_id is not None
+        and primary.schema_id != PLATFORM_DATASET
+        and parse_schema_id(PLATFORM_DATASET) in accepted
+    ):
+        version = await db.get(DatasetVersion, run.dataset_version_id)
+        refs.append(dataset_ref(app_state, next_config.engine, version, primary=False))
+    return refs
 
 
 def validate_selection(stage_run, selection):
@@ -711,7 +896,25 @@ def _consultation_payload(consultation_id) -> dict:
     return {"consultation_id": str(consultation_id)} if consultation_id else {}
 
 
+def _audit_decision(db, run, stage_run, decision) -> None:
+    """Every decision on a stage, by a person, the AI PI or the system, for the activity feed."""
+    record_audit(
+        db,
+        actor_user_id=decision.decided_by_user_id,
+        action="run.decision_recorded",
+        resource_type="run",
+        resource_id=run.id,
+        project_id=run.project_id,
+        details={
+            "decision": decision.action,
+            "stage_key": stage_run.stage_key,
+            "decided_by": decision.actor,
+        },
+    )
+
+
 def _decision_event(db, run, stage_run, decision, extra=None, *, actor):
+    _audit_decision(db, run, stage_run, decision)
     payload = (
         {"action": decision.action}
         | (extra or {})
@@ -833,6 +1036,147 @@ async def _stage_runs(db, run):
     )
 
 
+#: How a revision response item counts in `iteration.summary`.
+_ANSWER_OF = {"fixed": "fixed", "rebutted": "declined", "not_fixed": "needs_redo"}
+
+
+def _open_counts(review) -> dict[str, int]:
+    """Open findings of a review by severity; a closed (fixed or resolved) one is not counted."""
+    counts = {"blocking": 0, "major": 0, "minor": 0}
+    for finding in review.findings:
+        if finding.open:
+            counts[f"{finding.severity}"] += 1
+    return counts
+
+
+async def _latest_review_or_none(db, app_state, stage_run):
+    try:
+        return await latest_review(db, app_state, stage_run)
+    except ReviewUnreadable:
+        return None
+
+
+async def _revision_outcomes(db, app_state, stage_run) -> dict[str, str]:
+    """The last outcome per finding id over every revision response of the stage run, oldest
+    first: a later automatic round that answers only reviewer ids keeps the researcher's."""
+    artifacts = await db.scalars(
+        select(RunArtifact)
+        .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == REVISION_RESPONSE)
+        .order_by(RunArtifact.version)
+    )
+    outcomes: dict[str, str] = {}
+    for artifact in artifacts:
+        try:
+            body = b"".join(
+                [chunk async for chunk in app_state.file_store.open(artifact.storage_key)]
+            )
+            response = RevisionResponse.model_validate_json(body)
+        except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
+            continue
+        outcomes |= {item.finding_id: item.outcome for item in response.items}
+    return outcomes
+
+
+async def append_iteration_summary(db, app_state, run, stage_run) -> None:
+    """Record how a revised or redone stage stands: its open findings (from its last review), how
+    the engine answered the findings the researcher sent, and the same open counts for the stage's
+    previous completion. Display only: it decides nothing."""
+    review = await _latest_review_or_none(db, app_state, stage_run)
+    sent = {
+        finding.finding_id
+        for feedback in Inputs.model_validate(stage_run.config_snapshot["inputs"]).feedback
+        for finding in feedback.findings
+    }
+    answered = {"fixed": 0, "declined": 0, "needs_redo": 0}
+    needs_redo_ids: list[str] = []
+    outcomes = await _revision_outcomes(db, app_state, stage_run) if sent else {}
+    for finding_id, outcome in outcomes.items():
+        if finding_id in sent:
+            answered[_ANSWER_OF[outcome]] += 1
+            if outcome == "not_fixed":
+                needs_redo_ids.append(finding_id)
+    previous_open = None
+    earlier = await db.scalars(
+        select(StageRun)
+        .where(
+            StageRun.research_run_id == run.id,
+            StageRun.stage_key == stage_run.stage_key,
+            StageRun.id != stage_run.id,
+            StageRun.iteration < stage_run.iteration,
+            StageRun.status.in_(("COMPLETED", "ACCEPTED", "SUPERSEDED")),
+        )
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+    )
+    previous = next((r for r in earlier if r.config_snapshot.get("published_artifact_id")), None)
+    if previous is not None and (before := await _latest_review_or_none(db, app_state, previous)):
+        previous_open = _open_counts(before)
+    append_run_event(
+        db,
+        run,
+        stage_run,
+        "iteration.summary",
+        {
+            "iteration": stage_run.iteration,
+            "stage_key": stage_run.stage_key,
+            "open": _open_counts(review) if review else None,  # no review: nothing to judge
+            "answered": answered,
+            "needs_redo_ids": needs_redo_ids,
+            "previous": {"open": previous_open} if previous_open else None,
+        },
+    )
+
+
+def advice_from_summary(summary: dict) -> str | None:
+    """One line for the researcher, by the first rule that applies (display only)."""
+    if summary.get("needs_redo_ids"):
+        return "A redo is needed: " + ", ".join(summary["needs_redo_ids"])
+    now = summary.get("open")
+    if now is None:
+        return None
+    if now["blocking"] + now["major"] == 0:
+        return "Converged: no major findings remain"
+    before = (summary.get("previous") or {}).get("open")
+    if before and now["blocking"] + now["major"] >= before["blocking"] + before["major"]:
+        return "This iteration did not reduce the major findings; consider stopping or a redo"
+    return None
+
+
+async def run_advice(db, run) -> str | None:
+    """The advice for the run's latest stage row, when it is completed and was iterated."""
+    if run.iteration < 2:
+        return None
+    stage = await db.scalar(
+        select(StageRun)
+        .where(StageRun.research_run_id == run.id)
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+    if stage is None or stage.status not in {"COMPLETED", "ACCEPTED"}:
+        return None
+    payload = await db.scalar(
+        select(RunEvent.payload)
+        .where(
+            RunEvent.run_id == run.id,
+            RunEvent.stage_run_id == stage.id,
+            RunEvent.type == "iteration.summary",
+        )
+        .order_by(RunEvent.seq.desc())
+        .limit(1)
+    )
+    return advice_from_summary(payload) if payload else None
+
+
+async def _require_no_other_active_run(db, run):
+    if await db.scalar(
+        select(ResearchRun.id).where(
+            ResearchRun.project_id == run.project_id,
+            ResearchRun.id != run.id,
+            active_run_filter(),
+        )
+    ):
+        raise APIError(409, "PROJECT_HAS_ACTIVE_RUN", "Project already has an active run")
+
+
 async def send_back(
     db,
     app_state,
@@ -846,25 +1190,80 @@ async def send_back(
     reason=None,
     decided_by=None,
     consultation_id=None,
+    mode: Literal["revise", "redo"] | None = None,
+    findings=(),
 ):
-    """Send a COMPLETED stage back to `target_stage_key`: a new iteration (B6).
+    """Send a COMPLETED or ACCEPTED stage back to `target_stage_key`: a new iteration (B6).
 
-    The target is a stage in `loop_back_to`, or the stage itself (refine).
+    The target is a stage in `loop_back_to`, or the stage itself (refine). An ACCEPTED stage
+    of the current iteration qualifies when the run is completed, or no stage of the iteration
+    is PENDING or RUNNING; a finished run is reopened.
+    `redo` starts the target again with the note as feedback. `revise` asks it to change its
+    last published artifact where `findings` (objects with locator, issue, suggestion, severity,
+    category) point; without `mode`, findings mean revise and none mean redo.
     Returns the decision; the new stage run has it as `origin_decision_id`.
     """
-    if stage_run.status != "COMPLETED":
-        raise APIError(409, "STAGE_STATE_CONFLICT", "Stage is not completed")
+    findings = list(findings)
+    mode = mode or ("revise" if findings else "redo")
     run = await db.get(ResearchRun, stage_run.research_run_id)
+    if stage_run.status == "ACCEPTED":
+        busy = await db.scalar(
+            select(StageRun.id).where(
+                StageRun.research_run_id == run.id,
+                StageRun.iteration == run.iteration,
+                StageRun.status.in_(("PENDING", "RUNNING")),
+            )
+        )
+        if stage_run.iteration != run.iteration or (run.status != "completed" and busy):
+            raise APIError(409, "STAGE_STATE_CONFLICT", "Stage is not completed")
+    elif stage_run.status != "COMPLETED":
+        raise APIError(409, "STAGE_STATE_CONFLICT", "Stage is not completed")
     config, _, pipeline = _pipeline_config(app_state, run, stage_run.stage_key)
     if target_stage_key not in {*config.loop_back_to, stage_run.stage_key}:
         raise APIError(422, "LOOP_BACK_NOT_DECLARED", "Stage cannot loop back to that stage")
     if run.iteration >= (await load_platform_settings(db)).max_iterations:
         raise APIError(409, "MAX_ITERATIONS_REACHED", "The run reached its maximum iterations")
+    reopen = run.status in {"completed", "failed", "stopped"}
+    if reopen:
+        await _require_no_other_active_run(db, run)
     target, target_index, _ = _pipeline_config(app_state, run, target_stage_key)
     caps = await engine_capabilities(app_state, target.engine)
     rows = await _stage_runs(db, run)
     same_target = [row for row in rows if row.stage_key == target_stage_key]
     last = same_target[-1]
+    revision_findings: list[Finding] = []
+    if mode == "redo" and findings:
+        raise APIError(
+            422, "FINDINGS_NEED_REVISE", "Findings are answered only in a revision: use mode revise"
+        )
+    if mode == "revise":
+        if not caps.revises:
+            raise APIError(
+                409,
+                "REVISION_NOT_SUPPORTED",
+                f"The {target_stage_key} stage cannot be revised. Redo it instead.",
+            )
+        if not findings and not (note and note.strip()):
+            raise APIError(422, "REVISION_EMPTY", "Add a finding or a note to revise the stage")
+        anchor_id = (last.config_snapshot or {}).get("published_artifact_id")
+        if not last.engine_run_id or not anchor_id:
+            raise APIError(
+                409,
+                "REVISION_NOT_POSSIBLE",
+                "The stage has no published result to revise. Redo it instead.",
+            )
+        revision_findings = [
+            Finding(
+                finding_id=f"R{number}",
+                anchor=Anchor(artifact_id=anchor_id, locator=item.locator),
+                severity=item.severity,
+                category=item.category,
+                issue=item.issue,
+                suggestion=item.suggestion,
+                author="researcher" if actor == "user" else "pi",
+            )
+            for number, item in enumerate(findings, start=1)
+        ]
     from_target = {config.stage_key for config in pipeline[target_index:]}
     superseded = [
         row
@@ -873,6 +1272,7 @@ async def send_back(
         and row.stage_key in from_target
         and row.status in {"COMPLETED", "ACCEPTED"}
     ]
+    findings_json = [item.model_dump(mode="json") for item in revision_findings]
     decision = StageDecision(
         stage_run_id=stage_run.id,
         action="send_back",
@@ -883,7 +1283,9 @@ async def send_back(
             "target_stage_key": target_stage_key,
             "note": note,
             "artifact_ids": artifact_ids,
+            "mode": mode,
         }
+        | ({"findings": findings_json} if revision_findings else {})
         | ({"decided_by": decided_by} if decided_by else {})
         | _consultation_payload(consultation_id),
     )
@@ -903,14 +1305,24 @@ async def send_back(
         update={
             "feedback": [
                 PipelineFeedback(
-                    source_stage_key=stage_run.stage_key, note=note, artifact_ids=artifact_ids
+                    source_stage_key=stage_run.stage_key,
+                    note=note,
+                    artifact_ids=artifact_ids,
+                    findings=revision_findings,
                 )
             ],
-            "prior_engine_run_id": last.engine_run_id if caps.reuses_prior_run else None,
+            # A revision needs the run that made the artifact; a redo takes it only when the
+            # engine reuses a prior run.
+            "prior_engine_run_id": last.engine_run_id
+            if mode == "revise" or caps.reuses_prior_run
+            else None,
+            "revision": mode == "revise",
             "history": history,
         }
     )
     run.iteration += 1
+    if reopen:
+        run.status, run.finished_at, run.failure_message = "running", None, None
     _decision_event(
         db, run, stage_run, decision, {"target_stage_key": target_stage_key}, actor=actor
     )
@@ -923,6 +1335,8 @@ async def send_back(
             "iteration": run.iteration,
             "target_stage_key": target_stage_key,
             "from_stage_run_id": str(stage_run.id),
+            "mode": mode,
+            "findings": findings_json,
         },
         actor=actor,
     )
@@ -948,28 +1362,35 @@ async def rerun_stage(
     reason=None,
     decided_by=None,
     consultation_id=None,
+    start_after: datetime | None = None,
+    fresh: bool = False,
 ):
-    """Start a FAILED stage again in the same iteration with the same inputs."""
-    if stage_run.status != "FAILED":
-        raise APIError(409, "STAGE_STATE_CONFLICT", "Stage has not failed")
+    """Start a FAILED or STOPPED stage again in the same iteration with the same inputs.
+    With `start_after` the new row waits for the sweep (see `start_stage`). With `fresh` the
+    engine starts from step 1 instead of keeping the finished steps."""
+    if stage_run.status not in {"FAILED", "STOPPED"}:
+        raise APIError(409, "STAGE_STATE_CONFLICT", "Stage has not failed or stopped")
     run = await db.get(ResearchRun, stage_run.research_run_id)
-    if stage_run.iteration != run.iteration or await db.scalar(
-        select(StageRun.id).where(StageRun.prior_stage_run_id == stage_run.id)
-    ):
+    again = await db.scalar(select(StageRun).where(StageRun.prior_stage_run_id == stage_run.id))
+    if again is not None and actor != "system" and _waits_for_heal(again):
+        return await _start_heal_now(db, app_state, run, stage_run, again, actor, user_id, reason)
+    if stage_run.iteration != run.iteration or again is not None:
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage was already started again")
-    if await db.scalar(
-        select(ResearchRun.id).where(
-            ResearchRun.project_id == run.project_id,
-            ResearchRun.id != run.id,
-            active_run_filter(),
-        )
-    ):
-        raise APIError(409, "PROJECT_HAS_ACTIVE_RUN", "Project already has an active run")
+    await _require_no_other_active_run(db, run)
     config, _, _ = _pipeline_config(app_state, run, stage_run.stage_key)
-    caps = await engine_capabilities(app_state, config.engine)
+    try:
+        reuses = (await engine_capabilities(app_state, config.engine)).reuses_prior_run
+    except APIError as exc:
+        if start_after is None or exc.code != "ENGINE_UNAVAILABLE":
+            raise
+        reuses = True  # the engine is down; an engine that reuses nothing ignores the prior run
     inputs = Inputs.model_validate(stage_run.config_snapshot["inputs"])
     lost = (stage_run.failure or {}).get("code") == FAILURE_ENGINE_RUN_LOST
-    if caps.reuses_prior_run and stage_run.engine_run_id and not lost:
+    if fresh:
+        inputs = inputs.model_copy(update={"prior_engine_run_id": None})
+    elif inputs.revision:
+        pass  # a revision starts again from the run it revises, which holds the accepted artifact
+    elif reuses and stage_run.engine_run_id and not lost:
         inputs = inputs.model_copy(update={"prior_engine_run_id": stage_run.engine_run_id})
     decision = StageDecision(
         stage_run_id=stage_run.id,
@@ -978,6 +1399,7 @@ async def rerun_stage(
         decided_by_user_id=user_id,
         reason=reason,
         payload=({"decided_by": decided_by} if decided_by else {})
+        | ({"fresh": True} if fresh else {})
         | _consultation_payload(consultation_id),
     )
     db.add(decision)
@@ -992,7 +1414,38 @@ async def rerun_stage(
         inputs=inputs,
         prior_stage_run_id=stage_run.id,
         origin_decision_id=decision.id,
+        start_after=start_after,
     )
+    return decision
+
+
+def _waits_for_heal(row) -> bool:
+    """An automatic rerun that has not reached its engine yet."""
+    return (
+        row.status == "PENDING"
+        and row.engine_run_id is None
+        and bool((row.config_snapshot or {}).get("start_after"))
+    )
+
+
+async def _start_heal_now(db, app_state, run, failed, row, actor, user_id, reason):
+    """The researcher does not wait for a scheduled automatic rerun: start it now."""
+    decision = StageDecision(
+        stage_run_id=failed.id,
+        action="rerun",
+        actor=actor,
+        decided_by_user_id=user_id,
+        reason=reason or "Started the scheduled rerun now",
+        payload={"started_now": str(row.id)},
+    )
+    db.add(decision)
+    await db.flush()
+    _decision_event(db, run, failed, decision, actor=actor)
+    row.config_snapshot = {k: v for k, v in row.config_snapshot.items() if k != "start_after"}
+    row.engine_unreachable_since = None
+    config, _, _ = _pipeline_config(app_state, run, row.stage_key)
+    inputs = Inputs.model_validate(row.config_snapshot["inputs"])
+    await start_stage(db, app_state, run, config, inputs=inputs, pending_row=row)
     return decision
 
 
@@ -1028,6 +1481,9 @@ async def stop_research_run(
             await app_state.engines.get(engine_key).cancel(engine_run_id)
         except EngineUnavailable:
             raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
+        except EngineRejected as exc:
+            if exc.status_code not in {404, 409}:  # gone or already ended: stop it here anyway
+                raise APIError(502, "ENGINE_BAD_RESPONSE", "Engine rejected the request") from None
     run = await _relock(db, ResearchRun, run_id)
     stage = await _relock(db, StageRun, stage_id)
     # A callback may already have stopped the stage; do not stop it twice.
@@ -1038,6 +1494,18 @@ async def stop_research_run(
     if stage.status == "STOPPED" and run.status != "stopped":
         append_run_event(db, run, stage, "stage.status_changed", {"status": "STOPPED"})
         await sync_run_status(db, run, stage=stage)
+    # The cancel can make the engine fail the stage, and the Platform then schedules a rerun
+    # before this point. Stop wins: the waiting rerun is stopped too.
+    waiting = await db.scalars(
+        select(StageRun)
+        .where(StageRun.research_run_id == run_id, StageRun.status == "PENDING")
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    for row in [row for row in waiting if _waits_for_heal(row)]:
+        transition(row, "cancel")
+        append_run_event(db, run, row, "stage.status_changed", {"status": "STOPPED"})
+        await sync_run_status(db, run, stage=row)
     decision = StageDecision(
         stage_run_id=stage_id,
         action="stop",
@@ -1062,19 +1530,20 @@ async def current_stage(db, run):
     )
 
 
-async def raise_run_budget(db, app_state, run, budget_usd) -> None:
-    """P1: raise the run's budget. A run stopped on budget goes on where it waits."""
+async def raise_run_budget(db, app_state, run, token_budget) -> None:
+    """P1: raise the run's token budget to `token_budget` in total. A run stopped on budget goes
+    on where it waits; its stage gets the tokens the run has left now."""
     if run.pipeline_key is None or not run_active(run):
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
-    budget = Decimal(str(budget_usd))
-    max_budget = (await load_platform_settings(db)).run_max_budget_usd
-    if budget <= Decimal(run.budget_usd) or budget > max_budget:
+    max_budget = (await load_platform_settings(db)).run_max_token_budget
+    floor = max(run.token_budget, run.tokens_used)
+    if token_budget <= floor or token_budget > max_budget:
         raise APIError(
             422,
             "BUDGET_OUT_OF_RANGE",
-            f"The budget must be above {run.budget_usd} and at most {max_budget} USD",
+            f"The budget must be above {floor} and at most {max_budget} tokens",
         )
-    previous = run.budget_usd
+    previous = run.token_budget
     stage = await current_stage(db, run)
 
     def record():
@@ -1083,26 +1552,28 @@ async def raise_run_budget(db, app_state, run, budget_usd) -> None:
             run,
             stage,
             "budget.updated",
-            {"budget_usd": str(budget), "previous_usd": str(previous)},
+            {"token_budget": token_budget, "previous_token_budget": previous},
             actor="user",
         )
 
     if run.status != "budget_exceeded" or stage is None:
-        run.budget_usd = budget
+        run.token_budget = token_budget
         record()
         return
     if stage.engine_run_id is None:
         # The stage stopped before it reached the engine: start it now.
-        run.budget_usd, run.status = budget, "running"
+        run.token_budget, run.status = token_budget, "running"
         record()
         config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
         inputs = Inputs.model_validate(stage.config_snapshot["inputs"])
         await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
         return
-    req = await build_resume_request(db, app_state, stage.engine_key)
+    req = await build_resume_request(
+        db, app_state, stage.engine_key, run=run, token_budget=token_budget - run.tokens_used
+    )
     run_id, stage_id = run.id, stage.id
     engine_key, engine_run_id = stage.engine_key, stage.engine_run_id
-    run.budget_usd, run.status = budget, "running"
+    run.token_budget, run.status = token_budget, "running"
     # The engine calls back while it resumes; commit first so the callback sees the new state.
     await db.commit()
     try:
@@ -1110,10 +1581,10 @@ async def raise_run_budget(db, app_state, run, budget_usd) -> None:
     except (EngineUnavailable, EngineRejected) as exc:
         run = await _relock(db, ResearchRun, run_id)
         if isinstance(exc, EngineRejected) and exc.status_code == 404:
-            run.budget_usd = budget
+            run.token_budget = token_budget
             await mark_engine_run_lost(db, app_state, run_id, stage_id)
             return
-        run.budget_usd, run.status = previous, "budget_exceeded"
+        run.token_budget, run.status = previous, "budget_exceeded"
         await db.commit()
         raise APIError(503, "ENGINE_UNAVAILABLE", "Engine could not be reached") from None
     run = await _relock(db, ResearchRun, run_id)
@@ -1191,6 +1662,250 @@ async def engine_pause_resume(
     return False
 
 
+async def _sweep_candidates(app_state):
+    """Running stage runs to ask their engine about: every one that is quiet for `STALL_AFTER`,
+    and a random sample (`LOST_RUN_CHECKS_PER_SWEEP`) of the others."""
+    async with app_state.session_factory() as db:
+        newest = (
+            select(RunEvent.stage_run_id, func.max(RunEvent.created_at).label("at"))
+            .group_by(RunEvent.stage_run_id)
+            .subquery()
+        )
+        rows = list(
+            await db.execute(
+                select(
+                    StageRun.id,
+                    StageRun.research_run_id,
+                    StageRun.engine_key,
+                    StageRun.engine_run_id,
+                    StageRun.last_source_seq,
+                    StageRun.created_at,
+                    newest.c.at,
+                )
+                .outerjoin(newest, newest.c.stage_run_id == StageRun.id)
+                .where(StageRun.status == "RUNNING", StageRun.engine_run_id.is_not(None))
+                .order_by(func.random())
+            )
+        )
+    cutoff = datetime.now(UTC) - STALL_AFTER
+    quiet = [row[:5] for row in rows if _aware(row[6] or row[5]) < cutoff]
+    others = [row[:5] for row in rows if _aware(row[6] or row[5]) >= cutoff]
+    return quiet + others[:LOST_RUN_CHECKS_PER_SWEEP]
+
+
+async def detect_lost_engine_runs(app_state) -> None:
+    """Sweep watchdog: ask the engine about each running stage run.
+
+    - The engine has no record of it (404): the stage is marked lost.
+    - The engine is ahead of the Platform (events the callbacks never delivered): replay them.
+      An engine run that ended without its terminal event fails or completes the stage.
+    - An interrupted engine run that the replay shows: resume it.
+    - Nothing new for `STALL_AFTER` while the engine works: record `stage.stalled` once.
+
+    An engine that cannot be reached is skipped: it is asked again on a later sweep.
+    """
+    for stage_id, run_id, engine_key, engine_run_id, last_seq in await _sweep_candidates(app_state):
+        try:
+            client = app_state.engines.get(engine_key)
+            try:
+                state = await client.get_run(engine_run_id)
+            except EngineRejected as exc:
+                if exc.status_code != 404:
+                    raise
+                async with app_state.session_factory() as db:
+                    app_state.notification_hub.bind(db)
+                    app_state.run_event_hub.bind(db)
+                    await mark_engine_run_lost(db, app_state, run_id, stage_id)
+                    await db.commit()
+                continue
+            resume = False
+            if state.phase in TERMINAL_PHASES or state.last_source_seq > last_seq:
+                events = await _all_events_after(client, engine_run_id, last_seq)
+                async with app_state.session_factory() as db:
+                    app_state.notification_hub.bind(db)
+                    app_state.run_event_hub.bind(db)
+                    resume = await replay_lost_events(
+                        db, app_state, run_id, stage_id, events, state.phase
+                    )
+                    run = await db.get(ResearchRun, run_id)
+                    if pi_active(app_state, run):  # as the event endpoint does: the PI reviews it
+                        await flush_consultations(db, app_state, run_id)
+                    else:
+                        await db.commit()
+            if (
+                resume
+                and state.phase == Phase.paused
+                and state.pause_reason == PauseReason.interrupted
+            ):
+                await engine_action_safely(app_state, stage_id, "resume")
+            elif state.phase not in TERMINAL_PHASES and state.phase != Phase.paused:
+                await _record_stall(app_state, stage_id, state)
+        except Exception:  # noqa: BLE001 - one stage must not stop the sweep of the others
+            logger.warning("Checking stage run %s on its engine failed", stage_id, exc_info=True)
+
+
+async def _all_events_after(client, engine_run_id, after: int) -> list:
+    """Every engine event after `after`, page by page: a stage is only called lost once the
+    last page has been replayed."""
+    events: list = []
+    while True:
+        page = (await client.events(engine_run_id, after=after, limit=EVENT_PAGE)).events
+        events.extend(page)
+        if len(page) < EVENT_PAGE:
+            return events
+        after = page[-1].source_seq
+
+
+async def _record_stall(app_state, stage_id, state) -> None:
+    """The engine run is active but the stage has shown nothing for `STALL_AFTER`: say so, once.
+    A long model call is normal, so nothing else is done."""
+    if state.waiting_input:
+        return  # it waits for a person, not for the engine
+    async with app_state.session_factory() as db:
+        app_state.notification_hub.bind(db)
+        app_state.run_event_hub.bind(db)
+        stage = await db.get(StageRun, stage_id)
+        if stage is None or stage.status != "RUNNING":
+            return
+        events = await db.execute(
+            select(RunEvent.type, RunEvent.created_at).where(RunEvent.stage_run_id == stage_id)
+        )
+        times = [(kind, _aware(at)) for kind, at in events]
+        if any(kind == "stage.stalled" for kind, _ in times):
+            return
+        newest = max((at for _, at in times), default=_aware(stage.created_at))
+        quiet = datetime.now(UTC) - newest
+        if quiet < STALL_AFTER:
+            return
+        run = await db.get(ResearchRun, stage.research_run_id)
+        append_run_event(
+            db,
+            run,
+            stage,
+            "stage.stalled",
+            {
+                "minutes_since_last_event": int(quiet.total_seconds() // 60),
+                "step_key": state.step_key,
+            },
+            actor="system",
+        )
+        await db.commit()
+
+
+async def replay_lost_events(db, app_state, run_id, stage_id, events, engine_phase) -> bool:
+    """The Platform missed engine events (the callbacks never delivered them): apply them as the
+    internal events endpoint does. A stage still RUNNING after that, with the engine run ended,
+    is failed. Returns True when an event asked to resume an interrupted engine run."""
+    run = await _relock(db, ResearchRun, run_id)
+    stage = await _relock(db, StageRun, stage_id)
+    if stage.status != "RUNNING":
+        return False
+    resume = False
+    for event in events:
+        if event.source_seq != stage.last_source_seq + 1:
+            break
+        append_run_event(
+            db,
+            run,
+            stage,
+            event.type,
+            event.payload,
+            actor=event.actor,
+            source_seq=event.source_seq,
+            envelope=event,
+        )
+        resume |= await apply_engine_event(db, stage, event, app_state) == "resume"
+        stage.last_source_seq = event.source_seq
+    await db.flush()
+    if stage.status == "RUNNING" and engine_phase in TERMINAL_PHASES:
+        failure = {
+            "code": FAILURE_ENGINE_EVENTS_LOST,
+            "message": f"The engine run is {engine_phase}, but the Platform never received "
+            "its final events. Start the stage again with rerun.",
+        }
+        await mark_engine_run_lost(db, app_state, run_id, stage_id, failure=failure)
+    return resume
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)  # SQLite drops the zone
+
+
+def _waits_for_start(config_snapshot) -> bool:
+    """A scheduled rerun whose time has not come (`start_after`, see `start_stage`)."""
+    raw = (config_snapshot or {}).get("start_after")
+    return bool(raw) and _aware(datetime.fromisoformat(raw)) > datetime.now(UTC)
+
+
+async def start_scheduled_stages(app_state) -> None:
+    """Sweep: start a PENDING stage row that waited for its `start_after` (an automatic rerun).
+
+    Each stage commits on its own. One that fails is logged and tried again on the next sweep;
+    one the engine cannot be reached for is left to `restart_unreached_stages`.
+    """
+    async with app_state.session_factory() as db:
+        rows = await db.execute(
+            select(StageRun.id, StageRun.config_snapshot)
+            .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
+            .where(
+                StageRun.status == "PENDING",
+                StageRun.engine_run_id.is_(None),
+                StageRun.engine_unreachable_since.is_(None),
+                ResearchRun.status == "running",
+            )
+        )
+        ids = [
+            stage_id
+            for stage_id, snapshot in rows
+            if (snapshot or {}).get("start_after") and not _waits_for_start(snapshot)
+        ]
+    for stage_id in ids:
+        try:
+            async with app_state.session_factory() as db:
+                app_state.notification_hub.bind(db)
+                app_state.run_event_hub.bind(db)
+                stage = await db.get(StageRun, stage_id)
+                run = await _relock(db, ResearchRun, stage.research_run_id)
+                stage = await _relock(db, StageRun, stage_id)
+                if (
+                    stage.status != "PENDING"
+                    or stage.engine_run_id is not None
+                    or run.status != "running"
+                ):
+                    continue
+                config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
+                inputs = Inputs.model_validate(stage.config_snapshot["inputs"])
+                run_id = run.id  # read now: a rollback expires `run`
+                try:
+                    await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
+                except (APIError, EngineError) as exc:
+                    await db.rollback()
+                    await _scheduled_start_failed(db, app_state, run_id, stage_id, exc)
+                await db.commit()
+        except Exception:  # noqa: BLE001 - one stage must not stop the sweep of the others
+            logger.exception("Starting scheduled stage run %s failed", stage_id)
+
+
+async def _scheduled_start_failed(db, app_state, run_id, stage_id, exc) -> None:
+    """A scheduled start could not reach the engine. An engine that is down is waited out by
+    `restart_unreached_stages`; any other refusal will not pass by itself, so the stage fails and
+    the researcher is told."""
+    stage = await _relock(db, StageRun, stage_id)
+    if isinstance(exc, EngineUnavailable) or getattr(exc, "code", None) == "ENGINE_UNAVAILABLE":
+        stage.engine_unreachable_since = stage.engine_unreachable_since or datetime.now(UTC)
+        return
+    logger.warning("The engine refused to start stage run %s: %s", stage_id, exc)
+    code = getattr(exc, "code", None) or "ENGINE_START_REJECTED"
+    message = (
+        exc.message
+        if isinstance(exc, APIError)
+        else "The engine refused to start this stage. Fix the cause, then rerun it."
+    )
+    await mark_engine_run_lost(
+        db, app_state, run_id, stage_id, failure={"code": code, "message": message}
+    )
+
+
 async def restart_unreached_stages(app_state) -> None:
     """Sweep: start again a stage the engine could not be reached for. Both modes.
 
@@ -1222,6 +1937,19 @@ async def restart_unreached_stages(app_state) -> None:
                     or stage.engine_run_id is not None
                     or run.status != "running"
                 ):
+                    continue
+                if _waits_for_start(stage.config_snapshot):
+                    continue
+                if datetime.now(UTC) - _aware(stage.engine_unreachable_since) > (
+                    ENGINE_UNREACHABLE_LIMIT
+                ):
+                    failure = {
+                        "code": FAILURE_ENGINE_UNREACHABLE,
+                        "message": "The engine could not be reached for too long. "
+                        "Start the stage again with rerun.",
+                    }
+                    await mark_engine_run_lost(db, app_state, run.id, stage_id, failure=failure)
+                    await db.commit()
                     continue
                 config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
                 inputs = Inputs.model_validate(stage.config_snapshot["inputs"])

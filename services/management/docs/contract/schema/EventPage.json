@@ -281,7 +281,7 @@
           "then": {
             "properties": {
               "payload": {
-                "$ref": "#/$defs/RunCost"
+                "$ref": "#/$defs/RunUsage"
               }
             },
             "required": [
@@ -669,37 +669,6 @@
       "title": "ReviewCompleted",
       "type": "object"
     },
-    "RunCost": {
-      "properties": {
-        "cost_usd": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Cost Usd"
-        },
-        "usage": {
-          "additionalProperties": {
-            "$ref": "#/$defs/TokenUsage"
-          },
-          "propertyNames": {
-            "$ref": "#/$defs/ModelRole"
-          },
-          "title": "Usage",
-          "type": "object"
-        }
-      },
-      "title": "RunCost",
-      "type": "object"
-    },
     "RunPublished": {
       "properties": {
         "artifact_id": {
@@ -724,6 +693,22 @@
       "title": "RunPublished",
       "type": "object"
     },
+    "RunUsage": {
+      "properties": {
+        "usage": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TokenUsage"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ModelRole"
+          },
+          "title": "Usage",
+          "type": "object"
+        }
+      },
+      "title": "RunUsage",
+      "type": "object"
+    },
     "StepChanged": {
       "properties": {
         "from": {
@@ -746,6 +731,12 @@
     },
     "TokenUsage": {
       "properties": {
+        "cached_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Cached Tokens",
+          "type": "integer"
+        },
         "input_tokens": {
           "default": 0,
           "minimum": 0,
@@ -763,7 +754,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:2.0.0:EventPage",
+  "$id": "urn:research-contract:3.2.0:EventPage",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "events": {

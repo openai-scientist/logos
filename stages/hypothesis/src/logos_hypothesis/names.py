@@ -21,4 +21,5 @@ ADVISORY = f"{ENGINE_KEY}.advisory"
 REVIEW_FINDING = f"{ENGINE_KEY}.review.finding"
 DECISION = f"{ENGINE_KEY}.decision"
 DECISION_USAGE_ASSUMED = f"{ENGINE_KEY}.decision.usage_assumed"
+USAGE_ASSUMED = f"{ENGINE_KEY}.usage.assumed"  # the engine client charged unreported usage
 GATE_ANSWER = f"{ENGINE_KEY}.gate_answer"

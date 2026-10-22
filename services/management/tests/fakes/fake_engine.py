@@ -1,7 +1,6 @@
 import hashlib
 import json
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Literal
 from uuid import uuid4
 
@@ -30,11 +29,11 @@ from logos_contract import (
     PipelineRecommendation,
     ResearchProfile,
     ReviewFindings,
-    RunCost,
     RunCreateRequest,
     RunCreateResponse,
     RunResumeRequest,
     RunState,
+    RunUsage,
     TokenUsage,
 )
 from logos_contract.base import PIPELINE_RECOMMENDATION, REVIEW_FINDINGS
@@ -55,6 +54,7 @@ class FakeEngine:
         auto_revision: bool = True,
         profiles: list[ResearchProfile] | None = None,
         reuses_prior_run: bool = False,
+        revises: bool = True,
         integrations: list[str] | None = None,
         optional_integrations: list[str] | None = None,
         providers: list[str] | None = None,
@@ -76,6 +76,7 @@ class FakeEngine:
             auto_revision=auto_revision,
             profiles=profiles if profiles is not None else [ResearchProfile()],
             reuses_prior_run=reuses_prior_run,
+            revises=revises,
             integrations=integrations or [],
             optional_integrations=optional_integrations or [],
             providers=providers if providers is not None else ["openai_compatible"],
@@ -465,9 +466,10 @@ class FakeEngine:
             )
         return gate
 
-    async def open_review_gate(
+    async def complete_review(
         self, engine_run_id: str, *, findings: ReviewFindings | None = None
-    ) -> Gate:
+    ) -> None:
+        """Upload the review and the artifact under review, and report the review done."""
         findings = findings or ReviewFindings(
             round=self._versions.get((engine_run_id, self.output_schema), 0) + 1,
             reviewed_artifact_id="reviewed",
@@ -490,6 +492,16 @@ class FakeEngine:
             "review.completed",
             payload={"round": findings.round, "passed": findings.passed, "artifact_id": review_id},
         )
+
+    async def open_review_gate(
+        self, engine_run_id: str, *, findings: ReviewFindings | None = None
+    ) -> Gate | None:
+        """Light: open the review gate. Auto: a real engine opens none, so publish at once."""
+        await self.complete_review(engine_run_id, findings=findings)
+        if self._requests[engine_run_id].interaction_mode == "auto":
+            await self.publish(engine_run_id)
+            return None
+        primary_id = self._primary[engine_run_id]
         await self.to_phase(engine_run_id, Phase.awaiting_researcher)
         gate = Gate(
             gate_id=str(uuid4()),
@@ -548,14 +560,24 @@ class FakeEngine:
             step_key=step_key,
         )
 
-    async def report_cost(
+    async def report_usage(
         self,
         engine_run_id: str,
-        cost_usd: Decimal | None,
-        *,
         usage: dict[ModelRole, TokenUsage] | None = None,
+        *,
+        tokens: int | None = None,
     ) -> None:
-        if cost_usd is not None:
-            self.states[engine_run_id].cost_usd = cost_usd
-        cost = RunCost(cost_usd=cost_usd, usage=usage or {})
-        await self._emit(engine_run_id, "run.cost", payload=cost.model_dump(mode="json"))
+        """Report the stage run's usage so far (a total, as an engine does). `tokens` is the
+        short form: that many input tokens on the stage model."""
+        if tokens is not None:
+            usage = {"stage": TokenUsage(input_tokens=tokens)}
+        await self._emit(
+            engine_run_id,
+            "run.cost",
+            payload=RunUsage(usage=usage or {}).model_dump(mode="json"),
+        )
+
+    async def pause_for_budget(self, engine_run_id: str) -> None:
+        """The engine stops itself: the run budget is used up."""
+        self._paused[engine_run_id] = self.states[engine_run_id].phase
+        await self.to_phase(engine_run_id, Phase.paused, reason=PauseReason.budget)

@@ -179,3 +179,21 @@ async def test_llm_timeout_comes_from_the_request_settings(tmp_path):
     assert jobs.submit(req)
     await _drain(jobs)
     assert timeouts == [42, 42]
+
+
+async def test_job_stops_at_its_token_budget(tmp_path):
+    # Each scripted call uses 110 tokens; the request allows 300 in all, so the lead stops at the
+    # budget (not at its own 600,000 cap) and the Platform hears token_limit.
+    content = blob(HYPOTHESES)
+    req = request(
+        artifacts=[ref("a1", content, schema="hypothesis.hypotheses/v1", role="primary")],
+        token_budget=300,
+    )
+    reads = [call("list_artifacts") for _ in range(10)]
+    platform, jobs, _ = _setup(tmp_path, {"a1": content}, reads, [])
+    assert jobs.submit(req)
+    await _drain(jobs)
+
+    result = platform.results[0]
+    assert result["status"] == "failed" and result["failure"]["code"] == "token_limit"
+    assert sum(u["input_tokens"] + u["output_tokens"] for u in result["usage"].values()) <= 330

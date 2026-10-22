@@ -67,6 +67,7 @@ def capabilities_of(spec: EngineSpec) -> Capabilities:
         auto_revision=spec.auto_revision,
         feedback_schemas=list(spec.feedback_schemas),
         reuses_prior_run=spec.reuses_prior_run,
+        revises=spec.revise_entry is not None,
         profiles=list(spec.profiles),
         settings_schema=spec.settings_cls.model_json_schema(),
     )

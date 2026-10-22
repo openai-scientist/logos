@@ -34,7 +34,8 @@
         "author": {
           "enum": [
             "reviewer",
-            "researcher"
+            "researcher",
+            "pi"
           ],
           "title": "Author",
           "type": "string"
@@ -62,6 +63,11 @@
         "kind": {
           "$ref": "#/$defs/FindingKind",
           "default": "fix"
+        },
+        "open": {
+          "default": true,
+          "title": "Open",
+          "type": "boolean"
         },
         "severity": {
           "$ref": "#/$defs/Severity"
@@ -100,6 +106,15 @@
         "benchmark_choice",
         "metric_validity",
         "selective_reporting",
+        "framing",
+        "variable_validity",
+        "measurement_level",
+        "missing_data",
+        "confounding",
+        "multiplicity",
+        "split_discipline",
+        "effect_size",
+        "small_cells",
         "other"
       ],
       "title": "FindingCategory",
@@ -123,7 +138,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:2.0.0:GateAnswer",
+  "$id": "urn:research-contract:3.2.0:GateAnswer",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "action": {

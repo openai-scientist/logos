@@ -33,9 +33,9 @@ from management.datasets.dataset_ingest import (
     append_version,
     create_dataset_with_version,
     dataset_by_name,
+    media_type_for,
     name_exists,
     name_taken,
-    storage_key,
 )
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.preview import mask, read_rows
@@ -88,8 +88,15 @@ DATASET_ERRORS = {
 
 UPLOAD_ERRORS = {
     **DATASET_ERRORS,
-    413: {"model": ErrorResponse, "description": "The file is larger than the upload limit"},
-    415: {"model": ErrorResponse, "description": "Only .csv and .xlsx files are accepted"},
+    413: {
+        "model": ErrorResponse,
+        "description": "The file is larger than the upload limit, or the data file in a zip is "
+        "larger than the dataset engine reads (DATASET_TOO_LARGE)",
+    },
+    415: {
+        "model": ErrorResponse,
+        "description": "Only .csv, .tsv, .xlsx, .sav, .zsav, .dta and .zip files are accepted",
+    },
     422: {
         "model": ErrorResponse,
         "description": "The file is not a usable dataset (INVALID_DATASET), or its type is "
@@ -204,8 +211,11 @@ async def list_datasets(
     status_code=201,
     summary="Upload a new dataset",
     description=(
-        "Send a multipart form with `name`, optional `description`, and a UTF-8 `.csv` file or an "
-        "Excel `.xlsx` workbook, whose first sheet is stored as CSV. "
+        "Send a multipart form with `name`, optional `description`, and one file: a UTF-8 `.csv` "
+        "(comma-separated) or `.tsv` (tab-separated) file, an Excel `.xlsx` workbook (its first "
+        "sheet is stored as CSV), an SPSS `.sav` or `.zsav` file, a Stata `.dta` file, or a `.zip` "
+        "holding one such data file (`.csv`, `.tsv`, `.sav`, `.zsav` or `.dta`; the largest one is "
+        "the data) and optional codebook tables. "
         "The file becomes version 1. Project Manager or Researcher only. The file type must be "
         "in the project's `data.types` (`CSV`, `Excel`)." + SAME_NAME_DESCRIPTION
     ),
@@ -216,7 +226,9 @@ async def create_dataset(
     request: Request,
     name: str = Form(min_length=2, max_length=160),
     description: str | None = Form(default=None, max_length=5000),
-    file: UploadFile = File(description="UTF-8 CSV or .xlsx workbook, with a header row"),
+    file: UploadFile = File(
+        description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
+    ),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
@@ -235,7 +247,8 @@ async def create_dataset(
         file,
         store,
         version_id,
-        storage_key(project_id, dataset_id, version_id),
+        project_id,
+        dataset_id,
         request.app.state.settings.dataset_max_upload_bytes,
         data,
     )
@@ -471,7 +484,8 @@ async def list_dataset_versions(
     status_code=201,
     summary="Upload a new version of a dataset",
     description=(
-        "A `.csv` file or an `.xlsx` workbook, as for a new dataset, within the project's "
+        "A `.csv`, `.tsv`, `.xlsx`, `.sav`, `.zsav`, `.dta` or `.zip` file, as for a new dataset, "
+        "within the project's "
         "`data.types`. Earlier versions stay as they are. Project Manager or Researcher only."
     ),
     responses=UPLOAD_ERRORS,
@@ -480,7 +494,9 @@ async def add_dataset_version(
     project_id: UUID,
     dataset_id: UUID,
     request: Request,
-    file: UploadFile = File(description="UTF-8 CSV or .xlsx workbook, with a header row"),
+    file: UploadFile = File(
+        description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
+    ),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db),
     store: FileStore = Depends(get_file_store),
@@ -494,7 +510,8 @@ async def add_dataset_version(
         file,
         store,
         version_id,
-        storage_key(project_id, dataset_id, version_id),
+        project_id,
+        dataset_id,
         request.app.state.settings.dataset_max_upload_bytes,
         await effective_section(db, project_id, "data"),
     )
@@ -558,7 +575,7 @@ async def import_dataset_version(
     summary="Download the file of a dataset version",
     response_class=StreamingResponse,
     responses={
-        200: {"content": {"text/csv": {}}, "description": "The version's CSV file"},
+        200: {"content": {"*/*": {}}, "description": "The version's stored file"},
         **READ_ERRORS_403,
     },
 )
@@ -576,9 +593,10 @@ async def download_dataset_version(
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     # End the transaction now so a slow download does not hold a database connection.
     await db.commit()
+    media_type = media_type_for(version.original_filename)
     return StreamingResponse(
         store.open(version.storage_key),
-        media_type="text/csv; charset=utf-8",
+        media_type=media_type + "; charset=utf-8" if media_type.startswith("text/") else media_type,
         headers={
             **attachment_headers(version.original_filename),
             **NO_STORE,
