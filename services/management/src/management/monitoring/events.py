@@ -12,23 +12,28 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from management.core.telemetry import build_event
 from management.monitoring.models import (
     MonitoringCaptureGap,
     MonitoringEvent,
     MonitoringWorkerState,
 )
+from management.monitoring.resources import ResourceSampler
 from management.monitoring.stream import MonitoringHub, monitoring_changed
 
 logger = logging.getLogger("management.monitoring")
 WORKER_ACTIVE_STATUSES = ("starting", "ready", "degraded")
 ADVISORY_LOCK_ID = 7_481_026_231
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-RUNTIME_EVENT_MESSAGES = {
-    "research.run.started": ("info", "research run started"),
-    "research.run.completed": ("info", "research run completed"),
-    "research.run.failed": ("error", "research run failed"),
-    "provider.request.failed": ("warning", "provider request failed"),
-}
+RUNTIME_EVENT_TYPES = frozenset(
+    {
+        "research.run.started",
+        "research.run.completed",
+        "research.run.failed",
+        "provider.request.failed",
+    }
+)
+RESOURCE_SAMPLE_SECONDS = 30
 
 
 def _bounded_text(value: str | None, limit: int) -> str | None:
@@ -105,6 +110,8 @@ class MonitoringTelemetry:
         self._last_cleanup = 0.0
         self._last_alert_evaluation = 0.0
         self._cleanup_backlog = False
+        self._resources = ResourceSampler()
+        self._last_resource_sample = time.monotonic()
 
     @property
     def status(self) -> str:
@@ -167,35 +174,39 @@ class MonitoringTelemetry:
         provider_id: str | None = None,
     ) -> bool:
         """Queue an allowlisted runtime event; callers cannot provide messages or attributes."""
-        definition = RUNTIME_EVENT_MESSAGES.get(event_type)
-        if definition is None:
+        if event_type not in RUNTIME_EVENT_TYPES:
             return False
-        level, message = definition
-        now = datetime.now(UTC)
-        self._enqueue(
-            {
-                "id": uuid4(),
-                "event_type": event_type,
-                "service": "platform-api",
-                "environment": _bounded_text(self._environment, 20) or "unknown",
-                "worker_id": self.worker_id,
-                "level": level,
-                "message": message,
-                "request_id": _bounded_text(request_id, 64),
-                "trace_id": _bounded_text(trace_id, 64),
-                "project_id": _bounded_text(project_id, 64),
-                "run_id": _bounded_text(run_id, 64),
-                "actor_id": _bounded_text(actor_id, 64),
-                "provider_id": _bounded_text(provider_id, 100),
-                "method": None,
-                "route": None,
-                "status_code": None,
-                "duration_ms": None,
-                "attributes": {},
-                "created_at": now,
-            }
+        return self.submit_event(
+            event_type,
+            request_id=request_id,
+            trace_id=trace_id,
+            project_id=project_id,
+            run_id=run_id,
+            actor_id=actor_id,
+            provider_id=provider_id,
         )
+
+    def submit_event(
+        self, event_type: str, *, service: str = "platform-api", **fields: Any
+    ) -> bool:
+        """Queue a catalogued event (``core.telemetry``) without waiting for database I/O."""
+        event = build_event(
+            event_type,
+            service=service,
+            environment=self._environment,
+            worker_id=self.worker_id,
+            **fields,
+        )
+        if event is None:
+            return False
+        self._enqueue(event)
         return True
+
+    def _sample_resources(self) -> None:
+        sample = self._resources.sample()
+        if sample is not None:
+            sample["queue_depth"] = self.queue_depth
+            self.submit_event("resource.sampled", attributes=sample)
 
     def _enqueue(self, event: dict[str, Any]) -> None:
         now = event["created_at"]
@@ -210,7 +221,8 @@ class MonitoringTelemetry:
         )
         if payload_size > self._max_event_bytes:
             event["request_id"] = None
-            event["route"] = "[omitted]"
+            if event.get("route"):
+                event["route"] = "[omitted]"
         try:
             self._queue.put_nowait(event)
         except asyncio.QueueFull:
@@ -273,6 +285,9 @@ class MonitoringTelemetry:
                 else:
                     await self._register_worker()
                 self._last_heartbeat = now_mono
+            if now_mono - self._last_resource_sample >= RESOURCE_SAMPLE_SECONDS:
+                self._sample_resources()
+                self._last_resource_sample = now_mono
             cleanup_interval = 5 * 60 if self._cleanup_backlog else 24 * 60 * 60
             if now_mono - self._last_cleanup >= cleanup_interval:
                 self._cleanup_backlog = await self._cleanup_expired()

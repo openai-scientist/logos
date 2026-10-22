@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from management.core import telemetry
 from management.monitoring.events import MonitoringTelemetry
 from management.monitoring.models import (
     MonitoringCaptureGap,
@@ -47,6 +48,7 @@ async def test_http_middleware_stores_route_template_and_excludes_stream_request
     async with open_harness(tmp_path) as harness:
         writer = harness.app.state.monitoring_telemetry
         await writer.start()
+        telemetry.set_sink(writer.submit_event)  # the app lifespan does this in production
         async with harness.client() as client:
             response = await client.get("/api/v1/health/live?api_key=do-not-store")
             assert response.status_code == 200
@@ -60,9 +62,13 @@ async def test_http_middleware_stores_route_template_and_excludes_stream_request
 
         async with harness.factory() as db:
             events = list((await db.scalars(select(MonitoringEvent))).all())
-        assert len(events) == 1
-        assert events[0].route == "/health/live"
-        assert events[0].attributes == {}
+        requests = [event for event in events if event.event_type == "http.request.completed"]
+        assert len(requests) == 1
+        assert requests[0].route == "/health/live"
+        # The rejected monitoring call is still visible as an auth event, without its route.
+        [rejected] = [event for event in events if event.event_type == "auth.session_rejected"]
+        assert rejected.route is None and rejected.attributes == {"error_code": "UNAUTHENTICATED"}
+        assert requests[0].attributes == {}
         assert "do-not-store" not in str(events[0].__dict__)
 
 
@@ -257,3 +263,9 @@ async def test_expired_events_are_removed_by_cleanup(tmp_path) -> None:
             events = list((await db.scalars(select(MonitoringEvent))).all())
         assert len(events) == 1
         assert events[0].created_at.replace(tzinfo=UTC) > now - timedelta(days=1)
+
+
+@pytest.fixture(autouse=True)
+def _reset_sink():
+    yield
+    telemetry.set_sink(None)
