@@ -398,8 +398,16 @@ def _errors(exc: ValidationError) -> list[str]:
     ]
 
 
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not valid JSON")
+
+
 def _parse(arguments: str | dict[str, Any]) -> dict[str, Any]:
-    args = json.loads(arguments) if isinstance(arguments, str) else arguments
+    args = (
+        json.loads(arguments, parse_constant=_no_constant)
+        if isinstance(arguments, str)
+        else arguments
+    )
     if not isinstance(args, dict):
         raise ValueError("tool arguments must be a JSON object")
     return args
@@ -412,13 +420,14 @@ def json_object(text: str) -> dict[str, Any]:
     if body.startswith("```"):
         body = body.split("\n", 1)[1] if "\n" in body else ""
         body = body.rsplit("```", 1)[0].strip()
+    decoder = json.JSONDecoder(parse_constant=_no_constant)
     try:
-        found = json.loads(body)
+        found = decoder.decode(body)
     except ValueError:
         start = body.find("{")
         if start < 0:
             raise ValueError("the reply holds no JSON object") from None
-        found, _ = json.JSONDecoder().raw_decode(body, start)
+        found, _ = decoder.raw_decode(body, start)
     if not isinstance(found, dict):
         raise ValueError("the reply is not a JSON object")
     return found
@@ -885,6 +894,9 @@ class _Agent[T: BaseModel]:
         self.llm = llm if llm is not None else host.llm_tools(role)  # SpecError: no tool calls
         self.tools = [_schema(t.name, t.description, t.args, t.parameters) for t in tools]
         if not self.text_answer:
+            answer = finish.parameters or finish.schema.model_json_schema()
+            if not answer.get("properties"):  # a provider may then send {} for the answer
+                raise SpecError(f"agent {name}: the {finish_name} schema needs 'properties'")
             self.tools.append(
                 _schema(
                     finish_name,
@@ -934,7 +946,8 @@ class _Agent[T: BaseModel]:
     # -- the log ------------------------------------------------------------------------------
 
     def _opening(self) -> list[dict[str, Any]]:
-        return [{"role": "system", "content": self.system}, {"role": "user", "content": self.task}]
+        user = {"role": "user", "content": self.task}
+        return [{"role": "system", "content": self.system}, user] if self.system else [user]
 
     def _write(self, record: dict[str, Any], *, apply: bool = True) -> None:
         self.logs.append(self.key, record)

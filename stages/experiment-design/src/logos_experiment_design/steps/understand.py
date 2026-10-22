@@ -58,7 +58,7 @@ def _infer_profile(run: Run, brief: AgentOutput) -> None:
         and e["data"].get("payload", {}).get("attempt") == store.state.attempt
     ]
     if not inferred:
-        infer_research_type(store, run.llm, run.cfg, brief)
+        infer_research_type(store, run.llm, run.cfg, brief, ctx=run.ctx)
 
 
 def _body(run: Run) -> StepResult:

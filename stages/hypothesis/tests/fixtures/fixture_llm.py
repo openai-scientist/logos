@@ -10,13 +10,12 @@ from __future__ import annotations
 import inspect
 import json
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from logos_engine import Reply
+from logos_engine import Reply, Usage
 
-from logos_hypothesis.llm.models import ChatMessage, LLMResponse
 from tests.fixtures.fixture_literature import OFFTOPIC_MARK
 
 _MARKERS: list[tuple[str, str]] = [
@@ -92,37 +91,38 @@ class FixtureLLM:
     keep_title: Callable[[str], bool] = lambda title: OFFTOPIC_MARK not in title
     on_call: Callable[[PromptInfo], Awaitable[None] | None] | None = None
     calls: list[PromptInfo] = field(default_factory=list)
+    rounds: list[list[str]] = field(default_factory=list)  # message roles of each call
     _counts: dict[str, int] = field(default_factory=dict)
     _queues: dict[str, list[Any]] = field(default_factory=dict)
 
-    # -- LLMPort ------------------------------------------------------------
+    # -- the model client ---------------------------------------------------
 
-    async def chat(
+    async def complete(
         self,
-        messages: Sequence[ChatMessage],
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
         *,
-        system: str | None = None,
-        json_mode: bool = False,
+        response_format: dict[str, Any] | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
-    ) -> LLMResponse:
-        user = "\n".join(m.content for m in messages if m.role == "user")
-        if len(messages) > 1:  # a repair round: classify by the original prompt
-            user = messages[0].content
-        info = self._classify(system or "", user, temperature)
+    ) -> Reply:
+        """A text call (``logos_engine.run_call``): ``[system?, user]`` and, in a repair round,
+        ``[system?, user, assistant(previous reply), user(rejection)]``."""
+        roles = [m["role"] for m in messages]
+        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        users = [m["content"] for m in messages if m["role"] == "user"]
+        user = users[0]  # a repair round: classify by the original prompt
+        info = self._classify(system, user, temperature)
         self.calls.append(info)
+        self.rounds.append(roles)
         if self.on_call is not None:
             result = self.on_call(info)
             if inspect.isawaitable(result):
                 await result
         payload = self._payload(info)
         text = payload if isinstance(payload, str) else json.dumps(payload)
-        return LLMResponse(
-            text=text,
-            model="fixture-model",
-            prompt_tokens=max(1, len(user) // 4),
-            completion_tokens=max(1, len(text) // 4),
-        )
+        usage = Usage(input_tokens=max(1, len(user) // 4), output_tokens=max(1, len(text) // 4))
+        return Reply(content=text, usage=usage, finish_reason="stop")
 
     # -- helpers ------------------------------------------------------------
 
@@ -541,7 +541,23 @@ class ToolFixtureLLM(FixtureLLM):
     agent: Callable[[list[dict[str, Any]]], Reply] | None = None
     agent_calls: list[list[dict[str, Any]]] = field(default_factory=list)
 
-    async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Reply:
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        response_format: dict[str, Any] | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> Reply:
+        if not tools:
+            return await super().complete(
+                messages,
+                tools,
+                response_format=response_format,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
         if any(t["function"]["name"] == "answer" for t in tools):
             raise RuntimeError("the fixture model answers no decisions")
         if self.agent is None:

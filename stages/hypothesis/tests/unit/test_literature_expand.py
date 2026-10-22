@@ -29,6 +29,7 @@ from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from tests.fixtures import FixtureLiterature, FixtureLLM
 from tests.fixtures.fixture_literature import make_fixture_papers
+from tests.fixtures.standalone import standalone_call
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -272,6 +273,7 @@ def stage_ctx(
         "search_meta.json",
         {"queries_used": [{"text": "sleep exam", "origin": "plan"}], "per_source": {}},
     )
+    model = llm or FixtureLLM()
     return StageContext(
         run_id="r",
         attempt=1,
@@ -280,10 +282,11 @@ def stage_ctx(
         domains=("education",),
         constraints=(),
         settings=HypothesisSettings(**{"stage_max_retries": 1, "concurrency": 2, **settings}),
-        llm=llm or FixtureLLM(),
+        llm=model,
         literature=literature,
         prompts=PromptLoader("ml"),
         artifacts=art,
+        call=standalone_call(model),
     )
 
 

@@ -1,37 +1,32 @@
 """Bounded workspace agents: read, search, source, calculate, check (reviewers), submit.
 
 The model loop is ``logos_engine.run_agent``. This module supplies the tools, the submit
-validator (evidence, revision and question rules) and the observer that keeps the journal.
+validator (evidence, revision and question rules) and the observer for the run budget.
 """
 
 import hashlib
 import json
 import re
-from collections import Counter
-from dataclasses import asdict
 from typing import Any
 
 from logos_engine import (
     AgentLimits,
     ContextPolicy,
-    DirectoryLogStore,
     Finish,
-    LLMConfig,
     OpenAIClient,
     Reply,
-    StandaloneHost,
     Tool,
     ToolCall,
     Trace,
     observe,
     run_agent_blocking,
-    settle_attempts,
 )
 from logos_engine import loop_rules as rules
 from logos_engine.agent import AgentObserver
 from pydantic import ValidationError
 
 from logos_experiment_design.agents.prompts import ASKING_ROLES, CALCULATING_ROLES, prompt
+from logos_experiment_design.agents.structured import agent_host
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import (
     AgentOutput,
@@ -118,43 +113,6 @@ def _int_arg(args: dict, key: str, default: int) -> int:
     return value
 
 
-def _attempts_of(source: object, failed: bool) -> list[dict]:
-    """The attempts of one call, read from its reply or from the error it raised; a client
-    without them gets one built from the reply's usage."""
-    attempts = getattr(source, "attempts", None)
-    if attempts:
-        return list(attempts)
-    reply = source if isinstance(source, Reply) else None
-    usage = reply.usage if reply else None
-    return [
-        {
-            "status": "error" if failed else "success",
-            "tokens_in": usage.input_tokens if usage else None,
-            "tokens_out": usage.output_tokens if usage else None,
-            "tokens_cached": usage.cached_tokens if usage else None,
-            "response": asdict(reply) if reply else None,
-        }
-    ]
-
-
-def journal_attempts(
-    store: RunStore, llm: object, task: str, turn: int, attempts: list[dict]
-) -> int:
-    """One ``provider.response`` event per attempt, with the tokens the engine client charged
-    (``logos_engine.settle_attempts`` is the usage policy). Returns the tokens of all attempts."""
-    cap = getattr(getattr(llm, "cfg", None), "max_tokens", None)
-    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
-        cap = LLMConfig.model_fields["max_tokens"].default
-    if any("tokens" not in attempt for attempt in attempts):  # the client settled its own
-        settle_attempts(attempts, cap)
-    for attempt in attempts:
-        event = {"task": task, "turn": turn, **attempt}
-        if event["usage_bound"] is None:
-            del event["usage_bound"]
-        store.event("provider.response", event)
-    return sum(attempt["tokens"] for attempt in attempts)
-
-
 def _incomplete(store: RunStore, task: str, role: str, budget: str) -> AgentOutput:
     """A review past its task allowance ends with one MAJOR needs_evidence finding.
 
@@ -176,14 +134,6 @@ def _incomplete(store: RunStore, task: str, role: str, budget: str) -> AgentOutp
             )
         ],
     )
-
-
-def _digest(read_result: dict) -> dict:
-    """Journal a read by identity; the model alone receives the text."""
-    text = read_result["text"]
-    return {k: v for k, v in read_result.items() if k != "text"} | {
-        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()
-    }
 
 
 def _list_arg(args: dict, key: str) -> list:
@@ -662,48 +612,23 @@ def _outcome(result: object) -> object:
     return result
 
 
-class _Journal(AgentObserver):
-    """The specialist's journal (``provider.attempt``, ``provider.response``, ``tool.result``),
-    the run-level token budget, and the contract failure that ends the task."""
+class _Observer(AgentObserver):
+    """The run-level token budget, and the contract failure that ends the task."""
 
-    def __init__(self, spec: _Specialist, cfg: RunConfig, llm: OpenAIClient) -> None:
-        self.spec, self.store, self.cfg, self.llm = spec, spec.store, cfg, llm
+    def __init__(self, spec: _Specialist, cfg: RunConfig) -> None:
+        self.spec, self.cfg = spec, cfg
         self.usage_role = "review" if spec.reviewer else "stage"
 
     def before_call(self, turn: int, messages: list[dict]) -> None:
         self.cfg.budget.ensure_open()
-        canonical = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        self.store.event(
-            "provider.attempt",
-            {
-                "task": self.spec.task,
-                "turn": turn - 1,
-                "messages_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
-                "message_count": len(messages),
-            },
-        )
 
     def after_reply(self, turn: int, reply: Reply, llm: Any) -> None:
-        journal_attempts(self.store, llm, self.spec.task, turn - 1, _attempts_of(reply, False))
         if self.cfg.budget.over:
             self.cfg.budget.ensure_open()
-
-    def after_call_error(self, turn: int, exc: BaseException) -> None:
-        journal_attempts(self.store, self.llm, self.spec.task, turn - 1, _attempts_of(exc, True))
 
     def after_tool(
         self, turn: int, call: ToolCall, args: dict[str, Any], result: Any, ok: bool
     ) -> None:
-        logged = _outcome(result)
-        if call.name == "read" and isinstance(logged, dict):
-            if "text" in logged:
-                logged = _digest(logged)
-            elif "documents" in logged:
-                logged = {"documents": [_digest(d) for d in logged["documents"]]}
-        self.store.event(
-            "tool.result",
-            {"task": self.spec.task, "tool": call.name, "call_id": call.id, "result": logged},
-        )
         if self.spec.contract_failure:
             if self.spec.reviewer:
                 raise ReviewerError("Invalid reviewer submission after two retries")
@@ -725,10 +650,7 @@ def run_specialist(
     *,
     pack: Pack | None = None,
     ctx: Any = None,
-    calls: Counter[str] | None = None,
 ) -> AgentOutput:
-    """``calls`` counts the invocations of this step run; a rerun of the step counts from zero,
-    so each invocation gets the key it had and a finished one is replayed from its log."""
     missing = [name for name in required if name not in workspace]
     if missing:
         raise WorkflowError(f"Required documents missing from workspace: {', '.join(missing)}")
@@ -758,35 +680,18 @@ def run_specialist(
     if closed:
         brief["asking"] = _ASKING_CLOSED
     system = prompt(role, pack)
-    # The task key: role, attempt, stage, the inputs, and which identical call of this step run
-    # it is. A step rerun after a pause asks its finished specialists again under the same key.
-    inputs = json.dumps({"system": system, "brief": brief}, sort_keys=True, default=str)
-    scope = f"{role}:{store.state.attempt}:{store.state.stage}"
-    scope += ":" + hashlib.sha256(inputs.encode()).hexdigest()[:12]
-    seen = calls if calls is not None else Counter()
-    task = f"{scope}:{seen[scope]}"
-    seen[scope] += 1
+    # The task key: role, attempt, stage. The host numbers repeats of it within a step run, so a
+    # step rerun after a pause finds each finished specialist again.
+    task = f"{role}:{store.state.attempt}:{store.state.stage}"
 
     cfg.budget.ensure_open()
-    # Without an engine run the agent log still lives in the run folder, so a rerun resumes.
-    host = (
-        ctx
-        if ctx is not None
-        else StandaloneHost(
-            llm,
-            budget=cfg.budget,
-            usage=cfg.usage,
-            engine_key="experiment_design",
-            logs=DirectoryLogStore(store.path / "agent-logs"),
-        )
-    )
     spec = _Specialist(role, store, workspace, required, covered, pack, task)
     spec.recall = cfg.context_clear_over > 0
-    journal = _Journal(spec, cfg, llm)
+    observer = _Observer(spec, cfg)
     result = run_agent_blocking(
-        host,
+        agent_host(store, llm, cfg, ctx),
         role,
-        role=journal.usage_role,
+        role=observer.usage_role,
         system=system,
         task=brief,
         tools=spec.tools(),
@@ -799,7 +704,7 @@ def run_specialist(
         ),
         finish_name="submit",
         context=ContextPolicy(clear_over=cfg.context_clear_over or None),
-        observer=journal,
+        observer=observer,
         ask_user=role in ASKING_ROLES,
         key=task,
         llm=llm,

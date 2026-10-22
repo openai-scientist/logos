@@ -68,6 +68,9 @@ class StageContext:
     #: ``logos_engine.run_agent`` bound to the run and the stage model: ``agent(name, system=...,
     #: task=..., tools=..., finish=..., limits=...)``. None where no tool-calling client exists.
     agent: Callable[..., Awaitable[AgentResult[Any]]] | None = None
+    #: ``logos_engine.run_call`` bound to the run: ``call(name, role=..., system=..., task=...,
+    #: finish=..., ...)``, a durable single model call. None where no run hosts the stage.
+    call: Callable[..., Awaitable[AgentResult[Any]]] | None = None
     #: The brief and the data card of a dataset run; None for a literature-only run.
     dataset: DatasetContext | None = None
 

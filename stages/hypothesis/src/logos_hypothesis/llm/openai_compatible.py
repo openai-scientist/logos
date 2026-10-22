@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -133,8 +134,30 @@ class OpenAICompatibleLLM:
         tools: list[dict[str, Any]],
         *,
         tool_choice: str | dict | None = "auto",
+        response_format: dict[str, Any] | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
     ) -> Reply:
         """``logos_engine.ToolCallingLLM``; the agent loop runs it in a thread and charges every
         attempt itself, of a reply and of a failure (the client charges none). Provider errors
-        propagate."""
-        return self._client.complete(messages, tools, tool_choice=tool_choice, metered=False)
+        propagate. With no tools it serves a text call as :meth:`chat` does: the same JSON hint
+        for a model without ``response_format``, and thinking tags stripped from the reply."""
+        wire = [dict(m) for m in messages]
+        if response_format and self.model.lower().startswith(_NO_RESPONSE_FORMAT_PREFIXES):
+            if wire and wire[0]["role"] == "system":
+                wire[0]["content"] = _JSON_HINT + "\n\n" + wire[0]["content"]
+            else:
+                wire.insert(0, {"role": "system", "content": _JSON_HINT})
+            response_format = None
+        reply = self._client.complete(
+            wire,
+            tools,
+            tool_choice=tool_choice if tools else None,
+            metered=False,
+            response_format=response_format,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        if not tools and self.strip_thinking:
+            reply = replace(reply, content=strip_thinking_tags(reply.content))
+        return reply

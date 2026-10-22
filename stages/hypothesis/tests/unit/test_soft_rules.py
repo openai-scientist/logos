@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from logos_engine import Reply, Usage
 
-from logos_hypothesis.llm.models import ChatMessage, LLMResponse
 from logos_hypothesis.pipeline.contracts import Findings
 from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
@@ -19,6 +19,7 @@ from logos_hypothesis.science.hypothesis_gen import check_merge, unresolved_find
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from tests.fixtures import FixtureLiterature
+from tests.fixtures.standalone import standalone_call
 
 
 class Scripted:
@@ -26,12 +27,14 @@ class Scripted:
 
     def __init__(self, *texts: str) -> None:
         self.texts = list(texts)
-        self.calls: list[list[ChatMessage]] = []
+        self.calls: list[list[dict[str, Any]]] = []
+        self.options: list[dict[str, Any]] = []
 
-    async def chat(self, messages, **_: Any) -> LLMResponse:
-        self.calls.append(list(messages))
+    def complete(self, messages, tools, **options: Any) -> Reply:
+        self.calls.append([dict(m) for m in messages])
+        self.options.append(options)
         text = self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
-        return LLMResponse(text=text, model="m", prompt_tokens=1, completion_tokens=1)
+        return Reply(content=text, usage=Usage(1, 1), finish_reason="stop")
 
 
 def ctx_for(tmp_path: Path, llm: Scripted, retries: int = 2) -> StageContext:
@@ -39,7 +42,7 @@ def ctx_for(tmp_path: Path, llm: Scripted, retries: int = 2) -> StageContext:
         run_id="r", attempt=1, stage=Step.HYPOTHESIS_GEN, topic="t", domains=(), constraints=(),
         settings=HypothesisSettings(stage_max_retries=retries), llm=llm,
         literature=FixtureLiterature(), prompts=PromptLoader("ml"),
-        artifacts=ArtifactStore(tmp_path / "run"),
+        artifacts=ArtifactStore(tmp_path / "run"), call=standalone_call(llm),
     )  # fmt: skip
 
 
@@ -61,7 +64,12 @@ async def test_soft_only_problems_are_accepted_as_warnings_on_the_last_attempt(t
     )
     assert data["quality"] == "bad" and len(llm.calls) == 3  # retried until the last attempt
     assert warnings == ("advice", "quality is poor")
-    assert "quality is poor" in llm.calls[1][-1].content  # the retry message lists it
+    assert [m["role"] for m in llm.calls[1]] == [
+        "user",
+        "assistant",
+        "user",
+    ]  # an empty system prompt is not sent
+    assert "quality is poor" in llm.calls[1][-1]["content"]  # the retry message lists it
 
 
 async def test_soft_problems_are_repaired_on_an_earlier_attempt(tmp_path):

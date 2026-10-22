@@ -56,7 +56,6 @@ def test_journal_events_become_activity_under_a_persona():
     assert started["type"] == "experiment_design.agent.started" and started["actor"] == "strategist"
     routed = activity_of("route", {"choice": "CHECK", "automatic": True})
     assert routed["payload"] == {"choice": "CHECK", "automatic": True}
-    assert activity_of("provider.response", {}) is None
     assert activity_of("calculation", {"result": {"status": "not_computed"}}) is None
 
 

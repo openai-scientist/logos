@@ -1,6 +1,6 @@
 """Rank candidate resources. The LLM can only choose among them, never add verified ones."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from logos_engine import OpenAIClient
 from pydantic import Field
@@ -47,6 +47,8 @@ def select(
     brief_md: str,
     comments: str = "",
     hypothesis_md: str = "",
+    *,
+    ctx: Any = None,
 ) -> list[Resource]:
     selection = structured_call(
         store,
@@ -70,6 +72,7 @@ def select(
             ],
         },
         Selection,
+        ctx=ctx,
     )
     by_id = {c.resource_id: c for c in candidates}
     chosen: dict[str, Resource] = {}

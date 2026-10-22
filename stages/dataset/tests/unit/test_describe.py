@@ -2,17 +2,17 @@
 
 import copy
 import json
+from types import SimpleNamespace
 
 import pytest
 from logos_contract.artifacts import DataCard
-from logos_engine import Answer, ProviderUnavailable
+from logos_engine import Answer, DirectoryLogStore, ProviderUnavailable
 
-from logos_dataset.ask import BadReply, ask
 from logos_dataset.card import build_card
 from logos_dataset.profiling import profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import describe
-from tests.fakes import Call, ScriptedLLM
+from tests.fakes import Call, Host, ScriptedLLM, host
 
 REMOTE = ["Flexible", "Hybrid", "In-person", "Remote"]
 
@@ -31,7 +31,7 @@ def var(data, name):
 
 def batch(llm, data, names, notes=""):
     log = describe._Log()
-    describe._describe_batch(llm, data, names, notes, log)
+    describe._describe_batch(host(llm), llm, data, names, notes, log)
     return log
 
 
@@ -150,8 +150,8 @@ def test_a_failed_batch_is_a_gap_and_the_next_batch_runs(data):
     llm = ScriptedLLM(describe=reply)
     log = describe._Log()
     first, second = ["ResponseId", "JobSat"], ["YearsCode", "RemoteWork"]
-    describe._describe_batch(llm, data, first, "", log)
-    describe._describe_batch(llm, data, second, "", log)
+    describe._describe_batch(host(llm), llm, data, first, "", log)
+    describe._describe_batch(host(llm), llm, data, second, "", log)
     assert log.gaps == ["describe: variables ResponseId..JobSat not described"]
     assert var(data, "RemoteWork")["description"] == "d"
 
@@ -226,31 +226,31 @@ def test_the_model_view_has_no_data_row_and_marks_locked_fields(data):
     assert "user1@example.com" not in text and "free text 1 " not in text
 
 
-def test_a_reply_with_nan_is_a_bad_reply():
-    class Client:
-        def complete(self, messages, tools):
-            from logos_engine import Reply, ToolCall
-
-            return Reply(tool_calls=(ToolCall("c", "submit", '{"variables": [{"x": NaN}]}'),))
-
-    with pytest.raises(BadReply):
-        ask(Client(), [], describe.VARIABLES_SCHEMA)
+def test_a_reply_that_is_not_json_is_rejected_twice_and_a_gap(data):
+    llm = ScriptedLLM(describe=lambda c: "not json")
+    log = batch(llm, data, ["RemoteWork"])
+    assert [c.repair for c in llm.calls] == [False, True]
+    assert len(log.errors) == 1 and log.gaps and log.gaps[0].startswith("describe: RemoteWork: ")
 
 
 @pytest.mark.parametrize("name", ["VARIABLES_SCHEMA", "DATASET_SCHEMA"])
-def test_every_submit_tool_declares_its_keys(name):
+def test_every_submit_tool_declares_its_keys(data, name):
     # Live 2026-10-20: a submit tool of bare {"type": "object"} made the provider send {}.
     seen = []
 
-    class Client:
-        def complete(self, messages, tools):
-            from logos_engine import Reply, ToolCall
+    class Client(ScriptedLLM):
+        def complete(self, messages, tools, **kwargs):
+            seen.append(tools[0]["function"])
+            return super().complete(messages, tools, **kwargs)
 
-            seen.append(tools[0]["function"]["parameters"])
-            return Reply(tool_calls=(ToolCall("c", "submit", "{}"),))
-
-    ask(Client(), [], getattr(describe, name))
-    assert seen[0]["properties"] and seen[0]["required"]
+    llm = Client()
+    if name == "VARIABLES_SCHEMA":
+        batch(llm, data, ["RemoteWork"])
+    else:
+        describe._dataset_fields(host(llm), llm, data, describe._Log())
+    function = seen[0]
+    assert function["name"] == "submit" and function["parameters"] == getattr(describe, name)
+    assert function["parameters"]["properties"] and function["parameters"]["required"]
 
 
 def test_the_merged_rare_levels_entry_is_not_a_level_to_order():
@@ -431,7 +431,7 @@ def test_settled_decisions_enter_the_prompt(data):
     settled = [{"question": "Is a blank zero?", "label": "Zero", "note": "yes"}]
     llm = ScriptedLLM()
     log = describe._Log()
-    describe._describe_batch(llm, data, ["JobSat"], "", log, settled)
+    describe._describe_batch(host(llm), llm, data, ["JobSat"], "", log, settled)
     assert "Is a blank zero? -> Zero (yes)" in llm.calls[0].user
 
 
@@ -442,3 +442,88 @@ def test_an_asked_question_names_its_variable():
     asked = _with_variables("How should 'I'm not sure' be treated?", ["AIThreat"], by_name)
     assert asked.endswith("Variable: AIThreat (Do you believe AI is a threat to your job?)")
     assert _with_variables("Is AIThreat ordinal?", ["AIThreat"], by_name) == "Is AIThreat ordinal?"
+
+
+# -- calls are logged and replayed -----------------------------------------------------------
+
+
+class Paused(Exception):
+    pass
+
+
+class StepContext(Host):
+    """What ``describe.run`` reads of a step context."""
+
+    def __init__(self, data, settings, llm, logs):
+        super().__init__(llm, settings, logs)
+        self.attempt = 1
+        self.params = {}
+        self.request = SimpleNamespace(inputs=SimpleNamespace(feedback=[]))
+        self._data = data
+
+    def checkpoint(self):
+        pass
+
+    def exists(self, step, name):
+        return False
+
+    def read_json(self, step, name):
+        return copy.deepcopy(self._data)
+
+    def clear_agent_state(self, step):
+        pass
+
+
+def test_a_rerun_after_a_pause_mid_loop_calls_the_model_only_for_the_unfinished_batches(
+    data, settings, tmp_path, monkeypatch
+):
+    settings = settings.model_copy(update={"describe_batch": 2})
+    batches = -(-len(data["variables"]) // 2)
+    assert batches >= 3
+    llm, logs = ScriptedLLM(), DirectoryLogStore(tmp_path)
+    run_batch, started = describe._describe_batch, []
+
+    def pausing(*args, **kwargs):
+        if len(started) == 2:  # a pause between two batches
+            raise Paused
+        started.append(args[3])
+        return run_batch(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(describe, "_describe_batch", pausing)
+        with pytest.raises(Paused):
+            describe.run(StepContext(data, settings, llm, logs))
+    assert len(llm.of("describe")) == 2
+    out = describe.run(StepContext(data, settings, llm, logs)).outputs
+    assert len(llm.of("describe")) == batches and len(llm.of("dataset")) == 1
+    log = out[describe.DESCRIBE]
+    assert len(log["replies"]) == batches + 1 and log["errors"] == [] and log["gaps"] == []
+
+
+def test_the_last_try_keeps_the_valid_part_and_records_the_rest_as_gaps_and_a_rerun_replays_it(
+    data, tmp_path
+):
+    reply = {
+        "variables": [
+            {"name": "JobSat", "description": "Self-rated satisfaction"},
+            {"name": "RemoteWork", "description": "Where the respondent works", "measure": "scale"},
+        ]
+    }
+    llm, logs = ScriptedLLM(describe=lambda c: reply), DirectoryLogStore(tmp_path)
+    names, fresh = ["JobSat", "RemoteWork"], copy.deepcopy(data)
+    log = describe._Log()
+    describe._describe_batch(host(llm, logs=logs), llm, data, names, "", log)
+    assert [c.repair for c in llm.calls] == [False, True]
+    sent = llm.calls[1].messages[-1]["content"]
+    assert "Some items are not valid" in sent and "complete corrected answer" in sent
+    assert "RemoteWork: measure can change only" in sent
+    assert var(data, "JobSat")["description"] == "Self-rated satisfaction"
+    remote = var(data, "RemoteWork")
+    assert (remote["description"], remote["measure"]) == ("Where the respondent works", "nominal")
+    assert len(log.gaps) == 1 and log.gaps[0].startswith("describe: RemoteWork: measure can change")
+    assert list(log.repairs[0]["errors"]) == ["RemoteWork"]
+    replayed = describe._Log()
+    describe._describe_batch(host(llm, logs=logs), llm, fresh, names, "", replayed)
+    assert len(llm.calls) == 2  # the replay made no model call
+    assert (replayed.gaps, replayed.repairs) == (log.gaps, log.repairs)
+    assert var(fresh, "JobSat")["description"] == "Self-rated satisfaction"

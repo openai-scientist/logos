@@ -124,7 +124,6 @@ def agent(
         required,
         pack=_pack(store),
         ctx=run.ctx,
-        calls=run.calls,
     )
     if role in REVIEW_ROLES:
         due_later(output)
@@ -237,6 +236,7 @@ def index_plan(run: Run, stage: int, document: str) -> None:
             document,
             store.read(1, "hypothesis.md"),
             analysis=store.state.role == "analysis",
+            ctx=run.ctx,
         ),
         document,
     )

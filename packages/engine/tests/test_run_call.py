@@ -3,19 +3,25 @@ replayed like an agent."""
 
 import pytest
 from agent_support import USAGE, Host, Out, ScriptLLM, accept
+from pydantic import BaseModel
 
 from logos_engine import (
+    BudgetExhausted,
     Finish,
     MemoryLogStore,
     ProviderRejected,
     Reply,
+    SpecError,
+    StageCapReached,
     StandaloneHost,
+    ToolCall,
     UsageMeter,
     json_object,
     run_call,
     run_call_blocking,
 )
 from logos_engine.budget import TokenBudget
+from logos_engine.structured import obj, strings
 
 
 def answer_is_ok(out: Out, trace) -> list[str]:
@@ -196,3 +202,40 @@ def test_json_object_reads_the_object_a_reply_holds(reply, found):
 def test_json_object_rejects_a_reply_without_an_object(reply):
     with pytest.raises(ValueError):
         json_object(reply)
+
+
+@pytest.mark.parametrize("error", [BudgetExhausted("used up"), StageCapReached("cap")])
+async def test_a_spent_budget_propagates(error):
+    with pytest.raises(type(error)):
+        await call(Host(ScriptLLM([error]), MemoryLogStore()))
+
+
+@pytest.mark.parametrize("arguments", ['{"answer": NaN}', '{"answer": Infinity}'])
+async def test_a_non_json_constant_is_a_rejection(arguments):
+    bad = Reply(tool_calls=(ToolCall("c", "finish", arguments),), usage=USAGE)
+    result = await call(Host(ScriptLLM([bad, accept("ok")]), MemoryLogStore()))
+    assert result.output == Out(answer="ok")
+    assert "not valid JSON" in result.trace.rejections[0][0]
+
+
+def test_json_object_rejects_nan():
+    with pytest.raises(ValueError, match="NaN"):
+        json_object('{"a": NaN}')
+
+
+async def test_an_answer_schema_without_properties_is_a_spec_error():
+    class Empty(BaseModel):
+        pass
+
+    with pytest.raises(SpecError):
+        await call(Host(ScriptLLM([]), MemoryLogStore()), finish=Finish(Empty, lambda o, t: []))
+
+
+async def test_an_empty_system_prompt_sends_no_system_message():
+    llm = ScriptLLM([accept("ok")])
+    await call(Host(llm, MemoryLogStore()), system="")
+    assert [m["role"] for m in llm.sent[0]] == ["user"]
+
+
+def test_schema_helpers():
+    assert obj({"a": strings()}, ["a"])["properties"]["a"]["type"] == "array"

@@ -38,6 +38,6 @@ user: |
   Variables:
   {{variables}}
 repair: |
-  Some questions are not valid. Return again only the corrected questions, in the same format, by
-  calling submit. Errors:
+  Some questions are not valid. Call submit again with the complete corrected answer: every question
+  to keep, in the same format. Errors:
   {{errors}}

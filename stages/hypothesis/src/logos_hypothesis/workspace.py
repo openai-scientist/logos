@@ -4,8 +4,8 @@ The science functions read and write ``stage-NN/<file>`` through an :class:`Arti
 step opens a :class:`Workspace`: a temporary directory filled with the files of every earlier
 step (read through ``ctx.read_bytes``, so the engine knows what the step depends on). The
 files the step writes come back to the engine as flat outputs, named ``sNN.<path with __>``,
-when the step finishes. Partial results and the model call log are different: they are saved at
-once (``ctx.write``), so a paused or crashed step finds them again.
+when the step finishes. Partial results are different: they are saved at once (``ctx.write``),
+so a paused or crashed step finds them again.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from logos_contract import Finding
-from logos_engine import AgentResult, RunContext, StepError, StepResult, run_agent
+from logos_engine import AgentResult, RunContext, StepError, StepResult, run_agent, run_call
 from logos_engine.store import write_atomic
 
 from logos_hypothesis import names
@@ -39,7 +39,7 @@ from logos_hypothesis.storage.artifacts import ArtifactStore
 logger = logging.getLogger(__name__)
 
 FILES_INDEX = "files.json"  # names of the stage files this step wrote
-SIDE_INDEX = "side.json"  # names of the partial results and call logs saved while it ran
+SIDE_INDEX = "side.json"  # names of the partial results saved while it ran
 PATH_SEP = "__"
 STAGE_COUNT = 9
 
@@ -104,7 +104,7 @@ def _sha(data: bytes) -> str:
 
 
 class MirroredArtifacts(ArtifactStore):
-    """An ArtifactStore that also saves partial results and call logs to the step at once."""
+    """An ArtifactStore that also saves partial results to the step at once."""
 
     def __init__(self, run_dir: Path, mirror: Callable[[str, bytes], None]) -> None:
         super().__init__(run_dir)
@@ -115,19 +115,10 @@ class MirroredArtifacts(ArtifactStore):
         path = self._partial_path(stage, attempt, name)
         self._mirror(f"p.{stage}.{attempt}.{name}", path.read_bytes())
 
-    def write_llm_call(self, stage: int, attempt: int, label: str, record: Any) -> str:
-        relpath = super().write_llm_call(stage, attempt, label, record)
-        path = self.run_dir / relpath
-        self._mirror(f"c.{stage}.{attempt}.{path.name}", path.read_bytes())
-        return relpath
-
     def restore_side(self, name: str, data: bytes) -> None:
         kind, stage, attempt, rest = name.split(".", 3)
-        if kind == "p":
-            target = self._partial_path(int(stage), int(attempt), rest)
-        else:
-            target = self.llm_log_dir(int(stage), int(attempt)) / rest
-        write_atomic(target, data)
+        if kind == "p":  # call logs ("c") of earlier versions are not restored
+            write_atomic(self._partial_path(int(stage), int(attempt), rest), data)
 
 
 class Workspace:
@@ -249,6 +240,9 @@ class Workspace:
         async def agent(name: str, **kwargs: Any) -> AgentResult[Any]:
             return await run_agent(ctx, name, role="stage", **kwargs)
 
+        async def call(name: str, **kwargs: Any) -> AgentResult[Any]:
+            return await run_call(ctx, name, **kwargs)
+
         return StageContext(
             run_id=ctx.run_id,
             attempt=ctx.attempt,
@@ -269,6 +263,7 @@ class Workspace:
             report=report,
             review_phase=True,
             agent=agent,
+            call=call,
             dataset=job.dataset,
         )
 
@@ -291,6 +286,7 @@ class Workspace:
                 self.art.reset_stage(int(stage))
             sctx.try_index = attempt
             if attempt:
+                self.ctx.rewind_keys()  # the retry replays the calls the failed try finished
                 await sctx.progress("restart")
             try:
                 warnings = await fn(sctx)

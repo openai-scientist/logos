@@ -5,13 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract.artifacts import DataCard, Question
-from logos_engine import ProviderUnavailable
+from logos_engine import DirectoryLogStore, ProviderUnavailable
 
 from logos_dataset.card import build_card
 from logos_dataset.profiling import profile, settled_mask
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import propose
-from tests.fakes import Call, ScriptedLLM
+from tests.fakes import Call, Host, ScriptedLLM, host
 
 
 @pytest.fixture
@@ -22,8 +22,7 @@ def card(so_csv, settings):
 
 
 def ask(card, settings, llm, objective=None):
-    ctx = SimpleNamespace(llm=lambda role: llm, settings=settings)
-    return propose.ask_questions(ctx, card, objective, [], "")
+    return propose.ask_questions(host(llm, settings), card, objective, [], "")
 
 
 def question(qid="Q1", **fields):
@@ -237,23 +236,19 @@ def test_settled_mask_matches_a_missing_code_in_a_float_column():
     assert settled_mask(text, coded, valid).tolist() == [True, False, False, True]
 
 
-class _RunContext:
+class _RunContext(Host):
     """The parts of the step context that ``propose.run`` reads."""
 
     def __init__(self, card, settings, llm, loaded, objective):
-        self.settings = settings
+        super().__init__(llm, settings)
         self.params = {"objective": objective} if objective else {}
         self.attempt = 1
         self.request = SimpleNamespace(inputs=SimpleNamespace(feedback=[]))
-        self._llm = llm
         self._files = {
             ("describe", propose.CARD): card.model_dump(mode="json"),
             ("ingest", propose.INGEST): loaded.to_report(),
         }
         self._table = loaded.frame.to_parquet()
-
-    def llm(self, role):
-        return self._llm
 
     def exists(self, step, name):
         return False
@@ -283,3 +278,15 @@ def test_no_objective_means_no_match_even_when_the_model_says_so(so_csv, setting
 def test_with_an_objective_the_match_is_kept(so_csv, settings):
     doc = _run(so_csv, settings, "How does coding experience relate to satisfaction?")
     assert [q["matches_objective"] for q in doc["questions"]].count(True) == 1
+
+
+def test_a_rerun_replays_the_call_with_the_same_questions_and_log(card, settings, tmp_path):
+    llm = ScriptedLLM(
+        propose=lambda c: {"questions": [question("Q1"), question("Q2", predictors=["Salary"])]}
+    )
+    logs = DirectoryLogStore(tmp_path)
+    first = propose.ask_questions(host(llm, settings, logs), card, None, [], "")
+    assert len(llm.calls) == 2  # the answer and its repair
+    again = propose.ask_questions(host(llm, settings, logs), card, None, [], "")
+    assert len(llm.calls) == 2 and again == first
+    assert [q["id"] for q in again[0]] == ["Q1"] and again[2]["repairs"]

@@ -10,7 +10,6 @@ import hashlib
 import json
 import shutil
 import tempfile
-from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -75,7 +74,6 @@ class Run:
         self.ctx = ctx
         self.store = store
         self.cfg = cfg
-        self.calls: Counter[str] = Counter()  # specialist invocations of this step run
 
     @property
     def llm(self):

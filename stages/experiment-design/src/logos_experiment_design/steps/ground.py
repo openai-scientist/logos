@@ -80,6 +80,7 @@ def _body(run: Run) -> StepResult:
                 comments=comment or "",
                 scout_ctx=run.ctx if settings.resource_scout else None,
                 scout_max=settings.resource_scout_max,
+                ctx=run.ctx,
             )
         finally:
             hf.close()

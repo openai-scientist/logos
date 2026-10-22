@@ -4,12 +4,9 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Sequence
 from typing import Any, Protocol
 
 from logos_engine import Reply
-
-from logos_hypothesis.llm.models import ChatMessage, LLMPort, LLMResponse
 
 
 class TokenMeter(Protocol):
@@ -19,29 +16,10 @@ class TokenMeter(Protocol):
 
 
 class MeteredLLM:
-    def __init__(self, inner: LLMPort, meter: TokenMeter, role: str) -> None:
+    def __init__(self, inner: Any, meter: TokenMeter, role: str) -> None:
         self._inner = inner
         self._meter = meter
         self._role = role
-
-    async def chat(
-        self,
-        messages: Sequence[ChatMessage],
-        *,
-        system: str | None = None,
-        json_mode: bool = False,
-        max_tokens: int | None = None,
-        temperature: float | None = None,
-    ) -> LLMResponse:
-        response = await self._inner.chat(
-            messages,
-            system=system,
-            json_mode=json_mode,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
-        self._meter.add(self._role, response.prompt_tokens, response.completion_tokens)
-        return response
 
     @property
     def max_tokens(self) -> int | None:

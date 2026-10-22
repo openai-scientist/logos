@@ -69,8 +69,10 @@ def test_provider_unavailable_propagates_from_run_specialist(tmp_path, role):
     store, llm = store_for(tmp_path), Down()
     with pytest.raises(ProviderUnavailable):
         run_specialist(role, store, llm, RunConfig(), {}, [])
-    attempts = [e["data"] for e in store.events() if e["kind"] == "provider.response"]
-    assert [a["status_code"] for a in attempts] == [503, 503]  # journaled before it propagates
+    (log,) = (store.path / "agent-logs").glob("agent-*.log.jsonl")
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    (failed,) = [r for r in records if r["op"] == "call_failed"]  # logged before it propagates
+    assert failed["attempts"] == 2
 
 
 def test_provider_unavailable_propagates_from_structured_call(tmp_path):

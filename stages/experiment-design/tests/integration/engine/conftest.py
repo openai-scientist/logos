@@ -107,3 +107,18 @@ async def create(h: EngineHarness, mode="auto", **overrides) -> str:
 def workspace(h: EngineHarness, run_id: str):
     """The science workspace of a run: its stage folders and journal."""
     return h.runs_root / run_id / "workspace" / run_id
+
+
+def agent_reads(h: EngineHarness, run_id: str, roles: set[str]) -> set[str]:
+    """The documents the agents of ``roles`` read in a run, from their agent logs."""
+    read: set[str] = set()
+    for path in (h.runs_root / run_id).rglob("agent-*.log.jsonl"):
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        key = next(r["key"] for r in records if r["op"] == "invoke_agent")
+        if key.split(":")[0] not in roles:
+            continue
+        for record in records:
+            if record["op"] == "tool" and record["tool"] == "read" and record["ok"]:
+                args = record["args"]
+                read |= set(args["names"]) if "names" in args else {args["name"]}
+    return read

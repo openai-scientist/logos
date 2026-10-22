@@ -5,23 +5,24 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, TypeVar
 
-from logos_engine import ProviderUnavailable
+from logos_engine import Finish, ProviderMalformed, ProviderRejected, Trace
+from pydantic import BaseModel
 
-from logos_hypothesis.llm.models import ChatMessage, LLMError, LLMPort, LLMResponse
+from logos_hypothesis.llm.models import LLMPort, LLMResponseError
 from logos_hypothesis.llm.parsing import extract_json_object
 from logos_hypothesis.pipeline.contracts import Findings
 from logos_hypothesis.pipeline.models import StageContext
 from logos_hypothesis.prompts.loader import RenderedPrompt
-from logos_hypothesis.storage.artifacts import utc_now
 
 logger = logging.getLogger(__name__)
 
 Validator = Callable[[dict[str, Any]], Findings]
 T = TypeVar("T")
+
+_NO_CAP = 10**9  # the call's own token cap never binds; the stage budget does
 
 
 class StageFailure(Exception):
@@ -42,6 +43,13 @@ def bullet_list(items: tuple[str, ...] | list[str], empty: str = "none") -> str:
     return "; ".join(items) if items else empty
 
 
+class JsonAnswer(BaseModel):
+    """The accepted answer of :func:`request_json`, as the call log keeps it."""
+
+    data: dict[str, Any]
+    warnings: list[str] = []
+
+
 async def request_json(
     ctx: StageContext,
     prompt: RenderedPrompt,
@@ -53,144 +61,63 @@ async def request_json(
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """Ask for one JSON object; on a parse or contract failure ask the model to repair it.
 
-    Returns ``(data, warnings)``; soft problems left on the last attempt are returned as warnings.
-    At most ``stage_max_retries`` repair rounds are made; the
-    final failure raises :class:`StageFailure` ``LLM_OUTPUT_INVALID`` (nothing is fabricated).
-    Provider errors propagate to the runner's bounded stage retry.
-
-    Every call is logged with what was sent and what came back (see :func:`_log_call`).
+    The call goes through ``logos_engine.run_call``: it is logged in the step, a rerun of the
+    step replays it, and the stage budget bounds it. Returns ``(data, warnings)``; soft problems
+    left on the last attempt are returned as warnings. At most ``stage_max_retries`` repair
+    rounds are made; the final failure raises :class:`StageFailure` ``LLM_OUTPUT_INVALID``
+    (nothing is fabricated). Provider errors propagate to the runner's bounded stage retry.
     """
+    if ctx.call is None:
+        raise RuntimeError("this stage context has no model call host")
     client = llm or ctx.llm
-    messages = [ChatMessage.user(prompt.user)]
-    rounds = 1 + max(0, ctx.settings.stage_max_retries)
-    problems: list[str] = []
-    tokens = max_tokens or prompt.max_tokens
-    temperature = _temperature(ctx, prompt)
-    for attempt in range(rounds):
-        await ctx.safe_point()
-        sent = list(messages)
-        started, clock = utc_now(), time.monotonic()
-        try:
-            response = await client.chat(
-                messages,
-                system=prompt.system or None,
-                json_mode=prompt.json_mode,
-                max_tokens=tokens,
-                temperature=prompt.temperature,
-            )
-        except (LLMError, ProviderUnavailable) as exc:
-            _log_call(
-                ctx, label, attempt, prompt, sent, tokens, temperature, started, clock,
-                outcome="provider_error", problems=[f"{type(exc).__name__}: {exc}"],
-            )  # fmt: skip
-            raise
-        try:
-            data = extract_json_object(response.text)
-        except ValueError as exc:
-            problems = [f"the reply was not a valid JSON object ({exc})"]
-        else:
-            findings = validate(data) if validate else Findings()
-            if findings.ok:
-                _log_call(
-                    ctx, label, attempt, prompt, sent, tokens, temperature, started, clock,
-                    outcome="accepted", response=response, problems=list(findings.warnings),
-                )  # fmt: skip
-                return data, tuple(findings.warnings)
-            if not findings.errors and attempt + 1 == rounds:
-                # Only soft problems remain on the last attempt: accept the data, keep them visible.
-                warnings = (*findings.warnings, *findings.soft)
-                _log_call(
-                    ctx, label, attempt, prompt, sent, tokens, temperature, started, clock,
-                    outcome="accepted", response=response, problems=list(warnings),
-                )  # fmt: skip
-                return data, warnings
-            problems = [*findings.errors, *findings.soft]
-        _log_call(
-            ctx, label, attempt, prompt, sent, tokens, temperature, started, clock,
-            outcome="rejected", response=response, problems=problems,
-        )  # fmt: skip
-        logger.warning(
-            "%s: invalid model output (attempt %d/%d): %s", label, attempt + 1, rounds, problems
-        )
-        if attempt + 1 < rounds:
-            messages = [
-                ChatMessage.user(prompt.user),
-                ChatMessage.assistant(response.text),
-                ChatMessage.user(
-                    "Your previous reply was rejected for these reasons:\n- "
-                    + "\n- ".join(problems[:12])
-                    + "\nReturn the corrected JSON object only."
-                ),
-            ]
+    repairs = max(0, ctx.settings.stage_max_retries)
+
+    def judge(data: dict[str, Any], trace: Trace) -> tuple[JsonAnswer | None, list[str]]:
+        findings = validate(data) if validate else Findings()
+        if findings.ok:
+            return JsonAnswer(data=data, warnings=list(findings.warnings)), []
+        if not findings.errors and len(trace.rejections) == repairs:
+            # Only soft problems remain on the last attempt: accept the data, keep them visible.
+            warnings = [*findings.warnings, *findings.soft]
+            return JsonAnswer(data=data, warnings=warnings), []
+        return None, [*findings.errors, *findings.soft]
+
+    options: dict[str, Any] = {
+        "response_format": {"type": "json_object"} if prompt.json_mode else None
+    }
+    if (tokens := max_tokens or prompt.max_tokens) is not None:
+        options["max_tokens"] = tokens
+    if prompt.temperature is not None:
+        options["temperature"] = prompt.temperature
+    result = await ctx.call(
+        label,
+        role="review" if client is ctx.reviewer else "stage",
+        system=prompt.system,
+        task=prompt.user,
+        finish=Finish(
+            JsonAnswer,
+            check=lambda _answer, _trace: [],
+            validate=judge,
+            from_text=extract_json_object,
+        ),
+        repairs=repairs,
+        max_tokens=_NO_CAP,
+        llm=client,
+        call_options=options,
+    )
+    if result.output is not None:
+        return result.output.data, tuple(result.output.warnings)
+    error = result.error
+    if isinstance(error, ProviderRejected | ProviderMalformed):
+        raise LLMResponseError(f"{getattr(client, 'model', label)}: {error}") from error
+    if error is not None:
+        raise error
+    logger.warning("%s: invalid model output: %s", label, result.problems)
     raise StageFailure(
         "LLM_OUTPUT_INVALID",
-        f"{label}: the model did not return a valid answer after {rounds} attempt(s): "
-        + "; ".join(problems[:6]),
+        f"{label}: the model did not return a valid answer after "
+        f"{max(1, len(result.trace.rejections))} attempt(s): " + "; ".join(result.problems[:6]),
     )
-
-
-def _temperature(ctx: StageContext, prompt: RenderedPrompt) -> float | None:
-    """The temperature the call runs at: the prompt's own, else the model's (``ModelConfig.extra``);
-    ``None`` when the client does not say."""
-    if prompt.temperature is not None:
-        return float(prompt.temperature)
-    return getattr(ctx.llm, "temperature", None)
-
-
-def _log_call(
-    ctx: StageContext,
-    label: str,
-    attempt: int,
-    prompt: RenderedPrompt,
-    messages: list[ChatMessage],
-    max_tokens: int | None,
-    temperature: float | None,
-    started: str,
-    clock: float,
-    *,
-    outcome: str,
-    response: LLMResponse | None = None,
-    problems: list[str] | None = None,
-) -> None:
-    """Store one model call as sent and as answered, with why it was accepted or rejected.
-
-    ``outcome`` is ``accepted``, ``rejected`` (unparseable or failing the stage contract; a repair
-    round follows if any is left) or ``provider_error``. A log that cannot be written never stops
-    the stage; the failure is logged instead.
-    """
-    record: dict[str, Any] = {
-        "schema_version": 1,
-        "label": label,
-        "stage": int(ctx.stage),
-        "attempt": ctx.attempt,
-        "try": ctx.try_index,
-        "round": attempt + 1,
-        "outcome": outcome,
-        "problems": problems or [],
-        "started_at": started,
-        "duration_ms": round((time.monotonic() - clock) * 1000),
-        "request": {
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "json_mode": prompt.json_mode,
-            "system": prompt.system,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-        },
-        "response": None,
-    }
-    if response is not None:
-        record["response"] = {
-            "model": response.model,
-            "text": response.text,
-            "prompt_tokens": response.prompt_tokens,
-            "completion_tokens": response.completion_tokens,
-            "finish_reason": response.finish_reason,
-            "truncated": response.truncated,
-        }
-    try:
-        ctx.artifacts.write_llm_call(int(ctx.stage), ctx.attempt, label, record)
-    except OSError:
-        logger.exception("could not store the model call log of %s", label)
 
 
 async def gather_limited(factories: Sequence[Callable[[], Awaitable[T]]], limit: int) -> list[T]:

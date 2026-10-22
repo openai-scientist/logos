@@ -15,9 +15,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import AccessRecord, DataCard, Question
-from logos_engine import RunContext, StepError, StepResult
+from logos_engine import Finish, RunContext, StepError, StepResult, run_call_blocking
+from pydantic import BaseModel, Field
 
-from logos_dataset.ask import BadReply, CallFailed, ask, obj, repair_messages, strings
+from logos_dataset.ask import REPAIRS, SUBMIT, obj, repair_errors, repair_problems, strings
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged, settled_mask, valid_mask
 from logos_dataset.prompts import load, render, with_lead_feedback
@@ -166,25 +167,6 @@ def _build(card: DataCard, raw: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-def _take(
-    card: DataCard, items: Any, accepted: list[dict[str, Any]], only: set[str] | None = None
-) -> dict[str, list[str]]:
-    """Accept the traceable questions; return the errors by id (or position) of the others."""
-    if not isinstance(items, list):
-        return {"reply": ["the reply has no list 'questions'"]}
-    invalid: dict[str, list[str]] = {}
-    for position, item in enumerate(items, 1):
-        label = str(item.get("id")) if isinstance(item, dict) and item.get("id") else f"#{position}"
-        if only is not None and label not in only and f"#{position}" not in only:
-            continue
-        taken = {q["id"] for q in accepted}
-        if errors := check_question(card, item, taken):
-            invalid[label] = errors
-        else:
-            accepted.append(_build(card, item))
-    return invalid
-
-
 QUESTIONS_SCHEMA = obj(
     {
         "questions": {
@@ -212,6 +194,41 @@ QUESTIONS_SCHEMA = obj(
 )
 
 
+class QuestionsAnswer(BaseModel):
+    """An accepted answer; a replay skips the check, so the built questions are here."""
+
+    reply: dict[str, Any]
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    unmeasured: list[str] = Field(default_factory=list)
+
+
+def _questions_check(card: DataCard, repair: str):
+    """The first try is rejected when any question breaks provenance or shape; the last try keeps
+    the traceable ones."""
+
+    def validate(args: dict[str, Any], trace: Any) -> tuple[QuestionsAnswer | None, list[str]]:
+        accepted: list[dict[str, Any]] = []
+        invalid: dict[str, list[str]] = {}
+        items = args.get("questions")
+        if not isinstance(items, list):
+            invalid["reply"] = ["the reply has no list 'questions'"]
+        else:
+            for position, item in enumerate(items, 1):
+                taken = {q["id"] for q in accepted}
+                if errors := check_question(card, item, taken):
+                    named = isinstance(item, dict) and item.get("id")
+                    invalid[str(item["id"]) if named else f"#{position}"] = errors
+                else:
+                    accepted.append(_build(card, item))
+        if invalid and len(trace.rejections) < REPAIRS:
+            return None, repair_problems(repair, invalid)
+        return QuestionsAnswer(
+            reply=args, questions=accepted, unmeasured=_strings(args.get("unmeasured"))
+        ), []
+
+    return validate
+
+
 def ask_questions(
     ctx: RunContext,
     card: DataCard,
@@ -222,53 +239,46 @@ def ask_questions(
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Valid questions (still in the model's order), the unmeasured concepts and a log."""
     template = load("propose")
-    client = ctx.llm("stage")
     max_questions = ctx.settings.max_questions
-    messages = [
-        {"role": "system", "content": render(template["system"], max_questions=max_questions)},
-        {
-            "role": "user",
-            "content": render(
-                template["user"],
-                objective=objective or "No objective was given",
-                domains=_json(domains),
-                notes=notes or "none",
-                exploration=exploration,
-                variables=_json([variable_view(v) for v in card.variables]),
-            ),
-        },
-    ]
-    log: dict[str, Any] = {"replies": [], "errors": [], "repairs": []}
-    accepted: list[dict[str, Any]] = []
-    unmeasured: list[str] = []
-    try:
-        reply, raw = ask(client, messages, QUESTIONS_SCHEMA)
-    except CallFailed as exc:
+    user = render(
+        template["user"],
+        objective=objective or "No objective was given",
+        domains=_json(domains),
+        notes=notes or "none",
+        exploration=exploration,
+        variables=_json([variable_view(v) for v in card.variables]),
+    )
+    result = run_call_blocking(
+        ctx,
+        "propose",
+        role="stage",
+        system=render(template["system"], max_questions=max_questions),
+        task=user,
+        finish=Finish(
+            QuestionsAnswer,
+            lambda output, trace: [],
+            validate=_questions_check(card, template["repair"]),
+            parameters=QUESTIONS_SCHEMA,
+        ),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+        llm=ctx.llm("stage"),
+    )
+    if result.stopped == "error":
         raise StepError(
-            "LLM_ERROR", f"The model call for research questions failed: {exc}"
-        ) from exc
-    except BadReply as exc:
-        reply, raw, pending = None, None, {"reply": [str(exc)]}
-        log["errors"].append(str(exc))
-    else:
-        log["replies"].append(reply)
-        pending = _take(card, reply.get("questions"), accepted)
-        unmeasured = _strings(reply.get("unmeasured"))
-    if pending:
-        errors = "\n".join(f"- {label}: {'; '.join(e)}" for label, e in pending.items())
-        repair = render(template["repair"], errors=errors)
-        log["repairs"].append(pending)
-        try:
-            again, _ = ask(client, repair_messages(messages, raw, repair), QUESTIONS_SCHEMA)
-        except (CallFailed, BadReply) as exc:
-            log["errors"].append(f"repair: {exc}")
-        else:
-            log["replies"].append(again)
-            # A reply-level failure has no question labels: take whatever the repair returns.
-            again_only = None if "reply" in pending else set(pending)
-            _take(card, again.get("questions"), accepted, only=again_only)
-            unmeasured = unmeasured or _strings(again.get("unmeasured"))
-    return accepted[:max_questions], unmeasured, log
+            "LLM_ERROR", f"The model call for research questions failed: {result.reason}"
+        ) from result.error
+    log: dict[str, Any] = {
+        "replies": [],
+        "errors": [],
+        "repairs": [e for problems in result.trace.rejections if (e := repair_errors(problems))],
+    }
+    answer = result.output
+    if answer is None:
+        log["errors"].append(result.reason)
+        return [], [], log
+    log["replies"].append(answer.reply)
+    return answer.questions[:max_questions], answer.unmeasured, log
 
 
 def _strings(value: Any) -> list[str]:

@@ -32,7 +32,7 @@ Run from the repository root `logos/`:
   shape of derived tables; no output text and no table row. It is off because Data Formulator shows
   sample rows to its model and its local sandbox (an audit hook) is not a security boundary;
   production needs DF's docker sandbox (not built). A failure in its set-up is a gap, never a failed run.
-- `gates.py`: `data_card_review` and `question_choice`. `ask.py`: one structured model call (re-exports `logos_engine.structured`).
+- `gates.py`: `data_card_review` and `question_choice`. `ask.py`: the `submit` name, schema helpers and the repair-text helpers of `run_call` (`logos_engine`).
 - `prompts/*.yaml` and `rules.py`: each hard rule in a prompt has a check in code (`tests/unit/test_prompt_rules.py`).
 - `settings.py`: `DatasetSettings`, edited by an admin on the Platform.
 - `jsonsafe.py`: `to_jsonable` removes NaN/inf; every written JSON goes through it.
