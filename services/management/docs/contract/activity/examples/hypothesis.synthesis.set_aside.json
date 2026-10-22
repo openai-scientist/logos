@@ -1,0 +1,11 @@
+{
+  "aside": {
+    "card_ids": [
+      "card-W7"
+    ],
+    "id": "A1",
+    "reason": "A survey with no result."
+  },
+  "key": "aside:A1",
+  "scope": "stage-07"
+}

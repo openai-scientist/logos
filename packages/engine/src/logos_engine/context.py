@@ -6,6 +6,7 @@ import asyncio
 import functools
 import inspect
 import json
+import logging
 import re
 import threading
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
@@ -34,12 +35,15 @@ from logos_contract import (
     RevisionResponse,
     RunCreateRequest,
 )
+from logos_contract.activity import CONTENT_RESET, ContentPayload, ContentReset
 from pydantic import BaseModel, SecretStr
 
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
+
+logger = logging.getLogger(__name__)
 
 
 class RunInterrupted(Exception):
@@ -370,6 +374,8 @@ class RunContext:
         self._asked = 0
         self._keys: dict[str, int] = {}
         self._keys_lock = threading.Lock()
+        #: Digest of each content item sent, by (scope, key); read from the event log on first use.
+        self._content_sent: dict[tuple[str, str], str] | None = None
 
     def passes_left(self, target: str) -> int:
         """Passes the back edge from the current step to ``target`` still has. A gate offers a
@@ -534,6 +540,72 @@ class RunContext:
             self.checkpoint()
         self._record_activity(activity_type, payload, summary)
 
+    # -- content events -----------------------------------------------------------------
+
+    def content(self, payload: ContentPayload, *, step_key: str | None = None) -> None:
+        """Send one content event, ``<engine_key>.<payload.KIND>``: what the run found, as soon
+        as it exists. Unlike ``emit`` it never pauses the run and never raises: a content event
+        that cannot be sent is logged and left out. An item already sent with the same payload
+        (same ``scope`` and ``key``) is not sent again; a changed one replaces it."""
+        try:
+            body = payload.model_dump(mode="json", by_alias=True, exclude_none=True)
+            slot, digest = (payload.scope, payload.key), sha256(encode(body))
+            sent = self._sent_content()
+            if sent.get(slot) == digest:
+                return
+            self._record_activity(
+                f"{self._engine_key}.{payload.KIND}",
+                body,
+                f"{payload.KIND}: {payload.key}"[:240],
+                step_key=step_key,
+            )
+            sent[slot] = digest
+        except Exception:  # noqa: BLE001 - a content event never fails the run
+            logger.exception("content event %s was not sent", payload.KIND)
+
+    def content_reset(self, scope: str, *, step_key: str | None = None) -> None:
+        """The work of ``scope`` is being redone: withdraw its items. Nothing is sent when no
+        item of ``scope`` was sent."""
+        try:
+            sent = self._sent_content()
+            stale = [slot for slot in sent if slot[0] == scope]
+            if not stale:
+                return
+            for slot in stale:
+                del sent[slot]
+            body = ContentReset(key="reset", scope=scope).model_dump(mode="json")
+            self._record_activity(
+                f"{self._engine_key}.{CONTENT_RESET}", body, f"Redoing {scope}", step_key=step_key
+            )
+        except Exception:  # noqa: BLE001 - a content event never fails the run
+            logger.exception("content reset of %s was not sent", scope)
+
+    def content_keys(self, scope: str) -> set[str]:
+        """The keys of the items of ``scope`` this run has sent and not withdrawn."""
+        try:
+            return {key for s, key in self._sent_content() if s == scope}
+        except Exception:  # noqa: BLE001 - content never fails the run
+            logger.exception("content of %s could not be read", scope)
+            return set()
+
+    def _sent_content(self) -> dict[tuple[str, str], str]:
+        """What this run already sent, rebuilt from its event log after a restart."""
+        if self._content_sent is None:
+            sent: dict[tuple[str, str], str] = {}
+            prefix, reset = f"{self._engine_key}.", f"{self._engine_key}.{CONTENT_RESET}"
+            for event in self._store.events(0, 10**9):
+                if event.event_class != EventClass.activity or not event.type.startswith(prefix):
+                    continue
+                scope, key = event.payload.get("scope"), event.payload.get("key")
+                if not isinstance(scope, str) or not isinstance(key, str):
+                    continue
+                if event.type == reset:
+                    sent = {slot: d for slot, d in sent.items() if slot[0] != scope}
+                else:
+                    sent[(scope, key)] = sha256(encode(event.payload))
+            self._content_sent = sent
+        return self._content_sent
+
     def _usage_assumed(self, role: str, tokens: int, bound: str) -> None:
         """Tell the researcher that unreported usage was charged (from any client thread)."""
         self._record_activity(
@@ -543,14 +615,19 @@ class RunContext:
         )
 
     def _record_activity(
-        self, activity_type: str, payload: dict[str, Any], summary: str | None
+        self,
+        activity_type: str,
+        payload: dict[str, Any],
+        summary: str | None,
+        *,
+        step_key: str | None = None,
     ) -> None:
         self._store.append_event(
             activity_type,
             klass=EventClass.activity,
             payload=payload,
             phase=self._store.record.phase,
-            step_key=self.step_key,
+            step_key=step_key or self.step_key,
             actor=self._engine_key,
             summary=summary or str(payload.get("summary") or activity_type),
         )

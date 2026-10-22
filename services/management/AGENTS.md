@@ -8,10 +8,11 @@ Run from `services/management`. Use `uv run` for everything. From the repo root,
 
 | Check | Command |
 |---|---|
+| Light: unit tests of what you changed (every edit, seconds) | `task test:light` (repo root) |
+| Impact: quick tests of touched lanes (before a commit) | `task test:impact` |
+| Feature: all tests of lanes the branch touches (before a push) | `task test:feature` |
+| Critical: whole suite, both event loops (before a merge, ~75s) | `task test:critical` |
 | Fast tests (no app, DB or network) | `uv run pytest tests/unit -q` |
-| Affected working changes | `uv run python scripts/affected_tests.py --local --run` |
-| Pre-push / whole PR diff | `uv run python scripts/affected_tests.py --base origin/main --run` |
-| Full tests (parallel, ~2 min) | `uv run --with pytest-xdist pytest -q -p no:cacheprovider -n 8` |
 | Lint | `uv run ruff check src alembic tests scripts` |
 | Format | `uv run ruff format --check src alembic tests scripts` |
 | Import rules | `uv run lint-imports` |
@@ -19,13 +20,11 @@ Run from `services/management`. Use `uv run` for everything. From the repo root,
 
 While editing, run the relevant file or feature owner, for example
 `uv run pytest tests/unit/connections -q` or `uv run pytest tests/integration/research -q`.
-These are scoped checks. Use the affected command for conservative dependency coverage;
-a change under `src/management/<area>/` for a mapped area (`src_areas` in
-`scripts/affected-lanes.json`) selects that area's lanes; other source (core, db, identity,
-infra, `main.py`) selects the full suite.
-Run the full suite once, in parallel, with lint, format and import rules before final handoff
-or commit; do not run it serially.
-The shared lane map, timings and CI gate are documented in `docs/testing.md`.
+These are scoped checks. The tiers pick lanes from what changed: a change under `src/management/<area>/` for a mapped
+area (`src_areas` in `scripts/affected-lanes.json`) selects that area's lanes; other source (core,
+db, identity, infra, `main.py`) selects every lane.
+Run the critical tier once, with lint, format and import rules, before final handoff or commit;
+do not run it serially. Tiers, markers, lane map and timings are in `docs/testing.md`.
 Tests run on SQLite in memory. Tests marked `live` need a real service and are skipped unless a `PLATFORM_*` variable is set (see `README.md`).
 
 ## Feature layout and layers

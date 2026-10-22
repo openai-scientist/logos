@@ -1,0 +1,13 @@
+{
+  "key": "turn:innovator-h1",
+  "scope": "stage-08",
+  "turn": {
+    "about": "T1",
+    "actor": "theorist",
+    "id": "innovator-h1",
+    "role": "innovator",
+    "round": 0,
+    "stance": "propose",
+    "text": "Hybrid retrieval keeps recall above 16,000 tokens."
+  }
+}

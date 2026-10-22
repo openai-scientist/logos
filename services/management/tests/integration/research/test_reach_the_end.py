@@ -392,8 +392,22 @@ async def assert_the_end(ctx, *, actions, heals):
     assert ctx.actions == actions, f"{ctx.actions} researcher actions, expected {actions}"
 
 
-@pytest.mark.parametrize("key", KEYS)
-@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
+# Each case is run at every stage. The quick lanes run one stage per case, rotating, so across
+# the cases they see disruptions armed before the run starts (first stage) and later ones; each
+# case at every stage runs in the feature and critical tiers, where the others are `slow`.
+DISRUPTIONS = [
+    pytest.param(
+        case,
+        key,
+        id=f"{case.name}-{key}",
+        marks=() if key == KEYS[index % len(KEYS)] else pytest.mark.slow,
+    )
+    for index, case in enumerate(CASES)
+    for key in KEYS
+]
+
+
+@pytest.mark.parametrize(("case", "key"), DISRUPTIONS)
 async def test_disruption_then_recovery_reaches_experiment_design(ctx, case, key):
     first = key == KEYS[0]
     if case.arm and first:

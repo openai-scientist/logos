@@ -2,6 +2,7 @@
   "lanes": {
     "architecture": "tests/unit/test_architecture.py",
     "tooling": "tests/unit/test_affected_tests.py",
+    "unit-audit": "tests/unit/audit",
     "unit-connections": "tests/unit/connections",
     "unit-datasets": "tests/unit/datasets",
     "unit-integrations": "tests/unit/integrations",
@@ -13,6 +14,7 @@
     "integration-connections": "tests/integration/connections",
     "integration-datasets": "tests/integration/datasets",
     "integration-db": "tests/integration/db",
+    "integration-harness": "tests/integration/harness",
     "integration-identity": "tests/integration/identity",
     "integration-integrations": "tests/integration/integrations",
     "integration-monitoring": "tests/integration/monitoring",
@@ -22,7 +24,7 @@
     "e2e": "tests/e2e"
   },
   "src_areas": {
-    "src/management/audit": ["integration-audit"],
+    "src/management/audit": ["unit-audit", "integration-audit"],
     "src/management/connections": ["unit-connections", "integration-connections"],
     "src/management/datasets": ["unit-datasets", "integration-datasets"],
     "src/management/monitoring": ["integration-monitoring"],

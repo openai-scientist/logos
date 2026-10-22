@@ -1,0 +1,15 @@
+{
+  "gap": {
+    "from": [
+      "card-W1"
+    ],
+    "id": "G1",
+    "sub_question_ids": [
+      "Q1"
+    ],
+    "text": "No comparison above 16,000 tokens.",
+    "why_prioritized": "It decides the main question."
+  },
+  "key": "gap:G1",
+  "scope": "stage-07"
+}

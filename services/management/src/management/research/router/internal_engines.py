@@ -6,8 +6,8 @@ from logos_contract import ArtifactMeta, EventBatch
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
-from management.core.security import service_key_matches
 from management.datasets.dataset_ingest import media_type_for
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
@@ -19,15 +19,6 @@ from management.research.stage_runs import append_run_event
 
 # A stage run in one of these states is over: its engine no longer reads the run's inputs.
 CLOSED_STAGE_STATUSES = ("ACCEPTED", "SUPERSEDED", "STOPPED", "FAILED")
-
-
-def require_engine_service(engine_key: str, request: Request):
-    settings = request.app.state.settings.engines.get(engine_key)
-    if not service_key_matches(
-        settings.service_key.get_secret_value() if settings else None,
-        request.headers.get("X-Service-Key"),
-    ):
-        raise APIError(401, "SERVICE_KEY_INVALID", "A valid service key is required")
 
 
 router = APIRouter(

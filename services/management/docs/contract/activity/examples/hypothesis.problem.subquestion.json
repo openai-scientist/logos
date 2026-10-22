@@ -1,0 +1,14 @@
+{
+  "key": "sq:Q1",
+  "scope": "stage-02",
+  "sub_question": {
+    "covers": [
+      "long documents"
+    ],
+    "goal_link": "objective",
+    "id": "Q1",
+    "priority": 1,
+    "tests": "recall@10 by document length",
+    "text": "Does BM25 keep recall where dense retrieval drops it?"
+  }
+}

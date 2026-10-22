@@ -383,3 +383,99 @@ async def test_two_workers_failing_at_once_tell_managers_once(world: World) -> N
     assert (await world.integration()).status == "error"
     assert await world.notices() == 1
     assert len(await audit_events(world.harness, "integration.auto_disabled")) == 1
+
+
+async def telemetry_events(harness: Harness) -> list:
+    from management.monitoring.models import MonitoringEvent
+
+    async with harness.factory() as db:
+        return list(
+            await db.scalars(
+                select(MonitoringEvent)
+                .where(MonitoringEvent.service == "integration-worker")
+                .order_by(MonitoringEvent.created_at)
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_delivery_outcomes_are_reported_to_monitoring(world: World) -> None:
+    telemetry = worker.WorkerTelemetry(world.harness.factory, "test")
+    world.harness.webhooks.result = SendResult("retryable", 503, "PROVIDER_ERROR")
+    await world.finish_run()
+    await world.make_due()
+    await worker.run_once(
+        world.harness.factory,
+        world.harness.webhooks,
+        box=SecretBox(CONNECTION_KEY),
+        app_url=APP_URL,
+        telemetry=telemetry,
+    )
+    world.harness.webhooks.result = SendResult("sent", 200)
+    await world.make_due()
+    await worker.run_once(
+        world.harness.factory,
+        world.harness.webhooks,
+        box=SecretBox(CONNECTION_KEY),
+        app_url=APP_URL,
+        telemetry=telemetry,
+    )
+
+    retry, sent = await telemetry_events(world.harness)
+    assert retry.event_type == "integration.delivery.retry_scheduled"
+    assert retry.level == "warning" and retry.provider_id == "slack"
+    assert retry.attributes == {
+        "provider": "slack",
+        "attempts": 1,
+        "error_code": "PROVIDER_ERROR",
+        "retry_in_seconds": 60.0,
+    }
+    assert sent.event_type == "integration.delivery.completed"
+    assert sent.attributes == {"provider": "slack", "attempts": 1}
+    # The webhook URL never reaches the monitoring store.
+    for event in (retry, sent):
+        assert "hooks.slack.com" not in str(event.attributes) + event.message
+
+
+@pytest.mark.asyncio
+async def test_failed_delivery_is_an_error_event(world: World) -> None:
+    telemetry = worker.WorkerTelemetry(world.harness.factory, "test")
+    world.harness.webhooks.result = SendResult("permanent", 404, "WEBHOOK_NOT_FOUND")
+    await world.finish_run()
+    await worker.run_once(
+        world.harness.factory,
+        world.harness.webhooks,
+        box=SecretBox(CONNECTION_KEY),
+        app_url=APP_URL,
+        telemetry=telemetry,
+    )
+    [failed] = await telemetry_events(world.harness)
+    assert (failed.event_type, failed.level) == ("integration.delivery.failed", "error")
+    assert failed.attributes["error_code"] == "WEBHOOK_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_queue_sample_counts_deliveries_by_status(world: World) -> None:
+    await world.finish_run()
+    await world.make_due()
+    sample = await worker.queue_sample(world.harness.factory)
+    assert sample["pending"] == 1 and sample["sending"] == 0 and sample["failed"] == 0
+    assert 0 <= sample["oldest_pending_age_seconds"] < 60
+
+
+@pytest.mark.asyncio
+async def test_telemetry_store_failure_never_fails_a_delivery(world: World, monkeypatch) -> None:
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("store down")
+
+    telemetry = worker.WorkerTelemetry(world.harness.factory, "test")
+    monkeypatch.setattr(telemetry, "sessions", broken)
+    await world.finish_run()
+    await worker.run_once(
+        world.harness.factory,
+        world.harness.webhooks,
+        box=SecretBox(CONNECTION_KEY),
+        app_url=APP_URL,
+        telemetry=telemetry,
+    )
+    assert (await world.delivery()).status == "sent"

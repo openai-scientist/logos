@@ -1,6 +1,7 @@
 import asyncio
+import time
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -8,6 +9,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
 from management.audit.service import record_audit
 from management.core.errors import APIError
@@ -20,22 +22,21 @@ from management.core.sessions import (
     require_origin,
     require_platform_admin,
 )
+from management.core.sse import sse_event as _sse_event
+from management.core.telemetry import SAMPLE_EVENT_TYPES
 from management.db.session import get_db
 from management.identity.models import UserPlatformRole
+from management.monitoring.metrics_cache import MetricsSnapshotCache
 from management.monitoring.models import MonitoringAlert, MonitoringEvent
 from management.monitoring.queries import (
     P95_MIN_SAMPLES,
     SERVICE_CODE,
-    check_capture_coverage,
     event_filters,
     event_to_public,
-    request_bucket_points,
-    request_events,
 )
 from management.monitoring.schemas.admin_log_monitoring import (
     LogEventDetail,
     LogEventOut,
-    MetricsPoint,
     MonitoringAlertOut,
     MonitoringServiceOut,
     ServiceMetricsData,
@@ -47,8 +48,8 @@ from management.monitoring.service import (
     _pipeline_status,
     _resolve_service,
     _service_item,
-    _sse_event,
     _validate_window,
+    build_service_metrics,
 )
 from management.monitoring.stream import MonitoringHub, monitoring_changed
 
@@ -169,6 +170,12 @@ async def list_monitoring_events(
         default=None, max_length=64, description="Exact project ID filter."
     ),
     run_id: str | None = Query(default=None, max_length=64, description="Exact run ID filter."),
+    event_type: str | None = Query(
+        default=None, max_length=48, description="Exact event type, e.g. http.request.completed."
+    ),
+    source: str | None = Query(
+        default=None, max_length=64, description="Exact emitting component, e.g. api."
+    ),
     from_time: datetime | None = Query(
         default=None, alias="from", description="Inclusive ISO-8601 start; provide with to."
     ),
@@ -204,6 +211,8 @@ async def list_monitoring_events(
         run_id=run_id,
         start=start,
         end=end,
+        event_type=event_type,
+        source=source,
     )
     query = select(MonitoringEvent).where(*filters)
     total = int(await db.scalar(select(func.count()).select_from(query.subquery())) or 0)
@@ -296,29 +305,266 @@ async def get_service_metrics(
     )
     if (end - start).total_seconds() / interval_seconds > MAX_POINTS:
         raise APIError(422, "POINT_LIMIT_EXCEEDED", f"Metrics are limited to {MAX_POINTS} points")
-    coverage = await check_capture_coverage(
-        db, environment=environment, start=start, end=end, now=now
-    )
-    events, exceeded = await request_events(db, environment=environment, start=start, end=end)
-    available = coverage.available and not exceeded
-    points = request_bucket_points(events, start=start, end=end, interval_seconds=interval_seconds)
-    if not available:
-        for point in points:
-            point["request_rate_per_second"] = None
-            point["error_rate_percent"] = None
-            point["latency_ms"] = None
     return ok(
-        ServiceMetricsData(
+        await build_service_metrics(
+            db,
             service_id=service_id,
-            generated_at=now,
-            window={"from": start, "to": end},
+            environment=environment,
+            start=start,
+            end=end,
             interval_seconds=interval_seconds,
-            latency_statistic="p95",
-            points=[MetricsPoint(**point) for point in points],
-            available=available,
-            reason_code=("SAMPLE_LIMIT_EXCEEDED" if exceeded else coverage.reason_code),
+            now=now,
         )
     )
+
+
+LOG_BACKLOG_LIMIT = 100
+ALERT_SCAN_LIMIT = 100
+# Longer than any pass gap (keep-alive 15 s) plus commit lag, so no resolve is skipped.
+ALERT_RESOLVED_LOOKBACK = timedelta(minutes=5)
+KEEPALIVE_SECONDS = 15.0
+COALESCE_SECONDS = 1.0
+DEFAULT_METRICS_INTERVAL = 60
+DEFAULT_METRICS_WINDOW = 90 * 60
+MAX_METRICS_WINDOW = 24 * 60 * 60
+METRICS_STALE_ALLOWANCE = 45
+
+
+def _metrics_query(interval: int | None, window: int | None) -> tuple[int, int]:
+    """Stream-specific metrics validation; REST metrics keep their own error codes."""
+    interval = DEFAULT_METRICS_INTERVAL if interval is None else interval
+    window = DEFAULT_METRICS_WINDOW if window is None else window
+    if interval not in VALID_INTERVALS:
+        raise APIError(
+            422, "INVALID_METRICS_INTERVAL", "metrics_interval_seconds must be 60, 300, or 900"
+        )
+    if window <= 0 or window > MAX_METRICS_WINDOW or window / interval > MAX_POINTS:
+        raise APIError(
+            422,
+            "INVALID_METRICS_WINDOW",
+            f"metrics_window_seconds must be 1-{MAX_METRICS_WINDOW} and at most "
+            f"{MAX_POINTS} points",
+        )
+    return interval, window
+
+
+def _alert_change_key(alert: MonitoringAlert) -> datetime:
+    return max(
+        _as_utc(value)
+        for value in (alert.started_at, alert.resolved_at, alert.acknowledged_at)
+        if value is not None
+    )
+
+
+class _MonitoringFeed:
+    """Per-stream state: newest log row seen and the last change key sent per alert."""
+
+    def __init__(
+        self,
+        request: Request,
+        *,
+        service_id: str | None,
+        environment: str,
+        limit: int,
+        offset: int,
+        metrics: tuple[int, int],
+    ) -> None:
+        self.request = request
+        self.settings = request.app.state.settings
+        self.service_id = service_id
+        self.environment = environment
+        self.limit = limit
+        self.offset = offset
+        self.metrics_interval, self.metrics_window = metrics
+        self.last_seen: tuple[datetime, UUID] | None = None
+        self.alert_keys: dict[UUID, datetime] = {}
+        self.initialized_alerts = False
+        self.snapshot_id = 0
+
+    async def service_snapshot(self, db: AsyncSession, now: datetime) -> str:
+        settings = self.settings
+        threshold = settings.monitoring_error_rate_alert_threshold_percent
+        service = await _service_item(
+            db,
+            environment=self.environment,
+            now=now,
+            health_rules_enabled=threshold is not None,
+            health_minimum_samples=settings.monitoring_error_rate_alert_min_samples,
+            health_threshold_percent=threshold,
+        )
+        current = self.environment == settings.app_env
+        rows = [service][self.offset : self.offset + self.limit] if current else []
+        return _sse_event(
+            "service-snapshot",
+            {
+                "services": [item.model_dump(mode="json") for item in rows],
+                "total": 1 if current else 0,
+                "limit": self.limit,
+                "offset": self.offset,
+                "generated_at": now,
+            },
+        )
+
+    async def metrics_snapshot(self, db: AsyncSession, now: datetime) -> list[str]:
+        if not self.service_id:
+            return []
+        service_id = self.service_id
+        end = now - timedelta(seconds=METRICS_STALE_ALLOWANCE)
+        start = end - timedelta(seconds=self.metrics_window)
+        cache: MetricsSnapshotCache = self.request.app.state.monitoring_metrics_cache
+        snapshot = await cache.get(
+            (service_id, self.environment, self.metrics_interval, self.metrics_window),
+            lambda: build_service_metrics(
+                db,
+                service_id=service_id,
+                environment=self.environment,
+                start=start,
+                end=end,
+                interval_seconds=self.metrics_interval,
+                now=now,
+            ),
+        )
+        self.snapshot_id += 1
+        return [
+            _sse_event(
+                "metrics-snapshot",
+                snapshot,
+                event_id=f"metrics-{snapshot.generated_at.timestamp():.6f}-{self.snapshot_id}",
+            )
+        ]
+
+    def _log_query(self):
+        query = select(MonitoringEvent).where(
+            MonitoringEvent.environment == self.environment,
+            MonitoringEvent.event_type.notin_(SAMPLE_EVENT_TYPES),
+        )
+        if self.service_id:
+            query = query.where(MonitoringEvent.service == SERVICE_CODE)
+        return query
+
+    async def start_logs(self, db: AsyncSession) -> None:
+        latest = await db.scalar(
+            self._log_query()
+            .order_by(MonitoringEvent.created_at.desc(), MonitoringEvent.id.desc())
+            .limit(1)
+        )
+        if latest is not None:
+            self.last_seen = (_as_utc(latest.created_at), latest.id)
+
+    async def log_events(self, db: AsyncSession) -> list[str]:
+        query = self._log_query()
+        if self.last_seen is not None:
+            last_at, last_id = self.last_seen
+            query = query.where(
+                or_(
+                    MonitoringEvent.created_at > last_at,
+                    and_(MonitoringEvent.created_at == last_at, MonitoringEvent.id > last_id),
+                )
+            )
+        rows = list(
+            await db.scalars(
+                query.order_by(MonitoringEvent.created_at, MonitoringEvent.id).limit(
+                    LOG_BACKLOG_LIMIT + 1
+                )
+            )
+        )
+        if len(rows) > LOG_BACKLOG_LIMIT:
+            # A partial run of live rows would look complete; tell the client to refetch.
+            await self.start_logs(db)
+            return [
+                _sse_event(
+                    "refresh-required",
+                    {
+                        "scope": "events",
+                        "service_id": self.service_id,
+                        "reason": "STREAM_BACKLOG",
+                        "message": "Too many log events arrived; reload the event list.",
+                    },
+                )
+            ]
+        if rows:
+            self.last_seen = (_as_utc(rows[-1].created_at), rows[-1].id)
+        return [
+            _sse_event(
+                "log-event",
+                {"delivery": "live", "item": _event_out(row).model_dump(mode="json")},
+            )
+            for row in rows
+        ]
+
+    async def alert_updates(self, db: AsyncSession, now: datetime) -> list[str]:
+        """Alerts whose state changed since the last emit; resolved ones are sent once.
+
+        Resolutions are read over a fixed lookback, not from a watermark, so a resolve that
+        commits after a newer change was sent is still seen; ``alert_keys`` dedupes.
+        """
+        scope = select(MonitoringAlert).where(MonitoringAlert.environment == self.environment)
+        if self.service_id:
+            scope = scope.where(MonitoringAlert.service_id == self.service_id)
+        alerts = list(
+            await db.scalars(
+                scope.where(MonitoringAlert.status == "active")
+                .order_by(MonitoringAlert.started_at.desc(), MonitoringAlert.id.desc())
+                .limit(ALERT_SCAN_LIMIT)
+            )
+        )
+        if not self.initialized_alerts:
+            self.initialized_alerts = True
+        else:
+            alerts += await db.scalars(
+                scope.where(
+                    MonitoringAlert.status != "active",
+                    MonitoringAlert.resolved_at >= now - ALERT_RESOLVED_LOOKBACK,
+                )
+                .order_by(MonitoringAlert.resolved_at.desc(), MonitoringAlert.id.desc())
+                .limit(ALERT_SCAN_LIMIT)
+            )
+        messages = []
+        for alert in sorted(alerts, key=_alert_change_key):
+            key = _alert_change_key(alert)
+            if self.alert_keys.get(alert.id) == key:
+                continue
+            self.alert_keys[alert.id] = key
+            messages.append(
+                _sse_event(
+                    "alert-updated",
+                    {"delivery": "live", "item": _alert_out(alert).model_dump(mode="json")},
+                )
+            )
+        current = {alert.id for alert in alerts}
+        self.alert_keys = {
+            alert_id: key for alert_id, key in self.alert_keys.items() if alert_id in current
+        }
+        return messages
+
+    async def initial(self, db: AsyncSession, now: datetime) -> list[str]:
+        messages = [await self.service_snapshot(db, now)]
+        messages += await self.metrics_snapshot(db, now)
+        await self.start_logs(db)
+        messages += await self.alert_updates(db, now)
+        messages.append(
+            _sse_event(
+                "pipeline-status",
+                await _pipeline_status(db, environment=self.environment, now=now),
+            )
+        )
+        messages.append(
+            _sse_event("stream-ready", {"metrics_service_id": self.service_id, "generated_at": now})
+        )
+        return messages
+
+    async def changes(self, db: AsyncSession, now: datetime) -> list[str]:
+        messages = await self.log_events(db)
+        messages += await self.alert_updates(db, now)
+        messages.append(await self.service_snapshot(db, now))
+        messages += await self.metrics_snapshot(db, now)
+        messages.append(
+            _sse_event(
+                "pipeline-status",
+                await _pipeline_status(db, environment=self.environment, now=now),
+            )
+        )
+        return messages
 
 
 @router.get(
@@ -326,10 +572,16 @@ async def get_service_metrics(
     response_class=StreamingResponse,
     summary="Stream Platform Admin monitoring updates",
     description=(
-        "Credentialed server-sent events. Reconnect to receive a fresh service snapshot and "
-        "then fetch current events from the REST endpoints. The service snapshot is paginated; "
-        "service_id filters event/alert updates. Session and role are revalidated every 15 seconds "
-        "without renewing idle expiry after initial authentication."
+        "Credentialed server-sent events. Initial order: service-snapshot, metrics-snapshot "
+        "(only with service_id), alert-updated for active alerts, pipeline-status, then "
+        "stream-ready. Committed changes then send log-event and alert-updated as "
+        '`{delivery: "live", item}`, a fresh service-snapshot and, with service_id, a full '
+        "metrics-snapshot (at most one change pass per second per stream; streams on one "
+        "service share one metrics query per second). Older log rows are not replayed. "
+        "More than 100 new log rows "
+        "send refresh-required with scope `events` instead of partial rows. `limit`/`offset` "
+        "page the service snapshot only. Session and role are revalidated on every pass and "
+        "at least every 15 seconds without renewing idle expiry."
     ),
     responses={
         200: {
@@ -338,7 +590,13 @@ async def get_service_metrics(
         },
         **ADMIN_AUTH_ERRORS,
         404: {"model": ErrorResponse, "description": "Service ID is unknown."},
-        422: {"model": ErrorResponse, "description": "Service/environment filters do not match."},
+        422: {
+            "model": ErrorResponse,
+            "description": (
+                "INVALID_METRICS_INTERVAL, INVALID_METRICS_WINDOW, or service/environment "
+                "filters do not match."
+            ),
+        },
         429: {
             "model": ErrorResponse,
             "description": "Per-process stream limit exceeded; see Retry-After.",
@@ -354,7 +612,7 @@ async def stream_monitoring(
     service_id: str | None = Query(
         default=None,
         max_length=160,
-        description=("Optional stable service ID for event/alert updates."),
+        description=("Optional stable service ID for event/alert updates and metrics snapshots."),
     ),
     environment: str | None = Query(
         default=None, max_length=20, description="Environment name; defaults to APP_ENV."
@@ -366,9 +624,17 @@ async def stream_monitoring(
         description=("Maximum services in the initial and reconnect snapshot."),
     ),
     offset: int = Query(default=0, ge=0, description="Number of services skipped in the snapshot."),
+    metrics_interval_seconds: int | None = Query(
+        default=None, description="Metrics bucket size: 60 (default), 300, or 900 seconds."
+    ),
+    metrics_window_seconds: int | None = Query(
+        default=None,
+        description="Rolling metrics window; default 5400, at most 86400 and 500 points.",
+    ),
 ) -> StreamingResponse:
     if request.headers.get("Origin") is not None:
         require_origin(request)
+    metrics = _metrics_query(metrics_interval_seconds, metrics_window_seconds)
     settings = request.app.state.settings
     selected_environment = environment or settings.app_env
     if service_id:
@@ -394,211 +660,73 @@ async def stream_monitoring(
             retry_after=5,
         ) from exc
 
+    feed = _MonitoringFeed(
+        request,
+        service_id=service_id,
+        environment=selected_environment,
+        limit=limit,
+        offset=offset,
+        metrics=metrics,
+    )
+
     async def events() -> AsyncIterator[str]:
-        last_seen: tuple[datetime, UUID] | None = None
-        yield "retry: 3000\n\n"
-        try:
-            async with hub.subscribe(user_id, queue):
-                first = True
-                refresh = True
-                while True:
-                    messages: list[str] = []
-                    terminal = False
-                    try:
-                        async with factory() as db:
-                            principal = await get_principal_without_touch(request, db)
-                            role = await db.get(UserPlatformRole, principal.user.id)
-                            if role is None:
-                                messages.append(
-                                    _sse_event("access-ended", {"code": "ROLE_REQUIRED"})
-                                )
-                                terminal = True
-                            if terminal:
-                                await db.commit()
-                            else:
-                                now = datetime.now(UTC)
-                                if first or refresh:
-                                    service = await _service_item(
-                                        db,
-                                        environment=selected_environment,
-                                        now=now,
-                                        health_rules_enabled=(
-                                            settings.monitoring_error_rate_alert_threshold_percent
-                                            is not None
-                                        ),
-                                        health_minimum_samples=(
-                                            settings.monitoring_error_rate_alert_min_samples
-                                        ),
-                                        health_threshold_percent=(
-                                            settings.monitoring_error_rate_alert_threshold_percent
-                                        ),
-                                    )
-                                    rows = (
-                                        [service][offset : offset + limit]
-                                        if selected_environment == settings.app_env
-                                        else []
-                                    )
-                                    if first:
-                                        messages.append(
-                                            _sse_event(
-                                                "service-snapshot",
-                                                {
-                                                    "services": [
-                                                        item.model_dump(mode="json")
-                                                        for item in rows
-                                                    ],
-                                                    "total": (
-                                                        1
-                                                        if selected_environment == settings.app_env
-                                                        else 0
-                                                    ),
-                                                    "limit": limit,
-                                                    "offset": offset,
-                                                    "generated_at": now,
-                                                },
-                                            )
-                                        )
-                                        latest_query = select(MonitoringEvent).where(
-                                            MonitoringEvent.service == SERVICE_CODE,
-                                            MonitoringEvent.environment == selected_environment,
-                                        )
-                                        latest = await db.scalar(
-                                            latest_query.order_by(
-                                                MonitoringEvent.created_at.desc(),
-                                                MonitoringEvent.id.desc(),
-                                            )
-                                        )
-                                        if latest is not None:
-                                            last_seen = (_as_utc(latest.created_at), latest.id)
-                                        first = False
-                                    else:
-                                        filters = [
-                                            MonitoringEvent.service == SERVICE_CODE,
-                                            MonitoringEvent.environment == selected_environment,
-                                        ]
-                                        if last_seen is not None:
-                                            last_at, last_id = last_seen
-                                            filters.append(
-                                                or_(
-                                                    MonitoringEvent.created_at > last_at,
-                                                    and_(
-                                                        MonitoringEvent.created_at == last_at,
-                                                        MonitoringEvent.id > last_id,
-                                                    ),
-                                                )
-                                            )
-                                        new_events = list(
-                                            (
-                                                await db.scalars(
-                                                    select(MonitoringEvent)
-                                                    .where(*filters)
-                                                    .order_by(
-                                                        MonitoringEvent.created_at,
-                                                        MonitoringEvent.id,
-                                                    )
-                                                    .limit(101)
-                                                )
-                                            ).all()
-                                        )
-                                        if len(new_events) > 100:
-                                            messages.append(
-                                                _sse_event(
-                                                    "refresh-required",
-                                                    {
-                                                        "reason": "STREAM_BACKLOG",
-                                                        "service_id": service_id,
-                                                    },
-                                                )
-                                            )
-                                            new_events = new_events[:100]
-                                        for item in new_events:
-                                            messages.append(
-                                                _sse_event(
-                                                    "log-event",
-                                                    event_to_public(
-                                                        item, environment=item.environment
-                                                    ),
-                                                )
-                                            )
-                                            last_seen = (_as_utc(item.created_at), item.id)
-                                        active_query = select(MonitoringAlert).where(
-                                            MonitoringAlert.environment == selected_environment,
-                                            MonitoringAlert.status == "active",
-                                        )
-                                        if service_id:
-                                            active_query = active_query.where(
-                                                MonitoringAlert.service_id == service_id
-                                            )
-                                        alerts = list(
-                                            (
-                                                await db.scalars(
-                                                    active_query.order_by(
-                                                        MonitoringAlert.started_at.desc(),
-                                                        MonitoringAlert.id.desc(),
-                                                    ).limit(20)
-                                                )
-                                            ).all()
-                                        )
-                                        messages.append(
-                                            _sse_event(
-                                                "alert-updated",
-                                                {
-                                                    "service_id": service_id,
-                                                    "alerts": [
-                                                        _alert_out(alert).model_dump(mode="json")
-                                                        for alert in alerts
-                                                    ],
-                                                    "refresh_required": True,
-                                                },
-                                            )
-                                        )
-                                        messages.append(
-                                            _sse_event(
-                                                "service-snapshot",
-                                                {
-                                                    "services": [
-                                                        item.model_dump(mode="json")
-                                                        for item in rows
-                                                    ],
-                                                    "total": (
-                                                        1
-                                                        if selected_environment == settings.app_env
-                                                        else 0
-                                                    ),
-                                                    "limit": limit,
-                                                    "offset": offset,
-                                                    "generated_at": now,
-                                                },
-                                            )
-                                        )
+        async with hub.subscribe(user_id, queue):
+            yield "retry: 3000\n\n"
+            first = True
+            changed = False
+            queried_at = 0.0
+            while True:
+                messages: list[str] = []
+                terminal = False
+                try:
+                    async with factory() as db:
+                        principal = await get_principal_without_touch(request, db)
+                        if await db.get(UserPlatformRole, principal.user.id) is None:
+                            messages = [_sse_event("access-ended", {"code": "ROLE_REQUIRED"})]
+                            terminal = True
+                        else:
                             now = datetime.now(UTC)
-                            if not terminal:
-                                pipeline = await _pipeline_status(
-                                    db, environment=selected_environment, now=now
-                                )
-                                messages.append(_sse_event("pipeline-status", pipeline))
-                                await db.commit()
-                    except APIError as exc:
-                        messages = [_sse_event("session-ended", {"code": exc.code})]
-                        terminal = True
-                    for message in messages:
-                        yield message
-                    if terminal:
-                        return
-                    try:
-                        connected = await asyncio.wait_for(queue.get(), timeout=15)
-                        if not connected:
-                            return
-                        refresh = True
-                    except TimeoutError:
-                        yield ": keep-alive\n\n"
-                        refresh = False
-        finally:
-            hub.release(user_id, queue)
+                            if first:
+                                messages = await feed.initial(db, now)
+                            elif changed:
+                                messages = await feed.changes(db, now)
+                            else:
+                                messages = [
+                                    _sse_event(
+                                        "pipeline-status",
+                                        await _pipeline_status(
+                                            db, environment=selected_environment, now=now
+                                        ),
+                                    )
+                                ]
+                        await db.commit()
+                except APIError as exc:
+                    messages = [_sse_event("session-ended", {"code": exc.code})]
+                    terminal = True
+                queried_at = time.monotonic()
+                first = False
+                for message in messages:
+                    yield message
+                if terminal:
+                    return
+                try:
+                    connected = await asyncio.wait_for(queue.get(), timeout=KEEPALIVE_SECONDS)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    changed = False
+                    continue
+                if not connected:
+                    return
+                changed = True
+                # Coalesce bursts: at most one change pass per second per stream.
+                pause = COALESCE_SECONDS - (time.monotonic() - queried_at)
+                if pause > 0:
+                    await asyncio.sleep(pause)
 
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
+        background=BackgroundTask(hub.release, user_id, queue),
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",

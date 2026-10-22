@@ -17,9 +17,9 @@ import signal
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import and_, delete, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -27,6 +27,7 @@ from management.audit.service import record_audit
 from management.core.config import Settings, get_settings
 from management.core.logging import configure_logging
 from management.core.roles import ProjectRole
+from management.core.telemetry import build_event, write_events
 from management.infra.secret_box import SecretBox, SecretBoxError
 from management.integrations.content import build_message
 from management.integrations.formatters import payload_for
@@ -50,6 +51,8 @@ FAILURES_BEFORE_ERROR = 5
 KEEP_HISTORY = timedelta(days=30)
 CLEANUP_EVERY_SECONDS = 3600
 HEARTBEAT = Path("/tmp/integration-worker.heartbeat")
+QUEUE_SAMPLE_SECONDS = 30
+SERVICE = "integration-worker"
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -71,6 +74,43 @@ def _open(sessions: Sessions, hub: NotificationHub | None) -> AsyncSession:
 
 
 Claim = tuple[UUID, int]
+
+
+class WorkerTelemetry:
+    """Writes this process's monitoring events straight to the database, best effort."""
+
+    def __init__(self, sessions: Sessions, environment: str) -> None:
+        self.sessions = sessions
+        self.environment = environment
+        self.worker_id = str(uuid4())
+
+    async def write(self, event_type: str, **fields) -> None:
+        event = build_event(
+            event_type,
+            service=SERVICE,
+            environment=self.environment,
+            worker_id=self.worker_id,
+            **fields,
+        )
+        if event is not None:
+            await write_events(self.sessions, [event])
+
+
+#: What `record` stored: status, attempts, error code, seconds until the retry.
+Outcome = tuple[str, int, str | None, float | None]
+
+
+def outcome_event(outcome: Outcome, provider: str | None) -> tuple[str, dict]:
+    status, attempts, error_code, retry_in = outcome
+    attributes = {"provider": provider, "attempts": attempts, "error_code": error_code}
+    if status == "sent":
+        return "integration.delivery.completed", attributes
+    if status == "pending":
+        return "integration.delivery.retry_scheduled", {
+            **attributes,
+            "retry_in_seconds": retry_in,
+        }
+    return "integration.delivery.failed", attributes
 
 
 async def claim(sessions: Sessions) -> Claim | None:
@@ -156,7 +196,8 @@ async def record(
     result: SendResult | None,
     *,
     skipped: str | None = None,
-) -> None:
+) -> Outcome | None:
+    """Store the outcome; None when a newer claim owns the row."""
     now = _now()
     delivery_id, claim_number = claimed
     async with _open(sessions, hub) as db, db.begin():
@@ -164,11 +205,11 @@ async def record(
         if delivery is None or delivery.status != "sending" or delivery.claims != claim_number:
             # Deleted with its integration, or claimed again after this lease ran out: the
             # newer claim records the outcome.
-            return
+            return None
         delivery.locked_until = None
         if result is None:
             delivery.status, delivery.error_code = "failed", skipped
-            return
+            return "failed", delivery.attempts, skipped, None
         delivery.response_code = result.status
         if result.ok:
             delivery.status, delivery.sent_at, delivery.error_code = "sent", now, None
@@ -179,26 +220,28 @@ async def record(
             # Waiting is not a failure and does not use up an attempt.
             delivery.status, delivery.error_code = "pending", result.error_code
             delivery.next_attempt_at = now + timedelta(seconds=result.retry_after or 60)
-            return
+            return "pending", delivery.attempts, result.error_code, result.retry_after or 60
         elif result.outcome == "retryable" and delivery.attempts + 1 < MAX_ATTEMPTS:
             delivery.attempts += 1
             delivery.status, delivery.error_code = "pending", result.error_code
-            delivery.next_attempt_at = now + RETRY_DELAYS[delivery.attempts - 1]
-            return
+            retry_in = RETRY_DELAYS[delivery.attempts - 1]
+            delivery.next_attempt_at = now + retry_in
+            return "pending", delivery.attempts, result.error_code, retry_in.total_seconds()
         else:
             if result.outcome == "retryable":
                 delivery.attempts += 1
             delivery.status, delivery.error_code = "failed", result.error_code
+        outcome: Outcome = (delivery.status, delivery.attempts, delivery.error_code, None)
 
         integration = await db.get(
             ProjectIntegration, delivery.integration_id, with_for_update=True
         )
         # A result for an older URL says nothing about the one saved since.
         if integration is None or integration.config_version != delivery.config_version:
-            return
+            return outcome
         if delivery.status == "sent":
             integration.consecutive_failures, integration.last_delivered_at = 0, now
-            return
+            return outcome
         integration.consecutive_failures += 1
         integration.last_error_code, integration.last_error_at = delivery.error_code, now
         if integration.status == "active" and (
@@ -207,6 +250,7 @@ async def record(
             # Under the row lock only one worker sees `active` here, so managers hear once.
             integration.status = "error"
             await _notify_managers(db, integration)
+    return outcome
 
 
 async def run_once(
@@ -216,6 +260,7 @@ async def run_once(
     box: SecretBox | None,
     app_url: str | None,
     hub: NotificationHub | None = None,
+    telemetry: WorkerTelemetry | None = None,
 ) -> bool:
     """Handle one due delivery; False when none was due."""
     claimed = await claim(sessions)
@@ -225,12 +270,54 @@ async def run_once(
     if prepared is None:
         return True
     if isinstance(prepared, str):
-        await record(sessions, hub, claimed, None, skipped=prepared)
-        return True
-    provider, url, payload = prepared
-    result = await sender.send(provider, url, payload)
-    await record(sessions, hub, claimed, result)
+        provider = None
+        outcome = await record(sessions, hub, claimed, None, skipped=prepared)
+    else:
+        provider, url, payload = prepared
+        result = await sender.send(provider, url, payload)
+        outcome = await record(sessions, hub, claimed, result)
+    if telemetry is not None and outcome is not None:
+        event_type, attributes = outcome_event(outcome, provider)
+        await telemetry.write(event_type, provider_id=provider, attributes=attributes)
     return True
+
+
+async def sample_queue(sessions: Sessions, telemetry: WorkerTelemetry) -> None:
+    """Report queue depth; a failed sample never holds up the deliveries."""
+    try:
+        sample = await queue_sample(sessions)
+    except Exception as exc:
+        logger.warning("integration queue sample failed (%s)", type(exc).__name__)
+        return
+    await telemetry.write("integration.queue.sampled", attributes=sample)
+
+
+async def queue_sample(sessions: Sessions) -> dict[str, int | float]:
+    """Delivery counts by status and the age of the oldest due pending row."""
+    now = _now()
+    async with sessions() as db:
+        counts = dict(
+            (
+                await db.execute(
+                    select(IntegrationDelivery.status, func.count())
+                    .where(IntegrationDelivery.status.in_(("pending", "sending", "failed")))
+                    .group_by(IntegrationDelivery.status)
+                )
+            ).all()
+        )
+        oldest = await db.scalar(
+            select(func.min(IntegrationDelivery.next_attempt_at)).where(
+                IntegrationDelivery.status == "pending",
+                IntegrationDelivery.next_attempt_at <= now,
+            )
+        )
+    sample: dict[str, int | float] = {
+        status: int(counts.get(status, 0)) for status in ("pending", "sending", "failed")
+    }
+    sample["oldest_pending_age_seconds"] = (
+        round((now - _aware(oldest)).total_seconds(), 1) if oldest is not None else 0.0
+    )
+    return sample
 
 
 async def clean_up(sessions: Sessions) -> int:
@@ -266,6 +353,7 @@ async def serve(stop: asyncio.Event) -> None:
     hub = NotificationHub(engine)
     box = secret_box(settings)
     sender = WebhookSender()
+    telemetry = WorkerTelemetry(sessions, settings.app_env)
     try:
         wait = 5.0
         while not stop.is_set() and not await _schema_ready(sessions):
@@ -277,14 +365,25 @@ async def serve(stop: asyncio.Event) -> None:
             await _sleep(stop, wait)
             wait = min(wait * 2, 60.0)
         logger.info("Integration worker started")
-        last_cleanup = 0.0
+        await telemetry.write("integration.worker.started")
+        last_cleanup = last_sample = 0.0
         while not stop.is_set():
             HEARTBEAT.write_text(str(time.time()))
             try:
                 if time.monotonic() - last_cleanup >= CLEANUP_EVERY_SECONDS:
                     last_cleanup = time.monotonic()
                     await clean_up(sessions)
-                busy = await run_once(sessions, sender, box=box, app_url=settings.app_url, hub=hub)
+                if time.monotonic() - last_sample >= QUEUE_SAMPLE_SECONDS:
+                    last_sample = time.monotonic()
+                    await sample_queue(sessions, telemetry)
+                busy = await run_once(
+                    sessions,
+                    sender,
+                    box=box,
+                    app_url=settings.app_url,
+                    hub=hub,
+                    telemetry=telemetry,
+                )
             except Exception:
                 # The exception may quote a URL; its type is enough to find the bug.
                 logger.exception("Integration worker step failed")
@@ -292,6 +391,7 @@ async def serve(stop: asyncio.Event) -> None:
             if not busy:
                 await _sleep(stop, POLL_SECONDS)
     finally:
+        await telemetry.write("integration.worker.stopped")
         await engine.dispose()
         logger.info("Integration worker stopped")
 

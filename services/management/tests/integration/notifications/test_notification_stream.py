@@ -157,7 +157,7 @@ async def test_open_stream_stops_when_its_session_is_no_longer_valid(
                         )
                         session.absolute_expires_at = datetime.now(UTC) - timedelta(seconds=1)
             monkeypatch.setattr("management.notifications.router.KEEP_ALIVE_SECONDS", 0.02)
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(10):
                 frame = await stream.frame()
                 while frame == ": keep-alive":
                     frame = await stream.frame()

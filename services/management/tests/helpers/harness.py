@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+from fastapi.dependencies import models as fastapi_dependency_models
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -31,6 +32,22 @@ GOOGLE_CONNECTIONS_REDIRECT_URI = "http://localhost:8080/api/v1/connections/goog
 
 # A Fernet key for tests only.
 CONNECTION_KEY = "dGVzdC1vbmx5LWNvbm5lY3Rpb24tc2VjcmV0LWtleSE="
+
+
+FASTAPI_CALLABLE_CACHES = (
+    "_is_gen_callable_cached",
+    "_is_async_gen_callable_cached",
+    "_is_coroutine_callable_cached",
+)
+
+
+def clear_fastapi_callable_caches() -> None:
+    """Drop FastAPI's per-function caches, which keep every app a test built alive.
+
+    Fails loudly if a FastAPI upgrade renames them, rather than letting memory grow again.
+    """
+    for name in FASTAPI_CALLABLE_CACHES:
+        getattr(fastapi_dependency_models, name).cache_clear()
 
 
 class Harness:

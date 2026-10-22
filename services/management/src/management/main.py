@@ -1,6 +1,8 @@
 import asyncio
+import hashlib
 import logging
 import time
+import traceback
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,7 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
+from management.audit.admin_router import router as admin_audit_log_router
 from management.audit.router import router as audit_router
+from management.audit.stream import AuditHub
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
 from management.connections.google_drive_oauth import build_google_drive_oauth
@@ -32,6 +36,7 @@ from management.core.responses import (
     traceparent_context,
 )
 from management.core.sessions import clear_session_cookie
+from management.core.telemetry import emit, set_sink
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
 from management.identity.default_admin import ensure_default_admin
@@ -46,9 +51,11 @@ from management.integrations.router import router as integrations_router
 from management.integrations.sender import WebhookSender
 from management.monitoring.alerts import MonitoringAlertEvaluator
 from management.monitoring.events import MonitoringTelemetry
+from management.monitoring.metrics_cache import MetricsSnapshotCache
 from management.monitoring.router.admin_log_monitoring import router as admin_log_monitoring_router
 from management.monitoring.router.admin_overview import router as admin_overview_router
 from management.monitoring.router.admin_usage import router as admin_usage_router
+from management.monitoring.router.internal_telemetry import router as internal_telemetry_router
 from management.monitoring.stream import MonitoringHub
 from management.notifications.email_dispatch import dispatch_forever
 from management.notifications.notification_stream import NotificationHub
@@ -110,12 +117,37 @@ v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_log_monitoring_router)
+v1_router.include_router(internal_telemetry_router)
+v1_router.include_router(admin_audit_log_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
+
+
+AUTH_EVENT_BY_CODE = {
+    "CSRF_INVALID": "auth.csrf_rejected",
+    "ORIGIN_NOT_ALLOWED": "auth.origin_rejected",
+}
+
+
+def auth_event_type(exc: APIError) -> str | None:
+    if exc.code in AUTH_EVENT_BY_CODE:
+        return AUTH_EVENT_BY_CODE[exc.code]
+    if exc.status_code == 401:
+        return "auth.session_rejected"
+    if exc.status_code == 403:
+        return "auth.access_denied"
+    return None
+
+
+def error_fingerprint(exc: BaseException) -> str:
+    """Stable id for grouping: exception class plus the innermost frame, no message text."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    top = f"{frames[-1].filename.rsplit('/', 1)[-1]}:{frames[-1].name}" if frames else ""
+    return hashlib.sha256(f"{type(exc).__qualname__}|{top}".encode()).hexdigest()[:16]
 
 
 def create_app(
@@ -138,6 +170,7 @@ def create_app(
     invite_candidates_hub = InviteCandidatesHub(app_engine)
     run_event_hub = RunEventHub(app_engine)
     monitoring_hub = MonitoringHub(app_engine)
+    audit_hub = AuditHub(app_engine)
     alert_evaluator = MonitoringAlertEvaluator(
         app_session_factory,
         environment=settings.app_env,
@@ -161,6 +194,7 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await ensure_default_admin(app_session_factory, settings)
         await monitoring_telemetry.start()
+        set_sink(monitoring_telemetry.submit_event)
         sweeper = asyncio.create_task(sweep_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
         try:
@@ -168,6 +202,7 @@ def create_app(
         finally:
             notice_emails.cancel()
             sweeper.cancel()
+            set_sink(None)
             try:
                 await monitoring_telemetry.close()
             finally:
@@ -183,10 +218,13 @@ def create_app(
                             try:
                                 await monitoring_hub.close()
                             finally:
-                                # Do not wait on a server that may never answer.
-                                connector_executor.shutdown(wait=False, cancel_futures=True)
-                                if owned_engine:
-                                    await app_engine.dispose()
+                                try:
+                                    await audit_hub.close()
+                                finally:
+                                    # Do not wait on a server that may never answer.
+                                    connector_executor.shutdown(wait=False, cancel_futures=True)
+                                    if owned_engine:
+                                        await app_engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,
@@ -212,6 +250,8 @@ def create_app(
     app.state.invite_candidates_hub = invite_candidates_hub
     app.state.run_event_hub = run_event_hub
     app.state.monitoring_hub = monitoring_hub
+    app.state.audit_hub = audit_hub
+    app.state.monitoring_metrics_cache = MetricsSnapshotCache()
     app.state.monitoring_telemetry = monitoring_telemetry
     app.state.secret_box = (
         SecretBox(settings.connection_secret_key.get_secret_value())
@@ -260,6 +300,15 @@ def create_app(
                 exc_info=exc,
                 extra={"request_id": request_id},
             )
+            emit(
+                "api.exception",
+                request_id=request_id,
+                status_code=500,
+                attributes={
+                    "error_class": type(exc).__name__,
+                    "fingerprint": error_fingerprint(exc),
+                },
+            )
             response = (
                 JSONResponse(
                     status_code=500,
@@ -285,9 +334,12 @@ def create_app(
         is_sse = "text/event-stream" in request.headers.get(
             "accept", ""
         ).lower() or content_type.startswith("text/event-stream")
-        monitoring_path = f"{settings.api_prefix}/admin/log-monitoring"
-        is_monitoring_request = request.url.path == monitoring_path or request.url.path.startswith(
-            f"{monitoring_path}/"
+        is_monitoring_request = any(
+            request.url.path == path or request.url.path.startswith(f"{path}/")
+            for path in (
+                f"{settings.api_prefix}/admin/log-monitoring",
+                f"{settings.api_prefix}/admin/audit-log",
+            )
         )
         if not is_sse and not is_monitoring_request:
             route = request.scope.get("route")
@@ -315,6 +367,14 @@ def create_app(
 
     @app.exception_handler(APIError)
     async def api_error_handler(request: Request, exc: APIError) -> JSONResponse:
+        auth_event = auth_event_type(exc)
+        if auth_event:
+            emit(
+                auth_event,
+                request_id=request_id_of(request),
+                status_code=exc.status_code,
+                attributes={"error_code": exc.code},
+            )
         if engine_internal(request):
             return JSONResponse(
                 status_code=exc.status_code, content={"code": exc.code, "message": exc.message}
@@ -335,6 +395,16 @@ def create_app(
     async def validation_error_handler(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        errors = exc.errors()
+        emit(
+            "api.validation_failed",
+            request_id=request_id_of(request),
+            status_code=422,
+            attributes={
+                "error_count": len(errors),
+                "error_type": str(errors[0].get("type", "")) if errors else None,
+            },
+        )
         if engine_internal(request):
             return JSONResponse(
                 status_code=422,

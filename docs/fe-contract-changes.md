@@ -156,6 +156,85 @@ view and the charter editor. Then: show a waiting `PENDING` stage as "waiting fo
 researcher answer `open_questions` when endorsing (11); add an amendment form for a settled case (13); show
 `case_gaps` as hints and `quality` as a note on a finished run (14); show `case_version` on each stage run (15).
 
+## 2026-10-22: monitoring telemetry coverage (additive; one default changes)
+
+Why: handoff section 9 — the Log Monitoring page should show more than HTTP request rows. Management only;
+engines report through a new internal endpoint when they adopt it.
+
+1. **New event types in `GET /admin/log-monitoring/events` and the `log-event` stream**, each with
+   `event_type`, `source` and allowlisted `attributes`: `api.exception` (`error_class`, `fingerprint`),
+   `api.validation_failed`, `auth.session_rejected|access_denied|csrf_rejected|origin_rejected`
+   (`error_code`), `engine.request.completed|failed` (`operation`, `target`, `error_code`),
+   `integration.worker.started|stopped`, `integration.delivery.completed|retry_scheduled|failed`
+   (`provider`, `attempts`, `error_code`, `retry_in_seconds`). Sources: `api`, `engine`, `worker`.
+   Unknown types should render as plain log rows.
+2. **Changed default:** without `service_id`, the log stream now includes every service of the
+   environment (e.g. `integration-worker`, engine keys), not only `platform-api`. Periodic samples
+   (`resource.sampled`, `integration.queue.sampled`) are hidden from both feeds unless asked for with
+   `event_type=`.
+3. **Metrics:** `cpu_percent`, `memory_percent`, `queue_depth` points are now filled — the mean of the
+   API workers' 30 s samples in the bucket (per-worker mean, not a fleet total); `null` for a bucket
+   without a sample. `metric_availability.<name>` is `available: true, source: "resource.sampled"` when
+   the window has samples, otherwise `SOURCE_NOT_CONFIGURED` as before.
+
+What to do: nothing required; show the new metrics when `available` is true.
+
+
+## 2026-10-22: admin audit log history and stream; monitoring metrics stream (breaking for monitoring SSE)
+
+Why: the System audit log page needs the whole retained history and live events, and the Log Monitoring
+charts should come from the stream instead of a REST refetch after every signal. Handoff:
+`capstone-projects/docs/journals/frontend-api-handoff-7-system-audit-log-streaming.md` sections 4-8.
+
+1. **New, additive: `GET /api/v1/admin/audit-log/events`** (Platform Admin). Keyset history, newest first,
+   no default time window. Query `project_id, action, resource_type, actor_user_id, request_id, from+to`
+   (both, with timezone; `to` exclusive), `before` (cursor), `limit` 1-100. Response
+   `{items, next_before, has_more, generated_at}`; each item is the `GET /audit` item plus `cursor`, with
+   `details` sanitized (secret-like keys dropped). A cursor only works with the filters it came from.
+   Errors: `422 INVALID_TIME_RANGE | INVALID_AUDIT_CURSOR | INVALID_AUDIT_ACTION`, `409 AUDIT_CURSOR_EXPIRED`
+   (reserved until audit retention exists). **`GET /api/v1/admin/audit-log/events/{id}`**: one item, `404 NOT_FOUND`.
+2. **New, additive: `GET /api/v1/admin/audit-log/stream`** (SSE). Filters as above without `request_id/from/to`;
+   `limit` (snapshot only), `after` or `Last-Event-ID`. Events: `audit-snapshot`
+   `{items, next_before, has_more, baseline_cursor, generated_at}` (no `after`); `audit-event`
+   `{delivery: replay|live, cursor, item}`; `stream-ready {cursor, replayed}`; `resync-required
+   {reason: BACKLOG_LIMIT|CURSOR_INVALID|CURSOR_EXPIRED, message, latest_cursor}` then close;
+   `session-ended`/`access-ended`. Delivery is at-least-once: dedupe by `cursor`. Snapshot `next_before`
+   works as REST `before`. Setup errors: `422 INVALID_AUDIT_CURSOR`, `429 AUDIT_STREAM_LIMIT`,
+   `503 AUDIT_STREAM_UNAVAILABLE`.
+3. **Breaking: monitoring stream `log-event`** is now `{delivery: "live", item: MonitoringEvent}` (was the bare event).
+4. **Breaking: monitoring stream `alert-updated`** is now one event per changed alert,
+   `{delivery: "live", item: MonitoringAlert}` (was `{service_id, alerts[], refresh_required}`). Upsert by
+   `item.id`; resolved and acknowledged alerts are sent once when they change.
+5. **Additive: monitoring stream.** New query `metrics_interval_seconds` (60|300|900) and
+   `metrics_window_seconds` (default 5400, max 86400 and 500 points); bad values answer
+   `422 INVALID_METRICS_INTERVAL | INVALID_METRICS_WINDOW`. With `service_id`, `metrics-snapshot` (same shape
+   as REST metrics) follows `service-snapshot` and every change, at most once a second; replace the chart
+   with it. New `stream-ready {metrics_service_id, generated_at}` ends the initial events.
+   `refresh-required` is `{scope, service_id, reason, message}`; on a log backlog (`scope: "events"`) no partial
+   `log-event`s are sent: refetch the event page.
+6. **Additive: REST monitoring.** Metrics points gain `request_count`, `error_count`, `latency_sample_count`;
+   the response gains `environment` and `metric_availability` (all six metrics, `{available, reason_code,
+   source}`). Events gain `event_type`, `source`, `attributes`; `GET .../events` takes `event_type` and `source`.
+
+Deploy order: items 3-4 break the current admin monitoring page. Ship the frontend parser in the same release;
+rolling the backend back requires rolling the frontend back too.
+
+## 2026-10-22: content events of the hypothesis stage (additive, optional, contract 3.3.0)
+
+Why: the run studio draws what each step found while the run works (the goal, every query's hits, the screened
+papers, each knowledge card, the clusters and gaps, every debate turn, the hypotheses, the argument map). The engine
+already wrote all of it to its stage files; it now also sends it as activity events. Nothing else changes.
+
+1. **New activity events `hypothesis.<kind>`** in `GET .../runs/{rid}/events` and the SSE stream, `class: "activity"`.
+   Kinds and payloads: `services/management/docs/contract/activity/schema/hypothesis.<kind>.json`, with an example in
+   `activity/examples/`. Every payload has `key` (the item, such as `card:card-W1`) and `scope` (the engine stage it
+   belongs to, such as `stage-06`). An item sent again with the same `key` and `scope` replaces the earlier one.
+2. **`hypothesis.content.reset` `{scope}`.** The engine is doing that stage again (a retried step, a resumed run, a new
+   search): drop the items of that scope; the new ones follow.
+3. **Unchanged.** `hypothesis.progress`, `hypothesis.review.finding`, every lifecycle event, gates and artifacts.
+
+FE: `src/lib/run-stream/pipeline-adapter.ts` maps the kinds onto the run studio scenes.
+
 ## 2026-10-22: project spending counts tokens
 
 Why: management from `ai-research-platform-be` main (passwordless sign-in, integrations, notices, spending)

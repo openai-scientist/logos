@@ -1,5 +1,6 @@
 import json
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
@@ -137,3 +138,90 @@ async def test_only_stage_and_review_profiles_exist(harness):
     async with harness.factory() as db:
         models = await load_models(db, harness.app.state.secret_box)
         assert (models.stage.model, models.review.model) == ("draft", "review")
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    """A fake OpenAI-compatible provider: records each request, answers with `reply`."""
+    from management.research.router import admin_models
+
+    seen: list[httpx.Request] = []
+    reply = {"status": 200, "json": {"choices": [{"message": {"content": "OK"}}]}}
+    real = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(reply["status"], json=reply["json"])
+
+    monkeypatch.setattr(
+        admin_models.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    return seen, reply
+
+
+async def test_model_test_uses_the_form_and_the_saved_key(harness, provider):
+    seen, _ = provider
+    async with harness.client() as client:
+        session = await admin_session(harness, client)
+        headers = mutation_headers(session["csrf_token"])
+        await client.put(
+            MODELS + "/stage",
+            json=model_payload() | {"base_url": "https://saved.example/v1"},
+            headers=headers,
+        )
+        response = await client.post(
+            MODELS + "/stage/test", json={"model": "draft-2"}, headers=headers
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["ok"] is True
+    assert response.json()["data"]["message"] == "draft-2 answered."
+    (request,) = seen
+    assert str(request.url) == "https://saved.example/v1/chat/completions"
+    assert request.headers["authorization"] == "Bearer model-secret"
+    assert json.loads(request.content)["model"] == "draft-2"
+    assert "model-secret" not in response.text
+    async with harness.factory() as db:  # nothing is saved by a test
+        profile = await db.scalar(select(ModelProfile).where(ModelProfile.role == "stage"))
+        assert profile.model == "draft"
+
+
+async def test_model_test_explains_a_refused_key_without_echoing_it(harness, provider):
+    _, reply = provider
+    reply["status"], reply["json"] = 401, {"error": {"message": "Bad key typed-secret here"}}
+    async with harness.client() as client:
+        session = await admin_session(harness, client)
+        headers = mutation_headers(session["csrf_token"])
+        response = await client.post(
+            MODELS + "/review/test",
+            json={"base_url": "https://p.example/v1", "model": "m", "api_key": "typed-secret"},
+            headers=headers,
+        )
+    data = response.json()["data"]
+    assert data["ok"] is False
+    assert data["message"].startswith("The provider refused the API key.")
+    assert "typed-secret" not in response.text
+
+
+async def test_model_test_needs_a_base_url_and_a_model_and_an_admin(harness, provider):
+    async with harness.client() as client:
+        session = await admin_session(harness, client)
+        headers = mutation_headers(session["csrf_token"])
+        missing = await client.post(MODELS + "/stage/test", json={}, headers=headers)
+        assert missing.status_code == 422
+        assert missing.json()["error"]["code"] == "MODEL_TEST_INCOMPLETE"
+        bad = await client.post(
+            MODELS + "/stage/test",
+            json={"base_url": "ftp://p.example", "model": "m"},
+            headers=headers,
+        )
+        assert bad.status_code == 422
+    async with harness.client() as client:
+        member = await login(harness, client, uid="member", email="member@example.com")
+        forbidden = await client.post(
+            MODELS + "/stage/test",
+            json={"base_url": "https://p.example/v1", "model": "m"},
+            headers=mutation_headers(member["csrf_token"]),
+        )
+        assert forbidden.status_code == 403

@@ -67,9 +67,10 @@ def test_settings_default_to_empty_and_ride_the_request():
 
 
 def test_contract_version_4():
-    # 4.0.0: the research case replaced the topic and the charter's question (spec §19).
+    # 4.0.0: the research case replaced the topic and the charter's question (spec §19);
+    # it also carries 3.3.0's hypothesis content events.
     assert CONTRACT_VERSION == "4.0.0"
-    assert is_compatible("4.0.0") and not is_compatible("3.2.0")
+    assert is_compatible("4.0.0") and not is_compatible("3.3.0")
 
 
 def test_run_request_has_token_budget_not_usd(request_data):

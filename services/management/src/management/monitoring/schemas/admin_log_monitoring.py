@@ -40,6 +40,11 @@ class LogEventOut(BaseModel):
     service_id: str
     service: str
     environment: str
+    event_type: str
+    source: str = Field(description="Emitting component, e.g. api.")
+    attributes: dict[str, Any] = Field(
+        default_factory=dict, description="Allowlisted structured attributes; keys depend on event_type."
+    )
     level: Literal["DEBUG", "INFO", "WARN", "ERROR"]
     message: str
     created_at: datetime
@@ -77,6 +82,9 @@ class MonitoringServiceOut(BaseModel):
 
 class MetricsPoint(BaseModel):
     timestamp: datetime
+    request_count: int
+    error_count: int
+    latency_sample_count: int
     request_rate_per_second: float | None
     error_rate_percent: float | None
     latency_ms: float | None
@@ -85,8 +93,20 @@ class MetricsPoint(BaseModel):
     queue_depth: float | None
 
 
+class MetricAvailability(BaseModel):
+    available: bool
+    reason_code: str | None = Field(
+        description=(
+            "NO_DATA, INSUFFICIENT_SAMPLES, SOURCE_NOT_CONFIGURED, or the window reason "
+            "(CAPTURE_NOT_STARTED, CAPTURE_INCOMPLETE, SAMPLE_LIMIT_EXCEEDED)."
+        )
+    )
+    source: str | None
+
+
 class ServiceMetricsData(BaseModel):
     service_id: str
+    environment: str
     generated_at: datetime
     window: dict[str, datetime]
     interval_seconds: int
@@ -100,4 +120,7 @@ class ServiceMetricsData(BaseModel):
         description=(
             "CAPTURE_NOT_STARTED, CAPTURE_INCOMPLETE, or SAMPLE_LIMIT_EXCEEDED when unavailable."
         ),
+    )
+    metric_availability: dict[str, MetricAvailability] = Field(
+        description="Per-metric availability; every supported metric is always present."
     )

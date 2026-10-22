@@ -10,6 +10,7 @@ from tests.helpers.identity import login
 from tests.helpers.notifications import STREAM
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_sse_over_http_and_server_shutdown_release_live_connections(harness: Harness) -> None:
     """Use a real socket to verify SSE flushes and a live stream cannot block shutdown."""

@@ -1,0 +1,7 @@
+{
+  "field": "problem",
+  "key": "goal:problem",
+  "label": "Problem",
+  "scope": "stage-01",
+  "value": "Dense retrievers lose recall on documents over 8,000 tokens."
+}
