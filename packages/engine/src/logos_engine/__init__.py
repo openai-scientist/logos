@@ -2,8 +2,10 @@
 
 from .agent import (
     AgentLimits,
+    AgentObserver,
     AgentResult,
     Call,
+    ContextPolicy,
     Finish,
     Reply,
     Tool,
@@ -11,6 +13,7 @@ from .agent import (
     ToolCallingLLM,
     Trace,
     Usage,
+    charge,
     observe,
     run_agent,
     run_agent_blocking,
@@ -34,6 +37,7 @@ from .context import (
     UsageMeter,
 )
 from .decide import Decision, Question, decide, decide_blocking
+from .host import AgentHost, AgentLogStore, DirectoryLogStore, MemoryLogStore, StandaloneHost
 from .llm import ConfigError, LLMConfig, OpenAIClient, llm_config_from, settle_attempts
 from .provider import (
     ProviderError,
@@ -45,8 +49,16 @@ from .provider import (
 from .spec import EngineBaseSettings, EngineSpec, GateSpec, SpecError, Step, StepResult
 
 __all__ = [
+    "AgentHost",
     "AgentLimits",
+    "AgentLogStore",
+    "AgentObserver",
     "AgentResult",
+    "ContextPolicy",
+    "DirectoryLogStore",
+    "MemoryLogStore",
+    "StandaloneHost",
+    "charge",
     "BudgetExhausted",
     "Call",
     "ConfigError",

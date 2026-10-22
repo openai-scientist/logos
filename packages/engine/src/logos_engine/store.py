@@ -41,6 +41,7 @@ from logos_contract import (
 )
 from pydantic import BaseModel, Field
 
+from .host import LOG_SUFFIX
 from .spec import OUTPUT_NAME, OutputValue
 
 
@@ -250,8 +251,8 @@ class RunStore:
             return None
 
     def archive(self, step_keys: Sequence[str], attempt: int) -> None:
-        """Copy the steps to attempts/<attempt>/ and drop their manifests, stored questions and
-        saved agent messages so they rerun."""
+        """Copy the steps to attempts/<attempt>/ and drop their manifests, stored questions,
+        saved agent messages and agent logs so they rerun with fresh samples."""
         for key in step_keys:
             source = self.step_dir(key)
             if source.is_dir():
@@ -259,8 +260,9 @@ class RunStore:
                 shutil.copytree(source, target, dirs_exist_ok=True)
             with suppress(FileNotFoundError):
                 (source / "manifest.json").unlink()
-            for stale in [source / "asked.json", *source.glob("agent-*.json")]:
-                stale.unlink(missing_ok=True)
+            stale = [source / "asked.json", *source.glob("agent-*.json")]
+            for path in [*stale, *source.glob("agent-*" + LOG_SUFFIX)]:
+                path.unlink(missing_ok=True)
 
     def adopt_finished_steps(self, prior: RunStore, *, stop_at: str | None = None) -> list[str]:
         """Copy the leading steps of ``prior`` that are valid there; stop at the first that is not,

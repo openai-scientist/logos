@@ -1,5 +1,4 @@
-"""The rules every tool-calling loop follows (spec 2026-10-21 §4.2), shared by ``run_agent`` and
-the loops that keep their own journal (experiment-design specialists, the oversight PI).
+"""The rules every tool-calling loop follows, used by ``run_agent``.
 
 - Before a call, project the prompt size; past the budget, or on the last turn, send one final
   turn that offers only the terminal tool.
@@ -30,10 +29,13 @@ def needs_final_turn(
     budget: int,
     turn: int,
     max_turns: int,
+    prompt: int | None = None,
 ) -> bool:
     """True when the next call could pass ``budget`` tokens or is the last allowed turn.
-    ``turn`` counts from 1 and is the turn about to be sent."""
-    return used + estimate_tokens(messages) + reply_cap > budget or turn >= max_turns
+    ``turn`` counts from 1 and is the turn about to be sent. ``prompt`` is a better projection
+    of the prompt (the last reported prompt size plus what was added); default: the estimate."""
+    size = estimate_tokens(messages) if prompt is None else prompt
+    return used + size + reply_cap > budget or turn >= max_turns
 
 
 def final_notice(tool: str) -> dict[str, str]:

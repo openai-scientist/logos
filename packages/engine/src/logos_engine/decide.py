@@ -18,7 +18,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from .agent import _charge, _complete
+from .agent import _accepts, _complete, charge
 from .budget import BudgetExhausted, StageCapReached
 from .context import RunInterrupted
 from .provider import ProviderUnavailable
@@ -247,8 +247,10 @@ async def _llm(
         ]
         for repair in range(MAX_LLM_REPAIRS + 1):
             ctx.checkpoint()
-            reply = await _complete(llm, messages, [tool])
-            _charge(ctx, ctx.engine_key, name, "review", llm, reply, ctx.budget)
+            # unmetered: ``charge`` counts every attempt once (a metered client counted it too)
+            unmetered = {"metered": False} if _accepts(llm.complete, "metered") else {}
+            reply = await _complete(llm, messages, [tool], **unmetered)
+            charge(ctx, "review", reply, ctx.budget, agent=name, llm=llm)
             try:
                 found, bad = _llm_answers(_llm_payload(reply), questions)
             except (ValueError, TypeError) as exc:

@@ -37,6 +37,7 @@ from logos_contract import (
 from pydantic import BaseModel, SecretStr
 
 from .budget import TokenBudget
+from .host import DirectoryLogStore
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
 
@@ -153,10 +154,12 @@ class UsageMeter:
         if self.on_add is not None:
             self.on_add()
 
-    def assume(self, role: ModelRole | str, tokens: int, bound: str) -> None:
+    def assume(
+        self, role: ModelRole | str, tokens: int, bound: str, *, to: TokenBudget | None = None
+    ) -> None:
         """Charge tokens the provider did not report (``bound``: how they were bounded)."""
         name = ModelRole(role).value
-        self.add(name, tokens, 0)
+        self.add(name, tokens, 0, to=to)
         if self.on_assumed is not None:
             self.on_assumed(name, tokens, bound)
 
@@ -511,11 +514,21 @@ class RunContext:
 
     # -- reporting ----------------------------------------------------------------------
 
-    def emit(self, activity_type: str, payload: dict[str, Any], summary: str | None = None) -> None:
-        """An engine-specific activity event; the type must start with ``<engine_key>.``."""
+    def emit(
+        self,
+        activity_type: str,
+        payload: dict[str, Any],
+        summary: str | None = None,
+        *,
+        check: bool = True,
+    ) -> None:
+        """An engine-specific activity event; the type must start with ``<engine_key>.``.
+        ``check=False`` records it without the checkpoint (the agent loop checks at its own safe
+        points, so a pause never drops finished work)."""
         if not activity_type.startswith(self._engine_key + "."):
             raise ValueError(f"activity type must start with {self._engine_key + '.'!r}")
-        self.checkpoint()
+        if check:
+            self.checkpoint()
         self._record_activity(activity_type, payload, summary)
 
     def _usage_assumed(self, role: str, tokens: int, bound: str) -> None:
@@ -754,7 +767,11 @@ class RunContext:
     def _write_asked(self, entries: list[dict[str, Any]]) -> None:
         write_atomic(self._store.step_dir(self.step_key) / ASKED_FILE, encode(entries))
 
-    # -- an agent's saved messages (see ``run_agent(ask_user=True)``) -------------------
+    # -- agent logs and a step's saved state -------------------------------------------
+
+    def agent_logs(self) -> DirectoryLogStore:
+        """Where this step's agents keep their logs (``run_agent``): the step directory."""
+        return DirectoryLogStore(self._store.step_dir(self.step_key))
 
     def _agent_state_path(self, agent: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent)
@@ -772,11 +789,6 @@ class RunContext:
 
     def save_agent_state(self, agent: str, state: dict[str, Any]) -> None:
         write_atomic(self._agent_state_path(agent), encode(state))
-
-    def load_agent_state(self, agent: str) -> dict[str, Any] | None:
-        state = self.load_step_state(agent)
-        keys = {"messages", "turns", "tokens", "pending"}
-        return state if state is not None and keys <= state.keys() else None
 
     def load_step_state(self, name: str) -> dict[str, Any] | None:
         """What a step saved (``save_agent_state``) before it asked: a rerun after a pause starts
