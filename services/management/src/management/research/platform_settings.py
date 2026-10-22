@@ -100,12 +100,25 @@ async def engine_overrides(db: AsyncSession, engine_key: str) -> dict[str, Any]:
     return dict(row.values) if row else {}
 
 
+def drop_stale_overrides(
+    engine_key: str, overrides: dict[str, Any], schema: dict[str, Any]
+) -> dict[str, Any]:
+    """The overrides the engine's schema still declares. A key a past release saved and the
+    engine no longer declares is dropped with a log line, so it cannot fail a run or show up."""
+    known = schema.get("properties", {})
+    stale = sorted(set(overrides) - set(known))
+    if stale:
+        logger.warning(
+            "dropping stale %s settings the engine no longer declares: %s", engine_key, stale
+        )
+    return {k: v for k, v in overrides.items() if k in known}
+
+
 async def effective_engine_settings(
     db: AsyncSession, engine_key: str, schema: dict[str, Any]
 ) -> dict[str, Any]:
     """Defaults of the engine's schema, then the admin's overrides on top.
 
     An override the engine no longer declares is dropped, so it cannot fail the run."""
-    known = schema.get("properties", {})
-    saved = {k: v for k, v in (await engine_overrides(db, engine_key)).items() if k in known}
+    saved = drop_stale_overrides(engine_key, await engine_overrides(db, engine_key), schema)
     return {**schema_defaults(schema), **saved}

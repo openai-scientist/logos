@@ -54,6 +54,7 @@ class FakeEngine:
         auto_revision: bool = True,
         profiles: list[ResearchProfile] | None = None,
         reuses_prior_run: bool = False,
+        revises: bool = True,
         integrations: list[str] | None = None,
         optional_integrations: list[str] | None = None,
         providers: list[str] | None = None,
@@ -75,6 +76,7 @@ class FakeEngine:
             auto_revision=auto_revision,
             profiles=profiles if profiles is not None else [ResearchProfile()],
             reuses_prior_run=reuses_prior_run,
+            revises=revises,
             integrations=integrations or [],
             optional_integrations=optional_integrations or [],
             providers=providers if providers is not None else ["openai_compatible"],
@@ -464,9 +466,10 @@ class FakeEngine:
             )
         return gate
 
-    async def open_review_gate(
+    async def complete_review(
         self, engine_run_id: str, *, findings: ReviewFindings | None = None
-    ) -> Gate:
+    ) -> None:
+        """Upload the review and the artifact under review, and report the review done."""
         findings = findings or ReviewFindings(
             round=self._versions.get((engine_run_id, self.output_schema), 0) + 1,
             reviewed_artifact_id="reviewed",
@@ -489,6 +492,16 @@ class FakeEngine:
             "review.completed",
             payload={"round": findings.round, "passed": findings.passed, "artifact_id": review_id},
         )
+
+    async def open_review_gate(
+        self, engine_run_id: str, *, findings: ReviewFindings | None = None
+    ) -> Gate | None:
+        """Light: open the review gate. Auto: a real engine opens none, so publish at once."""
+        await self.complete_review(engine_run_id, findings=findings)
+        if self._requests[engine_run_id].interaction_mode == "auto":
+            await self.publish(engine_run_id)
+            return None
+        primary_id = self._primary[engine_run_id]
         await self.to_phase(engine_run_id, Phase.awaiting_researcher)
         gate = Gate(
             gate_id=str(uuid4()),

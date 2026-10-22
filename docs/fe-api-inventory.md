@@ -27,7 +27,7 @@ No FE call to PI, consultations, engines, model profiles, BYOK, stop, send-back,
 ## Literals the FE compares against
 
 - Run status (`src/types/enums.ts:10-18`): `queued, running, awaiting_review, paused, completed, budget_exceeded, failed`. BE also emits `stopped` (not in FE enum).
-- Review modes (`src/lib/run-stream/contract.ts:44`): `auto, light, copilot, full`. The BE now accepts only `light, auto` for `interaction_mode` and `review_mode` (see `fe-contract-changes.md`, two interaction modes).
+- Review modes (`src/lib/run-stream/contract.ts:44`): `auto, light, copilot, full` in the FE. The BE has two modes, `light` and `auto`, for `interaction_mode` and `review_mode` (see `fe-contract-changes.md`, two interaction modes).
 - Lifecycle event types (`src/lib/run-stream/pipeline-adapter.ts:701-721`): `run.phase_changed, run.gate_opened, decision.recorded, run.gate_closed, stage.status_changed, run.failed, run.cancelled`; phases `reviewing, paused, revising`; schema prefix `"i2h."` (`pipeline-adapter.ts:558`); activity kinds `question.defaulted, agent.message, review.finding, map.node, map.edge`; gate kinds `artifact_review, screen`; actions `comment, approve, answer`; stage statuses `COMPLETED, ACCEPTED, FAILED, STOPPED`; step keys `topic_init, problem_decompose, search_strategy, literature_collect, literature_screen, knowledge_extract, synthesis, hypothesis_gen, argument_map` (`pipeline-adapter.ts:314-325`).
 - `error.code === "RUN_ACTIVE"` (`run-store.ts:129`).
 

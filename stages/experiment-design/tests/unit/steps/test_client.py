@@ -1,3 +1,4 @@
+import httpx
 import pytest
 from logos_contract import ModelConfig, ModelRole
 from logos_engine import StepError, UsageMeter
@@ -17,7 +18,7 @@ def _model(**extra):
     )
 
 
-def test_client_reports_known_tokens_to_the_usage_meter_by_role():
+def test_client_charges_the_usage_meter_by_role():
     usage = UsageMeter()
     client = make_client_factory()(
         ModelRole.review,
@@ -27,8 +28,14 @@ def test_client_reports_known_tokens_to_the_usage_meter_by_role():
     )
     assert client.role == "review" and client.cfg.max_tokens == 99
     assert client.cfg.retry_base_delay == 0.5  # a run setting reaches the client
-    client.on_call({"tokens_in": 7, "tokens_out": 3, "outcome": "ok"})
-    client.on_call({"tokens_in": None, "tokens_out": None, "outcome": "error"})
+    body = {
+        "choices": [{"message": {"content": "hi"}}],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+    }
+    client._http = httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body))
+    )
+    client.complete([{"role": "user", "content": "x"}], [], tool_choice=None)
     assert usage.snapshot() == {
         "review": {"input_tokens": 7, "output_tokens": 3, "cached_tokens": 0}
     }

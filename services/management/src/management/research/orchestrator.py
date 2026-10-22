@@ -57,7 +57,7 @@ from management.research.models import (
     StageRun,
     active_run_filter,
 )
-from management.research.pi.authority import authority_for, engine_mode, review_gate_applies
+from management.research.pi.authority import authority_for, engine_mode
 from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.guidance import build_guidance, with_guidance
 from management.research.pi.obligations import carry_forward
@@ -543,8 +543,13 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         and stage_run.status == "COMPLETED"
         and stage_run.iteration > 1
         and app_state is not None
+        and (stage_run.config_snapshot or {}).get("inputs", {}).get("feedback")
     ):
-        await append_iteration_summary(db, app_state, run, stage_run)
+        try:  # display only: a storage error must never block the publish
+            async with db.begin_nested():
+                await append_iteration_summary(db, app_state, run, stage_run)
+        except Exception:
+            logger.warning("No iteration summary for stage run %s", stage_run.id, exc_info=True)
     if (
         event.type == "run.cost"
         and stage_run.status == "RUNNING"
@@ -562,10 +567,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         return after_commit  # the Platform repairs it: nobody is asked
     if app_state is not None and pi_active(app_state, run):
         if opened_gate is not None:
-            # The review-gate rule answers a review gate after this transaction commits; the
-            # researcher owns every other gate, in every mode.
-            if not review_gate_applies(run, opened_gate.kind):
-                await _attention(db, run, stage_run)
+            await _attention(db, run, stage_run)  # the researcher owns every gate
         elif changed and stage_run.status == "COMPLETED":
             critic = (await load_platform_settings(db)).pi_critic_enabled
             if critic:
@@ -992,9 +994,11 @@ _ANSWER_OF = {"fixed": "fixed", "rebutted": "declined", "not_fixed": "needs_redo
 
 
 def _open_counts(review) -> dict[str, int]:
+    """Open findings of a review by severity; a closed (fixed or resolved) one is not counted."""
     counts = {"blocking": 0, "major": 0, "minor": 0}
     for finding in review.findings:
-        counts[f"{finding.severity}"] += 1
+        if finding.open:
+            counts[f"{finding.severity}"] += 1
     return counts
 
 
@@ -1005,20 +1009,25 @@ async def _latest_review_or_none(db, app_state, stage_run):
         return None
 
 
-async def _latest_revision_response(db, app_state, stage_run) -> RevisionResponse | None:
-    artifact = await db.scalar(
+async def _revision_outcomes(db, app_state, stage_run) -> dict[str, str]:
+    """The last outcome per finding id over every revision response of the stage run, oldest
+    first: a later automatic round that answers only reviewer ids keeps the researcher's."""
+    artifacts = await db.scalars(
         select(RunArtifact)
         .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == REVISION_RESPONSE)
-        .order_by(RunArtifact.version.desc())
-        .limit(1)
+        .order_by(RunArtifact.version)
     )
-    if artifact is None:
-        return None
-    try:
-        body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
-        return RevisionResponse.model_validate_json(body)
-    except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
-        return None
+    outcomes: dict[str, str] = {}
+    for artifact in artifacts:
+        try:
+            body = b"".join(
+                [chunk async for chunk in app_state.file_store.open(artifact.storage_key)]
+            )
+            response = RevisionResponse.model_validate_json(body)
+        except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
+            continue
+        outcomes |= {item.finding_id: item.outcome for item in response.items}
+    return outcomes
 
 
 async def append_iteration_summary(db, app_state, run, stage_run) -> None:
@@ -1033,12 +1042,12 @@ async def append_iteration_summary(db, app_state, run, stage_run) -> None:
     }
     answered = {"fixed": 0, "declined": 0, "needs_redo": 0}
     needs_redo_ids: list[str] = []
-    response = await _latest_revision_response(db, app_state, stage_run) if sent else None
-    for item in response.items if response else []:
-        if item.finding_id in sent:
-            answered[_ANSWER_OF[item.outcome]] += 1
-            if item.outcome == "not_fixed":
-                needs_redo_ids.append(item.finding_id)
+    outcomes = await _revision_outcomes(db, app_state, stage_run) if sent else {}
+    for finding_id, outcome in outcomes.items():
+        if finding_id in sent:
+            answered[_ANSWER_OF[outcome]] += 1
+            if outcome == "not_fixed":
+                needs_redo_ids.append(finding_id)
     previous_open = None
     earlier = await db.scalars(
         select(StageRun)
@@ -1079,7 +1088,8 @@ def advice_from_summary(summary: dict) -> str | None:
         return None
     if now["blocking"] + now["major"] == 0:
         return "Converged: no major findings remain"
-    if summary.get("previous") and now["major"] >= summary["previous"]["open"]["major"]:
+    before = (summary.get("previous") or {}).get("open")
+    if before and now["blocking"] + now["major"] >= before["blocking"] + before["major"]:
         return "This iteration did not reduce the major findings; consider stopping or a redo"
     return None
 
@@ -1175,7 +1185,17 @@ async def send_back(
     same_target = [row for row in rows if row.stage_key == target_stage_key]
     last = same_target[-1]
     revision_findings: list[Finding] = []
+    if mode == "redo" and findings:
+        raise APIError(
+            422, "FINDINGS_NEED_REVISE", "Findings are answered only in a revision: use mode revise"
+        )
     if mode == "revise":
+        if not caps.revises:
+            raise APIError(
+                409,
+                "REVISION_NOT_SUPPORTED",
+                f"The {target_stage_key} stage cannot be revised. Redo it instead.",
+            )
         if not findings and not (note and note.strip()):
             raise APIError(422, "REVISION_EMPTY", "Add a finding or a note to revise the stage")
         anchor_id = (last.config_snapshot or {}).get("published_artifact_id")
@@ -1321,6 +1341,8 @@ async def rerun_stage(
     lost = (stage_run.failure or {}).get("code") == FAILURE_ENGINE_RUN_LOST
     if fresh:
         inputs = inputs.model_copy(update={"prior_engine_run_id": None})
+    elif inputs.revision:
+        pass  # a revision starts again from the run it revises, which holds the accepted artifact
     elif reuses and stage_run.engine_run_id and not lost:
         inputs = inputs.model_copy(update={"prior_engine_run_id": stage_run.engine_run_id})
     decision = StageDecision(

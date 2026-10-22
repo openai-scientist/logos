@@ -481,6 +481,11 @@
           "$ref": "#/$defs/FindingKind",
           "default": "fix"
         },
+        "open": {
+          "default": true,
+          "title": "Open",
+          "type": "boolean"
+        },
         "severity": {
           "$ref": "#/$defs/Severity"
         },
@@ -518,6 +523,7 @@
         "benchmark_choice",
         "metric_validity",
         "selective_reporting",
+        "framing",
         "variable_validity",
         "measurement_level",
         "missing_data",

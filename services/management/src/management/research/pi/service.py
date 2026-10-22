@@ -233,22 +233,12 @@ async def request_consultation(
     return consultation
 
 
-async def flush_consultations(db, app_state, run_id, *, answer_gates=True) -> None:
-    """Commit, then send what is queued and let the review-gate rule answer its gates.
-
-    The PI may answer at once, so nothing stays locked. The engine event endpoint sets
-    `answer_gates=False` and runs the rule after its response, so the rule's call to the engine
-    does not nest inside the engine's own event delivery.
-    """
+async def flush_consultations(db, app_state, run_id) -> None:
+    """Commit, then send what is queued. The PI may answer at once, so nothing stays locked."""
     await db.commit()
     # After the caller's commit: an error while expiring must not roll the caller's work back.
     await expire_stage_reviews(db, app_state, run_id)
     await dispatch_queued(app_state, run_id)
-    if answer_gates:
-        from management.research.pi.review_gate import answer_review_gates_safely  # noqa: PLC0415
-
-        # The caller's own change is committed: a rule failure goes to the researcher, not to it.
-        await answer_review_gates_safely(app_state, run_id)
 
 
 def _late_filter(cutoff):

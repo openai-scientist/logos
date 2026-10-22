@@ -32,7 +32,7 @@ from logos_engine import BudgetExhausted, RunContext, StageCapReached, StepResul
 from logos_dataset.card import exploration_mask
 from logos_dataset.df_client import BudgetedClient, StageChatClient
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import valid_mask
+from logos_dataset.profiling import is_merged, settled_mask, valid_mask
 from logos_dataset.reading import Loaded
 from logos_dataset.steps.describe import CARD
 from logos_dataset.steps.ingest import INGEST, TABLE
@@ -61,20 +61,27 @@ def allowed_variables(card: DataCard) -> list[Variable]:
 def exploration_table(
     frame: pd.DataFrame, card: DataCard, loaded: Loaded, settings: Any
 ) -> pd.DataFrame:
-    """The exploration rows of the allowed variables; a missing or user-missing cell is null."""
+    """The exploration rows of the allowed variables, with the card's decisions applied (as in
+    ``propose``): a blank the card says means a value takes it; a missing or user-missing cell,
+    and a level the researcher made missing, is null."""
     assert card.split is not None
     rows = exploration_mask(card.n_rows, card.split)
     index = {v.name: i for i, v in enumerate(card.variables)}
     columns: dict[str, pd.Series] = {}
     for v in allowed_variables(card):
         column = frame.iloc[:, index[v.name]]
-        column = column.where(valid_mask(column, v.name, loaded, settings))
+        valid = valid_mask(column, v.name, loaded, settings)
+        settled = settled_mask(column, v, valid)
+        if v.blank_means is not None:
+            column = column.mask(settled & ~valid, v.blank_means)
+        column = column.where(settled)
         columns[v.name] = (pd.to_numeric(column) if v.type == "numeric" else column)[rows]
     return pd.DataFrame(columns).reset_index(drop=True)
 
 
 def _levels(v: Variable) -> int:
-    return len([x for x in v.values if not x.missing])
+    """The listed levels; the merged entry of rare levels is not a level."""
+    return len([x for x in v.values if not x.missing and not is_merged(x.value)])
 
 
 def fixed_questions(card: DataCard, objective: str | None) -> list[str]:
@@ -171,7 +178,8 @@ def load_df() -> tuple[Any, Any]:
     The environment is set before the import: no model-cost fetch from the network, no writes
     to the user's home, a code-signing secret per process."""
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
-    os.environ.setdefault("DATA_FORMULATOR_HOME", tempfile.mkdtemp(prefix="logos-df-home-"))
+    if "DATA_FORMULATOR_HOME" not in os.environ:  # one folder per process, made only when needed
+        os.environ["DATA_FORMULATOR_HOME"] = tempfile.mkdtemp(prefix="logos-df-home-")
     os.environ.setdefault("DF_CODE_SIGNING_SECRET", secrets.token_hex(32))
     from data_formulator.analyst.agent import AnalystAgent
     from data_formulator.datalake.workspace import Workspace
@@ -245,8 +253,17 @@ def explore(ctx: RunContext, card: DataCard, frame: pd.DataFrame, loaded: Loaded
             return _skipped(f"{type(exc).__name__}: {exc}")
         for question, agent in zip(questions, agents, strict=True):
             records.append(_explore_question(ctx, agent, question))
-            if budgeted.unavailable:  # a gap, never a pause: what ran so far is kept
+            if budgeted.stop is not None:  # DF hid it in an error event: the run pauses or ends
+                raise budgeted.stop
+            if budgeted.spent:
                 break
+    skipped = len(questions) - len(records)
+    gaps = []
+    if skipped:
+        gaps.append(
+            f"explore: token allowance used up; {skipped} of {len(questions)} "
+            "questions not explored"
+        )
     access = AccessRecord(
         actor="data_formulator",
         what=f"exploratory analysis of {len(variables)} variables",
@@ -256,7 +273,7 @@ def explore(ctx: RunContext, card: DataCard, frame: pd.DataFrame, loaded: Loaded
     return {
         "status": "ran",
         "access": [access.model_dump(mode="json")],
-        "gaps": ["explore: provider unavailable"] if budgeted.unavailable else [],
+        "gaps": gaps,
         "variables": [v.name for v in variables],
         "n_rows": len(table),
         "n_errors": sum(len(r["errors"]) for r in records),

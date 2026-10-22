@@ -9,7 +9,7 @@ import pytest
 from logos_contract import ModelConfig, ModelRole
 from logos_engine import LLMConfig, ProviderRejected, ProviderUnavailable, UsageMeter
 
-from logos_hypothesis.llm.factory import build_llm, client_factory, llm_config_for
+from logos_hypothesis.llm.factory import build_llm, client_factory
 from logos_hypothesis.llm.models import ChatMessage, LLMConfigError, LLMResponseError
 from logos_hypothesis.llm.openai_compatible import OpenAICompatibleLLM
 from logos_hypothesis.settings import HypothesisSettings
@@ -186,26 +186,6 @@ async def test_complete_passes_tools_unmetered() -> None:
     assert bodies[1]["tool_choice"] == "required"
 
 
-def test_settings_map_to_llm_config() -> None:
-    settings = HypothesisSettings(
-        llm_timeout_sec=33.0,
-        llm_max_retries=3,
-        llm_retry_base_delay_sec=5.0,
-        llm_temperature=0.1,
-        llm_max_tokens=999,
-    )
-    model = ModelConfig(provider="openai_compatible", base_url="https://x.test/v1", model="m")
-    cfg = llm_config_for(model, settings)
-    assert isinstance(cfg, LLMConfig)
-    assert (cfg.base_url, cfg.model, cfg.timeout_sec) == ("https://x.test/v1", "m", 33.0)
-    assert (cfg.max_retries, cfg.retry_base_delay) == (3, 5.0)
-    assert (cfg.temperature, cfg.max_tokens) == (0.1, 999)
-    # the old maximum total backoff: 5 + 10 + 20, below the cap
-    assert cfg.retry_budget_sec == 35.0
-    slow = HypothesisSettings(llm_max_retries=20, llm_retry_base_delay_sec=60)
-    assert llm_config_for(model, slow).retry_budget_sec == 300.0
-
-
 def test_missing_key_fails_at_build_time() -> None:
     with pytest.raises(LLMConfigError, match="API key"):
         build_llm(model="m", base_url="https://x.test/v1", api_key="")
@@ -223,13 +203,53 @@ def test_factory_builds_the_client() -> None:
     assert isinstance(llm, OpenAICompatibleLLM)
 
 
-def test_the_factory_builds_the_client_from_the_run_settings() -> None:
-    model = ModelConfig(
-        provider="openai_compatible", base_url="https://x.test/v1", model="m", api_key="k"
+def _model(**extra: Any) -> ModelConfig:
+    return ModelConfig(
+        provider="openai_compatible",
+        base_url="https://x.test/v1",
+        model="m",
+        api_key="k",
+        **({"extra": extra} if extra else {}),
     )
-    metered = client_factory()(
-        ModelRole.stage, model, UsageMeter(), HypothesisSettings(llm_max_retries=9)
+
+
+def test_the_factory_uses_the_engine_defaults() -> None:
+    llm = client_factory()(ModelRole.stage, _model(), UsageMeter(), HypothesisSettings())
+    assert isinstance(llm, OpenAICompatibleLLM)
+    assert (llm.cfg.timeout_sec, llm.cfg.max_retries, llm.cfg.retry_budget_sec) == (
+        LLMConfig.model_fields["timeout_sec"].default,
+        LLMConfig.model_fields["max_retries"].default,
+        LLMConfig.model_fields["retry_budget_sec"].default,
     )
-    llm = metered._inner
-    assert isinstance(llm, OpenAICompatibleLLM) and llm.cfg.max_retries == 9
-    assert llm.temperature == 0.4 and llm.max_tokens == 4096
+    assert llm.temperature == LLMConfig.model_fields["temperature"].default
+
+
+def test_model_config_extra_sets_the_timeout_and_retries() -> None:
+    model = _model(timeout_sec=33.0, max_retries=9, temperature=0.1, max_tokens=999)
+    llm = client_factory()(ModelRole.review, model, UsageMeter(), HypothesisSettings())
+    assert (llm.cfg.timeout_sec, llm.cfg.max_retries) == (33.0, 9)
+    assert (llm.temperature, llm.max_tokens) == (0.1, 999)
+    assert llm._client.max_attempts == 10 and llm._client.role == "review"
+
+
+def test_an_invalid_extra_is_a_config_error() -> None:
+    with pytest.raises(LLMConfigError, match="max_retries"):
+        client_factory()(
+            ModelRole.stage, _model(max_retries=-1), UsageMeter(), HypothesisSettings()
+        )
+
+
+async def test_the_engine_client_charges_the_meter_once() -> None:
+    usage = UsageMeter()
+    llm = build_llm(
+        model="m",
+        base_url="https://x.test/v1",
+        api_key="k",
+        transport=httpx.MockTransport(lambda r: ok()),
+        usage=usage,
+        role="review",
+    )
+    await llm.chat(USER)
+    assert usage.snapshot() == {
+        "review": {"input_tokens": 100, "output_tokens": 50, "cached_tokens": 0}
+    }

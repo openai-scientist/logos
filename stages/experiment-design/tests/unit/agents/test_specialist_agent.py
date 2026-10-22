@@ -80,17 +80,14 @@ class NoUsage:
 
 
 def test_unknown_usage_is_charged_once_at_max_tokens_and_says_so(tmp_path):
+    """The agent loop charges the final reply and says so; the journal records the same bound."""
     cfg, store = RunConfig(), store_for(tmp_path)
-    run_specialist("design", store, NoUsage(), cfg, {}, [])
+    ctx = FakeCtx(cfg.usage)
+    run_specialist("design", store, NoUsage(), cfg, {}, [], ctx=ctx)
     assert cfg.budget.used == 77
     (response,) = _events(store, "provider.response")
     assert (response["tokens"], response["usage_bound"]) == (77, "max_tokens")
-    (assumed,) = [
-        e["data"]
-        for e in store.events()
-        if e["kind"] == "activity" and e["data"]["type"] == "experiment_design.usage.assumed"
-    ]
-    assert assumed["payload"] == {"tokens": 77, "bound": "max_tokens"}
+    assert ctx.activities.count("experiment_design.agent.usage_assumed") == 1
 
 
 class Failing:

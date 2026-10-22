@@ -155,6 +155,11 @@
       "title": "Reuses Prior Run",
       "type": "boolean"
     },
+    "revises": {
+      "default": false,
+      "title": "Revises",
+      "type": "boolean"
+    },
     "settings_schema": {
       "additionalProperties": true,
       "title": "Settings Schema",

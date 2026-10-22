@@ -201,10 +201,12 @@ async def _schedule_heal(db, app_state, run, stage, code, used) -> None:
             "ENGINE_UNAVAILABLE", "The engine could not be reached to plan another try."
         ) from exc
     next_try = datetime.now(UTC) + HEAL_WAITS[used]
-    reason = (
-        f"{_PLAIN[code]} Trying again by itself (try {used + 1} of {MAX_HEALS}), "
-        "keeping the steps that finished."
+    keeps = (
+        "starting the revision again from the accepted version"
+        if (stage.config_snapshot or {}).get("inputs", {}).get("revision")
+        else "keeping the steps that finished"
     )
+    reason = f"{_PLAIN[code]} Trying again by itself (try {used + 1} of {MAX_HEALS}), {keeps}."
     await orchestrator.rerun_stage(
         db,
         app_state,
@@ -250,6 +252,11 @@ def _failed_reason(stage, kind: Kind, used: int) -> str:
         return (
             f"The {stage.stage_key} stage failed with {code}{where}. This is a defect, not a "
             "temporary problem, so trying again by itself would not help."
+        )
+    if kind == "transient" and not used:
+        return (
+            f"{_PLAIN[code]} The {stage.stage_key} stage did not try again by itself. "
+            "Rerun it when the cause is fixed."
         )
     if kind == "transient":
         return (

@@ -33,7 +33,7 @@ from ..publish import PlatformClient
 from ..redact import register
 from ..runner import Runner, finish, set_phase
 from ..spec import EngineSpec
-from ..store import RunRecord, RunStore
+from ..store import RunRecord, RunStore, open_prior
 from .outbox import Outbox
 from .settings import Settings
 
@@ -44,6 +44,7 @@ RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 RUN_NOT_FOUND = "RUN_NOT_FOUND"
 RUN_CLOSED = "RUN_CLOSED"
 RUN_NOT_PAUSED = "RUN_NOT_PAUSED"
+RUN_STOPPING = "RUN_STOPPING"  # 503: the old runner has not stopped yet; the Platform retries
 GATE_NOT_OPEN = "GATE_NOT_OPEN"
 GATE_ACTION_INVALID = "GATE_ACTION_INVALID"
 GATE_OPTION_INVALID = "GATE_OPTION_INVALID"
@@ -120,6 +121,7 @@ class RunManager:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         delivery_attempts: int = 4,
         settle_seconds: float = 1.0,
+        stop_seconds: float = 10.0,
     ):
         self.spec = spec
         self.client_factory = client_factory
@@ -129,6 +131,7 @@ class RunManager:
         self._sleep = sleep
         self._attempts = delivery_attempts
         self._settle_seconds = settle_seconds
+        self._stop_seconds = stop_seconds
         self.runs: dict[str, RunHandle] = {}
         self.by_stage_run: dict[str, str] = {}
         self.outbox = Outbox(self._platform_closed)
@@ -216,30 +219,33 @@ class RunManager:
             )
             handle = self._handle(store)
             handle.secrets = self._secrets_of(request.models, request.integrations)
+            store.append_event("run.phase_changed", payload={"from": None}, phase=Phase.drafting)
+            # The copy runs off the event loop. The run is not listed yet, so no route can touch
+            # it half-copied; the lock keeps a second create of the same stage run waiting.
+            await self._reuse_prior(store)
             self.runs[run_id] = handle
             self.by_stage_run[request.stage_run_id] = run_id
-            store.append_event("run.phase_changed", payload={"from": None}, phase=Phase.drafting)
-            self._reuse_prior(store)
             self._spawn(handle)
             return RunCreateResponse(engine_run_id=run_id, phase=Phase.drafting, created=True)
 
     def _prior_store(self, store: RunStore) -> RunStore | None:
         """The run named by ``prior_engine_run_id`` when this run may continue from it: the
-        engine opted in and the prior run asked the same (stage, inputs, settings, models,
-        profile, review policy)."""
-        prior_id = store.request.inputs.prior_engine_run_id
-        if not prior_id or not self.spec.reuses_prior_run:
+        engine opted in, the prior run finished, and it asked the same (stage, inputs, settings,
+        models, profile, review policy) with the same code."""
+        if not self.spec.reuses_prior_run:
             return None
-        if prior_id == store.record.engine_run_id or not RUN_ID.match(prior_id):
+        prior = open_prior(
+            store,
+            on_unfinished=lambda run_id: self._not_reused(
+                store,
+                run_id,
+                "prior_running",
+                f"Run {run_id} is still running: every step runs again.",
+            ),
+        )
+        if prior is None:
             return None
-        path = self.settings.runs_root / prior_id
-        if not (path / "run.json").is_file():
-            return None
-        try:
-            prior = RunStore(path, store.step_keys)
-        except (OSError, ValueError):
-            logger.warning("prior run %s is unreadable; starting fresh", prior_id)
-            return None
+        prior_id = prior.record.engine_run_id
         new, old = store.request, prior.request
         # A revision of an engine with a revise entry asks for new feedback by definition: the
         # steps before the entry do not read it, so only the other inputs must be equal.
@@ -253,38 +259,49 @@ class RunManager:
             # A fix to a finished step must run: its old output would hide the fix. A prior run
             # that recorded no build cannot be compared, so its steps are not trusted either.
             reason = "unknown_code" if prior.record.build is None else "code_changed"
-            store.append_event(
-                f"{self.spec.engine_key}.run_not_reused",
-                klass=EventClass.activity,
-                payload={"prior_engine_run_id": prior_id, "reason": reason},
-                phase=store.record.phase,
-                step_key=self.spec.steps[0].key,
-                actor=self.spec.engine_key,
-                summary=(
-                    f"The engine code changed since run {prior_id}: every step runs again."
-                    if reason == "code_changed"
-                    else f"Run {prior_id} has no code record: every step runs again."
-                ),
+            self._not_reused(
+                store,
+                prior_id,
+                reason,
+                f"The engine code changed since run {prior_id}: every step runs again."
+                if reason == "code_changed"
+                else f"Run {prior_id} has no code record: every step runs again.",
             )
             return None
         return prior
 
+    def _not_reused(self, store: RunStore, prior_id: str, reason: str, summary: str) -> None:
+        store.append_event(
+            f"{self.spec.engine_key}.run_not_reused",
+            klass=EventClass.activity,
+            payload={"prior_engine_run_id": prior_id, "reason": reason},
+            phase=store.record.phase,
+            step_key=self.spec.steps[0].key,
+            actor=self.spec.engine_key,
+            summary=summary,
+        )
+
     def _revising(self, store: RunStore) -> bool:
         return store.request.inputs.revision and self.spec.revise_entry is not None
 
-    def _reuse_prior(self, store: RunStore) -> None:
+    async def _reuse_prior(self, store: RunStore) -> None:
         """Start from the finished steps of the prior run, so a rerun does not redo them."""
         prior = self._prior_store(store)
         if prior is None:
             return
         run_id, prior_id = store.record.engine_run_id, prior.record.engine_run_id
         revising = self._revising(store)
-        try:
+
+        def copy() -> list[str]:
             steps = store.adopt_finished_steps(
                 prior, stop_at=self.spec.revise_entry if revising else None
             )
             if steps and self.spec.reuse_prior is not None:
                 self.spec.reuse_prior(prior.path, store.path, prior_id, run_id)
+            return steps
+
+        try:
+            steps = await asyncio.to_thread(copy)
         except (OSError, ValueError):
             logger.exception("cannot reuse run %s for %s; starting fresh", prior_id, run_id)
             shutil.rmtree(store.path / "steps", ignore_errors=True)
@@ -406,9 +423,12 @@ class RunManager:
         )
         if record.phase == Phase.awaiting_researcher:
             set_phase(store, gate_phase)
-            if not handle.alive and handle.secrets is None:
-                # The process restarted while the gate was open: no keys to continue with.
-                set_phase(store, Phase.paused, PauseReason.interrupted)
+            if not handle.alive:
+                if handle.secrets is None:
+                    # The process restarted while the gate was open: no keys to continue with.
+                    set_phase(store, Phase.paused, PauseReason.interrupted)
+                else:
+                    self._spawn(handle)  # nothing else would run the answered gate
         handle.wake.set()
         return self.state(engine_run_id)
 
@@ -434,22 +454,27 @@ class RunManager:
         record = store.record
         if record.phase in TERMINAL_PHASES:
             raise ApiError(409, RUN_CLOSED, "the run has ended")
-        if body is not None and body.models is not None:
-            handle.secrets = self._secrets_of(body.models, body.integrations)
-        elif body is not None and body.integrations is not None and handle.secrets is not None:
-            handle.secrets = self._secrets_of(handle.secrets.models, body.integrations)
         if record.phase != Phase.paused:
             if handle.alive:
                 handle.control.clear_pause()  # a pause request that has not landed yet
                 return self.state(engine_run_id)  # already running
             raise ApiError(409, RUN_NOT_PAUSED, "the run is not paused")
-
+        if body is not None and body.models is not None:
+            handle.secrets = self._secrets_of(body.models, body.integrations)
+        elif body is not None and body.integrations is not None and handle.secrets is not None:
+            handle.secrets = self._secrets_of(handle.secrets.models, body.integrations)
         if handle.secrets is None:
             raise ApiError(
                 409, CREDENTIALS_REQUIRED, "send models and integrations to resume this run"
             )
-        if handle.alive:  # a pause still settling: let it finish, then continue
-            await self._settle(handle)
+        if handle.alive:  # a pause still settling: stop it for good before a new runner starts
+            assert handle.task is not None
+            handle.task.cancel()
+            await asyncio.wait({handle.task}, timeout=self._stop_seconds)
+            if handle.alive:
+                raise ApiError(503, RUN_STOPPING, "the run is still stopping; retry the resume")
+            if store.record.phase != Phase.paused:  # another request moved the run meanwhile
+                return self.state(engine_run_id)
         handle.control.clear_pause()
         record = store.record
         if body is not None and body.token_budget is not None:

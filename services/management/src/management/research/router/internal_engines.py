@@ -14,7 +14,6 @@ from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import apply_engine_event, engine_action_safely
-from management.research.pi.review_gate import answer_review_gates_safely
 from management.research.pi.service import flush_consultations, pi_active
 from management.research.stage_runs import append_run_event
 
@@ -105,8 +104,7 @@ async def events(
         stage.last_source_seq = event.source_seq
     await db.flush()
     if accepted and pi_active(request.app.state, run):
-        await flush_consultations(db, request.app.state, run.id, answer_gates=False)
-        background.add_task(answer_review_gates_safely, request.app.state, run.id)
+        await flush_consultations(db, request.app.state, run.id)
     if "pause" in actions:
         background.add_task(engine_action_safely, request.app.state, stage.id, "pause")
     elif "resume" in actions:

@@ -22,6 +22,7 @@ from logos_engine import (
     ToolCall,
     Trace,
     run_agent_blocking,
+    settle_attempts,
 )
 from logos_engine import loop_rules as rules
 from logos_engine.agent import AgentObserver
@@ -102,65 +103,6 @@ def _int_arg(args: dict, key: str, default: int) -> int:
     return value
 
 
-def _known(tokens: object) -> bool:
-    return isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0
-
-
-def _usage_ceiling(llm: object, attempts: list[dict]) -> int | None:
-    """Upper bound for a failed attempt whose identical retry succeeded: the retry's exact
-    input count plus the full output allowance. Counts over, never under."""
-    max_tokens = getattr(getattr(llm, "cfg", None), "max_tokens", None)
-    final = attempts[-1]
-    if not _known(max_tokens) or final.get("status") != "success":
-        return None
-    if not _known(final.get("tokens_in")):
-        return None
-    return final["tokens_in"] + max_tokens
-
-
-def attempt_usage(
-    store: RunStore,
-    cfg: RunConfig,
-    llm: object,
-    attempt: dict,
-    ceiling: int | None,
-    *,
-    charge: bool = True,
-    role: str = "stage",
-) -> tuple[int, str | None]:
-    """Tokens of one attempt and how they are bounded (None when the provider reported them).
-
-    Reported usage already reached ``ctx.usage`` through the client. Without a report the
-    attempt is charged here: the retry ceiling, else the request's ``max_tokens``, over rather
-    than under, and an activity tells the researcher. ``charge=False``: the caller has charged
-    the call already (the agent loop charges a reply that reports no usage). ``role`` is the usage
-    role the charge goes to.
-    """
-    if _known(attempt.get("tokens_in")) and _known(attempt.get("tokens_out")):
-        return attempt["tokens_in"] + attempt["tokens_out"], None
-    if ceiling is not None:
-        usage, bound = ceiling, "ceiling"
-    else:
-        max_tokens = getattr(getattr(llm, "cfg", None), "max_tokens", None)
-        usage = max_tokens if _known(max_tokens) else LLMConfig.model_fields["max_tokens"].default
-        bound = "max_tokens"
-    if charge:
-        cfg.usage.add(role, usage, 0, to=cfg.budget)
-    store.activity(
-        "experiment_design.usage.assumed",
-        actor="system",
-        summary=f"The provider reported no usage; {usage} tokens were charged ({bound}).",
-        payload={"tokens": usage, "bound": bound},
-    )
-    return usage, bound
-
-
-def _reply_cap(llm: object) -> int:
-    """The most a reply can add to the prompt: the client's ``max_tokens``."""
-    cap = getattr(getattr(llm, "cfg", None), "max_tokens", None)
-    return cap if _known(cap) else LLMConfig.model_fields["max_tokens"].default
-
-
 def _attempts_of(llm: object, reply: Reply | None, failed: bool) -> list[dict]:
     """The attempts of the last call from the client; a client without them gets one built
     from the reply's usage."""
@@ -180,41 +122,22 @@ def _attempts_of(llm: object, reply: Reply | None, failed: bool) -> list[dict]:
 
 
 def journal_attempts(
-    store: RunStore,
-    cfg: RunConfig,
-    llm: object,
-    task: str,
-    turn: int,
-    attempts: list[dict],
-    *,
-    reply_charged: bool = False,
-    role: str = "stage",
+    store: RunStore, llm: object, task: str, turn: int, attempts: list[dict]
 ) -> int:
-    """One ``provider.response`` event per attempt, charging what the provider did not report.
-
-    ``reply_charged``: the last attempt is the reply the agent loop charged already. ``role``: the
-    usage role of the call. Returns the
-    tokens of all attempts (the resume reads them back from the journal).
-    """
-    ceiling = _usage_ceiling(llm, attempts)
-    total = 0
-    for index, attempt in enumerate(attempts):
-        charged = reply_charged and index == len(attempts) - 1
-        usage, bound = attempt_usage(
-            store, cfg, llm, attempt, None if charged else ceiling, charge=not charged, role=role
-        )
-        total += usage
-        store.event(
-            "provider.response",
-            {
-                "task": task,
-                "turn": turn,
-                **attempt,
-                "tokens": usage,
-                **({"usage_bound": bound} if bound else {}),
-            },
-        )
-    return total
+    """One ``provider.response`` event per attempt, with the tokens the engine client charged
+    (``logos_engine.settle_attempts`` is the usage policy). Returns the tokens of all attempts
+    (the resume reads them back from the journal)."""
+    cap = getattr(getattr(llm, "cfg", None), "max_tokens", None)
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
+        cap = LLMConfig.model_fields["max_tokens"].default
+    if any("tokens" not in attempt for attempt in attempts):  # the client settled its own
+        settle_attempts(attempts, cap)
+    for attempt in attempts:
+        event = {"task": task, "turn": turn, **attempt}
+        if event["usage_bound"] is None:
+            del event["usage_bound"]
+        store.event("provider.response", event)
+    return sum(attempt["tokens"] for attempt in attempts)
 
 
 def _incomplete(store: RunStore, task: str, role: str, budget: str) -> AgentOutput:
@@ -735,17 +658,7 @@ class _Journal(AgentObserver):
     def after_reply(self, turn: int, reply: Reply, llm: Any) -> None:
         attempts = _attempts_of(llm, reply, False)
         self.attempts_used += len(attempts)
-        # The agent loop charged the reply (its reported usage, or max_tokens when unreported).
-        journal_attempts(
-            self.store,
-            self.cfg,
-            llm,
-            self.spec.task,
-            self.turn,
-            attempts,
-            reply_charged=True,
-            role=self.usage_role,
-        )
+        journal_attempts(self.store, llm, self.spec.task, self.turn, attempts)
         if self.cfg.budget.over:
             self.cfg.budget.ensure_open()
 
@@ -753,15 +666,7 @@ class _Journal(AgentObserver):
         """Journal the attempts of a call that failed (the loop does not call ``after_reply``)."""
         attempts = _attempts_of(self.llm, None, True)
         self.attempts_used += len(attempts)
-        journal_attempts(
-            self.store,
-            self.cfg,
-            self.llm,
-            self.spec.task,
-            self.turn,
-            attempts,
-            role=self.usage_role,
-        )
+        journal_attempts(self.store, self.llm, self.spec.task, self.turn, attempts)
 
     def after_tool(
         self, turn: int, call: ToolCall, args: dict[str, Any], result: Any, ok: bool
@@ -812,6 +717,15 @@ class _Host:
         if self._ctx is None:
             raise WorkflowError("A specialist cannot ask the researcher outside an engine run")
         return await self._ctx.ask_async(*args)
+
+    @property
+    def asks_used(self) -> int:
+        return 0 if self._ctx is None else self._ctx.asks_used
+
+    @asks_used.setter
+    def asks_used(self, count: int) -> None:
+        if self._ctx is not None:
+            self._ctx.asks_used = count
 
     def load_agent_state(self, agent: str) -> Any:
         return None if self._ctx is None else self._ctx.load_agent_state(agent)

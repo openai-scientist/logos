@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
-from logos_engine import ProviderUnavailable, TokenBudget
+from logos_engine import BudgetExhausted, ProviderUnavailable, StageCapReached, TokenBudget
 
 
 def _chunk(
@@ -34,23 +34,30 @@ class BudgetedClient:
     ``explore_max_tokens`` and what the stage has left. The stage client's usage meter already
     charges the stage root, so the calls are counted here only. A stage or run budget that is
     used up stops the call in the stage client itself.
-    ``unavailable`` is set when the provider is down; explore then ends as a gap, not a pause."""
+    ``stop`` keeps a run or stage budget error or a provider outage: DF turns every exception of a
+    call into an error event, so the step re-raises ``stop`` itself and the runner pauses or ends
+    the stage."""
 
     def __init__(self, stage_client: Any, budget: TokenBudget):
         self._client = stage_client
         self.budget = budget
         self.used = 0
-        self.unavailable = False
+        self.stop: BudgetExhausted | StageCapReached | ProviderUnavailable | None = None
+
+    @property
+    def spent(self) -> bool:
+        """True when the explore calls used their budget: no further call goes out."""
+        return self.used >= self.budget.limit
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any):
-        if self.used >= self.budget.limit:
+        if self.spent:
             raise ExploreBudgetExceeded(
                 f"explore stopped: {self.used} tokens used of {self.budget.limit}"
             )
         try:
             reply = self._client.complete(messages, tools, **kwargs)
-        except ProviderUnavailable:
-            self.unavailable = True
+        except (BudgetExhausted, StageCapReached, ProviderUnavailable) as exc:
+            self.stop = exc
             raise
         usage = reply.usage
         if usage is not None:

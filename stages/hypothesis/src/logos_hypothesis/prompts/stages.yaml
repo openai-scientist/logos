@@ -7,7 +7,7 @@
 # Domain files (domains/*.yaml) and the optional override file may replace any entry
 # field-by-field (system, user, json_mode, max_tokens, temperature) or any block.
 # `temperature: 0` is set on every prompt that extracts, scores or judges, so the same input
-# gives the same answer; prompts that propose ideas use the `llm_temperature` setting.
+# gives the same answer; prompts that propose ideas use the model's temperature (`ModelConfig.extra`).
 version: 1
 
 blocks:

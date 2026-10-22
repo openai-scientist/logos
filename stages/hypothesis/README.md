@@ -91,12 +91,14 @@ environment. Run parameters come in `inputs.params`: `topic` (12 to 2000 charact
 ## Configure the science
 
 There is no config file. `HypothesisSettings` (`settings.py`) lists every knob: screening
-thresholds, hypothesis counts, debate rounds, stage and LLM retries and timeouts, concurrency,
+thresholds, hypothesis counts, debate rounds, stage retries, concurrency,
 literature sources and limits. Every field has a default, the deployed value. An admin edits the
 values through the Platform (`/api/v1/admin/engines/hypothesis/settings`); the Platform sends them
 with each run and the steps read `ctx.settings`. An unknown key or a wrong value is refused. The
-token cap (`llm_token_cap`) is a setting of the engine skeleton. The model and the base URL come
-from the run request. To add a knob, add a field with a default to `HypothesisSettings` and read
+token cap (`stage_max_tokens`) is a setting of the engine skeleton. The model and the base URL come
+from the run request, with the per-model call settings (`timeout_sec`, `max_retries`, `temperature`,
+`max_tokens`) in `ModelConfig.extra`; retries and usage follow the engine client, the same as in
+every engine. To add a knob, add a field with a default to `HypothesisSettings` and read
 it from `ctx.settings`.
 
 ## Add a step

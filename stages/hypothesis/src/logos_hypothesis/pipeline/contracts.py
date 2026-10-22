@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from logos_hypothesis.literature.models import title_key
 from logos_hypothesis.pipeline.models import Step
 from logos_hypothesis.storage.artifacts import ArtifactStore
 
@@ -381,7 +382,7 @@ def check_candidates(rows: list[dict[str, Any]]) -> Findings:
         for key in (
             str(row.get("doi") or "").lower(),
             str(row.get("arxiv_id") or ""),
-            _normalise_text(str(row.get("title", ""))),
+            title_key(str(row.get("title", ""))),
         ):
             if key:
                 f.require(key not in identities, f"candidates contain a duplicate of {key[:60]!r}")

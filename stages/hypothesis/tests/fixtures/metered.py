@@ -1,4 +1,5 @@
-"""An LLM client that reports its tokens to the engine's usage meter."""
+"""Test double: reports a fixture LLM's tokens to the engine's usage meter. The real client
+(``OpenAICompatibleLLM``) charges the meter itself."""
 
 from __future__ import annotations
 

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import csv
+import codecs
+import contextlib
 import hashlib
-import io
 import shutil
 import tempfile
 import zipfile
@@ -19,7 +19,7 @@ from logos_contract.artifacts import DataSource
 from logos_contract.artifacts.dataset import Measure
 from logos_engine import StepError
 
-from logos_dataset.codebook import apply_codebook, find_codebook
+from logos_dataset.codebook import apply_codebook, find_codebook, names_a_column
 from logos_dataset.settings import DatasetSettings
 
 DATA_EXTENSIONS = (".csv", ".tsv", ".xlsx", ".sav", ".zsav", ".dta", ".parquet")
@@ -27,9 +27,11 @@ _TABLE_EXTENSIONS = (".csv", ".tsv", ".xlsx")
 # the data file of a zip: the Platform's rule (a workbook or parquet file is not one)
 _ZIP_DATA_EXTENSIONS = (".csv", ".tsv", ".sav", ".zsav", ".dta")
 _UNZIP_ERRORS = (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError)
-_SNIFF_BYTES = 64 * 1024
+_HASH_CHUNK = 1024 * 1024
+_CODEBOOK_HEAD_ROWS = 1000  # rows of a candidate read to see whether it can be a codebook
 _ENCODINGS = ("utf-8-sig", "cp1252", "latin-1")
 _MAX_ZIP_MEMBERS = 20
+_TAGS = frozenset("abcdefghijklmnopqrstuvwxyz")
 _MEASURES = ("nominal", "ordinal", "scale")
 
 
@@ -93,23 +95,28 @@ def read_dataset(
     if ext != ".zip" and ext not in DATA_EXTENSIONS:
         kinds = ", ".join(e[1:] for e in (*DATA_EXTENSIONS, ".zip"))
         raise StepError("VALIDATION_ERROR", f"{filename} is not a supported file type ({kinds})")
-    data = path.read_bytes()
-    base = {
-        "filename": filename,
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "size_bytes": len(data),
-    }
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:  # in chunks: the file is never held whole as bytes
+        while chunk := handle.read(_HASH_CHUNK):
+            digest.update(chunk)
+            size += len(chunk)
+    base = {"filename": filename, "sha256": digest.hexdigest(), "size_bytes": size}
     if ext == ".zip":
         return _read_zip(path, filename, base, max_unpacked_bytes)
     return _read_one(path, filename, ext, base)
 
 
-def _read_table(path: Path, ext: str) -> tuple[pd.DataFrame, dict, list[str]]:
-    """Text, workbook or parquet: the cells, the source fields they add and the gaps."""
+def _read_table(
+    path: Path, ext: str, nrows: int | None = None
+) -> tuple[pd.DataFrame, dict, list[str]]:
+    """Text, workbook or parquet: the cells, the source fields they add and the gaps.
+
+    ``nrows`` reads only the header and that many rows (text and workbook only)."""
     if ext in (".csv", ".tsv"):
-        return _read_text(path, ext)
+        return _read_text(path, ext, nrows)
     if ext == ".xlsx":
-        return _read_xlsx(path)
+        return _read_xlsx(path, nrows)
     return pd.read_parquet(path), {}, []
 
 
@@ -133,23 +140,19 @@ def _unreadable(filename: str, fmt: str, reason: object) -> StepError:
 # -- text and workbooks ------------------------------------------------------------------
 
 
-def _decode(raw: bytes) -> tuple[str, str]:
-    for encoding in _ENCODINGS:
+def _detect_encoding(path: Path) -> str:
+    """The first of ``_ENCODINGS`` that decodes the whole file, read in chunks."""
+    for encoding in _ENCODINGS[:-1]:
+        decoder = codecs.getincrementaldecoder(encoding)()
         try:
-            return raw.decode(encoding), encoding.removesuffix("-sig")
+            with path.open("rb") as handle:
+                while chunk := handle.read(_HASH_CHUNK):
+                    decoder.decode(chunk)
+            decoder.decode(b"", final=True)
         except UnicodeDecodeError:
             continue
-    raise AssertionError("latin-1 decodes every byte")
-
-
-def _sniff(text: str) -> str:
-    sample = text[:_SNIFF_BYTES]
-    if len(text) > _SNIFF_BYTES:
-        sample = sample[: sample.rfind("\n") + 1] or sample
-    try:
-        return csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
-    except csv.Error:
-        return ","
+        return encoding
+    return _ENCODINGS[-1]  # latin-1 decodes every byte
 
 
 def _with_header(raw: pd.DataFrame) -> pd.DataFrame:
@@ -161,19 +164,36 @@ def _with_header(raw: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _read_text(path: Path, ext: str) -> tuple[pd.DataFrame, dict, list[str]]:
-    text, encoding = _decode(path.read_bytes())
-    delimiter = "\t" if ext == ".tsv" else _sniff(text)
-    raw = pd.read_csv(
-        io.StringIO(text),
-        sep=delimiter,
-        header=None,
-        dtype=str,
-        keep_default_na=False,
-        na_filter=False,
-        skip_blank_lines=True,
+def _read_text(
+    path: Path, ext: str, nrows: int | None = None
+) -> tuple[pd.DataFrame, dict, list[str]]:
+    """Comma for csv, tab for tsv: the delimiter the Platform checked the upload with."""
+    encoding = _detect_encoding(path)
+    delimiter = "\t" if ext == ".tsv" else ","
+    options = {
+        "sep": delimiter,
+        "encoding": encoding,
+        "dtype": str,
+        "keep_default_na": False,
+        "na_filter": False,
+        "skip_blank_lines": True,
+    }
+    head = pd.read_csv(path, header=None, nrows=1, **options)
+    if head.empty:
+        raise ValueError("the file is empty")
+    # ``names`` with ``header=0`` replaces the header row, so no second copy of the table is
+    # made to cut the header off; the real names are put back after.
+    frame = pd.read_csv(
+        path,
+        header=0,
+        names=range(head.shape[1]),
+        nrows=None if nrows is None else nrows,
+        **options,
     )
-    return _with_header(raw), {"encoding": encoding, "delimiter": delimiter}, []
+    if not isinstance(frame.index, pd.RangeIndex):  # a row is wider than the header
+        raise ValueError("a row has more values than the header")
+    frame.columns = ["" if pd.isna(v) else str(v) for v in head.iloc[0]]
+    return frame, {"encoding": encoding.removesuffix("-sig"), "delimiter": delimiter}, []
 
 
 def _filled(sheet: pd.DataFrame) -> int:
@@ -181,9 +201,15 @@ def _filled(sheet: pd.DataFrame) -> int:
     return int((text.apply(lambda column: column.str.strip()) != "").to_numpy().sum())
 
 
-def _read_xlsx(path: Path) -> tuple[pd.DataFrame, dict, list[str]]:
+def _read_xlsx(path: Path, nrows: int | None = None) -> tuple[pd.DataFrame, dict, list[str]]:
     sheets = pd.read_excel(
-        path, sheet_name=None, header=None, dtype=str, keep_default_na=False, na_filter=False
+        path,
+        sheet_name=None,
+        header=None,
+        dtype=str,
+        keep_default_na=False,
+        na_filter=False,
+        nrows=None if nrows is None else nrows + 1,
     )
     if not sheets:
         raise ValueError("the workbook has no sheets")
@@ -218,11 +244,32 @@ def _read_statistical(path: Path, filename: str, ext: str, base: dict) -> Loaded
         if level in _MEASURES:
             loaded.measures[renamed.get(old, old)] = level
     _read_user_missing(loaded, meta, renamed)
+    if ext == ".dta":
+        _read_tagged_missing(loaded, meta, renamed)
     return loaded
 
 
 def _code(value: object) -> str:
     return number_text(value) if isinstance(value, int | float) else str(value)
+
+
+def _read_tagged_missing(loaded: Loaded, meta, renamed: dict[str, str]) -> None:
+    """Stata's ``.a``-``.z``: pyreadstat gives the letter, which would mix text into a number
+    column. The cell becomes missing and the tag a missing code of the variable (``.a``)."""
+    for old, values in (meta.missing_user_values or {}).items():
+        tags = [v for v in values if isinstance(v, str) and len(v) == 1 and v in _TAGS]
+        name = renamed.get(old, old)
+        if not tags or name not in loaded.frame.columns:
+            continue
+        column = loaded.frame[name]
+        if column.dtype == object:
+            column = column.where(~column.isin(tags))
+            with contextlib.suppress(TypeError, ValueError):  # real text too: only tags go
+                column = column.astype(float)
+            loaded.frame[name] = column
+        codes = loaded.user_missing.setdefault(name, [])
+        codes[:] = [c for c in codes if c not in tags]
+        codes.extend(f".{t}" for t in tags)
 
 
 def _read_user_missing(loaded: Loaded, meta, renamed: dict[str, str]) -> None:
@@ -253,8 +300,8 @@ def unique_names(columns: Iterable[object]) -> tuple[list[str], list[str]]:
     fixed: list[str] = []
     gaps: list[str] = []
     for position, raw in enumerate(columns):
-        name = str(raw)
-        if not name.strip():
+        name = str(raw).strip()  # the Platform trims header names the same way
+        if not name:
             name = f"column_{position}"
             gaps.append(f"column {position} has no name; it is called {name}")
         candidate = name
@@ -286,7 +333,10 @@ def _check_member(info: zipfile.ZipInfo) -> None:
 
 
 def _skipped(name: str) -> bool:
-    return name.startswith("__MACOSX/") or PurePosixPath(name).name.startswith(".")
+    """A macOS resource fork or a hidden file. The Platform's rule: ``_is_junk`` in
+    ``management.datasets.table_inspection`` (the two services share no code)."""
+    path = PurePosixPath(name.replace("\\", "/"))
+    return "__MACOSX" in path.parts[:-1] or path.name.startswith(".")
 
 
 def _extract(archive: zipfile.ZipFile, member: zipfile.ZipInfo, target: Path) -> None:
@@ -355,6 +405,7 @@ def _codebook_candidates(
     archive, members, chosen, folder: Path, loaded: Loaded, max_bytes: int
 ) -> dict[str, pd.DataFrame]:
     tables: dict[str, pd.DataFrame] = {}
+    names = [str(c) for c in loaded.frame.columns]
     for member in members:
         ext = PurePosixPath(member.filename).suffix.lower()
         if member.filename == chosen.filename or ext not in _TABLE_EXTENSIONS:
@@ -364,8 +415,14 @@ def _codebook_candidates(
             if member.file_size > max_bytes:
                 raise ValueError(f"{member.file_size} bytes unpacked")
             _extract(archive, member, target)
-            table = _read_table(target, ext)[0]
+            table = _read_table(target, ext, _CODEBOOK_HEAD_ROWS)[0]
             table.columns = unique_names(table.columns)[0]
+            # a long table: read it whole only if it can match
+            if len(table) >= _CODEBOOK_HEAD_ROWS:
+                if not names_a_column(table, names):
+                    continue
+                table = _read_table(target, ext)[0]
+                table.columns = unique_names(table.columns)[0]
             tables[member.filename] = table
         except Exception as exc:  # an unreadable candidate is only not a codebook
             loaded.warnings.append(f"{member.filename} was skipped as a codebook: {exc}"[:240])

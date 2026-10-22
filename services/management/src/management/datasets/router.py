@@ -88,8 +88,15 @@ DATASET_ERRORS = {
 
 UPLOAD_ERRORS = {
     **DATASET_ERRORS,
-    413: {"model": ErrorResponse, "description": "The file is larger than the upload limit"},
-    415: {"model": ErrorResponse, "description": "Only .csv and .xlsx files are accepted"},
+    413: {
+        "model": ErrorResponse,
+        "description": "The file is larger than the upload limit, or the data file in a zip is "
+        "larger than the dataset engine reads (DATASET_TOO_LARGE)",
+    },
+    415: {
+        "model": ErrorResponse,
+        "description": "Only .csv, .tsv, .xlsx, .sav, .zsav, .dta and .zip files are accepted",
+    },
     422: {
         "model": ErrorResponse,
         "description": "The file is not a usable dataset (INVALID_DATASET), or its type is "
@@ -204,8 +211,11 @@ async def list_datasets(
     status_code=201,
     summary="Upload a new dataset",
     description=(
-        "Send a multipart form with `name`, optional `description`, and a UTF-8 `.csv` file or an "
-        "Excel `.xlsx` workbook, whose first sheet is stored as CSV. "
+        "Send a multipart form with `name`, optional `description`, and one file: a UTF-8 `.csv` "
+        "(comma-separated) or `.tsv` (tab-separated) file, an Excel `.xlsx` workbook (its first "
+        "sheet is stored as CSV), an SPSS `.sav` or `.zsav` file, a Stata `.dta` file, or a `.zip` "
+        "holding one such data file (`.csv`, `.tsv`, `.sav`, `.zsav` or `.dta`; the largest one is "
+        "the data) and optional codebook tables. "
         "The file becomes version 1. Project Manager or Researcher only. The file type must be "
         "in the project's `data.types` (`CSV`, `Excel`)." + SAME_NAME_DESCRIPTION
     ),
@@ -474,7 +484,8 @@ async def list_dataset_versions(
     status_code=201,
     summary="Upload a new version of a dataset",
     description=(
-        "A `.csv` file or an `.xlsx` workbook, as for a new dataset, within the project's "
+        "A `.csv`, `.tsv`, `.xlsx`, `.sav`, `.zsav`, `.dta` or `.zip` file, as for a new dataset, "
+        "within the project's "
         "`data.types`. Earlier versions stay as they are. Project Manager or Researcher only."
     ),
     responses=UPLOAD_ERRORS,

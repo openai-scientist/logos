@@ -1,8 +1,9 @@
 """The hypothesis model client: an async adapter over the shared ``logos_engine.OpenAIClient``.
 
 The shared client owns the wire format (it also parses a provider that streams anyway), the
-retries and the error types. This adapter adds what the stage needs: the system prompt, JSON mode,
-thinking-tag stripping and the ``ChatMessage`` shape. A provider outage (``ProviderUnavailable``)
+retries, the usage policy (it charges the run's meter) and the error types. This adapter adds what
+the stage needs: the system prompt, JSON mode, thinking-tag stripping and the ``ChatMessage``
+shape. A provider outage (``ProviderUnavailable``)
 is not turned into an ``LLMError``: it propagates, and the runner pauses the run.
 """
 
@@ -19,6 +20,7 @@ from logos_engine import (
     ProviderMalformed,
     ProviderRejected,
     Reply,
+    UsageMeter,
 )
 
 from logos_hypothesis.llm.models import ChatMessage, LLMConfigError, LLMResponse, LLMResponseError
@@ -53,6 +55,8 @@ class OpenAICompatibleLLM:
         *,
         strip_thinking: bool = True,
         transport: httpx.BaseTransport | None = None,
+        usage: UsageMeter | None = None,
+        role: str = "stage",
     ) -> None:
         if not cfg.model:
             raise LLMConfigError("llm.model is required")
@@ -62,7 +66,7 @@ class OpenAICompatibleLLM:
             raise LLMConfigError("missing API key for the openai_compatible provider")
         self.cfg = cfg
         self.strip_thinking = strip_thinking
-        self._client = OpenAIClient(cfg, api_key, transport=transport)
+        self._client = OpenAIClient(cfg, api_key, role=role, transport=transport, usage=usage)
 
     @property
     def model(self) -> str:
@@ -128,6 +132,6 @@ class OpenAICompatibleLLM:
         *,
         tool_choice: str | dict | None = "auto",
     ) -> Reply:
-        """``logos_engine.ToolCallingLLM``; the agent loop runs it in a thread and charges
-        ``Reply.usage`` itself, so nothing is metered here. Provider errors propagate."""
+        """``logos_engine.ToolCallingLLM``; the agent loop runs it in a thread and charges the
+        final reply itself (the client still charges failed attempts). Provider errors propagate."""
         return self._client.complete(messages, tools, tool_choice=tool_choice, metered=False)

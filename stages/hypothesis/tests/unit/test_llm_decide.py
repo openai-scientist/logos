@@ -25,9 +25,10 @@ class Ctx:
             "logos_engine.llm.httpx.Client",
             lambda **kwargs: real_client(**{**kwargs, "transport": transport}),
         )
+        monkeypatch.setattr("logos_engine.llm.time.sleep", lambda _s: None)  # the engine backoff
         self.budget = TokenBudget(1_000_000, name="stage")
         self.usage = UsageMeter(budget=self.budget)
-        self.settings = HypothesisSettings(llm_max_retries=2, llm_retry_base_delay_sec=0)
+        self.settings = HypothesisSettings()
         self._client = None
 
     def llm_tools(self, role):

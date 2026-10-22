@@ -164,6 +164,43 @@ def test_pii_variable_lists_no_value_and_no_text_extreme(settings):
     assert v.summary.n_valid == 40 and v.summary.n_distinct == 4
 
 
+def test_a_numeric_pii_column_keeps_no_statistic_and_no_digit_in_the_card(settings):
+    from logos_dataset.card import build_card, render_markdown
+
+    phones = [5_551_230_000 + 37 * i for i in range(40)]
+    frame = pd.DataFrame({"phone": phones, "age": list(range(20, 60))})
+    loaded = Loaded(frame=frame, source=_source())
+    variables = profile(frame, loaded, settings)
+    v = variables[0]
+    assert "possible_pii" in v.flags and v.values == []
+    assert (v.summary.min, v.summary.max, v.summary.mean, v.summary.median) == (None,) * 4
+    assert (v.summary.p25, v.summary.p75, v.summary.sd) == (None,) * 3
+    assert v.summary.n_valid == 40 and v.summary.n_missing == 0
+    card = build_card(loaded, variables, settings, {}, [])
+    for text in (card.model_dump_json(), render_markdown(card)):
+        for phone in phones:
+            assert str(phone)[:7] not in text  # no run of the source digits
+        assert "age" in text
+
+
+@pytest.mark.parametrize(
+    ("name", "identifier"),
+    [
+        ("AmountPaid", False),
+        ("valid", False),
+        ("Android", False),
+        ("ResponseId", True),
+        ("user_id", True),
+        ("ID", True),
+        ("id", True),
+    ],
+)
+def test_an_identifier_name_is_a_whole_token(settings, name, identifier):
+    frame = pd.DataFrame({name: [f"r{i}" for i in range(30)]})
+    v = _profile_one(frame, settings)
+    assert (v.kind == "identifier") is identifier
+
+
 def _source():
     from logos_contract.artifacts import DataSource
 

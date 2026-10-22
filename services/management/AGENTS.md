@@ -64,7 +64,7 @@ Rules:
 
 The Platform owns the HTTP contract between itself and the research engines.
 
-- Wire models, routes and artifact schema ids live in `packages/contract` (`logos_contract`). `management.research.contracts` only re-exports them.
+- Wire models, routes and artifact schema ids live in `packages/contract` (`logos_contract`). Management imports them straight from `logos_contract`; it keeps no copy and no re-export module.
 - After any change to them, run `uv run python scripts/export_contract.py` and keep the result in `docs/contract/`. From the repo root, run `task verify:contract`.
 - `tests/unit/research/contracts/test_export_is_current.py` fails when `docs/contract/` is stale.
 - An additive change raises the minor `contract_version`. A breaking change needs the user's decision first.

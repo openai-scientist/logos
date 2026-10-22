@@ -23,6 +23,8 @@ from .spec import SpecError
 if TYPE_CHECKING:
     from logos_contract import ModelConfig
 
+    from .context import UsageMeter
+
 
 class LLMConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -33,15 +35,25 @@ class LLMConfig(BaseModel):
     max_retries: int = Field(default=4, ge=0)
     retry_base_delay: float = Field(default=2.0, ge=0)
     retry_budget_sec: float = Field(default=60.0, ge=0)
-    temperature: float = 0.2
+    #: None: no ``temperature`` is sent (gpt-5 and o-series reject any value but 1).
+    temperature: float | None = None
     max_tokens: int = Field(default=4096, gt=0)
+    #: One deadline for a call: its requests and its waits. None: ``retry_budget_sec`` plus one
+    #: ``timeout_sec``.
+    deadline_sec: float | None = Field(default=None, gt=0)
+
+    @property
+    def call_deadline(self) -> float:
+        if self.deadline_sec is not None:
+            return self.deadline_sec
+        return self.retry_budget_sec + self.timeout_sec
 
 
 class ConfigError(ValueError):
     pass
 
 
-_MODEL_OVERRIDES = ("timeout_sec", "max_retries", "temperature", "max_tokens")
+_MODEL_OVERRIDES = ("timeout_sec", "max_retries", "temperature", "max_tokens", "deadline_sec")
 
 
 def llm_config_from(model: ModelConfig, base: LLMConfig) -> LLMConfig:
@@ -76,6 +88,33 @@ _BACKOFF = (1.0, 2.5, 7.5, 15.0)
 _RETRY_AFTER_CAP = 30.0
 _TRANSIENT_400 = ("rate limit", "ratelimit", "overloaded", "temporarily", "capacity", "throttl")
 _UNKNOWN_USAGE_CODES = (408, 504, 524)  # the provider may have billed the completion
+
+
+def _known(tokens: object) -> bool:
+    return isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0
+
+
+def settle_attempts(attempts: list[dict], max_tokens: int) -> None:
+    """The one usage policy: set ``tokens`` and ``usage_bound`` on every attempt of a call.
+
+    Input and output the provider reported count as they are (cached input is part of input) and
+    have no bound. An attempt without a report (timeout, connection error, 408, 504, 524, a 2xx
+    without usage) is bounded over rather than under: ``"ceiling"`` when the last attempt is a
+    success that reported its input (that input plus ``max_tokens``), else ``"max_tokens"``. A 4xx
+    rejection reports zero and counts zero.
+    """
+    final = attempts[-1] if attempts else {}
+    ceiling = None
+    if final.get("status") == "success" and _known(final.get("tokens_in")):
+        ceiling = final["tokens_in"] + max_tokens
+    for attempt in attempts:
+        if _known(attempt.get("tokens_in")) and _known(attempt.get("tokens_out")):
+            attempt["tokens"] = attempt["tokens_in"] + attempt["tokens_out"]
+            attempt["usage_bound"] = None
+        elif ceiling is not None:
+            attempt["tokens"], attempt["usage_bound"] = ceiling, "ceiling"
+        else:
+            attempt["tokens"], attempt["usage_bound"] = max_tokens, "max_tokens"
 
 
 def _is_transient(code: int, text: str) -> bool:
@@ -140,15 +179,46 @@ _NO_TEMPERATURE_MODELS = ("o1", "o3", "o4-mini")
 REASONING_MIN_TOKENS = 32768
 
 
-def sampling(model: str, temperature: float, max_tokens: int) -> dict[str, Any]:
-    """The temperature and token-limit fields the model accepts (a ``provider/`` prefix ignored)."""
+def request_max_tokens(model: str, max_tokens: int) -> int:
+    """The reply limit a request to ``model`` really sends (reasoning models get room to think)."""
+    name = model.rsplit("/", 1)[-1].lower()
+    if name.startswith(_REASONING_MODELS):
+        return max(max_tokens, REASONING_MIN_TOKENS)
+    return max_tokens
+
+
+def sampling(model: str, temperature: float | None, max_tokens: int) -> dict[str, Any]:
+    """The temperature and token-limit fields the model accepts (a ``provider/`` prefix ignored).
+    ``temperature`` None sends none: the provider's own default applies."""
     name = model.rsplit("/", 1)[-1].lower()
     if not name.startswith(_REASONING_MODELS):
-        return {"temperature": temperature, "max_tokens": max_tokens}
-    fields: dict[str, Any] = {"max_completion_tokens": max(max_tokens, REASONING_MIN_TOKENS)}
-    if not name.startswith(_NO_TEMPERATURE_MODELS):
+        fields: dict[str, Any] = {"max_tokens": max_tokens}
+    else:
+        fields = {"max_completion_tokens": request_max_tokens(model, max_tokens)}
+        if name.startswith(_NO_TEMPERATURE_MODELS):
+            return fields
+    if temperature is not None:
         fields["temperature"] = temperature
     return fields
+
+
+def _count(value: object) -> int | None:
+    return value if _known(value) else None  # type: ignore[return-value]  # _known checks int
+
+
+def _usage_of(raw: object) -> Usage | None:
+    """The usage block of a reply, read leniently: ``prompt_tokens``/``completion_tokens`` or
+    ``input_tokens``/``output_tokens``. A missing, null or malformed count makes the whole usage
+    unknown (None), which the usage policy charges at the ceiling."""
+    if not isinstance(raw, dict):
+        return None
+    tokens_in = _count(raw.get("prompt_tokens", raw.get("input_tokens")))
+    tokens_out = _count(raw.get("completion_tokens", raw.get("output_tokens")))
+    if tokens_in is None or tokens_out is None:
+        return None
+    details = raw.get("prompt_tokens_details") or raw.get("input_tokens_details")
+    cached = _count(details.get("cached_tokens")) if isinstance(details, dict) else None
+    return Usage(input_tokens=tokens_in, output_tokens=tokens_out, cached_tokens=cached)
 
 
 def reply_from_body(body: dict) -> Reply:
@@ -158,14 +228,9 @@ def reply_from_body(body: dict) -> Reply:
         ToolCall(id=t["id"], name=t["function"]["name"], arguments=t["function"]["arguments"])
         for t in message.get("tool_calls") or []
     )
-    usage = None
-    if isinstance(body.get("usage"), dict):
-        usage = Usage(
-            input_tokens=int(body["usage"]["prompt_tokens"]),
-            output_tokens=int(body["usage"]["completion_tokens"]),
-            cached_tokens=(body["usage"].get("prompt_tokens_details") or {}).get("cached_tokens"),
-        )
-    return Reply(content=message.get("content") or "", tool_calls=calls, usage=usage)
+    return Reply(
+        content=message.get("content") or "", tool_calls=calls, usage=_usage_of(body.get("usage"))
+    )
 
 
 class OpenAIClient:
@@ -178,13 +243,17 @@ class OpenAIClient:
         on_call: Callable[[dict], None] | None = None,
         transport: httpx.BaseTransport | None = None,
         recorder: Callable[[dict], None] | None = None,
+        usage: UsageMeter | None = None,
     ):
+        """``usage``: the run's meter. The client charges what it reports (see ``complete``)."""
         self.cfg = cfg
+        self.usage = usage
         self.role = role
         self.on_call = on_call
         self.recorder = recorder
         self.last_attempts: list[dict] = []
         self.max_attempts = cfg.max_retries + 1
+        self.checkpoint: Callable[[], None] | None = None
         self._http = httpx.Client(
             timeout=cfg.timeout_sec,
             transport=transport,
@@ -193,6 +262,15 @@ class OpenAIClient:
 
     def close(self) -> None:
         self._http.close()
+
+    def bind_checkpoint(self, checkpoint: Callable[[], None]) -> None:
+        """``checkpoint`` runs between the tries of a call; it raises when the run must stop."""
+        self.checkpoint = checkpoint
+
+    @property
+    def reply_cap(self) -> int:
+        """The reply limit a call sends when it does not override ``max_tokens``."""
+        return request_max_tokens(self.cfg.model, self.cfg.max_tokens)
 
     def _report(self, started: float, outcome: str, tokens_in, tokens_out, cached=None) -> None:
         """Usage and timing only: never the key, messages or content."""
@@ -243,7 +321,10 @@ class OpenAIClient:
         max_tokens: int | None = None,
         temperature: float | None = None,
     ) -> Reply:
-        """``metered=False``: the caller charges the reply's usage (the agent loop does).
+        """With a ``usage`` meter the client charges the call (``settle_attempts`` is the policy):
+        reported usage, and for attempts without a report the bound, with a ``usage.assumed``
+        activity. ``metered=False``: the caller charges the final reply (the agent loop does);
+        the failed attempts are still charged here.
         ``response_format``, ``max_tokens`` and ``temperature`` override the config for one call."""
         check_tools(tools)
         self.last_attempts = []
@@ -252,10 +333,13 @@ class OpenAIClient:
             "messages": messages,
             "stream": False,  # some providers stream unless told not to
         }
+        request_max = request_max_tokens(
+            self.cfg.model, self.cfg.max_tokens if max_tokens is None else max_tokens
+        )
         request |= sampling(
             self.cfg.model,
             self.cfg.temperature if temperature is None else temperature,
-            self.cfg.max_tokens if max_tokens is None else max_tokens,
+            request_max,
         )
         if response_format is not None:
             request["response_format"] = response_format
@@ -270,52 +354,84 @@ class OpenAIClient:
         }
         url = self.cfg.base_url.rstrip("/") + "/chat/completions"
         slept = 0.0
+        began = time.monotonic()
+        deadline = self.cfg.call_deadline
+        failure: Exception = RuntimeError("no attempt made")
 
         def note(status, body) -> None:
             if self.recorder is not None and record:
                 self.recorder({"request": recorded, "status": status, "response": body})
 
-        for attempt in range(self.max_attempts):
-            started = time.monotonic()
-            response: httpx.Response | None = None
-            try:
-                response = self._http.post(url, json=request)
-                code = response.status_code
-                text = response.text
-            except httpx.RequestError as exc:
-                # A timeout or dropped connection may hide processed work: usage is unknown.
-                timed_out = isinstance(exc, httpx.TimeoutException)
-                self._report(started, "timeout" if timed_out else "error", None, None)
-                self._attempt("error", (None, None, None), None, type(exc).__name__)
-                note(None, None)
-                failure: Exception = exc
-                code = None
-            else:
-                if code < 400:
-                    return self._success(response, started, metered, note)
-                # Any other error response did no work: zero, so an outage of retried 503s does
-                # not use up the review's token cap.
-                usage = None if code in _UNKNOWN_USAGE_CODES else 0
-                self._report(started, "timeout" if code == 408 else "error", usage, usage)
-                self._attempt("error", (usage, usage, usage), code, "HTTPStatusError")
+        try:
+            for attempt in range(self.max_attempts):
+                if self.checkpoint is not None:
+                    self.checkpoint()
+                started = time.monotonic()
+                left = deadline - (started - began)
+                if attempt and left <= 0:
+                    raise ProviderUnavailable(
+                        f"model call outlasted its deadline ({deadline:g}s): {failure}"
+                    ) from failure
+                response: httpx.Response | None = None
                 try:
-                    note(code, response.json())
-                except ValueError:
-                    note(code, text)
-                if not _is_transient(code, text):
-                    raise ProviderRejected(f"model request rejected: HTTP {code} {text[:200]}")
-                failure = RuntimeError(f"HTTP {code}")
-            if attempt == self.max_attempts - 1:
-                raise ProviderUnavailable(f"model request failed: {failure}") from failure
-            delay = self._delay(attempt, response)
-            if slept + delay > self.cfg.retry_budget_sec:
-                raise ProviderUnavailable(
-                    f"model outage outlasted the retry budget ({self.cfg.retry_budget_sec}s): "
-                    f"{failure}"
-                ) from failure
-            time.sleep(delay)
-            slept += delay
-        raise ProviderUnavailable("model retry budget exhausted")  # max_attempts >= 1
+                    response = self._http.post(
+                        url, json=request, timeout=min(self.cfg.timeout_sec, left)
+                    )
+                    code = response.status_code
+                    text = response.text
+                except httpx.RequestError as exc:
+                    # A timeout or dropped connection may hide processed work: usage is unknown.
+                    timed_out = isinstance(exc, httpx.TimeoutException)
+                    self._report(started, "timeout" if timed_out else "error", None, None)
+                    self._attempt("error", (None, None, None), None, type(exc).__name__)
+                    note(None, None)
+                    failure = exc
+                    code = None
+                else:
+                    if code < 400:
+                        return self._success(response, started, metered, note)
+                    # Any other error response did no work: zero, so an outage of retried 503s does
+                    # not use up the review's token cap.
+                    usage = None if code in _UNKNOWN_USAGE_CODES else 0
+                    self._report(started, "timeout" if code == 408 else "error", usage, usage)
+                    self._attempt("error", (usage, usage, usage), code, "HTTPStatusError")
+                    try:
+                        note(code, response.json())
+                    except ValueError:
+                        note(code, text)
+                    if not _is_transient(code, text):
+                        raise ProviderRejected(f"model request rejected: HTTP {code} {text[:200]}")
+                    failure = RuntimeError(f"HTTP {code}")
+                if attempt == self.max_attempts - 1:
+                    raise ProviderUnavailable(f"model request failed: {failure}") from failure
+                delay = self._delay(attempt, response)
+                if time.monotonic() - began + delay >= deadline:
+                    raise ProviderUnavailable(
+                        f"model call outlasted its deadline ({deadline:g}s): {failure}"
+                    ) from failure
+                if slept + delay > self.cfg.retry_budget_sec:
+                    raise ProviderUnavailable(
+                        f"model outage outlasted the retry budget ({self.cfg.retry_budget_sec}s): "
+                        f"{failure}"
+                    ) from failure
+                time.sleep(delay)
+                slept += delay
+            raise ProviderUnavailable("model retry budget exhausted")  # max_attempts >= 1
+        finally:
+            self._settle(metered, request_max)
+
+    def _settle(self, metered: bool, max_tokens: int) -> None:
+        """Charge the call to the usage meter once it is over (success, failure or pause)."""
+        settle_attempts(self.last_attempts, max_tokens)
+        if self.usage is None:
+            return
+        last = len(self.last_attempts) - 1
+        for index, attempt in enumerate(self.last_attempts):
+            if attempt["usage_bound"] is None:
+                continue  # reported usage was charged when it arrived; a 4xx counts zero
+            if index == last and attempt["status"] == "success" and not metered:
+                continue  # the caller charges the final reply
+            self.usage.assume(self.role, attempt["tokens"], attempt["usage_bound"])
 
     def _success(self, response: httpx.Response, started: float, metered: bool, note) -> Reply:
         sse = "text/event-stream" in response.headers.get("content-type", "")
@@ -330,6 +446,10 @@ class OpenAIClient:
         note(response.status_code, body)
         usage = reply.usage
         if metered:
+            if self.usage is not None and usage is not None:
+                self.usage.add(
+                    self.role, usage.input_tokens, usage.output_tokens, usage.cached_tokens or 0
+                )
             self._report(
                 started,
                 "ok",
@@ -337,13 +457,12 @@ class OpenAIClient:
                 usage and usage.output_tokens,
                 usage and usage.cached_tokens,
             )
-        details = (body.get("usage") or {}).get("prompt_tokens_details") or {}
         self._attempt(
             "success",
             (
                 usage and usage.input_tokens,
                 usage and usage.output_tokens,
-                details.get("cached_tokens"),
+                usage and usage.cached_tokens,
             ),
             response.status_code,
             content=reply.content or None,

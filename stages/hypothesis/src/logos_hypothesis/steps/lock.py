@@ -18,6 +18,26 @@ from logos_hypothesis.workspace import Workspace
 DECISION = "decision.json"  # written by the hypotheses gate when the researcher approves
 
 
+def apply_decision(
+    ws: Workspace, doc: dict[str, Any], decision: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """The set after the researcher's decision at the final gate, and the problems it raised.
+
+    ``doc`` itself comes back when the decision changes nothing. A later revision run uses this
+    too, so the set it starts from is exactly the one lock published."""
+    if not (decision.get("dropped") or decision.get("kept")):
+        return doc, []
+    return gates.review_hypotheses(
+        doc,
+        ws.art.read_json(7, "synthesis.json"),
+        load_cards(ws.stage_context(Step.ARGUMENT_MAP)),
+        dropped=tuple(decision.get("dropped") or ()),
+        kept=tuple(decision.get("kept") or ()),
+        note=str(decision.get("note") or ""),
+        dataset=ws.job.dataset,
+    )
+
+
 async def run(ctx: RunContext, kit: Kit) -> StepResult:
     with Workspace(ctx, kit, LOCK, upstream(LOCK)) as ws:
         art = ws.art
@@ -28,21 +48,12 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         if ctx.exists(VERIFY, DECISION):
             decision = ctx.read_json(VERIFY, DECISION)
         gaps: list[str] = []
-        if decision.get("dropped") or decision.get("kept"):
-            final, problems = gates.review_hypotheses(
-                doc,
-                art.read_json(7, "synthesis.json"),
-                cards,
-                dropped=tuple(decision.get("dropped") or ()),
-                kept=tuple(decision.get("kept") or ()),
-                note=str(decision.get("note") or ""),
-                dataset=ws.job.dataset,
-            )
-            gaps += problems
-            if final is not doc:
-                doc = final
-                gates.write_hypotheses(art, doc)
-                _follow(ws, sctx, doc, gaps)
+        final, problems = apply_decision(ws, doc, decision)
+        gaps += problems
+        if final is not doc:
+            doc = final
+            gates.write_hypotheses(art, doc)
+            _follow(ws, sctx, doc, gaps)
         hypotheses = doc["hypotheses"]
         published = documents.hypotheses_document(doc, art.read_json(8, "review.json"), cards)
         evidence = documents.evidence_document(hypotheses, cards)

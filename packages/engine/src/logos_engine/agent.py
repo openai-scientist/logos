@@ -16,7 +16,7 @@ import contextvars
 import inspect
 import json
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
@@ -130,6 +130,17 @@ class Trace:
 
     def _observe(self, key: str, values: Iterable[str]) -> None:
         self._seen.setdefault(key, set()).update(str(v) for v in values)
+
+    def dump(self) -> dict[str, Any]:
+        """The trace as JSON-able data (saved with an agent's state)."""
+        return {
+            "calls": [asdict(c) for c in self.calls],
+            "seen": {k: sorted(v) for k, v in self._seen.items()},
+        }
+
+    def restore(self, data: dict[str, Any]) -> None:
+        self.calls = [Call(**c) for c in data["calls"]]
+        self._seen = {k: set(v) for k, v in data["seen"].items()}
 
 
 _current: contextvars.ContextVar[Trace | None] = contextvars.ContextVar("agent_trace", default=None)
@@ -343,7 +354,11 @@ async def _finish[T: BaseModel](
 
 
 def _cap(llm: Any) -> int:
-    cap = getattr(getattr(llm, "cfg", None), "max_tokens", None)
+    """The reply limit a call sends: what the client says it sends (``reply_cap``), else its
+    configured ``max_tokens``."""
+    cap = getattr(llm, "reply_cap", None)
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
+        cap = getattr(getattr(llm, "cfg", None), "max_tokens", None)
     if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
         cap = getattr(llm, "max_tokens", None)
     if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
@@ -416,7 +431,10 @@ async def run_agent[T: BaseModel](
     projection and the stop use its ``remaining``, and every call charges it and its ancestors.
     A caller that resumes a task creates it with the tokens the task spent before
     (``parent.child(name, cap, used=...)``). Without one the agent gets a child of ``ctx.budget``
-    capped at ``limits.max_tokens``. After ``max_rejections`` rejected finish calls the loop
+    capped at ``limits.max_tokens``; a resumed agent gets that child with the tokens it spent
+    before the pause. ``limits.max_turns`` counts the turns of this call: a caller that resumes
+    a task lowers it by the turns the task used (the saved turn count only numbers the turns).
+    After ``max_rejections`` rejected finish calls the loop
     stops with ``stopped="rejected"``.
 
     ``ask_user`` adds the tool that asks the researcher (``ctx.ask``). Just before each ask the
@@ -450,7 +468,6 @@ async def run_agent[T: BaseModel](
             "content": task if isinstance(task, str) else json.dumps(task, ensure_ascii=False),
         },
     ]
-    budget = budget if budget is not None else ctx.budget.child(name, limits.max_tokens)
     tokens = 0  # charged by this call
     rejections = 0
     turns = 0
@@ -463,16 +480,27 @@ async def run_agent[T: BaseModel](
     memo = rules.CallMemo()
     resume: tuple[Reply, int] | None = None
     saved = ctx.load_agent_state(name) if ask_user else None
+    spent = 0  # tokens a resumed agent spent before the pause
     if saved is not None:
         messages, turns, tokens = saved["messages"], saved["turns"], saved["tokens"]
         resume = (_replay(messages), saved["pending"])
+        spent = saved.get("budget_used", 0)
+        rejections = saved.get("rejections", 0)
+        ctx.asks_used = saved.get("asked", 0)
+        trace.restore(saved.get("trace") or {"calls": [], "seen": {}})
+        memo.restore(saved.get("memo") or {})
+    # a caller that passes a budget owns what a resumed task spent (see above)
+    if budget is None:
+        budget = ctx.budget.child(name, limits.max_tokens, used=spent)
+    # the caller owns the turns a task used before a pause: ``max_turns`` counts from here
+    last_turn = turns + limits.max_turns
     keep_state = False
 
     try:
         while True:
             ctx.checkpoint()
             if resume is None:
-                if turns >= limits.max_turns:
+                if turns >= last_turn:
                     stopped = "turns"
                     problems = problems or [f"no accepted answer within {limits.max_turns} turns"]
                     break
@@ -484,7 +512,7 @@ async def run_agent[T: BaseModel](
                     reply_cap=cap,
                     budget=budget.remaining,
                     turn=turns,
-                    max_turns=limits.max_turns,
+                    max_turns=last_turn,
                 ):
                     messages.append(rules.final_notice(finish_name))
                     send = finish_tool
@@ -559,6 +587,11 @@ async def run_agent[T: BaseModel](
                                 "turns": turns,
                                 "tokens": tokens,
                                 "pending": index,
+                                "asked": ctx.asks_used,
+                                "budget_used": budget.used,
+                                "rejections": rejections,
+                                "trace": trace.dump(),
+                                "memo": memo.dump(),
                             },
                         )
                     try:
@@ -575,9 +608,10 @@ async def run_agent[T: BaseModel](
                                 result = memo.pointer(earlier)
                             else:
                                 result = await _run_tool(ctx, tool, args)
+                                failed = isinstance(result, dict) and "error" in result
                                 if tool.mutates:
                                     memo = rules.CallMemo()
-                                elif tool.memo:
+                                elif tool.memo and not failed:  # a retry of a failure runs again
                                     memo.add(call.name, args, turns)
                         else:
                             result, ok = {"error": f"unknown tool {call.name!r}"}, False
@@ -626,14 +660,16 @@ async def run_agent[T: BaseModel](
         keep_state = True  # a pause or an outage: the rerun continues from the saved messages
         raise
     finally:
-        if ask_user and not keep_state:
-            ctx.clear_agent_state(name)
         _current.reset(context_token)
         ctx.emit(
             f"{key}.agent.done",
             {"agent": name, "stopped": stopped, "turns": turns, "tokens": tokens},
             summary=f"{name}: {stopped} after {turns} turns",
         )
+        # after the emit: a pause raised there must not lose an accepted finish (the rerun
+        # continues from the saved state instead of starting over)
+        if ask_user and not keep_state:
+            ctx.clear_agent_state(name)
 
 
 def run_agent_blocking(ctx: RunContext, *args: Any, **kwargs: Any) -> AgentResult[Any]:

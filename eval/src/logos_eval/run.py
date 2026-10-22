@@ -28,8 +28,8 @@ from logos_hypothesis.literature.models import Paper, SearchReport
 from logos_hypothesis.literature.novelty import Judge, check_novelty, extract_keywords
 from logos_hypothesis.literature.search import build_literature
 from logos_hypothesis.llm.factory import build_llm, client_factory
-from logos_hypothesis.llm.metered import MeteredLLM
 from logos_hypothesis.llm.models import ChatMessage
+from logos_hypothesis.llm.openai_compatible import OpenAICompatibleLLM
 from logos_hypothesis.llm.parsing import extract_json_object
 from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.prompts.loader import PromptLoader
@@ -262,7 +262,11 @@ class _AgentHost:
 
 
 def _probe_context(
-    case: Case, settings: HypothesisSettings, llm: MeteredLLM, usage: UsageMeter, literature: Any
+    case: Case,
+    settings: HypothesisSettings,
+    llm: OpenAICompatibleLLM,
+    usage: UsageMeter,
+    literature: Any,
 ) -> StageContext:
     """A stage context that carries what ``novelty_probe`` reads: the agent runner, the
     literature, the prompts and the settings."""
@@ -306,10 +310,11 @@ async def run_novelty(case: Case, env: RunEnv, plan: Plan) -> dict[str, Any]:
     """Search for the case's claim without the date filter and ask the stage model whether the
     target paper tests it."""
     usage = UsageMeter()
-    llm = MeteredLLM(
-        build_llm(model=env.stage.model, base_url=env.stage.base_url, api_key=env.stage.api_key),
-        usage,
-        "stage",
+    llm = build_llm(
+        model=env.stage.model,
+        base_url=env.stage.base_url,
+        api_key=env.stage.api_key,
+        usage=usage,
     )
     settings = HypothesisSettings(
         **{**plan.extra, "literature_cache": False, "literature_sources": list(plan.sources)}

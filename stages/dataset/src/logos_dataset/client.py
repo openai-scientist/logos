@@ -19,7 +19,8 @@ from logos_dataset.settings import DatasetSettings
 def make_client_factory():
     """The engine ``ClientFactory`` for the roles ``stage`` and ``review``.
 
-    Provider tokens go to the run's usage meter, which the runner turns into ``run.cost``.
+    The client charges the run's usage meter (reported tokens, and a bound for unreported ones),
+    which the runner turns into ``run.cost``.
     The retry delay is a run setting.
     """
 
@@ -39,12 +40,6 @@ def make_client_factory():
         except ConfigError as exc:
             raise StepError("VALIDATION_ERROR", str(exc)) from None
 
-        def on_call(call: dict) -> None:
-            tokens = (call.get("tokens_in"), call.get("tokens_out"))
-            if all(isinstance(n, int) and not isinstance(n, bool) for n in tokens):
-                cached = call.get("tokens_cached")
-                usage.add(role, *tokens, cached if isinstance(cached, int) else 0)
-
-        return OpenAIClient(cfg, key, role=role.value, on_call=on_call)
+        return OpenAIClient(cfg, key, role=role.value, usage=usage)
 
     return factory

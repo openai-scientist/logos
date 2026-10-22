@@ -94,6 +94,7 @@ def build_spec(runs_root: Path | None = None) -> EngineSpec:
         activity_types=[
             f"{ENGINE_KEY}.assumption",
             f"{ENGINE_KEY}.step_retry",
+            f"{ENGINE_KEY}.usage.assumed",
             f"{ENGINE_KEY}.ask_user",
             f"{ENGINE_KEY}.ask_user_answered",
         ],

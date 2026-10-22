@@ -147,3 +147,19 @@ def test_dataset_block_shows_decisions_and_blank_means() -> None:
     block = build_block(card, brief, ["tenure", "satisfaction"], 20_000)
     assert "Decisions:\n  Is a blank tenure zero years? -> Blank = 0 (researcher)" in block
     assert "; blank = 0]" in block
+
+
+def test_the_block_shows_missing_codes_and_the_split(tmp_path: Path) -> None:
+    card = card_dict()
+    card["variables"][3]["missing_values"] = ["99", "-1"]
+    card["split"] = {
+        "seed": 4242,
+        "exploration_fraction": 0.3,
+        "n_exploration": 60,
+        "n_confirmation": 140,
+    }
+    card_bytes = json.dumps(card).encode()
+    brief = json.dumps(brief_dict(card_bytes)).encode()
+    block = read_dataset(run_with(tmp_path, DatasetFiles(card_bytes, brief))).block  # type: ignore[union-attr]
+    assert "missing codes: 99, -1" in block
+    assert "seed 4242" in block and "exploration rows only before the plan is locked" in block

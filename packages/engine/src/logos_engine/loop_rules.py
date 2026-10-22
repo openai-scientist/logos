@@ -66,6 +66,12 @@ class CallMemo:
     def add(self, name: str, args: Any, turn: int) -> None:
         self._turns.setdefault(self._key(name, args), turn)
 
+    def dump(self) -> dict[str, int]:
+        return dict(self._turns)
+
+    def restore(self, data: dict[str, int]) -> None:
+        self._turns = dict(data)
+
     @staticmethod
     def pointer(turn: int) -> dict[str, str]:
         return {"repeated": f"same call as turn {turn}; its result is above"}

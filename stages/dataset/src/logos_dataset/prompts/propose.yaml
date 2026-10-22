@@ -26,6 +26,9 @@ system: |
   The user message may hold an exploration section: notes and tables from an exploratory analysis
   of a part of the rows. A finding there may motivate a question. It is not a result and it is not
   evidence; never state it as a finding in a question or a rationale.
+
+  The researcher notes may hold "Feedback from the research lead": notes and findings that the
+  lead sent back. Take this feedback into account when you write the questions.
 user: |
   Objective: {{objective}}
   Domains: {{domains}}

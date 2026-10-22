@@ -1,7 +1,5 @@
 """``ingest``: read the uploaded file into a table and the metadata the file holds."""
 
-from io import BytesIO
-
 from logos_contract import PLATFORM_DATASET
 from logos_engine import RunContext, StepError, StepResult
 
@@ -29,6 +27,13 @@ def run(ctx: RunContext) -> StepResult:
         loaded.source = loaded.source.model_copy(
             update={"dataset_version_id": info["dataset_version_id"]}
         )
-    buffer = BytesIO()
-    loaded.frame.to_parquet(buffer)
-    return StepResult(outputs={TABLE: buffer.getvalue(), INGEST: to_jsonable(loaded.to_report())})
+    try:
+        table = loaded.frame.to_parquet()  # bytes: one copy of the parquet, no buffer around it
+    except (ValueError, TypeError) as exc:  # pyarrow's ArrowInvalid and ArrowTypeError
+        text = " ".join(str(exc).split())[:200]
+        raise StepError(
+            "VALIDATION_ERROR",
+            f"The table in {loaded.source.filename} could not be stored: {text}. "
+            "Check that each column holds one kind of value.",
+        ) from None
+    return StepResult(outputs={TABLE: table, INGEST: to_jsonable(loaded.to_report())})

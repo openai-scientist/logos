@@ -41,13 +41,6 @@ class HypothesisSettings(BaseModel):
     #: Parallel LLM calls inside a step.
     concurrency: int = Field(4, ge=1)
 
-    # -- LLM transport
-    llm_timeout_sec: float = Field(120.0, ge=1.0)
-    llm_max_retries: int = Field(6, ge=1)
-    llm_retry_base_delay_sec: float = Field(5.0, ge=0.0)
-    llm_temperature: float = Field(0.4, ge=0.0)
-    llm_max_tokens: int = Field(4096, ge=1)
-
     # -- literature
     literature_sources: list[Literal["openalex", "semantic_scholar", "arxiv"]] = Field(
         default_factory=lambda: list(LITERATURE_SOURCES), min_length=1

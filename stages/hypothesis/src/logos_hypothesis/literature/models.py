@@ -63,6 +63,12 @@ def normalise_title(title: str) -> str:
     return re.sub(r"\s+", " ", folded).strip()
 
 
+def title_key(title: str) -> str:
+    """The one key that says two titles name the same work: the normalised title without spaces,
+    so "non-linear", "non linear" and "nonlinear" match. Dedup and the candidates check share it."""
+    return normalise_title(title).replace(" ", "")
+
+
 def make_paper_id(doi: str, arxiv_id: str, title: str) -> str:
     """Stable internal id: derived from DOI, else arXiv id, else normalised title."""
     if doi:

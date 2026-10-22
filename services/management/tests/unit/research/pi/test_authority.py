@@ -7,7 +7,6 @@ from management.research.pi.authority import (
     authority_for,
     engine_mode,
     escalation_stops,
-    review_gate_applies,
 )
 
 pytestmark = pytest.mark.unit
@@ -37,19 +36,6 @@ def test_matrix(kind, expected):
 def test_engine_mode_is_the_mode_of_the_run():
     modes = ["auto", "light"]
     assert [engine_mode(run(m)) for m in modes] == modes
-
-
-@pytest.mark.parametrize(
-    ("mode", "gate_kind", "owned"),
-    [
-        ("auto", "artifact_review", True),
-        ("light", "artifact_review", False),
-        ("auto", "question", False),
-        ("light", "question", False),
-    ],
-)
-def test_review_gate_rule_owns_only_review_gates_in_auto(mode, gate_kind, owned):
-    assert review_gate_applies(run(mode), gate_kind) is owned
 
 
 @pytest.mark.parametrize(

@@ -1,12 +1,17 @@
 """A researcher revision (``inputs.revision``) reopens the plan the prior run locked."""
 
+import asyncio
+import hashlib
 import json
+import threading
 
 import pytest
 from logos_contract import HYPOTHESIS_HYPOTHESES, REVISION_RESPONSE
+from logos_engine.testing.harness import keys
 
 from logos_experiment_design.engine import ENGINE_KEY
-from tests.integration.engine.conftest import hypotheses_document, workspace
+from logos_experiment_design.persistence.store import RunStore
+from tests.integration.engine.conftest import MAJOR, hypotheses_document, workspace
 
 pytestmark = pytest.mark.slow
 
@@ -116,6 +121,34 @@ async def test_a_tampered_locked_plan_fails_with_a_provenance_error(make):
     assert "locked" in failure["message"]
 
 
+async def test_a_revision_reopens_an_incomplete_locked_plan(make):
+    # Live run 2026-10-21: an incomplete plan is published with its open findings appended, so
+    # lock.json plan_sha256 (the published bytes) differs from the plan the review saw.
+    h = await make()
+    first, ref = await _first(h)
+    step = h.runs_root / first / "steps" / "06-lock"
+    published = (workspace(h, first) / "stage-07" / "exp_plan.md").read_bytes()
+    disclosed = published + b"\n## Open findings\n\n- MAJOR: left open\n"
+    for path in (workspace(h, first) / "stage-07" / "exp_plan.md", step / "exp_plan.md"):
+        path.write_bytes(disclosed)
+    lock = {
+        **_lock(h, first),
+        "plan_sha256": hashlib.sha256(disclosed).hexdigest(),
+        "reviewed_plan_sha256": hashlib.sha256(published).hexdigest(),
+        "review_complete": False,
+    }
+    (step / "lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    manifest = json.loads((step / "manifest.json").read_text(encoding="utf-8"))
+    for name in ("exp_plan.md", "lock.json"):
+        manifest["outputs"][name] = hashlib.sha256((step / name).read_bytes()).hexdigest()
+    (step / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    second = await _revise(h, first, ref)
+    ws = workspace(h, second)
+    # the reviser worked on the reviewed plan, not on the published copy with its disclosure
+    assert (ws / "attempts" / "1" / "stage-04" / "revised_plan.md").read_bytes() == published
+    assert {"R1", "R2"} <= set(_answered(ws))
+
+
 async def test_a_revision_that_reused_nothing_still_answers_each_finding(make):
     h = await make()
     first, ref = await _first(h)
@@ -127,3 +160,79 @@ async def test_a_revision_that_reused_nothing_still_answers_each_finding(make):
     assert {"R1", "R2"} <= set(_answered(ws))
     (request,) = [r for r in _events(ws, "researcher.response") if "R2" in r["text"]]
     assert request["action"] == "REQUEST_CHANGES" and request["revision"] == 1  # nothing archived
+
+
+def _final_check_always_has_a_major(role, body):
+    if role == "final_check":
+        body["findings"] = [MAJOR]
+    return body
+
+
+async def test_a_prior_run_that_used_every_refinement_still_revises_the_researcher_findings(make):
+    h = await make(_final_check_always_has_a_major)
+    first, ref = await _first(h)
+    assert json.loads((workspace(h, first) / "checkpoint.json").read_text())["refinements"] == 2
+    second = await _revise(h, first, ref)
+    ws = workspace(h, second)
+    assert not _events(ws, "workflow.stop")
+    assert {"R1", "R2"} <= set(_answered(ws))
+
+
+async def test_a_crash_between_the_archive_and_the_reopen_event_resumes_on_the_reviewed_plan(
+    make, monkeypatch
+):
+    h = await make()
+    first, ref = await _first(h)
+    locked = (workspace(h, first) / "stage-07" / "exp_plan.md").read_bytes()
+    hit, release = threading.Event(), threading.Event()
+    real = RunStore.event
+
+    def dying(self, kind, *args, **kwargs):
+        if kind == "revision.reopened" and not hit.is_set():
+            hit.set()  # the plan is archived; the process dies before the event is written
+            release.wait(10)
+            raise ConnectionError("process died")
+        return real(self, kind, *args, **kwargs)
+
+    monkeypatch.setattr(RunStore, "event", dying)
+    inputs = {
+        "artifacts": [ref],
+        "prior_engine_run_id": first,
+        "revision": True,
+        "feedback": [
+            {"source_stage_key": ENGINE_KEY, "note": "tighten the design", "findings": FINDINGS}
+        ],
+    }
+    second = await h.create("auto", stage_run_id="sr-2", stage_key=ENGINE_KEY, inputs=inputs)
+    async with asyncio.timeout(30):
+        while not hit.is_set():
+            await asyncio.sleep(0.01)
+    release.set()
+    await h.restart()
+    assert (await h.state(second))["phase"] == "paused"
+    assert (await h.resume(second, keys())).status_code == 200
+    await h.wait_phase(second, "published", timeout=60)
+    ws = workspace(h, second)
+    assert (ws / "attempts" / "1" / "stage-04" / "revised_plan.md").read_bytes() == locked
+    assert _events(ws, "revision.pending")[-1]["plan"] == locked.decode()
+    requests = [r for r in _events(ws, "researcher.response") if "R1" in r["text"]]
+    assert len(requests) == 1
+    assert sorted(_answered(ws)).count("R1") == 1 and {"R1", "R2"} <= set(_answered(ws))
+
+
+async def test_feedback_without_a_finding_or_a_note_revises_nothing(make):
+    h = await make()
+    first, ref = await _first(h)
+    locked = (workspace(h, first) / "stage-07" / "exp_plan.md").read_bytes()
+    inputs = {
+        "artifacts": [ref],
+        "prior_engine_run_id": first,
+        "revision": True,
+        "feedback": [{"source_stage_key": ENGINE_KEY, "note": " ", "findings": []}],
+    }
+    second = await h.create("auto", stage_run_id="sr-2", stage_key=ENGINE_KEY, inputs=inputs)
+    await h.wait_phase(second, "published", timeout=60)
+    ws = workspace(h, second)
+    assert _events(ws, "researcher.response") == _events(workspace(h, first), "researcher.response")
+    assert not _events(ws, "revision.reopened") and not (ws / "attempts").exists()
+    assert (ws / "stage-07" / "exp_plan.md").read_bytes() == locked

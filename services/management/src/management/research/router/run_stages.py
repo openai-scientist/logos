@@ -34,6 +34,7 @@ from management.research.reviews import normalize_comment, review_history
 from management.research.schemas.reviews import ReviewRoundItem
 from management.research.schemas.runs import RUN_ERRORS, CurrentStage
 from management.research.service import current_stage_item, get_run
+from management.research.stage_runs import previous_published_artifact
 
 router = APIRouter(prefix="/projects/{project_id}/runs/{run_id}/stages", tags=["run stages"])
 
@@ -150,12 +151,9 @@ async def list_stages(
     if iteration is not None:
         query = query.where(StageRun.iteration == iteration)
     stages = list(await db.scalars(query.order_by(StageRun.iteration, StageRun.created_at)))
-    prior_ids = {s.prior_stage_run_id for s in stages if s.prior_stage_run_id}
-    published = {}
-    if prior_ids:
-        priors = await db.scalars(select(StageRun).where(StageRun.id.in_(prior_ids)))
-        published = {p.id: (p.config_snapshot or {}).get("published_artifact_id") for p in priors}
-    return ok([stage_item(s, published.get(s.prior_stage_run_id)) for s in stages])
+    every = await db.scalars(select(StageRun).where(StageRun.research_run_id == run.id))
+    by_id = {s.id: s for s in every}
+    return ok([stage_item(s, previous_published_artifact(by_id, s)) for s in stages])
 
 
 @router.post(

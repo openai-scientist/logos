@@ -38,7 +38,7 @@ from pydantic import BaseModel, SecretStr
 
 from .budget import TokenBudget
 from .spec import OutputValue, SpecError
-from .store import Assumption, RunStore, encode, sha256, write_atomic
+from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
 
 
 class RunInterrupted(Exception):
@@ -126,6 +126,8 @@ class UsageMeter:
         self.budget = budget
         #: Called after every ``add`` (any thread); the runner reports usage to the Platform.
         self.on_add: Callable[[], None] | None = None
+        #: Called after ``assume`` with (role, tokens, bound); the run context records the activity.
+        self.on_assumed: Callable[[str, int, str], None] | None = None
 
     def add(
         self,
@@ -150,6 +152,13 @@ class UsageMeter:
             target.charge(tokens_in + tokens_out)
         if self.on_add is not None:
             self.on_add()
+
+    def assume(self, role: ModelRole | str, tokens: int, bound: str) -> None:
+        """Charge tokens the provider did not report (``bound``: how they were bounded)."""
+        name = ModelRole(role).value
+        self.add(name, tokens, 0)
+        if self.on_assumed is not None:
+            self.on_assumed(name, tokens, bound)
 
     def snapshot(self) -> dict[str, dict[str, int]]:
         with self._lock:
@@ -208,15 +217,13 @@ class InputFile:
     path: Path
 
 
-_RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-
-
 class PriorRun:
     """The prior run of a revision, read-only. A step output is readable only while that step is
     valid in the prior run (its outputs and upstream inputs still have their recorded hashes)."""
 
     def __init__(self, store: RunStore):
         self._store = store
+        self._valid_steps: dict[str, bool] = {}  # the prior run is finished: one check per step
 
     @property
     def engine_run_id(self) -> str:
@@ -237,7 +244,11 @@ class PriorRun:
         return json.loads(self.read_bytes(step_key, name))
 
     def _valid(self, step_key: str) -> bool:
-        return step_key in self._store.step_keys and self._store.valid(step_key) is not None
+        if step_key not in self._valid_steps:
+            self._valid_steps[step_key] = (
+                step_key in self._store.step_keys and self._store.valid(step_key) is not None
+            )
+        return self._valid_steps[step_key]
 
 
 @dataclass(frozen=True)
@@ -252,16 +263,8 @@ class Revision:
 
 
 def _open_prior(store: RunStore) -> PriorRun | None:
-    prior_id = store.request.inputs.prior_engine_run_id
-    if not prior_id or not _RUN_ID.match(prior_id) or prior_id == store.record.engine_run_id:
-        return None
-    path = store.path.parent / prior_id
-    if not (path / "run.json").is_file():
-        return None
-    try:
-        return PriorRun(RunStore(path, store.step_keys))
-    except (OSError, ValueError):
-        return None
+    prior = open_prior(store)
+    return PriorRun(prior) if prior is not None else None
 
 
 def _revision_of(store: RunStore, request: RunCreateRequest) -> Revision | None:
@@ -346,6 +349,7 @@ class RunContext:
         self._deps: dict[str, str] = {}
         self.request = request
         self.usage = usage
+        usage.on_assumed = self._usage_assumed
         self.budget = budget  # the stage root: tasks and agents take children
         self.settings = settings  # the engine's settings model, merged with EngineBaseSettings
         self.limits = limits
@@ -417,6 +421,9 @@ class RunContext:
         if role not in self._clients:
             config = getattr(self._secrets.models, role.value)
             client = self._factory(role, config, self.usage, self.settings)
+            bind = getattr(client, "bind_checkpoint", None)
+            if callable(bind):
+                bind(self.checkpoint)  # a pause stops a call between its tries
             self._clients[role] = BudgetGuard(client, self.budget)
         return self._clients[role]
 
@@ -510,6 +517,14 @@ class RunContext:
             raise ValueError(f"activity type must start with {self._engine_key + '.'!r}")
         self.checkpoint()
         self._record_activity(activity_type, payload, summary)
+
+    def _usage_assumed(self, role: str, tokens: int, bound: str) -> None:
+        """Tell the researcher that unreported usage was charged (from any client thread)."""
+        self._record_activity(
+            f"{self._engine_key}.usage.assumed",
+            {"role": role, "tokens": tokens, "bound": bound},
+            f"The provider reported no usage; {tokens} tokens were charged ({bound}).",
+        )
 
     def _record_activity(
         self, activity_type: str, payload: dict[str, Any], summary: str | None
@@ -744,6 +759,16 @@ class RunContext:
     def _agent_state_path(self, agent: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent)
         return self._store.step_dir(self.step_key) / f"agent-{safe}.json"
+
+    @property
+    def asks_used(self) -> int:
+        """Asks made in this step. A resumed agent restores it, so a rerun matches each question
+        with its stored answer and the ``MAX_ASKS`` limit holds across pauses."""
+        return self._asked
+
+    @asks_used.setter
+    def asks_used(self, count: int) -> None:
+        self._asked = count
 
     def save_agent_state(self, agent: str, state: dict[str, Any]) -> None:
         write_atomic(self._agent_state_path(agent), encode(state))

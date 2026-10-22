@@ -1,6 +1,7 @@
 import io
 import zipfile
 import zlib
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -19,13 +20,28 @@ def test_csv_is_read_as_text_and_keeps_na_visible(so_csv):
     assert "NA" in set(loaded.frame["JobSat"]) and loaded.frame["JobSat"].iloc[0] == "2"
 
 
-@pytest.mark.parametrize("delimiter", [";", "\t", "|"])
-def test_csv_delimiter_is_sniffed(tmp_path, delimiter):
-    path = tmp_path / "d.csv"
-    rows = [delimiter.join("abc")] + [delimiter.join(["1", "2", "3"])] * 5
-    path.write_text("\n".join(rows) + "\n", "utf-8")
-    loaded = read_dataset(path, "d.csv")
-    assert loaded.source.delimiter == delimiter and list(loaded.frame.columns) == ["a", "b", "c"]
+@pytest.mark.parametrize(
+    ("name", "text", "delimiter"), [("d.csv", "a,b\n1,2\n", ","), ("d.tsv", "a\tb\n1\t2\n", "\t")]
+)
+def test_delimiter_is_the_one_the_platform_accepts(tmp_path, name, text, delimiter):
+    path = tmp_path / name
+    path.write_text(text, "utf-8")
+    loaded = read_dataset(path, name)
+    assert loaded.source.delimiter == delimiter and list(loaded.frame.columns) == ["a", "b"]
+
+
+def test_a_one_column_csv_with_semicolons_stays_one_column(tmp_path):
+    # The Platform reads a CSV with commas only, so this file has one column there.
+    path = tmp_path / "one.csv"
+    path.write_text("note;kind\na;b\nc;d\ne;f\n", "utf-8")
+    loaded = read_dataset(path, "one.csv")
+    assert list(loaded.frame.columns) == ["note;kind"] and len(loaded.frame) == 3
+
+
+def test_header_names_are_trimmed_as_the_platform_trims_them(tmp_path):
+    path = tmp_path / "h.csv"
+    path.write_text("age, gender\n1,f\n", "utf-8")
+    assert list(read_dataset(path, "h.csv").frame.columns) == ["age", "gender"]
 
 
 def test_csv_falls_back_to_cp1252(tmp_path):
@@ -237,3 +253,37 @@ def test_zip_decompression_errors_are_validation_errors(tmp_path, monkeypatch, e
     with pytest.raises(StepError, match="could not be read as zip") as caught:
         read_dataset(_zip(tmp_path, {"d.csv": "a\n1\n"}), "z.zip")
     assert caught.value.code == "VALIDATION_ERROR"
+
+
+def test_csv_is_not_read_whole_into_bytes(tmp_path, monkeypatch):
+    path = tmp_path / "c.csv"
+    path.write_text("a,b\n1,2\n", "utf-8")
+
+    def no_bytes(self):
+        raise AssertionError("read_bytes holds a full copy of the file")
+
+    monkeypatch.setattr(Path, "read_bytes", no_bytes)
+    assert list(read_dataset(path, "c.csv").frame["a"]) == ["1"]
+
+
+def test_a_nested_macosx_folder_is_skipped_like_the_platform_skips_it(tmp_path):
+    path = _zip(tmp_path, {"x/__MACOSX/big.csv": "a\n" + "1\n" * 100, "d.csv": "a\n1\n"})
+    assert read_dataset(path, "z.zip").source.member == "d.csv"
+
+
+def test_only_the_head_of_a_non_codebook_candidate_is_read(tmp_path, monkeypatch):
+    from logos_dataset import reading
+
+    path = _zip(tmp_path, {"d.csv": "a,b\n1,2\n3,4\n", "other.csv": "x,y\n" + "1,2\n" * 1500})
+    calls = []
+    real = reading._read_table
+
+    def spy(target, ext, nrows=None):
+        calls.append((target.name, nrows))
+        return real(target, ext, nrows) if nrows is not None else real(target, ext)
+
+    monkeypatch.setattr(reading, "_read_table", spy)
+    loaded = read_dataset(path, "z.zip")
+    candidate = [n for name, n in calls if name.startswith("candidate_")]
+    assert candidate and all(n is not None for n in candidate)
+    assert loaded.source.codebook is None

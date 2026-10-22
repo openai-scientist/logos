@@ -1,37 +1,41 @@
+"""The journal records the tokens of each attempt; the engine client owns the usage policy
+(``logos_engine.settle_attempts``, tested in packages/engine/tests/test_usage_policy.py)."""
+
 from types import SimpleNamespace
 
-from logos_experiment_design.agents.tools import attempt_usage, journal_attempts
-from logos_experiment_design.config import RunConfig
+from logos_experiment_design.agents.tools import journal_attempts
 from tests.support.stores import store_for
 
-KNOWN = {"tokens_in": 7, "tokens_out": 3}
-UNKNOWN = {"tokens_in": None, "tokens_out": None}
+
+def _responses(store):
+    return [e["data"] for e in store.events() if e["kind"] == "provider.response"]
 
 
-def test_reported_usage_is_not_charged_again(tmp_path):
-    cfg = RunConfig()
-    assert attempt_usage(store_for(tmp_path), cfg, object(), KNOWN, None) == (10, None)
-    assert cfg.budget.used == 0
+def test_reported_usage_is_journaled_without_a_bound(tmp_path):
+    store = store_for(tmp_path)
+    total = journal_attempts(store, object(), "t", 0, [{"tokens_in": 7, "tokens_out": 3}])
+    (response,) = _responses(store)
+    assert total == 10 and response["tokens"] == 10 and "usage_bound" not in response
 
 
-def test_unknown_usage_is_charged_the_ceiling_and_recorded(tmp_path):
-    store, cfg = store_for(tmp_path), RunConfig()
-    assert attempt_usage(store, cfg, object(), UNKNOWN, 50) == (50, "ceiling")
-    assert cfg.budget.used == 50
-    last = [e for e in store.events() if e["kind"] == "activity"][-1]["data"]
-    assert last["type"] == "experiment_design.usage.assumed" and last["payload"]["tokens"] == 50
+def test_a_failed_attempt_is_journaled_at_the_ceiling_of_its_successful_retry(tmp_path):
+    store = store_for(tmp_path)
+    llm = SimpleNamespace(cfg=SimpleNamespace(max_tokens=50))
+    attempts = [
+        {"status": "error", "tokens_in": None, "tokens_out": None},
+        {"status": "success", "tokens_in": 20, "tokens_out": 5},
+    ]
+    assert journal_attempts(store, llm, "t", 0, attempts) == 50 + 20 + 25
+    first, second = _responses(store)
+    assert (first["tokens"], first["usage_bound"]) == (70, "ceiling")
+    assert second["tokens"] == 25 and "usage_bound" not in second
 
 
-def test_unknown_usage_without_a_ceiling_is_charged_the_request_max_tokens(tmp_path):
-    cfg = RunConfig()
+def test_unknown_usage_without_a_retry_is_journaled_at_max_tokens(tmp_path):
+    store = store_for(tmp_path)
     llm = SimpleNamespace(cfg=SimpleNamespace(max_tokens=77))
-    assert attempt_usage(store_for(tmp_path), cfg, llm, UNKNOWN, None) == (77, "max_tokens")
-    assert cfg.budget.used == 77
-
-
-def test_unreported_usage_is_charged_to_the_role_of_the_call(tmp_path):
-    """Audit of live6: a timed-out review call was charged to the stage role."""
-    cfg = RunConfig()
-    llm = SimpleNamespace(cfg=SimpleNamespace(max_tokens=77))
-    journal_attempts(store_for(tmp_path), cfg, llm, "skeptic:1:4:0", 1, [UNKNOWN], role="review")
-    assert cfg.usage.snapshot().keys() == {"review"}
+    journal_attempts(
+        store, llm, "t", 0, [{"status": "error", "tokens_in": None, "tokens_out": None}]
+    )
+    (response,) = _responses(store)
+    assert (response["tokens"], response["usage_bound"]) == (77, "max_tokens")

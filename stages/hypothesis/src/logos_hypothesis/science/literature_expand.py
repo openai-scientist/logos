@@ -17,7 +17,7 @@ from logos_hypothesis.literature.models import (
     SearchReport,
     normalise_arxiv_id,
     normalise_doi,
-    normalise_title,
+    title_key,
 )
 from logos_hypothesis.pipeline.contracts import Findings
 from logos_hypothesis.pipeline.models import StageContext
@@ -93,7 +93,7 @@ def _keys(paper: Paper) -> tuple[str, ...]:
         for k in (
             f"doi:{normalise_doi(paper.doi)}" if paper.doi else "",
             f"arxiv:{normalise_arxiv_id(paper.arxiv_id)}" if paper.arxiv_id else "",
-            f"title:{normalise_title(paper.title)}" if paper.title.strip() else "",
+            f"title:{title_key(paper.title)}" if paper.title.strip() else "",
         )
         if k
     )

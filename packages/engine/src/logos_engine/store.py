@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from logos_contract import (
+    TERMINAL_PHASES,
     EventClass,
     EventEnvelope,
     FailureInfo,
@@ -143,6 +145,8 @@ class RunRecord(BaseModel):
     inputs_fetched: bool = False
     #: A revision run adopted steps of its prior run; a restart rebuilds ``ctx.revision`` from it.
     revision_reused: bool = False
+    #: The step keys in order when the run was made; a run that reads this one opens it with them.
+    step_keys: list[str] | None = None
     created_at: datetime = Field(default_factory=now)
 
 
@@ -154,7 +158,7 @@ class RunStore:
         self._subscribers: list[Callable[[EventEnvelope], None]] = []
         self.request = RunCreateRequest.model_validate_json((path / "request.json").read_bytes())
         self.record = RunRecord.model_validate_json((path / "run.json").read_bytes())
-        self._last_seq = self._scan_last_seq()
+        self._last_seq: int | None = None  # read from the event log on first use
 
     # -- creation -----------------------------------------------------------------------
 
@@ -171,6 +175,7 @@ class RunStore:
         for role in ("stage", "review"):
             wire["models"][role]["api_key"] = None  # keys live in memory only
         wire["integrations"] = {}
+        record = record.model_copy(update={"step_keys": list(step_keys)})
         write_atomic(path / "request.json", json.dumps(wire).encode())
         write_atomic(path / "run.json", record.model_dump_json().encode())
         return cls(path, step_keys)
@@ -266,7 +271,7 @@ class RunStore:
         copied: list[str] = []
         skip = shutil.ignore_patterns("asked.json", "agent-*.json", ".tmp-*")
         for key in self.step_keys:
-            if key == stop_at or prior.valid(key) is None:
+            if key == stop_at or key not in prior.step_keys or prior.valid(key) is None:
                 break
             shutil.copytree(prior.step_dir(key), self.step_dir(key), ignore=skip)
             copied.append(key)
@@ -284,11 +289,11 @@ class RunStore:
 
     @property
     def last_seq(self) -> int:
-        return self._last_seq
-
-    def _scan_last_seq(self) -> int:
-        events = self.events(0, 10**9)
-        return events[-1].source_seq if events else 0
+        with self._lock:
+            if self._last_seq is None:
+                events = self.events(0, 10**9)
+                self._last_seq = events[-1].source_seq if events else 0
+            return self._last_seq
 
     def append_event(
         self,
@@ -304,7 +309,7 @@ class RunStore:
     ) -> EventEnvelope:
         with self._lock:
             event = EventEnvelope(
-                source_seq=self._last_seq + 1,
+                source_seq=self.last_seq + 1,
                 type=type,
                 event_class=klass,
                 phase=phase,
@@ -389,3 +394,31 @@ class RunStore:
             if closed is not None:
                 state["closed"] = closed
             write_atomic(self.path / "delivery.json", json.dumps(state).encode())
+
+
+_RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def open_prior(
+    store: RunStore, *, on_unfinished: Callable[[str], None] | None = None
+) -> RunStore | None:
+    """The run named by ``store.request.inputs.prior_engine_run_id``, opened read-only with the
+    step list it recorded itself. None when there is no such run, it cannot be read, it recorded
+    no step list, or it has not finished (``on_unfinished`` hears the run id of that last case).
+    Never raises: a step must not fail because its prior run is damaged."""
+    prior_id = store.request.inputs.prior_engine_run_id
+    if not prior_id or not _RUN_ID.match(prior_id) or prior_id == store.record.engine_run_id:
+        return None
+    path = store.path.parent / prior_id
+    try:
+        record = RunRecord.model_validate_json((path / "run.json").read_bytes())
+        if record.step_keys is None:
+            return None
+        prior = RunStore(path, record.step_keys)
+    except (OSError, ValueError):
+        return None
+    if prior.record.phase not in TERMINAL_PHASES:
+        if on_unfinished is not None:
+            on_unfinished(prior_id)
+        return None
+    return prior

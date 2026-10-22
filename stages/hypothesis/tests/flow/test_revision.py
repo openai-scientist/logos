@@ -6,7 +6,7 @@ import json
 import re
 
 import pytest
-from logos_contract import REVISION_DIFF, REVISION_RESPONSE
+from logos_contract import HYPOTHESIS_HYPOTHESES, REVISION_DIFF, REVISION_RESPONSE
 
 from logos_hypothesis.steps import ORDER
 from tests.conftest import params
@@ -180,3 +180,68 @@ async def test_a_normal_run_does_not_start_from_a_prior_set(make):
     gen = [c for c in h.llm.calls if c.key == "hypothesis_gen"]
     assert len(gen) == 1 and "finding R1" not in gen[0].user
     assert "Reviewer feedback on the previous attempt" not in gen[0].user
+
+
+async def test_the_before_document_is_the_accepted_set_not_the_finding_anchor(make):
+    h = await make()
+    first = await h.create("auto")
+    await published(h, first)
+    accepted_id = _accepted_id(h)
+    history = h.platform.add_input(
+        HYPOTHESIS_HYPOTHESES, h.platform.artifact(accepted_id)[1], artifact_id=accepted_id
+    )
+    inputs = _revision_inputs(first, "art-another-set", history=[history])
+    second = await h.create("auto", stage_run_id="sr-2", inputs=inputs)
+    await published(h, second)
+
+    (_, diff), (_, response) = _uploaded(h, REVISION_DIFF)[0], _uploaded(h, REVISION_RESPONSE)[0]
+    assert diff["artifact_before"] == response["artifact_before"] == accepted_id
+
+
+async def test_a_revision_on_a_fresh_draft_publishes_the_answers_against_that_draft(make):
+    h = await make()
+    first = await h.create("auto")
+    await published(h, first)
+    accepted_id = _accepted_id(h)
+    h.manager.build = "code-after-the-fix"
+
+    second = await h.create(
+        "auto", stage_run_id="sr-2", inputs=_revision_inputs(first, accepted_id)
+    )
+    await published(h, second)
+
+    (_, diff), (_, response) = _uploaded(h, REVISION_DIFF)[0], _uploaded(h, REVISION_RESPONSE)[0]
+    assert diff["artifact_before"] == response["artifact_before"] != accepted_id
+    assert {i["finding_id"] for i in response["items"]} >= {"R1", "R2"}
+    gen = [c for c in h.llm.calls if c.key == "hypothesis_gen" and "finding R1 at" in c.user]
+    assert gen and "no longer exists" in gen[0].user
+
+
+def _blocking() -> dict:
+    return {"findings": [{
+        "hypothesis_id": "H1", "field": "prediction", "severity": "blocking",
+        "category": "baseline", "kind": "fix", "due": "now",
+        "issue": "the comparison condition is missing", "suggestion": "state the baseline",
+    }]}  # fmt: skip
+
+
+def _resolved() -> dict:
+    return {"findings": [], "resolutions": [
+        {"finding_id": "F1-1", "status": "resolved", "reason": "the baseline is now stated"}
+    ]}  # fmt: skip
+
+
+async def test_revision_rounds_start_at_one_when_no_researcher_revision_was_sent(make):
+    h = await make()
+    first = await h.create("auto")
+    await published(h, first)
+    accepted_id = _accepted_id(h)
+    h.llm.overrides["hypothesis_review"] = [_blocking(), _resolved()]
+    inputs = _revision_inputs(first, accepted_id)
+    inputs["feedback"] = [{"source_stage_key": "experiment_design", "note": " ", "findings": []}]
+
+    second = await h.create("auto", stage_run_id="sr-2", inputs=inputs)
+    await published(h, second)
+
+    (_, diff) = _uploaded(h, REVISION_DIFF)[-1]
+    assert diff["round"] == 1

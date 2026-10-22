@@ -176,7 +176,7 @@ def record_reply(
 def assume(run: Run, outputs: Sequence[AgentOutput]) -> None:
     """R3: settle the agents' question with its default option and carry on.
 
-    The assumption goes to the engine (artifact metadata, the question gate in ``full``) and to
+    The assumption goes to the engine (artifact metadata) and to
     the workspace journal (publication headers, the replies the agents read).
     """
     found = asking(outputs)

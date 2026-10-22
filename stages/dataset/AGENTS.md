@@ -37,7 +37,7 @@ Run from the repository root `logos/`:
 - `settings.py`: `DatasetSettings`, edited by an admin on the Platform.
 - `jsonsafe.py`: `to_jsonable` removes NaN/inf; every written JSON goes through it.
 - `client.py`: the client factory; the client is the shared `logos_engine.OpenAIClient` (retries, pause on a provider outage via `ProviderUnavailable`, which describe and propose let propagate).
-- `df_client.py`: `StageChatClient` (DF's calls pass `record=False`: DF sees sample rows) and `BudgetedClient` (`explore_max_tokens`; a provider outage in explore is a gap, never a pause).
+- `df_client.py`: `StageChatClient` (DF's calls pass `record=False`: DF sees sample rows) and `BudgetedClient` (`explore_max_tokens`; a provider outage, like a budget stop, propagates from explore so the run pauses).
 - `tests/replay/`: hand-written provider replies for describe and propose; a changed tool schema fails them.
 
 Rules: a variable lists values only when it has at most `max_levels` distinct valid values; levels

@@ -18,7 +18,7 @@ from logos_dataset.ask import BadReply, CallFailed, ask, obj, repair_messages, s
 from logos_dataset.card import render_markdown
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged
-from logos_dataset.prompts import load, render
+from logos_dataset.prompts import load, render, with_lead_feedback
 from logos_dataset.steps.profile import CARD, CARD_MD
 
 STEP = "describe"
@@ -761,7 +761,12 @@ def run(ctx: RunContext) -> StepResult:
             for start in range(0, len(scope), size):
                 ctx.checkpoint()
                 _describe_batch(
-                    client, data, scope[start : start + size], notes, log, data["decisions"]
+                    client,
+                    data,
+                    scope[start : start + size],
+                    with_lead_feedback(notes, ctx),
+                    log,
+                    data["decisions"],
                 )
             ctx.checkpoint()
             _dataset_fields(client, data, log)

@@ -129,11 +129,12 @@ async def request_json(
     )
 
 
-def _temperature(ctx: StageContext, prompt: RenderedPrompt) -> float:
-    """The temperature the call runs at: the prompt's own, else the ``llm_temperature`` setting."""
+def _temperature(ctx: StageContext, prompt: RenderedPrompt) -> float | None:
+    """The temperature the call runs at: the prompt's own, else the model's (``ModelConfig.extra``);
+    ``None`` when the client does not say."""
     if prompt.temperature is not None:
         return float(prompt.temperature)
-    return float(ctx.settings.llm_temperature)
+    return getattr(ctx.llm, "temperature", None)
 
 
 def _log_call(
@@ -143,7 +144,7 @@ def _log_call(
     prompt: RenderedPrompt,
     messages: list[ChatMessage],
     max_tokens: int | None,
-    temperature: float,
+    temperature: float | None,
     started: str,
     clock: float,
     *,

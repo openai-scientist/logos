@@ -35,11 +35,6 @@ def engine_mode(run) -> str:
     return run_mode(run)
 
 
-def review_gate_applies(run, gate_kind: str) -> bool:
-    """The deterministic review-gate rule answers `artifact_review` gates in auto only."""
-    return gate_kind == "artifact_review" and run_mode(run) == "auto"
-
-
 def escalation_stops(mode: str, reason_code: str) -> bool:
     """Whether an escalation hands the decision to the researcher."""
     return mode != "auto" or reason_code in PI_ESCALATIONS_THAT_STOP_AUTO

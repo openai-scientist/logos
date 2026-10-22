@@ -22,10 +22,18 @@ DATA_TYPES = {
 ZIP_DATA_EXTENSIONS = (".csv", ".tsv", ".sav", ".zsav", ".dta")
 MAX_ZIP_MEMBERS = 20
 ZIP_SIZE_FACTOR = 20
+# The largest data file the dataset engine reads from a zip: its `max_unpacked_bytes` default
+# (stages/dataset settings). Services and stages share no code, so the number is kept here;
+# an upload above it would pass here and fail every run.
+MAX_ZIP_MEMBER_BYTES = 1_500_000_000
 
 
 def extension_of(filename: str) -> str:
     return PurePosixPath(filename).suffix.lower()
+
+
+class ZipMemberTooLarge(InvalidCsv):
+    """The data file in the zip is larger than the dataset engine reads."""
 
 
 def inspect_statistical(handle: IO[bytes], extension: str) -> CsvSummary:
@@ -76,11 +84,27 @@ def _is_junk(name: str) -> bool:
     return "__MACOSX" in path.parts[:-1] or path.name.startswith(".")
 
 
+def zip_data_member(members: list[zipfile.ZipInfo]) -> zipfile.ZipInfo | None:
+    """The data file of a zip: the largest data file that is not a macOS or hidden file.
+
+    The one rule for upload and preview; the dataset engine's copy is `_read_zip` in
+    `logos_dataset/reading.py`."""
+    candidates = [
+        member
+        for member in members
+        if not member.is_dir()
+        and extension_of(member.filename) in ZIP_DATA_EXTENSIONS
+        and not _is_junk(member.filename)
+    ]
+    return max(candidates, key=lambda member: member.file_size, default=None)
+
+
 def inspect_zip(handle: IO[bytes], max_upload_bytes: int) -> tuple[CsvSummary, str]:
     """The shape of the data file inside a zip, and its extension.
 
     Refuses encrypted members, more than 20 members, member paths that leave the folder,
-    and a total uncompressed size above 20 times the upload limit.
+    a total uncompressed size above 20 times the upload limit, and a data file above
+    MAX_ZIP_MEMBER_BYTES.
     """
     handle.seek(0)
     try:
@@ -94,18 +118,16 @@ def inspect_zip(handle: IO[bytes], max_upload_bytes: int) -> tuple[CsvSummary, s
                 raise InvalidCsv("The zip file has a file name that leaves its folder")
             if sum(member.file_size for member in members) > max_upload_bytes * ZIP_SIZE_FACTOR:
                 raise InvalidCsv("The zip file is too large once unpacked")
-            candidates = [
-                member
-                for member in members
-                if not member.is_dir()
-                and extension_of(member.filename) in ZIP_DATA_EXTENSIONS
-                and not _is_junk(member.filename)
-            ]
-            if not candidates:
+            data = zip_data_member(members)
+            if data is None:
                 raise InvalidCsv(
                     "The zip file has no data file (" + ", ".join(ZIP_DATA_EXTENSIONS) + ")"
                 )
-            data = max(candidates, key=lambda member: member.file_size)
+            if data.file_size > MAX_ZIP_MEMBER_BYTES:
+                raise ZipMemberTooLarge(
+                    f"The data file in the zip is too large once unpacked "
+                    f"(at most {MAX_ZIP_MEMBER_BYTES} bytes)"
+                )
             extension = extension_of(data.filename)
             with archive.open(data) as member:
                 if extension in (".csv", ".tsv"):

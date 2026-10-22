@@ -19,8 +19,8 @@ from logos_engine import RunContext, StepError, StepResult
 
 from logos_dataset.ask import BadReply, CallFailed, ask, obj, repair_messages, strings
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import MISSING_TOKENS, is_merged, valid_mask
-from logos_dataset.prompts import load, render
+from logos_dataset.profiling import is_merged, settled_mask, valid_mask
+from logos_dataset.prompts import load, render, with_lead_feedback
 from logos_dataset.reading import Loaded
 from logos_dataset.steps.describe import CARD
 from logos_dataset.steps.explore import EXPLORE, propose_text
@@ -282,33 +282,19 @@ def _strings(value: Any) -> list[str]:
 # -- code: counts and order --------------------------------------------------------------
 
 
-def _settled_mask(column: pd.Series, v: Any, valid: pd.Series) -> pd.Series:
-    """``valid`` after the card's decisions: a blank that means 0 is an answer, and a level the
-    researcher made missing is not. Live8: WorkExp's blanks were settled as 0 years, yet the
-    brief still counted them as missing."""
-    text = column.astype("string").str.strip()
-    # A file writes an empty cell as "" or a token such as "NA" (live9: SO survey, WorkExp).
-    blank = column.isna() | text.eq("").fillna(False) | text.isin(MISSING_TOKENS).fillna(False)
-    if v.blank_means is not None:
-        valid = valid | blank
-    if v.missing_values:
-        coded = text.isin(v.missing_values).fillna(False)
-        valid = valid & ~(coded & ~blank if v.blank_means is not None else coded)
-    return valid
-
-
 def complete_cases(ctx: RunContext, card: DataCard, questions: list[Question]) -> list[int]:
     """Rows valid on every variable of each question, over all rows."""
     frame = pd.read_parquet(BytesIO(ctx.read_bytes("ingest", TABLE)))
     loaded = Loaded.from_report(frame, ctx.read_json("ingest", INGEST))
-    masks: dict[str, np.ndarray] = {}
+    index = {v.name: i for i, v in enumerate(card.variables)}
+    masks: dict[str, np.ndarray] = {}  # each column is parsed once per step
     counts = []
     for question in questions:
         everyone = np.ones(len(frame), dtype=bool)
         for name in question.variables:
             if name not in masks:
-                column = frame.iloc[:, [v.name for v in card.variables].index(name)]
-                masks[name] = _settled_mask(
+                column = frame.iloc[:, index[name]]
+                masks[name] = settled_mask(
                     column, card.variable(name), valid_mask(column, name, loaded, ctx.settings)
                 ).to_numpy()
             everyone &= masks[name]
@@ -327,7 +313,9 @@ def run(ctx: RunContext) -> StepResult:
     exploration = "none"
     if ctx.exists(EXPLORE_STEP, EXPLORE):
         exploration = propose_text(ctx.read_json(EXPLORE_STEP, EXPLORE))
-    accepted, unmeasured, log = ask_questions(ctx, card, objective, domains, notes, exploration)
+    accepted, unmeasured, log = ask_questions(
+        ctx, card, objective, domains, with_lead_feedback(notes, ctx), exploration
+    )
     if not accepted:
         raise StepError(
             "VALIDATION_ERROR", "No research question could be written in variables of this dataset"
@@ -349,6 +337,7 @@ def run(ctx: RunContext) -> StepResult:
     final = []
     for number, row in enumerate(rows, 1):
         body = row["question"].model_dump(mode="json")
+        body.pop("matches_objective", None)  # the model's answer counts only with an objective
         body.update(
             id=f"Q{number}",
             concerns=row["concerns"],

@@ -916,6 +916,16 @@ def test_a_blank_revision_note_is_rejected_unless_the_finding_was_fixed() -> Non
     assert not _check_revision_responses(fixed, ["F1-1"]).errors
 
 
+def test_a_finding_on_a_hypothesis_the_set_lacks_can_only_be_not_fixed() -> None:
+    from logos_hypothesis.science.hypothesis_gen import _check_revision_responses
+
+    fixed = {"revision_responses": [{"finding_id": "R1", "outcome": "fixed", "note": "ok"}]}
+    assert _check_revision_responses(fixed, ["R1"], ["R1"]).errors
+    assert not _check_revision_responses(fixed, ["R1"]).errors
+    gone = {"revision_responses": [{"finding_id": "R1", "outcome": "not_fixed", "note": "gone"}]}
+    assert not _check_revision_responses(gone, ["R1"], ["R1"]).errors
+
+
 def test_sources_down_needs_every_request_to_fail(tmp_path) -> None:
     from types import SimpleNamespace
 

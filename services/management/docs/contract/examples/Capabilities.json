@@ -26,6 +26,7 @@
     "openai_compatible"
   ],
   "reuses_prior_run": false,
+  "revises": false,
   "settings_schema": {},
   "stage_keys": [
     "hypothesis"

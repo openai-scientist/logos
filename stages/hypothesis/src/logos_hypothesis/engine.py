@@ -69,7 +69,13 @@ from logos_hypothesis.steps import (
     understand,
     verify,
 )
-from logos_hypothesis.workspace import FEEDBACK, SCREEN_DECISION, read_doc, read_rows
+from logos_hypothesis.workspace import (
+    FEEDBACK,
+    SCREEN_DECISION,
+    feedback_findings,
+    read_doc,
+    read_rows,
+)
 
 ENGINE_KEY = names.ENGINE_KEY
 GATE_SHORTLIST, GATE_HYPOTHESES = "shortlist", "hypotheses"
@@ -169,16 +175,7 @@ def _hypotheses_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
             },
         )
         return None
-    findings = [
-        {
-            "finding_id": f.finding_id,
-            "locator": f.anchor.locator,
-            "issue": f.issue,
-            "suggestion": f.suggestion,
-        }
-        for f in answer.findings
-    ]
-    _send_back(ctx, findings=findings, note=answer.text or "")
+    _send_back(ctx, findings=feedback_findings(answer.findings), note=answer.text or "")
     return CRITIQUE
 
 
@@ -259,6 +256,7 @@ def build_spec(kit: Kit) -> EngineSpec:
             names.REVIEW_FINDING,
             names.DECISION,
             names.DECISION_USAGE_ASSUMED,
+            names.USAGE_ASSUMED,
         ],
         auto_revision=True,
         reuses_prior_run=True,

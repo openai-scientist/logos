@@ -179,8 +179,7 @@ researcher. The engine's own auto-revisions count as the engine having revised, 
 visible gate is approved.
 `authority = decide` means Platform applies the decision; `advise` means a researcher decides.
 On the engine wire, a PI decision has `actor=system` and `decided_by=pi:<consultation_id>`;
-PI findings have `author=researcher`. The review-gate rule uses `actor=system` and
-`decided_by=policy:review_gate`. Platform stores the actor `pi` for the PI.
+PI findings have `author=researcher`. Platform stores the actor `pi` for the PI.
 
 ### Data card decisions (3.1.0, additive)
 

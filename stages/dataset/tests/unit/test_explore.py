@@ -4,11 +4,12 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from logos_contract.artifacts import DataCard
+from logos_contract.artifacts import DataCard, ValueLabel
 from logos_engine import (
     BudgetExhausted,
     ProviderUnavailable,
     Reply,
+    StageCapReached,
     TokenBudget,
     ToolCall,
     Usage,
@@ -16,7 +17,7 @@ from logos_engine import (
 
 from logos_dataset.card import build_card, exploration_mask
 from logos_dataset.df_client import BudgetedClient, ExploreBudgetExceeded, StageChatClient
-from logos_dataset.profiling import profile
+from logos_dataset.profiling import merged_value, profile, settled_mask, valid_mask
 from logos_dataset.reading import read_dataset
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.steps import explore
@@ -172,7 +173,7 @@ def test_explore_budget_setting_defaults_to_200k():
         DatasetSettings(explore_max_tokens=0)
 
 
-def test_explore_provider_unavailable_is_a_gap(built, settings, monkeypatch):
+def test_explore_provider_unavailable_pauses_the_run(built, settings, monkeypatch):
     loaded, card = built
 
     class Agent:
@@ -188,10 +189,9 @@ def test_explore_provider_unavailable_is_a_gap(built, settings, monkeypatch):
     monkeypatch.setattr(explore, "load_df", lambda: (Agent, FakeWorkspace))
     stage = Stage(ProviderUnavailable("503"), Reply(content="never asked"))
     ctx = Context(settings, stage)
-    report = explore.explore(ctx, card, loaded.frame, loaded)  # no pause: it returns
-    assert "explore: provider unavailable" in report["gaps"]
+    with pytest.raises(ProviderUnavailable):
+        explore.explore(ctx, card, loaded.frame, loaded)
     assert len(stage.seen) == 1  # the other questions are not asked
-    assert "explore: provider unavailable" in explore.render_markdown(report)
 
 
 # -- what the analyst sees -----------------------------------------------------------------
@@ -402,3 +402,98 @@ def test_the_run_checks_for_pause_between_events_and_lets_it_stop_the_step(
     ctx.checkpoint = stop
     with pytest.raises(Paused):
         explore.explore(ctx, card, loaded.frame, loaded)
+
+
+def test_the_table_applies_the_card_decisions_like_propose(built, settings):
+    loaded, card = built
+    jobsat = card.variable("JobSat")
+    jobsat.blank_means = "0"
+    jobsat.missing_values = ["7"]
+    table = explore.exploration_table(loaded.frame, card, loaded, settings)
+    rows = exploration_mask(card.n_rows, card.split)
+    column = loaded.frame["JobSat"]
+    valid = valid_mask(column, "JobSat", loaded, settings)
+    counted = settled_mask(column, jobsat, valid)[rows].reset_index(drop=True)
+    assert table["JobSat"].notna().tolist() == counted.tolist()  # the rows propose counts
+    text = column[rows].reset_index(drop=True)
+    assert (text == "NA").any() and (text == "7").any()  # the fixture has both cases
+    assert (table["JobSat"][text == "NA"] == 0).all()  # a blank is the value the card gives it
+    assert table["JobSat"][text == "7"].isna().all()  # the researcher's missing code is null
+
+
+# -- run control, the allowance, the leaks (T6) --------------------------------------------
+
+
+class _CallsTheModel:
+    """An analyst like DF's: it asks the model once, and turns any failure into an error event."""
+
+    def __init__(self, client, **_):
+        self.client = client
+
+    def run(self, tables, question):
+        try:
+            self.client.get_completion_with_tools([], [])
+        except Exception as exc:
+            yield {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
+            return
+        yield {"type": "completion", "content": {"summary": "ok"}}
+
+
+@pytest.mark.parametrize("stop", [BudgetExhausted("run used up"), StageCapReached("stage cap")])
+def test_a_budget_error_in_the_second_question_stops_the_step(built, settings, monkeypatch, stop):
+    loaded, card = built
+    monkeypatch.setattr(explore, "load_df", lambda: (_CallsTheModel, FakeWorkspace))
+    stage = Stage(Reply(content="a", usage=Usage(1, 1)), stop, Reply(content="never"))
+    with pytest.raises(type(stop)):
+        explore.explore(Context(settings, stage), card, loaded.frame, loaded)
+    assert len(stage.seen) == 2  # the third question is never asked
+
+
+def test_a_plain_model_error_is_counted_and_named(built, settings, monkeypatch):
+    loaded, card = built
+    monkeypatch.setattr(explore, "load_df", lambda: (_CallsTheModel, FakeWorkspace))
+    stage = Stage(
+        Reply(content="a", usage=Usage(1, 1)), ValueError("bad reply"), Reply(content="c")
+    )
+    report = explore.explore(Context(settings, stage), card, loaded.frame, loaded)
+    assert report["n_errors"] == 1
+    assert report["questions"][1]["errors"] == ["ValueError: bad reply"]
+    assert "ValueError: bad reply" in explore.render_markdown(report)
+    assert [q["summary"] for q in report["questions"]] == ["ok", "", "ok"]
+
+
+def test_the_allowance_running_out_stops_the_loop_and_leaves_a_gap(built, settings, monkeypatch):
+    loaded, card = built
+    monkeypatch.setattr(explore, "load_df", lambda: (_CallsTheModel, FakeWorkspace))
+    settings = settings.model_copy(update={"explore_max_tokens": 100})
+    stage = Stage(Reply(content="a", usage=Usage(60, 50)), Reply(content="never"))
+    report = explore.explore(Context(settings, stage), card, loaded.frame, loaded)
+    assert len(report["questions"]) == 1 and report["n_errors"] == 0
+    assert report["gaps"] == ["explore: token allowance used up; 2 of 3 questions not explored"]
+    assert len(stage.seen) == 1
+
+
+def test_a_question_that_ends_within_the_allowance_leaves_no_gap(built, settings, monkeypatch):
+    loaded, card = built
+    monkeypatch.setattr(explore, "load_df", lambda: (_CallsTheModel, FakeWorkspace))
+    settings = settings.model_copy(update={"explore_max_tokens": 100, "explore_questions": 1})
+    stage = Stage(Reply(content="a", usage=Usage(60, 50)))
+    report = explore.explore(Context(settings, stage), card, loaded.frame, loaded)
+    assert report["gaps"] == []
+
+
+def test_a_merged_rare_levels_entry_is_not_a_level_of_a_group(built):
+    _, card = built
+    for v in card.variables:
+        if v.measure == "nominal" and v.kind == "single":
+            v.values = [ValueLabel(value="a", count=30), ValueLabel(value=merged_value(3))]
+    assert "Groups:" not in explore.fixed_questions(card, None)[1]
+
+
+def test_load_df_makes_no_folder_when_the_home_is_set(monkeypatch, tmp_path):
+    made = []
+    monkeypatch.setattr(explore.tempfile, "mkdtemp", lambda **kw: made.append(kw) or str(tmp_path))
+    monkeypatch.setenv("DATA_FORMULATOR_HOME", str(tmp_path))
+    monkeypatch.setenv("DF_CODE_SIGNING_SECRET", "x")
+    explore.load_df()
+    assert made == []

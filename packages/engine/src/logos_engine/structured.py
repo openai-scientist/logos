@@ -4,7 +4,7 @@ JSON object. The client retries provider errors itself (``llm.py``)."""
 import json
 from typing import Any
 
-from logos_engine.budget import BudgetExhausted, StageCapReached, TokenBudget
+from logos_engine.budget import BudgetExhausted, StageCapReached
 from logos_engine.provider import ProviderUnavailable
 from logos_engine.spec import SpecError
 
@@ -49,15 +49,11 @@ def ask(
     client: Any,
     messages: list[dict[str, Any]],
     schema: dict[str, Any],
-    budget: TokenBudget | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Return the object and its text. Raises ``CallFailed``, ``BadReply`` or ``SpecError``;
     ``ProviderUnavailable`` and the stage budget errors propagate so the runner can pause the
-    run or end the stage. An exhausted ``budget`` (the caller's task budget) fails the call
-    before it is sent."""
+    run or end the stage."""
     tool = submit_tool(schema)
-    if budget is not None and budget.exhausted:
-        raise CallFailed(f"the {budget.name} token budget is used up")
     try:
         reply = client.complete(messages, [tool])
     except (ProviderUnavailable, BudgetExhausted, StageCapReached):

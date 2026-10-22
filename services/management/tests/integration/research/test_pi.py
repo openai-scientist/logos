@@ -105,18 +105,14 @@ async def test_researcher_writes_charter_instead(tmp_path):
             ]
 
 
-async def test_auto_review_gate_is_answered_by_the_rule_not_the_pi(tmp_path):
+async def test_an_auto_stage_opens_no_gate_and_goes_to_the_critic(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         assert env.fakes["hypothesis"].requests[0].interaction_mode == "auto"
         assert (await env.current())["status"] == "COMPLETED"
         assert [c.kind for c in await env.consultations()] == ["charter", "stage_review"]
-        (decision,) = await env.rows(StageDecision, StageDecision.action == "approve")
-        assert decision.actor == "system" and decision.decided_by_user_id is None
-        (answer,) = env.fakes["hypothesis"]._answers.values()
-        assert answer.actor == "system" and answer.decided_by == "policy:review_gate"
-        (event,) = [e for e in await env.events("decision.recorded") if e.payload.get("policy")]
-        assert event.payload["policy"] == "review_gate" and event.payload["finding_ids"] == []
+        assert env.fakes["hypothesis"]._answers == {}  # nobody answered a gate: none was opened
+        assert await env.rows(StageDecision, StageDecision.action == "approve") == []
         review = env.pi.of_kind("stage_review")[0]
         assert review.authority == "advise" and review.allowed == []
         assert review.models.critic.model == "review"

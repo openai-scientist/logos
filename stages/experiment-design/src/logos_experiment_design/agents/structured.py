@@ -96,7 +96,7 @@ def structured_call[T: Record](
             problem = str(exc)
         attempts = _attempts_of(llm, spy.reply, failure is not None)
         state["attempts"] += len(attempts)
-        state["tokens"] += journal_attempts(store, cfg, llm, task, turn, attempts)
+        state["tokens"] += journal_attempts(store, llm, task, turn, attempts)
         if isinstance(failure, ProviderUnavailable):
             raise failure  # the runner pauses the run; the journal above keeps the usage
         if failure:

@@ -2,7 +2,7 @@ import pytest
 from logos_contract import REVISION_RESPONSE, ReviewFindings, RevisionResponse
 from sqlalchemy import select
 
-from management.research.models import RunEvent
+from management.research.models import RunEvent, StageRun
 from management.research.orchestrator import advice_from_summary
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.harness import open_harness
@@ -93,14 +93,14 @@ def review(findings, round=1):
     )
 
 
-def finding(finding_id, severity):
+def finding(finding_id, severity, **fields):
     return {
         "finding_id": finding_id,
         "anchor": {"artifact_id": None, "locator": "section:controls"},
         "severity": severity,
         "issue": "Something is off",
         "author": "reviewer",
-    }
+    } | fields
 
 
 async def summaries(harness):
@@ -168,6 +168,88 @@ async def test_a_converged_iteration_says_so(api):
     assert item["recovery"]["advice"] == "Converged: no major findings remain"
 
 
+async def test_the_summary_counts_only_open_findings(api):
+    harness, client, session, project, fakes = api
+    fake = fakes["experiment_design"]
+    run, engine_id = await refined_experiment_design(client, session, project, fake)
+    await fake.open_review_gate(
+        engine_id,
+        findings=review(
+            [
+                finding("F1", "major"),
+                finding("F2", "major", open=False),  # fixed in the revision
+                finding("F3", "blocking", open=False),
+                finding("F4", "minor"),
+            ]
+        ),
+    )
+    await approve(client, session, project, run)
+    (payload,) = await summaries(harness)
+    assert payload["open"] == {"blocking": 0, "major": 1, "minor": 1}
+
+
+async def test_every_revision_response_of_the_stage_run_counts(api):
+    harness, client, session, project, fakes = api
+    fake = fakes["experiment_design"]
+    run, engine_id = await refined_experiment_design(client, session, project, fake)
+    first = RevisionResponse(
+        round=1,
+        artifact_before="a",
+        artifact_after="b",
+        items=[
+            {"finding_id": "R1", "outcome": "fixed"},
+            {"finding_id": "R2", "outcome": "not_fixed", "note": "Needs a new design"},
+        ],
+    )
+    # A later automatic round answers reviewer ids only, and R2 once more.
+    second = RevisionResponse(
+        round=2,
+        artifact_before="b",
+        artifact_after="c",
+        items=[
+            {"finding_id": "F1", "outcome": "fixed"},
+            {"finding_id": "R2", "outcome": "fixed"},
+        ],
+    )
+    for response in (first, second):
+        await fake._upload(  # noqa: SLF001
+            engine_id,
+            REVISION_RESPONSE,
+            response.model_dump_json().encode(),
+            review_round=response.round,
+        )
+    await fake.open_review_gate(engine_id, findings=review([finding("F9", "minor")], round=2))
+    await approve(client, session, project, run)
+    (payload,) = await summaries(harness)
+    assert payload["answered"] == {"fixed": 2, "declined": 0, "needs_redo": 0}  # R1 and R2
+    assert payload["needs_redo_ids"] == []
+
+
+async def test_a_rerun_row_names_the_artifact_of_the_last_published_row_before_it(api):
+    harness, client, session, project, fakes = api
+    run, _ = await refined_experiment_design(client, session, project, fakes["experiment_design"])
+    async with harness.factory() as db:
+        rows = list(await db.scalars(select(StageRun).order_by(StageRun.created_at)))
+        revising = rows[-1]  # running: it has published nothing
+        accepted = next(r for r in rows if r.id == revising.prior_stage_run_id)
+        published = accepted.config_snapshot["published_artifact_id"]
+        assert not (revising.config_snapshot or {}).get("published_artifact_id")
+        db.add(
+            StageRun(
+                research_run_id=revising.research_run_id,
+                iteration=revising.iteration,
+                stage_key=revising.stage_key,
+                engine_key=revising.engine_key,
+                status="PENDING",
+                prior_stage_run_id=revising.id,
+                config_snapshot={},
+            )
+        )
+        await db.commit()
+    stages = (await client.get(run_url(project, run, "/stages"))).json()["data"]
+    assert [s["previous_artifact_id"] for s in stages][-2:] == [published, published]
+
+
 def summary(*, major, blocking=0, redo=(), previous_major=None):
     return {
         "open": {"blocking": blocking, "major": major, "minor": 0},
@@ -185,6 +267,10 @@ def summary(*, major, blocking=0, redo=(), previous_major=None):
         (summary(major=3, redo=["R1"], previous_major=1), "A redo is needed: R1"),
         (summary(major=0, previous_major=2), "Converged: no major findings remain"),
         ({"open": None, "needs_redo_ids": [], "previous": None}, None),  # no review to judge
+        (  # more blocking findings, fewer major: still no progress
+            summary(major=0, blocking=2, previous_major=1),
+            "This iteration did not reduce the major findings; consider stopping or a redo",
+        ),
         (
             summary(major=2, previous_major=2),
             "This iteration did not reduce the major findings; consider stopping or a redo",
@@ -203,3 +289,20 @@ def summary(*, major, blocking=0, redo=(), previous_major=None):
 )
 def test_advice_rules(given, advice):
     assert advice_from_summary(given) == advice
+
+
+async def test_a_summary_error_never_blocks_the_publish(api, monkeypatch):
+    # Review 2026-10-21: a storage error in the display-only summary failed run.published.
+    harness, client, session, project, fakes = api
+    fake = fakes["experiment_design"]
+    run, engine_id = await refined_experiment_design(client, session, project, fake)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("storage throttled")
+
+    monkeypatch.setattr("management.research.orchestrator.append_iteration_summary", broken)
+    await fake.open_review_gate(engine_id, findings=review([finding("F1", "minor")]))
+    stage, _ = await approve(client, session, project, run)
+    assert await summaries(harness) == []
+    item = (await client.get(run_url(project, run))).json()["data"]
+    assert item["current_stage"]["status"] == "COMPLETED"

@@ -34,6 +34,8 @@ class Capabilities(ContractModel):
     auto_revision: bool
     feedback_schemas: list[str] = Field(default_factory=list)
     reuses_prior_run: bool = False
+    # True when the engine has a revise entry step: a revision send-back reruns only from there.
+    revises: bool = False
     profiles: list[ResearchProfile]
     # JSON Schema of the engine's admin settings; its property defaults are the defaults.
     settings_schema: dict[str, Any] = Field(default_factory=dict)

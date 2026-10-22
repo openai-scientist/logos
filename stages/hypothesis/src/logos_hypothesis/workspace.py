@@ -14,10 +14,11 @@ import hashlib
 import json
 import logging
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from logos_contract import Finding
 from logos_engine import AgentResult, RunContext, StepError, StepResult, run_agent
 from logos_engine.store import write_atomic
 
@@ -45,6 +46,19 @@ STAGE_COUNT = 9
 StageFn = Callable[[StageContext], Awaitable[list[str]]]
 SCREEN_DECISION = "decision.json"  # papers dropped at the shortlist gate (a file of ``screen``)
 FEEDBACK = "feedback.json"  # written by a gate that sends a step back; read by the rerun
+
+
+def feedback_findings(findings: Iterable[Finding]) -> list[dict[str, Any]]:
+    """Researcher findings in the shape ``revision_feedback`` reads (and a gate sends back)."""
+    return [
+        {
+            "finding_id": f.finding_id,
+            "locator": f.anchor.locator,
+            "issue": f.issue,
+            "suggestion": f.suggestion,
+        }
+        for f in findings
+    ]
 
 
 def gate_feedback(ctx: RunContext, source_step: str) -> dict[str, Any]:

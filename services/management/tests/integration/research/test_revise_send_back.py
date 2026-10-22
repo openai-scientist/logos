@@ -222,3 +222,64 @@ async def test_a_finding_needs_a_locator_and_an_issue(api):
         headers=csrf(session),
     )
     assert response.status_code == 422
+
+
+async def test_a_rerun_of_a_failed_revision_starts_again_from_the_revised_run(api):
+    # Live run 2026-10-21: a rerun named the failed revision as its prior run, which holds no
+    # accepted artifact, so the revision could never succeed again.
+    harness, client, session, project, fakes = api
+    run, base = await completed_experiment_design(client, session, project)
+    first_engine_run = next(iter(fakes["hypothesis"].states))
+    sent = await client.post(
+        f"{base}/send-back",
+        json={"target_stage_key": "hypothesis", "findings": FINDINGS},
+        headers=csrf(session),
+    )
+    assert sent.status_code == 200, sent.text
+    async with harness.factory() as db:
+        revision = (
+            await db.scalars(
+                select(StageRun)
+                .where(StageRun.stage_key == "hypothesis")
+                .order_by(StageRun.created_at.desc())
+            )
+        ).first()
+    await fakes["hypothesis"].fail(revision.engine_run_id, "PLAN_PROVENANCE", "Plan differs")
+
+    rerun = await client.post(
+        run_url(project, run, f"/stages/{revision.id}/rerun"), json={}, headers=csrf(session)
+    )
+    assert rerun.status_code == 200, rerun.text
+    inputs = fakes["hypothesis"].requests[-1].inputs
+    assert inputs.revision is True
+    assert inputs.prior_engine_run_id == first_engine_run
+    assert [f.finding_id for f in inputs.feedback[0].findings] == ["R1", "R2"]
+
+
+async def test_revise_is_refused_for_an_engine_without_a_revise_step(api):
+    # Review 2026-10-21: the dataset engine has no revise entry; the findings were dropped.
+    harness, client, session, project, fakes = api
+    fakes["hypothesis"].capabilities = fakes["hypothesis"].capabilities.model_copy(
+        update={"revises": False}
+    )  # before the run: the Platform caches the capabilities
+    run, base = await completed_experiment_design(client, session, project)
+    response = await client.post(
+        f"{base}/send-back",
+        json={"target_stage_key": "hypothesis", "findings": FINDINGS},
+        headers=csrf(session),
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "REVISION_NOT_SUPPORTED"
+
+
+async def test_a_redo_with_findings_is_refused(api):
+    # Review 2026-10-21: a redo dropped the findings and still answered 200.
+    harness, client, session, project, fakes = api
+    run, base = await completed_experiment_design(client, session, project)
+    response = await client.post(
+        f"{base}/send-back",
+        json={"target_stage_key": "hypothesis", "mode": "redo", "findings": FINDINGS},
+        headers=csrf(session),
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "FINDINGS_NEED_REVISE"

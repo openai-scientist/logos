@@ -41,12 +41,12 @@ Each project keeps its own `AGENTS.md`/`README.md` and test layout.
 
 ## Responsibilities
 
-- The Platform owns run state, gates and decisions, budget in USD, model keys (BYOK) and every
+- The Platform owns run state, gates and decisions, token budget, model keys (BYOK) and every
   researcher action. Engines have no CLI and no researcher surface of their own.
 - An engine owns the science of its stage: steps, prompts, packs, its own draft → review → revise loop.
 - The contract (`packages/contract`) owns wire models, routes, versions and artifact schemas between
-  stages. Wire names (`stage_key`, `engine_key`, schema ids, routes) are fixed by contract 2.0.0;
-  changing one needs a major version.
+  stages. Wire names (`stage_key`, `engine_key`, schema ids, routes) were fixed by contract 2.0.0
+  (the current version is `logos_contract.base.CONTRACT_VERSION`); changing one needs a major version.
 - Share code only when at least two live copies exist; align behaviour first, then extract.
 
 ## Import rules (`.importlinter`, checked by `task lint-imports`)

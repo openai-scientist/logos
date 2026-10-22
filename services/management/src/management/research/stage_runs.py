@@ -20,6 +20,19 @@ PLATFORM_EVENT_TYPES = frozenset(
 )
 
 
+def previous_published_artifact(by_id: dict, stage) -> str | None:
+    """The artifact the nearest earlier row of the `prior_stage_run_id` chain published. A rerun
+    row's prior is the failed row, which published nothing: walk on to the row that did."""
+    seen = {stage.id}
+    prior_id = stage.prior_stage_run_id
+    while prior_id is not None and prior_id not in seen and (row := by_id.get(prior_id)):
+        if artifact_id := (row.config_snapshot or {}).get("published_artifact_id"):
+            return artifact_id
+        seen.add(prior_id)
+        prior_id = row.prior_stage_run_id
+    return None
+
+
 def append_run_event(
     db,
     run,

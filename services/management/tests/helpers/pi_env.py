@@ -209,10 +209,9 @@ def blocking(locator, finding_id="F1-1", issue="No falsification criterion") -> 
 
 
 async def blocked_outcome(env, findings):
-    """The engine's review blocks twice with the same findings: the rule comments once, then
-    approves with the findings still open. Returns the `stage_outcome` request."""
+    """The engine publishes with its review's blocking findings still open. Returns the
+    `stage_outcome` request."""
     await env.settle_charter()
     (engine_run_id,) = env.fakes["hypothesis"].states
-    for _ in range(2):
-        await env.fakes["hypothesis"].open_review_gate(engine_run_id, findings=findings)
+    await env.fakes["hypothesis"].open_review_gate(engine_run_id, findings=findings)
     return await next_outcome(env)

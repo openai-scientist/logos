@@ -212,3 +212,11 @@ def test_a_source_quantity_comes_only_from_a_cited_cards_content() -> None:
         1, statement="in the 2025 survey, scores rise by 37%", evidence_refs=["card-p-9"]
     )
     assert [q["value"] for q in hypothesis_quantities(cited, cards)] == ["37%"]
+
+
+def test_local_finding_categories_are_contract_categories() -> None:
+    from logos_contract import FindingCategory
+
+    from logos_hypothesis.pipeline.contracts import FINDING_CATEGORIES
+
+    assert set(FINDING_CATEGORIES) <= set(FindingCategory)

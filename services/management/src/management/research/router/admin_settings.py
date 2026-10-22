@@ -12,6 +12,7 @@ from management.research.models import EngineSettingsRow
 from management.research.orchestrator import engine_capabilities
 from management.research.platform_settings import (
     PlatformSettings,
+    drop_stale_overrides,
     effective_engine_settings,
     engine_overrides,
     load_platform_settings,
@@ -33,7 +34,9 @@ async def _engine_view(db, engine_key: str, schema: dict[str, Any]):
         "engine_key": engine_key,
         "schema": schema,
         "defaults": schema_defaults(schema),
-        "overrides": await engine_overrides(db, engine_key),
+        "overrides": drop_stale_overrides(
+            engine_key, await engine_overrides(db, engine_key), schema
+        ),
         "effective": await effective_engine_settings(db, engine_key, schema),
     }
 

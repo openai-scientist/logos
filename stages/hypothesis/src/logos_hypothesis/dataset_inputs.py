@@ -58,9 +58,10 @@ def _variable_line(card: DataCard, name: str) -> str:
     assert v is not None
     label = f" — {v.label}" if v.label else ""
     blank = f"; blank = {v.blank_means}" if v.blank_means else ""
+    missing = f"; missing codes: {', '.join(v.missing_values)}" if v.missing_values else ""
     return (
         f"{v.name}{label} [{v.measure}; {v.kind}; {v.summary.n_valid} valid"
-        f"{_levels(v.values)}{blank}]"
+        f"{_levels(v.values)}{missing}{blank}]"
     )
 
 
@@ -70,6 +71,12 @@ def _head(card: DataCard, brief: DatasetBrief) -> list[str]:
         f"Dataset: {card.title} ({card.n_rows} rows{unit})",
         f"Objective: {brief.objective.text}",
     ]
+    if (s := card.split) is not None:
+        lines.append(
+            f"Split ({s.method}, seed {s.seed}): {s.n_exploration} exploration rows (fraction "
+            f"{s.exploration_fraction}) and {s.n_confirmation} confirmation rows; exploration "
+            "rows only before the plan is locked"
+        )
     q = brief.question
     if q is not None:
         lines.append(f"Chosen question {q.id}: {q.text}")

@@ -39,7 +39,7 @@ class RenderedPrompt:
     user: str
     json_mode: bool = False
     max_tokens: int | None = None
-    #: ``None`` uses the ``llm_temperature`` setting.
+    #: ``None`` uses the model's temperature (``ModelConfig.extra``).
     temperature: float | None = None
 
 

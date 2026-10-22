@@ -11,6 +11,7 @@
       "finding_id": "F1-1",
       "issue": "Describe the baseline",
       "kind": "fix",
+      "open": true,
       "severity": "major",
       "suggestion": null
     }

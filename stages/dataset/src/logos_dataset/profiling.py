@@ -23,9 +23,8 @@ if TYPE_CHECKING:
 #: Strings that mean "no answer" in a text table. Only those present in a column are listed.
 MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
 _TOKEN_FORMATS = frozenset({"csv", "tsv", "xlsx", "parquet"})
-_ID_NAME = re.compile(r"(?i)(^|_)(id|uuid|key)$|id$")
-# Stricter than _ID_NAME for the "ids repeat" gap: "Paid" and "valid" are not identifiers.
-_ID_REPEAT_NAME = re.compile(r"(?i:(?:^|_)(?:id|uuid|key))$|[a-z](?:Id|ID)$")
+# id, uuid or key as a whole token: "ID", "user_id", "ResponseId"; not "Paid", "valid", "Android".
+_ID_NAME = re.compile(r"(?i:(?:^|_)(?:id|uuid|key))$|[a-z](?:Id|ID)$")
 _PII_NAME = re.compile(r"(?i)e-?mail|phone|name|address|(?<![a-z])ip(?![a-z])")
 _EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 _PHONE = r"^\+?[\d\s().-]{9,}$"
@@ -178,6 +177,37 @@ def valid_mask(
     for part in (cells.numbers, cells.text):
         if part is not None:
             valid.loc[part.index] = True
+    return valid
+
+
+def _coded(column: pd.Series, text: pd.Series, codes: list[str]) -> pd.Series:
+    """True where the cell holds one of the codes: as a number in a numeric column (SPSS and Stata
+    give float columns: the code "99" is the cell 99.0), as text otherwise."""
+    if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
+        numbers = [n for n in (_number(c) for c in codes) if n is not None]
+        return column.isin(numbers)
+    return text.isin(codes).fillna(False)
+
+
+def _number(code: str) -> float | None:
+    try:
+        return float(code)
+    except ValueError:
+        return None
+
+
+def settled_mask(column: pd.Series, v: Any, valid: pd.Series) -> pd.Series:
+    """``valid`` after the card's decisions: a blank that means 0 is an answer, and a level the
+    researcher made missing is not. Live8: WorkExp's blanks were settled as 0 years, yet the
+    brief still counted them as missing."""
+    text = column.astype("string").str.strip()
+    # A file writes an empty cell as "" or a token such as "NA" (live9: SO survey, WorkExp).
+    blank = column.isna() | text.eq("").fillna(False) | text.isin(MISSING_TOKENS).fillna(False)
+    if v.blank_means is not None:
+        valid = valid | blank
+    if v.missing_values:
+        coded = _coded(column, text, v.missing_values)
+        valid = valid & ~(coded & ~blank if v.blank_means is not None else coded)
     return valid
 
 
@@ -369,12 +399,11 @@ def _variable(
     flags = [f for f in _FLAG_ORDER if f in flags]
     summary = _summary(cells, n_rows, n_distinct)
     if "possible_pii" in flags:
-        # A model reads the card: a personal-data column shows no value, and no text extreme.
+        # A model reads the card: a personal-data column shows no value and no statistic.
         values = []
-        if cells.vtype == "string":
-            summary = Summary(
-                n_valid=summary.n_valid, n_missing=summary.n_missing, n_distinct=summary.n_distinct
-            )
+        summary = Summary(
+            n_valid=summary.n_valid, n_missing=summary.n_missing, n_distinct=summary.n_distinct
+        )
 
     listed_file_labels = bool(labels) and values_listed and any(v.label for v in values)
     codes = list(cells.user_codes)
@@ -437,7 +466,7 @@ def repeat_gaps(variables: list[Variable]) -> list[str]:
         f"{v.name} repeats: rows may not be independent (long or panel format); "
         "this version treats rows as independent"
         for v in variables
-        if _ID_REPEAT_NAME.search(v.name)
+        if _ID_NAME.search(v.name)
         and v.kind in ("single", "free_text")
         and v.summary.n_distinct is not None
         and v.summary.n_distinct < v.summary.n_valid

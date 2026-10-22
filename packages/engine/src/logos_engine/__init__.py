@@ -34,7 +34,7 @@ from .context import (
     UsageMeter,
 )
 from .decide import Decision, Question, decide, decide_blocking
-from .llm import ConfigError, LLMConfig, OpenAIClient, llm_config_from
+from .llm import ConfigError, LLMConfig, OpenAIClient, llm_config_from, settle_attempts
 from .provider import (
     ProviderError,
     ProviderMalformed,
@@ -58,6 +58,7 @@ __all__ = [
     "ProviderUnavailable",
     "ServiceUnavailable",
     "llm_config_from",
+    "settle_attempts",
     "Decision",
     "Finish",
     "Question",

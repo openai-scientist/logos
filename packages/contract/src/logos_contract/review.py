@@ -21,6 +21,7 @@ class FindingCategory(StrEnum):
     benchmark_choice = "benchmark_choice"
     metric_validity = "metric_validity"
     selective_reporting = "selective_reporting"
+    framing = "framing"
     # Data role "analysis" (a statistical analysis plan for an uploaded dataset).
     variable_validity = "variable_validity"
     measurement_level = "measurement_level"
@@ -43,6 +44,8 @@ class Finding(ContractModel):
     suggestion: str | None = None
     author: Literal["reviewer", "researcher", "pi"]
     evidence_refs: list[str] = Field(default_factory=list)
+    # False once the finding is fixed or resolved; the Platform counts only open findings.
+    open: bool = True
 
 
 class ReviewFindings(ContractModel):

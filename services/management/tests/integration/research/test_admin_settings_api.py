@@ -19,7 +19,7 @@ SCHEMA = {
     "properties": {
         "tone": {"type": "string", "default": "plain"},
         "max_words": {"type": "integer", "exclusiveMinimum": 0, "default": 100},
-        "llm_token_cap": {"type": "integer", "exclusiveMinimum": 0, "default": 2000000},
+        "stage_max_tokens": {"type": "integer", "exclusiveMinimum": 0, "default": 2000000},
     },
 }
 
@@ -56,7 +56,7 @@ async def test_get_shows_schema_defaults_overrides_and_effective(admin):
         == {
             "tone": "plain",
             "max_words": 100,
-            "llm_token_cap": 2000000,
+            "stage_max_tokens": 2000000,
         }
     )
 
@@ -111,7 +111,7 @@ async def test_a_new_stage_run_gets_defaults_plus_overrides_and_keeps_them(admin
         headers=headers,
     )
     assert started.status_code == 201, started.text
-    expected = {"tone": "formal", "max_words": 100, "llm_token_cap": 2000000}
+    expected = {"tone": "formal", "max_words": 100, "stage_max_tokens": 2000000}
     assert fakes["hypothesis"].requests[0].settings == expected
     async with harness.factory() as db:
         stage = await db.scalar(
@@ -186,3 +186,34 @@ async def test_a_saved_row_with_dropped_keys_still_loads(admin):
     assert loaded.max_iterations == 4
     assert (loaded.run_default_token_budget, loaded.run_max_token_budget) == (4_000_000, 20_000_000)
     assert not hasattr(loaded, "engine_health_interval_seconds")
+
+
+async def test_a_stored_override_the_engine_dropped_is_not_sent_not_shown_and_logged(admin, caplog):
+    """The hypothesis engine lost its llm_* settings: an admin's saved value must not fail a run."""
+    harness, client, session, headers, fakes = admin
+    async with harness.factory() as db:
+        db.add(
+            EngineSettingsRow(
+                engine_key="hypothesis", values={"tone": "formal", "llm_max_retries": 9}
+            )
+        )
+        await db.commit()
+    with caplog.at_level("WARNING", logger="management.research.platform_settings"):
+        shown = (await client.get(ENGINE)).json()["data"]
+    assert shown["overrides"] == {"tone": "formal"}
+    assert shown["effective"] == {"tone": "formal", "max_words": 100, "stage_max_tokens": 2000000}
+    assert "llm_max_retries" in caplog.text
+
+    project = await create_project(client, session)
+    await seed_models(harness, session["user"]["id"])
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="management.research.platform_settings"):
+        started = await client.post(
+            f"{PROJECTS}/{project['id']}/runs",
+            json={"topic": "Compare two retrieval methods", "domains": ["ml"]},
+            headers=headers,
+        )
+    assert started.status_code == 201, started.text
+    sent = fakes["hypothesis"].requests[0].settings
+    assert sent == {"tone": "formal", "max_words": 100, "stage_max_tokens": 2000000}
+    assert "llm_max_retries" in caplog.text

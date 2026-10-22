@@ -122,6 +122,21 @@ async def test_a_revision_reuses_only_the_steps_before_the_entry(tmp_path):
     assert record.revision_reused and record.loops == {} and record.attempt == 1
 
 
+async def test_new_feedback_does_not_block_reuse_and_its_notes_reach_the_entry_step(tmp_path):
+    # By design: the steps before the entry do not read the feedback, so it is left out of the
+    # reuse equality and reaches the entry step through ``ctx.revision``.
+    calls: Counter = Counter()
+    seen: list = []
+    async with EngineHarness(_spec(calls, seen), tmp_path / "runs") as h:
+        first = await _first(h)
+        feedback = [{"source_stage_key": "experiment_design", "note": "use a larger sample"}]
+        body = {"inputs": {"prior_engine_run_id": first, "revision": True, "feedback": feedback}}
+        second = await h.create("auto", stage_run_id="sr-2", **body)
+        await h.wait_phase(second, "published")
+    assert calls["s1"] == 1 and calls["s2"] == 1  # reused although the feedback differs
+    assert seen[-1]["reused"] is True and seen[-1]["notes"] == ("use a larger sample",)
+
+
 async def test_the_reuse_flag_survives_a_restart(tmp_path):
     calls: Counter = Counter()
     async with EngineHarness(_spec(calls, []), tmp_path / "runs") as h:

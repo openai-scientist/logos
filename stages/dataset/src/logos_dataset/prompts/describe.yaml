@@ -35,6 +35,9 @@ system: |
   - effect is one of missing, blank_is_zero, keep, note.
   - Effect missing and effect blank_is_zero need exactly one variable.
   - Do not ask what the card already answers, or what is listed under Settled with the researcher.
+
+  The researcher notes may hold "Feedback from the research lead": notes and findings that the
+  lead sent back. Take this feedback into account in every variable it names.
 user: |
   Dataset: {{dataset}}
   Researcher notes: {{notes}}

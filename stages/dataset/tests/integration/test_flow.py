@@ -389,3 +389,31 @@ async def test_a_rerun_with_the_same_inputs_resumes_from_the_copied_steps(harnes
     steps = [s.key for s in build_spec().steps]
     assert [e["payload"]["steps"] for e in reused] == [steps]
     assert len(llm.calls) == calls
+
+
+async def test_the_send_back_note_and_findings_reach_describe_and_propose(harness, llm):
+    content = make.so_zip_bytes()
+    ref = harness.platform.add_input(PLATFORM_DATASET, content)
+    feedback = {
+        "source_stage_key": "experiment_design",
+        "note": "Treat blank WorkExp as zero experience.",
+        "findings": [
+            {
+                "finding_id": "R1",
+                "anchor": {"locator": "variable:WorkExp"},
+                "severity": "major",
+                "issue": "Blank answers are read as missing.",
+                "suggestion": "Ask whether a blank means 0.",
+                "author": "researcher",
+            }
+        ],
+    }
+    inputs = {"artifacts": [ref], "params": dataset_params(content), "feedback": [feedback]}
+    run_id = await harness.create("auto", inputs=inputs)
+    await harness.wait_phase(run_id, "published")
+    for step in ("describe", "propose"):
+        prompt = llm.of(step)[0].user
+        assert "Feedback from the research lead:" in prompt
+        assert "Treat blank WorkExp as zero experience." in prompt
+        assert "R1 variable:WorkExp: Blank answers are read as missing." in prompt
+        assert "(suggestion: Ask whether a blank means 0.)" in prompt

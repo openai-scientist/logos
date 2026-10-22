@@ -1,9 +1,12 @@
 import json
+import types
 
 import httpx
 import pytest
 
 from logos_engine import llm as llm_module
+from logos_engine.agent import _cap
+from logos_engine.context import RunInterrupted
 from logos_engine.llm import LLMConfig, OpenAIClient, check_tools
 from logos_engine.provider import ProviderMalformed, ProviderRejected, ProviderUnavailable
 from logos_engine.spec import SpecError
@@ -334,3 +337,124 @@ def test_on_call_reports_cached_tokens():
         MESSAGES, [TOOL]
     )
     assert calls[-1]["tokens_cached"] == 5
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        ({"input_tokens": 7, "output_tokens": 3}, (7, 3)),
+        ({"prompt_tokens": 7, "completion_tokens": 3, "prompt_tokens_details": "x"}, (7, 3)),
+        (
+            {"input_tokens": 7, "output_tokens": 3, "input_tokens_details": {"cached_tokens": 2}},
+            (7, 3),
+        ),
+        ({"prompt_tokens": None, "completion_tokens": None}, None),
+        ({"prompt_tokens": 7}, None),
+        ({"prompt_tokens": "7", "completion_tokens": 3}, None),
+        ("n/a", None),
+    ],
+)
+def test_a_differently_shaped_usage_block_does_not_fail_a_good_reply(usage, expected):
+    body = {**OK_BODY, "usage": usage}
+    reply = client(lambda request: httpx.Response(200, json=body)).complete(MESSAGES, [TOOL])
+    assert reply.content == "done"
+    got = reply.usage and (reply.usage.input_tokens, reply.usage.output_tokens)
+    assert got == expected
+
+
+def test_an_unknown_usage_is_charged_by_the_usage_policy():
+    body = {**OK_BODY, "usage": {"prompt_tokens": None, "completion_tokens": None}}
+    c = client(lambda request: httpx.Response(200, json=body), cfg_kw={"max_tokens": 50})
+    c.complete(MESSAGES, [TOOL])
+    assert (
+        c.last_attempts[-1]["tokens"] == 50 and c.last_attempts[-1]["usage_bound"] == "max_tokens"
+    )
+
+
+@pytest.mark.parametrize("model", ["gpt-4o", "gpt-5", "cx/gpt-5-mini", "o3"])
+def test_no_temperature_is_sent_unless_the_model_config_sets_one(model):
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=OK_BODY)
+
+    client(handler, cfg_kw={"model": model}).complete(MESSAGES, [TOOL])
+    assert "temperature" not in sent[0]
+    client(handler, cfg_kw={"model": model, "temperature": 0.3}).complete(MESSAGES, [TOOL])
+    assert ("temperature" in sent[1]) == (model != "o3")
+
+
+@pytest.mark.parametrize(("model", "cap"), [("gpt-4o", 4096), ("gpt-5", 32768), ("o3", 32768)])
+def test_the_agent_reserves_the_reply_limit_the_request_sends(model, cap):
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=OK_BODY)
+
+    c = client(handler, cfg_kw={"model": model})
+    c.complete(MESSAGES, [TOOL])
+    assert _cap(c) == cap == (sent[0].get("max_tokens") or sent[0]["max_completion_tokens"])
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def test_a_call_is_bounded_by_one_deadline_of_requests_and_waits(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(
+        llm_module, "time", types.SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep)
+    )
+    timeouts = []
+
+    def handler(request):  # the provider accepts the connection and never answers
+        timeouts.append(request.extensions["timeout"]["read"])
+        clock.now += timeouts[-1]
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    c = client(
+        handler, cfg_kw={"timeout_sec": 120, "retry_budget_sec": 60, "retry_base_delay": 2.0}
+    )
+    with pytest.raises(ProviderUnavailable, match="deadline"):
+        c.complete(MESSAGES, [TOOL])
+    assert clock.now <= 180  # retry_budget_sec + timeout_sec
+    assert len(timeouts) < c.max_attempts and all(t <= 120 for t in timeouts)
+
+
+def test_the_deadline_is_configurable_through_the_model_extra(monkeypatch):
+    from logos_contract import ModelConfig
+
+    model = ModelConfig(
+        provider="openai_compatible", model="m", base_url="http://m/v1", extra={"deadline_sec": 30}
+    )
+    config = llm_module.llm_config_from(model, LLMConfig(base_url="http://x", model="x"))
+    assert config.call_deadline == 30
+    assert LLMConfig(base_url="http://x", model="x").call_deadline == 60 + 120
+
+
+def test_a_pause_stops_a_call_between_its_tries(monkeypatch):
+    monkeypatch.setattr(llm_module.time, "sleep", lambda s: None)
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(503)
+
+    def checkpoint():
+        if calls:
+            raise RunInterrupted("paused")
+
+    c = client(handler, cfg_kw={"retry_budget_sec": 100})
+    c.bind_checkpoint(checkpoint)
+    with pytest.raises(RunInterrupted):
+        c.complete(MESSAGES, [TOOL])
+    assert len(calls) == 1

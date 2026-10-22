@@ -43,6 +43,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetItem, DatasetVersionItem, ImportVersion
 from management.datasets.table_inspection import (
     DATA_TYPES,
+    ZipMemberTooLarge,
     extension_of,
     inspect_by_extension,
     inspect_zip,
@@ -205,6 +206,8 @@ async def _receive_csv(
         else:
             summary = await run_in_threadpool(inspect_by_extension, upload.file, extension)
             file_type = FILE_TYPES[extension]
+    except ZipMemberTooLarge as exc:
+        raise APIError(413, "DATASET_TOO_LARGE", str(exc)) from exc
     except InvalidCsv as exc:
         raise APIError(422, "INVALID_DATASET", str(exc)) from exc
     # Checked before storing so a refused file is never stored; again under the lock.
