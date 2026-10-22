@@ -4,11 +4,13 @@ import json
 
 import pytest
 from logos_contract.artifacts import DataCard, DatasetBrief
+from logos_engine import StepError
 
 from logos_dataset.card import build_card
 from logos_dataset.profiling import profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import brief, describe, propose
+from tests.fakes import case_params
 
 QUESTION = {
     "id": "Q1",
@@ -25,7 +27,7 @@ class Ctx:
     """The files of earlier steps, in memory."""
 
     def __init__(self, card, typed, objective=None):
-        self.params = {"objective": objective} if objective else {}
+        self.params = case_params(objective, domains=("software engineering",))
         self.files = {
             (describe.STEP, describe.CARD): json.loads(card.model_dump_json()),
             (propose.STEP, propose.QUESTIONS): {"questions": [QUESTION], "unmeasured": []},
@@ -88,3 +90,18 @@ def test_text_at_the_limit_is_kept_whole():
     text = "a" * brief.MAX_OBJECTIVE
     assert brief.clean_typed(text) == (text, None)
     assert brief.clean_typed("a" * (brief.MIN_OBJECTIVE - 1)) == ("", None)
+
+
+def test_a_researcher_problem_becomes_the_objective_and_the_case_domains_are_kept(card):
+    doc, _ = run(card, "", objective="Understand why satisfaction varies")
+    assert doc.objective.source == "researcher"
+    assert doc.objective.text == "Understand why satisfaction varies"
+    assert doc.domains == ["software engineering"]
+
+
+def test_a_missing_case_fails_the_brief(card):
+    ctx = Ctx(card, "")
+    ctx.params = {}
+    with pytest.raises(StepError) as raised:
+        brief.run(ctx)
+    assert raised.value.code == "VALIDATION_ERROR"

@@ -1,5 +1,7 @@
 """Code checks on a PI decision. Prompts ask for good decisions; these make bad ones impossible."""
 
+import contextlib
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -14,10 +16,12 @@ from logos_contract import (
     DirectiveApplied,
     Escalation,
     EvidencePoint,
+    IntentKind,
     NoteDraft,
     ObligationCheck,
     PIDecision,
 )
+from logos_contract.case import ITEM_MAX, MAX_OPEN_QUESTIONS
 from pydantic import ValidationError
 
 from logos_oversight.request_rules import allowed_for
@@ -30,13 +34,14 @@ CHARTER_LISTS = (
     "scope_out",
     "success_criteria",
     "kill_criteria",
-    "constraints",
+    "assumptions",
 )
 INTEGRITY_TAGS = ("post_hoc_criteria", "spin", "suppressed_result", "fabrication", "leakage")
 #: The Platform passes at most five hand-off lines to the next stage.
 MAX_HANDOFF = 5
 MAX_LINE = 480
 MAX_NOTES = 4
+CONFIRMATORY_INTENTS = (IntentKind.test, IntentKind.compare)
 
 
 class GuardError(ValueError):
@@ -137,7 +142,20 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
         if not (data["note"] or "").strip():
             raise GuardError("send_back needs a note that says what must change")
     elif action == "charter":
-        data["charter"] = decision_raw.get("charter")
+        charter_raw = decision_raw.get("charter")
+        if isinstance(charter_raw, str):  # models sometimes pass the nested object as JSON text
+            with contextlib.suppress(ValueError):
+                charter_raw = json.loads(charter_raw)
+        if not isinstance(charter_raw, dict):
+            raise GuardError("`charter` must be an object with the charter's fields")
+        data["charter"] = charter_raw
+        posture = charter_raw.get("risk_posture")
+        if posture == "confirmatory" and req.case.intent.kind not in CONFIRMATORY_INTENTS:
+            raise GuardError(
+                "risk_posture confirmatory needs the intent `test` or `compare`; this case's "
+                f"intent is `{req.case.intent.kind}`, so use exploratory"
+            )
+        _check_open_questions(req, charter_raw.get("open_questions"))
     elif action == "report" and not (data["note"] or "").strip():
         raise GuardError("report needs the report text in note")
 
@@ -199,6 +217,39 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
         brief=str(raw.get("brief") or "").strip()[:1500],
         raw=raw,
     )
+
+
+def _normalized(text: str) -> str:
+    return " ".join(re.sub(r"[\W_]+", " ", text.lower()).split())
+
+
+def _check_open_questions(req: ConsultationRequest, raw: Any) -> None:
+    """G-ask: only light mode asks, at most MAX_OPEN_QUESTIONS, never one already answered."""
+    if not raw:
+        return
+    if not isinstance(raw, list):
+        raise GuardError("`open_questions` must be a list of strings")
+    if req.interaction_mode != "light":
+        raise GuardError(
+            "open_questions is empty in auto mode: nobody answers. Write each inference as a line "
+            "in `assumptions` instead"
+        )
+    if len(raw) > MAX_OPEN_QUESTIONS:
+        raise GuardError(
+            f"at most {MAX_OPEN_QUESTIONS} open_questions; "
+            "keep the ones only the researcher can answer"
+        )
+    if long := [str(q)[:60] for q in raw if len(str(q)) > ITEM_MAX]:
+        raise GuardError(
+            f"each open question is at most {ITEM_MAX} characters, so the researcher can answer "
+            f"it; shorten {long}"
+        )
+    answered = {_normalized(c.question) for c in req.case.clarifications}
+    if repeated := [q for q in raw if _normalized(str(q)) in answered]:
+        raise GuardError(
+            f"open_questions {repeated} were already answered in the case's clarifications; use "
+            "the answers and do not ask again"
+        )
 
 
 def _token(value: str):
@@ -324,7 +375,7 @@ async def _check_subset(
 
 
 def _check_close(req: ConsultationRequest, note: str) -> None:
-    """G-close: the report names every obligation that is not controlled."""
+    """G-close: the report names every obligation that is not controlled and every amendment."""
     if missing := [
         o.obligation_id
         for o in req.obligations
@@ -334,6 +385,15 @@ def _check_close(req: ConsultationRequest, note: str) -> None:
             f"the report must name every open or unresolved obligation by id; missing {missing}. "
             "Add a Limitations section that lists each with what it means for the conclusions. "
             "Name each id separately (R1, R2, R3), not as a range such as R1-R3"
+        )
+    if missing := [
+        a.version
+        for a in req.case.amendments
+        if not re.search(rf"\b(?:version\s+|v){a.version}\b", note, re.IGNORECASE)
+    ]:
+        raise GuardError(
+            f"the report must list every amendment to the case by version with its reason; "
+            f"missing versions {missing}. Write each as `version N: <what changed and why>`"
         )
 
 
@@ -357,6 +417,8 @@ def _named(hypothesis: str, finding_ids: set[str], lines: list[str]) -> bool:
 # -- the Critic's report -------------------------------------------------------------------
 
 _CHARTER_REF = re.compile(r"charter:(\w+)\[(\d+)\]")
+_CASE_REF = re.compile(r"case:constraints\[(\d+)\]")
+_AMENDMENT_REF = re.compile(r"case:amendments\[(\d+)\]")
 
 
 _JSON_KEY = re.compile(r'"([^"\\]+)"\s*:')
@@ -399,10 +461,21 @@ async def _check_locator(
 
 def _check_ref(lens: str, ref: str, req: ConsultationRequest) -> None:
     if lens == "charter":
+        if amend_match := _AMENDMENT_REF.fullmatch(ref):
+            if int(amend_match.group(1)) >= len(req.case.amendments):
+                raise GuardError(f"ref {ref!r}: the case has no such amendment")
+            return
+        if case_match := _CASE_REF.fullmatch(ref):
+            if int(case_match.group(1)) >= len(req.case.constraints):
+                raise GuardError(f"ref {ref!r}: the case has no such constraint")
+            return
         match = _CHARTER_REF.fullmatch(ref)
         values = getattr(req.charter, match.group(1), None) if match and req.charter else None
         if match is None or match.group(1) not in CHARTER_LISTS or values is None:
-            raise GuardError(f"ref {ref!r}: use charter:<field>[i] with a field of the charter")
+            raise GuardError(
+                f"ref {ref!r}: use charter:<field>[i] with a field of the charter "
+                f"({', '.join(CHARTER_LISTS)}), case:constraints[i] or case:amendments[i]"
+            )
         if int(match.group(2)) >= len(values):
             raise GuardError(f"ref {ref!r}: the charter has no such line")
     elif lens == "risk":

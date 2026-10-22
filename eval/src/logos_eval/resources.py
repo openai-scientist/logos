@@ -34,9 +34,9 @@ from logos_experiment_design.contracts import Profile
 from logos_experiment_design.engine import build_spec
 from logos_experiment_design.packs import Pack, load_pack
 
-from logos_eval.cases import Case
+from logos_eval.cases import Case, research_case
 from logos_eval.env import EnvError, RunEnv, load_run_env
-from logos_eval.run import CASE_TIMEOUT_SEC, EVAL_DIR, load_cases, metric_values
+from logos_eval.run import CASE_TIMEOUT_SEC, DOMAINS, EVAL_DIR, load_cases, metric_values
 from logos_eval.stats import mean_ci
 
 RESEARCH_TYPE = "comparative_benchmark"
@@ -179,7 +179,10 @@ async def run_pipeline(
             "light",
             models={"stage": env.stage.as_request(), "review": env.review.as_request()},
             profile=profile.model_dump(),
-            inputs={"artifacts": [ref], "params": {"guidance": [f"Research topic: {case.topic}"]}},
+            inputs={
+                "artifacts": [ref],
+                "params": {"case": research_case(case, DOMAINS[case.area])},
+            },
         )
         state = await _until_gate(h, run_id)
         workspace = h.runs_root / run_id / "workspace" / run_id

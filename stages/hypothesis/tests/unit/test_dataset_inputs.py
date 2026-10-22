@@ -12,6 +12,7 @@ from logos_engine import StepError
 
 from logos_hypothesis.dataset_inputs import read_dataset
 from logos_hypothesis.kit import DATASET_RULE, read_job
+from tests.conftest import TOPIC, research_case
 from tests.fixtures.dataset import (
     OBJECTIVE,
     DatasetFiles,
@@ -90,36 +91,64 @@ def test_the_cap_drops_variables_outside_the_question_first_and_last_first(
     assert tiny.endswith("… 2 more variables not shown")
 
 
-def _job_ctx(tmp_path: Path, **params):
+def _job_ctx(tmp_path: Path, case: dict | None = None, **params):
     run = run_with(tmp_path, DatasetFiles.make())
-    run.params = params
+    run.params = {"case": research_case(**(case or {})), **params}
     run.request = SimpleNamespace(inputs=SimpleNamespace(feedback=[]))
     run.profile = SimpleNamespace(domain=None)
     run.settings.prompt_domain = "ml"
     return run
 
 
-def test_the_job_takes_topic_domains_and_rules_from_the_brief(tmp_path: Path) -> None:
-    job = read_job(_job_ctx(tmp_path, topic="ignored topic that is long enough", guidance=["go"]))
-    assert job.topic == OBJECTIVE and job.domains == ("psychology",)
+def test_a_dataset_run_takes_the_case_problem_not_the_brief_objective(tmp_path: Path) -> None:
+    job = read_job(_job_ctx(tmp_path, {"domains": []}, guidance=["go"]))
+    assert job.topic == TOPIC and job.topic != OBJECTIVE
+    # no domains in the case: the brief supplies them; the rules and the lead line follow
+    assert job.domains == ("psychology",)
     assert job.constraints == (
         DATASET_RULE,
         "Not measured in the dataset: commute time",
         "Research lead: go",
     )
-    # domains of the run win over the domains of the brief; params.topic is not needed
-    job = read_job(_job_ctx(tmp_path, domains=["education"]))
+    # the domains of the case win over the domains of the brief
+    job = read_job(_job_ctx(tmp_path, {"domains": ["education"]}))
     assert job.domains == ("education",) and job.dataset is not None
 
 
-def test_a_run_without_dataset_still_needs_its_topic(tmp_path: Path) -> None:
-    run = _job_ctx(tmp_path, topic="sleep")
+def test_the_case_constraints_come_first_and_the_case_is_kept(tmp_path: Path) -> None:
+    case = {
+        "constraints": ["Use public data only"],
+        "context": "A pilot at two universities",
+        "references": [{"citation": "Smith 2020, Sleep and exams", "note": "the key study"}],
+        "charter": {
+            "objectives": ["map the evidence"],
+            "success_criteria": ["at least one testable claim"],
+            "assumptions": ["students are adults"],
+        },
+    }
+    job = read_job(_job_ctx(tmp_path, case, guidance=["go"]))
+    assert (
+        job.constraints[0] == "Use public data only" and job.constraints[-1] == "Research lead: go"
+    )
+    assert job.case.intent_kind == "explain" and job.case.context == "A pilot at two universities"
+    assert job.case.assumptions == ("students are adults",)
+    assert job.case.success_criteria == ("at least one testable claim",)
+    assert [r.citation for r in job.case.references] == ["Smith 2020, Sleep and exams"]
+
+
+def test_a_run_without_dataset_needs_a_settled_case(tmp_path: Path) -> None:
+    run = _job_ctx(tmp_path)
     run._inputs = {}
-    with pytest.raises(StepError, match="params.topic"):
-        read_job(run)
-    run.params = {"topic": "Effect of sleep on exam scores"}
     job = read_job(run)
-    assert job.dataset is None and job.constraints == () and job.topic.startswith("Effect")
+    assert job.dataset is None and job.constraints == () and job.topic == TOPIC
+    for bad, message in (
+        ({}, "inputs.params.case is missing"),
+        ({"case": research_case(status="draft")}, "is not settled"),
+        ({"case": research_case(problem={"text": "sleep"})}, "case.problem.text is invalid"),
+    ):
+        run.params = bad
+        with pytest.raises(StepError, match=message):
+            read_job(run)
 
 
 def test_dataset_block_shows_decisions_and_blank_means() -> None:
@@ -163,3 +192,18 @@ def test_the_block_shows_missing_codes_and_the_split(tmp_path: Path) -> None:
     block = read_dataset(run_with(tmp_path, DatasetFiles(card_bytes, brief))).block  # type: ignore[union-attr]
     assert "missing codes: 99, -1" in block
     assert "seed 4242" in block and "exploration rows only before the plan is locked" in block
+
+
+def test_a_brief_objective_that_differs_from_the_case_problem_is_labelled_superseded(
+    tmp_path: Path,
+) -> None:
+    job = read_job(_job_ctx(tmp_path, {"version": 3}))  # the case problem is TOPIC, not OBJECTIVE
+    lines = job.dataset.block.splitlines()
+    assert f"Objective at the dataset stage (superseded by research case v3): {OBJECTIVE}" in lines
+    assert f"Objective: {OBJECTIVE}" not in lines
+
+
+def test_a_brief_objective_equal_to_the_case_problem_keeps_its_plain_line(tmp_path: Path) -> None:
+    ctx = _job_ctx(tmp_path, {"problem": {"text": f"  {OBJECTIVE} "}})
+    block = read_job(ctx).dataset.block
+    assert f"Objective: {OBJECTIVE}" in block.splitlines() and "superseded" not in block

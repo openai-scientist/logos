@@ -214,7 +214,7 @@ async def _recent_runs(db: AsyncSession, start: datetime, end: datetime) -> list
                 "project_id": str(run.project_id),
                 "project_name": project_name,
                 "status": run.status,
-                "topic": run.topic,
+                "topic": run.problem_text,
                 "created_at": _as_utc(run.created_at),
                 "finished_at": _as_utc(run.finished_at),
                 "duration_ms": duration_ms,

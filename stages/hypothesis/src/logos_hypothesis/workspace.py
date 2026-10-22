@@ -265,6 +265,7 @@ class Workspace:
             agent=agent,
             call=call,
             dataset=job.dataset,
+            case=job.case,
         )
 
     async def run_stage(

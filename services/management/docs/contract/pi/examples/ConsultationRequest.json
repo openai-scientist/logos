@@ -23,27 +23,54 @@
   ],
   "authority": "decide",
   "callback_url": "http://platform.test/api/v1/internal/pi/consultations/c1/result",
-  "charter": {
-    "constraints": [],
-    "kill_criteria": [],
-    "motivation": "",
-    "objectives": [
-      "Compare A and B"
-    ],
-    "profile": {
-      "domain": null,
-      "research_type": null
+  "case": {
+    "amendments": [],
+    "charter": {
+      "assumptions": [],
+      "kill_criteria": [],
+      "objectives": [
+        "Compare A and B"
+      ],
+      "open_questions": [],
+      "profile": {
+        "domain": null,
+        "research_type": null
+      },
+      "risk_posture": "exploratory",
+      "scope_in": [],
+      "scope_out": [],
+      "success_criteria": [
+        "A beats B by 3 points"
+      ]
     },
-    "question": "Does retrieval method A beat method B on long documents?",
-    "risk_posture": "exploratory",
-    "scope_in": [],
-    "scope_out": [],
-    "success_criteria": [
-      "A beats B by 3 points"
-    ]
+    "clarifications": [],
+    "constraints": [
+      "Use public benchmarks only"
+    ],
+    "context": "The lab searches long technical reports.",
+    "dataset_version_id": null,
+    "domains": [
+      "information retrieval"
+    ],
+    "intent": {
+      "kind": "compare",
+      "text": "Choose a retrieval method for the lab's search tool"
+    },
+    "problem": {
+      "source": "researcher",
+      "text": "Does retrieval method A beat method B on long documents?"
+    },
+    "references": [
+      {
+        "citation": "10.1000/example.2024.1",
+        "note": "The original method A"
+      }
+    ],
+    "status": "settled",
+    "version": 2
   },
   "consultation_id": "c1",
-  "contract_version": "3.2.0",
+  "contract_version": "4.0.0",
   "critique": {
     "model": "openai_compatible/critic-example",
     "model_shared_with": null,
@@ -117,7 +144,7 @@
   "platform_run_id": "r1",
   "prior_critique": null,
   "profile": {
-    "domain": null,
+    "domain": "information retrieval",
     "research_type": null
   },
   "settings": {
@@ -134,6 +161,7 @@
     "max_iterations": 3,
     "pipeline": [
       {
+        "case_version": null,
         "engine": "hypothesis",
         "loop_back_to": [],
         "stage_key": "hypothesis",
@@ -143,6 +171,5 @@
     "stage_key": "hypothesis",
     "stage_run_id": "s1"
   },
-  "token_budget": 600000,
-  "topic": "Compare retrieval methods for research"
+  "token_budget": 600000
 }

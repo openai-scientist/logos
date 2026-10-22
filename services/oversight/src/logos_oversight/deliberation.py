@@ -43,20 +43,52 @@ def pi_system(kind: str) -> str:
     return "\n\n".join([prompt("constitution"), prompt(kind), prompt("output")])
 
 
+def _case_lines(req: ConsultationRequest) -> list[str]:
+    """The researcher's part of the case, as the researcher wrote it."""
+    case = req.case
+    lines = [
+        f"Case version {case.version} ({case.status}).",
+        f"Intent ({case.intent.kind}): {case.intent.text}",
+    ]
+    if case.problem is None:
+        lines.append("Problem: not chosen yet: the dataset stage will choose it.")
+    else:
+        lines.append(f"Problem ({case.problem.source}): {case.problem.text}")
+    if case.context:
+        lines.append(f"Context: {case.context}")
+    lines += [f"case:constraints[{i}]: {value}" for i, value in enumerate(case.constraints)]
+    for reference in case.references:
+        note = f" ({reference.note})" if reference.note else ""
+        lines.append(f"Reference: {reference.citation}{note}")
+    if case.domains:
+        lines.append(f"Domains: {', '.join(case.domains)}")
+    lines.append(
+        "Dataset: the researcher attached one." if case.dataset_version_id else "Dataset: none."
+    )
+    lines += [
+        f"Clarification (the researcher answered your question): {c.question} -> {c.answer}"
+        for c in case.clarifications
+    ]
+    lines += [
+        f"case:amendments[{i}]: version {a.version} ({a.at.date().isoformat()}) changed "
+        f"{', '.join(a.fields)}: {a.reason}"
+        for i, a in enumerate(case.amendments)
+    ]
+    return lines
+
+
 def _charter_lines(req: ConsultationRequest) -> list[str]:
     if req.charter is None:
         return ["(none yet: you are writing it now)"]
     c = req.charter
-    lines = [f"Question: {c.question}"]
-    if c.motivation:
-        lines.append(f"Motivation: {c.motivation}")
+    lines = []
     for label, values in (
         ("objectives", c.objectives),
         ("scope_in", c.scope_in),
         ("scope_out", c.scope_out),
         ("success_criteria", c.success_criteria),
         ("kill_criteria", c.kill_criteria),
-        ("constraints", c.constraints),
+        ("assumptions", c.assumptions),
     ):
         lines += [f"charter:{label}[{i}]: {value}" for i, value in enumerate(values)]
     lines.append(f"Risk posture: {c.risk_posture}")
@@ -81,10 +113,12 @@ def briefing(
             if req.kind == "stage_review"
             else f" Your authority here: {AUTHORITY_TEXT[req.authority]}"
         ),
-        f"Topic given by the researcher: {req.topic}",
+        "",
+        "# Research case (the researcher's own part; you never restate or change it)",
+        *_case_lines(req),
         f"Research profile: domain={req.profile.domain}, research_type={req.profile.research_type}",
         "",
-        "# Charter",
+        "# Charter (your reading of the case)",
         *_charter_lines(req),
         "",
         "# Situation",
@@ -94,9 +128,10 @@ def briefing(
     ]
     for stage in s.pipeline:
         back = f", may send back to {stage.loop_back_to}" if stage.loop_back_to else ""
+        ran_on = f", ran on case version {stage.case_version}" if stage.case_version else ""
         out.append(
             f"- {stage.stage_key} (engine {stage.engine}): "
-            f"status={stage.status or 'not started'}{back}"
+            f"status={stage.status or 'not started'}{ran_on}{back}"
         )
     b = s.budget
     out.append(
@@ -287,11 +322,11 @@ async def _review(
 
 
 def _keep_researcher_profile(draft: Draft, req: ConsultationRequest) -> None:
-    """A profile value the researcher chose is not the PI's to change."""
+    """The domain is the Platform's (from the case) and the PI never chooses it, so it is copied
+    even when it is None. A research type the researcher chose is not the PI's to change."""
     charter = draft.decision.charter
     if charter is None:
         return
-    if req.profile.domain:
-        charter.profile.domain = req.profile.domain
+    charter.profile.domain = req.profile.domain
     if req.profile.research_type:
         charter.profile.research_type = req.profile.research_type

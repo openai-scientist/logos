@@ -38,7 +38,7 @@ from logos_hypothesis.settings import LITERATURE_SOURCES, HypothesisSettings
 from logos_hypothesis.steps import ORDER
 from pydantic import ValidationError
 
-from logos_eval.cases import Case
+from logos_eval.cases import Case, research_case
 from logos_eval.env import EnvError, RunEnv, load_run_env
 from logos_eval.scoring import score_novelty, score_search
 from logos_eval.stats import mean_ci
@@ -195,7 +195,7 @@ async def run_pipeline(case: Case, env: RunEnv, plan: Plan, budget: int) -> dict
         body = {
             "models": {"stage": env.stage.as_request(), "review": env.review.as_request()},
             "integrations": env.integrations,
-            "inputs": {"params": {"topic": case.topic, "domains": DOMAINS[case.area]}},
+            "inputs": {"params": {"case": research_case(case, DOMAINS[case.area])}},
         }
         run_id = await h.create("light", **body)
         run_dir = h.runs_root / run_id

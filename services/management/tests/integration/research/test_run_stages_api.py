@@ -33,7 +33,8 @@ async def begin(client, session, project, **more):
     response = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
         json={
-            "topic": "Compare two retrieval methods",
+            "problem": "Compare two retrieval methods",
+            "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
             "domains": ["ml"],
             "interaction_mode": "light",
             **more,

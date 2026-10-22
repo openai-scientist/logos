@@ -88,7 +88,8 @@ async def test_start_run_survives_callbacks_committing_after_the_create_response
             response = await client.post(
                 f"{PROJECTS}/{project['id']}/runs",
                 json={
-                    "topic": "Compare two retrieval methods",
+                    "problem": "Compare two retrieval methods",
+                    "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
                     "domains": ["ml"],
                     "interaction_mode": "light",
                 },

@@ -55,9 +55,28 @@ def run_settings(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
     }
 
 
-def params(**overrides: Any) -> dict[str, Any]:
-    """The ``inputs.params`` of a create request."""
-    return {"topic": TOPIC, "domains": ["education", "psychology"], **overrides}
+def research_case(**overrides: Any) -> dict[str, Any]:
+    """A settled research case as the Platform sends it in ``inputs.params.case``."""
+    case: dict[str, Any] = {
+        "status": "settled",
+        "intent": {"kind": "explain", "text": "Understand what drives exam performance"},
+        "problem": {"text": TOPIC},
+        "domains": ["education", "psychology"],
+    }
+    return {**case, **overrides}
+
+
+def params(
+    *, topic: str | None = None, domains: list[str] | None = None, **overrides: Any
+) -> dict[str, Any]:
+    """The ``inputs.params`` of a create request. ``topic`` and ``domains`` set the problem and
+    the domains of the case; other keys (``guidance``, ``case``, ...) go into the params."""
+    case = research_case()
+    if topic is not None:
+        case["problem"] = {"text": topic}
+    if domains is not None:
+        case["domains"] = domains
+    return {"case": case, **overrides}
 
 
 class I2HHarness(EngineHarness):

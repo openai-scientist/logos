@@ -1,0 +1,25 @@
+{
+  "$id": "urn:research-contract:4.0.0:Clarification",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A PI question and the researcher's answer: part of the researcher's side of the case.",
+  "properties": {
+    "answer": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Answer",
+      "type": "string"
+    },
+    "question": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Question",
+      "type": "string"
+    }
+  },
+  "required": [
+    "question",
+    "answer"
+  ],
+  "title": "Clarification",
+  "type": "object"
+}

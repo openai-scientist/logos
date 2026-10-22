@@ -1,15 +1,14 @@
 {
-  "constraints": [],
+  "assumptions": [],
   "kill_criteria": [],
-  "motivation": "",
   "objectives": [
     "Compare A and B"
   ],
+  "open_questions": [],
   "profile": {
     "domain": null,
     "research_type": null
   },
-  "question": "Does retrieval method A beat method B on long documents?",
   "risk_posture": "exploratory",
   "scope_in": [],
   "scope_out": [],

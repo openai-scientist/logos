@@ -1,18 +1,20 @@
-"""A run with a dataset: the dataset pipeline, the file as first input, earlier-stage inputs."""
+"""A run with a dataset: the dataset pipeline, the file as first input, earlier-stage inputs, and
+the research case that the dataset stage settles."""
 
 from uuid import UUID
 
 import httpx
 import pytest
-from logos_contract import PLATFORM_DATASET
+from logos_contract import PLATFORM_DATASET, Inputs
 from logos_contract.base import REVIEW_FINDINGS
 from sqlalchemy import select
 
 from management.core.engine_settings import EngineSettings
+from management.core.errors import APIError
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
 from management.research.models import ResearchRun, RunArtifact, StageRun
-from management.research.orchestrator import first_stage_inputs
+from management.research.orchestrator import first_stage_inputs, start_stage
 from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.datasets import upload_dataset
@@ -34,7 +36,8 @@ PIPELINES = {
     ],
     "dataset_first": [{"stage_key": key, "engine": key} for key in KEYS],
 }
-PLACEHOLDER = "Research questions the dataset Exam scores can answer"
+TEST_INTENT = {"kind": "test", "text": "Check whether the school explains exam scores"}
+EXPLORE = {"kind": "explore_dataset", "text": "Find out which questions the data can answer"}
 
 
 def _fakes(harness):
@@ -95,10 +98,10 @@ def _headers(session):
 
 
 async def _start(client, session, project, **body):
+    """Start a run; unless the body says otherwise it is a `test` run."""
+    body = {"domains": ["education"], "intent": TEST_INTENT, **body}
     return await client.post(
-        f"{PROJECTS}/{project['id']}/runs",
-        json={"domains": ["education"], **body},
-        headers=_headers(session),
+        f"{PROJECTS}/{project['id']}/runs", json=body, headers=_headers(session)
     )
 
 
@@ -109,8 +112,8 @@ async def _stage_row(harness, key):
         )
 
 
-async def _finish_stage(harness, client, session, project, run, fakes, key):
-    """Open the review gate of stage `key`, approve it and accept the stage."""
+async def _approve(harness, client, session, project, run, fakes, key):
+    """Open the review gate of stage `key` and approve it. Returns the stage's URL."""
     stage = await _stage_row(harness, key)
     await fakes[key].open_review_gate(stage.engine_run_id)
     base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
@@ -121,75 +124,233 @@ async def _finish_stage(harness, client, session, project, run, fakes, key):
         f"{stage_url}/gates/{gate}", json={"action": "approve"}, headers=_headers(session)
     )
     assert approved.status_code == 200, approved.text
+    return stage_url
+
+
+async def _finish_stage(harness, client, session, project, run, fakes, key):
+    """Open the review gate of stage `key`, approve it and accept the stage."""
+    stage_url = await _approve(harness, client, session, project, run, fakes, key)
     body = {"selection": {"hypothesis_ids": ["H1"]}} if key == "hypothesis" else {}
     accepted = await client.post(f"{stage_url}/accept", json=body, headers=_headers(session))
     assert accepted.status_code == 200, accepted.text
 
 
-async def test_a_dataset_run_without_text_uses_the_dataset_pipeline(env):
+async def _case_of(client, project, run):
+    response = await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}")
+    return response.json()["data"]["case"]
+
+
+async def test_exploring_a_dataset_starts_the_dataset_stage_on_a_draft_case(env):
     harness, client, session, project, version, fakes = env
-    response = await _start(client, session, project, dataset_version_id=version["id"])
+    response = await _start(
+        client, session, project, dataset_version_id=version["id"], intent=EXPLORE
+    )
     assert response.status_code == 201, response.text
     data = response.json()["data"]
-    assert data["topic"] == PLACEHOLDER
+    assert data["title"] == "Explore dataset Exam scores"
     assert data["pipeline_key"] == "dataset_first"
     assert data["current_stage"]["engine_key"] == "dataset"
-    async with harness.factory() as db:
-        run = await db.get(ResearchRun, UUID(data["id"]))
-        assert run.objective is None
-        assert str(run.dataset_version_id) == version["id"]
+    assert data["case"]["status"] == "draft" and data["case"]["problem"] is None
+    assert data["case"]["dataset_version_id"] == version["id"]
     request = fakes["dataset"].requests[0]
     (artifact,) = request.inputs.artifacts
     assert artifact.schema_id == PLATFORM_DATASET and artifact.primary
     assert artifact.sha256 == version["sha256"]
     assert artifact.download_url.endswith(f"/internal/engines/dataset/datasets/{version['id']}")
-    assert request.inputs.params["objective"] is None
+    assert set(request.inputs.params) == {"case", "dataset"}  # no topic, objective or domains
+    assert request.inputs.params["case"] == data["case"]
     dataset = request.inputs.params["dataset"]
     assert dataset["dataset_version_id"] == version["id"] and dataset["name"] == "Exam scores"
     assert dataset["row_count"] == 2 and dataset["source_type"] == "upload"
+    async with harness.factory() as db:
+        run = await db.get(ResearchRun, UUID(data["id"]))
+        assert str(run.dataset_version_id) == version["id"]
+    stage = await _stage_row(harness, "dataset")
+    assert stage.config_snapshot["inputs"]["params"]["case"] == data["case"]
 
 
-async def test_the_text_of_a_dataset_run_is_its_objective(env):
+async def test_the_problem_of_a_dataset_run_is_the_text_the_researcher_typed(env):
     harness, client, session, project, version, fakes = env
     text = "Does the school explain exam scores?"
     response = await _start(
-        client, session, project, dataset_version_id=version["id"], topic=f"  {text}  "
+        client, session, project, dataset_version_id=version["id"], problem=f"  {text}  "
     )
     assert response.status_code == 201, response.text
-    assert response.json()["data"]["topic"] == text
+    data = response.json()["data"]
+    assert data["title"] == text
+    assert data["case"]["problem"] == {"text": text, "source": "researcher"}
+    assert data["case"]["status"] == "draft"  # the dataset stage may still refine it
+    request = fakes["dataset"].requests[0]
+    assert request.inputs.params["case"]["problem"]["text"] == text
+    assert "objective" not in request.inputs.params
     async with harness.factory() as db:
-        run = await db.get(ResearchRun, UUID(response.json()["data"]["id"]))
-        assert run.objective == text
+        run = await db.get(ResearchRun, UUID(data["id"]))
         inputs = await first_stage_inputs(db, harness.app.state, run)
-    assert inputs.params["objective"] == text
-    assert fakes["dataset"].requests[0].inputs.params["objective"] == text
+    assert set(inputs.params) == {"dataset"}  # `start_stage` adds the case
 
 
-async def test_a_run_without_a_dataset_keeps_its_inputs(env):
+async def test_a_run_without_a_dataset_starts_on_a_settled_case(env):
     harness, client, session, project, _, fakes = env
-    response = await _start(client, session, project, topic="Compare two retrieval methods")
+    response = await _start(client, session, project, problem="Compare two retrieval methods")
     assert response.status_code == 201, response.text
-    assert response.json()["data"]["pipeline_key"] == "default"
+    data = response.json()["data"]
+    assert data["pipeline_key"] == "default"
+    assert data["case"]["status"] == "settled" and data["case"]["version"] == 1
+    assert data["case"]["domains"] == ["education"]
     async with harness.factory() as db:
-        run = await db.get(ResearchRun, UUID(response.json()["data"]["id"]))
-        assert run.objective is None and run.dataset_version_id is None
+        run = await db.get(ResearchRun, UUID(data["id"]))
         inputs = await first_stage_inputs(db, harness.app.state, run)
-    assert inputs.params == {"topic": "Compare two retrieval methods", "domains": ["education"]}
-    assert inputs.artifacts == []
-    assert fakes["hypothesis"].requests[0].inputs.artifacts == []
+    assert inputs.params == {} and inputs.artifacts == []
+    (request,) = fakes["hypothesis"].requests
+    assert request.inputs.artifacts == []
+    assert request.inputs.params == {"case": data["case"]}  # no topic, objective or domains
 
 
-async def test_a_short_topic_is_refused_with_or_without_a_dataset(env):
+async def test_the_create_run_errors_say_what_to_change(env):
     _, client, session, project, version, _ = env
-    short = {"topic": "too short"}
-    assert (await _start(client, session, project, **short)).status_code == 422
-    with_dataset = await _start(client, session, project, dataset_version_id=version["id"], **short)
-    assert with_dataset.status_code == 422
+
+    async def refused(**body):
+        response = await _start(client, session, project, **body)
+        assert response.status_code == 422, response.text
+        return {"code": response.json()["error"]["code"], "message": response.json()["message"]}
+
+    error = await refused()  # no problem, and the intent is not explore_dataset
+    assert error["code"] == "CASE_PROBLEM_REQUIRED"
+    assert "explore_dataset" in error["message"]
+    error = await refused(problem="   ", dataset_version_id=version["id"])  # blank = none
+    assert error["code"] == "CASE_PROBLEM_REQUIRED"
+    error = await refused(intent=EXPLORE)  # exploring needs a dataset
+    assert error["code"] == "CASE_DATASET_REQUIRED"
+    error = await refused(intent=EXPLORE, domains=[])
+    assert error["code"] == "CASE_DATASET_REQUIRED"  # said before the domain rule
+    problem = "Compare two retrieval methods"
+    for body in (
+        {"problem": "too short"},
+        {"problem": problem, "intent": {"kind": "test", "text": "short"}},
+        {"problem": problem, "intent": {"kind": "guess", "text": "x" * 20}},
+        {"problem": problem, "constraints": ["x" * 501]},
+        {"problem": problem, "constraints": ["  "]},
+        {"problem": problem, "references": [{"citation": "ab"}]},
+        {"problem": problem, "topic": "the old field"},
+        {"problem": problem, "domains": []},
+    ):
+        assert (await refused(**body))["code"] == "VALIDATION_ERROR", body
+    no_intent = await client.post(
+        f"{PROJECTS}/{project['id']}/runs",
+        json={"problem": problem, "domains": ["ml"]},
+        headers=_headers(session),
+    )
+    assert no_intent.status_code == 422
+    assert no_intent.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-async def test_no_topic_and_no_dataset_is_refused(env):
-    _, client, session, project, _, _ = env
-    assert (await _start(client, session, project)).status_code == 422
+async def test_the_whole_case_reaches_the_stage(env):
+    _, client, session, project, _, fakes = env
+    response = await _start(
+        client,
+        session,
+        project,
+        problem="Compare two retrieval methods",
+        context="The lab searches long reports.",
+        constraints=["  Public data only  "],
+        references=[{"citation": "10.1000/Example.1", "note": "Method A"}, {"citation": "A paper"}],
+        domains=["ML", "ml", " retrieval "],
+    )
+    assert response.status_code == 201, response.text
+    case = fakes["hypothesis"].requests[0].inputs.params["case"]
+    assert case["context"] == "The lab searches long reports."
+    assert case["constraints"] == ["Public data only"]
+    assert case["references"] == [
+        {"citation": "10.1000/Example.1", "note": "Method A"},
+        {"citation": "A paper", "note": ""},
+    ]
+    assert case["domains"] == ["ML", "retrieval"]  # trimmed, one per name ignoring case
+    assert case["intent"] == TEST_INTENT
+
+
+async def test_a_non_first_stage_cannot_start_on_a_draft_case(env):
+    harness, client, session, project, version, fakes = env
+    run = (
+        await _start(client, session, project, dataset_version_id=version["id"], intent=EXPLORE)
+    ).json()["data"]
+    assert run["case"]["status"] == "draft"
+    async with harness.factory() as db:
+        row = await db.get(ResearchRun, UUID(run["id"]))
+        config = harness.app.state.settings.pipelines[row.pipeline_key][1]
+        with pytest.raises(APIError) as refused:
+            await start_stage(db, harness.app.state, row, config, inputs=Inputs())
+    assert (refused.value.status_code, refused.value.code) == (409, "CASE_NOT_SETTLED")
+    assert fakes["hypothesis"].requests == []
+    async with harness.factory() as db:
+        assert list(await db.scalars(select(StageRun.stage_key))) == ["dataset"]
+
+
+async def test_accepting_the_dataset_stage_settles_a_proposed_problem(env):
+    harness, client, session, project, version, fakes = env
+    fakes["dataset"].brief_objective = {
+        "text": "Does study time raise exam scores?",
+        "source": "proposed",
+    }
+    run = (
+        await _start(client, session, project, dataset_version_id=version["id"], intent=EXPLORE)
+    ).json()["data"]
+    await _finish_stage(harness, client, session, project, run, fakes, "dataset")
+
+    current = (await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}")).json()["data"]
+    case = current["case"]
+    assert case["status"] == "settled"
+    assert case["problem"] == {
+        "text": "Does study time raise exam scores?",
+        "source": "dataset_proposed",
+    }
+    assert case["version"] == run["case"]["version"] + 1
+    assert current["title"] == "Does study time raise exam scores?"
+    (second,) = fakes["hypothesis"].requests
+    assert second.inputs.params["case"] == case  # the next stage sees the settled case
+    assert "objective" not in second.inputs.params and "topic" not in second.inputs.params
+    # The dataset stage itself ran on the draft; its snapshot says so.
+    first = await _stage_row(harness, "dataset")
+    assert first.config_snapshot["inputs"]["params"]["case"]["status"] == "draft"
+
+
+@pytest.mark.parametrize("source", ["researcher", "researcher_refined"])
+async def test_a_refined_objective_replaces_the_problem_the_researcher_typed(env, source):
+    harness, client, session, project, version, fakes = env
+    refined = "Does school size explain exam scores in year 9?"
+    fakes["dataset"].brief_objective = {"text": refined, "source": source}
+    run = (
+        await _start(
+            client,
+            session,
+            project,
+            dataset_version_id=version["id"],
+            problem="Does the school explain exam scores?",
+        )
+    ).json()["data"]
+    await _finish_stage(harness, client, session, project, run, fakes, "dataset")
+
+    case = await _case_of(client, project, run)
+    assert case["status"] == "settled"
+    assert case["problem"] == {"text": refined, "source": "researcher"}
+    assert case["intent"] == TEST_INTENT  # the researcher's intent is not touched
+    assert fakes["hypothesis"].requests[0].inputs.params["case"] == case
+
+
+async def test_a_missing_brief_keeps_the_dataset_stage_completed(env):
+    harness, client, session, project, version, fakes = env
+    run = (
+        await _start(client, session, project, dataset_version_id=version["id"], intent=EXPLORE)
+    ).json()["data"]
+    stage = await _stage_row(harness, "dataset")
+    fakes["dataset"]._briefed.add(stage.engine_run_id)  # noqa: SLF001 - this engine writes no brief
+    stage_url = await _approve(harness, client, session, project, run, fakes, "dataset")
+
+    accepted = await client.post(f"{stage_url}/accept", json={}, headers=_headers(session))
+    assert accepted.status_code == 409, accepted.text
+    assert accepted.json()["error"]["code"] == "CASE_PROBLEM_MISSING"
+    assert (await _stage_row(harness, "dataset")).status == "COMPLETED"
+    assert (await _case_of(client, project, run))["status"] == "draft"
+    assert fakes["hypothesis"].requests == []
 
 
 async def test_a_version_of_another_project_is_not_found(env):
@@ -197,7 +358,11 @@ async def test_a_version_of_another_project_is_not_found(env):
     other = await create_project(client, session, name="Other project")
     foreign = (await upload_dataset(client, session, other["id"], name="Foreign")).json()["data"]
     response = await _start(
-        client, session, project, dataset_version_id=foreign["latest_version"]["id"]
+        client,
+        session,
+        project,
+        dataset_version_id=foreign["latest_version"]["id"],
+        intent=EXPLORE,
     )
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"
@@ -214,14 +379,19 @@ async def test_a_missing_dataset_pipeline_is_refused(tmp_path):
             version = (await upload_dataset(client, session, project["id"])).json()["data"][
                 "latest_version"
             ]
-            response = await _start(client, session, project, dataset_version_id=version["id"])
+            response = await _start(
+                client, session, project, dataset_version_id=version["id"], intent=EXPLORE
+            )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "PIPELINE_NOT_FOUND"
 
 
 async def test_later_stages_get_the_artifacts_of_all_earlier_stages(env):
     harness, client, session, project, version, fakes = env
-    started = await _start(client, session, project, dataset_version_id=version["id"])
+    started = await _start(
+        client, session, project, dataset_version_id=version["id"], intent=EXPLORE
+    )
+    assert started.status_code == 201, started.text
     run = started.json()["data"]
     await _finish_stage(harness, client, session, project, run, fakes, "dataset")
 
@@ -242,6 +412,9 @@ async def test_later_stages_get_the_artifacts_of_all_earlier_stages(env):
     assert len(refs) == len(third.inputs.artifacts)  # one artifact per schema
     assert [a.schema_id for a in third.inputs.artifacts if a.primary] == [HYPOTHESES]
     assert set(refs) == {HYPOTHESES, PROFILE, REVIEW_FINDINGS, PLATFORM_DATASET}
+    # One settled case for the second and third stage alike.
+    assert third.inputs.params["case"] == second.inputs.params["case"]
+    assert third.inputs.params["case"]["status"] == "settled"
 
     async with harness.factory() as db:
         rows = {
@@ -264,9 +437,11 @@ async def test_later_stages_get_the_artifacts_of_all_earlier_stages(env):
     assert not refs[PROFILE].primary and not refs[PLATFORM_DATASET].primary
 
 
-async def test_a_rerun_of_the_first_stage_keeps_the_dataset(env):
+async def test_a_rerun_of_the_first_stage_keeps_the_dataset_and_the_case(env):
     harness, client, session, project, version, fakes = env
-    run = (await _start(client, session, project, dataset_version_id=version["id"])).json()["data"]
+    run = (
+        await _start(client, session, project, dataset_version_id=version["id"], intent=EXPLORE)
+    ).json()["data"]
     stage = await _stage_row(harness, "dataset")
     await fakes["dataset"].fail(stage.engine_run_id, "internal_error", "Failed")
     rerun = await client.post(
@@ -279,6 +454,7 @@ async def test_a_rerun_of_the_first_stage_keeps_the_dataset(env):
     assert second.inputs == first.inputs
     assert [(a.schema_id, a.primary) for a in second.inputs.artifacts] == [(PLATFORM_DATASET, True)]
     assert second.inputs.params["dataset"]["dataset_version_id"] == version["id"]
+    assert second.inputs.params["case"] == run["case"]
 
 
 async def test_a_dataset_run_needs_no_domains(env):
@@ -286,7 +462,7 @@ async def test_a_dataset_run_needs_no_domains(env):
     for body in ({"domains": []}, {}):
         response = await client.post(
             f"{PROJECTS}/{project['id']}/runs",
-            json={"dataset_version_id": version["id"], **body},
+            json={"dataset_version_id": version["id"], "intent": EXPLORE, **body},
             headers=_headers(session),
         )
         assert response.status_code == 201, response.text
@@ -300,7 +476,11 @@ async def test_a_run_without_dataset_still_needs_a_domain(env):
     _, client, session, project, _, _ = env
     response = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
-        json={"topic": "Does the school explain exam scores?", "domains": []},
+        json={
+            "problem": "Does the school explain exam scores?",
+            "intent": TEST_INTENT,
+            "domains": [],
+        },
         headers=_headers(session),
     )
     assert response.status_code == 422

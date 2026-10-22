@@ -15,6 +15,7 @@ from logos_engine import Reply, ToolCall, Usage
 
 from logos_experiment_design.engine import ENGINE_KEY
 from tests.integration.engine.conftest import Factory, RoleProvider, workspace
+from tests.support.case import PARAMS
 from tests.support.data_card import card_body
 
 pytestmark = pytest.mark.slow
@@ -72,7 +73,7 @@ async def create(h, mode):
         h.platform.add_input(HYPOTHESIS_HYPOTHESES, hypotheses(), "in-1"),
         h.platform.add_input(DATASET_DATA_CARD, json.dumps(card_body()).encode(), "in-2"),
     ]
-    return await h.create(mode, stage_key=ENGINE_KEY, inputs={"artifacts": refs})
+    return await h.create(mode, stage_key=ENGINE_KEY, inputs={"artifacts": refs, "params": PARAMS})
 
 
 async def test_auto_publishes_an_analysis_plan_and_an_analysis_index(make):

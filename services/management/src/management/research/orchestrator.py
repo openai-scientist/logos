@@ -19,6 +19,7 @@ from logos_contract import (
     PauseReason,
     Phase,
     PipelineFeedback,
+    ResearchCase,
     ResearchProfile,
     RevisionResponse,
     RunCreateRequest,
@@ -37,6 +38,14 @@ from management.datasets.dataset_ingest import dataset_download_path
 from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
 from management.projects.project_status import refresh_project_status
+from management.research.case import (
+    problem_from_brief,
+    restate_problem,
+    set_problem,
+    settle,
+    settled_from_start,
+    with_case,
+)
 from management.research.cost_ledger import record_stage_usage
 from management.research.engines.client import (
     EngineContractMismatch,
@@ -99,6 +108,9 @@ STALL_AFTER = timedelta(minutes=20)
 #: Engine events fetched per request when the watchdog replays a run (the engine caps it at this).
 EVENT_PAGE = 500
 
+#: `config_snapshot` key of a PENDING row that waits for the charter of its run.
+AWAITS_CHARTER = "awaits_charter"
+
 DECISION_ACTION = {"answer": "answer_gate", "approve": "approve", "comment": "comment"}
 
 ALLOWED = {
@@ -140,14 +152,18 @@ async def start_research_run(
     *,
     project,
     principal,
-    topic,
+    case: ResearchCase,
     interaction_mode,
     token_budget,
     pipeline_key=None,
-    domains=None,
     dataset_version=None,
-    objective=None,
 ):
+    """Start a run from its draft research case. Without a dataset and without a PI there is
+    nothing left to wait for, so the case is settled here.
+
+    The PI reads the chosen question (spec §19.1 rule 4). A case with a problem gets its charter
+    consultation first. A case without one (explore_dataset) starts the dataset stage at once;
+    the charter is asked for when that stage is accepted."""
     settings = app_state.settings
     pipeline_key = pipeline_key or (
         settings.dataset_pipeline if dataset_version is not None else settings.default_pipeline
@@ -168,13 +184,13 @@ async def start_research_run(
                 409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
             )
     await load_models(db, app_state.secret_box)
+    if dataset_version is None and not settings.pi_service:
+        case = settled_from_start(case)
     run = ResearchRun(
         project_id=project.id,
         created_by_user_id=principal.user.id,
-        topic=topic,
-        objective=objective,
+        research_case=case.model_dump(mode="json"),
         dataset_version_id=dataset_version.id if dataset_version is not None else None,
-        domains=domains or [],
         status="running",
         pipeline_key=pipeline_key,
         interaction_mode=interaction_mode,
@@ -186,7 +202,7 @@ async def start_research_run(
     )
     db.add(run)
     await db.flush()
-    if run.charter_status == "pending":
+    if run.charter_status == "pending" and case.problem is not None:
         # The first stage starts when the charter is settled.
         await request_consultation(db, app_state, run, "charter")
     else:
@@ -202,17 +218,13 @@ async def start_research_run(
 
 
 async def first_stage_inputs(db, app_state, run) -> Inputs:
-    # The engine requires a topic of 12..2000 characters after strip.
-    question = ((run.charter or {}).get("question") or "").strip()
-    topic = question[:2000] if len(question) >= 12 else run.topic
-    params = {"topic": topic, "domains": run.domains}
+    """What the first stage gets besides the case (`start_stage` adds that): the dataset."""
     if run.dataset_version_id is None:
-        return Inputs(params=params)
+        return Inputs()
     version = await db.get(DatasetVersion, run.dataset_version_id)
     dataset = await db.get(Dataset, version.dataset_id)
     engine_key = app_state.settings.pipelines[run.pipeline_key][0].engine
-    params |= {
-        "objective": run.objective,
+    params = {
         "dataset": {
             "dataset_version_id": str(version.id),
             "version_number": version.version_number,
@@ -230,9 +242,26 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
     )
 
 
+async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
+    """Settle a run that accepted its dataset stage before research cases existed: the
+    migration could not read the brief that names its problem (migration 20261022_0048)."""
+    accepted = await db.scalar(
+        select(StageRun)
+        .where(
+            StageRun.research_run_id == run.id,
+            StageRun.stage_key == first_key,
+            StageRun.status == "ACCEPTED",
+        )
+        .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
+        .limit(1)
+    )
+    if accepted is not None:
+        settle(run, problem=await problem_from_brief(db, app_state, accepted))
+
+
 def _engine_profile(run, caps) -> ResearchProfile:
-    """The first run domain the engine supports exactly; the base profile when none is."""
-    for domain in run.domains or []:
+    """The first case domain the engine supports exactly; the base profile when none is."""
+    for domain in run.research_case["domains"]:
         profile = ResearchProfile(domain=domain.strip().lower())
         if caps.exact_support(profile):
             return profile
@@ -287,15 +316,34 @@ async def start_stage(
     origin_decision_id=None,
     pending_row=None,
     start_after: datetime | None = None,
+    await_charter: bool = False,
 ):
     """Start a stage. `pending_row` stopped on budget before it reached the engine.
 
     With `start_after` the row is only created (PENDING, no engine call); the sweep starts it
-    once that moment has passed (`start_scheduled_stages`)."""
+    once that moment has passed (`start_scheduled_stages`).
+
+    With `await_charter` the row is only created too, and it keeps the stage's inputs until the
+    charter settles or is skipped (`begin_after_charter`). No sweep starts it.
+
+    Every stage that really starts gets the run's current case at `params.case`. Only the
+    pipeline's first stage may start while the case is a draft."""
     settings = app_state.settings
-    if start_after is not None and pending_row is None:
-        # Nothing is asked of the engine now: it may be the reason for the rerun (it is down).
-        # The sweep's start (`pending_row`) fills in the models, profile and settings.
+    first_key = settings.pipelines[run.pipeline_key][0].stage_key
+    later = run.research_case["status"] == "draft" and not await_charter
+    later = later and stage.stage_key != first_key
+    if later and run.dataset_version_id is not None and run.charter_status != "pending":
+        await _settle_from_accepted_dataset(db, app_state, run, first_key)
+    if later and run.research_case["status"] == "draft":
+        raise APIError(
+            409,
+            "CASE_NOT_SETTLED",
+            "The research case is not settled yet. Accept the first stage to settle it.",
+        )
+    if (start_after is not None or await_charter) and pending_row is None:
+        # Nothing is asked of the engine now: it may be the reason for the rerun (it is down),
+        # or the stage waits for the charter. The later start (`pending_row`) fills in the
+        # case, models, profile and settings.
         row = StageRun(
             research_run_id=run.id,
             iteration=run.iteration,
@@ -305,10 +353,9 @@ async def start_stage(
             origin_decision_id=origin_decision_id,
             status="PENDING",
             input_refs=[ref.model_dump(mode="json", by_alias=True) for ref in inputs.artifacts],
-            config_snapshot={
-                "inputs": inputs.model_dump(mode="json", by_alias=True),
-                "start_after": start_after.isoformat(),
-            },
+            config_snapshot={"inputs": inputs.model_dump(mode="json", by_alias=True)}
+            | ({"start_after": start_after.isoformat()} if start_after is not None else {})
+            | ({AWAITS_CHARTER: True} if await_charter else {}),
         )
         run.current_stage_key = stage.stage_key
         db.add(row)
@@ -318,6 +365,7 @@ async def start_stage(
         )
         return row
     caps = await engine_capabilities(app_state, stage.engine)
+    inputs = with_case(inputs, run)
     pi = pi_active(app_state, run)
     if pi:
         inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
@@ -361,7 +409,11 @@ async def start_stage(
         # A scheduled row was made without the engine; record what this start really uses. The
         # row stops waiting (`start_after`) before the commit below, so a researcher's rerun
         # cannot take it for a row that still waits.
-        kept = {k: v for k, v in (row.config_snapshot or {}).items() if k != "start_after"}
+        kept = {
+            k: v
+            for k, v in (row.config_snapshot or {}).items()
+            if k not in ("start_after", AWAITS_CHARTER)
+        }
         row.config_snapshot = {**kept, **snapshot}
         row.input_refs = [ref.model_dump(mode="json", by_alias=True) for ref in inputs.artifacts]
     if remaining <= 0:
@@ -760,7 +812,30 @@ async def accept_stage(
                 409, "SCHEMA_MISMATCH", "Next engine does not accept the primary artifact schema"
             )
     extra_refs = await _extra_input_refs(db, app_state, run, stage_run, artifact, next_config)
+    # Accepting the dataset stage settles the case: its brief names the problem. Read it before
+    # anything changes, so a missing brief leaves the stage completed. A dataset stage redone
+    # after the case settled changes the problem only through a disclosed amendment.
+    from_brief = run.dataset_version_id is not None and stage_run.stage_key == pipeline[0].stage_key
+    settling = from_brief and run.research_case["status"] == "draft"
+    redone = from_brief and not settling
+    problem = await problem_from_brief(db, app_state, stage_run) if from_brief else None
+    # A run whose charter waits for the chosen question (explore_dataset): the case stays a draft
+    # until the charter settles; the next stage waits with its inputs.
+    holding = settling and run.charter_status == "pending"
     transition(stage_run, "accept")
+    if holding:
+        set_problem(run, problem)
+    elif settling:
+        settle(run, problem=problem)
+    elif redone and (amendment := restate_problem(run, problem)) is not None:
+        append_run_event(
+            db,
+            run,
+            stage_run,
+            "case.amended",
+            {"version": amendment.version, "fields": amendment.fields, "reason": amendment.reason},
+            actor="system",
+        )
     if pi_active(app_state, run):
         await carry_forward(db, app_state, run, stage_run, selection, next_config)
     decision = StageDecision(
@@ -793,7 +868,7 @@ async def accept_stage(
         return None
     ref = artifact_ref(app_state, next_config.engine, artifact)
     wire, by = wire_actor(actor, user_id, decided_by)
-    return await start_stage(
+    row = await start_stage(
         db,
         app_state,
         run,
@@ -802,7 +877,44 @@ async def accept_stage(
             artifacts=[ref, *extra_refs],
             decisions=Decisions(selection=selection, note=note, actor=wire, decided_by=by),
         ),
+        await_charter=holding,
     )
+    if holding:
+        await request_consultation(db, app_state, run, "charter")
+    return row
+
+
+def _awaits_charter(row) -> bool:
+    return (
+        row.status == "PENDING"
+        and row.engine_run_id is None
+        and bool((row.config_snapshot or {}).get(AWAITS_CHARTER))
+    )
+
+
+async def stage_awaiting_charter(db, run) -> StageRun | None:
+    """The stage row that waits for the run's charter, if any."""
+    rows = await db.scalars(
+        select(StageRun).where(StageRun.research_run_id == run.id, StageRun.status == "PENDING")
+    )
+    return next((row for row in rows if _awaits_charter(row)), None)
+
+
+async def begin_after_charter(db, app_state, run, waiting=None) -> None:
+    """The charter settled or was skipped: start what waited for it. That is the stage held in
+    `accept_stage`, or the first stage when the charter came before it. The case must be settled
+    first when a later stage starts. `waiting` is `stage_awaiting_charter`, when the caller read
+    it already."""
+    waiting = waiting or await stage_awaiting_charter(db, run)
+    if waiting is None:
+        first = app_state.settings.pipelines[run.pipeline_key][0]
+        await start_stage(
+            db, app_state, run, first, inputs=await first_stage_inputs(db, app_state, run)
+        )
+        return
+    config, _, _ = _pipeline_config(app_state, run, waiting.stage_key)
+    inputs = Inputs.model_validate(waiting.config_snapshot["inputs"])
+    await start_stage(db, app_state, run, config, inputs=inputs, pending_row=waiting)
 
 
 async def _latest_by_schema(db, stage_run_id, skip_id=None) -> dict[str, RunArtifact]:
@@ -1406,6 +1518,11 @@ async def rerun_stage(
     await db.flush()
     _decision_event(db, run, stage_run, decision, actor=actor)
     run.status, run.finished_at, run.failure_message = "running", None, None
+    # A stage held for the charter was stopped: the charter is what the run waits for, so ask the
+    # PI again and hold the stage again.
+    holding = bool((stage_run.config_snapshot or {}).get(AWAITS_CHARTER)) and (
+        run.charter_status == "pending"
+    )
     await start_stage(
         db,
         app_state,
@@ -1414,8 +1531,11 @@ async def rerun_stage(
         inputs=inputs,
         prior_stage_run_id=stage_run.id,
         origin_decision_id=decision.id,
-        start_after=start_after,
+        start_after=None if holding else start_after,
+        await_charter=holding,
     )
+    if holding:
+        await request_consultation(db, app_state, run, "charter")
     return decision
 
 
@@ -1495,7 +1615,9 @@ async def stop_research_run(
         append_run_event(db, run, stage, "stage.status_changed", {"status": "STOPPED"})
         await sync_run_status(db, run, stage=stage)
     # The cancel can make the engine fail the stage, and the Platform then schedules a rerun
-    # before this point. Stop wins: the waiting rerun is stopped too.
+    # before this point. Stop wins: the waiting rerun is stopped too. Flush first: the query
+    # below reloads the rows it returns and would undo the stop of a stage that was PENDING.
+    await db.flush()
     waiting = await db.scalars(
         select(StageRun)
         .where(StageRun.research_run_id == run_id, StageRun.status == "PENDING")
@@ -1884,6 +2006,45 @@ async def start_scheduled_stages(app_state) -> None:
                 await db.commit()
         except Exception:  # noqa: BLE001 - one stage must not stop the sweep of the others
             logger.exception("Starting scheduled stage run %s failed", stage_id)
+
+
+#: Runs whose brief could not be read; not tried again until the Platform restarts.
+_UNSETTLED: set = set()
+
+
+async def settle_migrated_cases(app_state) -> None:
+    """Sweep: settle the case of a run that accepted its dataset stage before research cases
+    existed (migration 20261022_0048 left it a draft because it could not read the brief).
+    New runs never match: accepting the dataset stage settles them, or the charter does."""
+    async with app_state.session_factory() as db:
+        ids = await db.scalars(
+            select(ResearchRun.id)
+            .join(StageRun, StageRun.research_run_id == ResearchRun.id)
+            .where(
+                ResearchRun.dataset_version_id.is_not(None),
+                ResearchRun.charter_status != "pending",
+                ResearchRun.research_case["status"].as_string() == "draft",
+                StageRun.status == "ACCEPTED",
+            )
+            .distinct()
+        )
+        ids = [run_id for run_id in ids if run_id not in _UNSETTLED]
+    for run_id in ids:
+        async with app_state.session_factory() as db:
+            run = await _relock(db, ResearchRun, run_id)
+            if run.research_case["status"] != "draft":
+                continue
+            first_key = app_state.settings.pipelines[run.pipeline_key][0].stage_key
+            try:
+                await _settle_from_accepted_dataset(db, app_state, run, first_key)
+            except APIError as exc:
+                _UNSETTLED.add(run_id)
+                logger.warning("The case of run %s stays a draft: %s", run_id, exc.message)
+                continue
+            if run.research_case["status"] == "draft":  # its first stage was never accepted
+                _UNSETTLED.add(run_id)
+                continue
+            await db.commit()
 
 
 async def _scheduled_start_failed(db, app_state, run_id, stage_id, exc) -> None:

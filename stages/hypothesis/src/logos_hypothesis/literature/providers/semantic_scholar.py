@@ -6,6 +6,7 @@ import asyncio
 import logging
 from datetime import date
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -95,6 +96,16 @@ class SemanticScholarProvider:
             params["publicationDateOrYear"] = f":{published_before.isoformat()}"
         body = await self._get(BASE_URL, params)
         return self._parse_items(body.get("data", []) if isinstance(body, dict) else [])
+
+    async def lookup(self, doi: str) -> list[Paper]:
+        """The paper with this DOI: one paper, or none when Semantic Scholar has no record of it."""
+        body = await self._get(f"{PAPER_URL}/DOI:{quote(doi, safe='')}", {"fields": FIELDS})
+        return self._parse_items([body]) if isinstance(body, dict) else []
+
+    async def lookup_id(self, paper_id: str) -> list[Paper]:
+        """The paper with this Semantic Scholar id: one paper, or none when there is no record."""
+        body = await self._get(f"{PAPER_URL}/{paper_id}", {"fields": FIELDS})
+        return self._parse_items([body]) if isinstance(body, dict) else []
 
     async def references(self, ref: str, *, limit: int) -> list[Paper]:
         """The papers ``ref`` cites. ``ref`` is a Semantic Scholar id or ``DOI:<doi>``."""

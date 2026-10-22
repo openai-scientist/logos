@@ -15,7 +15,6 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
 
 CHARTER = {
-    "question": "Does retrieval method A beat B?",
     "objectives": ["Compare A and B"],
     "success_criteria": ["A wins by 3 points"],
 }
@@ -84,7 +83,8 @@ class Env(SimpleNamespace):
         response = await self.client.post(
             f"{PROJECTS}/{self.project['id']}/runs",
             json={
-                "topic": "Compare two retrieval methods",
+                "problem": "Compare two retrieval methods",
+                "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
                 "domains": ["ml"],
                 "interaction_mode": mode,
             },
@@ -132,7 +132,8 @@ async def pi_env(tmp_path, mode="light", *, scripted=True, start=True, enabled=T
                 response = await client.post(
                     f"{PROJECTS}/{project['id']}/runs",
                     json={
-                        "topic": "Compare two retrieval methods",
+                        "problem": "Compare two retrieval methods",
+                        "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
                         "domains": ["ml"],
                         "interaction_mode": mode,
                     },

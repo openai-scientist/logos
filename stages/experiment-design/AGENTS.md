@@ -75,6 +75,7 @@ it with keys. A step valid in the engine manifest is skipped; workspace manifest
 
 ## Authority and scientific honesty
 
+- The run's case (`inputs.params.case`, a settled `ResearchCase`) enters `hypotheses.md` as a `## Research case` section (`inputs.py`); a missing or draft case fails with `VALIDATION_ERROR`. Its constraints bind the plan, and intent `test` asks for a confirmatory design. These are prompt rules the critics turn into findings, not code rejections (spec §17).
 - Supplied hypotheses/constraints and actual confirmed replies are authoritative. One input may state several hypotheses; the single plan covers each with its own claim and decision rule, and only the researcher excludes or defers one.
 - Agent proposals and questions are not researcher intent. Record exact replies, identity, UTC time, current attempt and document or source/question bindings. Stale replies/reviews cannot bless a revised document.
 - A reply to a critic or final-check question queues a revision with that stage's objections, then fresh rejoinders and a final check; a framing question reruns framing, a design question reruns the designer, each with the reply.

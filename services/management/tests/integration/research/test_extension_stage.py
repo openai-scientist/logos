@@ -109,7 +109,11 @@ async def test_run_passes_through_the_new_stage_gate_and_ends(env):
     await client.put(SETTINGS_URL, json={"overrides": {"max_points": 5}}, headers=headers)
     started = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
-        json={"topic": "Compare two retrieval methods", "domains": ["ml"]},
+        json={
+            "problem": "Compare two retrieval methods",
+            "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+            "domains": ["ml"],
+        },
         headers=headers,
     )
     assert started.status_code == 201, started.text

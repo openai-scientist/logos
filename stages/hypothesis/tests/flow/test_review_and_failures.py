@@ -58,13 +58,13 @@ async def test_a_blocking_finding_revises_the_set_once_and_is_reported(make):
     assert answer["items"] and answer["items"][0]["finding_id"] == "F1-1"
 
 
-async def test_a_topic_that_is_too_short_fails_with_invalid_params(make):
+async def test_a_problem_that_is_too_short_fails_with_invalid_params(make):
     h = await make()
     body = h.create_body("auto", inputs={"params": params(topic="sleep")})
     response = await h.client.post(ENGINE_RUNS, json=body, headers=h.headers)
     run_id = response.json()["engine_run_id"]
     failure = await _failed(h, run_id)
-    assert failure["code"] == "INVALID_PARAMS" and "topic" in failure["message"]
+    assert failure["code"] == "INVALID_PARAMS" and "inputs.params.case" in failure["message"]
 
 
 async def test_no_literature_fails_the_run_with_a_named_code(make):

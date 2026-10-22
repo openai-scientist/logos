@@ -177,7 +177,7 @@ stages:
       - Check: would a reviewer say "this is already well known"? If so, find a sharper angle.
     user: |
       Topic: {{topic}}
-      {{dataset_block}}Domains: {{domains}}
+      {{case_block}}{{dataset_block}}Domains: {{domains}}
       Research constraints: {{constraints}}
       {{feedback}}
       {{domain_guidance}}
@@ -295,7 +295,7 @@ stages:
       {{domain_guidance}}
 
       Topic: {{topic}}
-      {{feedback}}
+      {{case_block}}{{feedback}}
       Problem tree:
       {{problem_tree_json}}
 
@@ -358,7 +358,7 @@ stages:
 
       Topic: {{topic}}
       Domains: {{domains}}
-      Minimum relevance to keep: {{min_relevance}}   Minimum quality to keep: {{min_quality}}
+      {{case_block}}Minimum relevance to keep: {{min_relevance}}   Minimum quality to keep: {{min_quality}}
       {{domain_guidance}}
 
       SCREENING RULES (apply strictly):
@@ -553,7 +553,7 @@ stages:
 
       Topic: {{topic}}
       Research constraints: {{constraints}}
-      {{dataset_block}}Allowed evidence references (use only these ids): {{valid_refs}}
+      {{case_block}}{{dataset_block}}Allowed evidence references (use only these ids): {{valid_refs}}
       Allowed gap ids: {{valid_gaps}}
       {{domain_guidance}}
 

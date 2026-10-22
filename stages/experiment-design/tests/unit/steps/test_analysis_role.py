@@ -12,7 +12,7 @@ from logos_engine import StepError, TokenBudget, UsageMeter
 from logos_experiment_design.agents.prompts import prompt
 from logos_experiment_design.config import ExperimentDesignSettings
 from logos_experiment_design.contracts import Profile
-from logos_experiment_design.data_card import DATA_CARD_SOURCE, read_card, render_card
+from logos_experiment_design.data_card import DATA_CARD_SOURCE, brief_text, read_card, render_card
 from logos_experiment_design.engine import build_spec
 from logos_experiment_design.packs import load_pack
 from logos_experiment_design.steps import ground, understand
@@ -110,6 +110,26 @@ def test_the_brief_adds_its_objective_and_chosen_question_to_the_hypothesis_sour
     text = run.store.read(1, "hypothesis.md")
     assert "Does remote work change satisfaction?" in text
     assert "Chosen question Q1" in text and "Outcome: satisfaction" in text
+
+
+def test_a_brief_objective_that_differs_from_the_case_problem_is_labelled_superseded(tmp_path):
+    ctx = run_ctx(
+        tmp_path, [*WITH_CARD, (DATASET_BRIEF, BRIEF)]
+    )  # the case problem is another text
+    text = brief_text(ctx)
+    label = "Objective at the dataset stage (superseded by research case v1)"
+    assert f"- **{label}:** Does remote work change satisfaction?" in text
+    assert "- **Objective:**" not in text
+
+
+def test_a_brief_objective_equal_to_the_case_problem_keeps_its_plain_label(tmp_path):
+    ctx = run_ctx(tmp_path, [*WITH_CARD, (DATASET_BRIEF, BRIEF)])
+    ctx.params = {
+        "case": {**ctx.params["case"], "problem": {"text": " " + BRIEF["objective"]["text"]}}
+    }
+    text = brief_text(ctx)
+    assert "- **Objective:** Does remote work change satisfaction?" in text
+    assert "superseded" not in text
 
 
 def test_a_malformed_brief_is_skipped(tmp_path):

@@ -28,6 +28,10 @@ _CONFERENCE_KEYWORDS = (
 )  # fmt: skip
 
 
+#: The ``SourceRecord.provider`` of a paper the researcher named in the case (a reference).
+RESEARCHER_PROVIDER = "researcher"
+
+
 def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -289,3 +293,7 @@ class LiteraturePort(Protocol):
     async def search(
         self, queries: list[str], *, limit: int, year_min: int = 0
     ) -> SearchReport: ...
+
+    async def lookup(self, dois: list[str]) -> SearchReport: ...
+
+    async def lookup_id(self, provider: str, source_id: str) -> SearchReport: ...

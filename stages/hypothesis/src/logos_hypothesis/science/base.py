@@ -50,6 +50,50 @@ class JsonAnswer(BaseModel):
     warnings: list[str] = []
 
 
+#: What each intent kind means for the result, in the words a prompt shows.
+INTENT_USE = {
+    "test": "check a claim the researcher already holds",
+    "compare": "compare methods, conditions or groups",
+    "explain": "find what explains an outcome",
+    "explore_dataset": "find which questions the dataset can answer",
+}
+
+
+def case_block(ctx: StageContext) -> str:
+    """The research case as a short prompt block ending in a newline; empty for an empty case.
+
+    The problem is the prompt's topic and the constraints have their own line, so neither is
+    repeated here. A line with nothing to say is left out.
+    """
+    case = ctx.case
+    lines: list[str] = []
+    if case.intent_text:
+        kind = INTENT_USE.get(case.intent_kind, case.intent_kind)
+        lines.append(f"- Intent ({kind}): {case.intent_text}")
+    if case.context:
+        lines.append(f"- Context: {case.context}")
+    if case.assumptions:
+        lines.append(f"- Assumptions the research lead made: {bullet_list(case.assumptions)}")
+    if case.success_criteria:
+        lines.append(f"- Success criteria: {bullet_list(case.success_criteria)}")
+    notes = [
+        f"{r.citation} ({r.note})" if r.note else r.citation
+        for r in case.references
+        if r.doi is None
+    ]
+    if notes:
+        lines.append(
+            "- References the researcher named (looked up in the literature search): "
+            f"{bullet_list(notes)}"
+        )
+    lines += [
+        f"- Clarification the researcher gave: asked {c.question!r}; answered {c.answer!r}"
+        for c in case.clarifications
+    ]
+    lines += [f"- Amendment to the case (version {a.version}): {a.reason}" for a in case.amendments]
+    return "Research case:\n" + "\n".join(lines) + "\n" if lines else ""
+
+
 async def request_json(
     ctx: StageContext,
     prompt: RenderedPrompt,

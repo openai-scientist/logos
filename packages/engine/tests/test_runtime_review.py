@@ -131,7 +131,7 @@ def _request(stage_run_id: str, prior: str | None = None) -> RunCreateRequest:
     inputs = {"prior_engine_run_id": prior} if prior else {}
     return RunCreateRequest.model_validate(
         {
-            "contract_version": "3.0.0",
+            "contract_version": "4.0.0",
             "platform_run_id": "p",
             "stage_run_id": stage_run_id,
             "stage_key": "x",

@@ -10,10 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
-from management.datasets.models import DatasetVersion
+from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
 from management.projects.models import Project
 from management.projects.project_status import refresh_project_status
+from management.research.case import load as load_case
+from management.research.case import title as case_title
 from management.research.models import (
     FINISHED_RUN_STATUSES,
     FrameReview,
@@ -168,10 +170,21 @@ def gate_answer_summary(
 
 def _run_query():
     return (
-        select(ResearchRun, DatasetVersion, ResearchContext.version_number)
+        select(ResearchRun, DatasetVersion, ResearchContext.version_number, Dataset.name)
         .outerjoin(DatasetVersion, DatasetVersion.id == ResearchRun.dataset_version_id)
+        .outerjoin(Dataset, Dataset.id == DatasetVersion.dataset_id)
         .outerjoin(ResearchContext, ResearchContext.id == ResearchRun.research_context_id)
     )
+
+
+def case_version_of(stage: StageRun) -> int | None:
+    """The case version a stage run started on, from its snapshot; None before it starts (a
+    scheduled or held row keeps the inputs it was created with, not the case it will get)."""
+    if stage.engine_run_id is None:
+        return None
+    params = ((stage.config_snapshot or {}).get("inputs") or {}).get("params") or {}
+    version = (params.get("case") or {}).get("version")
+    return version if isinstance(version, int) else None
 
 
 def current_stage_item(stage: StageRun) -> CurrentStage:
@@ -185,6 +198,7 @@ def current_stage_item(stage: StageRun) -> CurrentStage:
         waiting_input=bool(stage.waiting_input),
         open_gate=stage.open_gate,
         tokens_used=stage.tokens_used,
+        case_version=case_version_of(stage),
     )
 
 
@@ -192,15 +206,19 @@ def _run_item(
     run: ResearchRun,
     version: DatasetVersion | None,
     context_version: int | None,
+    dataset_name: str | None,
     stage: StageRun | None = None,
 ) -> RunItem:
     label = f"RUN-{str(run.id)[:4].upper()}"
+    case = load_case(run)
     return RunItem(
         id=str(run.id),
         project_id=str(run.project_id),
         label=label,
-        topic=run.topic,
-        domains=run.domains or [],
+        title=case_title(case, dataset_name),
+        case=case,
+        case_gaps=case.gaps(),
+        domains=case.domains,
         review_mode=run.review_mode,
         pipeline_key=run.pipeline_key,
         iteration=run.iteration or 1,
@@ -235,4 +253,4 @@ async def _item(db: AsyncSession, run: ResearchRun) -> RunItem:
         .order_by(StageRun.iteration.desc(), StageRun.created_at.desc())
         .limit(1)
     )
-    return _run_item(run, row[1], row[2], stage)
+    return _run_item(run, row[1], row[2], row[3], stage)

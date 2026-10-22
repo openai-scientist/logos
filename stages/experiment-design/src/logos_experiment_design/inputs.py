@@ -17,6 +17,7 @@ from logos_contract.artifacts import (
     HypothesesArtifact,
     Hypothesis,
 )
+from logos_contract.case import IntentKind, ResearchCase
 from logos_contract.review import ReviewFindings
 from logos_engine import RunContext, StepError
 from pydantic import ValidationError
@@ -145,6 +146,57 @@ def _brief(ctx: RunContext) -> str:
     return "\n## Research lead brief\n\n" + "".join(f"- {line}\n" for line in lines)
 
 
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _bullets(label: str, items: list[str]) -> list[str]:
+    return [f"- **{label}:**", *(f"  - {_flat(item)}" for item in items)] if items else []
+
+
+def _posture_line(case: ResearchCase) -> str:
+    """The design posture: the PI charter's when there is one, else from the intent."""
+    if case.charter is not None:
+        posture, origin = case.charter.risk_posture, "PI charter"
+    else:
+        confirmatory = case.intent.kind in (IntentKind.test, IntentKind.compare)
+        posture, origin = "confirmatory" if confirmatory else "exploratory", "intent"
+    return f"- **Design posture ({origin}):** {posture}"
+
+
+def _case_section(ctx: RunContext) -> str:
+    """The researcher's case and the PI's charter, so the plan answers the aim and its limits.
+
+    Free text is flattened or demoted so it cannot add a heading the steps would read as a
+    hypothesis or section."""
+    try:
+        case = ResearchCase.from_params(ctx.params)
+    except ValueError as exc:
+        raise StepError(VALIDATION_ERROR, str(exc)) from None
+    lines: list[str] = []
+    if case.problem is not None:
+        lines.append(f"- **Problem:** {_flat(case.problem.text)}")
+    lines.append(f"- **Intent ({case.intent.kind.value}):** {_flat(case.intent.text)}")
+    if case.context.strip():
+        context = _demote(case.context.strip()).splitlines()
+        lines += ["- **Context:**", *(f"  {line}".rstrip() for line in context)]
+    lines += _bullets("Constraints", case.constraints)
+    lines += _bullets(
+        "Clarifications (researcher's answers)",
+        [f"Q: {item.question} A: {item.answer}" for item in case.clarifications],
+    )
+    lines += _bullets(
+        "Amendments (changes after the case settled)",
+        [f"v{a.version}, {', '.join(a.fields)}: {a.reason}" for a in case.amendments],
+    )
+    lines.append(_posture_line(case))
+    if charter := case.charter:
+        lines += _bullets("Success criteria (PI charter)", charter.success_criteria)
+        lines += _bullets("Out of scope (PI charter)", charter.scope_out)
+        lines += _bullets("Assumptions (PI charter)", charter.assumptions)
+    return "\n## Research case\n\n" + "\n".join(lines) + "\n"
+
+
 def _send_back_note(ctx: RunContext) -> str:
     notes = [f.note.strip() for f in ctx.request.inputs.feedback if f.note and f.note.strip()]
     if not notes:
@@ -225,6 +277,7 @@ def write_hypotheses(ctx: RunContext, workdir: Path) -> Path:
     path.write_text(
         _render(kept, cards, issues)
         + brief_text(ctx)
+        + _case_section(ctx)
         + _brief(ctx)
         + _send_back_note(ctx)
         + _previous_plan(ctx),

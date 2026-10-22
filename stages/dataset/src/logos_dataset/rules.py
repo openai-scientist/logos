@@ -83,6 +83,10 @@ PROPOSE = (
         "propose.concerns: card.concerns as_outcome, content",
     ),
     Rule(
+        "In rationale, say how the question serves the researcher's intent.",
+        "propose.concerns: missing rationale, content",
+    ),
+    Rule(
         "Prefer variables with few missing values.",
         "propose.run: order by matches, concerns, n_complete",
     ),

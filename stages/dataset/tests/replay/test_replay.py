@@ -8,13 +8,14 @@ from pathlib import Path
 
 import pytest
 from logos_contract.artifacts import DataCard
+from logos_contract.case import ResearchCase
 from logos_engine.testing.replay import ReplayLLM
 
 from logos_dataset.card import build_card
 from logos_dataset.profiling import profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import describe, propose
-from tests.fakes import host
+from tests.fakes import case_params, host
 
 HERE = Path(__file__).parent
 
@@ -38,7 +39,9 @@ def test_describe_runs_on_a_recorded_reply(data):
 def test_propose_runs_on_a_recorded_reply(data, settings):
     card = DataCard.model_validate(data)
     ctx = host(ReplayLLM.from_dir(HERE / "propose"), settings)
-    accepted, _, log = propose.ask_questions(ctx, card, None, [], "")
+    accepted, _, log = propose.ask_questions(
+        ctx, card, ResearchCase.from_params(case_params(), settled=False), ""
+    )
     assert log["errors"] == [] and [q["id"] for q in accepted] == ["Q1"]
 
 

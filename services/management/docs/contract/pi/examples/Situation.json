@@ -8,6 +8,7 @@
   "max_iterations": 3,
   "pipeline": [
     {
+      "case_version": null,
       "engine": "hypothesis",
       "loop_back_to": [],
       "stage_key": "hypothesis",

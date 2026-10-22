@@ -26,8 +26,7 @@ _ROLES = {"project_manager": "Project Manager", "researcher": "Researcher", "rev
 
 
 def run_name(run: ResearchRun) -> str:
-    topic = (run.topic or "").strip()
-    return topic or f"Run {str(run.id)[:8]}"
+    return run.problem_text or f"Run {str(run.id)[:8]}"
 
 
 def _duration(run: ResearchRun) -> str | None:
