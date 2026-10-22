@@ -12,6 +12,7 @@ from tests.helpers.harness import (
     GOOGLE_CLIENT_ID,
     GOOGLE_CONNECTIONS_REDIRECT_URI,
     Harness,
+    clear_fastapi_callable_caches,
     open_harness,
 )
 
@@ -37,6 +38,19 @@ else:
     import uvloop
 
     _uvloop_runner = pytest.param(uvloop.run, id="uvloop")
+
+
+@pytest.fixture(autouse=True)
+def _release_apps():
+    """Let each test's apps be freed once it ends.
+
+    FastAPI caches, per endpoint and dependency function, whether it is a coroutine or a
+    generator, holding the function itself (4096 entries). Every test builds new apps with new
+    closures, so the cache kept about 180 apps alive with their databases and fakes: 1.7GB per
+    worker. Production builds one app, so only tests need this.
+    """
+    yield
+    clear_fastapi_callable_caches()
 
 
 @pytest.fixture(params=[pytest.param(asyncio.run, id="asyncio"), _uvloop_runner])
