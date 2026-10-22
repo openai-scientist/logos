@@ -120,7 +120,7 @@ plans: [docs/examples](docs/examples).
 ## Test
 
 ```
-task verify:fast P=logos-experiment-design   # import rules, ruff and this project's tests (-n 8)
+task verify:fast P=logos-experiment-design   # import rules, ruff and this project's tests (-n 4; N=8 to override)
 task test P=logos-experiment-design -- -k name
 uv run pytest -m live                  # opt-in; calls real providers and needs keys
 ```
