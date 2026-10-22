@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR/branch replaces its running CI; main always runs to the end
+# because Deploy waits on it.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   checks:
     name: import rules, lint, contract
@@ -34,13 +40,17 @@ jobs:
       - run: task verify:contract
 
   test:
-    name: tests / ${{ matrix.project }}
+    name: tests / ${{ matrix.project }}${{ matrix.shard && format(' {0}/4', matrix.shard) || '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {project: management, dir: services/management}
+          # Management is the slowest suite: four runners each take a quarter of it.
+          - {project: management, dir: services/management, shard: 1}
+          - {project: management, dir: services/management, shard: 2}
+          - {project: management, dir: services/management, shard: 3}
+          - {project: management, dir: services/management, shard: 4}
           - {project: logos-oversight, dir: services/oversight}
           - {project: logos-hypothesis, dir: stages/hypothesis}
           - {project: logos-experiment-design, dir: stages/experiment-design}
@@ -75,16 +85,18 @@ jobs:
           python-version: '3.12'
       - run: uv sync --locked --all-packages
       - name: Migrations apply on a clean database
-        if: matrix.project == 'management'
+        if: matrix.shard == 1
         working-directory: services/management
         run: uv run alembic upgrade head
       - name: Models match the migrations
-        if: matrix.project == 'management'
+        if: matrix.shard == 1
         working-directory: services/management
         run: uv run alembic check
       - name: Tests
         working-directory: ${{ matrix.dir }}
-        run: uv run --package ${{ matrix.project }} pytest -q -n auto -p no:cacheprovider
+        env:
+          SPLIT_ARGS: ${{ matrix.shard && format('--splits 4 --group {0}', matrix.shard) || '' }}
+        run: uv run --package ${{ matrix.project }} pytest -q -n auto -p no:cacheprovider $SPLIT_ARGS
 
   images:
     name: image / ${{ matrix.dockerfile }}

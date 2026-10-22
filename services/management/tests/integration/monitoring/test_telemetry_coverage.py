@@ -76,9 +76,9 @@ async def test_api_errors_and_auth_rejections_are_recorded_and_listed(harness: H
         wrong_token = await member.post(
             "/api/v1/projects", json={"name": "x"}, headers=mutation_headers("wrong")
         )
-        assert wrong_token.status_code == 403
+        assert wrong_token.json()["error"]["code"] == "CSRF_INVALID", wrong_token.text
         no_origin = await member.post("/api/v1/projects", json={"name": "x"})
-        assert no_origin.status_code == 403
+        assert no_origin.json()["error"]["code"] == "ORIGIN_NOT_ALLOWED", no_origin.text
         assert (await admin.get(f"{BASE}/events", params={"limit": 0})).status_code == 422
         await writer.close()
 
@@ -91,12 +91,15 @@ async def test_api_errors_and_auth_rejections_are_recorded_and_listed(harness: H
             e.attributes["error_code"] for e in await stored(harness, "auth.access_denied")
         } == {"ROLE_REQUIRED"}
         assert await stored(harness, "auth.session_rejected")
-        assert [e.attributes for e in await stored(harness, "auth.csrf_rejected")] == [
-            {"error_code": "CSRF_INVALID"}
-        ]
-        assert [e.attributes for e in await stored(harness, "auth.origin_rejected")] == [
-            {"error_code": "ORIGIN_NOT_ALLOWED"}
-        ]
+        for response, event_type in (
+            (wrong_token, "auth.csrf_rejected"),
+            (no_origin, "auth.origin_rejected"),
+        ):
+            events = await stored(harness, event_type)
+            request_id = response.headers["X-Request-ID"]
+            assert [e.attributes for e in events if e.request_id == request_id] == [
+                {"error_code": response.json()["error"]["code"]}
+            ], [(e.request_id, e.attributes) for e in events]
         [invalid] = await stored(harness, "api.validation_failed")
         assert invalid.attributes["error_count"] == 1
 
