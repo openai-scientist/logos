@@ -638,7 +638,7 @@ class _State:
     same_rejections: int = 0
     last_problems: list[str] = field(default_factory=list)
     repeat_streak: int = 0
-    asks: int = 0
+    asks: int | None = None  # the host's ask count after the last logged ask
     accepted: dict[str, Any] | None = None  # the accepted finish arguments
     open: _Turn | None = None
     memo: dict[str, str] = field(default_factory=dict)  # call key -> result ref
@@ -742,8 +742,8 @@ class _Fold:
                 s.metrics["memo_hits"] += 1
             if name == RECALL_TOOL:
                 s.metrics["recalls"] += 1
-            if name == ASK_USER_TOOL:
-                s.asks += 1
+            if "asks_used" in record:
+                s.asks = record["asks_used"]
             if record.get("memo_reset"):
                 s.memo.clear()
             if record.get("memo_key"):
@@ -874,7 +874,8 @@ class _Agent[T: BaseModel]:
         for record in segment[1:]:
             self.fold.apply(record)
         if self.ask_user:
-            self.host.asks_used = segment[0].get("asks_used", 0) + self.state.asks
+            asked = self.state.asks
+            self.host.asks_used = segment[0].get("asks_used", 0) if asked is None else asked
         return "replay" if self.state.accepted is not None else "continue"
 
     def _invoke_record(self) -> dict[str, Any]:
@@ -1075,6 +1076,8 @@ class _Agent[T: BaseModel]:
                             result = await _run_tool(self.host, tool, args)
                         finally:
                             _current.reset(token)
+                            if call.name == ASK_USER_TOOL:  # what a resume restores
+                                record["asks_used"] = getattr(self.host, "asks_used", 0)
                         failed = isinstance(result, dict) and "error" in result
                         if tool.mutates:
                             record["memo_reset"] = True
@@ -1216,7 +1219,7 @@ class _Agent[T: BaseModel]:
                 {"op": "abort", "error": scrub(f"{type(exc).__name__}: {exc}")}, apply=False
             )
             self.stopped, self.reason = "error", scrub(f"{type(exc).__name__}: {exc}")
-            self._done(None)
+            self._done(None, log=False)  # the abort record ends the segment
             raise
         finally:
             _current.reset(token)
@@ -1243,7 +1246,7 @@ class _Agent[T: BaseModel]:
 
     async def _accepted_or_none(self) -> T | None:
         output = self.output if self.output is not None else await self._accept()
-        if output is None:  # a validator that is not deterministic: count it as a rejection
+        if output is None:  # the check is not deterministic: it rejected what it accepted
             self.stopped, self.reason = "error", "the accepted answer failed its check again"
             return None
         self.stopped, self.reason = "finished", "accepted"
@@ -1259,10 +1262,10 @@ class _Agent[T: BaseModel]:
             "wall_ms": round((time.monotonic() - self.started) * 1000),
         }
 
-    def _done(self, output: T | None) -> None:
+    def _done(self, output: T | None, *, log: bool = True) -> None:
         s = self.state
         metrics = self._metrics()
-        if not self.replayed:
+        if log and not self.replayed:
             self._write(
                 {
                     "op": "done",
