@@ -1,0 +1,27 @@
+{
+  "collected_at": "2026-10-22T08:00:00Z",
+  "duplicates": 40,
+  "errors": [],
+  "expansion": {
+    "hits": 18,
+    "queries": 2
+  },
+  "files": [
+    {
+      "detail": "200 papers",
+      "name": "candidates.jsonl"
+    }
+  ],
+  "key": "collected",
+  "per_source": {
+    "openalex": {
+      "papers": 150,
+      "requests": 6,
+      "served_from_cache": 0
+    }
+  },
+  "raw": 240,
+  "repeats": 12,
+  "scope": "stage-04",
+  "unique": 200
+}

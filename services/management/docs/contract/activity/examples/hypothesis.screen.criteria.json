@@ -1,0 +1,10 @@
+{
+  "candidates": 200,
+  "key": "criteria",
+  "quality_min": 0.6,
+  "relevance_min": 0.7,
+  "rules": [
+    "Empirical retrieval results"
+  ],
+  "scope": "stage-05"
+}

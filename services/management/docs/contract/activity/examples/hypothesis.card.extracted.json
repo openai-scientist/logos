@@ -1,0 +1,25 @@
+{
+  "card": {
+    "citation": "Liu et al., 2023",
+    "data": "NaturalQuestions multi-document QA",
+    "evidence_scope": "abstract",
+    "findings": "Accuracy is highest at the start and end.",
+    "id": "card-W1",
+    "limitations": "",
+    "method": "Vary the position of the relevant passage.",
+    "metrics": "accuracy",
+    "paper_id": "W1",
+    "problem": "Models use long contexts unevenly.",
+    "quotes": {
+      "findings": [
+        "performance is often highest when relevant information"
+      ]
+    },
+    "title": "Lost in the Middle",
+    "unknown_fields": [
+      "limitations"
+    ]
+  },
+  "key": "card:card-W1",
+  "scope": "stage-06"
+}

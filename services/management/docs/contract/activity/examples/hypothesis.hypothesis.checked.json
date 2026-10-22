@@ -1,0 +1,14 @@
+{
+  "assessment": "model judgement, not proof of novelty",
+  "hypothesis_id": "H1",
+  "key": "checked:H1",
+  "novelty": {
+    "closest": "Liu et al., 2023",
+    "novel": true,
+    "reason": "It tests position, not fusion.",
+    "searched": true,
+    "similarity": 0.18,
+    "verdict": "open"
+  },
+  "scope": "stage-08"
+}

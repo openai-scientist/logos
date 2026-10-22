@@ -1,6 +1,7 @@
 """Wire names of the engine, in one place. The engine key is also the Platform's stage key."""
 
 from logos_contract import HYPOTHESIS_HYPOTHESES
+from logos_contract.activity import content_kinds
 from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
 
 ENGINE_KEY = HYPOTHESIS_HYPOTHESES.split(".")[0]
@@ -23,3 +24,5 @@ DECISION = f"{ENGINE_KEY}.decision"
 DECISION_USAGE_ASSUMED = f"{ENGINE_KEY}.decision.usage_assumed"
 USAGE_ASSUMED = f"{ENGINE_KEY}.usage.assumed"  # the engine client charged unreported usage
 GATE_ANSWER = f"{ENGINE_KEY}.gate_answer"
+#: Content events (``timeline.py``): what the run found, one type per kind of the contract.
+CONTENT = tuple(f"{ENGINE_KEY}.{kind}" for kind in sorted(content_kinds(ENGINE_KEY)))

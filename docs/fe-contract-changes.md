@@ -9,6 +9,22 @@ Pinned by tests: `services/management/tests/contract_fe/` (fails if a route or s
 changes).
 
 
+## 2026-10-22: content events of the hypothesis stage (additive, optional, contract 3.3.0)
+
+Why: the run studio draws what each step found while the run works (the goal, every query's hits, the screened
+papers, each knowledge card, the clusters and gaps, every debate turn, the hypotheses, the argument map). The engine
+already wrote all of it to its stage files; it now also sends it as activity events. Nothing else changes.
+
+1. **New activity events `hypothesis.<kind>`** in `GET .../runs/{rid}/events` and the SSE stream, `class: "activity"`.
+   Kinds and payloads: `services/management/docs/contract/activity/schema/hypothesis.<kind>.json`, with an example in
+   `activity/examples/`. Every payload has `key` (the item, such as `card:card-W1`) and `scope` (the engine stage it
+   belongs to, such as `stage-06`). An item sent again with the same `key` and `scope` replaces the earlier one.
+2. **`hypothesis.content.reset` `{scope}`.** The engine is doing that stage again (a retried step, a resumed run, a new
+   search): drop the items of that scope; the new ones follow.
+3. **Unchanged.** `hypothesis.progress`, `hypothesis.review.finding`, every lifecycle event, gates and artifacts.
+
+FE: `src/lib/run-stream/pipeline-adapter.ts` maps the kinds onto the run studio scenes.
+
 ## 2026-10-22: project spending counts tokens
 
 Why: management from `ai-research-platform-be` main (passwordless sign-in, integrations, notices, spending)

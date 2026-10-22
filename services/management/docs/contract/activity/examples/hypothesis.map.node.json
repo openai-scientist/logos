@@ -1,0 +1,9 @@
+{
+  "key": "node:C1",
+  "node": {
+    "id": "C1",
+    "text": "BM25 holds recall on long documents.",
+    "type": "claim"
+  },
+  "scope": "stage-09"
+}

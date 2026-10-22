@@ -1,0 +1,9 @@
+{
+  "key": "query:q1",
+  "query": {
+    "id": "q1",
+    "strategy_id": "S1",
+    "text": "long document retrieval benchmark"
+  },
+  "scope": "stage-03"
+}

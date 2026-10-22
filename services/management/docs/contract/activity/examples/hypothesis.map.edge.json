@@ -1,0 +1,13 @@
+{
+  "edge": {
+    "from": "card-W1",
+    "id": "E1",
+    "provenance": "argument map",
+    "rationale": "The card reports stable BM25 recall.",
+    "relation": "supports",
+    "status": "judged",
+    "to": "C1"
+  },
+  "key": "edge:E1",
+  "scope": "stage-09"
+}

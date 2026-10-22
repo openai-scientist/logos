@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "Novelty": {
+      "additionalProperties": true,
+      "properties": {
+        "closest": {
+          "title": "Closest",
+          "type": "string"
+        },
+        "novel": {
+          "title": "Novel",
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "searched": {
+          "default": true,
+          "title": "Searched",
+          "type": "boolean"
+        },
+        "similarity": {
+          "title": "Similarity",
+          "type": "number"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verdict"
+        }
+      },
+      "required": [
+        "novel",
+        "closest",
+        "similarity"
+      ],
+      "title": "Novelty",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:3.3.0:hypothesis.hypothesis.checked",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "assessment": {
+      "title": "Assessment",
+      "type": "string"
+    },
+    "hypothesis_id": {
+      "title": "Hypothesis Id",
+      "type": "string"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "novelty": {
+      "$ref": "#/$defs/Novelty"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "hypothesis_id",
+    "novelty",
+    "assessment"
+  ],
+  "title": "HypothesisChecked",
+  "type": "object"
+}

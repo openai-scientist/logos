@@ -1,0 +1,21 @@
+{
+  "kept": "OpenAlex",
+  "kept_record": "W1",
+  "key": "merged:W1",
+  "records": [
+    {
+      "citations": 900,
+      "has_doi": true,
+      "record_id": "W1",
+      "source": "OpenAlex"
+    },
+    {
+      "citations": 0,
+      "has_doi": false,
+      "record_id": "2307.03172",
+      "source": "arXiv"
+    }
+  ],
+  "scope": "stage-04",
+  "title": "Lost in the Middle"
+}

@@ -1,0 +1,17 @@
+{
+  "advice": "Name the document lengths to compare.",
+  "basis": "model judgement before any literature search",
+  "key": "topic",
+  "overall": 7.0,
+  "reasons": {
+    "novelty": "Hybrids are studied; long documents less so."
+  },
+  "scope": "stage-02",
+  "scores": {
+    "feasibility": 8.0,
+    "novelty": 6.0,
+    "specificity": 7.0
+  },
+  "threshold": 5.0,
+  "waived": false
+}

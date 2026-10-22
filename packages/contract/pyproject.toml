@@ -1,6 +1,6 @@
 [project]
 name = "logos-contract"
-version = "3.2.0"
+version = "3.3.0"
 description = "Wire contract between the Platform, the engines and the principal investigator."
 requires-python = ">=3.12"
 dependencies = [

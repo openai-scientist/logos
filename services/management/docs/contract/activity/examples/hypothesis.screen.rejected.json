@@ -1,0 +1,12 @@
+{
+  "key": "rejected:W9",
+  "paper": {
+    "decision": "rejected",
+    "false_friend": "dense",
+    "id": "W9",
+    "reason": "About geometry, not retrieval.",
+    "title": "Dense packing of spheres",
+    "venue": ""
+  },
+  "scope": "stage-05"
+}
