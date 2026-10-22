@@ -182,6 +182,10 @@ def _case_section(ctx: RunContext) -> str:
         lines += ["- **Context:**", *(f"  {line}".rstrip() for line in context)]
     lines += _bullets("Constraints", case.constraints)
     lines += _bullets(
+        "References the researcher named",
+        [f"{r.citation} ({r.note})" if r.note else r.citation for r in case.references],
+    )
+    lines += _bullets(
         "Clarifications (researcher's answers)",
         [f"Q: {item.question} A: {item.answer}" for item in case.clarifications],
     )

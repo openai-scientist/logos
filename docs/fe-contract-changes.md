@@ -148,6 +148,11 @@ reads it from the same place. Contract 4.0.0.
     - (e) Labels that showed the old `topic` now show the case problem, and are `null`/empty for an `explore_dataset`
       run before its question is chosen: admin overview `recent_runs[].topic`, the run label in the activity feed,
       the email field `run_topic` and the integration field `run_name`.
+17. **A paper the researcher named stays on the shortlist.** In hypothesis `review.json`, a paper named in
+    `case.references` is `decision: "kept"` even when the reviewer scored it below the bars or rejected it. Its
+    `reason` starts with "named by the researcher; the reviewer would leave it out (<old decision>): " and then
+    gives the reviewer's reason. Its scores stay as the reviewer gave them (may be `null`). The shortlist row has
+    `given_by_researcher: true`. A named paper with no abstract stays `prefiltered`. The enum does not change.
 
 FE: replace the topic field of the create-run form with `intent` (kind and text), `problem` (optional for
 `explore_dataset`), and optional context, constraints and references; show `title` where `topic` was; read the

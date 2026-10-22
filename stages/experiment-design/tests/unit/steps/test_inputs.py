@@ -175,6 +175,21 @@ def test_the_case_section_carries_problem_intent_context_constraints_and_the_cha
     )
 
 
+def test_the_case_section_lists_the_references_the_researcher_named(tmp_path):
+    refs = [
+        {"citation": "doi:10.18653/v1/2020.emnlp-main.550", "note": "baseline retriever"},
+        {"citation": "Smith 2020,\nSleep and exams"},
+    ]
+    text = _section(tmp_path, _case(references=refs, charter=None))
+    assert (
+        "- **References the researcher named:**\n"
+        "  - doi:10.18653/v1/2020.emnlp-main.550 (baseline retriever)\n"
+        "  - Smith 2020, Sleep and exams\n"
+    ) in text
+    assert text.index("Constraints") < text.index("References the researcher named")
+    assert "References" not in _section(tmp_path, _case(references=[], charter=None))
+
+
 def test_empty_parts_of_the_case_are_left_out(tmp_path):
     text = _section(tmp_path, _case(context="", constraints=[], charter=None))
     assert text.count("- **") == 3 and "Context" not in text and "Constraints" not in text

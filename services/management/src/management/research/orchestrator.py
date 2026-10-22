@@ -260,12 +260,24 @@ async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
 
 
 def _engine_profile(run, caps) -> ResearchProfile:
-    """The first case domain the engine supports exactly; the base profile when none is."""
-    for domain in run.research_case["domains"]:
-        profile = ResearchProfile(domain=domain.strip().lower())
-        if caps.exact_support(profile):
-            return profile
-    return ResearchProfile()
+    """The first case domain the engine supports exactly, and the charter's research type when the
+    engine supports it; an axis it does not support stays empty (engines declare one axis per
+    profile)."""
+    domain = next(
+        (
+            d.strip().lower()
+            for d in run.research_case["domains"]
+            if caps.exact_support(ResearchProfile(domain=d.strip().lower()))
+        ),
+        None,
+    )
+    charter = run.research_case.get("charter") or {}
+    research_type = (charter.get("profile") or {}).get("research_type")
+    if research_type is not None and not caps.exact_support(
+        ResearchProfile(research_type=research_type)
+    ):
+        research_type = None
+    return ResearchProfile(domain=domain, research_type=research_type)
 
 
 async def _engine_keys(db, app_state, caps):

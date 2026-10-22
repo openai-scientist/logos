@@ -300,6 +300,48 @@ def _prefiltered(row: dict[str, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def _keep_given(
+    candidates: list[dict[str, Any]],
+    decisions: list[dict[str, Any]],
+    shortlist: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Shortlist rows for papers the researcher named that the reviewer would leave out: the
+    researcher's choice wins, the reviewer's view stays in the reason. They do not count against
+    ``max_shortlist``. A paper without an abstract stays out (no card can be built)."""
+    rows = {str(r["paper_id"]): r for r in candidates if is_given(r)}
+    kept_ids = {str(r["paper_id"]) for r in shortlist}
+    added: list[dict[str, Any]] = []
+    for decision in decisions:
+        pid = decision["paper_id"]
+        row = rows.get(pid)
+        if row is None:
+            continue
+        if decision["decision"] == "kept":
+            if pid in kept_ids:
+                for entry in shortlist:
+                    if str(entry["paper_id"]) == pid:
+                        entry["given_by_researcher"] = True
+            continue
+        if decision["decision"] not in ("rejected", "below_cutoff", "unscored"):
+            continue
+        reason = (
+            "named by the researcher; the reviewer would leave it out "
+            f"({decision['decision']}): {decision['reason']}"
+        )
+        decision["decision"] = "kept"
+        decision["reason"] = reason
+        added.append(
+            {
+                **row,
+                "relevance_score": decision["relevance_score"],
+                "quality_score": decision["quality_score"],
+                "keep_reason": reason,
+                "given_by_researcher": True,
+            }
+        )
+    return added
+
+
 def _given_outcomes(candidates: list[dict[str, Any]], decisions: list[dict[str, Any]]) -> list[str]:
     """Mark the decisions on papers the researcher named, and say why each one left out is out."""
     given = {str(r["paper_id"]) for r in candidates if is_given(r)}
@@ -463,6 +505,7 @@ async def run(ctx: StageContext) -> list[str]:
                 decision["decision"] = "below_cutoff"
                 decision["reason"] = _cut_reason(decision["reason"], cap)
 
+    shortlist += _keep_given(candidates, decisions, shortlist)
     warnings += _given_outcomes(candidates, decisions)
 
     counts = {

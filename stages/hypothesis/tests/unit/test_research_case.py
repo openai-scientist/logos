@@ -13,14 +13,16 @@ from logos_hypothesis.literature.models import RESEARCHER_PROVIDER, Paper, Sourc
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
 from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
 from logos_hypothesis.literature.search import MultiSourceSearch
+from logos_hypothesis.pipeline.gates import screen_prompt
 from logos_hypothesis.pipeline.models import CaseContext, StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
-from logos_hypothesis.science import literature_collect, literature_screen
+from logos_hypothesis.science import literature_collect, literature_screen, synthesis
 from logos_hypothesis.science.base import case_block
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from tests.fixtures import FixtureLiterature, FixtureLLM
 from tests.fixtures.fixture_literature import make_fixture_papers
+from tests.fixtures.standalone import standalone_call
 
 GIVEN_DOI = "10.5555/given.1"
 
@@ -95,11 +97,58 @@ def test_the_block_shows_what_the_case_says_and_leaves_out_what_it_does_not(tmp_
         "- Context: A pilot at two universities",
         "- Assumptions the research lead made: students are adults",
         "- Success criteria: one testable claim",
-        "(looked up in the literature search): Smith 2020, Sleep and exams (the key study)",
+        "; Smith 2020, Sleep and exams (the key study)",
     ):
         assert line in block
-    # a reference with a DOI is retrieved, not described to the model
-    assert GIVEN_DOI not in block
+    # a reference with a DOI is named too: the note first, else the DOI
+    assert f"DOI {GIVEN_DOI}" in block
+
+
+def test_the_block_names_a_doi_reference_with_its_note_first(tmp_path) -> None:
+    case = dataclasses.replace(
+        CaseContext(intent_kind="test", intent_text="Decide whether to fund the pilot"),
+        references=(
+            Reference(citation=f"https://doi.org/{GIVEN_DOI}", note="Dense Passage Retrieval"),
+        ),
+    )
+    block = case_block(_ctx(tmp_path, case))
+    assert f"Dense Passage Retrieval (DOI {GIVEN_DOI})" in block
+    assert "https://doi.org" not in block
+
+
+async def test_synthesis_numbers_from_the_case_are_not_flagged(tmp_path) -> None:
+    ctx = _ctx(
+        tmp_path,
+        CaseContext(
+            intent_kind="test",
+            intent_text="Decide whether to fund the pilot",
+            context="Answers must arrive within 300 ms",
+        ),
+    )
+    ctx = dataclasses.replace(ctx, constraints=("Use at most 450 GPU hours",))
+    ctx.artifacts.write_json(2, "problem_tree.json", {"sub_questions": [
+        {"id": "SQ1", "text": "Is a 77 percent hit rate reachable?"},
+        {"id": "SQ2", "text": "Does it scale?"},
+    ]})  # fmt: skip
+    ctx.artifacts.write_json(
+        6, "cards/c1.json", {"card_id": "c1", "title": "A study", "year": 2020}
+    )
+    text = "Latency stays under 300 ms with 450 GPU hours and a 77 percent hit rate; 912 is new."
+
+    def answer(_info: Any) -> dict[str, Any]:
+        gap = {"id": "G1", "text": text, "sub_question_ids": ["SQ1"], "card_ids": ["c1"]}
+        return {
+            "overview": "o",
+            "clusters": [{"id": "C1", "title": "t", "claim": "c", "card_ids": ["c1"]}],
+            "gaps": [gap, {**gap, "id": "G2"}],
+        }
+
+    model = FixtureLLM(overrides={"synthesis": answer})
+    ctx = dataclasses.replace(ctx, llm=model, call=standalone_call(model))
+    warnings = await synthesis.run(ctx)
+    joined = " ".join(warnings)
+    assert "912" in joined
+    assert not any(n in joined for n in ("300", "450", "77"))
 
 
 # -- references with a DOI --------------------------------------------------------------------
@@ -261,3 +310,62 @@ async def test_lookup_reports_a_doi_no_source_knows() -> None:
     report = await _providers(handler).lookup([GIVEN_DOI])
     assert report.papers == [] and report.skipped == [GIVEN_DOI]
     assert len(report.errors) == 2
+
+
+# -- a named paper stays on the shortlist --------------------------------------------------------
+
+
+def _row(pid: str, abstract: str = "Sleep and exam performance in students.", given=False):
+    records = [{"provider": RESEARCHER_PROVIDER if given else "openalex"}]
+    return {
+        "paper_id": pid, "title": f"Title {pid}", "year": 2020, "venue": None,
+        "citation_count": 1, "abstract": abstract, "source_records": records,
+    }  # fmt: skip
+
+
+async def test_a_named_paper_the_reviewer_rejects_stays_on_the_shortlist(tmp_path) -> None:
+    ctx = _ctx(tmp_path, CaseContext(), literature_expand="off", max_shortlist=1)
+    rows = [
+        _row("p-given", given=True),
+        _row("p-no-abstract", abstract="", given=True),
+        _row("p-1"),
+        _row("p-2"),
+    ]
+    ctx.artifacts.write_jsonl(4, "candidates.jsonl", rows)
+    scores = {"p-given": ("reject", 0.1, 0.2), "p-1": ("keep", 0.9, 0.9), "p-2": ("keep", 0.8, 0.8)}
+
+    def answer(_info: Any) -> dict[str, Any]:
+        screened = [
+            {"paper_id": pid, "decision": d, "relevance_score": r, "quality_score": q,
+             "reason": f"{pid} reason"}
+            for pid, (d, r, q) in scores.items()
+        ]  # fmt: skip
+        return {"screened": screened}
+
+    model = FixtureLLM(overrides={"literature_screen": answer})
+    ctx = dataclasses.replace(ctx, llm=model, call=standalone_call(model))
+    warnings = await literature_screen.run(ctx)
+
+    shortlist = ctx.artifacts.read_jsonl(5, "shortlist.jsonl")
+    assert {r["paper_id"] for r in shortlist} == {"p-given", "p-1"}  # p-given is outside the cap
+    (named,) = [r for r in shortlist if r["paper_id"] == "p-given"]
+    reason = "named by the researcher; the reviewer would leave it out (rejected): p-given reason"
+    assert named["keep_reason"] == reason and named["given_by_researcher"] is True
+    assert (named["relevance_score"], named["quality_score"]) == (0.1, 0.2)
+    assert "given_by_researcher" not in next(r for r in shortlist if r["paper_id"] == "p-1")
+    decisions = {d["paper_id"]: d for d in ctx.artifacts.read_json(5, "review.json")["decisions"]}
+    assert decisions["p-given"]["decision"] == "kept" and decisions["p-given"]["reason"] == reason
+    assert decisions["p-2"]["decision"] == "below_cutoff"
+    # no abstract, no card: it stays out and the warning says so
+    assert decisions["p-no-abstract"]["decision"] == "prefiltered"
+    assert any("'Title p-no-abstract' (named by the researcher)" in w for w in warnings)
+    assert not any("Title p-given" in w for w in warnings)
+
+
+def test_the_gate_marks_the_papers_the_researcher_named() -> None:
+    lines = screen_prompt([
+        {"paper_id": "p-1", "title": "Named", "year": 2020, "given_by_researcher": True},
+        {"paper_id": "p-2", "title": "Other", "year": 2021},
+    ]).splitlines()  # fmt: skip
+    assert lines[1].startswith("p-1: Named [named by you] (2020);")
+    assert lines[2].startswith("p-2: Other (2021);")

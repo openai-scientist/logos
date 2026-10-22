@@ -8,6 +8,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, TypeVar
 
+from logos_contract.case import Reference
 from logos_engine import Finish, ProviderMalformed, ProviderRejected, Trace
 from pydantic import BaseModel
 
@@ -59,6 +60,13 @@ INTENT_USE = {
 }
 
 
+def _reference_line(r: Reference) -> str:
+    """A DOI tells the model nothing, so the researcher's note comes first."""
+    if r.doi:
+        return f"{r.note} (DOI {r.doi})" if r.note else f"DOI {r.doi}"
+    return f"{r.citation} ({r.note})" if r.note else r.citation
+
+
 def case_block(ctx: StageContext) -> str:
     """The research case as a short prompt block ending in a newline; empty for an empty case.
 
@@ -76,11 +84,7 @@ def case_block(ctx: StageContext) -> str:
         lines.append(f"- Assumptions the research lead made: {bullet_list(case.assumptions)}")
     if case.success_criteria:
         lines.append(f"- Success criteria: {bullet_list(case.success_criteria)}")
-    notes = [
-        f"{r.citation} ({r.note})" if r.note else r.citation
-        for r in case.references
-        if r.doi is None
-    ]
+    notes = [_reference_line(r) for r in case.references]
     if notes:
         lines.append(
             "- References the researcher named (looked up in the literature search): "

@@ -58,7 +58,7 @@ async def test_the_case_reaches_the_stage_prompts(make):
         "- Clarification the researcher gave: asked 'Which students?'; "
         "answered 'First-year undergraduates'"
     ) in gen
-    assert GIVEN_DOI not in gen
+    assert f"DOI {GIVEN_DOI}" in gen
     # the reference with a DOI was looked up and entered the pool with its mark
     h_lit: FixtureLiterature = h.literature
     assert h_lit.looked_up == [GIVEN_DOI]
