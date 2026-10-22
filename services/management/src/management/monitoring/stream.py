@@ -11,8 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
 from management.core.errors import APIError
+from management.core.telemetry import MONITORING_CHANNEL
 
-CHANNEL = "platform_admin_monitoring"
+CHANNEL = MONITORING_CHANNEL
 CHANGES_KEY = "platform_admin_monitoring_changes"
 CHANGE_TOKEN = UUID(int=0)
 MAX_STREAMS_PER_PROCESS = 64

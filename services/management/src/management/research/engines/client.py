@@ -54,6 +54,10 @@ class EngineClient(ServiceClient):
         self._capabilities: Capabilities | None = None
         self._capabilities_at = 0.0
 
+    @property
+    def target(self) -> str:
+        return self.engine_key
+
     def _unavailable(self, message):
         return EngineUnavailable(message)
 

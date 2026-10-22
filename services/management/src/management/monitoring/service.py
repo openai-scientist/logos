@@ -1,4 +1,3 @@
-import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -6,21 +5,28 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.core.sse import sse_event
 from management.monitoring.models import MonitoringAlert, MonitoringEvent, MonitoringWorkerState
 from management.monitoring.queries import (
     SERVICE_METRICS_WINDOW_SECONDS,
     aggregate_requests,
     check_capture_coverage,
     event_to_public,
+    fill_resource_points,
     monitoring_service_id,
     parse_service_id,
+    request_bucket_points,
     request_events,
+    resource_samples,
 )
 from management.monitoring.schemas.admin_log_monitoring import (
     LogEventOut,
+    MetricAvailability,
+    MetricsPoint,
     MonitoringAlertOut,
     MonitoringServiceOut,
     ServiceMetrics,
+    ServiceMetricsData,
 )
 
 RETENTION_MAX_DAYS = 14
@@ -96,18 +102,7 @@ def _validate_window(
     return start, end
 
 
-def _sse_event(name: str, payload: Any) -> str:
-    if name in {"session-ended", "access-ended"}:
-        return f"event: {name}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
-    if hasattr(payload, "model_dump_json"):
-        data = payload.model_dump_json()
-    else:
-        data = json.dumps(
-            payload,
-            separators=(",", ":"),
-            default=lambda value: value.isoformat() if isinstance(value, datetime) else str(value),
-        )
-    return f"event: {name}\ndata: {data}\n\n"
+_sse_event = sse_event
 
 
 async def _pipeline_status(db: AsyncSession, *, environment: str, now: datetime) -> dict[str, Any]:
@@ -225,4 +220,86 @@ async def _service_item(
         ),
         alerts=[_alert_out(alert) for alert in active_alerts],
         recent_events=[_event_out(event) for event in recent_events],
+    )
+
+
+EVENT_METRICS = ("request_rate_per_second", "error_rate_percent", "latency_ms")
+COLLECTOR_METRICS = ("cpu_percent", "memory_percent", "queue_depth")
+EVENT_SOURCE = "monitoring_events"
+RESOURCE_SOURCE = "resource.sampled"
+
+
+def _metric_availability(
+    points: list[dict[str, Any]],
+    window_reason: str | None,
+    sampled: dict[str, bool] | None = None,
+) -> dict[str, MetricAvailability]:
+    sampled = sampled or {}
+
+    def state(reason: str | None, source: str | None) -> MetricAvailability:
+        return MetricAvailability(available=reason is None, reason_code=reason, source=source)
+
+    requests = sum(point["request_count"] for point in points)
+    if window_reason is not None:
+        reasons = dict.fromkeys(EVENT_METRICS, window_reason)
+    else:
+        latency_ready = any(point["latency_ms"] is not None for point in points)
+        has_latency = any(point["latency_sample_count"] for point in points)
+        reasons = {
+            "request_rate_per_second": None,
+            "error_rate_percent": None if requests else "NO_DATA",
+            "latency_ms": (
+                None if latency_ready else "INSUFFICIENT_SAMPLES" if has_latency else "NO_DATA"
+            ),
+        }
+    result = {name: state(reasons[name], EVENT_SOURCE) for name in EVENT_METRICS}
+    for name in COLLECTOR_METRICS:
+        if not sampled.get(name):
+            # No collector wrote a sample in this window.
+            result[name] = state("SOURCE_NOT_CONFIGURED", None)
+        elif window_reason is not None:
+            result[name] = state(window_reason, RESOURCE_SOURCE)
+        else:
+            # Buckets without a sample stay null.
+            result[name] = state(None, RESOURCE_SOURCE)
+    return result
+
+
+async def build_service_metrics(
+    db: AsyncSession,
+    *,
+    service_id: str,
+    environment: str,
+    start: datetime,
+    end: datetime,
+    interval_seconds: int,
+    now: datetime,
+) -> ServiceMetricsData:
+    """Request trend buckets for one service; unmeasured values stay null, never zero."""
+    coverage = await check_capture_coverage(
+        db, environment=environment, start=start, end=end, now=now
+    )
+    events, exceeded = await request_events(db, environment=environment, start=start, end=end)
+    available = coverage.available and not exceeded
+    reason_code = "SAMPLE_LIMIT_EXCEEDED" if exceeded else coverage.reason_code
+    points = request_bucket_points(events, start=start, end=end, interval_seconds=interval_seconds)
+    samples = await resource_samples(db, environment=environment, start=start, end=end)
+    sampled = fill_resource_points(points, samples, start=start, interval_seconds=interval_seconds)
+    if not available:
+        for point in points:
+            for name in (*EVENT_METRICS, *COLLECTOR_METRICS):
+                point[name] = None
+    return ServiceMetricsData(
+        service_id=service_id,
+        environment=environment,
+        generated_at=now,
+        window={"from": start, "to": end},
+        interval_seconds=interval_seconds,
+        latency_statistic="p95",
+        points=[MetricsPoint(**point) for point in points],
+        available=available,
+        reason_code=reason_code,
+        metric_availability=_metric_availability(
+            points, None if available else (reason_code or "CAPTURE_INCOMPLETE"), sampled
+        ),
     )

@@ -184,8 +184,10 @@ def test_light_tier_on_a_shared_change_runs_every_unit_test_not_nothing():
 
 
 def test_light_tier_without_unit_tests_widens_instead_of_skipping():
-    plan = affected.apply_tier(affected.select_paths(["src/management/audit/service.py"]), "light")
-    assert plan["lanes"] == ["integration-audit"]
+    plan = affected.apply_tier(
+        affected.select_paths(["src/management/monitoring/service.py"]), "light"
+    )
+    assert plan["lanes"] == ["integration-monitoring"]
 
 
 @pytest.mark.parametrize("tier", ["impact", "feature"])

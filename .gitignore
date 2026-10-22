@@ -25,3 +25,4 @@ runs/
 .cache/
 services/management/docker/prod.env.local
 plans/
+services/management/docs/handoffs/
