@@ -63,7 +63,8 @@ async def test_api_errors_and_auth_rejections_are_recorded_and_listed(harness: H
 
     harness.app.add_api_route("/api/v1/explode-for-telemetry", explode)
     writer = harness.app.state.monitoring_telemetry
-    await writer.start()
+    # Events queue up and the writer persists them after the requests: the test database is
+    # one shared SQLite connection, so a concurrent request rollback could undo a batch.
     telemetry.set_sink(writer.submit_event)  # the app lifespan does this in production
     async with harness.client() as admin, harness.client() as member:
         await login_admin(harness, admin)
@@ -80,6 +81,7 @@ async def test_api_errors_and_auth_rejections_are_recorded_and_listed(harness: H
         no_origin = await member.post("/api/v1/projects", json={"name": "x"})
         assert no_origin.json()["error"]["code"] == "ORIGIN_NOT_ALLOWED", no_origin.text
         assert (await admin.get(f"{BASE}/events", params={"limit": 0})).status_code == 422
+        await writer.start()
         await writer.close()
 
         [crash] = await stored(harness, "api.exception")
@@ -145,7 +147,6 @@ async def test_engine_ingress_accepts_only_allowlisted_types_with_the_engine_key
 ) -> None:
     url = "/api/v1/internal/engines/hypothesis/telemetry"
     writer = harness.app.state.monitoring_telemetry
-    await writer.start()
     async with harness.client() as client:
         denied = await client.post(
             url, json={"events": [{"event_type": "service.ready"}]}, headers={"X-Service-Key": "x"}
@@ -172,6 +173,7 @@ async def test_engine_ingress_accepts_only_allowlisted_types_with_the_engine_key
         )
         assert accepted.status_code == 202, accepted.text
         assert accepted.json() == {"accepted": 1}
+    await writer.start()  # after the requests, as in the test above
     await writer.close()
     [event] = await stored(harness, "engine.contract_mismatch")
     assert (event.service, event.level, event.run_id) == ("hypothesis", "error", "run-1")
