@@ -4,7 +4,7 @@ import hashlib
 import importlib
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -288,7 +288,7 @@ async def test_a_rerun_gets_the_kept_typesafe_decision_without_a_call_or_charge(
     before = (await decide(first, "route", STATE, QUESTIONS))["next"]
     rerun = SteppedCtx(kept)
     after = (await decide(rerun, "route", STATE, QUESTIONS))["next"]
-    assert after == before and after.source == "typesafe"
+    assert after == replace(before, attempts=0) and after.source == "typesafe"
     assert len(client.calls) == 1
     assert rerun.usage.snapshot() == {} and rerun.events == []
 
@@ -304,5 +304,24 @@ async def test_a_changed_state_or_a_second_decision_is_asked_again(typesafe):
     rerun = SteppedCtx(kept)
     changed = (await decide(rerun, "route", {"findings": ["F2"]}, QUESTIONS))["next"]
     assert len(client.calls) == 3 and changed.choice == "REVISE"
-    assert (await decide(rerun, "route", STATE, QUESTIONS))["next"] == second
+    replayed = (await decide(rerun, "route", STATE, QUESTIONS))["next"]
+    assert replayed == replace(second, attempts=0)
     assert len(client.calls) == 3
+
+
+async def test_a_replayed_decision_reports_no_calls(typesafe):
+    typesafe(FakeTypeSafe(("REFRAME",)))
+    kept: dict = {}
+    assert (await decide(SteppedCtx(kept), "route", STATE, QUESTIONS))["next"].attempts == 1
+    assert (await decide(SteppedCtx(kept), "route", STATE, QUESTIONS))["next"].attempts == 0
+
+
+async def test_the_safe_default_is_not_kept_so_a_rerun_asks_again(typesafe):
+    client = typesafe(
+        FakeTypeSafe((RuntimeError("down"), RuntimeError("down"), RuntimeError("down"), "REFRAME"))
+    )
+    kept: dict = {}
+    first = (await decide(SteppedCtx(kept), "route", STATE, QUESTIONS, max_attempts=3))["next"]
+    assert first.source == "default" and kept == {}
+    again = (await decide(SteppedCtx(kept), "route", STATE, QUESTIONS, max_attempts=3))["next"]
+    assert (again.choice, again.source) == ("REFRAME", "typesafe") and len(client.calls) == 4

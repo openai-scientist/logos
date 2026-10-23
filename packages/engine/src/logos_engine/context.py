@@ -872,7 +872,7 @@ class RunContext:
             self._keys = dict(mark or {})
 
     def _agent_state_path(self, agent: str) -> Path:
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent)
+        safe = re.sub(r"[^A-Za-z0-9_.~-]", "_", agent)  # ``~`` marks a repeat, as in safe_key
         return self._store.step_dir(self.step_key) / f"agent-{safe}.json"
 
     @property

@@ -131,6 +131,7 @@ class Runner:
         platform: PlatformClient,
         control: RunControl,
         wake: asyncio.Event,
+        usage: UsageMeter | None = None,
     ):
         self.spec = spec
         self.store = store
@@ -139,7 +140,7 @@ class Runner:
         self.wake = wake
         request = store.request
         settings = spec.parse_settings(request.settings)
-        self.usage = UsageMeter(store.record.usage)
+        self.usage = usage if usage is not None else UsageMeter(store.record.usage)
         # The stage root: the smaller of the stage cap and the run's tokens for this stage run.
         # Tokens the stage already spent (a resume) count once, from the persisted usage.
         run_tokens = store.record.token_limit or request.token_budget
