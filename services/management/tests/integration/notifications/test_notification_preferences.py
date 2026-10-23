@@ -6,9 +6,11 @@ from sqlalchemy import func, select
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.notifications.service import notify_project_members, notify_user
 from management.projects.models import Notification, NotificationPreference
+from management.research.models import ResearchRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
+from tests.helpers.research import case_dict
 
 
 async def notices(harness, user_id, kind):
@@ -224,3 +226,36 @@ async def test_members_see_the_email_switches_only_managers_change(harness: Harn
             headers=mutation_headers(researcher["csrf_token"]),
         )
         assert code(own) == (422, "NOTIFICATION_PREFERENCE_UNSUPPORTED")
+
+
+@pytest.mark.asyncio
+async def test_a_stop_reached_twice_in_one_moment_notifies_once(harness: Harness) -> None:
+    """A stop opening also moves the run to awaiting review: both notify, one notice goes."""
+    async with harness.client() as manager_client:
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        project = await create_project(manager_client, manager)
+        project_id, user_id = UUID(project["id"]), manager["user"]["id"]
+        async with harness.factory() as db:
+            run = ResearchRun(
+                project_id=project_id,
+                created_by_user_id=UUID(user_id),
+                research_case=case_dict("Curriculum ordering"),
+                status="running",
+                token_budget=5_000,
+            )
+            db.add(run)
+            await db.flush()
+            for _ in range(2):
+                await notify_project_members(db, project_id, "run_awaiting_review", run_id=run.id)
+            await db.commit()
+            run_id = run.id
+        assert await notices(harness, user_id, "run_awaiting_review") == 1
+
+        # Once read, the next stop of the same run is news again.
+        async with harness.factory() as db:
+            notice = await db.scalar(select(Notification).where(Notification.run_id == run_id))
+            notice.read_at = notice.created_at
+            await db.commit()
+            await notify_project_members(db, project_id, "run_awaiting_review", run_id=run_id)
+            await db.commit()
+        assert await notices(harness, user_id, "run_awaiting_review") == 2

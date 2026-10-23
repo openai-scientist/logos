@@ -315,6 +315,30 @@ def test_a_repair_with_only_broken_questions_keeps_the_first_tries_valid_ones(ca
     assert [q["id"] for q in accepted] == ["Q1"] and log["repairs"]
 
 
+def test_a_repair_that_renumbers_a_question_does_not_repeat_it(card, settings):
+    # Q1 of the first try comes back as Q2, with other spacing and case.
+    again = question("Q2", text="  does JOB satisfaction differ  by remote work? ")
+    accepted, _, _ = ask(
+        card, settings, ScriptedLLM(propose=first_try_then({"questions": [again]}))
+    )
+    assert [q["id"] for q in accepted] == ["Q2"]
+
+
+def test_a_repair_that_reuses_an_id_for_another_question_keeps_both(card, settings):
+    other = question(
+        "Q1",
+        text="Does experience rise with years of coding?",
+        outcome=["JobSat"],
+        predictors=["YearsCode"],
+        family="association",
+    )
+    accepted, _, _ = ask(
+        card, settings, ScriptedLLM(propose=first_try_then({"questions": [other]}))
+    )
+    assert [q["id"] for q in accepted] == ["Q1", "Q2"]
+    assert [q["text"] for q in accepted] == [other["text"], question()["text"]]
+
+
 def test_a_provider_error_on_the_repair_keeps_the_first_tries_valid_questions(card, settings):
     llm = ScriptedLLM(propose=first_try_then(RuntimeError("boom")))
     accepted, _, log = ask(card, settings, llm)

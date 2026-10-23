@@ -713,6 +713,20 @@ def command(
     ]
 
 
+def ci_jobs(plan: dict) -> list[dict]:
+    """One CI job per project; a whole project with `shards` is split across that many jobs."""
+    out = []
+    for project, entry in plan["projects"].items():
+        spec = projects()[project]
+        job = {"project": project, "dir": spec["dir"]}
+        shards = spec.get("shards", 1) if entry["all"] else 1
+        if shards == 1:
+            out.append(job)
+            continue
+        out += [job | {"shard": n, "shards": shards} for n in range(1, shards + 1)]
+    return out
+
+
 def jobs(files: list[str], workers: str | None) -> str:
     """xdist workers: as asked, else none for a handful of files, else $N (default 2)."""
     if workers is not None:
@@ -994,7 +1008,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.output:
             args.output.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
         if args.github:
-            matrix = [{"project": p, "dir": projects()[p]["dir"]} for p in plan["projects"]]
+            matrix = ci_jobs(plan)
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
                 out.write(f"matrix={json.dumps(matrix)}\nany={str(bool(matrix)).lower()}\n")
         if args.cmd == "plan":

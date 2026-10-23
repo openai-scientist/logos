@@ -51,6 +51,7 @@ shared = ["alembic/**", "alembic.ini", "docker/**", "scripts/**", "pyproject.tom
 code = ["scripts"]           # tests import scripts.export_contract and scripts.smoke_pipeline
 http_prefix = "/api/v1"      # tests call routes under it: a test that names a path of
                              # src/management/<area> runs when that area changes
+shards = 4                   # CI splits a run of all its tests across four jobs (pytest-split)
 
 [projects.logos-oversight]
 dir = "services/oversight"

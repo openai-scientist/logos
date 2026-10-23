@@ -13,6 +13,7 @@ from logos_engine import RunContext, StepError
 
 from logos_hypothesis.dataset_inputs import DatasetContext, read_dataset
 from logos_hypothesis.literature.models import LiteraturePort, Paper, SearchReport
+from logos_hypothesis.literature.providers.http import ProviderError
 from logos_hypothesis.literature.search import build_literature
 from logos_hypothesis.pipeline.models import CaseContext, Sleep
 from logos_hypothesis.prompts.loader import PromptLoader, run_domain
@@ -58,6 +59,14 @@ class LazyLiterature:
         if lookup is None:  # a test double without a DOI lookup
             return SearchReport(skipped=list(dois))
         return await lookup(dois)
+
+    async def title_of_doi(self, doi: str) -> str:
+        if self._inner is None:
+            self._inner = self._build()
+        title_of_doi = getattr(self._inner, "title_of_doi", None)
+        if title_of_doi is None:  # a test double without a DOI registry
+            raise ProviderError("doi_registry: not available")
+        return await title_of_doi(doi)
 
     async def lookup_id(self, provider: str, source_id: str) -> SearchReport:
         if self._inner is None:
@@ -158,6 +167,8 @@ def read_job(ctx: RunContext) -> Job:
         intent_text=case.intent.text.strip(),
         context=case.context.strip(),
         assumptions=tuple(charter.assumptions) if charter else (),
+        objectives=tuple(charter.objectives) if charter else (),
+        scope_out=tuple(charter.scope_out) if charter else (),
         success_criteria=tuple(charter.success_criteria) if charter else (),
         references=tuple(case.references),
         clarifications=tuple(case.clarifications),

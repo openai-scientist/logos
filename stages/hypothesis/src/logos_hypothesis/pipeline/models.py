@@ -49,6 +49,9 @@ class CaseContext:
     context: str = ""
     #: What the PI inferred because the case did not say it (empty without a charter).
     assumptions: tuple[str, ...] = ()
+    #: The PI's charter objectives and exclusions (empty without a charter).
+    objectives: tuple[str, ...] = ()
+    scope_out: tuple[str, ...] = ()
     success_criteria: tuple[str, ...] = ()
     references: tuple[Reference, ...] = ()
     #: The researcher's answers to the research lead's open questions.

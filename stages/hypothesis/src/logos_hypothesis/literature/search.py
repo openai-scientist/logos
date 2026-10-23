@@ -19,6 +19,7 @@ from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
 from logos_hypothesis.literature.providers.arxiv import BASE_URL as ARXIV_URL
 from logos_hypothesis.literature.providers.arxiv import ArxivProvider
+from logos_hypothesis.literature.providers.doi_registry import DoiRegistry
 from logos_hypothesis.literature.providers.http import ProviderError
 from logos_hypothesis.literature.providers.openalex import BASE_URL as OPENALEX_URL
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
@@ -101,9 +102,11 @@ class MultiSourceSearch:
         cache: FileCache | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         published_before: date | None = None,
+        registry: DoiRegistry | None = None,
     ) -> None:
         if not providers:
             raise ValueError("at least one literature provider is required")
+        self._registry = registry
         self._providers = list(providers)
         self._delay = inter_query_delay
         self._cache = cache
@@ -251,6 +254,13 @@ class MultiSourceSearch:
         report.raw_count = len(report.papers)
         return report
 
+    async def title_of_doi(self, doi: str) -> str:
+        """The title of the work with this DOI, from the DOI registry. Raises
+        :class:`ProviderError` when it cannot be had."""
+        if self._registry is None:
+            raise ProviderError("doi_registry: not configured")
+        return await self._registry.title(doi)
+
     async def lookup_id(self, provider: str, source_id: str) -> SearchReport:
         """The paper with this id in one provider's own scheme (an OpenAlex work id or a Semantic
         Scholar paper id). A provider that is not configured, or cannot look ids up, leaves the id
@@ -389,4 +399,10 @@ def build_literature(
         cache=cache,
         sleep=sleep,
         published_before=settings.literature_published_before,
+        registry=DoiRegistry(
+            http,
+            timeout=settings.literature_timeout_sec,
+            max_retries=settings.literature_max_retries,
+            sleep=sleep,
+        ),
     )

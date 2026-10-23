@@ -6,9 +6,10 @@ lists the options and names the ``safe`` one. Providers, in order: TypeSafe (whe
 ``safe`` with ``source="default"`` and confidence 0. ``decide`` never raises for a provider
 failure; only ``RunInterrupted`` (pause, cancel) propagates.
 
-The answer is kept in the step (``save_agent_state``). A rerun of the step after a pause or an
-outage that asks the same questions on the same state gets it back with no call and no charge,
-whichever provider gave it: a TypeSafe answer is not logged by ``run_call``.
+A provider's answer is kept in the step (``save_agent_state``). A rerun of the step after a
+pause or an outage that asks the same questions on the same state gets it back with no call and
+no charge (``attempts`` 0): a TypeSafe answer is not logged by ``run_call``. The ``safe`` default
+is not kept, so a rerun asks the providers again.
 
 ``confidence`` of the LLM provider is the model's own statement, clipped to 0..1. It is NOT
 calibrated: read it, but do not branch on it until the bench measures it.
@@ -272,7 +273,7 @@ def _kept(ctx: RunContext, key: str | None, shas: dict[str, str]) -> dict[str, D
     if not saved or any(saved.get(k) != v for k, v in shas.items()):
         return None
     try:
-        return {k: Decision(**d) for k, d in saved["decisions"].items()}
+        return {k: Decision(**{**d, "attempts": 0}) for k, d in saved["decisions"].items()}
     except (KeyError, TypeError, AttributeError):
         return None  # an unreadable file is asked again
 
@@ -312,7 +313,11 @@ async def decide(
         k: Decision(d.choice, d.probabilities, d.confidence, d.source, attempts)
         for k, d in decisions.items()
     }
-    if key is not None and callable(getattr(ctx, "save_agent_state", None)):
+    if (
+        key is not None
+        and any(d.source != "default" for d in decisions.values())
+        and callable(getattr(ctx, "save_agent_state", None))
+    ):
         ctx.save_agent_state(
             key, {**shas, "decisions": {k: asdict(d) for k, d in decisions.items()}}
         )

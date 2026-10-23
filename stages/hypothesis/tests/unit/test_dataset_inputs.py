@@ -120,6 +120,7 @@ def test_the_case_constraints_come_first_and_the_case_is_kept(tmp_path: Path) ->
         "references": [{"citation": "Smith 2020, Sleep and exams", "note": "the key study"}],
         "charter": {
             "objectives": ["map the evidence"],
+            "scope_out": ["graduate students"],
             "success_criteria": ["at least one testable claim"],
             "assumptions": ["students are adults"],
         },
@@ -130,6 +131,8 @@ def test_the_case_constraints_come_first_and_the_case_is_kept(tmp_path: Path) ->
     )
     assert job.case.intent_kind == "explain" and job.case.context == "A pilot at two universities"
     assert job.case.assumptions == ("students are adults",)
+    assert job.case.objectives == ("map the evidence",)
+    assert job.case.scope_out == ("graduate students",)
     assert job.case.success_criteria == ("at least one testable claim",)
     assert [r.citation for r in job.case.references] == ["Smith 2020, Sleep and exams"]
 

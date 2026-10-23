@@ -2,7 +2,9 @@
 
 Each reference is tried in this order: a DOI; an arXiv id or URL (through the DOI arXiv gives
 every paper); an OpenAlex or Semantic Scholar URL (through that source's own id); else a title
-search. The result is one record per reference with a status:
+search. A DOI no source has (or only without an abstract) is resolved by its title, which the
+DOI registry gives (``via`` is then ``doi_title``). The result is one record per reference
+with a status:
 
 * ``resolved``: one paper was found; it joins the candidates, marked as given by the researcher.
 * ``ambiguous``: a title search found no single clear match (the reason names the best ones).
@@ -28,6 +30,7 @@ from logos_hypothesis.literature.models import (
     normalise_doi,
     normalise_title,
 )
+from logos_hypothesis.literature.providers.http import ProviderError
 from logos_hypothesis.pipeline.models import StageContext
 
 logger = logging.getLogger(__name__)
@@ -139,7 +142,7 @@ async def _resolve_one(
 ) -> tuple[dict[str, Any], Paper | None]:
     if doi:
         report = await ctx.literature.lookup([doi])
-        return _outcome(citation, "doi", report, f"doi:{doi}")
+        return await _doi_with_title_fallback(ctx, citation, doi, report)
     arxiv = _ARXIV.search(citation)
     if arxiv:
         key = f"{ARXIV_DOI_PREFIX}{normalise_arxiv_id(arxiv[1]).lower()}"
@@ -163,6 +166,32 @@ def _outcome(
         return _resolved(citation, via, report.papers[0])
     status, reason = _failure(report, key)
     return _record(citation, status, via, reason=reason), None
+
+
+async def _doi_with_title_fallback(
+    ctx: StageContext, citation: str, doi: str, report: SearchReport
+) -> tuple[dict[str, Any], Paper | None]:
+    """The DOI lookup's outcome; when it found no paper, or one without an abstract, the work is
+    searched by the title the DOI registry gives."""
+    record, paper = _outcome(citation, "doi", report, f"doi:{doi}")
+    if paper is not None and paper.abstract.strip():
+        return record, paper
+    title_of_doi = getattr(ctx.literature, "title_of_doi", None)
+    if title_of_doi is None:  # a literature double without a DOI registry
+        return record, paper
+    try:
+        title = await title_of_doi(doi)
+    except ProviderError as exc:
+        if paper is None:
+            record["reason"] = f"{record['reason']}; {exc}"
+        return record, paper
+    found, hit = await _by_title(ctx, title)
+    if hit is not None and (paper is None or hit.abstract.strip()):
+        found = {**found, "citation": citation, "via": "doi_title", "doi": doi}
+        return found, hit
+    if paper is None:
+        record["reason"] = f"{record['reason']}; searching its title {title!r}: {found['reason']}"
+    return record, paper
 
 
 def _by_title_only(citation: str, doi: str | None) -> bool:

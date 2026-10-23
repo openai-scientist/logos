@@ -82,6 +82,10 @@ def case_block(ctx: StageContext) -> str:
         lines.append(f"- Context: {case.context}")
     if case.assumptions:
         lines.append(f"- Assumptions the research lead made: {bullet_list(case.assumptions)}")
+    if case.objectives:
+        lines.append(f"- Objectives (research lead): {bullet_list(case.objectives)}")
+    if case.scope_out:
+        lines.append(f"- Out of scope (research lead): {bullet_list(case.scope_out)}")
     if case.success_criteria:
         lines.append(f"- Success criteria: {bullet_list(case.success_criteria)}")
     notes = [_reference_line(r) for r in case.references]

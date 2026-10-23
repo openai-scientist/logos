@@ -450,6 +450,26 @@ def test_github_output_lists_the_projects_to_test(ws, tmp_path, monkeypatch, cap
     ]
 
 
+def test_a_whole_project_with_shards_is_split_across_ci_jobs(ws):
+    config = ws / "scripts" / "lanes.toml"
+    config.write_text(
+        CONFIG.replace('http_prefix = "/api/v1"', 'http_prefix = "/api/v1"\nshards = 2')
+    )
+    lanes._CONFIG = None
+    graph = lanes.Graph.build()
+    whole = lanes.plan_for(lanes.Selection(everything="asked"), "critical", graph)
+    part = lanes.plan_for(
+        lanes.select(["apps/web/src/web/accounts/router.py"], graph), "light", graph
+    )
+    web = {"project": "web", "dir": "apps/web"}
+    assert lanes.ci_jobs(whole) == [
+        {"project": "core", "dir": "libs/core"},
+        web | {"shard": 1, "shards": 2},
+        web | {"shard": 2, "shards": 2},
+    ]
+    assert web in lanes.ci_jobs(part)  # a few files need no split, and no shard runs empty
+
+
 @pytest.mark.parametrize(
     ("needs", "passes"),
     [
