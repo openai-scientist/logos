@@ -215,6 +215,33 @@ class QuestionsAnswer(BaseModel):
     unmeasured: list[str] = Field(default_factory=list)
 
 
+def _same_text(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _merge_earlier(
+    accepted: list[dict[str, Any]], earlier: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The last try's questions, then each earlier question it does not already hold (same text,
+    ignoring case and spacing). An earlier question whose id the last try gave to another question
+    gets the next free id (``Q<n>``)."""
+    merged = list(accepted)
+    texts = {_same_text(q["text"]) for q in merged}
+    taken = {q["id"] for q in merged}
+    for question in earlier:
+        if _same_text(question["text"]) in texts:
+            continue
+        if question["id"] in taken:
+            number = 1
+            while f"Q{number}" in taken:
+                number += 1
+            question = {**question, "id": f"Q{number}"}
+        texts.add(_same_text(question["text"]))
+        taken.add(question["id"])
+        merged.append(question)
+    return merged
+
+
 def _questions_check(card: DataCard, repair: str):
     """A try before the last is rejected when any question breaks provenance or shape, and its
     traceable questions are kept; the last try adds those it does not hold to its own."""
@@ -236,10 +263,9 @@ def _questions_check(card: DataCard, repair: str):
         if invalid and not trace.final:
             keep(trace, {q["id"]: q for q in accepted})
             return None, repair_problems(repair, invalid)
-        taken = {q["id"] for q in accepted}
-        earlier = [q for qid, q in kept(trace).items() if qid not in taken]
+        questions = _merge_earlier(accepted, list(kept(trace).values()))
         return QuestionsAnswer(
-            reply=args, questions=accepted + earlier, unmeasured=_strings(args.get("unmeasured"))
+            reply=args, questions=questions, unmeasured=_strings(args.get("unmeasured"))
         ), []
 
     return validate

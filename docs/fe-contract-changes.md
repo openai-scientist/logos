@@ -151,8 +151,12 @@ reads it from the same place. Contract 4.0.0.
 17. **A paper the researcher named stays on the shortlist.** In hypothesis `review.json`, a paper named in
     `case.references` is `decision: "kept"` even when the reviewer scored it below the bars or rejected it. Its
     `reason` starts with "named by the researcher; the reviewer would leave it out (<old decision>): " and then
-    gives the reviewer's reason. Its scores stay as the reviewer gave them (may be `null`). The shortlist row has
-    `given_by_researcher: true`. A named paper with no abstract stays `prefiltered`. The enum does not change.
+    gives the reviewer's reason. Its scores stay as the reviewer gave them. The shortlist row has
+    `given_by_researcher: true`. A named paper with no abstract stays `prefiltered`. A named paper the reviewer
+    left out of its reply (`unscored`, no scores) stays `unscored` with `given_by_researcher: true`; the run
+    warns about it. The enum does not change.
+18. **`via: "doi_title"` on a reference record.** In hypothesis `search_meta.json`, a `references` record may have
+    `via: "doi_title"` (and a `doi` field): no source had the DOI, so the DOI's title was searched instead.
 
 FE: replace the topic field of the create-run form with `intent` (kind and text), `problem` (optional for
 `explore_dataset`), and optional context, constraints and references; show `title` where `topic` was; read the

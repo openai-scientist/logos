@@ -22,6 +22,7 @@ from logos_hypothesis.literature.models import (
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
 from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
 from logos_hypothesis.literature.search import MultiSourceSearch
+from logos_hypothesis.pipeline.contracts import check_screen
 from logos_hypothesis.pipeline.models import CaseContext, StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
 from logos_hypothesis.science import literature_collect, literature_screen, reference_resolve
@@ -133,6 +134,71 @@ async def test_a_doi_wins_over_an_arxiv_id_in_the_same_citation(tmp_path) -> Non
     lit = FixtureLiterature(by_doi={"10.5555/given.1": _paper()})
     record = await _one(tmp_path, lit, "doi:10.5555/given.1 (arXiv:2101.00001)")
     assert lit.looked_up == ["10.5555/given.1"] and record["via"] == "doi"
+
+
+# -- a DOI no source has: the title from the DOI registry ---------------------------------------
+
+DPR_DOI = "10.18653/v1/2020.emnlp-main.550"
+RATE_LIMITED = "HTTP 429 (rate limited)"
+
+
+async def test_a_doi_whose_lookup_fails_is_resolved_by_the_title_the_registry_gives(
+    tmp_path,
+) -> None:
+    lit = FixtureLiterature(
+        by_query={TITLE: [_paper()]},
+        doi_titles={DPR_DOI: TITLE},
+        lookup_errors={DPR_DOI: RATE_LIMITED},
+    )
+    papers, (record,) = await reference_resolve.resolve(_ctx(tmp_path, lit, f"doi:{DPR_DOI}"))
+    assert lit.looked_up == [DPR_DOI] and lit.calls == [[TITLE]]
+    assert (record["status"], record["via"], record["doi"]) == ("resolved", "doi_title", DPR_DOI)
+    assert record["citation"] == f"doi:{DPR_DOI}"
+    (paper,) = papers
+    assert RESEARCHER_PROVIDER in [r.provider for r in paper.source_records]
+
+
+async def test_a_doi_paper_without_abstract_is_replaced_by_the_title_hit_with_one(tmp_path) -> None:
+    bare = dataclasses.replace(_paper(), abstract="", source_records=())
+    full = _paper(doi="10.5555/full")
+    lit = FixtureLiterature(
+        by_doi={DPR_DOI: bare}, by_query={TITLE: [full]}, doi_titles={DPR_DOI: TITLE}
+    )
+    papers, (record,) = await reference_resolve.resolve(_ctx(tmp_path, lit, f"doi:{DPR_DOI}"))
+    assert record["via"] == "doi_title" and record["matched_id"] == "10.5555/full"
+    assert papers[0].abstract
+
+
+async def test_a_doi_paper_without_abstract_stays_when_the_title_search_finds_nothing(
+    tmp_path,
+) -> None:
+    bare = dataclasses.replace(_paper(), abstract="")
+    lit = FixtureLiterature(
+        by_doi={DPR_DOI: bare}, by_query={TITLE: []}, doi_titles={DPR_DOI: TITLE}
+    )
+    papers, (record,) = await reference_resolve.resolve(_ctx(tmp_path, lit, f"doi:{DPR_DOI}"))
+    assert record["via"] == "doi" and record["status"] == "resolved" and len(papers) == 1
+
+
+async def test_a_doi_found_with_an_abstract_does_not_ask_the_registry(tmp_path) -> None:
+    lit = FixtureLiterature(by_doi={DPR_DOI: _paper()}, doi_titles={})
+    record = await _one(tmp_path, lit, f"doi:{DPR_DOI}")
+    assert record["via"] == "doi" and lit.calls == []
+
+
+async def test_a_registry_failure_keeps_the_failed_lookup_and_names_both_errors(tmp_path) -> None:
+    lit = FixtureLiterature(doi_titles={}, lookup_errors={DPR_DOI: RATE_LIMITED})
+    record = await _one(tmp_path, lit, f"doi:{DPR_DOI}")
+    assert (record["status"], record["via"]) == ("lookup_failed", "doi")
+    assert "429" in record["reason"] and "doi_registry: HTTP 404" in record["reason"]
+    assert lit.calls == []
+
+
+async def test_a_title_search_that_misses_keeps_the_doi_record_and_says_why(tmp_path) -> None:
+    lit = FixtureLiterature(by_query={TITLE: []}, doi_titles={DPR_DOI: TITLE})
+    record = await _one(tmp_path, lit, f"doi:{DPR_DOI}")
+    assert (record["status"], record["via"]) == ("not_found", "doi")
+    assert "HTTP 404" in record["reason"] and TITLE in record["reason"]
 
 
 # -- title search: threshold and margin -------------------------------------------------------
@@ -306,6 +372,34 @@ def test_a_named_paper_that_is_screened_out_says_why() -> None:
     ]
     assert decisions[0]["given_by_researcher"] is True
     assert "given_by_researcher" not in decisions[1]
+
+
+def test_a_named_paper_the_reviewer_left_unscored_stays_unscored_and_is_named_in_a_warning() -> (
+    None
+):
+    given = {
+        "paper_id": "p-1",
+        "title": "Named",
+        "source_records": [{"provider": RESEARCHER_PROVIDER}],
+    }
+    decisions = [
+        {
+            "paper_id": "p-1", "title": "Named", "decision": "unscored",
+            "reason": "the reviewer left it out", "relevance_score": None, "quality_score": None,
+        },
+    ]  # fmt: skip
+    shortlist: list[dict[str, Any]] = []
+    assert literature_screen._keep_given([given], decisions, shortlist) == []
+    assert decisions[0]["decision"] == "unscored"
+    notes = literature_screen._given_outcomes([given], decisions)
+    assert len(notes) == 1 and "'Named'" in notes[0] and "(unscored)" in notes[0]
+    # the stage contract accepts it: no scores on an unscored paper, none on the shortlist
+    kept = {"paper_id": "p-2", "title": "Kept", "decision": "kept", "reason": "good",
+            "relevance_score": 0.9, "quality_score": 0.8}  # fmt: skip
+    other = {"paper_id": "p-2", "source_records": [{"provider": "openalex"}]}
+    row = {**other, "relevance_score": 0.9, "quality_score": 0.8, "keep_reason": "good"}
+    findings = check_screen([given, other], [row], {"decisions": [*decisions, kept]})
+    assert not findings.errors
 
 
 def test_a_kept_named_paper_is_marked_and_needs_no_note() -> None:

@@ -322,7 +322,8 @@ def _keep_given(
                     if str(entry["paper_id"]) == pid:
                         entry["given_by_researcher"] = True
             continue
-        if decision["decision"] not in ("rejected", "below_cutoff", "unscored"):
+        # An unscored paper has no scores to show, so it keeps its decision (a warning names it).
+        if decision["decision"] not in ("rejected", "below_cutoff"):
             continue
         reason = (
             "named by the researcher; the reviewer would leave it out "

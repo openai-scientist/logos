@@ -86,6 +86,8 @@ def test_the_block_shows_what_the_case_says_and_leaves_out_what_it_does_not(tmp_
         minimal,
         context="A pilot at two universities",
         assumptions=("students are adults",),
+        objectives=("Test the sleep claim",),
+        scope_out=("graduate students",),
         success_criteria=("one testable claim",),
         references=(
             Reference(citation=f"doi:{GIVEN_DOI}"),
@@ -96,6 +98,8 @@ def test_the_block_shows_what_the_case_says_and_leaves_out_what_it_does_not(tmp_
     for line in (
         "- Context: A pilot at two universities",
         "- Assumptions the research lead made: students are adults",
+        "- Objectives (research lead): Test the sleep claim",
+        "- Out of scope (research lead): graduate students",
         "- Success criteria: one testable claim",
         "; Smith 2020, Sleep and exams (the key study)",
     ):

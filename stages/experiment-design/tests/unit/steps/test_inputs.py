@@ -162,14 +162,15 @@ def test_the_case_section_carries_problem_intent_context_constraints_and_the_cha
         "assumptions": ["Seeds are independent"],
     }
     text = _section(tmp_path, _case(charter=charter))
-    # objectives and kill criteria are the PI's own and stay out of this section
     assert text == (
         "- **Problem:** Does the new method beat the baseline on the held-out data?\n"
         "- **Intent (test):** Decide whether to adopt the new method in production\n"
         "- **Context:**\n  A small team with one GPU and a fixed benchmark.\n"
         "- **Constraints:**\n  - Use at most 2 GPU hours per experiment\n"
         "- **Design posture (PI charter):** exploratory\n"
+        "- **Objectives (PI charter):**\n  - Settle the claim\n"
         "- **Success criteria (PI charter):**\n  - Lower bound above zero\n"
+        "- **Kill criteria (PI charter):**\n  - Baseline unavailable\n"
         "- **Out of scope (PI charter):**\n  - Training a new model\n"
         "- **Assumptions (PI charter):**\n  - Seeds are independent\n"
     )

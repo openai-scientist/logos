@@ -195,7 +195,9 @@ def _case_section(ctx: RunContext) -> str:
     )
     lines.append(_posture_line(case))
     if charter := case.charter:
+        lines += _bullets("Objectives (PI charter)", charter.objectives)
         lines += _bullets("Success criteria (PI charter)", charter.success_criteria)
+        lines += _bullets("Kill criteria (PI charter)", charter.kill_criteria)
         lines += _bullets("Out of scope (PI charter)", charter.scope_out)
         lines += _bullets("Assumptions (PI charter)", charter.assumptions)
     return "\n## Research case\n\n" + "\n".join(lines) + "\n"
