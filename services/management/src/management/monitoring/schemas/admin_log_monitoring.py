@@ -43,7 +43,8 @@ class LogEventOut(BaseModel):
     event_type: str
     source: str = Field(description="Emitting component, e.g. api.")
     attributes: dict[str, Any] = Field(
-        default_factory=dict, description="Allowlisted structured attributes; keys depend on event_type."
+        default_factory=dict,
+        description="Allowlisted structured attributes; keys depend on event_type.",
     )
     level: Literal["DEBUG", "INFO", "WARN", "ERROR"]
     message: str

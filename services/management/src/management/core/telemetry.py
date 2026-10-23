@@ -24,7 +24,8 @@ logger = logging.getLogger("management.telemetry")
 MONITORING_CHANNEL = "platform_admin_monitoring"
 MAX_ATTRIBUTE_TEXT = 80
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_SECRET_VALUE = re.compile(r"^(sk-|bearer |eyj)|://", re.IGNORECASE)
+# A token-like prefix at the start, or a URL anywhere.
+_SECRET_VALUE = re.compile(r"(?:^(?:sk-|bearer |eyj))|(?:://)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
