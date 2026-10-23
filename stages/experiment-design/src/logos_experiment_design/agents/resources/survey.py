@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Mapping
-from typing import Literal
+from typing import Any, Literal
 
 from logos_engine import OpenAIClient
 from pydantic import Field
@@ -143,6 +143,8 @@ def survey(
     brief_md: str,
     hypothesis_md: str,
     researcher: list[Resource],
+    *,
+    ctx: Any = None,
 ) -> list[Resource]:
     sources = supplied_sources(store)
     plan = structured_call(
@@ -157,6 +159,7 @@ def survey(
             "Resources named in the hypothesis evidence": evidence_resources(hypothesis_md),
         },
         SurveyPlan,
+        ctx=ctx,
     )
     visible = "\n".join([brief_md, hypothesis_md, *sources.values()])
     # A curated entry the hypotheses name is kept whatever the tasks: its verifiable source

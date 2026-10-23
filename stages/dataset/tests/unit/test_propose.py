@@ -5,13 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract.artifacts import DataCard, Question
-from logos_engine import ProviderUnavailable
+from logos_contract.case import ResearchCase
+from logos_engine import DirectoryLogStore, ProviderUnavailable, StepError
 
 from logos_dataset.card import build_card
 from logos_dataset.profiling import profile, settled_mask
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import propose
-from tests.fakes import Call, ScriptedLLM
+from tests.fakes import Call, Host, ScriptedLLM, case_params, host
 
 
 @pytest.fixture
@@ -21,9 +22,9 @@ def card(so_csv, settings):
     return DataCard.model_validate(json.loads(built.model_dump_json()))
 
 
-def ask(card, settings, llm, objective=None):
-    ctx = SimpleNamespace(llm=lambda role: llm, settings=settings)
-    return propose.ask_questions(ctx, card, objective, [], "")
+def ask(card, settings, llm, objective=None, **case):
+    given = ResearchCase.from_params(case_params(objective, **case), settled=False)
+    return propose.ask_questions(host(llm, settings), card, given, "")
 
 
 def question(qid="Q1", **fields):
@@ -33,6 +34,7 @@ def question(qid="Q1", **fields):
         "family": "difference",
         "outcome": ["JobSat"],
         "predictors": ["RemoteWork"],
+        "rationale": "It shows whether remote work goes with satisfaction.",
     }
     return {**base, **fields}
 
@@ -192,7 +194,7 @@ def _with_concepts(card, concepts):
 
 
 def test_plain_text_is_one_pass_and_keeps_names_whose_concept_is_shared(card):
-    """Audit of live6: a second pass rewrote "JobSat bracket" inside an inserted concept, and two
+    """A second pass once rewrote "JobSat bracket" inside an inserted concept, and two
     variables with one concept became "job satisfaction and job satisfaction"."""
     names = [v.name for v in card.variables][:3]
     a, b, c = names
@@ -237,23 +239,19 @@ def test_settled_mask_matches_a_missing_code_in_a_float_column():
     assert settled_mask(text, coded, valid).tolist() == [True, False, False, True]
 
 
-class _RunContext:
+class _RunContext(Host):
     """The parts of the step context that ``propose.run`` reads."""
 
     def __init__(self, card, settings, llm, loaded, objective):
-        self.settings = settings
-        self.params = {"objective": objective} if objective else {}
+        super().__init__(llm, settings)
+        self.params = case_params(objective)
         self.attempt = 1
         self.request = SimpleNamespace(inputs=SimpleNamespace(feedback=[]))
-        self._llm = llm
         self._files = {
             ("describe", propose.CARD): card.model_dump(mode="json"),
             ("ingest", propose.INGEST): loaded.to_report(),
         }
         self._table = loaded.frame.to_parquet()
-
-    def llm(self, role):
-        return self._llm
 
     def exists(self, step, name):
         return False
@@ -283,3 +281,119 @@ def test_no_objective_means_no_match_even_when_the_model_says_so(so_csv, setting
 def test_with_an_objective_the_match_is_kept(so_csv, settings):
     doc = _run(so_csv, settings, "How does coding experience relate to satisfaction?")
     assert [q["matches_objective"] for q in doc["questions"]].count(True) == 1
+
+
+def test_a_rerun_replays_the_call_with_the_same_questions_and_log(card, settings, tmp_path):
+    llm = ScriptedLLM(
+        propose=lambda c: {"questions": [question("Q1"), question("Q2", predictors=["Salary"])]}
+    )
+    logs = DirectoryLogStore(tmp_path)
+    first = propose.ask_questions(
+        host(llm, settings, logs), card, ResearchCase.from_params(case_params(), settled=False), ""
+    )
+    assert len(llm.calls) == 2  # the answer and its repair
+    again = propose.ask_questions(
+        host(llm, settings, logs), card, ResearchCase.from_params(case_params(), settled=False), ""
+    )
+    assert len(llm.calls) == 2 and again == first
+    assert [q["id"] for q in again[0]] == ["Q1"] and again[2]["repairs"]
+
+
+def first_try_then(repair):
+    """Q1 is valid on the first try and Q2 is not; ``repair`` answers the repair."""
+
+    def reply(call: Call):
+        bad = question("Q2", predictors=["Salary"])
+        return repair if call.repair else {"questions": [question("Q1"), bad]}
+
+    return reply
+
+
+def test_a_repair_with_only_broken_questions_keeps_the_first_tries_valid_ones(card, settings):
+    broken = {"questions": [question("Q2", predictors=["Salary"])]}
+    accepted, _, log = ask(card, settings, ScriptedLLM(propose=first_try_then(broken)))
+    assert [q["id"] for q in accepted] == ["Q1"] and log["repairs"]
+
+
+def test_a_repair_that_renumbers_a_question_does_not_repeat_it(card, settings):
+    # Q1 of the first try comes back as Q2, with other spacing and case.
+    again = question("Q2", text="  does JOB satisfaction differ  by remote work? ")
+    accepted, _, _ = ask(
+        card, settings, ScriptedLLM(propose=first_try_then({"questions": [again]}))
+    )
+    assert [q["id"] for q in accepted] == ["Q2"]
+
+
+def test_a_repair_that_reuses_an_id_for_another_question_keeps_both(card, settings):
+    other = question(
+        "Q1",
+        text="Does experience rise with years of coding?",
+        outcome=["JobSat"],
+        predictors=["YearsCode"],
+        family="association",
+    )
+    accepted, _, _ = ask(
+        card, settings, ScriptedLLM(propose=first_try_then({"questions": [other]}))
+    )
+    assert [q["id"] for q in accepted] == ["Q1", "Q2"]
+    assert [q["text"] for q in accepted] == [other["text"], question()["text"]]
+
+
+def test_a_provider_error_on_the_repair_keeps_the_first_tries_valid_questions(card, settings):
+    llm = ScriptedLLM(propose=first_try_then(RuntimeError("boom")))
+    accepted, _, log = ask(card, settings, llm)
+    assert [q["id"] for q in accepted] == ["Q1"] and log["errors"]
+
+
+def test_the_intent_and_the_context_reach_the_propose_prompt(card, settings):
+    llm = ScriptedLLM()
+    ask(
+        card,
+        settings,
+        llm,
+        "Does salary change satisfaction?",
+        kind="compare",
+        intent="Choose between two pay schemes for our team",
+        context="A small team of remote developers",
+        domains=("software engineering",),
+    )
+    (call,) = llm.of("propose")
+    assert "Researcher's intent (compare): Choose between two pay schemes for our team" in call.user
+    assert "Context: A small team of remote developers" in call.user
+    assert "Objective: Does salary change satisfaction?" in call.user
+    assert 'Domains: ["software engineering"]' in call.user
+
+
+def test_the_clarifications_reach_the_propose_prompt_only_when_there_are_any(card, settings):
+    llm = ScriptedLLM()
+    ask(card, settings, llm, context="A small team", clarifications=(("Which team?", "Backend"),))
+    ask(card, settings, llm)
+    with_answers, without = llm.of("propose")
+    assert "Context: A small team\nResearcher's clarifications: Q: Which team? A: Backend" in (
+        with_answers.user
+    )
+    assert "clarifications" not in without.user and "Context: none" in without.user
+
+
+def test_a_case_without_a_problem_gives_no_objective_and_an_empty_context(card, settings):
+    llm = ScriptedLLM()
+    ask(card, settings, llm)
+    (call,) = llm.of("propose")
+    assert "Objective: No objective was given" in call.user and "Context: none" in call.user
+
+
+def test_a_question_without_a_rationale_is_a_concern_not_a_rejection(card):
+    q = Question.model_validate(question(rationale="  "))
+    assert any("rationale" in c for c in propose.concerns(card, q))
+
+
+def test_a_missing_or_invalid_case_fails_the_step(so_csv, settings):
+    loaded = read_dataset(so_csv, "so.csv")
+    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    card = DataCard.model_validate(json.loads(built.model_dump_json()))
+    for params in ({}, {"case": {"intent": {"kind": "test", "text": "short"}}}):
+        ctx = _RunContext(card, settings, ScriptedLLM(), loaded, None)
+        ctx.params = params
+        with pytest.raises(StepError) as raised:
+            propose.run(ctx)
+        assert raised.value.code == "VALIDATION_ERROR" and "case" in str(raised.value)

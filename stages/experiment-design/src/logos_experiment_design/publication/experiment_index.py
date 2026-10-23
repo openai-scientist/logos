@@ -3,7 +3,7 @@
 import difflib
 import hashlib
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from logos_engine import OpenAIClient
 from pydantic import Field
@@ -50,6 +50,7 @@ def extract_index(
     hypothesis_md: str,
     *,
     analysis: bool = False,
+    ctx: Any = None,
 ) -> ExperimentIndex:
     digest = hashlib.sha256(plan_md.encode("utf-8")).hexdigest()
     index = structured_call(
@@ -64,6 +65,7 @@ def extract_index(
         },
         ExperimentIndex,
         analysis=analysis,
+        ctx=ctx,
     )
     return index.model_copy(update={"plan_sha256": digest})
 

@@ -11,7 +11,7 @@ import yaml
 from logos_hypothesis.literature.search import SOURCE_INFO
 from logos_hypothesis.pipeline.contracts import check_search_plan, sub_question_ids
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science.base import compact_json, request_json
+from logos_hypothesis.science.base import case_block, compact_json, request_json
 from logos_hypothesis.storage.artifacts import utc_now
 
 STAGE = 3
@@ -116,6 +116,7 @@ async def run(ctx: StageContext) -> list[str]:
     prompt = ctx.prompts.render(
         "search_strategy",
         topic=ctx.topic,
+        case_block=case_block(ctx),
         problem_tree_json=compact_json(
             {"sub_questions": [
                 {"id": q["id"], "text": q["text"]} for q in tree["sub_questions"]

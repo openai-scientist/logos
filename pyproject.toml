@@ -8,8 +8,8 @@ dependencies = []
 
 [tool.uv]
 package = false
-# M0: pin each library to the newest version any original uv.lock used, so the import does not
-# silently upgrade behaviour. pytest stays 8.x because management requires <9. Revisit after cutover.
+# Pins: the newest version any of the original projects used, so merging them into one workspace
+# did not silently upgrade behaviour. pytest stays 8.x because management requires <9.
 constraint-dependencies = [
     "asyncpg==0.31.0",
     "boto3==1.43.113",

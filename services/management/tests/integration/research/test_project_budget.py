@@ -146,7 +146,11 @@ async def test_starting_a_run_over_budget_is_refused(tmp_path):
 
         refused = await client.post(
             f"{PROJECTS}/{project['id']}/runs",
-            json={"topic": "Another look at retrieval", "domains": ["ml"]},
+            json={
+                "problem": "Another look at retrieval",
+                "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+                "domains": ["ml"],
+            },
             headers=headers,
         )
         assert code(refused) == (409, "PROJECT_BUDGET_EXCEEDED")

@@ -1,4 +1,4 @@
-"""Prompt loading, domain/user overrides, strict rendering and snapshots.
+"""Prompt loading, domain/user overrides, strict rendering.
 
 Prompt assets ship inside the package and are read through :mod:`importlib.resources`, so
 they work from an installed wheel as well as from a source checkout.
@@ -6,9 +6,6 @@ they work from an installed wheel as well as from a source checkout.
 
 from __future__ import annotations
 
-import copy
-import hashlib
-import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -96,9 +93,6 @@ class PromptLoader:
                 raise PromptError(
                     f"unknown prompt domain {name!r}; expected one of {list(DOMAINS)}"
                 )
-        self.domain = domain
-        self.roles_domain = roles_domain
-        self.override_file = str(override_file) if override_file else ""
 
         base = _read_package_yaml("stages.yaml")
         self._prompts: dict[str, dict[str, Any]] = {}
@@ -245,19 +239,3 @@ class PromptLoader:
             entry.get("max_tokens", 6144),
             rendered.temperature,
         )
-
-    # -- snapshot ---------------------------------------------------------
-
-    def snapshot(self) -> dict[str, Any]:
-        """Template texts and a content hash, stored with each run for reproducibility."""
-        content = {
-            "domain": self.domain,
-            "roles_domain": self.roles_domain,
-            "override_file": self.override_file,
-            "prompts": copy.deepcopy(self._prompts),
-            "blocks": dict(self._blocks),
-            "roles": copy.deepcopy(self._roles),
-        }
-        canonical = json.dumps(content, sort_keys=True, ensure_ascii=False)
-        content["content_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        return content

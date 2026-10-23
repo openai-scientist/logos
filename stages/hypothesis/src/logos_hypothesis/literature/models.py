@@ -28,6 +28,10 @@ _CONFERENCE_KEYWORDS = (
 )  # fmt: skip
 
 
+#: The ``SourceRecord.provider`` of a paper the researcher named in the case (a reference).
+RESEARCHER_PROVIDER = "researcher"
+
+
 def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -57,7 +61,7 @@ def normalise_arxiv_id(arxiv_id: str) -> str:
 
 def normalise_title(title: str) -> str:
     folded = unicodedata.normalize("NFKD", title.lower()).encode("ascii", "ignore").decode()
-    # A hyphen is a word break: "clean-code" and "clean code" are one title (audit of live6).
+    # A hyphen is a word break: "clean-code" and "clean code" are one title (a real run showed it).
     folded = re.sub(r"-", " ", folded)
     folded = re.sub(r"[^a-z0-9\s]", "", folded)
     return re.sub(r"\s+", " ", folded).strip()
@@ -272,7 +276,6 @@ class SearchReport:
 
     papers: list[Paper] = field(default_factory=list)
     raw_count: int = 0
-    duplicates_removed: int = 0
     per_source: dict[str, SourceStats] = field(default_factory=dict)
     per_query: dict[str, dict[str, int]] = field(default_factory=dict)
     dropped_without_title: int = 0
@@ -289,3 +292,7 @@ class LiteraturePort(Protocol):
     async def search(
         self, queries: list[str], *, limit: int, year_min: int = 0
     ) -> SearchReport: ...
+
+    async def lookup(self, dois: list[str]) -> SearchReport: ...
+
+    async def lookup_id(self, provider: str, source_id: str) -> SearchReport: ...

@@ -1,6 +1,4 @@
-"""Contract models agree with the contract documents in both directions."""
-
-import re
+"""Contract models agree with the exported contract JSON in both directions."""
 
 import jsonschema
 import logos_contract as cm
@@ -36,13 +34,6 @@ def _validate(instance, name: str) -> None:
 
 def _dump(model) -> dict:
     return model.model_dump(mode="json", by_alias=True)
-
-
-def test_contract_version_is_compatible_with_readme():
-    # management's README may lag one minor behind the package; a minor bump stays compatible
-    readme = (CONTRACT_DOCS / "README.md").read_text(encoding="utf-8")
-    documented = re.search(r"Contract version: \*\*(\d+\.\d+\.\d+)\*\*", readme).group(1)
-    assert cm.is_compatible(documented)
 
 
 def test_every_vendored_schema_has_an_engine_model():

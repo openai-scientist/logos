@@ -17,7 +17,6 @@ Read this file to know what the engine does; the work of each step is in ``steps
 """
 
 from importlib import metadata
-from pathlib import Path
 
 from logos_contract import PLATFORM_DATASET, GateKind, InteractionMode, Phase
 from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
@@ -42,8 +41,7 @@ def _version() -> str:
         return "0+unknown"
 
 
-def build_spec(runs_root: Path | None = None) -> EngineSpec:
-    """``runs_root`` is the engine runs folder; this engine keeps no workspace outside it."""
+def build_spec() -> EngineSpec:
     return EngineSpec(
         engine_key=ENGINE_KEY,
         version=_version(),

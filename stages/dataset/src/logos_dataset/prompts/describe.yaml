@@ -61,6 +61,6 @@ dataset_user: |
   Variables:
   {{variables}}
 repair: |
-  Some items are not valid. Return again only the corrected items, in the same format, by calling
-  submit. Errors:
+  Some items are not valid. Call submit again with the complete corrected answer: every item, in
+  the same format. Errors:
   {{errors}}

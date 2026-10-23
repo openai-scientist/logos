@@ -66,9 +66,10 @@ def test_settings_default_to_empty_and_ride_the_request():
     assert RunCreateRequest.model_fields["settings"].default_factory() == {}
 
 
-def test_contract_version_3():
-    assert CONTRACT_VERSION == "3.3.0"
-    assert is_compatible("3.3.0") and not is_compatible("2.0.0")
+def test_contract_version_4():
+    # 4.0.0: the research case replaced the topic and the charter's question;
+    # it also carries 3.3.0's hypothesis content events.
+    assert is_compatible("4.0.0") and not is_compatible("3.3.0")
 
 
 def test_run_request_has_token_budget_not_usd(request_data):

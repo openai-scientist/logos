@@ -1,6 +1,6 @@
 """Regression tests for the review of self-healing: each one failed before its fix."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -285,6 +285,9 @@ async def add_healing_runs(harness, template_id, count):
                 stage_key=base_stage.stage_key,
                 engine_key=base_stage.engine_key,
                 status="FAILED",
+                # Before its rerun even on a clock that ticks every 15.6 ms (Windows): rows of
+                # the same time would leave which one is the latest to chance.
+                created_at=datetime.now(UTC) - timedelta(minutes=1),
                 failure={"code": "PROVIDER_UNAVAILABLE", "message": "down"},
                 config_snapshot={"inputs": {}},
             )

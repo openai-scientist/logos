@@ -201,10 +201,6 @@ def invite_ttl_hours(access: dict[str, Any], settings: Settings) -> int:
     return min(int(access["expiry_days"]) * 24, settings.project_invite_ttl_hours)
 
 
-async def effective_invite_ttl_hours(db: AsyncSession, project_id: UUID, settings: Settings) -> int:
-    return invite_ttl_hours(await effective_section(db, project_id, "access"), settings)
-
-
 def email_domain_allowed(email: str, domains: list[str]) -> bool:
     """An empty list allows every domain; otherwise the domain must match one exactly.
 

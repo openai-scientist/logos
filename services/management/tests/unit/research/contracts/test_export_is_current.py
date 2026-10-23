@@ -5,19 +5,19 @@ from jsonschema import Draft202012Validator
 
 from scripts.export_contract import DIRECTORIES, WIRE_MODELS, folder, render_contract
 
-DOCS = Path(__file__).resolve().parents[4] / "docs" / "contract"
+CONTRACT = Path(__file__).resolve().parents[4] / "contract"
 
 
 def test_export_is_current():
     expected = render_contract()
     actual_names = {
-        path.relative_to(DOCS).as_posix()
+        path.relative_to(CONTRACT).as_posix()
         for directory in DIRECTORIES
-        for path in (DOCS / directory).glob("*.json")
+        for path in (CONTRACT / directory).glob("*.json")
     }
     assert actual_names == set(expected), "Run: uv run python scripts/export_contract.py"
     for name, content in expected.items():
-        assert (DOCS / name).read_text(encoding="utf-8") == content, (
+        assert (CONTRACT / name).read_text(encoding="utf-8") == content, (
             f"{name} is stale; run: uv run python scripts/export_contract.py"
         )
 

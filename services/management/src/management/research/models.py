@@ -95,11 +95,8 @@ class ResearchRun(Base):
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
-    # Topic-to-hypothesis additions
-    topic: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The researcher's text for a dataset run; None when the run has no text or no dataset.
-    objective: Mapped[str | None] = mapped_column(Text, nullable=True)
-    domains: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    # The run's research case (`logos_contract.ResearchCase`): the one source of its aim and scope.
+    research_case: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     review_mode: Mapped[str | None] = mapped_column(String(20), nullable=True, default="light")
     last_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_source_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -107,8 +104,7 @@ class ResearchRun(Base):
     current_stage_key: Mapped[str | None] = mapped_column(String(100))
     interaction_mode: Mapped[str | None] = mapped_column(String(20))
     iteration: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    # The AI PI's research charter (current version) and whether it still awaits a decision.
-    charter: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # Whether the AI PI's charter (stored in `research_case`) still awaits a decision.
     charter_status: Mapped[str] = mapped_column(
         String(10), nullable=False, default="none", server_default="none"
     )
@@ -133,6 +129,12 @@ class ResearchRun(Base):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
     )
+
+    @property
+    def problem_text(self) -> str | None:
+        """The research problem, once the case has one."""
+        problem = (self.research_case or {}).get("problem")
+        return problem["text"] if problem else None
 
 
 class RunEvent(Base):

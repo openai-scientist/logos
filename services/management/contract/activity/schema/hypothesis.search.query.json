@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "Query": {
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "strategy_id": {
+          "title": "Strategy Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "strategy_id",
+        "text"
+      ],
+      "title": "Query",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:4.0.0:hypothesis.search.query",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "query": {
+      "$ref": "#/$defs/Query"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "query"
+  ],
+  "title": "SearchQuery",
+  "type": "object"
+}

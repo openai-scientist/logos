@@ -16,6 +16,7 @@ from tests.helpers.audit import audit_events
 from tests.helpers.harness import APP_URL, CONNECTION_KEY, Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
+from tests.helpers.research import case_dict
 
 SLACK = "https://hooks.slack.com/services/T000/B000/secretTOKEN9876"
 SLACK_2 = "https://hooks.slack.com/services/T000/B111/otherTOKEN5555"
@@ -35,13 +36,15 @@ class World:
             hub=self.harness.app.state.notification_hub,
         )
 
-    async def finish_run(self, status: str = "completed", topic: str | None = "Study time") -> UUID:
+    async def finish_run(
+        self, status: str = "completed", problem: str | None = "Study time and exam scores"
+    ) -> UUID:
         async with self.harness.factory() as db:
             started = datetime.now(UTC) - timedelta(minutes=75)
             run = ResearchRun(
                 project_id=UUID(self.project["id"]),
                 created_by_user_id=UUID(self.session["user"]["id"]),
-                topic=topic,
+                research_case=case_dict(problem),
                 status="running",
                 token_budget=5_000,
                 started_at=started,
@@ -114,7 +117,7 @@ async def test_sends_the_message_built_at_send_time(world: World) -> None:
     blocks = attachment["blocks"]
     assert attachment["color"] == "#2EB67D"
     assert blocks[0]["text"]["text"] == "Run completed"
-    assert blocks[1]["text"]["text"] == "*Study time*"
+    assert blocks[1]["text"]["text"] == "*Study time and exam scores*"
     assert [field["text"] for field in blocks[2]["fields"]] == [
         "*Project*\nLab",
         "*Duration*\n1 h 15 min",
@@ -131,8 +134,8 @@ async def test_sends_the_message_built_at_send_time(world: World) -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_without_topic_is_named_by_its_id(world: World) -> None:
-    run_id = await world.finish_run("budget_exceeded", topic="  ")
+async def test_run_without_a_problem_is_named_by_its_id(world: World) -> None:
+    run_id = await world.finish_run("budget_exceeded", problem=None)
     await world.once()
     payload = world.harness.webhooks.sent[0][2]
     assert payload["text"] == f"Run out of budget: Run {str(run_id)[:8]}"

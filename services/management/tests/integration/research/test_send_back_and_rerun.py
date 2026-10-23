@@ -72,7 +72,8 @@ async def begin(client, session, project):
     response = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
         json={
-            "topic": "Compare two retrieval methods",
+            "problem": "Compare two retrieval methods",
+            "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
             "domains": ["ml"],
             "interaction_mode": "light",
         },
@@ -126,7 +127,8 @@ async def test_send_back_creates_iteration_2(api):
         ("experiment_design", "Too broad")
     ]
     assert len(request.inputs.history) == 1 and request.inputs.history[0].primary
-    assert request.inputs.params["topic"] == "Compare two retrieval methods"
+    assert request.inputs.params["case"]["problem"]["text"] == "Compare two retrieval methods"
+    assert "topic" not in request.inputs.params
     assert request.inputs.prior_engine_run_id is None
 
     async with harness.factory() as db:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -9,13 +8,18 @@ from logos_hypothesis.prompts import DOMAINS, PromptError, PromptLoader
 from logos_hypothesis.prompts.loader import run_domain
 
 STAGE_VARIABLES = {
-    "topic_init": dict(topic="t", domains="d", constraints="c", feedback="", dataset_block=""),
+    "topic_init": dict(
+        topic="t", domains="d", constraints="c", feedback="", dataset_block="", case_block=""
+    ),
     "topic_evaluation": dict(topic="t", goal_json="{}"),
     "problem_decompose": dict(topic="t", goal_json="{}", feedback=""),
-    "search_strategy": dict(topic="t", problem_tree_json="{}", feedback="", year_hint=""),
+    "search_strategy": dict(
+        topic="t", problem_tree_json="{}", feedback="", year_hint="", case_block=""
+    ),
     "literature_screen": dict(
         topic="t",
         domains="d",
+        case_block="",
         min_relevance=0.7,
         min_quality=0.5,
         dataset_rubric="",
@@ -26,6 +30,7 @@ STAGE_VARIABLES = {
     "synthesis": dict(topic="t", problem_tree_json="{}", cards_json="[]"),
     "hypothesis_gen": dict(
         topic="t",
+        case_block="",
         constraints="c",
         valid_refs="r",
         valid_gaps="g",
@@ -70,6 +75,7 @@ STAGE_VARIABLES = {
 }
 ROLE_VARIABLES = dict(
     topic="t",
+    case_block="",
     constraints="c",
     feedback="",
     synthesis_json="{}",
@@ -198,7 +204,6 @@ def test_user_override_file(tmp_path: Path) -> None:
     loader = PromptLoader("ml", override)
     rendered = loader.render("topic_evaluation", **STAGE_VARIABLES["topic_evaluation"])
     assert rendered.system == "custom system" and "CUSTOM RULES" in rendered.user
-    assert loader.snapshot()["override_file"] == str(override)
 
 
 def test_bad_override_files_are_rejected(tmp_path: Path) -> None:
@@ -212,14 +217,6 @@ def test_bad_override_files_are_rejected(tmp_path: Path) -> None:
         PromptLoader("ml", bad_field)
     with pytest.raises(PromptError, match="cannot read"):
         PromptLoader("ml", tmp_path / "missing.yaml")
-
-
-def test_snapshot_is_stable_and_changes_with_content(tmp_path: Path) -> None:
-    first = PromptLoader("ml").snapshot()
-    assert first == PromptLoader("ml").snapshot()
-    assert re.fullmatch(r"[0-9a-f]{64}", first["content_sha256"])
-    assert PromptLoader("hep").snapshot()["content_sha256"] != first["content_sha256"]
-    assert "topic_init" in first["prompts"] and "json_rules" in first["blocks"]
 
 
 def test_unknown_block_is_reported(tmp_path: Path) -> None:
@@ -259,7 +256,7 @@ def test_a_prompt_temperature_outside_zero_to_one_is_rejected(tmp_path: Path) ->
 
 
 def test_hypothesis_schema_fixes_the_estimand_orientation() -> None:
-    schema = PromptLoader("ml").snapshot()["blocks"]["hypothesis_schema"]
+    schema = PromptLoader("ml")._blocks["hypothesis_schema"]
     assert "exposure condition minus comparator condition" in schema
     assert "'retrieval reduces error rate' is '< 0'" in schema
 

@@ -9,10 +9,14 @@ from logos_engine import ServiceUnavailable
 
 from logos_hypothesis.literature.citations import papers_to_bibtex
 from logos_hypothesis.literature.dedup import deduplicate
-from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
+from logos_hypothesis.literature.models import (
+    Paper,
+    SearchReport,
+    SourceStats,
+)
 from logos_hypothesis.literature.providers.http import is_transient_error
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science import literature_scout
+from logos_hypothesis.science import literature_scout, reference_resolve
 from logos_hypothesis.science.base import StageFailure
 from logos_hypothesis.storage.artifacts import utc_now
 
@@ -75,7 +79,7 @@ async def run(ctx: StageContext) -> list[str]:
     queries_doc = ctx.artifacts.read_json(3, "queries.json")
     year_min = int(queries_doc.get("year_min") or 0)
     planned = [q["text"] for q in queries_doc["queries"]]
-    # Audit of live6: in a dataset run the "benchmark" form drew only benchmark papers (19, none
+    # In a dataset run the "benchmark" form drew only benchmark papers (19, none
     # kept); a survey question has no benchmark.
     extra = expand_queries(
         planned,
@@ -112,6 +116,10 @@ async def run(ctx: StageContext) -> list[str]:
             raw=raw,
         )
 
+    given, reference_records = await reference_resolve.resolve(ctx)
+    papers.extend(given)
+    raw += len(given)
+
     scout_record: dict[str, Any] | None = None
     scout_warnings: list[str] = []
     if ctx.settings.literature_scout:
@@ -122,8 +130,9 @@ async def run(ctx: StageContext) -> list[str]:
         papers.extend(added)
         raw += len(added)
 
-    unique, _ = deduplicate(papers)
+    unique = deduplicate(papers)
     unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
+    reference_resolve.attach_paper_ids(unique, reference_records)
     duplicates = raw - dropped - len(unique)
     errors = [f"{n}: {e}" for n, s in per_source.items() for e in s.errors]
 
@@ -145,6 +154,8 @@ async def run(ctx: StageContext) -> list[str]:
     }
     if scout_record is not None:
         meta["literature_scout"] = scout_record
+    if reference_records:
+        meta["references"] = reference_records
 
     if not unique:
         ctx.artifacts.write_json(STAGE, "search_meta.json", meta)
@@ -173,4 +184,5 @@ async def run(ctx: StageContext) -> list[str]:
     failed_sources = [n for n, s in per_source.items() if s.requests and s.papers == 0 and s.errors]
     if failed_sources:
         warnings.append(f"no results from: {', '.join(sorted(failed_sources))}")
-    return [*scout_warnings, *warnings]
+    gaps = reference_resolve.gaps(reference_records)
+    return [*scout_warnings, *gaps, *warnings]

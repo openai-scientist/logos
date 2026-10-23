@@ -1,8 +1,7 @@
-"""Extension check (spec 12.6), Platform side: a new stage joins a pipeline by settings only.
+"""Extension check, Platform side: a new stage joins a pipeline by settings only.
 
 The stage `extension_demo` is added to ENGINES and PIPELINES inside this test. No Platform source
-file names it. The engine side is packages/engine/tests/test_extension.py; docs/extending.md
-explains both.
+file names it. The engine side is packages/engine/tests/test_extension.py.
 """
 
 from uuid import UUID
@@ -109,7 +108,11 @@ async def test_run_passes_through_the_new_stage_gate_and_ends(env):
     await client.put(SETTINGS_URL, json={"overrides": {"max_points": 5}}, headers=headers)
     started = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
-        json={"topic": "Compare two retrieval methods", "domains": ["ml"]},
+        json={
+            "problem": "Compare two retrieval methods",
+            "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+            "domains": ["ml"],
+        },
         headers=headers,
     )
     assert started.status_code == 201, started.text

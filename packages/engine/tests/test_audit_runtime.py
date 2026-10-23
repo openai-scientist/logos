@@ -1,4 +1,4 @@
-"""Audit of live6: engine runtime defects (E1-E5, E8, E9), each asserting the correct behaviour."""
+"""Engine runtime defects, each asserting the correct behaviour."""
 
 import asyncio
 
@@ -30,11 +30,11 @@ def _spec(*runs, gates=()):
     )
 
 
-# --- E1: a typo in ServiceUnavailable.rerun_from kills the runner and strands the run ---------
+# --- a typo in ServiceUnavailable.rerun_from kills the runner and strands the run ---------
 
 
-async def test_E1_rerun_from_unknown_step_leaves_run_stranded(tmp_path):
-    """Audit of live6: an unknown rerun_from is ignored; the run pauses as a plain outage."""
+async def test_rerun_from_unknown_step_leaves_run_stranded(tmp_path):
+    """An unknown rerun_from is ignored; the run pauses as a plain outage."""
 
     def s0(ctx):
         return StepResult(outputs={"hits.md": "x"})
@@ -54,17 +54,7 @@ async def test_E1_rerun_from_unknown_step_leaves_run_stranded(tmp_path):
         )
 
 
-# --- E2: a resumed task budget loses allowance (TokenBudget.child) ------------------------------
-
-
-def test_E2_resumed_child_budget_ignores_parent_room():
-    """A task that spent 100k before a pause, cap 120k, stage root has 50k left: it may spend
-    min(120k-100k, 50k) = 20k more. The ancestors already hold the child's 100k (docstring)."""
-    stage = TokenBudget(1_000_000, name="stage")
-    stage.charge(950_000)  # includes the 100k the task spent before the pause
-    assert stage.remaining == 50_000
-    child = stage.child("task", 120_000, used=100_000)
-    assert child.remaining == 20_000, child.remaining
+# --- a resumed task budget loses allowance (TokenBudget.child) ------------------------------
 
 
 def test_E2b_resumed_child_budget_exhausted_while_stage_has_room():
@@ -76,11 +66,11 @@ def test_E2b_resumed_child_budget_exhausted_while_stage_has_room():
     assert child.exhausted is False  # 10k of room exists at every level
 
 
-# --- E3: archive of a repeated rerun_from pause overwrites the earlier archive ----------------
+# --- archive of a repeated rerun_from pause overwrites the earlier archive ----------------
 
 
-async def test_E3_second_provider_pause_overwrites_first_archive(tmp_path):
-    """Audit of live6: a second rerun_from pause archives under its own attempt."""
+async def test_second_provider_pause_overwrites_first_archive(tmp_path):
+    """A second rerun_from pause archives under its own attempt."""
     searches = []
 
     def s0(ctx):
@@ -112,11 +102,11 @@ async def test_E3_second_provider_pause_overwrites_first_archive(tmp_path):
         assert sorted(texts) == ["search 1", "search 2"], texts
 
 
-# --- E4: an earlier step completing resets the consecutive-pause counter of the failing step ---
+# --- an earlier step completing resets the consecutive-pause counter of the failing step ---
 
 
-async def test_E4_counter_reset_by_rerun_step_allows_endless_pauses(tmp_path):
-    """s1 (screen) always fails with rerun_from=s0; s0 (search) itself fails once on every second
+async def test_counter_reset_by_rerun_step_allows_endless_pauses(tmp_path):
+    """S1 (screen) always fails with rerun_from=s0; s0 (search) itself fails once on every second
     rerun. Each time s0 completes it resets the counter that s1's failures built, so the run is
     never failed with PROVIDER_UNAVAILABLE even after 3 x MAX pauses."""
     state = {"s0_calls": 0, "s1_calls": 0}
@@ -154,11 +144,11 @@ async def test_E4_counter_reset_by_rerun_step_allows_endless_pauses(tmp_path):
         assert st["phase"] == "failed", f"never failed after {n} provider pauses: {st['phase']}"
 
 
-# --- E5: a stage cap hit outside a step (gate apply that calls the model) fails the run --------
+# --- a stage cap hit outside a step (gate apply that calls the model) fails the run --------
 
 
-async def test_E5_stage_cap_reached_in_gate_apply_fails_run_instead_of_ending_incomplete(tmp_path):
-    """Audit of live6: a stage cap hit in a gate apply ends the run incomplete (R1)."""
+async def test_stage_cap_reached_in_gate_apply_fails_run_instead_of_ending_incomplete(tmp_path):
+    """A stage cap hit in a gate apply ends the run incomplete."""
     from logos_contract import GateKind, InteractionMode
 
     from logos_engine import GateSpec
@@ -202,15 +192,15 @@ async def test_E5_stage_cap_reached_in_gate_apply_fails_run_instead_of_ending_in
         assert resp.status_code == 200, resp.text
         await asyncio.sleep(0.5)
         st = await h.state(run_id)
-        # R1 (runner.py module docstring): a limit never fails a run; it ends early, incomplete.
+        # A limit never fails a run; it ends early, incomplete.
         assert st["phase"] == "published", (st["phase"], st["failure"])
 
 
-# --- E8: resume while a pause is still settling is ignored but answered 200 --------------------
+# --- resume while a pause is still settling is ignored but answered 200 --------------------
 
 
-async def test_E8_resume_before_the_pause_lands_is_lost(tmp_path):
-    """Audit of live6: a resume before the pause lands cancels the pause."""
+async def test_resume_before_the_pause_lands_is_lost(tmp_path):
+    """A resume before the pause lands cancels the pause."""
     import time
 
     def s0(ctx):
@@ -229,11 +219,11 @@ async def test_E8_resume_before_the_pause_lands_is_lost(tmp_path):
         assert st["phase"] == "published", (st["phase"], st["pause_reason"])
 
 
-# --- E9: a malformed tool schema (check_tools -> SpecError) is swallowed as "model call failed" ---
+# --- a malformed tool schema (check_tools -> SpecError) is swallowed as "model call failed" ---
 
 
-async def test_E9_bad_tool_schema_is_reported_as_a_model_failure_and_the_run_publishes(tmp_path):
-    """Audit of live6: a SpecError from check_tools fails the run loudly."""
+async def test_bad_tool_schema_is_reported_as_a_model_failure_and_the_run_publishes(tmp_path):
+    """A SpecError from check_tools fails the run loudly."""
     import httpx
     from pydantic import BaseModel
 

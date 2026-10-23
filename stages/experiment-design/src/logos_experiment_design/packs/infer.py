@@ -1,6 +1,6 @@
 """Classify methodology with the stage model; routing remains JEV's responsibility."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from logos_engine import OpenAIClient
 
@@ -17,7 +17,7 @@ class Inference(Record):
 
 
 def infer_research_type(
-    store: RunStore, llm: OpenAIClient, cfg: RunConfig, brief: AgentOutput
+    store: RunStore, llm: OpenAIClient, cfg: RunConfig, brief: AgentOutput, *, ctx: Any = None
 ) -> str | None:
     profile = store.state.profile
     if profile is None or profile.research_type is not None:
@@ -31,6 +31,7 @@ def infer_research_type(
         "profile_inference",
         {"brief": brief.markdown, "hypotheses": store.read(1, "hypothesis.md")},
         Inference,
+        ctx=ctx,
     )
     choice = None if result.research_type == "unclear" else result.research_type
     store.update(profile=profile.model_copy(update={"research_type": choice}))

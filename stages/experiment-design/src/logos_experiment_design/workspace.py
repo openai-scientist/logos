@@ -85,7 +85,7 @@ class Run:
 
     @property
     def stopped(self) -> bool:
-        """An earlier step ended the science early (R1); later steps only hand on."""
+        """An earlier step ended the science early (the run ends); later steps only hand on."""
         return self.store.state.stopped
 
     def files(self, stage: int, *names: str) -> dict[str, str]:
@@ -99,7 +99,7 @@ class Run:
         return found
 
     def stop(self, reason: str, outputs: dict[str, str] | None = None) -> StepResult:
-        """R1: a limit or a workflow error ends the run on its best plan, unreviewed.
+        """A limit or a workflow error ends the run on its best plan, unreviewed (incomplete).
 
         Without any plan the run fails (``no_plan``).
         """
@@ -194,6 +194,7 @@ def _run_config(ctx: RunContext, **extra) -> RunConfig:
         jev_max_calls=s.jev_max_calls,
         task_max_turns=s.task_max_turns,
         task_max_tokens=s.task_max_tokens,
+        context_clear_over=s.context_clear_over,
         budget=ctx.budget,
         usage=ctx.usage,
         **extra,

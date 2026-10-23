@@ -1,6 +1,7 @@
 """The real Data Formulator analyst on the survey fixture and a scripted stage client (no network).
 
-Run with ``pytest -m df`` and the ``df`` extra installed; skipped when it is not."""
+Run with ``pytest -m df`` and the ``df`` extra installed; skipped when it is not. Slow: importing
+the analyst alone takes about ten seconds."""
 
 import json
 import time
@@ -11,7 +12,7 @@ from logos_engine import Reply, ToolCall, Usage
 from logos_dataset.steps import explore
 from tests.unit.test_explore import Context, Stage, built  # noqa: F401
 
-pytestmark = pytest.mark.df
+pytestmark = [pytest.mark.df, pytest.mark.slow]
 
 EXPLORE_CODE = (
     "import pandas as pd\n"

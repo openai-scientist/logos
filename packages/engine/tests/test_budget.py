@@ -6,7 +6,6 @@ from logos_contract import ModelConfig, ModelRole
 from logos_engine import UsageMeter
 from logos_engine.budget import BudgetExhausted, StageCapReached, TokenBudget
 from logos_engine.context import BudgetGuard
-from logos_engine.structured import ask
 from logos_engine.testing import FakeLLMFactory
 
 
@@ -112,12 +111,3 @@ def test_usage_meter_total_is_input_plus_output_and_cached_is_part_of_input():
         "output_tokens": 20,
         "cached_tokens": 60,
     }
-
-
-def test_ask_does_not_swallow_the_stage_budget_errors():
-    class Refusing:
-        def complete(self, messages, tools):
-            raise BudgetExhausted("used up")
-
-    with pytest.raises(BudgetExhausted):
-        ask(Refusing(), [], {"type": "object", "properties": {"a": {}}})

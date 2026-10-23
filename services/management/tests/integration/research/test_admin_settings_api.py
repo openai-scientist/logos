@@ -107,7 +107,11 @@ async def test_a_new_stage_run_gets_defaults_plus_overrides_and_keeps_them(admin
     await seed_models(harness, session["user"]["id"])
     started = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
-        json={"topic": "Compare two retrieval methods", "domains": ["ml"]},
+        json={
+            "problem": "Compare two retrieval methods",
+            "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+            "domains": ["ml"],
+        },
         headers=headers,
     )
     assert started.status_code == 201, started.text
@@ -210,7 +214,11 @@ async def test_a_stored_override_the_engine_dropped_is_not_sent_not_shown_and_lo
     with caplog.at_level("WARNING", logger="management.research.platform_settings"):
         started = await client.post(
             f"{PROJECTS}/{project['id']}/runs",
-            json={"topic": "Compare two retrieval methods", "domains": ["ml"]},
+            json={
+                "problem": "Compare two retrieval methods",
+                "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+                "domains": ["ml"],
+            },
             headers=headers,
         )
     assert started.status_code == 201, started.text

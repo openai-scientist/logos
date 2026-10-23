@@ -180,7 +180,28 @@ async def test_activities_one_per_call_and_one_done():
         "args": '{"query": "sleep"}',
         "ok": True,
     }
-    assert events[-1][1] == {"agent": "picker", "stopped": "finished", "turns": 2, "tokens": 30}
+    done = events[-1][1]
+    assert {k: done[k] for k in ("agent", "stopped", "turns", "tokens")} == {
+        "agent": "picker",
+        "stopped": "finished",
+        "turns": 2,
+        "tokens": 30,
+    }
+    assert {
+        "reason",
+        "rejections",
+        "tool_calls",
+        "tool_errors",
+        "memo_hits",
+        "recalls",
+        "cleared",
+        "truncated_replies",
+        "resumed",
+        "replayed",
+        "cached_tokens",
+        "wall_ms",
+    } <= set(done)
+    assert done["tool_calls"] == 1 and done["reason"] == "accepted"
 
 
 async def test_plain_text_reply_gets_a_nudge_and_counts_a_turn():

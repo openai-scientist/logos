@@ -136,9 +136,6 @@ class EventEnvelope(ContractModel):
             payload_model.model_validate(self.payload)
         return self
 
-    def engine_prefix(self) -> str | None:
-        return self.type.split(".", 1)[0] if self.event_class == EventClass.activity else None
-
 
 class EventBatch(ContractModel):
     events: list[EventEnvelope] = Field(min_length=1)

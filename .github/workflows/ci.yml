@@ -35,28 +35,54 @@ jobs:
       - run: uv sync --locked --all-packages
       - run: uv run lint-imports
       - run: cd services/management && uv run lint-imports
-      - run: uv run ruff check services stages packages
+      - run: uv run ruff check services stages packages eval scripts
+      - name: Every file of the repository is in the test lane map
+        run: python scripts/lanes.py doctor
+      - name: Code text cites nothing outside the repository
+        run: python scripts/check_text.py
       - run: cd services/management && uv run ruff format --check src alembic tests scripts
       - run: task verify:contract
 
+  plan:
+    # Pull requests test what the branch can break (the feature tier: the import graph of the
+    # diff against the base, slow tests too). Everything else (main, merge queue, tags, the
+    # nightly schedule, a manual run) tests every project. Map: scripts/lanes.toml.
+    name: test plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: plan
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            select="--base origin/$BASE --tier feature"
+          else
+            select="--full --tier critical"
+          fi
+          python scripts/lanes.py plan $select --output plan.json --github
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-plan
+          path: plan.json
+
   test:
-    name: tests / ${{ matrix.project }}${{ matrix.shard && format(' {0}/4', matrix.shard) || '' }}
+    name: tests / ${{ matrix.project }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }}
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Management is the slowest suite: four runners each take a quarter of it.
-          - {project: management, dir: services/management, shard: 1}
-          - {project: management, dir: services/management, shard: 2}
-          - {project: management, dir: services/management, shard: 3}
-          - {project: management, dir: services/management, shard: 4}
-          - {project: logos-oversight, dir: services/oversight}
-          - {project: logos-hypothesis, dir: stages/hypothesis}
-          - {project: logos-experiment-design, dir: stages/experiment-design}
-          - {project: logos-dataset, dir: stages/dataset}
-          - {project: logos-contract, dir: packages/contract}
-          - {project: logos-engine, dir: packages/engine}
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     services:
       postgres:
         image: postgres:16-alpine
@@ -79,24 +105,27 @@ jobs:
       SESSION_SIGNING_SECRET: ci-only-session-signing-secret-change-me
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-plan
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
           python-version: '3.12'
       - run: uv sync --locked --all-packages
       - name: Migrations apply on a clean database
-        if: matrix.shard == 1
+        if: matrix.project == 'management' && (matrix.shard || 1) == 1
         working-directory: services/management
         run: uv run alembic upgrade head
       - name: Models match the migrations
-        if: matrix.shard == 1
+        if: matrix.project == 'management' && (matrix.shard || 1) == 1
         working-directory: services/management
         run: uv run alembic check
       - name: Tests
-        working-directory: ${{ matrix.dir }}
         env:
-          SPLIT_ARGS: ${{ matrix.shard && format('--splits 4 --group {0}', matrix.shard) || '' }}
-        run: uv run --package ${{ matrix.project }} pytest -q -n auto -p no:cacheprovider $SPLIT_ARGS
+          # A whole management run is split across its shards (scripts/lanes.toml `shards`).
+          SPLIT_ARGS: ${{ matrix.shard && format('--splits {0} --group {1}', matrix.shards, matrix.shard) || '' }}
+        run: uv run python scripts/lanes.py run --plan plan.json --project ${{ matrix.project }} -n auto -- $SPLIT_ARGS
 
   images:
     name: image / ${{ matrix.dockerfile }}
@@ -148,19 +177,13 @@ jobs:
 
   gate:
     if: always()
-    needs: [checks, test, images, wheel]
+    # The one required check. A test job skipped because the plan selected nothing passes;
+    # a failed or cancelled job (the plan included) does not.
+    needs: [checks, plan, test, images, wheel]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every job to succeed
+      - uses: actions/checkout@v4
+      - name: Require every job to succeed or be skipped
         env:
-          CHECK_RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import sys
-
-          bad = {k: v["result"] for k, v in json.loads(os.environ["CHECK_RESULTS"]).items() if v["result"] != "success"}
-          if bad:
-              sys.exit(f"jobs not successful: {bad}")
-          PY
+          NEEDS: ${{ toJSON(needs) }}
+        run: python scripts/lanes.py gate "$NEEDS"

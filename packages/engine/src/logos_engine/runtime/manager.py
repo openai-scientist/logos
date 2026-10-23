@@ -28,7 +28,7 @@ from logos_contract import (
     RunState,
 )
 
-from ..context import ClientFactory, RunControl, Secrets
+from ..context import ClientFactory, RunControl, Secrets, UsageMeter
 from ..publish import PlatformClient
 from ..redact import register
 from ..runner import Runner, finish, set_phase
@@ -66,6 +66,9 @@ class RunHandle:
     control: RunControl = field(default_factory=RunControl)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     secrets: Secrets | None = None  # in memory only
+    #: The run's one meter, kept across pauses and resumes: a model call that a pause cancelled
+    #: is charged when its worker thread ends, after the next runner may have started.
+    usage: UsageMeter | None = None
     task: asyncio.Task[None] | None = None
 
     @property
@@ -352,6 +355,8 @@ class RunManager:
         if handle.alive:
             return
         assert handle.secrets is not None
+        if handle.usage is None:
+            handle.usage = UsageMeter(handle.store.record.usage)
         runner = Runner(
             spec=self.spec,
             store=handle.store,
@@ -360,6 +365,7 @@ class RunManager:
             platform=handle.platform,
             control=handle.control,
             wake=handle.wake,
+            usage=handle.usage,
         )
         handle.task = asyncio.get_running_loop().create_task(runner.run())
 

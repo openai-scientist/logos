@@ -398,8 +398,8 @@ async def test_a_clean_accept_creates_no_obligation(tmp_path):
             outcome, decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H2"]}})
         )
         assert await obligations(env) == []
-        guidance = env.fakes["experiment_design"].requests[0].inputs.params["guidance"]
-        assert not any(line.startswith("Known risk") for line in guidance)
+        params = env.fakes["experiment_design"].requests[0].inputs.params
+        assert not any(line.startswith("Known risk") for line in params.get("guidance", []))
 
 
 async def test_the_critic_report_sets_the_obligation_status(tmp_path, controlled):

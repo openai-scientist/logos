@@ -20,7 +20,7 @@ from logos_hypothesis.literature.novelty import Judge
 from logos_hypothesis.literature.tools import LiteratureTools, paper_view
 from logos_hypothesis.pipeline.contracts import check_novelty_judgements
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science.agent_tools import SEEN, literature_tools
+from logos_hypothesis.science.agent_tools import SEEN, literature_tools, restore_desk
 from logos_hypothesis.science.base import StageFailure, compact_json, gather_limited
 
 NAME = "novelty_probe"
@@ -105,6 +105,7 @@ async def _probe(
         tools=literature_tools(desk),
         finish=_finish(hid, {p.paper_id for p in given_papers}),
         limits=AgentLimits(max_turns=MAX_TURNS, max_tokens=MAX_TOKENS),
+        restore=restore_desk(desk),
     )
     record: dict[str, Any] = {
         "stopped": result.stopped,

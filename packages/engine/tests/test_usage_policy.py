@@ -105,17 +105,26 @@ def test_cached_tokens_count_as_input_and_are_kept_for_reports():
     assert usage.budget.used == 12 and assumed == []
 
 
-def test_an_unmetered_call_leaves_the_final_reply_to_the_caller_but_charges_failures():
+def test_an_unmetered_call_charges_nothing_and_hands_every_attempt_to_the_caller():
     client, usage, assumed = metered(
-        [httpx.ReadTimeout("slow"), httpx.Response(200, json=body(usage=False))]
+        [httpx.ReadTimeout("slow"), httpx.Response(200, json=body(prompt=9, completion=1))]
     )
-    client.complete(MESSAGES, [], tool_choice=None, metered=False)
-    # the final reply reports no usage and is the caller's to charge; the timeout has no ceiling
-    # (the retry reported nothing) so it is charged max_tokens
-    assert usage.total == 100 and assumed == [("review", 100, "max_tokens")]
-    client, usage, _ = metered([httpx.Response(200, json=body(prompt=9, completion=1))])
-    client.complete(MESSAGES, [], tool_choice=None, metered=False)
-    assert usage.total == 0
+    reply = client.complete(MESSAGES, [], tool_choice=None, metered=False)
+    assert usage.total == 0 and assumed == []
+    # the timed-out attempt is bound by its retry's input plus max_tokens; the caller charges both
+    assert [(a["tokens"], a["usage_bound"]) for a in reply.attempts] == [
+        (109, "ceiling"),
+        (10, None),
+    ]
+
+    client, usage, assumed = metered([httpx.ConnectError("down")] * 2, max_retries=1)
+    with pytest.raises(ProviderUnavailable) as caught:
+        client.complete(MESSAGES, [], tool_choice=None, metered=False)
+    assert usage.total == 0 and assumed == []
+    assert [(a["tokens"], a["usage_bound"]) for a in caught.value.attempts] == [
+        (100, "max_tokens"),
+        (100, "max_tokens"),
+    ]
 
 
 def test_settle_attempts_marks_tokens_and_bounds():

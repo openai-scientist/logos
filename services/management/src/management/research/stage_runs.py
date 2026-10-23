@@ -6,20 +6,6 @@ from management.audit.service import record_audit
 from management.research.models import PiConsultation, RunEvent, RunGate, StageRun
 from management.research.run_event_stream import run_events_changed
 
-PLATFORM_EVENT_TYPES = frozenset(
-    {
-        "stage.status_changed",
-        "decision.recorded",
-        "iteration.started",
-        "budget.updated",
-        "engine.health_changed",
-        "attention.required",
-        "pi.consultation_requested",
-        "pi.decision",
-        "pi.recommendation",
-    }
-)
-
 
 def previous_published_artifact(by_id: dict, stage) -> str | None:
     """The artifact the nearest earlier row of the `prior_stage_run_id` chain published. A rerun
@@ -94,7 +80,7 @@ async def sync_run_status(db, run, *, stage=None) -> None:
         return  # a run that ended stays ended; rerun and send-back reopen it before the stage
     if stage.status in {"PENDING", "RUNNING"}:
         if run.status == "budget_exceeded":
-            pass  # only a budget top-up (P1) moves the run on
+            pass  # only a budget top-up moves the run on
         elif stage.phase == "paused":
             run.status = "paused"
         else:
@@ -144,8 +130,8 @@ def run_over_budget(run) -> bool:
 
 
 async def pause_running_stage_over_budget(db, run) -> StageRun | None:
-    """P3: the run has no tokens left. Marks it `budget_exceeded` and returns the RUNNING stage
-    whose engine the caller pauses after commit; a budget top-up (P1) continues it."""
+    """The run has no tokens left. Marks it `budget_exceeded` and returns the RUNNING stage
+    whose engine the caller pauses after commit; a budget top-up continues it."""
     if run.status not in {"running", "awaiting_review"} or not run_over_budget(run):
         return None
     stage = await db.scalar(

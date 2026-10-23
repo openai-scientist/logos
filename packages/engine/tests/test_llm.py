@@ -1,11 +1,15 @@
 import json
+import threading
+import time
 import types
 
 import httpx
 import pytest
 
+from logos_engine import UsageMeter
 from logos_engine import llm as llm_module
 from logos_engine.agent import _cap
+from logos_engine.budget import TokenBudget
 from logos_engine.context import RunInterrupted
 from logos_engine.llm import LLMConfig, OpenAIClient, check_tools
 from logos_engine.provider import ProviderMalformed, ProviderRejected, ProviderUnavailable
@@ -108,11 +112,11 @@ def test_503_retries_then_succeeds_and_reports_each_attempt():
     answers = [httpx.Response(503), httpx.Response(503), httpx.Response(200, json=OK_BODY)]
     reports = []
     c = client(lambda request: answers.pop(0), on_call=reports.append)
-    c.complete(MESSAGES, [TOOL])
+    reply = c.complete(MESSAGES, [TOOL])
     assert [r["outcome"] for r in reports] == ["error", "error", "ok"]
     assert [r["tokens_in"] for r in reports] == [0, 0, 7]
-    assert [a["status"] for a in c.last_attempts] == ["error", "error", "success"]
-    assert c.last_attempts[0]["status_code"] == 503
+    assert [a["status"] for a in reply.attempts] == ["error", "error", "success"]
+    assert reply.attempts[0]["status_code"] == 503
 
 
 def test_outage_past_retry_budget_raises_provider_unavailable():
@@ -197,17 +201,17 @@ def test_request_error_retries_then_unavailable():
         raise httpx.ConnectError("down")
 
     c = client(handler)
-    with pytest.raises(ProviderUnavailable):
+    with pytest.raises(ProviderUnavailable) as caught:
         c.complete(MESSAGES, [TOOL])
-    assert len(c.last_attempts) == c.max_attempts
-    assert all(a["tokens_in"] is None for a in c.last_attempts)
+    assert len(caught.value.attempts) == c.max_attempts
+    assert all(a["tokens_in"] is None for a in caught.value.attempts)
 
 
 def test_2xx_without_choices_raises_malformed():
     c = client(lambda request: httpx.Response(200, json={"id": "x"}))
-    with pytest.raises(ProviderMalformed):
+    with pytest.raises(ProviderMalformed) as caught:
         c.complete(MESSAGES, [TOOL])
-    assert c.last_attempts[-1]["status"] == "error"
+    assert caught.value.attempts[-1]["status"] == "error"
 
 
 def test_reply_without_usage_has_usage_none():
@@ -240,6 +244,7 @@ def test_sse_reply_is_parsed():
             ]
         },
         {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"a"}'}}]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "length"}]},
         {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2}},
     )
     headers = {"content-type": "text/event-stream"}
@@ -250,6 +255,7 @@ def test_sse_reply_is_parsed():
     call = reply.tool_calls[0]
     assert (call.id, call.name, call.arguments) == ("c1", "finish", '{"x":"a"}')
     assert (reply.usage.input_tokens, reply.usage.output_tokens) == (5, 2)
+    assert reply.finish_reason == "length"
 
 
 def test_unmetered_call_does_not_report_success_usage():
@@ -365,10 +371,9 @@ def test_a_differently_shaped_usage_block_does_not_fail_a_good_reply(usage, expe
 def test_an_unknown_usage_is_charged_by_the_usage_policy():
     body = {**OK_BODY, "usage": {"prompt_tokens": None, "completion_tokens": None}}
     c = client(lambda request: httpx.Response(200, json=body), cfg_kw={"max_tokens": 50})
-    c.complete(MESSAGES, [TOOL])
-    assert (
-        c.last_attempts[-1]["tokens"] == 50 and c.last_attempts[-1]["usage_bound"] == "max_tokens"
-    )
+    reply = c.complete(MESSAGES, [TOOL])
+    assert reply.attempts[-1]["tokens"] == 50
+    assert reply.attempts[-1]["usage_bound"] == "max_tokens"
 
 
 @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5", "cx/gpt-5-mini", "o3"])
@@ -458,3 +463,92 @@ def test_a_pause_stops_a_call_between_its_tries(monkeypatch):
     with pytest.raises(RunInterrupted):
         c.complete(MESSAGES, [TOOL])
     assert len(calls) == 1
+
+
+def test_two_threads_on_one_client_charge_the_same_total_as_serial_calls():
+    gate = threading.Event()
+    failed: list[bool] = []
+
+    def handler(request):
+        who = json.loads(request.content)["messages"][0]["content"]
+        if who == "A":
+            if not failed:  # A's first try times out, after B has started
+                failed.append(True)
+                gate.set()
+                time.sleep(0.05)
+                raise httpx.ReadTimeout("slow", request=request)
+            time.sleep(0.3)
+        else:
+            gate.wait()
+            time.sleep(0.2)
+        return httpx.Response(
+            200, json=OK_BODY | {"usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+        )
+
+    def total(concurrent: bool) -> int:
+        failed.clear()
+        gate.clear()
+        usage = UsageMeter(budget=TokenBudget(10**9, name="stage"))
+        c = client(handler, usage=usage, cfg_kw={"max_tokens": 1000, "retry_base_delay": 0.1})
+        call_a = lambda: c.complete([{"role": "user", "content": "A"}], [], tool_choice=None)  # noqa: E731
+        call_b = lambda: c.complete([{"role": "user", "content": "B"}], [], tool_choice=None)  # noqa: E731
+        if concurrent:
+            threads = [threading.Thread(target=call_a), threading.Thread(target=call_b)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        else:
+            gate.set()
+            call_a()
+            call_b()
+        return usage.total
+
+    serial = total(False)
+    assert serial == 15 + (10 + 1000) + 15  # the timed-out try is bound by its retry's input
+    assert total(True) == serial
+
+
+def test_max_attempts_limits_the_tries_of_one_call_only():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(503)
+
+    c = client(handler)
+    with pytest.raises(ProviderUnavailable) as caught:
+        c.complete(MESSAGES, [TOOL], max_attempts=1)
+    assert len(calls) == 1 and len(caught.value.attempts) == 1
+    with pytest.raises(ProviderUnavailable) as caught:
+        c.complete(MESSAGES, [TOOL])  # the next call has the client's own number of tries
+    assert len(calls) == 1 + c.max_attempts and len(caught.value.attempts) == c.max_attempts
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"), [("length", "length"), ("stop", "stop"), (None, None)]
+)
+def test_the_reply_carries_the_finish_reason_of_the_body(reason, expected):
+    choice = OK_BODY["choices"][0] | ({"finish_reason": reason} if reason else {})
+    body = OK_BODY | {"choices": [choice]}
+    reply = client(lambda request: httpx.Response(200, json=body)).complete(MESSAGES, [TOOL])
+    assert reply.finish_reason == expected
+
+
+def test_a_rejection_carries_the_attempts_it_made():
+    c = client(lambda request: httpx.Response(401, json={"error": "bad key"}))
+    with pytest.raises(ProviderRejected) as caught:
+        c.complete(MESSAGES, [TOOL])
+    (only,) = caught.value.attempts
+    assert only["status_code"] == 401 and only["tokens"] == 0 and only["usage_bound"] is None
+
+
+def test_an_unmetered_call_charges_nothing_and_its_reply_holds_the_attempt():
+    usage = UsageMeter(budget=TokenBudget(10**9, name="stage"))
+    c = client(lambda request: httpx.Response(200, json=OK_BODY), usage=usage)
+    reply = c.complete(MESSAGES, [TOOL], metered=False)
+    assert usage.total == 0 and usage.budget.used == 0
+    (only,) = reply.attempts
+    assert only["tokens"] == 10 and only["usage_bound"] is None and only["status"] == "success"
+    c.complete(MESSAGES, [TOOL])  # the default call is metered
+    assert usage.total == 10

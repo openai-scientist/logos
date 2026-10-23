@@ -2,8 +2,8 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from logos_contract import InteractionMode
-from pydantic import BaseModel, ConfigDict, Field
+from logos_contract import IntentKind, InteractionMode, ResearchCase
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from management.core.responses import ErrorResponse
 
@@ -28,17 +28,54 @@ RUN_ERRORS = {
 }
 
 
-class RunCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class IntentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    topic: str | None = Field(
+    kind: IntentKind = Field(
+        description=(
+            "test: check a claim you hold; compare: compare methods or groups; explain: find "
+            "what explains an outcome; explore_dataset: find which questions a dataset can answer."
+        )
+    )
+    text: str = Field(
+        min_length=12,
+        max_length=2000,
+        description="What you will do with the result.",
+    )
+
+
+class ReferenceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    citation: str = Field(
+        min_length=3, max_length=500, description="A DOI, a URL or the title of a paper."
+    )
+    note: str = Field(default="", max_length=500, description="Why it matters to this run.")
+
+
+class RunCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    problem: str | None = Field(
         default=None,
         min_length=12,
         max_length=2000,
         description=(
-            "Core research question or topic. Required without a dataset; with one it is "
-            "optional and becomes the run's objective."
+            "The research problem. Required unless the intent is explore_dataset, where the "
+            "dataset stage proposes it."
         ),
+    )
+    intent: IntentIn
+    context: str = Field(
+        default="", max_length=4000, description="Background the stages should know."
+    )
+    constraints: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Limits the stages must respect (each 1..500 characters).",
+    )
+    references: list[ReferenceIn] = Field(
+        default_factory=list, max_length=30, description="Papers the researcher already knows."
     )
     dataset_version_id: UUID | None = Field(
         default=None,
@@ -62,6 +99,24 @@ class RunCreate(BaseModel):
         description="Tokens (input + output) the run may spend. Defaults to the server's standard.",
     )
 
+    @field_validator("problem", mode="before")
+    @classmethod
+    def blank_problem_is_none(cls, value: Any) -> Any:
+        """A form that leaves the problem empty sends "": that means no problem."""
+        return None if isinstance(value, str) and not value.strip() else value
+
+
+class Quality(BaseModel):
+    """How much is still open on the accepted results of a run, or on one stage run. A count is
+    null when a review it needs cannot be read: unknown is never reported as zero."""
+
+    blocking: int | None = Field(description="Open blocking findings of the latest review.")
+    major: int | None = Field(description="Open major findings of the latest review.")
+    minor: int | None = Field(description="Open minor findings of the latest review.")
+    obligations_open: int = Field(
+        description="Obligations whose status is not controlled (open or unresolved)."
+    )
+
 
 class CurrentStage(BaseModel):
     stage_run_id: str
@@ -73,6 +128,11 @@ class CurrentStage(BaseModel):
     waiting_input: bool = False
     open_gate: dict[str, Any] | None = None
     tokens_used: int = 0
+    case_version: int | None = Field(
+        default=None,
+        description="The version of the research case this stage run started on; null while it "
+        "has not started (it waits for the charter or for its scheduled time).",
+    )
 
 
 class Recovery(BaseModel):
@@ -106,7 +166,18 @@ class RunItem(BaseModel):
     id: str
     project_id: str
     label: str
-    topic: str | None = None
+    title: str = Field(description="The research problem, or Explore dataset <name>.")
+    case: ResearchCase = Field(description="The run's research case.")
+    case_gaps: list[str] = Field(
+        default_factory=list,
+        description="Optional parts of the case left empty (context, constraints, references, "
+        "domains). A hint only; it never blocks the run.",
+    )
+    quality: Quality | None = Field(
+        default=None,
+        description="Open findings and obligations of the accepted stages. Sent on single-run "
+        "reads; null in the run list (it reads review files).",
+    )
     domains: list[str] = Field(default_factory=list)
     review_mode: str | None = None
     pipeline_key: str | None = None

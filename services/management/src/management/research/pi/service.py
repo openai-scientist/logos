@@ -44,7 +44,7 @@ CHARTER_RETRY_DELAY = timedelta(seconds=30)
 
 
 def pi_active(app_state, run) -> bool:
-    """PI is configured and the run has a charter flow. Older runs keep the old behavior."""
+    """PI is configured and the run has a charter flow (`charter_status` is not `none`)."""
     return app_state.settings.pi_service is not None and run.charter_status != "none"
 
 
@@ -303,6 +303,7 @@ async def sweep(app_state) -> None:
         detect_lost_engine_runs,
         restart_unreached_stages,
         resume_interrupted_runs,
+        settle_migrated_cases,
         start_scheduled_stages,
     )
 
@@ -310,6 +311,7 @@ async def sweep(app_state) -> None:
     await start_scheduled_stages(app_state)
     await restart_unreached_stages(app_state)
     await resume_interrupted_runs(app_state)
+    await settle_migrated_cases(app_state)
 
 
 async def _sweep_consultations(app_state) -> None:

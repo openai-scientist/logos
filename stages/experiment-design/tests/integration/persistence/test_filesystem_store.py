@@ -76,15 +76,6 @@ def test_missing_outputs_cannot_complete(tmp_path):
     assert not store.valid(2)
 
 
-def test_truncated_last_event_recovers_without_losing_prior_event(tmp_path):
-    store = make_store(tmp_path)
-    store.event("one", {"value": 1})
-    with (store.path / "events.jsonl").open("ab") as handle:
-        handle.write(b'{"kind":')
-    store.event("two", {"value": 2})
-    assert [e["kind"] for e in store.events()] == ["one", "two"]
-
-
 def test_manifest_cannot_authorize_unlisted_dependency(tmp_path):
     store = make_store(tmp_path)
     store.write(2, "research_brief.md", "Accepted brief")
@@ -232,18 +223,6 @@ def test_event_appends_without_rewriting_journal(tmp_path, monkeypatch):
     assert journal.read_bytes().startswith(before)
     assert [e["kind"] for e in store.events()] == ["one", "two"]
     assert "events.jsonl" not in rewritten
-
-
-def test_torn_final_line_is_ignored_but_middle_corruption_is_an_error(tmp_path):
-    store = make_store(tmp_path)
-    store.event("one", {"value": 1})
-    journal = store.path / "events.jsonl"
-    with journal.open("ab") as handle:
-        handle.write(b'{"kind": "tor')
-    assert [e["kind"] for e in store.events()] == ["one"]
-    journal.write_bytes(b"not json\n" + journal.read_bytes())
-    with pytest.raises(WorkflowError, match="Corrupt event journal"):
-        store.events()
 
 
 def test_atomic_write_retries_transient_permission_error(tmp_path, monkeypatch):

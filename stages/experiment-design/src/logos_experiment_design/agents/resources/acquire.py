@@ -153,7 +153,7 @@ def _readme_license(readme: str, github: GitHubClient | None) -> tuple[str | Non
         return spdx, f"license taken from GitHub {owner}/{name}"
     if not isinstance(license_, dict):
         return None, None
-    # No SPDX id (live run 9: facebookresearch/contriever is CC BY-NC 4.0 text): name the license
+    # No SPDX id (a real run: facebookresearch/contriever is CC BY-NC 4.0 text): name the license
     # by the first line of its file.
     try:
         title = _license_title(github.license(owner, name))

@@ -1,34 +1,32 @@
 """Bounded workspace agents: read, search, source, calculate, check (reviewers), submit.
 
 The model loop is ``logos_engine.run_agent``. This module supplies the tools, the submit
-validator (evidence, revision and question rules) and the observer that keeps the journal.
+validator (evidence, revision and question rules) and the observer for the run budget.
 """
 
-import asyncio
 import hashlib
 import json
 import re
-from dataclasses import asdict
 from typing import Any
 
 from logos_engine import (
     AgentLimits,
+    ContextPolicy,
     Finish,
-    LLMConfig,
     OpenAIClient,
-    ProviderUnavailable,
     Reply,
     Tool,
     ToolCall,
     Trace,
+    observe,
     run_agent_blocking,
-    settle_attempts,
 )
 from logos_engine import loop_rules as rules
 from logos_engine.agent import AgentObserver
 from pydantic import ValidationError
 
 from logos_experiment_design.agents.prompts import ASKING_ROLES, CALCULATING_ROLES, prompt
+from logos_experiment_design.agents.structured import agent_host
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import (
     AgentOutput,
@@ -86,6 +84,18 @@ def _ranges(numbers: list[int]) -> str:
     return ",".join(f"{a}-{b}" if a != b else str(a) for a, b in spans)
 
 
+#: The ``observe`` key of the rejection counters a submit moved; ``restore`` adds them up again.
+_COUNTED = "submit.counted"
+
+
+def _covered(given: dict[str, set[int]], required: list[str], trace: Trace) -> dict[str, set[int]]:
+    """The lines read so far: the documents given in full plus what the trace saw read."""
+    return {
+        name: given.get(name, set()) | {int(n) for n in trace.seen(f"read:{name}")}
+        for name in required
+    }
+
+
 def _unread(workspace: dict[str, str], required: list[str], covered: dict[str, set[int]]) -> str:
     parts = []
     for name in required:
@@ -101,43 +111,6 @@ def _int_arg(args: dict, key: str, default: int) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         raise ValueError(f"{key} must be an integer")
     return value
-
-
-def _attempts_of(llm: object, reply: Reply | None, failed: bool) -> list[dict]:
-    """The attempts of the last call from the client; a client without them gets one built
-    from the reply's usage."""
-    attempts = getattr(llm, "last_attempts", None)
-    if attempts:
-        return attempts
-    usage = reply.usage if reply else None
-    return [
-        {
-            "status": "error" if failed else "success",
-            "tokens_in": usage.input_tokens if usage else None,
-            "tokens_out": usage.output_tokens if usage else None,
-            "tokens_cached": usage.cached_tokens if usage else None,
-            "response": asdict(reply) if reply else None,
-        }
-    ]
-
-
-def journal_attempts(
-    store: RunStore, llm: object, task: str, turn: int, attempts: list[dict]
-) -> int:
-    """One ``provider.response`` event per attempt, with the tokens the engine client charged
-    (``logos_engine.settle_attempts`` is the usage policy). Returns the tokens of all attempts
-    (the resume reads them back from the journal)."""
-    cap = getattr(getattr(llm, "cfg", None), "max_tokens", None)
-    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
-        cap = LLMConfig.model_fields["max_tokens"].default
-    if any("tokens" not in attempt for attempt in attempts):  # the client settled its own
-        settle_attempts(attempts, cap)
-    for attempt in attempts:
-        event = {"task": task, "turn": turn, **attempt}
-        if event["usage_bound"] is None:
-            del event["usage_bound"]
-        store.event("provider.response", event)
-    return sum(attempt["tokens"] for attempt in attempts)
 
 
 def _incomplete(store: RunStore, task: str, role: str, budget: str) -> AgentOutput:
@@ -163,14 +136,6 @@ def _incomplete(store: RunStore, task: str, role: str, budget: str) -> AgentOutp
     )
 
 
-def _digest(read_result: dict) -> dict:
-    """Journal a read by identity; the model alone receives the text."""
-    text = read_result["text"]
-    return {k: v for k, v in read_result.items() if k != "text"} | {
-        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()
-    }
-
-
 def _list_arg(args: dict, key: str) -> list:
     value = args[key]
     if not isinstance(value, list) or not value:
@@ -194,6 +159,7 @@ def _quote(store: RunStore, workspace: dict[str, str], args: object, accepted: s
         )
     ref = f"{kind}:" + hashlib.sha256((name + span).encode()).hexdigest()
     accepted.add(ref)
+    observe("refs", [ref])
     return {"evidence_ref": ref, "source": name, "kind": kind, "span": span}
 
 
@@ -219,6 +185,7 @@ def _read(workspace: dict[str, str], covered: dict[str, set[int]], args: dict) -
         raise ValueError(f"start_line out of range; {name} has {len(lines)} lines")
     chosen = range(start, min(start + min(limit, _READ_CAP), len(lines) + 1))
     covered.setdefault(name, set()).update(chosen)
+    observe(f"read:{name}", [str(n) for n in chosen])
     return {
         "name": name,
         "start_line": start,
@@ -386,7 +353,7 @@ class _Specialist:
         store: RunStore,
         workspace: dict[str, str],
         required: list[str],
-        covered: dict[str, set[int]],
+        given: dict[str, set[int]],
         pack: Pack | None,
         task: str,
     ):
@@ -395,13 +362,17 @@ class _Specialist:
         self.store = store
         self.workspace = workspace
         self.required = required
-        self.covered = covered
+        self.given = given
         self.pack = pack
         self.task = task
+        # What the tools saw, for the advisory ``check`` tool. Submit reads the same state from
+        # the trace (``observe``); ``restore`` refills it when a resume folds the agent log.
+        self.covered = {name: set(lines) for name, lines in given.items()}
         self.accepted_refs: set[str] = set()
         # Live: a rejoinder issued the same read nine times in one turn and its next prompt
         # passed the task token ceiling. A repeated identical read returns a pointer instead.
         self.reads_done: set[str] = set()
+        self.recall = False  # old results can leave the prompt (``context_clear_over``)
         self.ref_rejections = 0
         self.contract_rejections = 0
         self.contract_failure = False
@@ -460,12 +431,28 @@ class _Specialist:
             )
         return tools
 
+    def restore(self, trace: Trace) -> None:
+        """The tool state of an earlier process, from the agent's trace."""
+        self.accepted_refs |= trace.seen("refs")
+        for name, lines in _covered(self.given, self.required, trace).items():
+            self.covered.setdefault(name, set()).update(lines)
+        self.reads_done |= {_read_key(c.args) for c in trace.calls if c.tool == "read" and c.ok}
+        for call in trace.calls:  # each submit records which counters it moved
+            counted = call.observed.get(_COUNTED, [])
+            self.ref_rejections += "ref" in counted
+            self.contract_rejections += "contract" in counted
+
     # -- tools: an exception is the model's error result ---------------------------------------
 
     def read(self, ctx: object, args: dict) -> dict:
         key = _read_key(args)
         if key in self.reads_done:
-            return {"repeated": "Same read as an earlier call; its result is above."}
+            where = (
+                "above, or, if it was removed to save space, call recall with its stored id"
+                if self.recall
+                else "above"
+            )
+            return {"repeated": f"Same read as an earlier call; its result is {where}."}
         if not self.reviewer and _given(args) <= set(self.required):
             # Live: a designer read the 2600-line data card it already had up front.
             return {"given": "Full text is in required_documents; read it there."}
@@ -531,6 +518,7 @@ class _Specialist:
         result = computed.model_dump(mode="json")
         if result.get("status") == "computed":
             self.accepted_refs.add(ref)
+            observe("refs", [ref])
         result["evidence_ref"] = ref
         self.store.event(
             "calculation",
@@ -546,11 +534,15 @@ class _Specialist:
     def validate(self, args: dict, trace: Trace) -> tuple[AgentOutput | None, list[str]]:
         """The submit rules: an output with no problems is accepted, else it is rejected."""
         role = self.role
-        output, problems = self.problems(args)
+        refs = trace.seen("refs")
+        output, problems = _problems(
+            args, self.workspace, self.required, _covered(self.given, self.required, trace), refs
+        )
         if output is not None and problems and all(p.startswith(_UNKNOWN_REFS) for p in problems):
             # Unknown refs alone get one correction; then the submission is accepted and
             # enforce_evidence keeps each finding, marked.
             self.ref_rejections += 1
+            observe(_COUNTED, ["ref"])
             if self.ref_rejections > 1:
                 problems = []
         expected = (
@@ -581,6 +573,7 @@ class _Specialist:
         )
         if contract_problem:
             self.contract_rejections += 1
+            observe(_COUNTED, ["contract"])
             if (
                 self.contract_rejections >= _CONTRACT_REJECTIONS
                 and missing_responses
@@ -598,7 +591,7 @@ class _Specialist:
                 self.contract_failure = True
         if problems or output is None:
             return None, problems
-        checked = enforce_evidence(output, self.accepted_refs, require_ref=self.reviewer)
+        checked = enforce_evidence(output, refs, require_ref=self.reviewer)
         if checked:
             self.store.event("evidence.checked", {"task": self.task, "findings": checked})
         return output, []
@@ -619,68 +612,23 @@ def _outcome(result: object) -> object:
     return result
 
 
-class _Journal(AgentObserver):
-    """The specialist's journal (``provider.attempt``, ``provider.response``, ``tool.result``),
-    the run-level token budget, and the contract failure that ends the task."""
+class _Observer(AgentObserver):
+    """The run-level token budget, and the contract failure that ends the task."""
 
-    def __init__(
-        self, spec: _Specialist, cfg: RunConfig, llm: OpenAIClient, attempts_before: int
-    ) -> None:
-        self.spec, self.store, self.cfg, self.llm = spec, spec.store, cfg, llm
-        # Attempts an interrupted earlier run of this task made: they count against its turns.
-        self.attempts_before = attempts_before
-        self.attempts_used = attempts_before
-        self.turn = attempts_before
+    def __init__(self, spec: _Specialist, cfg: RunConfig) -> None:
+        self.spec, self.cfg = spec, cfg
         self.usage_role = "review" if spec.reviewer else "stage"
 
     def before_call(self, turn: int, messages: list[dict]) -> None:
-        cfg, llm = self.cfg, self.llm
-        cfg.budget.ensure_open()
-        self.turn = self.attempts_before + turn - 1
-        if hasattr(llm, "max_attempts"):
-            configured = (
-                getattr(getattr(llm, "cfg", None), "max_retries", cfg.task_max_turns - 1) + 1
-            )
-            if self.spec.reviewer:
-                configured = min(configured, 2)
-            llm.max_attempts = max(1, min(configured, cfg.task_max_turns - self.attempts_used))
-        canonical = json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        self.store.event(
-            "provider.attempt",
-            {
-                "task": self.spec.task,
-                "turn": self.turn,
-                "messages_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
-                "message_count": len(messages),
-            },
-        )
+        self.cfg.budget.ensure_open()
 
     def after_reply(self, turn: int, reply: Reply, llm: Any) -> None:
-        attempts = _attempts_of(llm, reply, False)
-        self.attempts_used += len(attempts)
-        journal_attempts(self.store, llm, self.spec.task, self.turn, attempts)
         if self.cfg.budget.over:
             self.cfg.budget.ensure_open()
-
-    def failed(self) -> None:
-        """Journal the attempts of a call that failed (the loop does not call ``after_reply``)."""
-        attempts = _attempts_of(self.llm, None, True)
-        self.attempts_used += len(attempts)
-        journal_attempts(self.store, self.llm, self.spec.task, self.turn, attempts)
 
     def after_tool(
         self, turn: int, call: ToolCall, args: dict[str, Any], result: Any, ok: bool
     ) -> None:
-        logged = _outcome(result)
-        if call.name == "read" and isinstance(logged, dict):
-            if "text" in logged:
-                logged = _digest(logged)
-            elif "documents" in logged:
-                logged = {"documents": [_digest(d) for d in logged["documents"]]}
-        self.store.event(
-            "tool.result",
-            {"task": self.spec.task, "tool": call.name, "call_id": call.id, "result": logged},
-        )
         if self.spec.contract_failure:
             if self.spec.reviewer:
                 raise ReviewerError("Invalid reviewer submission after two retries")
@@ -690,56 +638,6 @@ class _Journal(AgentObserver):
         text = json.dumps(_outcome(result), default=str, ensure_ascii=False)
         # The read tool has its own line caps.
         return text if call.name == "read" else rules.cap_result(text)
-
-
-class _Host:
-    """The part of the run context ``run_agent`` uses, with the specialist's own client.
-
-    Without a ``ctx`` (a unit test, a run outside an engine) activities are dropped."""
-
-    engine_key = "experiment_design"
-
-    def __init__(self, ctx: Any, llm: Any, usage: Any, budget: Any) -> None:
-        self._ctx, self._llm, self.usage, self.budget = ctx, llm, usage, budget
-
-    def llm_tools(self, role: str = "stage") -> Any:
-        return self._llm
-
-    def checkpoint(self) -> None:
-        if self._ctx is not None:
-            self._ctx.checkpoint()
-
-    def emit(self, activity_type: str, payload: dict, summary: str | None = None) -> None:
-        if self._ctx is not None:
-            self._ctx.emit(activity_type, payload, summary=summary)
-
-    async def ask_async(self, *args: Any) -> Any:
-        if self._ctx is None:
-            raise WorkflowError("A specialist cannot ask the researcher outside an engine run")
-        return await self._ctx.ask_async(*args)
-
-    @property
-    def asks_used(self) -> int:
-        return 0 if self._ctx is None else self._ctx.asks_used
-
-    @asks_used.setter
-    def asks_used(self, count: int) -> None:
-        if self._ctx is not None:
-            self._ctx.asks_used = count
-
-    def load_agent_state(self, agent: str) -> Any:
-        return None if self._ctx is None else self._ctx.load_agent_state(agent)
-
-    def save_agent_state(self, agent: str, state: dict) -> None:
-        if self._ctx is not None:
-            self._ctx.save_agent_state(agent, state)
-
-    def clear_agent_state(self, agent: str) -> None:
-        if self._ctx is not None:
-            self._ctx.clear_agent_state(agent)
-
-    def _blocking(self, call: Any) -> Any:
-        return asyncio.run(call) if self._ctx is None else self._ctx._blocking(call)
 
 
 def run_specialist(
@@ -781,58 +679,40 @@ def run_specialist(
     closed = asking_closed(store)
     if closed:
         brief["asking"] = _ASKING_CLOSED
-    scope = f"{role}:{store.state.attempt}:{store.state.stage}"
-    # Each invocation has its own allowance; an interrupted one keeps its number until accepted.
-    accepted = sum(
-        1
-        for e in store.events()
-        if e["kind"] == "agent.accepted" and e["data"]["task"].rsplit(":", 1)[0] == scope
-    )
-    task = f"{scope}:{accepted}"
-    prior = [
-        e["data"]
-        for e in store.events()
-        if e["kind"] == "provider.response" and e["data"].get("task") == task
-    ]
-    used_tokens = sum(e["tokens"] or 0 for e in prior)
+    system = prompt(role, pack)
+    # The task key: role, attempt, stage. The host numbers repeats of it within a step run, so a
+    # step rerun after a pause finds each finished specialist again.
+    task = f"{role}:{store.state.attempt}:{store.state.stage}"
 
     cfg.budget.ensure_open()
-    if used_tokens >= cfg.task_max_tokens:
-        # A resumed task that spent its ceiling before the pause makes no new call.
-        if reviewer:
-            return _incomplete(store, task, role, "tokens")
-        raise WorkflowError("LLM token budget exhausted")
-
-    # The task's budget is a child of the stage's; a resumed task starts with its journal tokens
-    # (the stage root already holds them).
-    task_budget = cfg.budget.child(task, cfg.task_max_tokens, used=used_tokens)
     spec = _Specialist(role, store, workspace, required, covered, pack, task)
-    journal = _Journal(spec, cfg, llm, len(prior))
-    try:
-        result = run_agent_blocking(
-            _Host(ctx, llm, cfg.usage, cfg.budget),
-            role,
-            role=journal.usage_role,
-            system=prompt(role, pack),
-            task=brief,
-            tools=spec.tools(),
-            finish=Finish(AgentOutput, lambda output, trace: [], validate=spec.validate),
-            limits=AgentLimits(
-                max_turns=max(cfg.task_max_turns - len(prior), 0),
-                max_tokens=cfg.task_max_tokens,
-                max_result_chars=_NO_RESULT_CAP,
-            ),
-            finish_name="submit",
-            budget=task_budget,
-            observer=journal,
-            ask_user=role in ASKING_ROLES,
-        )
-    except ProviderUnavailable:
-        journal.failed()  # the runner pauses the run; the journal keeps the usage
-        raise
+    spec.recall = cfg.context_clear_over > 0
+    observer = _Observer(spec, cfg)
+    result = run_agent_blocking(
+        agent_host(store, llm, cfg, ctx),
+        role,
+        role=observer.usage_role,
+        system=system,
+        task=brief,
+        tools=spec.tools(),
+        finish=Finish(AgentOutput, lambda output, trace: [], validate=spec.validate),
+        limits=AgentLimits(
+            max_turns=cfg.task_max_turns,
+            max_tokens=cfg.task_max_tokens,
+            max_result_chars=_NO_RESULT_CAP,
+            max_attempts=cfg.task_max_turns,  # provider retries count against the allowance
+        ),
+        finish_name="submit",
+        context=ContextPolicy(clear_over=cfg.context_clear_over or None),
+        observer=observer,
+        ask_user=role in ASKING_ROLES,
+        key=task,
+        llm=llm,
+        call_options={"max_attempts": 2} if reviewer else None,
+        restore=spec.restore,
+    )
     if result.stopped == "error":
-        journal.failed()
-        cause = RuntimeError("; ".join(result.problems))
+        cause = RuntimeError(result.reason)
         if reviewer:
             raise ReviewerError("Reviewer call failed after retry") from cause
         raise WorkflowError("Provider call failed") from cause
@@ -844,7 +724,7 @@ def run_specialist(
             )
         if result.stopped == "turns":
             raise WorkflowError("Specialist turn allowance exhausted without accepted submission")
-        raise WorkflowError("LLM token or turn budget exceeded")
+        raise WorkflowError(f"LLM token or turn budget exceeded: {result.reason}")
     store.event("agent.accepted", {"task": task})
     if closed and submission.needs_input:
         store.event("question.suppressed", {"role": role, "question": submission.question})

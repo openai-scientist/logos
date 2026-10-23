@@ -4,32 +4,26 @@ The science functions read and write ``stage-NN/<file>`` through an :class:`Arti
 step opens a :class:`Workspace`: a temporary directory filled with the files of every earlier
 step (read through ``ctx.read_bytes``, so the engine knows what the step depends on). The
 files the step writes come back to the engine as flat outputs, named ``sNN.<path with __>``,
-when the step finishes. Partial results and the model call log are different: they are saved at
-once (``ctx.write``), so a paused or crashed step finds them again.
+when the step finishes. Partial results are different: they are saved at once (``ctx.write``),
+so a paused or crashed step finds them again.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import tempfile
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 from logos_contract import Finding
-from logos_engine import AgentResult, RunContext, StepError, StepResult, run_agent
+from logos_engine import AgentResult, RunContext, StepError, StepResult, run_agent, run_call
 from logos_engine.store import write_atomic
 
 from logos_hypothesis import names
 from logos_hypothesis.kit import Job, Kit, LazyLiterature, read_job
-from logos_hypothesis.llm.models import (
-    LLMConfigError,
-    LLMError,
-    LLMRateLimited,
-    LLMTimeout,
-)
+from logos_hypothesis.llm.models import LLMConfigError, LLMError
 from logos_hypothesis.pipeline.contracts import CONTRACTS, missing_inputs, validate_stage
 from logos_hypothesis.pipeline.gates import apply_screen_drops, quality_advisories
 from logos_hypothesis.pipeline.models import StageContext, Step
@@ -38,10 +32,8 @@ from logos_hypothesis.steps import upstream
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from logos_hypothesis.timeline import STEP_STAGES, Timeline
 
-logger = logging.getLogger(__name__)
-
 FILES_INDEX = "files.json"  # names of the stage files this step wrote
-SIDE_INDEX = "side.json"  # names of the partial results and call logs saved while it ran
+SIDE_INDEX = "side.json"  # names of the partial results saved while it ran
 PATH_SEP = "__"
 STAGE_COUNT = 9
 
@@ -102,10 +94,6 @@ def read_rows(ctx: RunContext, step: str, stage: int, relpath: str) -> list[dict
 def llm_code(exc: LLMError) -> str:
     if isinstance(exc, LLMConfigError):
         return "LLM_CONFIG"
-    if isinstance(exc, LLMTimeout):
-        return "LLM_TIMEOUT"
-    if isinstance(exc, LLMRateLimited):
-        return "LLM_RATE_LIMITED"
     return "LLM_ERROR"
 
 
@@ -114,7 +102,7 @@ def _sha(data: bytes) -> str:
 
 
 class MirroredArtifacts(ArtifactStore):
-    """An ArtifactStore that also saves partial results and call logs to the step at once."""
+    """An ArtifactStore that also saves partial results to the step at once."""
 
     def __init__(self, run_dir: Path, mirror: Callable[[str, bytes], None]) -> None:
         super().__init__(run_dir)
@@ -125,19 +113,10 @@ class MirroredArtifacts(ArtifactStore):
         path = self._partial_path(stage, attempt, name)
         self._mirror(f"p.{stage}.{attempt}.{name}", path.read_bytes())
 
-    def write_llm_call(self, stage: int, attempt: int, label: str, record: Any) -> str:
-        relpath = super().write_llm_call(stage, attempt, label, record)
-        path = self.run_dir / relpath
-        self._mirror(f"c.{stage}.{attempt}.{path.name}", path.read_bytes())
-        return relpath
-
     def restore_side(self, name: str, data: bytes) -> None:
         kind, stage, attempt, rest = name.split(".", 3)
-        if kind == "p":
-            target = self._partial_path(int(stage), int(attempt), rest)
-        else:
-            target = self.llm_log_dir(int(stage), int(attempt)) / rest
-        write_atomic(target, data)
+        if kind == "p":  # call logs ("c") of earlier versions are not restored
+            write_atomic(self._partial_path(int(stage), int(attempt), rest), data)
 
 
 class Workspace:
@@ -260,10 +239,10 @@ class Workspace:
             self.timeline.progress(int(stage), kind, data)
 
         async def agent(name: str, **kwargs: Any) -> AgentResult[Any]:
-            limits = kwargs.get("limits")
-            if limits is not None:  # the agent's cap, under the stage budget
-                kwargs.setdefault("budget", ctx.budget.child(name, limits.max_tokens))
             return await run_agent(ctx, name, role="stage", **kwargs)
+
+        async def call(name: str, **kwargs: Any) -> AgentResult[Any]:
+            return await run_call(ctx, name, **kwargs)
 
         return StageContext(
             run_id=ctx.run_id,
@@ -285,13 +264,15 @@ class Workspace:
             report=report,
             review_phase=True,
             agent=agent,
+            call=call,
             dataset=job.dataset,
+            case=job.case,
         )
 
     async def run_stage(
         self, stage: Step, fn: StageFn, *, feedback: str = "", reset: bool = True
     ) -> list[str]:
-        """Run one science function: inputs checked, bounded retries, output contract checked.
+        """Run one science function: inputs checked, output contract checked.
 
         A failure ends the step with the stage's error code; nothing is made up in its place.
         """
@@ -302,28 +283,16 @@ class Workspace:
         # Said before the model is called: a stage that shows its result in one piece is not
         # silent until then.
         await sctx.progress("started")
-        settings = self.ctx.settings
-        attempts = 1 + settings.stage_max_retries
-        warnings: list[str] = []
-        for attempt in range(attempts):
-            if reset:
-                self.art.reset_stage(int(stage))
-                self.timeline.reset(int(stage))
-            sctx.try_index = attempt
-            if attempt:
-                await sctx.progress("restart")
-            try:
-                warnings = await fn(sctx)
-                break
-            except StageFailure as exc:
-                self.warn(stage, exc.warnings)
-                raise StepError(exc.code, exc.message) from exc
-            except LLMError as exc:
-                if exc.retryable and attempt + 1 < attempts:
-                    logger.warning("stage %s: transient LLM error, retrying: %s", int(stage), exc)
-                    await self.kit.sleep(settings.stage_retry_delay_sec * (attempt + 1))
-                    continue
-                raise StepError(llm_code(exc), str(exc)) from exc
+        if reset:
+            self.art.reset_stage(int(stage))
+            self.timeline.reset(int(stage))
+        try:
+            warnings = await fn(sctx)
+        except StageFailure as exc:
+            self.warn(stage, exc.warnings)
+            raise StepError(exc.code, exc.message) from exc
+        except LLMError as exc:
+            raise StepError(llm_code(exc), str(exc)) from exc
         self.check(stage, warnings)
         return warnings
 

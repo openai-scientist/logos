@@ -1,7 +1,8 @@
 """OpenAI-compatible chat client with tool calling. Never logs messages or the key."""
 
 import asyncio
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Protocol
 
 import httpx
@@ -13,7 +14,6 @@ from logos_engine import (
     ProviderError,
     Reply,
     TokenBudget,
-    Usage,
     llm_config_from,
 )
 
@@ -35,6 +35,7 @@ class Meter:
 
     budget: TokenBudget
     usage: dict[str, TokenUsage] = field(default_factory=dict)
+    assumed: dict[str, int] = field(default_factory=dict)  # tokens charged at a bound, per role
 
     def add(
         self,
@@ -50,6 +51,12 @@ class Meter:
         current.output_tokens += tokens_out
         current.cached_tokens += max(0, cached_tokens)
         (to or self.budget).charge(tokens_in + tokens_out)
+
+    def assume(self, role: str, tokens: int, bound: str, *, to: TokenBudget | None = None) -> None:
+        """Charge tokens the provider did not report (as the engine does: input tokens) and
+        keep them apart in ``assumed``."""
+        self.add(role, tokens, 0, to=to)
+        self.assumed[role] = self.assumed.get(role, 0) + tokens
 
     @property
     def total(self) -> int:
@@ -71,6 +78,7 @@ class ChatLLM(Protocol):
         tools: list[dict[str, Any]],
         *,
         tool_choice: str | dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> Reply: ...
 
 
@@ -112,35 +120,26 @@ class SharedClientLLM:
     def _scrub(self, text: str) -> str:
         return text.replace(self._key, "***") if self._key else text
 
-    def _attempts_usage(self) -> Usage | None:
-        """Every attempt, failed ones too: unknown usage at ``max_tokens``, a 4xx zero."""
-        attempts = self.client.last_attempts
-        if not attempts:
-            return None
-        return Usage(
-            sum(a["tokens_in"] or 0 for a in attempts),
-            sum(self.max_tokens if a["tokens_out"] is None else a["tokens_out"] for a in attempts),
-        )
-
     async def complete(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         *,
         tool_choice: str | dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> Reply:
         choice = (tool_choice or "auto") if tools else None
-        usage: Usage | None = None
         try:
-            reply = await asyncio.to_thread(
-                self.client.complete, messages, tools, tool_choice=choice, metered=False
+            return await asyncio.to_thread(
+                partial(
+                    self.client.complete,
+                    messages,
+                    tools,
+                    tool_choice=choice,
+                    **{**kwargs, "metered": False},  # the agent loop charges every attempt
+                )
             )
-            usage = self._attempts_usage() or reply.usage
-            return replace(reply, usage=usage)
         except ProviderError as exc:
-            raise LLMError(self._scrub(str(exc))) from exc
-        finally:
-            if usage is None:  # no reply reaches the agent loop, so nobody else charges these
-                charged = self._attempts_usage()
-                if charged is not None:
-                    self.meter.add(self.role, charged.input_tokens, charged.output_tokens)
+            err = LLMError(self._scrub(str(exc)))
+            err.attempts = getattr(exc, "attempts", ())  # type: ignore[attr-defined]
+            raise err from exc

@@ -34,14 +34,20 @@ from logos_experiment_design.contracts import Profile
 from logos_experiment_design.engine import build_spec
 from logos_experiment_design.packs import Pack, load_pack
 
-from logos_eval.cases import Case
+from logos_eval.cases import Case, research_case
 from logos_eval.env import EnvError, RunEnv, load_run_env
-from logos_eval.run import CASE_TIMEOUT_SEC, EVAL_DIR, load_cases, metric_values
-from logos_eval.stats import mean_ci
+from logos_eval.run import (
+    CASE_TIMEOUT_SEC,
+    DOMAINS,
+    EVAL_DIR,
+    STOP_PHASES,
+    load_cases,
+    metric_values,
+)
+from logos_eval.run import summarise as summarise_metrics
 
 RESEARCH_TYPE = "comparative_benchmark"
 TOKEN_CAP = 600_000
-_STOP_PHASES = frozenset({"published", "failed", "cancelled", "paused"})
 
 #: Metric name -> where it sits in a case result (None: the case row itself).
 METRICS = (
@@ -154,7 +160,7 @@ async def _until_gate(h: EngineHarness, run_id: str) -> dict[str, Any]:
     async with asyncio.timeout(CASE_TIMEOUT_SEC):
         while True:
             state = await h.state(run_id)
-            if state["phase"] in _STOP_PHASES or state.get("open_gate"):
+            if state["phase"] in STOP_PHASES or state.get("open_gate"):
                 return state
             await asyncio.sleep(0.5)
 
@@ -179,7 +185,10 @@ async def run_pipeline(
             "light",
             models={"stage": env.stage.as_request(), "review": env.review.as_request()},
             profile=profile.model_dump(),
-            inputs={"artifacts": [ref], "params": {"guidance": [f"Research topic: {case.topic}"]}},
+            inputs={
+                "artifacts": [ref],
+                "params": {"case": research_case(case, DOMAINS[case.area])},
+            },
         )
         state = await _until_gate(h, run_id)
         workspace = h.runs_root / run_id / "workspace" / run_id
@@ -246,14 +255,7 @@ async def run_case(
 
 
 def summarise(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    summary: dict[str, Any] = {}
-    for name, section in METRICS:
-        interval = mean_ci(metric_values(rows, name, section))
-        if interval is not None:
-            summary[name] = {
-                "mean": interval.mean, "ci95": [interval.low, interval.high], "n": interval.n
-            }  # fmt: skip
-    return summary
+    return summarise_metrics(rows, METRICS)
 
 
 def _cell(value: Any, digits: int = 0) -> str:

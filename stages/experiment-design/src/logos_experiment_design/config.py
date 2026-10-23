@@ -21,6 +21,9 @@ class RunConfig(Record):
     max_refinements: int = Field(default=2, ge=0)
     task_max_turns: int = Field(default=12, gt=0)
     task_max_tokens: int = Field(default=120_000, gt=0)
+    # When a specialist's projected prompt passes this many tokens, tool results older than its
+    # last two turns leave the prompt (the agent can recall them by id). 0: never.
+    context_clear_over: int = Field(default=0, ge=0)
 
 
 class ExperimentDesignSettings(BaseModel):
@@ -39,3 +42,6 @@ class ExperimentDesignSettings(BaseModel):
     # error falls back to the survey chain.
     resource_scout: bool = False
     resource_scout_max: int = Field(default=25, gt=0)  # candidates the scout may return
+    context_clear_over: int = Field(
+        default=RunConfig.model_fields["context_clear_over"].default, ge=0
+    )

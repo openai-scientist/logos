@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.search import contains_text
 from management.core.telemetry import CATALOGUE, SAMPLE_EVENT_TYPES, sanitize_attributes
 from management.monitoring.models import (
-    MonitoringAlert,
     MonitoringCaptureGap,
     MonitoringEvent,
     MonitoringWorkerState,
@@ -236,21 +235,6 @@ def aggregate_requests(
     )
 
 
-async def active_alerts_for_service(
-    db: AsyncSession, *, service_id: str, limit: int = 5
-) -> list[MonitoringAlert]:
-    return list(
-        (
-            await db.scalars(
-                select(MonitoringAlert)
-                .where(MonitoringAlert.service_id == service_id, MonitoringAlert.status == "active")
-                .order_by(MonitoringAlert.started_at.desc(), MonitoringAlert.id.desc())
-                .limit(limit)
-            )
-        ).all()
-    )
-
-
 def event_filters(
     *,
     environment: str,
@@ -317,13 +301,6 @@ def event_filters(
             )
         )
     return filters
-
-
-def coverage_filters(start: datetime, end: datetime) -> list[Any]:
-    return [
-        MonitoringCaptureGap.started_at < end,
-        MonitoringCaptureGap.ended_at > start,
-    ]
 
 
 def request_bucket_points(

@@ -8,16 +8,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from logos_contract.case import ResearchCase
 from logos_engine import RunContext, StepError
 
 from logos_hypothesis.dataset_inputs import DatasetContext, read_dataset
 from logos_hypothesis.literature.models import LiteraturePort, Paper, SearchReport
+from logos_hypothesis.literature.providers.http import ProviderError
 from logos_hypothesis.literature.search import build_literature
-from logos_hypothesis.pipeline.models import Sleep
+from logos_hypothesis.pipeline.models import CaseContext, Sleep
 from logos_hypothesis.prompts.loader import PromptLoader, run_domain
 from logos_hypothesis.settings import HypothesisSettings
 
-TOPIC_MIN, TOPIC_MAX, MAX_DOMAINS = 12, 2000, 6
+MAX_DOMAINS = 6
 MAX_GUIDANCE_LINES, MAX_GUIDANCE_CHARS = 20, 500
 INVALID_PARAMS = "INVALID_PARAMS"
 
@@ -50,6 +52,30 @@ class LazyLiterature:
             return SearchReport(skipped=[p.paper_id or p.title for p in seeds])
         return await expand(seeds, per_seed=per_seed)
 
+    async def lookup(self, dois: list[str]) -> SearchReport:
+        if self._inner is None:
+            self._inner = self._build()
+        lookup = getattr(self._inner, "lookup", None)
+        if lookup is None:  # a test double without a DOI lookup
+            return SearchReport(skipped=list(dois))
+        return await lookup(dois)
+
+    async def title_of_doi(self, doi: str) -> str:
+        if self._inner is None:
+            self._inner = self._build()
+        title_of_doi = getattr(self._inner, "title_of_doi", None)
+        if title_of_doi is None:  # a test double without a DOI registry
+            raise ProviderError("doi_registry: not available")
+        return await title_of_doi(doi)
+
+    async def lookup_id(self, provider: str, source_id: str) -> SearchReport:
+        if self._inner is None:
+            self._inner = self._build()
+        lookup_id = getattr(self._inner, "lookup_id", None)
+        if lookup_id is None:  # a test double without an id lookup
+            return SearchReport(skipped=[source_id])
+        return await lookup_id(provider, source_id)
+
     async def follow(self, seed: Paper, edge: str, *, limit: int) -> SearchReport:
         if self._inner is None:
             self._inner = self._build()
@@ -77,6 +103,8 @@ class Job:
     prompts: PromptLoader
     #: The brief and the data card of a dataset run; None for a literature-only run.
     dataset: DatasetContext | None = None
+    #: The settled case beyond the problem: intent, context, references, the charter's reading.
+    case: CaseContext = CaseContext()
 
 
 DATASET_RULE = (
@@ -107,19 +135,24 @@ def _strings(params: dict[str, Any], key: str, limit: int, chars: int | None = N
 
 
 def read_job(ctx: RunContext) -> Job:
-    """Topic, domains and the research-lead lines (guidance, then send-back feedback)."""
+    """Problem, domains and the research-lead lines (case constraints, guidance, send-back
+    feedback), from the run's settled case."""
     params = ctx.params
-    dataset = read_dataset(ctx)
-    # With a dataset the objective of the brief is the topic; params.topic is display only.
-    topic = dataset.brief.objective.text if dataset is not None else params.get("topic")
-    if not isinstance(topic, str) or not TOPIC_MIN <= len(topic.strip()) <= TOPIC_MAX:
-        where = "the objective of the brief" if dataset is not None else "inputs.params.topic"
-        raise _invalid(f"{where} must be {TOPIC_MIN} to {TOPIC_MAX} characters")
-    domains = [d.strip() for d in _strings(params, "domains", MAX_DOMAINS) if d.strip()]
+    try:
+        case = ResearchCase.from_params(params)
+    except ValueError as exc:
+        raise _invalid(str(exc)) from None
+    if case.problem is None:  # a settled case always has one; the type says it may not
+        raise _invalid("inputs.params.case has no problem")
+    dataset = read_dataset(ctx, case)
+    # The problem of the case is the topic, with or without a dataset; the brief supplies the
+    # variables and the data card, not the objective.
+    domains = [d.strip() for d in case.domains if d.strip()][:MAX_DOMAINS]
     if dataset is not None and not domains:
         domains = [d.strip() for d in dataset.brief.domains if d.strip()][:MAX_DOMAINS]
     guidance = _strings(params, "guidance", MAX_GUIDANCE_LINES, MAX_GUIDANCE_CHARS)
-    notes = [DATASET_RULE, *_unmeasured(dataset)] if dataset is not None else []
+    notes = [c.strip() for c in case.constraints]
+    notes += [DATASET_RULE, *_unmeasured(dataset)] if dataset is not None else []
     notes += [f"Research lead: {g.strip()}" for g in guidance if g.strip()]
     notes += [
         f"Feedback from a later stage: {f.note.strip()}"
@@ -128,4 +161,18 @@ def read_job(ctx: RunContext) -> Job:
     ]
     roles = run_domain([*domains, ctx.profile.domain or ""], ctx.settings.prompt_domain)
     prompts = PromptLoader(ctx.settings.prompt_domain, None, roles)
-    return Job(topic.strip(), tuple(domains), tuple(notes), prompts, dataset)
+    charter = case.charter
+    case_context = CaseContext(
+        intent_kind=case.intent.kind.value,
+        intent_text=case.intent.text.strip(),
+        context=case.context.strip(),
+        assumptions=tuple(charter.assumptions) if charter else (),
+        objectives=tuple(charter.objectives) if charter else (),
+        scope_out=tuple(charter.scope_out) if charter else (),
+        success_criteria=tuple(charter.success_criteria) if charter else (),
+        references=tuple(case.references),
+        clarifications=tuple(case.clarifications),
+        amendments=tuple(case.amendments),
+    )
+    topic = case.problem.text.strip()
+    return Job(topic, tuple(domains), tuple(notes), prompts, dataset, case_context)

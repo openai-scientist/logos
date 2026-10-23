@@ -25,14 +25,6 @@ logger = logging.getLogger("management.monitoring")
 WORKER_ACTIVE_STATUSES = ("starting", "ready", "degraded")
 ADVISORY_LOCK_ID = 7_481_026_231
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-RUNTIME_EVENT_TYPES = frozenset(
-    {
-        "research.run.started",
-        "research.run.completed",
-        "research.run.failed",
-        "provider.request.failed",
-    }
-)
 RESOURCE_SAMPLE_SECONDS = 30
 
 
@@ -161,30 +153,6 @@ class MonitoringTelemetry:
             "created_at": now,
         }
         self._enqueue(event)
-
-    def submit_runtime(
-        self,
-        event_type: str,
-        *,
-        request_id: str | None = None,
-        trace_id: str | None = None,
-        project_id: str | None = None,
-        run_id: str | None = None,
-        actor_id: str | None = None,
-        provider_id: str | None = None,
-    ) -> bool:
-        """Queue an allowlisted runtime event; callers cannot provide messages or attributes."""
-        if event_type not in RUNTIME_EVENT_TYPES:
-            return False
-        return self.submit_event(
-            event_type,
-            request_id=request_id,
-            trace_id=trace_id,
-            project_id=project_id,
-            run_id=run_id,
-            actor_id=actor_id,
-            provider_id=provider_id,
-        )
 
     def submit_event(
         self, event_type: str, *, service: str = "platform-api", **fields: Any

@@ -139,7 +139,7 @@ class RunState(Record):
     attempt: int = Field(default=1, ge=1)
     refinements: int = Field(default=0, ge=0)
     jev_calls: int = Field(default=0, ge=0)
-    # An earlier step ended the science early (R1); later steps only hand on.
+    # An earlier step ended the science early (the run ends, incomplete); later steps only hand on.
     stopped: bool = False
     plan_stage: int | None = None
     plan_name: str | None = None

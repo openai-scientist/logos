@@ -106,8 +106,6 @@ class Objection:
     card_id: str | None = None
     #: Place in the critic's critique (names the challenge turn); None for a review challenge.
     response: int | None = None
-    #: Place among the hypotheses added that round, for a challenge made in the review.
-    added_item: int | None = None
     answer: dict[str, Any] | None = None
     review: dict[str, Any] | None = None
     #: ``stands``, ``resolved`` or ``withdrawn`` (the hypothesis was withdrawn).
@@ -687,7 +685,7 @@ async def _reviews(
                 o.review = {"verdict": "stands", "text": _text(rev.get("text"))}
             reviews.append({**o.to_dict(), "item": n})
         challenges_added = []
-        for k, item in enumerate(data.get("added") or [], 1):
+        for item in data.get("added") or []:
             n = int(_number(item["item"]) or 0)
             role, number = added[n - 1]
             entry: dict[str, Any] = {
@@ -699,7 +697,6 @@ async def _reviews(
                 objections[(role, number, critic)] = Objection(
                     role, number, critic, r, entry["severity"], entry["text"],
                     flaw=entry["flaw"], field=entry["field"], card_id=entry["card_id"],
-                    added_item=k,
                 )  # fmt: skip
             challenges_added.append(entry)
         name = f"perspectives/{critic}.r{r}.review.json"

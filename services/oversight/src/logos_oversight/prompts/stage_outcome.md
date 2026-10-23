@@ -3,7 +3,7 @@ Task: a stage is complete. Decide what the run does next.
 Allowed actions are listed in the context. Typical choices:
 - `accept`: the stage's result is the input of the next stage. When a `selection_key` is given (for
   example `hypothesis_ids`), choose which items go forward. This is a portfolio decision. For each
-  candidate weigh: fit with the charter's question and success criteria; falsifiability (a concrete
+  candidate weigh: fit with the researcher's problem and the charter's success criteria; falsifiability (a concrete
   failing observation); feasibility with public data and the remaining budget; information value
   (would either outcome teach us something?); risk spread across the portfolio. Usually choose 1-3.
   Do not choose an item only because the engine ranked it first. Explain each chosen and each

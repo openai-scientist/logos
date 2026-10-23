@@ -1,7 +1,7 @@
 """Obligations: a risk accepted at one stage that a later stage must control.
 
 They live in `research_runs.obligations` (a list of contract `Obligation` dicts). The Platform
-creates them when a stage is accepted over blocking findings or serious Critic points (R4). The
+creates them when a stage is accepted over blocking findings or serious Critic points. The
 Critic sets their status at the stage that owns them, and `build_guidance` tells the engine about
 the open ones.
 """

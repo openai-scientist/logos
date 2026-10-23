@@ -1,0 +1,348 @@
+{
+  "$defs": {
+    "DraftedHypothesis": {
+      "additionalProperties": true,
+      "properties": {
+        "caveats": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StandingObjection"
+          },
+          "title": "Caveats",
+          "type": "array"
+        },
+        "conditions": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conditions"
+        },
+        "contested": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StandingObjection"
+          },
+          "title": "Contested",
+          "type": "array"
+        },
+        "estimand": {
+          "default": "",
+          "title": "Estimand",
+          "type": "string"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "evidence_support": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Support"
+        },
+        "exposure": {
+          "default": "",
+          "title": "Exposure",
+          "type": "string"
+        },
+        "falsify": {
+          "$ref": "#/$defs/Falsifier"
+        },
+        "from": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "From",
+          "type": "array"
+        },
+        "gap": {
+          "title": "Gap",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kept_by_reviewer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kept By Reviewer"
+        },
+        "limitations": {
+          "default": null,
+          "title": "Limitations"
+        },
+        "merge_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Merge Note"
+        },
+        "method": {
+          "default": "",
+          "title": "Method",
+          "type": "string"
+        },
+        "novelty": {
+          "title": "Novelty",
+          "type": "string"
+        },
+        "outcome": {
+          "title": "Outcome",
+          "type": "string"
+        },
+        "prediction": {
+          "title": "Prediction",
+          "type": "string"
+        },
+        "quantities": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Quantities",
+          "type": "array"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "risk": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Risk"
+        },
+        "short": {
+          "title": "Short",
+          "type": "string"
+        },
+        "statement": {
+          "title": "Statement",
+          "type": "string"
+        },
+        "sub_question": {
+          "default": "",
+          "title": "Sub Question",
+          "type": "string"
+        },
+        "tension_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tension Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "statement",
+        "short",
+        "prediction",
+        "outcome",
+        "gap",
+        "novelty",
+        "rationale",
+        "falsify",
+        "evidence_refs"
+      ],
+      "title": "DraftedHypothesis",
+      "type": "object"
+    },
+    "Falsifier": {
+      "additionalProperties": true,
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "unit": {
+          "title": "Unit",
+          "type": "string"
+        },
+        "within": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Within"
+        },
+        "zone": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Zone",
+          "type": "array"
+        }
+      },
+      "required": [
+        "text",
+        "zone",
+        "unit"
+      ],
+      "title": "Falsifier",
+      "type": "object"
+    },
+    "StandingObjection": {
+      "additionalProperties": true,
+      "properties": {
+        "about": {
+          "title": "About",
+          "type": "string"
+        },
+        "by": {
+          "enum": [
+            "strategist",
+            "librarian",
+            "theorist",
+            "methodologist",
+            "skeptic",
+            "pi"
+          ],
+          "title": "By",
+          "type": "string"
+        },
+        "card_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Card Id"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field"
+        },
+        "flaw": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flaw"
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "enum": [
+                "fatal",
+                "caveat"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Severity"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "about",
+        "text"
+      ],
+      "title": "StandingObjection",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:4.0.0:hypothesis.hypothesis.drafted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "hypothesis": {
+      "$ref": "#/$defs/DraftedHypothesis"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "hypothesis"
+  ],
+  "title": "HypothesisDrafted",
+  "type": "object"
+}

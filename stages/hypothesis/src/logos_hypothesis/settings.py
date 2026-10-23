@@ -35,9 +35,8 @@ class HypothesisSettings(BaseModel):
     dataset_block_chars: int = Field(24_000, ge=2_000)
 
     # -- runtime
-    #: Stage-level retries after the LLM retries are exhausted.
-    stage_max_retries: int = Field(2, ge=0)
-    stage_retry_delay_sec: float = Field(30.0, ge=0.0)
+    #: Repair rounds after a model answer fails its contract.
+    repair_rounds: int = Field(2, ge=0)
     #: Parallel LLM calls inside a step.
     concurrency: int = Field(4, ge=1)
 

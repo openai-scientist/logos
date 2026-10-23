@@ -179,3 +179,28 @@ async def test_an_llm_failure_is_an_llm_error():
 
     _, _, _, result, _ = await _run([], llm=Down())
     assert isinstance(result, LLMError) and "HTTP 503" in str(result)
+
+
+async def test_the_same_rejected_answer_three_times_ends_with_the_problem_in_the_message():
+    _, _, _, result, _ = await _run([call("finish", q="z", bad=True)] * 3)
+    assert isinstance(result, AgentLimit) and result.code == "step_limit"
+    assert "decision rejected: it is bad" in str(result)
+
+
+async def test_a_provider_failure_charges_the_failed_attempts_once():
+    attempts = (
+        {"tokens": 7, "usage_bound": "max_tokens", "tokens_in": None, "tokens_out": None},
+        {"tokens": 5, "usage_bound": None, "tokens_in": 3, "tokens_out": 2},
+    )
+
+    class Failing:
+        role, max_tokens = "lead", 4096
+
+        async def complete(self, messages, tools, **kwargs):
+            err = LLMError("HTTP 503")
+            err.attempts = attempts
+            raise err
+
+    _, _, _, result, meter = await _run([], llm=Failing())
+    assert isinstance(result, LLMError) and "HTTP 503" in str(result)
+    assert meter.total == 12 and meter.budget.used == 12

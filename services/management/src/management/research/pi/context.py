@@ -15,15 +15,19 @@ from logos_contract import (
     Obligation,
     OversightSettings,
     PipelineStageView,
+    ResearchProfile,
     Situation,
     paths,
 )
 from sqlalchemy import select
 
+from management.research.case import load as load_case
+from management.research.case import profile_domain
 from management.research.models import PiConsultation, PiNote, RunArtifact, StageRun
 from management.research.pi.authority import run_mode
 from management.research.pi.obligations import load, targeted_at
 from management.research.platform_settings import load_platform_settings
+from management.research.service import case_version_of
 
 NOTEBOOK_LIMIT = 40
 #: The PI may send a stage back to itself this many times per run; more is not offered.
@@ -87,12 +91,13 @@ async def pipeline_view(db, app_state, run) -> list[PipelineStageView]:
         .where(StageRun.research_run_id == run.id, StageRun.iteration == run.iteration)
         .order_by(StageRun.created_at)
     )
-    latest = {row.stage_key: row.status for row in rows}
+    latest = {row.stage_key: row for row in rows}
     return [
         PipelineStageView(
             stage_key=config.stage_key,
             engine=config.engine,
-            status=latest.get(config.stage_key),
+            status=row.status if (row := latest.get(config.stage_key)) else None,
+            case_version=case_version_of(row) if row else None,
             loop_back_to=config.loop_back_to,
         )
         for config in app_state.settings.pipelines[run.pipeline_key]
@@ -214,7 +219,7 @@ async def critique_for(db, stage_run) -> CriticReport | None:
 
 
 async def prior_critique_for(db, run, stage_run) -> CriticReport | None:
-    """R3: the latest applied Critic report of an earlier stage run with the same stage key."""
+    """The latest applied Critic report of an earlier stage run with the same stage key."""
     if stage_run is None:
         return None
     result = await db.scalar(
@@ -243,17 +248,24 @@ def run_obligations(run, kind, stage_run) -> list[Obligation]:
 
 
 def charter_for(run) -> Charter | None:
-    """The charter the PI sees. A skipped charter becomes a stand-in built from the topic: the
-    contract requires a charter on every kind except `charter`. It is not stored on the run."""
-    if run.charter:
-        return Charter.model_validate(run.charter)
-    if run.charter_status != "skipped":
+    """The charter the PI sees. A skipped or not yet written charter becomes a stand-in built from
+    the case: the contract requires a charter on every kind except `charter`. It is not stored on
+    the run."""
+    case = load_case(run)
+    if case.charter:
+        return case.charter
+    if run.charter_status not in ("skipped", "pending"):
         return None
+    # Pending: an explore_dataset run reads its first stage before the chosen question exists.
+    why = (
+        "No charter exists yet: the PI writes it once the dataset stage has chosen the question."
+        if run.charter_status == "pending"
+        else "No charter exists: the PI could not write one. Only the case is known."
+    )
     return Charter(
-        question=run.topic or "Research question not stated",
-        motivation="No charter exists: the PI could not write one. Only the topic is known.",
-        objectives=["Answer the question as the topic states it"],
-        success_criteria=["The stage results answer the question and no review point is serious"],
+        objectives=[case.problem.text if case.problem else case.intent.text],
+        success_criteria=["The stage results answer the problem and no review point is serious"],
+        assumptions=[why],
     )
 
 
@@ -278,6 +290,9 @@ async def build_request(
         budget=BudgetView(limit_tokens=run.token_budget, spent_tokens=run.tokens_used),
         failure=failure,
     )
+    case = load_case(run)
+    if kind != "charter":
+        case = case.model_copy(update={"charter": charter_for(run)})
     return ConsultationRequest(
         contract_version=CONTRACT_VERSION,
         consultation_id=str(consultation_id),
@@ -285,8 +300,8 @@ async def build_request(
         kind=kind,
         interaction_mode=run.interaction_mode or "light",
         authority="decide" if authority == "pi" and kind != "stage_review" else "advise",
-        topic=run.topic or "",
-        charter=charter_for(run) if kind != "charter" else None,
+        case=case,
+        profile=ResearchProfile(domain=profile_domain(case)),
         situation=situation,
         allowed=allowed_actions(
             app_state,

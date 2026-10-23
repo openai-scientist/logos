@@ -16,17 +16,11 @@ class ChatMessage:
     def user(cls, content: str) -> ChatMessage:
         return cls("user", content)
 
-    @classmethod
-    def assistant(cls, content: str) -> ChatMessage:
-        return cls("assistant", content)
-
 
 @dataclass(frozen=True)
 class LLMResponse:
     text: str
     model: str
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
     finish_reason: str = ""
     truncated: bool = False
 
@@ -34,32 +28,17 @@ class LLMResponse:
 class LLMError(Exception):
     """Base class for provider failures."""
 
-    retryable: bool = False
-
 
 class LLMConfigError(LLMError):
     """Missing or invalid LLM configuration (for example absent credentials)."""
 
 
-class LLMTimeout(LLMError):
-    retryable = True
-
-
-class LLMRateLimited(LLMError):
-    retryable = True
-
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
-
-
 class LLMResponseError(LLMError):
     """The provider answered with an error or an unusable payload."""
 
-    def __init__(self, message: str, *, status: int | None = None, retryable: bool = False) -> None:
+    def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
-        self.retryable = retryable
 
 
 @runtime_checkable

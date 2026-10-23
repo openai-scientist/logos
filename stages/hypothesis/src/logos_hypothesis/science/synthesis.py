@@ -12,7 +12,7 @@ from logos_hypothesis.pipeline.contracts import (
     sub_question_ids,
 )
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science.base import compact_json, request_json
+from logos_hypothesis.science.base import case_block, compact_json, request_json
 from logos_hypothesis.storage.artifacts import utc_now
 
 STAGE = 7
@@ -92,7 +92,12 @@ async def run(ctx: StageContext) -> list[str]:
         ),
         cards_json=compact_json(views),
     )
-    source_text = card_source_text(kept_cards)
+    # What a number in the synthesis may rest on: the cards and the researcher's own words (the
+    # topic, the sub-questions, the constraints and the case block of the prompt).
+    source_text = " ".join([
+        card_source_text(kept_cards), ctx.topic, *(q["text"] for q in tree["sub_questions"]),
+        " ".join(ctx.constraints), case_block(ctx),
+    ])  # fmt: skip
     data, soft = await request_json(
         ctx,
         prompt,

@@ -7,6 +7,7 @@ from typing import Any, Literal, Self
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .base import ContractModel, InteractionMode, is_compatible
+from .case import Charter, ResearchCase
 from .events import TokenUsage
 from .review import Finding, ResearchProfile
 from .runs import ArtifactRef, FailureInfo, Gate, ModelConfig
@@ -51,25 +52,12 @@ class PIAction(StrEnum):
     report = "report"
 
 
-class Charter(ContractModel):
-    """`pi.charter/v1`: fixed before results exist, in the spirit of a pre-registration."""
-
-    question: str = Field(min_length=1)
-    motivation: str = ""
-    objectives: list[str] = Field(min_length=1)
-    scope_in: list[str] = Field(default_factory=list)
-    scope_out: list[str] = Field(default_factory=list)
-    success_criteria: list[str] = Field(min_length=1)
-    kill_criteria: list[str] = Field(default_factory=list)
-    constraints: list[str] = Field(default_factory=list)
-    risk_posture: Literal["exploratory", "confirmatory"] = "exploratory"
-    profile: ResearchProfile = Field(default_factory=ResearchProfile)
-
-
 class PipelineStageView(ContractModel):
     stage_key: str
     engine: str
     status: str | None = None
+    #: The research case version the stage's latest run started on; None when it has not run.
+    case_version: int | None = None
     loop_back_to: list[str] = Field(default_factory=list)
 
 
@@ -223,8 +211,8 @@ class ConsultationRequest(ContractModel):
     kind: ConsultationKind
     interaction_mode: InteractionMode
     authority: Authority
-    topic: str
-    charter: Charter | None = None
+    #: The run's research case; the PI's charter is ``case.charter``.
+    case: ResearchCase
     profile: ResearchProfile = Field(default_factory=ResearchProfile)
     situation: Situation
     gate: Gate | None = None
@@ -254,9 +242,13 @@ class ConsultationRequest(ContractModel):
         if self.kind in {ConsultationKind.gate_question, ConsultationKind.gate_review}:
             if self.gate is None:
                 raise ValueError("gate kinds require gate")
-        if self.kind != ConsultationKind.charter and self.charter is None:
+        if self.kind != ConsultationKind.charter and self.case.charter is None:
             raise ValueError("every kind except charter requires the charter")
         return self
+
+    @property
+    def charter(self) -> Charter | None:
+        return self.case.charter
 
     def to_wire(self) -> dict[str, Any]:
         """Reveal credentials only for an outgoing PI HTTP request."""

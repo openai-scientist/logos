@@ -278,11 +278,6 @@ class RunStore:
             result.append({**finding, "finding_id": known[binding]})
         return result
 
-    def set_run_limits(self, limits: dict) -> None:
-        config = self.config()
-        config["run"] = {**(config.get("run") or {}), **limits}
-        _json(self.path / "config.json", config)
-
     def _artifact(self, stage: int, name: str) -> Path:
         if not isinstance(stage, int) or isinstance(stage, bool) or not 1 <= stage <= 7:
             raise WorkflowError("Stage must be an integer from 1 to 7")

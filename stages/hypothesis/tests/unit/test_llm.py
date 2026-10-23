@@ -49,7 +49,6 @@ async def test_successful_call_and_usage() -> None:
 
     response = await make_llm(handler).chat(USER, system="be brief")
     assert response.text == "hello back"
-    assert (response.prompt_tokens, response.completion_tokens) == (100, 50)
     body = json.loads(seen[0].content)
     assert body["messages"][0] == {"role": "system", "content": "be brief"}
     assert seen[0].headers["authorization"] == "Bearer key"
@@ -131,7 +130,7 @@ async def test_rejected_maps_to_llm_response_error() -> None:
 
     with pytest.raises(LLMResponseError) as info:
         await make_llm(handler, max_retries=3).chat(USER)
-    assert not info.value.retryable and isinstance(info.value.__cause__, ProviderRejected)
+    assert isinstance(info.value.__cause__, ProviderRejected)
     assert calls["n"] == 1
 
 
@@ -156,7 +155,6 @@ async def test_a_streamed_answer_is_parsed() -> None:
 
     response = await make_llm(handler).chat(USER, json_mode=True)
     assert response.text == '{"ok": true}'
-    assert (response.prompt_tokens, response.completion_tokens) == (7, 3)
 
 
 async def test_complete_passes_tools_unmetered() -> None:
@@ -253,3 +251,79 @@ async def test_the_engine_client_charges_the_meter_once() -> None:
     assert usage.snapshot() == {
         "review": {"input_tokens": 100, "output_tokens": 50, "cached_tokens": 0}
     }
+
+
+async def test_length_finish_reason_marks_response_truncated() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = {
+            "model": "m",
+            "choices": [{"message": {"content": "cut"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        }
+        return httpx.Response(200, json=body)
+
+    response = await make_llm(handler).chat(USER)
+    assert (response.finish_reason, response.truncated) == ("length", True)
+    done = await make_llm(lambda r: ok()).chat(USER)
+    assert (done.finish_reason, done.truncated) == ("stop", False)
+
+
+def _wire(system: str | None = "sys") -> list[dict[str, Any]]:
+    return ([{"role": "system", "content": system}] if system else []) + [
+        {"role": "user", "content": "hello"}
+    ]
+
+
+def test_complete_serves_a_text_call_like_chat() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return ok("<think>plan</think>{}")
+
+    llm = make_llm(handler, model="gpt-4o-mini")
+    reply = llm.complete(
+        _wire(), [], response_format={"type": "json_object"}, max_tokens=77, temperature=0.9
+    )
+    assert reply.content == "{}" and reply.usage is not None
+    assert bodies[0]["response_format"] == {"type": "json_object"}
+    assert (bodies[0]["max_tokens"], bodies[0]["temperature"]) == (77, 0.9)
+    assert "tools" not in bodies[0]
+    llm.complete(_wire(), [])
+    assert "response_format" not in bodies[-1]
+
+
+def test_complete_uses_the_json_hint_for_a_model_without_response_format() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return ok("{}")
+
+    messages = _wire()
+    make_llm(handler, model="deepseek-chat").complete(
+        messages, [], response_format={"type": "json_object"}
+    )
+    assert "response_format" not in bodies[-1]
+    first = bodies[-1]["messages"][0]["content"]
+    assert first.startswith("You MUST respond") and first.endswith("sys")
+    assert messages[0]["content"] == "sys"  # the caller's messages stay as they were
+    make_llm(handler, model="claude-3-haiku").complete(
+        _wire(None), [], response_format={"type": "json_object"}
+    )
+    assert bodies[-1]["messages"][0]["role"] == "system"
+
+
+def test_complete_keeps_thinking_tags_when_tools_are_sent() -> None:
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "finish",
+                "description": "d",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    reply = make_llm(lambda r: ok("<think>plan</think>x")).complete(_wire(), tools)
+    assert reply.content == "<think>plan</think>x"

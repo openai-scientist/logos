@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import logging
@@ -18,6 +19,7 @@ from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
 from logos_hypothesis.literature.providers.arxiv import BASE_URL as ARXIV_URL
 from logos_hypothesis.literature.providers.arxiv import ArxivProvider
+from logos_hypothesis.literature.providers.doi_registry import DoiRegistry
 from logos_hypothesis.literature.providers.http import ProviderError
 from logos_hypothesis.literature.providers.openalex import BASE_URL as OPENALEX_URL
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
@@ -100,9 +102,11 @@ class MultiSourceSearch:
         cache: FileCache | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         published_before: date | None = None,
+        registry: DoiRegistry | None = None,
     ) -> None:
         if not providers:
             raise ValueError("at least one literature provider is required")
+        self._registry = registry
         self._providers = list(providers)
         self._delay = inter_query_delay
         self._cache = cache
@@ -135,10 +139,9 @@ class MultiSourceSearch:
         report.raw_count = len(collected)
         titled = [p for p in collected if p.title.strip()]
         report.dropped_without_title = len(collected) - len(titled)
-        unique, removed = deduplicate(titled)
+        unique = deduplicate(titled)
         unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         report.papers = unique
-        report.duplicates_removed = removed
         return report
 
     async def _query_provider(
@@ -220,10 +223,61 @@ class MultiSourceSearch:
         report.raw_count = len(collected)
         titled = [p for p in collected if p.title.strip()]
         report.dropped_without_title = len(collected) - len(titled)
-        unique, removed = deduplicate(titled)
+        unique = deduplicate(titled)
         unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         report.papers = unique
-        report.duplicates_removed = removed
+        return report
+
+    async def lookup(self, dois: Sequence[str]) -> SearchReport:
+        """The papers with these DOIs. Each DOI is asked of the providers in order until one has
+        a record. A DOI no provider could give is in ``skipped``; why is in ``per_source`` errors
+        (a 404 is such an error), so the caller can state the gap."""
+        before = self._published_before
+        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
+        finders = [p for p in self._providers if hasattr(p, "lookup")]
+        calls = 0
+        for doi in dois:
+            found: list[Paper] = []
+            for provider in finders:
+                if calls > 0 and self._delay > 0:
+                    await self._sleep(self._delay)
+                calls += 1
+                fetch = _lookup_call(provider, doi)
+                key = f"doi:{doi}"
+                found = await self._guarded(provider.name, key, fetch, 1, 0, before, report)
+                if found:
+                    break
+            if found:
+                report.papers.append(dataclasses.replace(found[0], doi=found[0].doi or doi))
+            else:
+                report.skipped.append(doi)
+        report.raw_count = len(report.papers)
+        return report
+
+    async def title_of_doi(self, doi: str) -> str:
+        """The title of the work with this DOI, from the DOI registry. Raises
+        :class:`ProviderError` when it cannot be had."""
+        if self._registry is None:
+            raise ProviderError("doi_registry: not configured")
+        return await self._registry.title(doi)
+
+    async def lookup_id(self, provider: str, source_id: str) -> SearchReport:
+        """The paper with this id in one provider's own scheme (an OpenAlex work id or a Semantic
+        Scholar paper id). A provider that is not configured, or cannot look ids up, leaves the id
+        in ``skipped``; a failed request is a gap in ``per_source[...].errors``, as in
+        :meth:`lookup`."""
+        before = self._published_before
+        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
+        target = next((p for p in self._providers if p.name == provider), None)
+        if target is None or not hasattr(target, "lookup_id"):
+            report.skipped.append(source_id)
+            return report
+        fetch = _lookup_id_call(target, source_id)
+        found = await self._guarded(provider, f"id:{source_id}", fetch, 1, 0, before, report)
+        report.papers = found[:1]
+        if not found:
+            report.skipped.append(source_id)
+        report.raw_count = len(report.papers)
         return report
 
     async def follow(
@@ -246,9 +300,23 @@ class MultiSourceSearch:
         report.raw_count = len(papers)
         titled = [p for p in papers if p.title.strip()]
         report.dropped_without_title = len(papers) - len(titled)
-        report.papers, report.duplicates_removed = deduplicate(titled)
+        report.papers = deduplicate(titled)
         report.papers.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         return report
+
+
+def _lookup_call(provider: Any, doi: str) -> Callable[[], Awaitable[list[Paper]]]:
+    async def fetch() -> list[Paper]:
+        return await provider.lookup(doi)
+
+    return fetch
+
+
+def _lookup_id_call(provider: Any, source_id: str) -> Callable[[], Awaitable[list[Paper]]]:
+    async def fetch() -> list[Paper]:
+        return await provider.lookup_id(source_id)
+
+    return fetch
 
 
 def _edge_call(
@@ -331,4 +399,10 @@ def build_literature(
         cache=cache,
         sleep=sleep,
         published_before=settings.literature_published_before,
+        registry=DoiRegistry(
+            http,
+            timeout=settings.literature_timeout_sec,
+            max_retries=settings.literature_max_retries,
+            sleep=sleep,
+        ),
     )

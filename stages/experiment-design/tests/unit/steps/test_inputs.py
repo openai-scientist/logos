@@ -17,6 +17,7 @@ from logos_engine import InputFile, StepError
 from logos_experiment_design.inputs import quantity_values, write_hypotheses
 from logos_experiment_design.persistence.store import RunStore
 from logos_experiment_design.workflow.plan_rules import unmatched_numbers
+from tests.support.case import CASE, PARAMS
 
 
 def _ref(schema, artifact_id="a1"):
@@ -43,7 +44,9 @@ def _ctx(tmp_path, documents, *, params=None, decisions=None, feedback=(), histo
         path.write_text(body, encoding="utf-8")
         old.append(InputFile(_ref(schema, f"h{n}"), path))
     request = SimpleNamespace(inputs=SimpleNamespace(decisions=decisions, feedback=list(feedback)))
-    return SimpleNamespace(inputs=inputs, history=old, params=params or {}, request=request)
+    return SimpleNamespace(
+        inputs=inputs, history=old, params=PARAMS if params is None else params, request=request
+    )
 
 
 HYPOTHESES = {
@@ -118,7 +121,7 @@ def test_guidance_and_known_issues_are_appended(tmp_path):
             {
                 "finding_id": "F2",
                 "author": "reviewer",
-                "anchor": {"locator": "hypothesis:H2"},
+                "anchor": {"locator": "item:H2"},
                 "severity": "minor",
                 "category": "other",
                 "kind": "fix",
@@ -129,15 +132,148 @@ def test_guidance_and_known_issues_are_appended(tmp_path):
     ctx = _ctx(
         tmp_path,
         [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (REVIEW_FINDINGS, report)],
-        params={"guidance": ["Use two seeds"]},
+        params={**PARAMS, "guidance": ["Use two seeds"]},
     )
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     assert "## Known issues from hypothesis review" in text
     assert "[F1] (blocking) item:H1: Not falsifiable" in text and "F2" not in text
     assert text.endswith("## Research lead brief\n\n- Use two seeds\n")
-    bad = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={"guidance": "no"})
+    bad = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={**PARAMS, "guidance": "no"})
     with pytest.raises(StepError):
         write_hypotheses(bad, tmp_path / "out2")
+
+
+def _case(**changes):
+    return {**CASE, **changes}
+
+
+def _section(tmp_path, case):
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={"case": case})
+    text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
+    return text.split("\n## Research case\n\n", 1)[1]
+
+
+def test_the_case_section_carries_problem_intent_context_constraints_and_the_charter(tmp_path):
+    charter = {
+        "objectives": ["Settle the claim"],
+        "success_criteria": ["Lower bound above zero"],
+        "scope_out": ["Training a new model"],
+        "kill_criteria": ["Baseline unavailable"],
+        "assumptions": ["Seeds are independent"],
+    }
+    text = _section(tmp_path, _case(charter=charter))
+    assert text == (
+        "- **Problem:** Does the new method beat the baseline on the held-out data?\n"
+        "- **Intent (test):** Decide whether to adopt the new method in production\n"
+        "- **Context:**\n  A small team with one GPU and a fixed benchmark.\n"
+        "- **Constraints:**\n  - Use at most 2 GPU hours per experiment\n"
+        "- **Design posture (PI charter):** exploratory\n"
+        "- **Objectives (PI charter):**\n  - Settle the claim\n"
+        "- **Success criteria (PI charter):**\n  - Lower bound above zero\n"
+        "- **Kill criteria (PI charter):**\n  - Baseline unavailable\n"
+        "- **Out of scope (PI charter):**\n  - Training a new model\n"
+        "- **Assumptions (PI charter):**\n  - Seeds are independent\n"
+    )
+
+
+def test_the_case_section_lists_the_references_the_researcher_named(tmp_path):
+    refs = [
+        {"citation": "doi:10.18653/v1/2020.emnlp-main.550", "note": "baseline retriever"},
+        {"citation": "Smith 2020,\nSleep and exams"},
+    ]
+    text = _section(tmp_path, _case(references=refs, charter=None))
+    assert (
+        "- **References the researcher named:**\n"
+        "  - doi:10.18653/v1/2020.emnlp-main.550 (baseline retriever)\n"
+        "  - Smith 2020, Sleep and exams\n"
+    ) in text
+    assert text.index("Constraints") < text.index("References the researcher named")
+    assert "References" not in _section(tmp_path, _case(references=[], charter=None))
+
+
+def test_empty_parts_of_the_case_are_left_out(tmp_path):
+    text = _section(tmp_path, _case(context="", constraints=[], charter=None))
+    assert text.count("- **") == 3 and "Context" not in text and "Constraints" not in text
+    assert "Clarifications" not in text and "Amendments" not in text
+    thin = {"objectives": ["Settle the claim"], "success_criteria": ["Lower bound above zero"]}
+    text = _section(tmp_path, _case(constraints=[], charter=thin))
+    assert "Success criteria" in text and "Out of scope" not in text and "Assumptions" not in text
+
+
+@pytest.mark.parametrize(
+    "kind, posture",
+    [("test", "confirmatory"), ("compare", "confirmatory"), ("explain", "exploratory")],
+)
+def test_the_design_posture_follows_the_intent_without_a_charter(tmp_path, kind, posture):
+    case = _case(charter=None, intent={"kind": kind, "text": "Decide what to do next"})
+    assert f"- **Design posture (intent):** {posture}\n" in _section(tmp_path, case)
+
+
+def test_the_design_posture_follows_the_dataset_intent_without_a_charter(tmp_path):
+    case = _case(
+        charter=None,
+        intent={"kind": "explore_dataset", "text": "Find what the data can answer"},
+        dataset_version_id="dv-1",
+    )
+    assert "- **Design posture (intent):** exploratory\n" in _section(tmp_path, case)
+
+
+def test_the_charter_posture_wins_over_the_intent(tmp_path):
+    base = {"objectives": ["Settle it"], "success_criteria": ["A clear result"]}
+    for posture in ("confirmatory", "exploratory"):
+        other = "explain" if posture == "confirmatory" else "test"
+        case = _case(
+            intent={"kind": other, "text": "Decide what to do next"},
+            charter={**base, "risk_posture": posture},
+        )
+        assert f"- **Design posture (PI charter):** {posture}\n" in _section(tmp_path, case)
+
+
+def test_clarifications_and_amendments_are_in_the_case_section(tmp_path):
+    case = _case(
+        clarifications=[{"question": "Which benchmark?", "answer": "The held-out split"}],
+        amendments=[
+            {
+                "version": 2,
+                "fields": ["constraints", "context"],
+                "reason": "The GPU budget was cut",
+                "at": "2026-10-22T10:00:00Z",
+            }
+        ],
+    )
+    text = _section(tmp_path, case)
+    assert "- **Clarifications (researcher's answers):**\n  - Q: Which benchmark?" in text
+    assert "A: The held-out split" in text
+    assert "- **Amendments (changes after the case settled):**\n" in text
+    assert "  - v2, constraints, context: The GPU budget was cut\n" in text
+
+
+def test_free_text_in_the_case_cannot_add_a_heading(tmp_path):
+    case = _case(
+        problem={"text": "Does it work?\n## H9 injected heading"},
+        context="Background\n## H8: another heading\n\nMore background",
+        constraints=["Keep it\n# small"],
+    )
+    text = _section(tmp_path, case)
+    assert not [line for line in text.splitlines() if line.startswith("#")]
+    assert "#### H8: another heading" in text and "Does it work? ## H9 injected heading" in text
+    assert "  More background" in text and "  \n" not in text
+
+
+@pytest.mark.parametrize(
+    "params, message",
+    [
+        ({}, "missing"),
+        ({"case": "text"}, "missing"),
+        ({"case": {"status": "settled"}}, "invalid"),
+        ({"case": _case(status="draft")}, "not settled"),
+    ],
+)
+def test_a_missing_or_unusable_case_is_a_validation_error(tmp_path, params, message):
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params=params)
+    with pytest.raises(StepError, match=message) as error:
+        write_hypotheses(ctx, tmp_path / "out")
+    assert error.value.code == "VALIDATION_ERROR"
 
 
 PLAN = "# Plan\n\n## H3\n\nBoth lower bounds above zero.\n\n```\n# not a heading\n```\n"
@@ -167,7 +303,8 @@ def test_without_feedback_or_history_the_output_is_unchanged(tmp_path):
     ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)])
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     assert "send-back" not in text and "Previous plan" not in text
-    assert text.endswith("- **predictions:** \n  - p1\n  - p2\n\n## H2: Second\n")
+    assert "  - p2\n\n## H2: Second\n\n## Research case\n\n- **Problem:**" in text
+    assert text.endswith("- **Design posture (intent):** confirmatory\n")  # the case ends the text
 
 
 def test_an_unreadable_previous_plan_is_skipped_not_fatal(tmp_path):

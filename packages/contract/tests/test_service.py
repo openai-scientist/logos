@@ -40,7 +40,6 @@ def test_capabilities_providers_and_profile_support():
     assert caps.providers == ["openai_compatible"]
     from logos_contract import ResearchProfile
 
-    assert caps.supports(ResearchProfile(domain="unknown"))
     assert not caps.exact_support(ResearchProfile(domain="unknown"))
     assert caps.exact_support(ResearchProfile(domain="ml"))
 

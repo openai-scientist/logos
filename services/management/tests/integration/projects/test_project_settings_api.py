@@ -3,7 +3,6 @@ from sqlalchemy import select
 
 from management.audit.models import AuditEvent
 from management.identity.bootstrap_admin import bootstrap_admin
-from management.projects.settings_service import effective_invite_ttl_hours
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
@@ -167,11 +166,6 @@ async def test_settings_start_at_the_web_app_defaults_and_save_by_section(
         assert reread["sections"]["runs"] == FRONTEND_DEFAULTS["runs"]
 
         async with harness.factory() as db:
-            from uuid import UUID
-
-            assert await effective_invite_ttl_hours(
-                db, UUID(project["id"]), harness.settings
-            ) == min(14 * 24, harness.settings.project_invite_ttl_hours)
             events = (
                 await db.scalars(
                     select(AuditEvent)

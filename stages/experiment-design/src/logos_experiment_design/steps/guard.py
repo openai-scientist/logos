@@ -1,4 +1,4 @@
-"""Run a step body in the run's workspace; a workflow error ends the science early (R1)."""
+"""Run a step body in the run's workspace; a workflow error ends the run early."""
 
 from collections.abc import Callable
 

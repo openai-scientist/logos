@@ -79,6 +79,7 @@ def run_resources(
     now: Callable[[], datetime] = datetime.now,
     scout_ctx: RunContext | None = None,
     scout_max: int = 25,
+    ctx: RunContext | None = None,
 ) -> ResourcesDoc:
     """``scout_ctx`` set: the resource scout surveys; the survey chain runs when it cannot."""
     brief = store.read(2, "research_brief.md")
@@ -115,9 +116,12 @@ def run_resources(
     if scouted is not None:
         candidates, gaps = scouted
     else:
-        candidates, gaps = survey(store, llm, cfg, pack, hf, brief, hypotheses, researcher), []
+        candidates, gaps = (
+            survey(store, llm, cfg, pack, hf, brief, hypotheses, researcher, ctx=ctx),
+            [],
+        )
     announce("surveyed", "surveyor", candidates)
-    chosen = select(store, llm, cfg, pack, candidates, brief, comments, hypotheses)
+    chosen = select(store, llm, cfg, pack, candidates, brief, comments, hypotheses, ctx=ctx)
     announce("selected", "selector", chosen)
     fetched = [acquire(resource, hf, now, github, zenodo, pypi) for resource in chosen]
     announce("acquired", "acquirer", fetched)

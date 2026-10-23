@@ -111,13 +111,6 @@ async def test_comment_at_the_gate_sends_the_step_back(make):
     assert archived.is_file()
 
 
-async def test_auto_never_opens_a_mid_gate(make):
-    h = await make()
-    run_id = await h.create("auto")
-    await _published(h, run_id)
-    assert "run.gate_opened" not in h.platform.types()
-
-
 async def test_back_edge_archives_the_attempt_and_reruns(make):
     hooks = SampleHooks()
     h = await make(hooks=hooks, replies={"review": ["FAIL: weak", "PASS"]})

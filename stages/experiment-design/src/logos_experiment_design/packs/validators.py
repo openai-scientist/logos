@@ -88,8 +88,8 @@ def split_overlap(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[
             no_test.append(name)
     if no_test:
         # A missing test split is a question, not leakage: BEIR-style hub datasets keep their
-        # relevance judgments in a separate repo (live run 3, 2026-10-20), and a revision
-        # cannot add a split to a card. One finding for all of them (live run 9 had six).
+        # relevance judgments in a separate repo (seen in a real run), and a revision
+        # cannot add a split to a card. One finding for all of them (a real run had six).
         findings.append(
             _finding(
                 "split",

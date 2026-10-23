@@ -49,10 +49,6 @@ def contrast_from(request: CalculationRequest) -> Contrast | list[str]:
     )
 
 
-def design_effect(cluster_size: float, icc: float) -> float:
-    return 1 + (cluster_size - 1) * icc
-
-
 def normalize(
     q: Quantity, expected: Literal["proportion", "outcome"], outcome_unit: str
 ) -> float | str:

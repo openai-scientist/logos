@@ -1,5 +1,7 @@
 """Calculator activation must preserve legacy CLI behavior and supplied-source guards."""
 
+import json
+
 import pytest
 
 from logos_experiment_design.agents.tools import run_specialist
@@ -36,11 +38,10 @@ def test_disabled_calculator_returns_no_computation():
 def invoke(store, payload, pack=None):
     provider = ToolProvider([("calculate", payload), ("submit", {"markdown": "Checked."})])
     run_specialist("design", store, provider, RunConfig(), {}, [], pack=pack)
-    return [
-        event["data"]["result"]
-        for event in store.events()
-        if event["kind"] == "tool.result" and event["data"]["tool"] == "calculate"
-    ][0]
+    (log,) = (store.path / "agent-logs").glob("agent-*.log.jsonl")
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    (call,) = [r for r in records if r["op"] == "tool" and r["tool"] == "calculate"]
+    return json.loads(call["content"])  # what the model was shown
 
 
 def test_no_pack_keeps_legacy_calculator_enabled(tmp_path):

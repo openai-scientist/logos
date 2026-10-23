@@ -12,9 +12,9 @@ class ReviewUnreadable(Exception):
 
 
 def hypothesis_id(locator: str) -> str | None:
-    """The item id of an `item:<id>[/field]` locator; the older `hypothesis:` form is read too."""
+    """The item id of an `item:<id>[/field]` locator."""
     kind, _, rest = locator.partition(":")
-    if kind not in ("item", "hypothesis") or not rest:
+    if kind != "item" or not rest:
         return None
     return rest.split("/", 1)[0]
 

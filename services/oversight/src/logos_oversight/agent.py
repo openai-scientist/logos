@@ -1,6 +1,6 @@
 """The PI and its Critic run on the engine's one agent loop, ``logos_engine.run_agent``.
 
-This module adapts the oversight service to it: a host object in place of the engine's
+This module adapts the oversight service to it: the engine's ``StandaloneHost`` in place of its
 ``RunContext``, tools that report errors as observations, a journal that fills the consultation
 trace, and the mapping of the loop's result to the errors the consultation reports.
 """
@@ -15,7 +15,7 @@ from logos_engine import (
     BudgetExhausted,
     Finish,
     StageCapReached,
-    TokenBudget,
+    StandaloneHost,
     Tool,
     ToolCall,
     run_agent,
@@ -82,44 +82,6 @@ def pi_tool(
     )
 
 
-class _Usage:
-    """``run_agent`` charges ``add(engine_role, ...)``; the consultation meters by its own role."""
-
-    def __init__(self, meter: Meter, role: str):
-        self._meter, self._role = meter, role
-
-    def add(
-        self,
-        _engine_role: str,
-        tokens_in: int,
-        tokens_out: int,
-        cached_tokens: int = 0,
-        *,
-        to: TokenBudget | None = None,
-    ) -> None:
-        self._meter.add(self._role, tokens_in, tokens_out, cached_tokens, to=to)
-
-
-class _Host:
-    """What ``run_agent`` uses of the engine's RunContext, for a service outside an engine."""
-
-    engine_key = "oversight"
-
-    def __init__(self, llm: ChatLLM, meter: Meter):
-        self._llm = BudgetGuard(llm, meter.budget)  # a call after the job budget ends is refused
-        self.budget = meter.budget
-        self.usage = _Usage(meter, llm.role)
-
-    def llm_tools(self, role: str) -> Any:
-        return self._llm
-
-    def checkpoint(self) -> None:
-        return None
-
-    def emit(self, activity_type: str, payload: dict[str, Any], summary: str | None = None) -> None:
-        return None
-
-
 class _Journal(AgentObserver):
     """Writes the consultation trace and the observation text the agent sees."""
 
@@ -142,6 +104,21 @@ class _Journal(AgentObserver):
             if "problems" in result:  # the finish check rejected the answer
                 return "error: " + "; ".join(result["problems"])
         return result if isinstance(result, str) else None
+
+    def after_reply(self, turn: int, reply: Any, llm: Any) -> None:
+        self._assumed(getattr(reply, "attempts", ()))
+
+    def after_call_error(self, turn: int, exc: BaseException) -> None:
+        self._assumed(getattr(exc, "attempts", ()))
+
+    def _assumed(self, attempts: Any) -> None:
+        """A call charged at a bound (the provider reported no usage) is a trace step."""
+        bounded = [a for a in attempts or () if a.get("usage_bound") is not None]
+        if bounded:
+            tokens = sum(int(a.get("tokens") or 0) for a in bounded)
+            how = ", ".join(sorted({str(a["usage_bound"]) for a in bounded}))
+            summary = f"{tokens} tokens charged at a bound ({how}): no usage was reported"
+            self.trace.append(TraceStep(actor=self.actor, tool="usage_assumed", summary=summary))
 
     def after_tool(
         self, turn: int, call: ToolCall, args: dict[str, Any], result: Any, ok: bool
@@ -176,10 +153,16 @@ async def run_consultation_agent(
     """Run one agent to its accepted answer. The agent's budget is a child of the job budget
     (``meter.budget``) capped at ``token_cap``. Raises ``AgentLimit`` (step_limit, token_limit) or
     ``LLMError``; the caller turns them into a failed consultation."""
-    budget = meter.budget.child(actor, token_cap)
+    host = StandaloneHost(
+        BudgetGuard(llm, meter.budget),  # a call after the job budget ends is refused
+        budget=meter.budget,
+        usage=meter,
+        usage_role=llm.role,
+        engine_key="oversight",
+    )
     try:
         result = await run_agent(
-            _Host(llm, meter),  # type: ignore[arg-type] # the parts of RunContext run_agent uses
+            host,
             actor,
             role="stage",
             system=system,
@@ -190,7 +173,6 @@ async def run_consultation_agent(
                 max_turns=max_steps, max_tokens=token_cap, max_result_chars=OBSERVATION_LIMIT
             ),
             finish_name=finish_name,
-            budget=budget,
             observer=_Journal(actor, trace, tools, finish_name, finish_summary),
         )
     except (BudgetExhausted, StageCapReached) as exc:  # the job budget ended before a call
@@ -200,14 +182,17 @@ async def run_consultation_agent(
             return result.output
         case "tokens":
             raise AgentLimit(
-                "token_limit", f"{actor} used up its token budget ({budget.limit} tokens)"
+                "token_limit", f"{actor} used up its token budget ({token_cap} tokens)"
             )
         case "error":
             raise LLMError("; ".join(result.problems))
-        case _:
+        case "turns":
             raise AgentLimit(
-                "step_limit", f"{actor} did not call {finish_name} within {max_steps} steps"
+                "step_limit",
+                f"{actor} did not call {finish_name} within {max_steps} steps: {result.reason}",
             )
+        case _:  # rejected, no_progress
+            raise AgentLimit("step_limit", f"{actor} stopped: {result.reason}")
 
 
 __all__ = [

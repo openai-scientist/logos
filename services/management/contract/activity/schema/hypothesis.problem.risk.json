@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "ScopeRisk": {
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "sq_id": {
+          "title": "Sq Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sq_id",
+        "text",
+        "level"
+      ],
+      "title": "ScopeRisk",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:4.0.0:hypothesis.problem.risk",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "risk": {
+      "$ref": "#/$defs/ScopeRisk"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "risk"
+  ],
+  "title": "RiskAdded",
+  "type": "object"
+}
