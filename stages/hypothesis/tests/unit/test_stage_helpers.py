@@ -1047,8 +1047,8 @@ async def test_collect_with_every_search_rate_limited_is_an_outage(tmp_path) -> 
 
 
 def test_a_dataset_run_screens_by_survey_concepts_and_hyphen_parts() -> None:
-    """Audit of live6: "developer-status" matched no paper and papers on the survey itself were
-    dropped for sharing one word with the question."""
+    """A real run showed that "developer-status" matched no paper and papers on the survey itself
+    were dropped for sharing one word with the question."""
     keywords = screen.topic_keywords("time across developer-status groups", ("software",))
     assert {"developer", "status"} <= set(keywords)
     assert not any(q.endswith("benchmark") for q in expand_queries([], "a b c d", ("survey",)))

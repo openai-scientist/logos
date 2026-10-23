@@ -110,37 +110,6 @@ async def test_queue_overflow_is_recorded_as_a_capture_gap(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_runtime_events_accept_only_safe_allowlisted_types(tmp_path) -> None:
-    async with open_harness(tmp_path) as harness:
-        writer = MonitoringTelemetry(harness.factory, environment="test", heartbeat_seconds=60)
-        assert writer.submit_runtime(
-            "provider.request.failed", provider_id="provider-a", trace_id="trace"
-        )
-        assert writer.submit_runtime(
-            "research.run.completed",
-            project_id="project-id",
-            run_id="run-id",
-            actor_id="actor-id",
-        )
-        assert not writer.submit_runtime("custom.message", project_id="prompt contents")
-        await writer.start()
-        await asyncio.sleep(0.35)
-        await writer.close()
-        async with harness.factory() as db:
-            events = list((await db.scalars(select(MonitoringEvent))).all())
-        assert {event.event_type for event in events} == {
-            "provider.request.failed",
-            "research.run.completed",
-        }
-        provider_event = next(
-            event for event in events if event.event_type == "provider.request.failed"
-        )
-        assert provider_event.message == "provider request failed"
-        assert provider_event.provider_id == "provider-a"
-        assert provider_event.attributes == {}
-
-
-@pytest.mark.asyncio
 async def test_startup_closes_stale_worker_interval(tmp_path) -> None:
     async with open_harness(tmp_path) as harness:
         now = datetime.now(UTC)

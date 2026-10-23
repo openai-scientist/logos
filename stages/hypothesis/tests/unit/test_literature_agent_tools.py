@@ -24,7 +24,7 @@ from tests.unit.test_literature_expand import openalex_handler, search_for, seed
 
 
 def with_ids(papers: list[Paper]) -> list[Paper]:
-    return deduplicate(papers)[0]
+    return deduplicate(papers)
 
 
 def numbered(count: int, *, abstract: str = "Sleep and exams of students. " * 80) -> list[Paper]:

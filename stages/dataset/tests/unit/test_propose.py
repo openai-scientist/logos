@@ -194,7 +194,7 @@ def _with_concepts(card, concepts):
 
 
 def test_plain_text_is_one_pass_and_keeps_names_whose_concept_is_shared(card):
-    """Audit of live6: a second pass rewrote "JobSat bracket" inside an inserted concept, and two
+    """A second pass once rewrote "JobSat bracket" inside an inserted concept, and two
     variables with one concept became "job satisfaction and job satisfaction"."""
     names = [v.name for v in card.variables][:3]
     a, b, c = names

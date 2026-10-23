@@ -10,7 +10,7 @@ def test_defaults_are_the_deployed_values() -> None:
     s = HypothesisSettings()
     assert (s.min_relevance, s.min_quality, s.min_topic_score) == (0.7, 0.5, 5.0)
     assert (s.max_shortlist, s.min_hypotheses, s.max_hypotheses, s.debate_rounds) == (20, 3, 6, 1)
-    assert (s.stage_max_retries, s.stage_retry_delay_sec, s.concurrency) == (2, 30.0, 4)
+    assert (s.repair_rounds, s.concurrency) == (2, 4)
     assert s.literature_sources == ["openalex", "semantic_scholar", "arxiv"]
     assert s.literature_cache is True
     # the agents are off until a bench says otherwise

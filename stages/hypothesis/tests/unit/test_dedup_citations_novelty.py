@@ -40,8 +40,7 @@ def test_each_merged_record_keeps_what_its_source_said() -> None:
         mk("Sparse attention", "openalex", "W9", doi="10.1/s", citation_count=40),
         mk("Sparse attention", "openalex", "W9", doi="10.1/s", citation_count=40),  # same record
     ]
-    (paper,), removed = deduplicate(papers)
-    assert removed == 2
+    (paper,) = deduplicate(papers)
     kept, other = paper.source_records  # the record whose metadata was kept comes first
     assert (kept.provider, kept.citations, kept.has_doi) == ("openalex", 40, True)
     assert (other.provider, other.citations, other.has_doi) == ("arxiv", 0, False)
@@ -73,9 +72,9 @@ def test_dedup_by_doi_arxiv_and_title_merges_provenance() -> None:
         mk("same title", "arxiv", "x"),
         mk("Unique one", "arxiv", "u"),
     ]
-    unique, removed = deduplicate(papers)
+    unique = deduplicate(papers)
 
-    assert removed == 3 and len(unique) == 4
+    assert len(unique) == 4
     first = next(p for p in unique if p.doi)
     assert first.abstract == "Long abstract"  # gap filled from the other record
     assert {r.provider for r in first.source_records} == {"openalex", "semantic_scholar"}
@@ -87,8 +86,8 @@ def test_ids_are_stable_and_derived_from_identity() -> None:
     assert make_paper_id("", "2301.00001v2", "t") == make_paper_id("", "2301.00001", "u")
     assert make_paper_id("", "", "A Title") == make_paper_id("", "", "a  title!")
     assert make_paper_id("10.1/a", "", "t").startswith("p-")
-    one, _ = deduplicate([mk("Same", "a", "1", doi="10.1/z")])
-    two, _ = deduplicate([mk("Same", "b", "2", doi="10.1/z"), mk("Zed", "b", "3")])
+    one = deduplicate([mk("Same", "a", "1", doi="10.1/z")])
+    two = deduplicate([mk("Same", "b", "2", doi="10.1/z"), mk("Zed", "b", "3")])
     assert one[0].paper_id == two[0].paper_id
 
 
@@ -105,7 +104,7 @@ def test_cite_keys_are_unique() -> None:
         )
         for i in range(3)
     ]
-    unique, _ = deduplicate(papers)
+    unique = deduplicate(papers)
     keys = [p.cite_key for p in unique]
     assert len(set(keys)) == 3 and keys[0] == "smith2024transformer"
 
@@ -131,7 +130,7 @@ def test_bibtex_entries() -> None:
 
 
 def test_paper_roundtrip_through_dict_keeps_provenance_and_key() -> None:
-    original = deduplicate([mk("Roundtrip paper", "openalex", "W7", doi="10.1/r", year=2020)])[0][0]
+    original = deduplicate([mk("Roundtrip paper", "openalex", "W7", doi="10.1/r", year=2020)])[0]
     restored = Paper.from_dict(original.to_dict())
     assert restored == original and restored.cite_key == original.cite_key
 
@@ -278,7 +277,7 @@ def test_dedup_and_the_candidates_check_agree_on_a_hyphenated_title() -> None:
         mk("Clean code", "openalex", "W3"),
         mk("Cléan-code", "arxiv", "A4"),
     ]
-    unique, removed = deduplicate(papers)
-    assert (len(unique), removed) == (2, 2)
+    unique = deduplicate(papers)
+    assert len(unique) == 2
     rows = [p.to_dict() for p in unique]
     assert check_candidates(rows).errors == []

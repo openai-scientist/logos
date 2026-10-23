@@ -81,7 +81,8 @@ from logos_hypothesis.workspace import (
 ENGINE_KEY = names.ENGINE_KEY
 GATE_SHORTLIST, GATE_HYPOTHESES = "shortlist", "hypotheses"
 
-#: Passes through each back edge (R1: an exhausted edge continues with the current result).
+#: Passes through each back edge (an exhausted edge continues with the current
+#: result; the run ends, incomplete).
 #: The review revises at most ``review_policy.max_auto_revisions`` (default 2) times.
 MAX_REVISIONS = 2
 MAX_RESEARCHER_ROUNDS = 3

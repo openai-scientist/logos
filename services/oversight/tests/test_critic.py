@@ -303,7 +303,7 @@ def test_the_critic_prompt_raises_a_stage_that_ran_on_an_earlier_case_version():
     [
         ("item:H1/falsification", True),
         ("item:H9", False),
-        ("hypothesis:H1/falsification", True),  # the older form is still read
+        ("hypothesis:H1/falsification", False),  # not an item locator
         ("section:hypotheses", True),
         ("section:No Such Heading", False),
         ("section:a", False),  # a substring of the text, not a heading

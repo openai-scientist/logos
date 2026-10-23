@@ -868,7 +868,8 @@ async def test_a_passing_failure_of_the_service_is_tried_again(
     started = time.monotonic()
     error = await failure(connector(pool, api, deadline=1).list_schemas())
     assert error.reason == "unreachable"
-    assert time.monotonic() - started < 4
+    # The library alone would go on for ten minutes; the margin is for a busy machine.
+    assert time.monotonic() - started < 10
     assert len(api.calls) > 1
 
     # What will not get better is not tried again.

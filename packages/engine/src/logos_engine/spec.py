@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 OutputValue = bytes | str | dict[str, Any] | list[Any]
 KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 OUTPUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-# R2: auto never opens a mid-stage gate; light opens at most two.
+# Auto never opens a mid-stage gate; light opens at most two.
 GATE_MODES = frozenset({InteractionMode.light})
 MAX_LIGHT_GATES = 2
 # Schemas the contract owns and the Platform reads; any engine may output them.
@@ -103,7 +103,7 @@ class EngineSpec:
     # output file name -> schema id. Every published or draft artifact is declared here.
     output_schemas: Mapping[str, str]
     edges: Mapping[str, Sequence[str]] = field(default_factory=dict)
-    # (from_step, to_step) of every back edge -> the most passes through it (R1).
+    # (from_step, to_step) of every back edge -> the most passes through it.
     max_loops: Mapping[tuple[str, str], int] = field(default_factory=dict)
     gates: Sequence[GateSpec] = ()
     input_schemas: Sequence[str] = ()

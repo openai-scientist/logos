@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -205,7 +204,6 @@ def test_user_override_file(tmp_path: Path) -> None:
     loader = PromptLoader("ml", override)
     rendered = loader.render("topic_evaluation", **STAGE_VARIABLES["topic_evaluation"])
     assert rendered.system == "custom system" and "CUSTOM RULES" in rendered.user
-    assert loader.snapshot()["override_file"] == str(override)
 
 
 def test_bad_override_files_are_rejected(tmp_path: Path) -> None:
@@ -219,14 +217,6 @@ def test_bad_override_files_are_rejected(tmp_path: Path) -> None:
         PromptLoader("ml", bad_field)
     with pytest.raises(PromptError, match="cannot read"):
         PromptLoader("ml", tmp_path / "missing.yaml")
-
-
-def test_snapshot_is_stable_and_changes_with_content(tmp_path: Path) -> None:
-    first = PromptLoader("ml").snapshot()
-    assert first == PromptLoader("ml").snapshot()
-    assert re.fullmatch(r"[0-9a-f]{64}", first["content_sha256"])
-    assert PromptLoader("hep").snapshot()["content_sha256"] != first["content_sha256"]
-    assert "topic_init" in first["prompts"] and "json_rules" in first["blocks"]
 
 
 def test_unknown_block_is_reported(tmp_path: Path) -> None:
@@ -266,7 +256,7 @@ def test_a_prompt_temperature_outside_zero_to_one_is_rejected(tmp_path: Path) ->
 
 
 def test_hypothesis_schema_fixes_the_estimand_orientation() -> None:
-    schema = PromptLoader("ml").snapshot()["blocks"]["hypothesis_schema"]
+    schema = PromptLoader("ml")._blocks["hypothesis_schema"]
     assert "exposure condition minus comparator condition" in schema
     assert "'retrieval reduces error rate' is '< 0'" in schema
 

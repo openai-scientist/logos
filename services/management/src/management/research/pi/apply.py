@@ -97,7 +97,7 @@ async def is_current(db, run, consultation, stage_run) -> bool:
 
 
 async def _blocking_scope(db, app_state, stage_run) -> tuple[str | None, dict[str, set[str]]]:
-    """B12: (reason the whole artifact is blocked or None, blocking finding ids per hypothesis id).
+    """Return (reason the whole artifact is blocked or None, blocking ids per hypothesis id).
 
     Unreadable review fails closed: the whole artifact is blocked.
     """
@@ -126,7 +126,7 @@ async def _blocking_scope(db, app_state, stage_run) -> tuple[str | None, dict[st
 
 
 def _risk_stated(handoff, hypothesis_id, finding_ids) -> bool:
-    """B19: a handoff line names the hypothesis as a whole word and one of its blocking findings."""
+    """A handoff line names the hypothesis as a whole word and one of its blocking findings."""
 
     def token(value):
         # Ids like "F1-1" are real: a hyphen or word character next to the id is another id.
@@ -645,7 +645,7 @@ async def _apply_critic_report(db, app_state, run, consultation, stage_run, resu
 
 def _close_open_questions(db, run, consultation, result: ConsultationResult) -> ConsultationResult:
     """Keep a charter's `open_questions` only where the researcher can still answer them: light
-    mode, first round (spec §19.1 rule 8). In auto the PI asks nothing: each question becomes an
+    mode, first round. In auto the PI asks nothing: each question becomes an
     assumption ("Unasked: ..."). In the second round the charter is final: its questions are
     dropped. A run event records the questions in both cases."""
     decision = result.decision

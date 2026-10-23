@@ -45,6 +45,7 @@ FINDINGS_PASSED = {
             "severity": "minor",
             "issue": "Vague",
             "author": "reviewer",
+            "kind": "fix",
         }
     ],
 }
@@ -57,6 +58,7 @@ FINDINGS_BLOCKED = FINDINGS_PASSED | {
             "severity": "blocking",
             "issue": "Leakage",
             "author": "reviewer",
+            "kind": "fix",
         }
     ],
 }

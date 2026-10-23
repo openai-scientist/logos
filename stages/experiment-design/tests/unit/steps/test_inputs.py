@@ -121,7 +121,7 @@ def test_guidance_and_known_issues_are_appended(tmp_path):
             {
                 "finding_id": "F2",
                 "author": "reviewer",
-                "anchor": {"locator": "hypothesis:H2"},
+                "anchor": {"locator": "item:H2"},
                 "severity": "minor",
                 "category": "other",
                 "kind": "fix",

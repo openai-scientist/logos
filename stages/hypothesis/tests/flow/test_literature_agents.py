@@ -37,7 +37,7 @@ def found_paper(n: int) -> Paper:
 
 
 def pid(paper: Paper) -> str:
-    return deduplicate([paper])[0][0].paper_id
+    return deduplicate([paper])[0].paper_id
 
 
 def step_count(messages: list[dict[str, Any]]) -> int:

@@ -106,9 +106,9 @@ def _head(card: DataCard, brief: DatasetBrief, case: ResearchCase | None = None)
 
 
 def _short(text: str) -> str:
-    """At most ``MAX_LABEL`` characters, cut at a word. Audit of live6: a cut at 160 characters
-    dropped "If your answer is '0', please leave blank", which gives WorkExp's missing values
-    their meaning."""
+    """At most ``MAX_LABEL`` characters, cut at a word. A real run showed a cut at 160
+    characters dropped "If your answer is '0', please leave blank", which gives
+    WorkExp's missing values their meaning."""
     text = " ".join(text.split())
     if len(text) <= MAX_LABEL:
         return text

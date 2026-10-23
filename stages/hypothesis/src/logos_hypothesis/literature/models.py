@@ -61,7 +61,7 @@ def normalise_arxiv_id(arxiv_id: str) -> str:
 
 def normalise_title(title: str) -> str:
     folded = unicodedata.normalize("NFKD", title.lower()).encode("ascii", "ignore").decode()
-    # A hyphen is a word break: "clean-code" and "clean code" are one title (audit of live6).
+    # A hyphen is a word break: "clean-code" and "clean code" are one title (a real run showed it).
     folded = re.sub(r"-", " ", folded)
     folded = re.sub(r"[^a-z0-9\s]", "", folded)
     return re.sub(r"\s+", " ", folded).strip()
@@ -276,7 +276,6 @@ class SearchReport:
 
     papers: list[Paper] = field(default_factory=list)
     raw_count: int = 0
-    duplicates_removed: int = 0
     per_source: dict[str, SourceStats] = field(default_factory=dict)
     per_query: dict[str, dict[str, int]] = field(default_factory=dict)
     dropped_without_title: int = 0

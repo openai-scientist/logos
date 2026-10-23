@@ -96,15 +96,6 @@ async def test_a_literature_run_has_no_dataset_text(make):
     assert all("variables" not in x for x in primary(h)[1]["hypotheses"])
 
 
-@pytest.mark.parametrize("which", ["brief", "card"])
-async def test_one_input_without_the_other_fails_the_run(make, which):
-    h = await make()
-    only = {which: True, ("card" if which == "brief" else "brief"): False}
-    run_id = await h.create("auto", inputs=_inputs(h, DatasetFiles.make(), **only))
-    state = await h.wait_phase(run_id, "failed", timeout=60)
-    assert state["failure"]["code"] == "INVALID_PARAMS"
-
-
 async def test_a_brief_for_another_card_fails_the_run(make):
     h = await make()
     files = DatasetFiles.make()

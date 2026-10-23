@@ -13,20 +13,20 @@ class Rule(NamedTuple):
 
 
 DESCRIBE = (
-    Rule("Use only the variable names given in the card.", "describe.check_item: unknown name"),
-    Rule("description: at most 300 characters.", "describe.check_item: description length"),
-    Rule("concept: at most 60 characters.", "describe.check_item: concept length"),
+    Rule("Use only the variable names given in the card.", "describe.field_errors: unknown name"),
+    Rule("description: at most 300 characters.", "describe.field_errors: description length"),
+    Rule("concept: at most 60 characters.", "describe.field_errors: concept length"),
     Rule("label: only for a variable that has no label.", "describe.apply_model: keeps a label"),
     Rule(
         "Propose measure ordinal only for a text variable that is nominal, single, "
         "and has no many_levels flag.",
-        "describe.check_item: measure case",
+        "describe.field_errors: measure case",
     ),
     Rule(
         "order must list every listed non-missing value exactly once",
         "describe.check_order: permutation",
     ),
-    Rule("role: input, target or none.", "describe.check_item: role value"),
+    Rule("role: input, target or none.", "describe.field_errors: role value"),
     Rule("Do not change a field listed in locked", "describe.apply_model: skips locked fields"),
     Rule("open_questions: at most 3 entries.", "describe.new_questions: truncates"),
     Rule(

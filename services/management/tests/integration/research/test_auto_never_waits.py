@@ -39,7 +39,7 @@ async def _kinds(env, kind, stage_key="hypothesis"):
     return [c for c in await env.consultations() if c.kind == kind and c.stage_run_id in stage_ids]
 
 
-# --- W1, W11: a failure belongs to the PI, with a bounded rerun ----------------------------
+# --- a failure belongs to the PI, with a bounded rerun ----------------------------
 
 
 async def test_auto_failure_is_decided_by_the_pi_and_the_stage_restarts(tmp_path):
@@ -113,7 +113,7 @@ async def test_auto_failure_that_the_pi_answers_with_stop_is_rerun_by_the_fallba
         assert len(env.fakes["hypothesis"].requests) == 2
 
 
-# --- W2-W5: an auto escalation or apply error takes the fallback, light hands over -----------
+# --- an auto escalation or apply error takes the fallback, light hands over -----------
 
 
 async def test_auto_apply_error_takes_the_fallback_and_the_stage_goes_on(tmp_path, monkeypatch):
@@ -151,7 +151,7 @@ async def test_auto_fallback_that_fails_too_hands_over(tmp_path, monkeypatch):
         assert (await env.consultation(outcome)).status == "awaiting_researcher"
 
 
-# --- W7: the PI call fails -----------------------------------------------------------------
+# --- the PI call fails -----------------------------------------------------------------
 
 
 async def test_auto_pi_failing_on_the_outcome_is_retried_then_the_fallback_accepts(
@@ -220,7 +220,7 @@ async def test_light_pi_failing_on_the_outcome_waits_for_the_researcher(tmp_path
         assert await env.rows(StageDecision, StageDecision.action == "accept") == []
 
 
-# --- W8: a consultation stuck in sent -------------------------------------------------------
+# --- a consultation stuck in sent -------------------------------------------------------
 
 
 async def _age(env, request, minutes):
@@ -253,7 +253,7 @@ async def test_light_sweep_leaves_a_charter_stuck_in_sent_to_the_researcher(tmp_
         assert (await env.consultation(request)).status == "sent"
 
 
-# --- W9: the engine was unreachable when the stage started ----------------------------------
+# --- the engine was unreachable when the stage started ----------------------------------
 
 
 @pytest.mark.parametrize("mode", ["auto", "light"])
@@ -282,7 +282,7 @@ async def test_sweep_starts_a_stage_the_engine_could_not_be_reached_for(tmp_path
         assert len(fake.requests) == 1
 
 
-# --- W10: the resume after an engine restart did not reach the engine ------------------------
+# --- the resume after an engine restart did not reach the engine ------------------------
 
 
 @pytest.mark.parametrize("mode", ["auto", "light"])

@@ -58,9 +58,6 @@ class Capabilities(ContractModel):
             raise ValueError("integrations and optional_integrations must not overlap")
         return self
 
-    def supports(self, profile: ResearchProfile) -> bool:
-        return True
-
     def exact_support(self, profile: ResearchProfile) -> bool:
         return profile in self.profiles
 

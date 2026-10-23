@@ -167,7 +167,7 @@ async def expand(
     known: set[str] = set()
     for row in candidates:
         known.update(_keys(Paper.from_dict(row)))
-    unique, _ = deduplicate(found)
+    unique = deduplicate(found)
     fresh = [p for p in unique if not known.intersection(_keys(p))]
     fresh.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
     meta["new_unique"] = len(fresh)

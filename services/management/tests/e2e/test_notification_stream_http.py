@@ -23,6 +23,9 @@ async def test_sse_over_http_and_server_shutdown_release_live_connections(harnes
             log_level="critical",
             loop="asyncio",
             ws="none",
+            # The app's background workers would share the harness's single in-memory SQLite
+            # connection with the requests and break their savepoints; this test needs only HTTP.
+            lifespan="off",
             timeout_graceful_shutdown=1,
         )
     )

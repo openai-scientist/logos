@@ -44,7 +44,7 @@ CHARTER_RETRY_DELAY = timedelta(seconds=30)
 
 
 def pi_active(app_state, run) -> bool:
-    """PI is configured and the run has a charter flow. Older runs keep the old behavior."""
+    """PI is configured and the run has a charter flow (`charter_status` is not `none`)."""
     return app_state.settings.pi_service is not None and run.charter_status != "none"
 
 

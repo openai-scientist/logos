@@ -286,7 +286,7 @@ async def test_a_run_without_data_formulator_records_the_gap_and_goes_on(
 
 
 async def test_rewrite_is_offered_only_while_a_pass_is_left(harness, llm):
-    """Audit of live6: a third "None of these" went forward with Q1 and dropped the note."""
+    """A third "None of these" once went forward with the default and dropped the note."""
     run_id, _ = await start(harness, "light")
     gate = await next_gate(harness, run_id)
     await harness.answer(run_id, gate["gate_id"])

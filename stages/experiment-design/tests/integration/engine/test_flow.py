@@ -167,7 +167,7 @@ async def test_comment_at_the_plan_gate_revises_and_reopens_it(make):
 
 
 async def test_a_change_request_the_runner_declines_keeps_the_reviewed_plan(make):
-    """Audit of live6: a declined change request rewound the workspace, published the S3 draft."""
+    """A declined change request once rewound the workspace and published the stage-3 draft."""
     h = await make(max_refinements=0)  # verify->critique allows exactly one researcher change
     run_id = await create(h, "light")
     first = await _next_gate(h, run_id)

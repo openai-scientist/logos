@@ -1,4 +1,4 @@
-"""Who decides at each decision point (spec section 5). Pure functions, no I/O."""
+"""Who decides at each decision point. Pure functions, no I/O."""
 
 from typing import Literal
 

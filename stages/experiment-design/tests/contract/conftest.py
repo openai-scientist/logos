@@ -1,10 +1,8 @@
 import json
 from pathlib import Path
 
-# The contract documents live in management; this folder only reads them.
-CONTRACT_DOCS = (
-    Path(__file__).resolve().parents[4] / "services" / "management" / "docs" / "contract"
-)
+# The exported contract lives in management; this folder only reads it.
+CONTRACT_DOCS = Path(__file__).resolve().parents[4] / "services" / "management" / "contract"
 
 
 def load_json(path: Path):

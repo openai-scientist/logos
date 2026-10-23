@@ -136,10 +136,9 @@ class MultiSourceSearch:
         report.raw_count = len(collected)
         titled = [p for p in collected if p.title.strip()]
         report.dropped_without_title = len(collected) - len(titled)
-        unique, removed = deduplicate(titled)
+        unique = deduplicate(titled)
         unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         report.papers = unique
-        report.duplicates_removed = removed
         return report
 
     async def _query_provider(
@@ -221,10 +220,9 @@ class MultiSourceSearch:
         report.raw_count = len(collected)
         titled = [p for p in collected if p.title.strip()]
         report.dropped_without_title = len(collected) - len(titled)
-        unique, removed = deduplicate(titled)
+        unique = deduplicate(titled)
         unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         report.papers = unique
-        report.duplicates_removed = removed
         return report
 
     async def lookup(self, dois: Sequence[str]) -> SearchReport:
@@ -292,7 +290,7 @@ class MultiSourceSearch:
         report.raw_count = len(papers)
         titled = [p for p in papers if p.title.strip()]
         report.dropped_without_title = len(papers) - len(titled)
-        report.papers, report.duplicates_removed = deduplicate(titled)
+        report.papers = deduplicate(titled)
         report.papers.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
         return report
 

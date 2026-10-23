@@ -201,7 +201,7 @@ def settled_mask(column: pd.Series, v: Any, valid: pd.Series) -> pd.Series:
     researcher made missing is not. Live8: WorkExp's blanks were settled as 0 years, yet the
     brief still counted them as missing."""
     text = column.astype("string").str.strip()
-    # A file writes an empty cell as "" or a token such as "NA" (live9: SO survey, WorkExp).
+    # A file writes an empty cell as "" or a token such as "NA" (seen in the SO survey, WorkExp).
     blank = column.isna() | text.eq("").fillna(False) | text.isin(MISSING_TOKENS).fillna(False)
     if v.blank_means is not None:
         valid = valid | blank

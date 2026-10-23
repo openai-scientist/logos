@@ -47,7 +47,7 @@ EVAL_DIR = Path(__file__).resolve().parents[2]
 STEPS = ("search", "screen", "verify")
 PROMPT_DOMAIN = {"ml": "ml", "se": "se"}
 DOMAINS = {"ml": ["machine learning"], "se": ["software engineering"]}
-_STOP_PHASES = frozenset({"published", "failed", "cancelled", "paused"})
+STOP_PHASES = frozenset({"published", "failed", "cancelled", "paused"})
 NOVELTY_QUERY_WORDS = 6
 NOVELTY_PAPERS = 15
 CASE_TIMEOUT_SEC = 3600.0
@@ -165,7 +165,7 @@ async def _until_stop(h: EngineHarness, run_id: str, last_step: str) -> dict[str
     async with asyncio.timeout(CASE_TIMEOUT_SEC):
         while True:
             state = await h.state(run_id)
-            if state["phase"] in _STOP_PHASES:
+            if state["phase"] in STOP_PHASES:
                 return state
             if last_step == "screen" and state.get("open_gate"):
                 return state
@@ -413,9 +413,11 @@ def metric_values(rows: Sequence[dict[str, Any]], name: str, section: str | None
     return out
 
 
-def summarise(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def summarise(
+    rows: Sequence[dict[str, Any]], metrics: Sequence[tuple[str, str | None]] = METRICS
+) -> dict[str, Any]:
     summary: dict[str, Any] = {}
-    for name, section in METRICS:
+    for name, section in metrics:
         interval = mean_ci(metric_values(rows, name, section))
         if interval is not None:
             summary[name] = {

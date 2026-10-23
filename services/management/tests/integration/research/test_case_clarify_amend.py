@@ -1,5 +1,5 @@
-"""The research case with the AI PI: the PI reads the chosen question (spec §19.1 rule 4), one
-clarification round (rule 8), amendments of a settled case (rule 5), and the state the run shows
+"""The research case with the AI PI: the PI reads the chosen question, one
+clarification round, amendments of a settled case, and the state the run shows
 (case gaps, quality, the case version of each stage run)."""
 
 from datetime import timedelta

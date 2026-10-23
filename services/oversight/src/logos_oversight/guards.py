@@ -25,7 +25,13 @@ from logos_contract.case import ITEM_MAX, MAX_OPEN_QUESTIONS
 from pydantic import ValidationError
 
 from logos_oversight.request_rules import allowed_for
-from logos_oversight.workspace import _HEADING, ArtifactError, Workspace
+from logos_oversight.workspace import (
+    _HEADING,
+    ArtifactError,
+    Workspace,
+    is_fix,
+    locator_item_id,
+)
 
 MAX_POINTS = 8
 CHARTER_LISTS = (
@@ -224,7 +230,7 @@ def _normalized(text: str) -> str:
 
 
 def _check_open_questions(req: ConsultationRequest, raw: Any) -> None:
-    """G-ask: only light mode asks, at most MAX_OPEN_QUESTIONS, never one already answered."""
+    """Ask guard: only light mode asks, at most MAX_OPEN_QUESTIONS, never one already answered."""
     if not raw:
         return
     if not isinstance(raw, list):
@@ -257,7 +263,7 @@ def _token(value: str):
 
 
 def _check_critic_response(req: ConsultationRequest, given: list[CriticResponse]) -> None:
-    """G-critic: the PI answers every serious point of the Critic's report."""
+    """Critic guard: the PI answers every serious point of the Critic's report."""
     if req.kind != "stage_outcome" or req.critique is None:
         return
     answered = {r.point_id for r in given if r.reason.strip()}
@@ -276,7 +282,7 @@ def _check_critic_response(req: ConsultationRequest, given: list[CriticResponse]
 async def _check_actionable(
     req: ConsultationRequest, ws: Workspace, action: str, given: list[CriticResponse]
 ) -> None:
-    """G-actionable (R8): send_back, rerun or stop need a problem that revising can fix."""
+    """Actionable guard: send_back, rerun or stop need a problem that revising can fix."""
     if req.kind != "stage_outcome" or action not in ("send_back", "rerun", "stop"):
         return
     points = req.critique.points if req.critique else []
@@ -296,8 +302,7 @@ async def _check_actionable(
         findings = await ws.review_findings(req.situation.stage_key)
     except ArtifactError:
         return  # nothing can be verified; the agent already saw the read error
-    # An engine finding without a kind is a fix (older engines).
-    if any(f.get("severity") == "blocking" and (f.get("kind") or "fix") == "fix" for f in findings):
+    if any(f.get("severity") == "blocking" and is_fix(f) for f in findings):
         return
     raise GuardError(
         "the open problems cannot be fixed by revising this stage; accept (a subset if needed) "
@@ -342,7 +347,7 @@ def _directives(req: ConsultationRequest) -> list[str]:
 
 
 def _check_directives(req: ConsultationRequest, given: list[DirectiveApplied]) -> None:
-    """G-directive: every researcher directive is cited with how the decision follows it."""
+    """Directive guard: every researcher directive is cited with how the decision follows it."""
     if req.kind not in ("charter", "stage_outcome"):
         return
     cited = {d.entry_id for d in given if d.how.strip()}
@@ -357,7 +362,7 @@ def _check_directives(req: ConsultationRequest, given: list[DirectiveApplied]) -
 async def _check_subset(
     req: ConsultationRequest, ws: Workspace, action: str, options: list[ConsideredOption]
 ) -> None:
-    """G-subset: when part of the stage is sound, rejecting all of it must be argued."""
+    """Subset guard: when part of the stage is sound, rejecting all of it must be argued."""
     accept = allowed_for(req, "accept")
     if req.kind != "stage_outcome" or action == "accept" or not (accept and accept.selection_key):
         return
@@ -375,7 +380,7 @@ async def _check_subset(
 
 
 def _check_close(req: ConsultationRequest, note: str) -> None:
-    """G-close: the report names every obligation that is not controlled and every amendment."""
+    """Close guard: the report names every obligation that is not controlled and every amendment."""
     if missing := [
         o.obligation_id
         for o in req.obligations
@@ -437,8 +442,8 @@ async def _check_locator(
     kind, _, value = locator.partition(":")
     value = value.strip()
     try:
-        if kind in ("item", "hypothesis") and value:  # "hypothesis" is the older form
-            ok = value.split("/", 1)[0] in await ws.current_ids(stage)
+        if item_id := locator_item_id(locator):
+            ok = item_id in await ws.current_ids(stage)
         elif kind == "section" and len(wanted := value.lstrip("#").strip().lower()) >= 3:
             text = await ws.primary_text(stage) or ""
             # Sections are Markdown headings, or keys of a JSON artifact.

@@ -338,7 +338,7 @@ def check_merge(
     each source's claim, and a reason for every cleared candidate left out.
 
     Only ``from`` naming known candidates is hard (traceability). The rest is soft: on the last
-    attempt it is accepted and recorded, and it never ends the run (R1, live run 10)."""
+    attempt it is accepted and recorded, and it never ends the run."""
     f = Findings()
     items = data.get("hypotheses") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -639,7 +639,7 @@ async def generate(ctx: StageContext) -> list[str]:
         drop_redundant_not_used(data, candidates)
         f = check_hypotheses(data, valid_gaps, valid_refs, valid_tensions, ctx.dataset)
         # An invented number is repaired in the repair rounds; if the last attempt still has one,
-        # it passes as a warning and the review raises a blocking finding (R1: no crashed run).
+        # it passes as a warning and the review raises a blocking finding (no crashed run).
         # That finding is the record, so the number is not listed again as "left unresolved".
         items = data.get("hypotheses") if isinstance(data, dict) else None
         for hid, bad in (
@@ -1189,7 +1189,7 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         result["error"] = exc.message
     except LLMError as exc:
         # A provider outage (503, timeout, rate limit) after the client's retries leaves the
-        # review incomplete, not the run failed (R1; live run 4). A config error still raises.
+        # review incomplete, not the run failed. A config error still raises.
         if isinstance(exc, LLMConfigError):
             raise
         result["error"] = f"review model unavailable: {exc}"

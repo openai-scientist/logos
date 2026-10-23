@@ -317,7 +317,7 @@ async def test_per_source_errors_are_recorded_and_other_sources_still_answer() -
     report = await search.search(["q1", "q2"], limit=5)
 
     assert [p.title for p in report.papers] == ["Sleep and exams"]
-    assert report.raw_count == 2 and report.duplicates_removed == 1
+    assert report.raw_count == 2 and len(report.papers) == 1
     assert report.per_source["openalex"].papers == 2
     assert len(report.per_source["semantic_scholar"].errors) == 2
     assert report.per_query["q1"] == {"openalex": 1, "semantic_scholar": 0}

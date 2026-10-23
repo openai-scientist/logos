@@ -72,11 +72,6 @@ class StepError(Exception):
         self.code = code
 
 
-class CredentialsMissing(StepError):
-    def __init__(self) -> None:
-        super().__init__("CREDENTIALS_REQUIRED", "the run has no model keys in memory")
-
-
 class RunControl:
     """Pause and cancel requests. Thread-safe: steps in worker threads read it."""
 
@@ -726,7 +721,7 @@ class RunContext:
         self._blocking(self.publish_revision(round, before_id, after_id, diff, response))
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
-        """Record a question the run does not wait for (R3) and return the default."""
+        """Record a question the run does not wait for and return the default."""
         if options and default not in options:
             raise ValueError("default must be one of the options")
         item = Assumption(
@@ -896,9 +891,6 @@ class RunContext:
         except (OSError, ValueError):
             return None
         return state if isinstance(state, dict) else None
-
-    def clear_agent_state(self, agent: str) -> None:
-        self._agent_state_path(agent).unlink(missing_ok=True)
 
     def checkpoint(self) -> None:
         """Call between slow units of work: raises when the run is paused or cancelled."""

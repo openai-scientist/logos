@@ -79,7 +79,7 @@ async def run(ctx: StageContext) -> list[str]:
     queries_doc = ctx.artifacts.read_json(3, "queries.json")
     year_min = int(queries_doc.get("year_min") or 0)
     planned = [q["text"] for q in queries_doc["queries"]]
-    # Audit of live6: in a dataset run the "benchmark" form drew only benchmark papers (19, none
+    # In a dataset run the "benchmark" form drew only benchmark papers (19, none
     # kept); a survey question has no benchmark.
     extra = expand_queries(
         planned,
@@ -130,7 +130,7 @@ async def run(ctx: StageContext) -> list[str]:
         papers.extend(added)
         raw += len(added)
 
-    unique, _ = deduplicate(papers)
+    unique = deduplicate(papers)
     unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
     reference_resolve.attach_paper_ids(unique, reference_records)
     duplicates = raw - dropped - len(unique)

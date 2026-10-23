@@ -48,7 +48,7 @@ SCREEN_RULES = [
 
 def topic_keywords(topic: str, domains: tuple[str, ...]) -> list[str]:
     keywords = extract_keywords(topic)
-    # Audit of live6: "developer-status" matched none of 341 papers; its parts do.
+    # A real run showed that "developer-status" matched none of 341 papers; its parts do.
     for word in list(keywords):
         for part in word.split("-") if "-" in word else ():
             if len(part) >= 3 and part not in keywords:
@@ -453,7 +453,7 @@ async def run(ctx: StageContext) -> list[str]:
     ]
     originals = candidates
     settings = ctx.settings
-    # A dataset run also matches the survey and the question's concepts: live6 dropped the
+    # A dataset run also matches the survey and the question's concepts: a real run dropped the
     # papers on this very survey because they shared one word with the question.
     terms = scope_terms(ctx.dataset.card, ctx.dataset.brief) if ctx.dataset is not None else ""
     keywords = topic_keywords(f"{ctx.topic} {terms}", ctx.domains)

@@ -122,10 +122,8 @@ class FixtureLiterature:
                 collected.append(dataclasses.replace(paper))
                 report.per_source["openalex"].papers += 1
             report.per_source["openalex"].requests += 1
-        unique, removed = deduplicate(collected)
-        report.papers = unique
+        report.papers = deduplicate(collected)
         report.raw_count = len(collected)
-        report.duplicates_removed = removed
         return report
 
     async def lookup(self, dois: list[str]) -> SearchReport:
@@ -163,8 +161,6 @@ class FixtureLiterature:
         self.followed.append((seed.paper_id, edge))
         report = SearchReport(per_source={"openalex": SourceStats(requests=1)})
         found = self.links.get(seed.paper_id, {}).get(edge, [])[:limit]
-        report.papers, report.duplicates_removed = deduplicate(
-            [dataclasses.replace(p) for p in found]
-        )
+        report.papers = deduplicate([dataclasses.replace(p) for p in found])
         report.raw_count = len(found)
         return report

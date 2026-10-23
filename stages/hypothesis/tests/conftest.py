@@ -67,8 +67,7 @@ def run_settings(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
     """The ``settings`` the Platform sends with a run: fast retries, a private literature cache."""
     return {
         "literature_inter_query_delay_sec": 0,
-        "stage_max_retries": 1,
-        "stage_retry_delay_sec": 0,
+        "repair_rounds": 1,
         "concurrency": 3,
         "literature_cache_dir": str(tmp_path / "cache"),
         **overrides,

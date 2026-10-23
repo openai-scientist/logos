@@ -52,12 +52,10 @@ def test_a_brief_for_another_card_is_refused(tmp_path: Path) -> None:
 
 
 def test_an_invalid_card_is_refused(tmp_path: Path) -> None:
-    files = DatasetFiles.make()
     broken = json.dumps({**card_dict(), "n_columns": 99}).encode()
     brief = json.dumps(brief_dict(broken)).encode()
     with pytest.raises(StepError, match="not valid"):
         read_dataset(run_with(tmp_path, DatasetFiles(broken, brief)))
-    assert files  # the valid pair is unaffected
 
 
 def test_the_block_shows_allowed_variables_only(tmp_path: Path) -> None:

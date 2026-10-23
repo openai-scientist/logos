@@ -1,6 +1,6 @@
 """The run's research case: build it, change it while it is a draft, settle it, hand it to stages.
 
-The case lives in `research_runs.research_case` (spec §19). A settled case never changes.
+The case lives in `research_runs.research_case`. A settled case never changes.
 Every function here replaces the stored dict instead of editing it in place, so SQLAlchemy sees
 the change.
 """
@@ -163,7 +163,7 @@ REDONE_REASON = (
 
 def restate_problem(run, problem: Problem) -> Amendment | None:
     """A settled case whose dataset stage was redone takes the new brief's problem as a
-    disclosed amendment (spec §19.1 rule 5); None when the problem did not change."""
+    disclosed amendment; None when the problem did not change."""
     case = load(run)
     if case.problem == problem:
         return None
@@ -179,7 +179,7 @@ def restate_problem(run, problem: Problem) -> Amendment | None:
     return amendment
 
 
-#: Intents a confirmatory posture fits (spec §19.1 rule 9).
+#: Intents a confirmatory posture fits.
 CONFIRMATORY_INTENTS = (IntentKind.test, IntentKind.compare)
 
 
@@ -254,7 +254,7 @@ def _invalid(message: str) -> APIError:
 
 
 def amend(run, changes: dict, reason: str) -> Amendment:
-    """Change a settled case in one new version and record the amendment (spec §19.1 rule 5).
+    """Change a settled case in one new version and record the amendment.
 
     `changes` sets researcher fields (`problem` is the text; `intent` is `{kind, text}`) and
     charter fields, by name. The whole new case is validated; nothing is stored when it is not

@@ -8,9 +8,7 @@ data) and `settings-system.tsx` (runs, spending). Keep the lists here in step wi
 `notifications` is a Platform section with no web app form yet.
 """
 
-import re
 from datetime import datetime
-from decimal import Decimal
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -30,18 +28,6 @@ Tags = Annotated[list[Annotated[str, Field(min_length=1, max_length=120)]], Fiel
 def _unique(values: list[Any]) -> list[Any]:
     """Drop repeats, keeping the first one, as the web app's tag inputs do."""
     return list(dict.fromkeys(values))
-
-
-def _decimal_text(value: str, *, maximum: Decimal | None = None) -> str:
-    """A positive amount typed as text, as the web app's number fields keep it."""
-    if not re.fullmatch(r"\d+(\.\d+)?", value):
-        raise ValueError("Enter a number such as 5 or 12.5")
-    amount = Decimal(value)
-    if amount <= 0:
-        raise ValueError("Enter an amount above 0")
-    if maximum is not None and amount > maximum:
-        raise ValueError(f"Enter an amount up to {maximum}")
-    return value
 
 
 class _Section(BaseModel):

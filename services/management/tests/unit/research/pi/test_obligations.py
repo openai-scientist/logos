@@ -237,7 +237,6 @@ async def test_open_blocking_findings_become_obligations_for_selected_and_whole_
         ("F1", "item:H1", "blocking"),
         ("F2", "item:H2", "blocking"),
         ("F3", "artifact", "blocking"),
-        ("F4", "hypothesis:H1", "major"),  # the older locator form is still read
     )
     run = run_with()
     await carry_forward(FakeDb(), None, run, STAGE, {"hypothesis_ids": ["H1"]}, NEXT)

@@ -293,7 +293,7 @@ def test_advice_rules(given, advice):
 
 
 async def test_a_summary_error_never_blocks_the_publish(api, monkeypatch):
-    # Review 2026-10-21: a storage error in the display-only summary failed run.published.
+    # A review showed a storage error in the display-only summary failed run.published.
     harness, client, session, project, fakes = api
     fake = fakes["experiment_design"]
     run, engine_id = await refined_experiment_design(client, session, project, fake)

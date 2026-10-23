@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from logos_engine import MemoryLogStore, ProviderRejected, Reply, Usage
 
-from logos_hypothesis.llm.models import LLMResponseError, LLMTimeout
+from logos_hypothesis.llm.models import LLMResponseError
 from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
 from logos_hypothesis.prompts.loader import RenderedPrompt
@@ -38,7 +38,7 @@ class Model:
 def ctx_for(tmp_path: Path, llm: Model, logs: MemoryLogStore | None = None) -> StageContext:
     return StageContext(
         run_id="r", attempt=1, stage=Step.TOPIC_INIT, topic="t", domains=(), constraints=(),
-        settings=HypothesisSettings(stage_max_retries=1), llm=llm,
+        settings=HypothesisSettings(repair_rounds=1), llm=llm,
         literature=FixtureLiterature(), prompts=PromptLoader("ml"),
         artifacts=ArtifactStore(tmp_path / "run"), call=standalone_call(llm, logs),
     )  # fmt: skip
@@ -69,10 +69,4 @@ async def test_a_provider_rejection_keeps_the_error_type_of_the_old_client(tmp_p
     llm = Model(ProviderRejected("bad key"))
     with pytest.raises(LLMResponseError, match="bad key") as caught:
         await request_json(ctx_for(tmp_path, llm), PROMPT, label="x")
-    assert not caught.value.retryable and isinstance(caught.value.__cause__, ProviderRejected)
-
-
-async def test_a_retryable_error_reaches_the_caller_unchanged(tmp_path):
-    llm = Model(LLMTimeout("slow"))
-    with pytest.raises(LLMTimeout):
-        await request_json(ctx_for(tmp_path, llm), PROMPT, label="x")
+    assert isinstance(caught.value.__cause__, ProviderRejected)

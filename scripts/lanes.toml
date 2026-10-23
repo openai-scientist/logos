@@ -1,0 +1,80 @@
+# Test lanes of the workspace: read by scripts/lanes.py, `task test:*` and CI (.github/workflows/ci.yml).
+# How selection works and which tier to run when: docs/testing.md.
+#
+# A lane is one directory of test files (files directly in it, not its subfolders). Tests are picked
+# from the import graph of every project; this file only states what the graph cannot see.
+
+# A change here selects every lane of every project: the whole workspace is built and tested with it.
+shared = [
+    "uv.lock",
+    "pyproject.toml",
+    ".python-version",
+    ".importlinter",
+    "Taskfile.yml",
+    ".github/**",
+    "scripts/lanes.py",
+    "scripts/lanes.toml",
+    ".gitattributes",      # line endings of every file
+]
+
+# Changes here need no pytest run. Keep it small: anything not listed and not owned by a project
+# runs everything. A file a test reads belongs in [data_deps], not here (`lanes.py run --trace` finds them).
+ignore = [
+    "*.md",
+    "docs/**",
+    "deploy/**",           # compose files; the images job builds the Dockerfiles
+    "**/Dockerfile",
+    "**/.dockerignore",
+    "**/.env.example",
+    "LICENSE",
+    "**/LICENSE",
+    ".gitignore",
+    "**/.gitignore",
+    "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
+    "eval/cases/**",       # scored-bench inputs, read only by `python -m logos_eval` against real models
+]
+
+# Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
+[data_deps]
+"services/management/contract/**" = ["management:tests/unit/research/contracts", "logos-experiment-design:tests/contract"]
+"eval/flaws/**" = ["logos-eval:tests"]
+
+# One entry per workspace project. `roots` are composition roots (they import every feature):
+# the graph does not walk through them, and the tests that reach code only through them are
+# matched by area instead (lane tests/<kind>/<area> owns src/<package>/<area>).
+# `shared` paths (relative to the project) select every lane of the project and of the projects
+# that depend on it.
+[projects.management]
+dir = "services/management"
+roots = ["management.main"]
+shared = ["alembic/**", "alembic.ini", "docker/**", "scripts/**", "pyproject.toml", "tests/__init__.py"]
+code = ["scripts"]           # tests import scripts.export_contract and scripts.smoke_pipeline
+http_prefix = "/api/v1"      # tests call routes under it: a test that names a path of
+                             # src/management/<area> runs when that area changes
+
+[projects.logos-oversight]
+dir = "services/oversight"
+
+[projects.logos-dataset]
+dir = "stages/dataset"
+
+[projects.logos-hypothesis]
+dir = "stages/hypothesis"
+
+[projects.logos-experiment-design]
+dir = "stages/experiment-design"
+
+[projects.logos-contract]
+dir = "packages/contract"
+
+[projects.logos-engine]
+dir = "packages/engine"
+
+[projects.logos-eval]
+dir = "eval"
+
+# The lane tool's own tests; they run in the workspace root environment (no package).
+[projects.tooling]
+dir = "scripts"
+src = "."
+package = false

@@ -1,4 +1,4 @@
-"""The run's research case, read from ``inputs.params.case`` (spec §19).
+"""The run's research case, read from ``inputs.params.case``.
 
 The dataset stage runs while the case is still a draft: the problem may be missing, because the
 questions this stage proposes become the problem.

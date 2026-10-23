@@ -33,8 +33,8 @@ HYPOTHESES_INPUT = "stage-01/hypothesis.md"
 CRITICS = ("methodologist", "skeptic")
 
 # An agent question that no researcher answers is settled with its default option and recorded
-# as an assumption (R3). The reply says so, because a model-written default is not researcher
-# intent (auto run e526ff44: it added a requirement that then steered the whole plan).
+# as an assumption (questions never block). The reply says so, because a model-written default is
+# not researcher intent (a real auto run added a requirement that then steered the whole plan).
 ASSUMED_ANSWER = (
     "No researcher answered this question. The engine assumed the default option and recorded "
     "it as an assumption; it is not researcher intent. Do not add a requirement because of it. "
@@ -133,7 +133,7 @@ def agent(
     return output
 
 
-# -- questions: the run never waits (R3) ---------------------------------------------------
+# -- questions: the run never waits ----------------------------------------------------------------
 
 
 def asking(outputs: Sequence[AgentOutput]) -> list[AgentOutput]:
@@ -174,7 +174,7 @@ def record_reply(
 
 
 def assume(run: Run, outputs: Sequence[AgentOutput]) -> None:
-    """R3: settle the agents' question with its default option and carry on.
+    """Settle the agents' question with its default option and carry on.
 
     The assumption goes to the engine (artifact metadata) and to
     the workspace journal (publication headers, the replies the agents read).
@@ -335,7 +335,7 @@ def _plan_rule_findings(
             findings.append(finding)
     if revised and (rules := _frozen_rule_changes(store, plan)):
         # MINOR: the check compares Markdown sections, so a renamed or regrouped section looks
-        # like a changed rule (live run 3, 2026-10-20). It is shown, not revised in a loop.
+        # like a changed rule (seen in a real run). It is shown, not revised in a loop.
         finding = _code_finding(
             "rules-1",
             "control",

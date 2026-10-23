@@ -4,7 +4,8 @@ Pass 1 reviews the set ``hypothesize`` wrote. When the review has blocking findi
 revision budget (``review_policy.max_auto_revisions``) allows it, the step returns to itself:
 the next pass writes the set again from those findings and reviews the new set. A researcher
 comment at the final gate sends the run back here too, with the researcher's findings. When the
-budget is used up the run goes on with the best set it has and ``review_complete=false`` (R1).
+budget is used up the run goes on with the best set it has and ``review_complete=false``
+(the run ends, incomplete).
 """
 
 from __future__ import annotations
@@ -159,7 +160,7 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
             try:
                 await ws.run_stage(Step.HYPOTHESIS_GEN, hypothesis_gen.generate, feedback=feedback)
             except StepError as exc:
-                # R1 (live run 8): a revision the model cannot make valid keeps the reviewed set.
+                # A revision the model cannot make valid keeps the reviewed set.
                 if exc.code in _FATAL or not ws.art.restore_archived_stage(ctx.attempt - 1, 8):
                     raise
                 failed_revision = str(exc)

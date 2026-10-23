@@ -29,6 +29,7 @@ class ArtifactStore:
 
     def __init__(self, run_dir: Path) -> None:
         self.run_dir = Path(run_dir)
+        self._resolved: dict[int, Path] = {}  # each resolve() asks the file system
 
     # -- paths ------------------------------------------------------------
 
@@ -36,7 +37,9 @@ class ArtifactStore:
         return self.run_dir / stage_dirname(stage)
 
     def path(self, stage: int, relpath: str) -> Path:
-        base = self.stage_dir(stage).resolve()
+        base = self._resolved.get(stage)
+        if base is None:
+            base = self._resolved[stage] = self.stage_dir(stage).resolve()
         target = (base / relpath).resolve()
         if base != target and base not in target.parents:
             raise ValueError(f"artifact path escapes the stage directory: {relpath!r}")

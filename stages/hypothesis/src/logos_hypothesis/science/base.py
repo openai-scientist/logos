@@ -111,14 +111,14 @@ async def request_json(
 
     The call goes through ``logos_engine.run_call``: it is logged in the step, a rerun of the
     step replays it, and the stage budget bounds it. Returns ``(data, warnings)``; soft problems
-    left on the last attempt are returned as warnings. At most ``stage_max_retries`` repair
+    left on the last attempt are returned as warnings. At most ``repair_rounds`` repair
     rounds are made; the final failure raises :class:`StageFailure` ``LLM_OUTPUT_INVALID``
-    (nothing is fabricated). Provider errors propagate to the runner's bounded stage retry.
+    (nothing is fabricated). Provider errors propagate.
     """
     if ctx.call is None:
         raise RuntimeError("this stage context has no model call host")
     client = llm or ctx.llm
-    repairs = max(0, ctx.settings.stage_max_retries)
+    repairs = max(0, ctx.settings.repair_rounds)
 
     def judge(data: dict[str, Any], trace: Trace) -> tuple[JsonAnswer | None, list[str]]:
         findings = validate(data) if validate else Findings()

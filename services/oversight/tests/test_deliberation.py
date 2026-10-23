@@ -260,7 +260,7 @@ async def test_a_whole_artifact_finding_that_needs_evidence_does_not_refuse_acce
     assert result.decision.action == "accept"
 
 
-# -- G-critic ------------------------------------------------------------------------------
+# -- Critic guard ------------------------------------------------------------------------------
 
 CRITIQUE = {
     "verdict": "serious",
@@ -325,7 +325,7 @@ async def test_briefing_says_when_the_critic_report_is_unavailable():
     assert "Critic report unavailable" in briefing(req, "(no artifacts)")
 
 
-# -- G-actionable (R8) ---------------------------------------------------------------------
+# -- Actionable guard ---------------------------------------------------------------------
 
 
 def _point(
@@ -408,9 +408,8 @@ async def test_an_integrity_point_that_needs_evidence_does_not_justify_a_send_ba
     assert NOT_FIXABLE in lead.observations()[0]
 
 
-@pytest.mark.parametrize("kind", ["fix", None])
-async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable(kind):
-    findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": kind}]}
+async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable():
+    findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": "fix"}]}
     req, artifacts = _blocked_request(findings)
     argued = SEND_BACK | {
         "options_considered": [{"action": "accept", "summary": "H2", "why_not": "Too thin"}]
@@ -446,7 +445,7 @@ async def test_the_briefing_shows_each_points_fix_class():
     )
 
 
-# -- G-subset ------------------------------------------------------------------------------
+# -- Subset guard ------------------------------------------------------------------------------
 
 
 async def test_choosing_another_action_while_a_subset_is_sound_needs_an_accept_option():
@@ -491,7 +490,7 @@ async def test_nothing_is_said_about_selection_when_the_stage_has_no_item_ids():
     assert "can be selected" not in lead.calls[0][1]["content"]
 
 
-# -- G-directive ---------------------------------------------------------------------------
+# -- Directive guard ---------------------------------------------------------------------------
 
 
 async def test_every_researcher_directive_must_be_cited():
@@ -531,7 +530,7 @@ async def test_directives_also_bind_the_charter_and_a_pi_note_is_not_a_directive
     assert result.decision.charter.objectives == ["O"]
 
 
-# -- G-close -------------------------------------------------------------------------------
+# -- Close guard -------------------------------------------------------------------------------
 
 
 def _obligation(obligation_id, status):

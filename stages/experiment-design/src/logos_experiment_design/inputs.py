@@ -28,7 +28,7 @@ VALIDATION_ERROR = "VALIDATION_ERROR"
 _SKIPPED_FIELDS = {"id", "statement", "quantities"}
 _LOGGER = logging.getLogger(__name__)
 _TRIM = 300
-_HYPOTHESIS_ANCHOR = re.compile(r"(?:item|hypothesis):([A-Za-z0-9_.-]+)")
+_HYPOTHESIS_ANCHOR = re.compile(r"item:([A-Za-z0-9_.-]+)")
 
 
 def _value(value: object) -> str:

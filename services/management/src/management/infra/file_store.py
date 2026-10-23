@@ -8,7 +8,6 @@ import asyncio
 import hashlib
 import json
 import os
-import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -124,19 +123,6 @@ async def put_json(store: FileStore, key: str, value: Any) -> StoredFile:
 
 async def read_json(store: FileStore, key: str) -> Any:
     return json.loads(b"".join([chunk async for chunk in store.open(key)]))
-
-
-async def spool(store: FileStore, key: str) -> IO[bytes]:
-    """Copy a stored file into a temporary file that a synchronous reader can consume."""
-    handle = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)  # noqa: SIM115
-    try:
-        async for chunk in store.open(key):
-            await asyncio.to_thread(handle.write, chunk)
-        handle.seek(0)
-    except BaseException:
-        handle.close()
-        raise
-    return handle
 
 
 def safe_filename(name: str | None, fallback: str) -> str:

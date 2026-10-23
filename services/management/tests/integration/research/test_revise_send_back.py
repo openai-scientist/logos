@@ -226,7 +226,7 @@ async def test_a_finding_needs_a_locator_and_an_issue(api):
 
 
 async def test_a_rerun_of_a_failed_revision_starts_again_from_the_revised_run(api):
-    # Live run 2026-10-21: a rerun named the failed revision as its prior run, which holds no
+    # A real run showed a rerun named the failed revision as its prior run, which holds no
     # accepted artifact, so the revision could never succeed again.
     harness, client, session, project, fakes = api
     run, base = await completed_experiment_design(client, session, project)
@@ -258,7 +258,7 @@ async def test_a_rerun_of_a_failed_revision_starts_again_from_the_revised_run(ap
 
 
 async def test_revise_is_refused_for_an_engine_without_a_revise_step(api):
-    # Review 2026-10-21: the dataset engine has no revise entry; the findings were dropped.
+    # A review showed the dataset engine has no revise entry; the findings were dropped.
     harness, client, session, project, fakes = api
     fakes["hypothesis"].capabilities = fakes["hypothesis"].capabilities.model_copy(
         update={"revises": False}
@@ -274,7 +274,7 @@ async def test_revise_is_refused_for_an_engine_without_a_revise_step(api):
 
 
 async def test_a_redo_with_findings_is_refused(api):
-    # Review 2026-10-21: a redo dropped the findings and still answered 200.
+    # A review showed a redo dropped the findings and still answered 200.
     harness, client, session, project, fakes = api
     run, base = await completed_experiment_design(client, session, project)
     response = await client.post(

@@ -223,7 +223,7 @@ def test_validity_categories_validate_and_map_one_to_one():
 
 
 def test_precision_and_detectable_effect_sections_are_checked():
-    """Audit of live6: MDE numbers under 'Precision and detectable effects' had no check."""
+    """MDE numbers under 'Precision and detectable effects' had no check."""
     plan = (
         "# Plan\n## Precision and detectable effects\n"
         "The minimum detectable difference is 0.37 years.\n"

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import tempfile
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
@@ -24,12 +23,7 @@ from logos_engine.store import write_atomic
 
 from logos_hypothesis import names
 from logos_hypothesis.kit import Job, Kit, LazyLiterature, read_job
-from logos_hypothesis.llm.models import (
-    LLMConfigError,
-    LLMError,
-    LLMRateLimited,
-    LLMTimeout,
-)
+from logos_hypothesis.llm.models import LLMConfigError, LLMError
 from logos_hypothesis.pipeline.contracts import CONTRACTS, missing_inputs, validate_stage
 from logos_hypothesis.pipeline.gates import apply_screen_drops, quality_advisories
 from logos_hypothesis.pipeline.models import StageContext, Step
@@ -37,8 +31,6 @@ from logos_hypothesis.science.base import StageFailure
 from logos_hypothesis.steps import upstream
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from logos_hypothesis.timeline import STEP_STAGES, Timeline
-
-logger = logging.getLogger(__name__)
 
 FILES_INDEX = "files.json"  # names of the stage files this step wrote
 SIDE_INDEX = "side.json"  # names of the partial results saved while it ran
@@ -102,10 +94,6 @@ def read_rows(ctx: RunContext, step: str, stage: int, relpath: str) -> list[dict
 def llm_code(exc: LLMError) -> str:
     if isinstance(exc, LLMConfigError):
         return "LLM_CONFIG"
-    if isinstance(exc, LLMTimeout):
-        return "LLM_TIMEOUT"
-    if isinstance(exc, LLMRateLimited):
-        return "LLM_RATE_LIMITED"
     return "LLM_ERROR"
 
 
@@ -284,7 +272,7 @@ class Workspace:
     async def run_stage(
         self, stage: Step, fn: StageFn, *, feedback: str = "", reset: bool = True
     ) -> list[str]:
-        """Run one science function: inputs checked, bounded retries, output contract checked.
+        """Run one science function: inputs checked, output contract checked.
 
         A failure ends the step with the stage's error code; nothing is made up in its place.
         """
@@ -295,30 +283,16 @@ class Workspace:
         # Said before the model is called: a stage that shows its result in one piece is not
         # silent until then.
         await sctx.progress("started")
-        settings = self.ctx.settings
-        attempts = 1 + settings.stage_max_retries
-        warnings: list[str] = []
-        mark = self.ctx.key_mark()  # the calls of earlier stages in this step keep their keys
-        for attempt in range(attempts):
-            if reset:
-                self.art.reset_stage(int(stage))
-                self.timeline.reset(int(stage))
-            sctx.try_index = attempt
-            if attempt:
-                self.ctx.rewind_keys(mark)  # the retry replays the calls the failed try finished
-                await sctx.progress("restart")
-            try:
-                warnings = await fn(sctx)
-                break
-            except StageFailure as exc:
-                self.warn(stage, exc.warnings)
-                raise StepError(exc.code, exc.message) from exc
-            except LLMError as exc:
-                if exc.retryable and attempt + 1 < attempts:
-                    logger.warning("stage %s: transient LLM error, retrying: %s", int(stage), exc)
-                    await self.kit.sleep(settings.stage_retry_delay_sec * (attempt + 1))
-                    continue
-                raise StepError(llm_code(exc), str(exc)) from exc
+        if reset:
+            self.art.reset_stage(int(stage))
+            self.timeline.reset(int(stage))
+        try:
+            warnings = await fn(sctx)
+        except StageFailure as exc:
+            self.warn(stage, exc.warnings)
+            raise StepError(exc.code, exc.message) from exc
+        except LLMError as exc:
+            raise StepError(llm_code(exc), str(exc)) from exc
         self.check(stage, warnings)
         return warnings
 

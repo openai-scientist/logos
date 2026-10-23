@@ -29,24 +29,54 @@ jobs:
       - run: uv sync --locked --all-packages
       - run: uv run lint-imports
       - run: cd services/management && uv run lint-imports
-      - run: uv run ruff check services stages packages
+      - run: uv run ruff check services stages packages eval scripts
+      - name: Every file of the repository is in the test lane map
+        run: python scripts/lanes.py doctor
+      - name: Code text cites nothing outside the repository
+        run: python scripts/check_text.py
       - run: cd services/management && uv run ruff format --check src alembic tests scripts
       - run: task verify:contract
 
+  plan:
+    # Pull requests test what the branch can break (the feature tier: the import graph of the
+    # diff against the base, slow tests too). Everything else (main, merge queue, tags, the
+    # nightly schedule, a manual run) tests every project. Map: scripts/lanes.toml.
+    name: test plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: plan
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            select="--base origin/$BASE --tier feature"
+          else
+            select="--full --tier critical"
+          fi
+          python scripts/lanes.py plan $select --output plan.json --github
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-plan
+          path: plan.json
+
   test:
     name: tests / ${{ matrix.project }}
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {project: management, dir: services/management}
-          - {project: logos-oversight, dir: services/oversight}
-          - {project: logos-hypothesis, dir: stages/hypothesis}
-          - {project: logos-experiment-design, dir: stages/experiment-design}
-          - {project: logos-dataset, dir: stages/dataset}
-          - {project: logos-contract, dir: packages/contract}
-          - {project: logos-engine, dir: packages/engine}
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     services:
       postgres:
         image: postgres:16-alpine
@@ -69,6 +99,9 @@ jobs:
       SESSION_SIGNING_SECRET: ci-only-session-signing-secret-change-me
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-plan
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -83,8 +116,7 @@ jobs:
         working-directory: services/management
         run: uv run alembic check
       - name: Tests
-        working-directory: ${{ matrix.dir }}
-        run: uv run --package ${{ matrix.project }} pytest -q -n auto -p no:cacheprovider
+        run: uv run python scripts/lanes.py run --plan plan.json --project ${{ matrix.project }} -n auto
 
   images:
     name: image / ${{ matrix.dockerfile }}
@@ -136,19 +168,13 @@ jobs:
 
   gate:
     if: always()
-    needs: [checks, test, images, wheel]
+    # The one required check. A test job skipped because the plan selected nothing passes;
+    # a failed or cancelled job (the plan included) does not.
+    needs: [checks, plan, test, images, wheel]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every job to succeed
+      - uses: actions/checkout@v4
+      - name: Require every job to succeed or be skipped
         env:
-          CHECK_RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import sys
-
-          bad = {k: v["result"] for k, v in json.loads(os.environ["CHECK_RESULTS"]).items() if v["result"] != "success"}
-          if bad:
-              sys.exit(f"jobs not successful: {bad}")
-          PY
+          NEEDS: ${{ toJSON(needs) }}
+        run: python scripts/lanes.py gate "$NEEDS"

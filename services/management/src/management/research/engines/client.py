@@ -5,7 +5,6 @@ from logos_contract import (
     Capabilities,
     EventPage,
     GateAnswer,
-    Health,
     RunCreateRequest,
     RunCreateResponse,
     RunResumeRequest,
@@ -76,11 +75,8 @@ class EngineClient(ServiceClient):
     def _invalid(self):
         return EngineContractMismatch("Engine returned an invalid contract response")
 
-    async def health(self) -> Health:
-        return await self._request("GET", paths.ENGINE_HEALTH, Health)
-
-    async def capabilities(self, *, force: bool = False) -> Capabilities:
-        if force or self._capabilities is None or time.monotonic() - self._capabilities_at >= 60:
+    async def capabilities(self) -> Capabilities:
+        if self._capabilities is None or time.monotonic() - self._capabilities_at >= 60:
             caps = await self._request("GET", paths.ENGINE_CAPABILITIES, Capabilities)
             if not is_compatible(caps.contract_version) or caps.engine_key != self.engine_key:
                 raise EngineContractMismatch("Engine contract major version or key does not match")

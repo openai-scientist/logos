@@ -36,13 +36,15 @@ def test_supported_profiles_keep_common_scientific_rubric(domain, research_type)
 
 
 def test_pack_validators_are_registered():
-    validators = pytest.importorskip("logos_experiment_design.packs.validators")
+    from logos_experiment_design.packs import validators
+
     for domain in (None, "ml", "se"):
         assert set(load_pack(Profile(domain=domain)).validators) <= validators.VALIDATORS.keys()
 
 
 def test_pack_calculators_are_registered():
-    registry = pytest.importorskip("logos_experiment_design.science.registry")
+    from logos_experiment_design.science import registry
+
     for research_type in (None, "comparative_benchmark", "controlled_experiment", "ablation"):
         assert (
             load_pack(Profile(research_type=research_type)).calculators

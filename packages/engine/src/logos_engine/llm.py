@@ -18,11 +18,12 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .agent import Reply, ToolCall, Usage
+from .context import StepError
 from .provider import ProviderMalformed, ProviderRejected, ProviderUnavailable
 from .spec import SpecError
 
 if TYPE_CHECKING:
-    from logos_contract import ModelConfig
+    from logos_contract import ModelConfig, ModelRole
 
     from .context import UsageMeter
 
@@ -489,3 +490,24 @@ class OpenAIClient:
             tool_calls=body["choices"][0]["message"].get("tool_calls") or [],
         )
         return reply
+
+
+def model_client(
+    role: ModelRole, model: ModelConfig, usage: UsageMeter, *, retry_base_delay: float | None = None
+) -> OpenAIClient:
+    """The client of one model role, built from the model the Platform sent with the run.
+
+    It charges ``usage`` under the role. A missing key or an unusable model is a
+    ``VALIDATION_ERROR`` of the run. ``retry_base_delay`` overrides the client's backoff base.
+    """
+    key = model.api_key.get_secret_value() if model.api_key else ""
+    if not key:
+        raise StepError("VALIDATION_ERROR", f"missing api_key for the {role.value} model")
+    base = LLMConfig(base_url="http://unset.invalid", model="unset")
+    if retry_base_delay is not None:
+        base = base.model_copy(update={"retry_base_delay": retry_base_delay})
+    try:
+        cfg = llm_config_from(model, base)
+    except ConfigError as exc:
+        raise StepError("VALIDATION_ERROR", str(exc)) from None
+    return OpenAIClient(cfg, key, role=role.value, usage=usage)

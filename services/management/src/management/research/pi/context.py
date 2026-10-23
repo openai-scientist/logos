@@ -219,7 +219,7 @@ async def critique_for(db, stage_run) -> CriticReport | None:
 
 
 async def prior_critique_for(db, run, stage_run) -> CriticReport | None:
-    """R3: the latest applied Critic report of an earlier stage run with the same stage key."""
+    """The latest applied Critic report of an earlier stage run with the same stage key."""
     if stage_run is None:
         return None
     result = await db.scalar(

@@ -1,10 +1,10 @@
 """``decide``: a typed choice among options that code lists, for steps that cannot rule by code.
 
-Use it when a rule cannot decide and a human or a gate is not wanted (spec section 16). Code
+Use it when a rule cannot decide and a human or a gate is not wanted. Code
 lists the options and names the ``safe`` one. Providers, in order: TypeSafe (when the run has the
 ``typesafe`` integration), then one LLM call with the ``review`` role. When both fail the answer is
 ``safe`` with ``source="default"`` and confidence 0. ``decide`` never raises for a provider
-failure (R1); only ``RunInterrupted`` (pause, cancel) propagates.
+failure; only ``RunInterrupted`` (pause, cancel) propagates.
 
 The answer is kept in the step (``save_agent_state``). A rerun of the step after a pause or an
 outage that asks the same questions on the same state gets it back with no call and no charge,
@@ -17,14 +17,12 @@ calibrated: read it, but do not branch on it until the bench measures it.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from .agent import Finish, Trace, run_call
+from .agent import Finish, Trace, json_digest, run_call
 from .budget import BudgetExhausted, StageCapReached
 from .context import RunInterrupted
 from .provider import ProviderUnavailable
@@ -266,11 +264,6 @@ async def _llm(
 # -- the primitive ----------------------------------------------------------------------------
 
 
-def _sha256(value: Any) -> str:
-    text = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
 def _kept(ctx: RunContext, key: str | None, shas: dict[str, str]) -> dict[str, Decision] | None:
     """The decisions an earlier run of this step kept under ``key`` for the same state and
     options; None when there are none."""
@@ -297,8 +290,8 @@ async def decide(
     ``max_attempts`` (at most 3) caps the TypeSafe calls, e.g. to a run's remaining allowance.
     Never raises for a provider failure: see the module doc."""
     shas = {
-        "state_sha256": _sha256(state),
-        "options_sha256": _sha256({k: q.options for k, q in questions.items()}),
+        "state_sha256": json_digest(state),
+        "options_sha256": json_digest({k: q.options for k, q in questions.items()}),
     }
     claim = getattr(ctx, "claim_key", None)
     key = claim(f"decision-{name}") if callable(claim) else None

@@ -6,10 +6,8 @@ from logos_hypothesis.llm.models import (
     LLMConfigError,
     LLMError,
     LLMPort,
-    LLMRateLimited,
     LLMResponse,
     LLMResponseError,
-    LLMTimeout,
 )
 from logos_hypothesis.llm.parsing import extract_json_object, strip_thinking_tags
 
@@ -18,10 +16,8 @@ __all__ = [
     "LLMConfigError",
     "LLMError",
     "LLMPort",
-    "LLMRateLimited",
     "LLMResponse",
     "LLMResponseError",
-    "LLMTimeout",
     "build_llm",
     "extract_json_object",
     "strip_thinking_tags",

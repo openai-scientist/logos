@@ -56,7 +56,7 @@ def attempt(tokens: int, bound: str | None = None) -> dict:
     }
 
 
-# -- the exact resume (design table: P1, P1b, P1c) ---------------------------------------------
+# -- the exact resume ---------------------------------------------
 
 
 async def test_a_pause_raised_by_the_emit_of_an_accepted_finish_returns_the_output():

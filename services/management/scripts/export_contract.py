@@ -13,7 +13,7 @@ from logos_contract.events import (
     StepChanged,
 )
 
-DOCS = Path(__file__).resolve().parents[1] / "docs" / "contract"
+CONTRACT = Path(__file__).resolve().parents[1] / "contract"
 
 
 def _models(parent: type[c.ContractModel]) -> dict[str, type[c.ContractModel]]:
@@ -501,13 +501,14 @@ def main() -> None:
     args = parser.parse_args()
     output = render_contract()
     existing = {
-        p.relative_to(DOCS).as_posix()
+        p.relative_to(CONTRACT).as_posix()
         for directory in DIRECTORIES
-        for p in (DOCS / directory).glob("*.json")
+        for p in (CONTRACT / directory).glob("*.json")
     }
     if args.check:
         stale = existing != set(output) or any(
-            not (DOCS / name).exists() or (DOCS / name).read_text(encoding="utf-8") != content
+            not (CONTRACT / name).exists()
+            or (CONTRACT / name).read_text(encoding="utf-8") != content
             for name, content in output.items()
         )
         if stale:
@@ -516,9 +517,9 @@ def main() -> None:
             )
     else:
         for name in existing - set(output):
-            (DOCS / name).unlink()
+            (CONTRACT / name).unlink()
         for name, content in output.items():
-            target = DOCS / name
+            target = CONTRACT / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8", newline="\n")
     print(f"Contract {c.CONTRACT_VERSION}: {len(WIRE_MODELS)} models, {len(output)} files")

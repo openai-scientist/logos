@@ -38,7 +38,7 @@ def _ctx(tmp_path: Path, case: CaseContext, literature: Any = None, **settings: 
         domains=("education",),
         constraints=(),
         settings=HypothesisSettings(
-            **{"stage_max_retries": 0, "literature_inter_query_delay_sec": 0, **settings}
+            **{"repair_rounds": 0, "literature_inter_query_delay_sec": 0, **settings}
         ),
         llm=FixtureLLM(),
         literature=literature or FixtureLiterature(),

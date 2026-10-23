@@ -98,7 +98,7 @@ with a concrete value and no proposal label, so it is frozen before any outcome 
 value no source states under Assumptions with a one-line justification. A
 change to a decision rule the source states stays a labelled proposal, as above.
 """
-# Not a code rule: a breach is a finding the critics raise, never a rejection (spec §17).
+# Not a code rule: a breach is a finding the critics raise, never a rejection.
 _CASE_RULES = (
     " The source may hold a '## Research case' section: the researcher's problem and intent, "
     "context, constraints, clarifications and amendments, the design posture and the PI's "

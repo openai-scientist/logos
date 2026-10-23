@@ -1,4 +1,4 @@
-"""What is still open on a run's results (spec §19.3): the run finishes either way (§17), and this
+"""What is still open on a run's results: the run finishes either way, and this
 says how much is left to look at. Findings come from review files, so a list endpoint must not
 compute it per row."""
 

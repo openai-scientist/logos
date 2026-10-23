@@ -141,7 +141,7 @@ class RunRecord(BaseModel):
     token_limit: int | None = None
     uploaded: dict[str, str] = Field(default_factory=dict)  # "<name>@<sha>@<primary>" -> id
     versions: dict[str, int] = Field(default_factory=dict)  # schema id -> last version
-    incomplete: bool = False  # a limit ended the run early (R1)
+    incomplete: bool = False  # a limit ended the run early
     gaps: list[str] = Field(default_factory=list)
     inputs_fetched: bool = False
     #: A revision run adopted steps of its prior run; a restart rebuilds ``ctx.revision`` from it.
@@ -279,10 +279,13 @@ class RunStore:
             copied.append(key)
         return copied
 
-    def find_output(self, name: str) -> tuple[str, bytes] | None:
-        """The latest valid step output called ``name``: (step key, content)."""
+    def find_output(
+        self, name: str, manifests: dict[str, StepManifest | None] | None = None
+    ) -> tuple[str, bytes] | None:
+        """The latest valid step output called ``name``: (step key, content). ``manifests`` are
+        ``valid()`` results already taken, when nothing was written since (each one hashes)."""
         for key in reversed(self.step_keys):
-            manifest = self.valid(key)
+            manifest = self.valid(key) if manifests is None else manifests.get(key)
             if manifest is not None and name in manifest.outputs:
                 return key, self.read_output(key, name)
         return None

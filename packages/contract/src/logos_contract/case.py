@@ -1,4 +1,4 @@
-"""The research case: the one source of a run's aim, scope and limits (spec §19).
+"""The research case: the one source of a run's aim, scope and limits.
 
 The researcher writes the case when the run is created. The PI adds its reading of the case in
 ``charter``; it has no field that repeats the researcher's part, so it cannot overwrite it. Every

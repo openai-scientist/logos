@@ -174,11 +174,6 @@ def field_errors(v: dict[str, Any] | None, item: dict[str, Any]) -> dict[str, st
     return errors
 
 
-def check_item(v: dict[str, Any] | None, item: dict[str, Any]) -> list[str]:
-    """Why a model item is not valid for variable ``v``; ``[]`` when it is."""
-    return list(field_errors(v, item).values())
-
-
 def valid_part(item: dict[str, Any], errors: dict[str, str]) -> dict[str, Any]:
     """The item without its invalid fields (an invalid measure drops its order too)."""
     bad = set(errors) | ({"order"} if "measure" in errors else set())
@@ -276,10 +271,6 @@ def check_open_question(known: set[str], item: Any) -> list[str]:
     if item.get("recommended") not in ids:
         errors.append("recommended must be the id of one of the options")
     return errors
-
-
-def _question_key(item: dict[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
-    return frozenset(item["variables"]), frozenset(o["effect"] for o in item["options"])
 
 
 def new_questions(

@@ -6,7 +6,6 @@ build-backend = "hatchling.build"
 name = "logos-hypothesis"
 version = "0.1.0"
 description = "Hypothesis engine: topic scoping, real literature retrieval, screening, synthesis and falsifiable hypotheses."
-readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
@@ -29,7 +28,7 @@ dev = [
 packages = ["src/logos_hypothesis"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/logos_hypothesis", "README.md", "pyproject.toml"]
+include = ["src/logos_hypothesis", "pyproject.toml"]
 
 [tool.ruff]
 line-length = 100

@@ -4,7 +4,7 @@ It replaces the survey's query-plan call and fixed query loop (``settings.resour
 scout returns refs its tools gave it in this run; code checks every ref and kind, so it cannot
 add a resource that no tool returned. The candidates have the shape ``survey`` returns, and
 ``select`` ranks them unchanged. A stop by limit or error returns None: the caller falls back
-to the survey chain (R1).
+to the survey chain (a run ends, it does not stop).
 """
 
 import re

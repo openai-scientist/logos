@@ -1,4 +1,4 @@
-"""The legacy stage numbering and the context a science function runs in."""
+"""The internal stage numbering and the context a science function runs in."""
 
 from __future__ import annotations
 
@@ -82,8 +82,6 @@ class StageContext:
     checkpoint: Callable[[], Awaitable[None]] | None = None
     sleep: Sleep = asyncio.sleep
     report: Report | None = None
-    #: Which execution of the stage this is (0 first; a transient LLM error starts another).
-    try_index: int = 0
     #: The debate judge must be the independent review model (always true for Platform runs).
     review_phase: bool = False
     #: Announces a lifecycle phase to the run's observers (the engine sets phases by step).
@@ -107,4 +105,4 @@ class StageContext:
     async def progress(self, kind: str, **data: Any) -> None:
         """Announce part of the result as soon as it is persisted (an activity event)."""
         if self.report is not None:
-            await self.report(kind, {"try": self.try_index, **data})
+            await self.report(kind, data)

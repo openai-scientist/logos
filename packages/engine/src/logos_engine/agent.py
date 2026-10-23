@@ -5,7 +5,7 @@ results, files, a tool's output). Otherwise a plain call or a pipeline is simple
 
 The loop is bounded by turns and tokens. The model ends it with the terminal ``finish`` tool; code
 checks that output and sends the problems back as the tool result so the model may retry. Limits
-and errors never raise out of ``run_agent`` (R1): the result says why it stopped and the step
+and errors never raise out of ``run_agent``: the result says why it stopped and the step
 decides (fallback or gap). Only ``RunInterrupted`` (pause, cancel), a provider outage and a spent
 stage budget propagate, so the runner can pause the run or end the stage.
 
@@ -193,19 +193,6 @@ class Trace:
 
     def _observe(self, key: str, values: Iterable[str]) -> None:
         self._seen.setdefault(key, set()).update(str(v) for v in values)
-
-    def dump(self) -> dict[str, Any]:
-        """The trace as JSON-able data."""
-        return {
-            "calls": [asdict(c) for c in self.calls],
-            "seen": {k: sorted(v) for k, v in self._seen.items()},
-            "rejections": [list(p) for p in self.rejections],
-        }
-
-    def restore(self, data: dict[str, Any]) -> None:
-        self.calls = [Call(**c) for c in data["calls"]]
-        self._seen = {k: set(v) for k, v in data["seen"].items()}
-        self.rejections = [list(p) for p in data.get("rejections", [])]
 
 
 class _Observed:
@@ -620,13 +607,17 @@ def charge(
     return cap
 
 
+def json_digest(value: Any) -> str:
+    """SHA-256 of ``value`` as canonical JSON."""
+    text = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def request_digest(
     messages: list[dict[str, Any]], tools: list[dict[str, Any]], tool_choice: Any = None
 ) -> str:
     """The identity of one request: what the model was sent. A replay compares it turn by turn."""
-    body = {"messages": messages, "tools": tools, "tool_choice": tool_choice}
-    text = json.dumps(body, sort_keys=True, default=str, ensure_ascii=False)
-    return hashlib.sha256(text.encode()).hexdigest()
+    return json_digest({"messages": messages, "tools": tools, "tool_choice": tool_choice})
 
 
 def inputs_digest(
@@ -657,8 +648,7 @@ def inputs_digest(
         body["request"] = request
     if text_answer:
         body["answer"] = "text"
-    text = json.dumps(body, sort_keys=True, default=str, ensure_ascii=False)
-    return hashlib.sha256(text.encode()).hexdigest()
+    return json_digest(body)
 
 
 def _call_record(call: ToolCall) -> dict[str, str]:
@@ -1241,7 +1231,7 @@ class _Agent[T: BaseModel]:
                         stored[1] if stored else {"error": f"no stored result {args.get('id')!r}"}
                     )
                 elif tool is not None:
-                    memo_key = rules.CallMemo._key(call.name, args) if tool.memo else None
+                    memo_key = rules.CallMemo.key(call.name, args) if tool.memo else None
                     earlier = s.memo.get(memo_key) if memo_key else None
                     if earlier is not None:
                         record["memo_of"] = earlier

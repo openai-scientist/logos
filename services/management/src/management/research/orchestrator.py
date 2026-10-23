@@ -161,7 +161,7 @@ async def start_research_run(
     """Start a run from its draft research case. Without a dataset and without a PI there is
     nothing left to wait for, so the case is settled here.
 
-    The PI reads the chosen question (spec §19.1 rule 4). A case with a problem gets its charter
+    The PI reads the chosen question. A case with a problem gets its charter
     consultation first. A case without one (explore_dataset) starts the dataset stage at once;
     the charter is asked for when that stage is accepted."""
     settings = app_state.settings
@@ -518,7 +518,7 @@ async def _attention(db, run, stage_run) -> None:
 
 async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None:
     """Apply one engine event. Returns what the caller must do after the commit, if anything:
-    `resume` (P2, an interrupted engine run) or `pause` (P3, the run reached its budget)."""
+    `resume` (an interrupted engine run) or `pause` (the run reached its budget)."""
     run = await db.get(ResearchRun, stage_run.research_run_id)
     old_status = stage_run.status
     old_run_status = run.status
@@ -648,7 +648,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         and app_state is not None
         and await pause_running_stage_over_budget(db, run) is not None
     ):
-        after_commit = "pause"  # P3: the engine stops; a budget top-up (P1) continues it
+        after_commit = "pause"  # the engine stops; a budget top-up continues it
     if (
         event.type == "run.failed"
         and changed
@@ -692,7 +692,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
 
 
 async def _engine_action_after_commit(app_state, stage_id, action) -> None:
-    """P2 and P3 engine calls. They run after the callback committed, in their own session."""
+    """The engine resume and pause calls, run after the callback committed in their own session."""
     async with app_state.session_factory() as db:
         app_state.notification_hub.bind(db)
         app_state.run_event_hub.bind(db)
@@ -721,7 +721,7 @@ async def _engine_action_after_commit(app_state, stage_id, action) -> None:
             else:
                 logger.warning("Engine rejected %s: %s", action, exc)
         except (APIError, EngineUnavailable, EngineContractMismatch) as exc:
-            # The engine stays paused. Resume it later by hand (P1 or /sync).
+            # The engine stays paused. Resume it later by hand (a budget top-up or /sync).
             logger.warning("Could not %s the engine run: %s", action, exc)
 
 
@@ -993,7 +993,7 @@ async def _extra_input_refs(
 
 
 def validate_selection(stage_run, selection):
-    """X4: the stage's final selection (else its last gate's) names the ids it accepts. The Platform
+    """The stage's final selection (else its last gate's) names the ids it accepts. The Platform
     checks set membership only; it never opens the artifact."""
     offered = stage_run.config_snapshot.get("selection")
     if offered is None:
@@ -1317,7 +1317,7 @@ async def send_back(
     mode: Literal["revise", "redo"] | None = None,
     findings=(),
 ):
-    """Send a COMPLETED or ACCEPTED stage back to `target_stage_key`: a new iteration (B6).
+    """Send a COMPLETED or ACCEPTED stage back to `target_stage_key`: a new iteration.
 
     The target is a stage in `loop_back_to`, or the stage itself (refine). An ACCEPTED stage
     of the current iteration qualifies when the run is completed, or no stage of the iteration
@@ -1665,7 +1665,7 @@ async def current_stage(db, run):
 
 
 async def raise_run_budget(db, app_state, run, token_budget) -> None:
-    """P1: raise the run's token budget to `token_budget` in total. A run stopped on budget goes
+    """Raise the run's token budget to `token_budget` in total. A run stopped on budget goes
     on where it waits; its stage gets the tokens the run has left now."""
     if run.pipeline_key is None or not run_active(run):
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
@@ -1727,7 +1727,7 @@ async def raise_run_budget(db, app_state, run, token_budget) -> None:
 
 
 async def sync_stage_with_engine(db, app_state, run, stage) -> bool:
-    """P4: ask the stage's engine about its run. Returns True when the stage was marked lost."""
+    """Ask the stage's engine about its run. Returns True when the stage was marked lost."""
     if stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id:
         return False
     run_id, stage_id = run.id, stage.id

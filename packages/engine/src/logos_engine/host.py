@@ -14,7 +14,7 @@ import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, BinaryIO, Protocol, runtime_checkable
 
 from .budget import TokenBudget
 
@@ -80,8 +80,9 @@ class DirectoryLogStore:
         self.path.mkdir(parents=True, exist_ok=True)
         line = json.dumps(record, ensure_ascii=False, default=str, separators=(",", ":"))
         path = self.file(key)
-        with path.open("ab") as handle:
-            if handle.tell() and not _ends_line(path):
+        # One open: on Windows each open of a fresh file costs milliseconds (virus scanning).
+        with path.open("a+b") as handle:
+            if handle.seek(0, os.SEEK_END) and not _ends_line(handle):
                 handle.write(b"\n")  # a crash cut the last record: it stays a line of its own
             handle.write((line + "\n").encode("utf-8"))
             handle.flush()
@@ -89,10 +90,9 @@ class DirectoryLogStore:
                 os.fsync(handle.fileno())
 
 
-def _ends_line(path: Path) -> bool:
-    with path.open("rb") as handle:
-        handle.seek(-1, os.SEEK_END)
-        return handle.read(1) == b"\n"
+def _ends_line(handle: BinaryIO) -> bool:
+    handle.seek(-1, os.SEEK_END)
+    return handle.read(1) == b"\n"
 
 
 class MemoryLogStore:

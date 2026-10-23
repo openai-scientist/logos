@@ -52,27 +52,11 @@ def cap_result(text: str, max_chars: int = MAX_RESULT_CHARS) -> str:
 
 
 class CallMemo:
-    """Identical tool calls (same name, same canonical arguments) seen in one task."""
-
-    def __init__(self) -> None:
-        self._turns: dict[str, int] = {}
+    """Identical tool calls (same name, same canonical arguments) are answered with a pointer."""
 
     @staticmethod
-    def _key(name: str, args: Any) -> str:
+    def key(name: str, args: Any) -> str:
         return name + json.dumps(args, sort_keys=True, default=str, ensure_ascii=False)
-
-    def seen(self, name: str, args: Any) -> int | None:
-        """The turn that already ran this call, or None."""
-        return self._turns.get(self._key(name, args))
-
-    def add(self, name: str, args: Any, turn: int) -> None:
-        self._turns.setdefault(self._key(name, args), turn)
-
-    def dump(self) -> dict[str, int]:
-        return dict(self._turns)
-
-    def restore(self, data: dict[str, int]) -> None:
-        self._turns = dict(data)
 
     @staticmethod
     def pointer(turn: int) -> dict[str, str]:

@@ -58,7 +58,7 @@ def _ctx(tmp_path: Path, literature: Any, *citations: str, **case: Any) -> Stage
         topic="Effect of sleep duration on exam performance in university students",
         domains=("education",),
         constraints=(),
-        settings=HypothesisSettings(stage_max_retries=0, literature_inter_query_delay_sec=0),
+        settings=HypothesisSettings(repair_rounds=0, literature_inter_query_delay_sec=0),
         llm=FixtureLLM(),
         literature=literature,
         prompts=PromptLoader("ml"),
@@ -455,7 +455,7 @@ async def test_title_searches_wait_between_them_but_not_before_the_first(tmp_pat
     ctx = dataclasses.replace(
         ctx,
         sleep=record,
-        settings=HypothesisSettings(stage_max_retries=0, literature_inter_query_delay_sec=2.5),
+        settings=HypothesisSettings(repair_rounds=0, literature_inter_query_delay_sec=2.5),
     )
     await reference_resolve.resolve(ctx)
     assert waits == [2.5]  # two title searches: one wait, none before the first
@@ -471,7 +471,7 @@ async def test_id_lookups_do_not_wait(tmp_path) -> None:
     ctx = dataclasses.replace(
         ctx,
         sleep=record,
-        settings=HypothesisSettings(stage_max_retries=0, literature_inter_query_delay_sec=2.5),
+        settings=HypothesisSettings(repair_rounds=0, literature_inter_query_delay_sec=2.5),
     )
     await reference_resolve.resolve(ctx)
     assert waits == []

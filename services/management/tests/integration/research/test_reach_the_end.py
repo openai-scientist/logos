@@ -1,4 +1,4 @@
-"""Every run can reach experiment design: one disruption at one stage, the recovery the spec
+"""Every run can reach experiment design: one disruption at one stage, the recovery the design
 gives, and the run ends with experiment_design ACCEPTED and `completed`.
 
 Light mode, the `dataset_first` pipeline (dataset, hypothesis, experiment_design) on fake engines.

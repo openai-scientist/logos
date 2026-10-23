@@ -1,6 +1,7 @@
 """explore: what the analyst may see, what is kept, and the paths where it does not run."""
 
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -422,7 +423,7 @@ def test_the_table_applies_the_card_decisions_like_propose(built, settings):
     assert table["JobSat"][text == "7"].isna().all()  # the researcher's missing code is null
 
 
-# -- run control, the allowance, the leaks (T6) --------------------------------------------
+# -- run control, the allowance, the leaks --------------------------------------------
 
 
 class _CallsTheModel:
@@ -492,7 +493,9 @@ def test_a_merged_rare_levels_entry_is_not_a_level_of_a_group(built):
 
 
 def test_load_df_makes_no_folder_when_the_home_is_set(monkeypatch, tmp_path):
-    pytest.importorskip("data_formulator")  # the optional `df` extra
+    # Stand-ins for Data Formulator: importing it takes seconds and needs the optional extra.
+    for name in ("data_formulator.analyst.agent", "data_formulator.datalake.workspace"):
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(AnalystAgent=1, Workspace=2))
     made = []
     monkeypatch.setattr(explore.tempfile, "mkdtemp", lambda **kw: made.append(kw) or str(tmp_path))
     monkeypatch.setenv("DATA_FORMULATOR_HOME", str(tmp_path))

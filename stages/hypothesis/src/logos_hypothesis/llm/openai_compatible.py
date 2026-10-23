@@ -117,13 +117,10 @@ class OpenAICompatibleLLM:
             )
         except (ProviderRejected, ProviderMalformed) as exc:
             raise LLMResponseError(f"{self.model}: {exc}") from exc
-        usage = reply.usage
         text = strip_thinking_tags(reply.content) if self.strip_thinking else reply.content
         return LLMResponse(
             text=text,
             model=self.model,
-            prompt_tokens=usage.input_tokens if usage else 0,
-            completion_tokens=usage.output_tokens if usage else 0,
             finish_reason=reply.finish_reason,
             truncated=reply.finish_reason == "length",
         )
