@@ -1,0 +1,215 @@
+{
+ "provenance": {
+  "r_version": "R version 4.6.1 (2026-06-24 ucrt)",
+  "survey_version": "4.5",
+  "generator_sha256": "76fc32dbfc8776d451a3bc59f14abfb138a53fe5c27adf3bcf31b40726e44097"
+ },
+ "specs": {
+  "mean_difference": {
+   "family": "mean_difference",
+   "exposure": "g",
+   "outcome": "y",
+   "covariates": [
+    "c1"
+   ],
+   "reference_level": "ctl",
+   "numeric": [
+    "y",
+    "c1"
+   ]
+  },
+  "two_proportion": {
+   "family": "two_proportion",
+   "exposure": "g",
+   "outcome": "b",
+   "covariates": [],
+   "reference_level": "ctl",
+   "event_level": "yes",
+   "numeric": []
+  },
+  "linear_regression": {
+   "family": "linear_regression",
+   "exposure": "x",
+   "outcome": "y",
+   "covariates": [
+    "c1",
+    "c2"
+   ],
+   "numeric": [
+    "y",
+    "x",
+    "c1"
+   ],
+   "levels": {
+    "c2": [
+     "u",
+     "v",
+     "w"
+    ]
+   }
+  },
+  "logistic_regression": {
+   "family": "logistic_regression",
+   "exposure": "x",
+   "outcome": "b",
+   "covariates": [
+    "c1",
+    "c2"
+   ],
+   "event_level": "yes",
+   "numeric": [
+    "x",
+    "c1"
+   ],
+   "levels": {
+    "c2": [
+     "u",
+     "v",
+     "w"
+    ]
+   }
+  }
+ },
+ "expected": {
+  "mean_difference": {
+   "weight": {
+    "estimate": 0.752712877310946,
+    "se": 0.115768102196492,
+    "df": 1849,
+    "ci_low": 0.525662940084469,
+    "ci_high": 0.979762814537424,
+    "ci90_low": 0.562195841409152,
+    "ci90_high": 0.943229913212741,
+    "p_value": 1.01756094640118e-10,
+    "n_used": 1852
+   },
+   "weight_cluster": {
+    "estimate": 0.752712877310946,
+    "se": 0.0695313433003545,
+    "df": 7,
+    "ci_low": 0.588297376697105,
+    "ci_high": 0.917128377924788,
+    "ci90_low": 0.620980281910927,
+    "ci90_high": 0.884445472710966,
+    "p_value": 1.26532283576595e-05,
+    "n_used": 1852
+   },
+   "weight_cluster_strata": {
+    "estimate": 0.752712877310946,
+    "se": 0.103180229648215,
+    "df": 52,
+    "ci_low": 0.545666599141825,
+    "ci_high": 0.959759155480068,
+    "ci90_low": 0.579918065840121,
+    "ci90_high": 0.925507688781772,
+    "p_value": 1.67483843076974e-09,
+    "n_used": 1852
+   }
+  },
+  "two_proportion": {
+   "weight": {
+    "estimate": 0.147656380536712,
+    "se": 0.0275710957628067,
+    "df": 1850,
+    "ci_low": 0.0935826484206073,
+    "ci_high": 0.201730112652816,
+    "ci90_low": 0.102283243045901,
+    "ci90_high": 0.193029518027522,
+    "p_value": 9.59809589977644e-08,
+    "n_used": 1852
+   },
+   "weight_cluster": {
+    "estimate": 0.147656380536712,
+    "se": 0.0198734015121559,
+    "df": 8,
+    "ci_low": 0.101828234469108,
+    "ci_high": 0.193484526604316,
+    "ci90_low": 0.110700835755719,
+    "ci90_high": 0.184611925317705,
+    "p_value": 7.40532960951238e-05,
+    "n_used": 1852
+   },
+   "weight_cluster_strata": {
+    "estimate": 0.147656380536712,
+    "se": 0.0289995062626883,
+    "df": 53,
+    "ci_low": 0.0894907369841292,
+    "ci_high": 0.205822024089294,
+    "ci90_low": 0.0991078362459719,
+    "ci90_high": 0.196204924827451,
+    "p_value": 4.80486037653749e-06,
+    "n_used": 1852
+   }
+  },
+  "linear_regression": {
+   "weight": {
+    "estimate": 0.618180141941229,
+    "se": 0.0499949037534707,
+    "df": 1847,
+    "ci_low": 0.520127676756356,
+    "ci_high": 0.716232607126102,
+    "ci90_low": 0.535904576714891,
+    "ci90_high": 0.700455707167567,
+    "p_value": 8.45741090446029e-34,
+    "n_used": 1852
+   },
+   "weight_cluster": {
+    "estimate": 0.618180141941229,
+    "se": 0.0709937169765478,
+    "df": 5,
+    "ci_low": 0.43568498263701,
+    "ci_high": 0.800675301245448,
+    "ci90_low": 0.475124368030771,
+    "ci90_high": 0.761235915851687,
+    "p_value": 0.000330625443472337,
+    "n_used": 1852
+   },
+   "weight_cluster_strata": {
+    "estimate": 0.618180141941229,
+    "se": 0.055579592255826,
+    "df": 50,
+    "ci_low": 0.506545245468945,
+    "ci_high": 0.729815038413513,
+    "ci90_low": 0.525034023983174,
+    "ci90_high": 0.711326259899284,
+    "p_value": 3.97562649527053e-15,
+    "n_used": 1852
+   }
+  },
+  "logistic_regression": {
+   "weight": {
+    "estimate": 0.445989163595193,
+    "se": 0.0655277672801287,
+    "df": 1847,
+    "ci_low": 0.317472882184585,
+    "ci_high": 0.574505445005801,
+    "ci90_low": 0.33815149042799,
+    "ci90_high": 0.553826836762395,
+    "p_value": 1.35077900152233e-11,
+    "n_used": 1852
+   },
+   "weight_cluster": {
+    "estimate": 0.445989163595193,
+    "se": 0.0533422425444649,
+    "df": 5,
+    "ci_low": 0.308868563838285,
+    "ci_high": 0.583109763352101,
+    "ci90_low": 0.338501964526033,
+    "ci90_high": 0.553476362664352,
+    "p_value": 0.000400568079439014,
+    "n_used": 1852
+   },
+   "weight_cluster_strata": {
+    "estimate": 0.445989163595193,
+    "se": 0.0578021110182486,
+    "df": 50,
+    "ci_low": 0.32989020681083,
+    "ci_high": 0.562088120379556,
+    "ci90_low": 0.349118315274675,
+    "ci90_high": 0.542860011915711,
+    "p_value": 4.58662758266209e-10,
+    "n_used": 1852
+   }
+  }
+ }
+}

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
+from logos_contract.artifacts import SURVEY_FAMILIES
 from pydantic import Field, ValidationError
 
 from logos_experiment_design.contracts import Profile, Record, WorkflowError
@@ -99,6 +100,8 @@ def load_pack(
             min_benchmarks = layer.min_benchmarks
         if layer.min_baselines is not None:
             min_baselines = layer.min_baselines
+    survey_families = ", ".join(sorted(f.value for f in SURVEY_FAMILIES))
+    addenda = {r: t.replace("{survey_families}", survey_families) for r, t in addenda.items()}
     return Pack(
         tuple(layers),
         tuple(notes),

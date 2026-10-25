@@ -1,7 +1,13 @@
 import numpy as np
 import pandas as pd
 import pytest
-from logos_contract.artifacts import Transform, ValueLabel
+from logos_contract.artifacts import (
+    Summary,
+    SurveyDesign,
+    Transform,
+    ValueLabel,
+    Variable,
+)
 
 from logos_runner.frame import SplitMismatch, build_analysis, rebuild_split
 from logos_runner.registry import NotComputedError
@@ -132,3 +138,79 @@ def test_a_level_the_card_does_not_list_is_dropped_when_it_has_no_merged_label(f
     analysis = build_analysis(frame, rare_level_card(merged=False), experiment(), keep_all(), 1)
     assert set(analysis.frame["group"]) == {"a", "b"}
     assert not analysis.frame.index.isin(range(5)).any()
+
+
+def design_card(design: SurveyDesign):
+    card = make_card("0" * 64)
+    extra = [
+        Variable(
+            name=name,
+            position=4 + i,
+            type="numeric" if measure == "scale" else "string",
+            measure=measure,
+            measure_source="code",
+            summary=Summary(n_valid=N_ROWS, n_missing=0),
+        )
+        for i, (name, measure) in enumerate(
+            [("wt", "scale"), ("psu", "nominal"), ("stratum", "nominal"), ("label", "nominal")]
+        )
+    ]
+    return card.model_copy(update={"variables": [*card.variables, *extra], "design": design})
+
+
+def design_frame(frame):
+    frame["wt"] = [f"{1 + i % 3}.5" for i in range(N_ROWS)]
+    frame["psu"] = [str(i % 8) for i in range(N_ROWS)]
+    frame["stratum"] = [str(i % 2) for i in range(N_ROWS)]
+    frame["label"] = "x"
+    return frame
+
+
+def test_a_card_without_a_design_gives_an_analysis_without_one(frame, card):
+    assert build_analysis(frame, card, experiment(), keep_all(), 1).design is None
+
+
+def test_the_design_arrays_are_aligned_with_the_frame_rows(frame):
+    card = design_card(SurveyDesign(weight="wt", cluster="psu", strata="stratum"))
+    analysis = build_analysis(design_frame(frame), card, experiment(), keep_all(), 1)
+    rows = analysis.frame.index.to_numpy()
+    design = analysis.design
+    assert len(design.weight) == len(design.cluster) == len(design.strata) == len(rows)
+    assert design.weight.tolist() == [1 + i % 3 + 0.5 for i in rows]
+    assert design.cluster.tolist() == [str(i % 8) for i in rows]
+    assert design.strata.tolist() == [str(i % 2) for i in rows]
+
+
+def test_rows_with_an_empty_design_cell_leave_the_analysis(frame):
+    card = design_card(SurveyDesign(weight="wt", cluster="psu"))
+    frame = design_frame(frame)
+    frame.loc[[0, 1], "wt"] = ""
+    frame.loc[[2, 3], "psu"] = ""
+    plain = build_analysis(frame, make_card("0" * 64), experiment(), keep_all(), 1)
+    analysis = build_analysis(frame, card, experiment(), keep_all(), 1)
+    dropped = set(plain.frame.index) - set(analysis.frame.index)
+    assert dropped == {0, 1, 2, 3} & set(plain.frame.index)
+    assert len(analysis.design.weight) == len(analysis.frame) == len(plain.frame) - len(dropped)
+
+
+def test_parts_the_card_does_not_name_default_to_weight_one_own_cluster_and_one_stratum(frame):
+    card = design_card(SurveyDesign(strata="stratum"))
+    analysis = build_analysis(design_frame(frame), card, experiment(), keep_all(), 1)
+    design = analysis.design
+    assert (design.weight == 1).all()
+    assert len(set(design.cluster)) == len(analysis.frame)
+    assert set(design.strata) == {"0", "1"}
+
+
+def test_a_design_variable_the_file_lacks_is_a_missing_variable(frame):
+    card = design_card(SurveyDesign(weight="wt"))
+    with pytest.raises(NotComputedError) as caught:
+        build_analysis(frame, card, experiment(), keep_all(), 1)
+    assert caught.value.reason == "missing_variable"
+
+
+def test_a_weight_that_is_not_a_scale_variable_is_design_invalid(frame):
+    card = design_card(SurveyDesign(weight="label"))
+    with pytest.raises(NotComputedError) as caught:
+        build_analysis(design_frame(frame), card, experiment(), keep_all(), 1)
+    assert caught.value.reason == "design_invalid"

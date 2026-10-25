@@ -1,10 +1,16 @@
 import pytest
 from logos_contract import JobResult
-from logos_contract.jobs import Estimate, RowResult, VariantResult
+from logos_contract.jobs import (
+    DiagnosticResult,
+    Estimate,
+    NegativeControl,
+    RowResult,
+    VariantResult,
+)
 
 from logos_runner import __version__
 from logos_runner.firewall import FirewallError, check
-from tests.helpers import experiment, make_card, make_request
+from tests.helpers import experiment, make_card, make_dry_run_request, make_request
 
 
 @pytest.fixture
@@ -107,3 +113,46 @@ def test_a_number_that_is_not_finite_is_blocked(request_):
     row = RowResult(experiment_id="E1", status="computed", family="pearson", estimate=broken)
     with pytest.raises(FirewallError):
         check(result(row), request_)
+
+
+def dry_request(card=None):
+    return make_dry_run_request(card or make_card("0" * 64), [experiment("E1"), experiment("E2")])
+
+
+def test_a_dry_run_row_keeps_only_its_status_family_and_fallback():
+    row = RowResult(
+        experiment_id="E1", status="computed", family="fisher_exact", fallback="separation",
+        estimate=estimate(),
+        diagnostics=[DiagnosticResult(check="separation", value=1.0, bad=False)],
+        variants=[VariantResult(variant="winsorized", status="computed", estimate=estimate())],
+        negative_control=NegativeControl(k=20, n_significant=1),
+    )  # fmt: skip
+    (out,) = check(result(row), dry_request()).rows
+    assert out == RowResult(
+        experiment_id="E1", status="computed", family="fisher_exact", fallback="separation"
+    )
+    assert out.estimate is None and out.diagnostics == [] and out.variants == []
+    assert out.negative_control is None
+
+
+def test_a_dry_run_row_that_could_not_run_keeps_its_reason():
+    row = RowResult(
+        experiment_id="E2", status="not_computed", reason="missing_variable", family="pearson"
+    )
+    (out,) = check(result(row), dry_request()).rows
+    assert (out.status, out.reason, out.family) == ("not_computed", "missing_variable", "pearson")
+
+
+def test_a_dry_run_estimate_on_few_rows_is_still_a_disclosure():
+    row = RowResult(
+        experiment_id="E1", status="computed", family="mean_difference",
+        estimate=estimate(n_used=2),
+    )  # fmt: skip
+    (out,) = check(result(row), dry_request()).rows
+    assert (out.status, out.reason) == ("not_computed", "disclosure")
+
+
+def test_a_dry_run_row_still_has_to_name_a_request_experiment():
+    row = RowResult(experiment_id="alice@example.com", status="not_computed", family="pearson")
+    with pytest.raises(FirewallError):
+        check(result(row), dry_request())

@@ -54,7 +54,9 @@ FEEDBACK = "feedback.json"  # written by the gate after this step; read by the r
 MEASURES = ("nominal", "ordinal", "scale")
 MODEL_ROLES = ("input", "target", "none")
 RESEARCHER_ROLES = ("input", "target", "both", "none", "partition", "split")
-EDIT_FIELDS = ("label", "description", "measure", "order", "role", "missing_values")
+EDIT_FIELDS = ("label", "description", "measure", "order", "role", "missing_values", "design")
+DESIGN_SLOTS = ("weight", "cluster", "strata")
+_DESIGN_GAP = re.compile(r"^describe: .+: rows with no (weight|cluster|strata) are left out of ")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
 MAX_UNIT, MAX_DATASET_DESCRIPTION = 120, 500
 MAX_QUESTIONS = 3  # open questions per pass: the engine allows 3 asks per step
@@ -362,7 +364,50 @@ def check_edit(
         )
     if field == "order":
         return check_order(v, value)
+    if field == "design":
+        return check_design(v, value)
     return _check_missing_values(v, value, table)
+
+
+def check_design(v: dict[str, Any], slot: Any) -> list[str]:
+    """Why a variable cannot fill a survey design slot (``None`` clears the variable's slot)."""
+    if slot is None:
+        return []
+    if slot not in DESIGN_SLOTS:
+        return [f"design must be one of {list(DESIGN_SLOTS)} or null"]
+    if slot == "weight":
+        low = v["summary"].get("min")
+        if v["type"] != "numeric" or low is None or low <= 0:
+            return ["a weight must be numeric with every valid cell above 0"]
+        return []
+    distinct = v["summary"].get("n_distinct")
+    if v["kind"] != "single" or distinct is None or distinct < 2:
+        return [f"a {slot} must be a single-answer variable with at least 2 distinct values"]
+    return []
+
+
+def apply_design(data: dict[str, Any], v: dict[str, Any], slot: str | None) -> None:
+    """Put the variable in a design slot, replacing the slot's earlier variable and the variable's
+    earlier slot; ``None`` only clears the variable's slot. The key stays absent while no slot is
+    set."""
+    design = {k: x for k, x in (data.get("design") or {}).items() if x and x != v["name"]}
+    if slot is not None:
+        design[slot] = v["name"]
+    if design:
+        data["design"] = {k: design.get(k) for k in DESIGN_SLOTS}
+    else:
+        data.pop("design", None)
+
+
+def design_gaps(data: dict[str, Any]) -> list[str]:
+    """A design variable with empty cells: those rows are left out of every analysis."""
+    by_name = {v["name"]: v for v in data["variables"]}
+    gaps = []
+    for slot in DESIGN_SLOTS:
+        name = (data.get("design") or {}).get(slot)
+        if name in by_name and by_name[name]["summary"].get("n_missing"):
+            gaps.append(f"describe: {name}: rows with no {slot} are left out of every analysis")
+    return gaps
 
 
 @dataclass
@@ -826,6 +871,7 @@ def _table(ctx: RunContext) -> Table:
 
 def _apply_edits(data: dict[str, Any], edits: Any, log: _Log, table: Table | None = None) -> None:
     by_name = {v["name"]: v for v in data["variables"]}
+    designed = False
     for edit in edits if isinstance(edits, list) else []:
         if not isinstance(edit, dict):
             continue
@@ -833,11 +879,18 @@ def _apply_edits(data: dict[str, Any], edits: Any, log: _Log, table: Table | Non
         v = by_name.get(name)
         if errors := check_edit(v, field, value, table):
             log.gaps.append(f"describe: {name}: edit of {field} not applied: {'; '.join(errors)}")
+        elif field == "design":
+            apply_design(data, v, value)
+            designed = True
+            log.edits.append({"name": name, "field": field})
         elif gap := apply_edit(v, field, value, table):
             log.gaps.append(gap)
             log.edits.append({"name": name, "field": field})
         else:
             log.edits.append({"name": name, "field": field})
+    if designed:
+        data["gaps"] = [g for g in data["gaps"] if not _DESIGN_GAP.match(g)]
+        log.gaps.extend(g for g in design_gaps(data) if g not in log.gaps)
 
 
 def _stale(gap: str, names: list[str] | None) -> bool:
@@ -859,6 +912,7 @@ def run(ctx: RunContext) -> StepResult:
         data["gaps"] = [g for g in data["gaps"] if not _stale(g, None if scope == names else scope)]
         edits = feedback.get("edits")
         _apply_edits(data, edits, log, _table(ctx) if edits else None)
+        log.gaps.extend(g for g in design_gaps(data) if g not in log.gaps)
     if not feedback or notes:  # an edit alone needs no model
         client = ctx.llm("stage")
         size = ctx.settings.describe_batch

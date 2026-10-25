@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from logos_contract.artifacts.dataset import SurveyDesign
 from logos_contract.artifacts.execution import ExecutionRun, JudgedRow
 
 
@@ -17,13 +18,42 @@ def _estimate(row: JudgedRow) -> str:
     return f"{_number(estimate.value)} {interval}"
 
 
-def render(run: ExecutionRun) -> str:
+def _verdict(row: JudgedRow) -> str:
+    """The verdict and its code; a row the runner could not compute also names the runner's
+    reason."""
+    why = row.reason
+    if row.result.status == "not_computed" and row.result.reason is not None:
+        why = f"{why}: {row.result.reason}"
+    return f"{row.verdict} ({why})"
+
+
+def _sampling(run: ExecutionRun, design: SurveyDesign | None) -> str:
+    if run.sampling != "survey" or design is None:
+        return "Sampling: simple random sample assumed; the data card records no survey design."
+    named = [
+        f"{label} {name}"
+        for label, name in (
+            ("weight", design.weight),
+            ("cluster", design.cluster),
+            ("strata", design.strata),
+        )
+        if name is not None
+    ]
+    return (
+        f"Sampling: survey design ({', '.join(named)}); estimates and intervals follow the design."
+    )
+
+
+def render(run: ExecutionRun, design: SurveyDesign | None = None) -> str:
+    """The results table; ``design`` is the survey design of the data card, if it records one."""
     lines = [
         "# Results",
         "",
         f"Seal: {run.seal_id or 'none'}. Rule: {run.rule}. "
         f"{'Confirmatory' if run.confirmatory else 'Not confirmatory'}. "
         f"Job attempts: {run.attempts}.",
+        "",
+        _sampling(run, design),
         "",
         "| Analysis | Role | Family | Estimate [CI] | p | p adjusted | Verdict | Flags |",
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -40,7 +70,7 @@ def render(run: ExecutionRun) -> str:
                     _estimate(row),
                     _number(estimate.p_value if estimate else None),
                     _number(row.p_adjusted),
-                    f"{row.verdict} ({row.reason})",
+                    _verdict(row),
                     ", ".join(row.flags),
                 ]
             )

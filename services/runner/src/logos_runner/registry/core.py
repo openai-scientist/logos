@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
-from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
+from logos_contract.artifacts import SURVEY_FAMILIES, AnalysisFamily, IndexedExperiment
 from logos_contract.jobs import DiagnosticResult, Estimate, NotComputed
 
 #: The level of the shown confidence interval; the equivalence interval is 1 - 2 * alpha.
@@ -22,17 +23,31 @@ class NotComputedError(Exception):
 
 
 @dataclass(frozen=True)
+class Design:
+    """The sampling design of the rows of an analysis, one entry per row of ``Analysis.frame``.
+
+    ``weight`` holds the design weights, ``cluster`` and ``strata`` hold labels. The cluster key
+    is the pair (stratum, cluster): clusters nest inside strata."""
+
+    weight: np.ndarray
+    cluster: np.ndarray
+    strata: np.ndarray
+
+
+@dataclass(frozen=True)
 class Analysis:
     """One prepared analysis: its spec row and the complete-case frame it runs on.
 
     ``frame`` holds the row's variables only: numeric columns as float, categorical columns as
     str, no missing cell. ``levels`` gives the data card's level order of each categorical
-    column. ``seed`` drives any resampling."""
+    column. ``seed`` drives any resampling. ``design`` is the survey design of the card, or None
+    for a simple random sample."""
 
     row: IndexedExperiment
     frame: pd.DataFrame
     levels: dict[str, list[str]]
     seed: int
+    design: Design | None = None
 
 
 Estimator = Callable[[Analysis], Estimate]
@@ -50,6 +65,8 @@ def _no_diagnostics(analysis: Analysis) -> list[DiagnosticResult]:
 
 
 REGISTRY: dict[AnalysisFamily, Entry] = {}
+#: The design-based estimator of each family in ``SURVEY_FAMILIES``.
+SURVEY_REGISTRY: dict[AnalysisFamily, Estimator] = {}
 
 
 def family(name: AnalysisFamily, *, diagnose: Diagnose = _no_diagnostics):
@@ -57,6 +74,16 @@ def family(name: AnalysisFamily, *, diagnose: Diagnose = _no_diagnostics):
 
     def register(estimator: Estimator) -> Estimator:
         REGISTRY[name] = Entry(estimator, diagnose)
+        return estimator
+
+    return register
+
+
+def survey_family(name: AnalysisFamily):
+    """Register the decorated function as the design-based estimator of ``name``."""
+
+    def register(estimator: Estimator) -> Estimator:
+        SURVEY_REGISTRY[name] = estimator
         return estimator
 
     return register
@@ -71,7 +98,13 @@ def _entry(analysis: Analysis, name: AnalysisFamily | None) -> Entry:
 
 def estimate(analysis: Analysis, name: AnalysisFamily | None = None) -> Estimate:
     """The estimate of the row's family, or of ``name`` (a fallback or a variant)."""
-    return _entry(analysis, name).estimate(analysis)
+    entry = _entry(analysis, name)
+    if analysis.design is None:
+        return entry.estimate(analysis)
+    chosen = name or analysis.row.family
+    if chosen not in SURVEY_FAMILIES or chosen not in SURVEY_REGISTRY:
+        raise NotComputedError("design_unsupported")
+    return SURVEY_REGISTRY[chosen](analysis)
 
 
 def diagnose(analysis: Analysis, name: AnalysisFamily | None = None) -> list[DiagnosticResult]:

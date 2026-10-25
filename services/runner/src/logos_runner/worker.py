@@ -16,7 +16,7 @@ from logos_contract import paths as wire
 from pydantic import ValidationError
 
 from logos_runner import __version__
-from logos_runner.execute import execute
+from logos_runner.execute import dry_run, execute
 from logos_runner.firewall import check
 from logos_runner.settings import Settings
 
@@ -83,6 +83,8 @@ class Worker:
                 leftover.unlink(missing_ok=True)
 
     def _compute(self, job_id: str, request: JobRequest) -> JobResult:
+        if request.kind == "dry_run":
+            return self._dry_run(request)
         self.workdir.mkdir(parents=True, exist_ok=True)
         path = self.workdir / f"{job_id}-{Path(request.card.source.filename).name}"
         phase = "download"
@@ -96,6 +98,16 @@ class Worker:
             return _phase_error(error, phase)
         finally:
             path.unlink(missing_ok=True)
+
+    def _dry_run(self, request: JobRequest) -> JobResult:
+        """Run the spec on a synthetic copy of the card; no data file is requested."""
+        phase = "execute"
+        try:
+            result = dry_run(request)
+            phase = "firewall"
+            return check(result, request)
+        except Exception as error:  # the job ends with a technical failure, the loop goes on
+            return _phase_error(error, phase)
 
     def _download(self, job_id: str, path: Path) -> None:
         with self.client.stream("GET", wire.RUNNER_DATASET.format(job_id=job_id)) as response:

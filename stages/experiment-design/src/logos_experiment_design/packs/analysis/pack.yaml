@@ -12,6 +12,7 @@ validators:
   - resampling_seed
   - smallest_effect
   - causal_adjustment
+  - survey_design
 role_addenda:
   design: >-
     Write a statistical analysis plan for the dataset D1 described in data_card.md. The data are
@@ -25,7 +26,9 @@ role_addenda:
     measurement levels of its outcome and exposure. Treat the data card's missing codes as missing; every
     analysis uses complete cases. Confirmatory tests run once, on the confirmation rows of the recorded split,
     after this plan is locked; anything else is exploratory and labelled so. Take every count from the
-    data card and every power or minimum detectable effect from a calculation.
+    data card and every power or minimum detectable effect from a calculation. When the data card
+    records a survey design (weight, cluster or strata), every analysis and fallback uses one of:
+    {survey_families}; their estimates and intervals follow the design.
 rubric:
   - category: variable_validity
     check: >-

@@ -50,6 +50,8 @@ def check(result: JobResult, request: JobRequest) -> JobResult:
     ids = {e.experiment_id for e in request.spec.experiments}
     _check_strings(result, ids)
     rows = [_row(r, request) for r in result.rows]
+    if request.kind == "dry_run":
+        rows = [_status_only(r) for r in rows]
     return result.model_copy(update={"rows": rows})
 
 
@@ -91,6 +93,17 @@ def _row(row: RowResult, request: JobRequest) -> RowResult:
         )
     variants = [_variant(v, request) for v in row.variants]
     return row.model_copy(update={"variants": variants})
+
+
+def _status_only(row: RowResult) -> RowResult:
+    """A dry-run row keeps whether it ran and why not; every number came from synthetic data."""
+    return RowResult(
+        experiment_id=row.experiment_id,
+        status=row.status,
+        reason=row.reason,
+        family=row.family,
+        fallback=row.fallback,
+    )
 
 
 def _variant(variant: VariantResult, request: JobRequest) -> VariantResult:

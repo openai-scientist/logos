@@ -610,3 +610,84 @@ def test_a_scale_code_absent_from_the_column_is_rejected(settings):
     edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]
     describe._apply_edits(data, edits, log, describe.Table(loaded, settings))
     assert var(data, "age")["missing_values"] == [] and "not applied" in log.gaps[0]
+
+
+def design_data():
+    n = 12
+    variables = [
+        ("w", "numeric", "single", {"min": 0.5, "n_distinct": 5, "n_missing": 0}),
+        ("zero_w", "numeric", "single", {"min": 0, "n_distinct": 5, "n_missing": 0}),
+        ("text_w", "string", "single", {"min": None, "n_distinct": 5, "n_missing": 0}),
+        ("psu", "string", "single", {"n_distinct": 4, "n_missing": 0}),
+        ("stratum", "string", "single", {"n_distinct": 2, "n_missing": 3}),
+        ("one", "string", "single", {"n_distinct": 1, "n_missing": 0}),
+        ("note", "string", "free_text", {"n_distinct": 12, "n_missing": 0}),
+    ]
+    return {
+        "gaps": [],
+        "variables": [
+            {
+                "name": name,
+                "type": vtype,
+                "kind": kind,
+                "summary": {"n_valid": n - s["n_missing"], **s},
+            }
+            for name, vtype, kind, s in variables
+        ],
+    }
+
+
+def design_edit(name, value):
+    return {"name": name, "field": "design", "value": value}
+
+
+def test_a_design_edit_sets_replaces_and_clears_a_slot():
+    data, log = design_data(), describe._Log()
+    assert "design" not in data
+    describe._apply_edits(data, [design_edit("w", "weight"), design_edit("psu", "cluster")], log)
+    assert data["design"] == {"weight": "w", "cluster": "psu", "strata": None}
+    describe._apply_edits(data, [design_edit("stratum", "cluster")], log)
+    assert data["design"] == {"weight": "w", "cluster": "stratum", "strata": None}
+    describe._apply_edits(data, [design_edit("psu", "strata")], log)
+    assert data["design"]["strata"] == "psu"
+    describe._apply_edits(data, [design_edit("psu", "cluster")], log)
+    assert data["design"] == {"weight": "w", "cluster": "psu", "strata": None}
+    log = describe._Log()
+    describe._apply_edits(data, [design_edit("w", None), design_edit("psu", None)], log)
+    assert "design" not in data and log.gaps == []
+
+
+@pytest.mark.parametrize(
+    ("name", "slot"),
+    [
+        ("zero_w", "weight"),
+        ("text_w", "weight"),
+        ("one", "cluster"),
+        ("one", "strata"),
+        ("note", "cluster"),
+        ("psu", "bogus"),
+        ("nope", "weight"),
+    ],
+)
+def test_an_invalid_design_edit_is_refused_with_a_gap(name, slot):
+    data, log = design_data(), describe._Log()
+    describe._apply_edits(data, [design_edit(name, slot)], log)
+    assert "design" not in data
+    assert len(log.gaps) == 1 and log.gaps[0].startswith(f"describe: {name}: edit of design")
+
+
+def test_a_design_variable_with_empty_cells_adds_a_gap_that_clearing_removes():
+    data, log = design_data(), describe._Log()
+    describe._apply_edits(data, [design_edit("stratum", "strata")], log)
+    gap = "describe: stratum: rows with no strata are left out of every analysis"
+    assert log.gaps == [gap]
+    data["gaps"] = list(log.gaps)
+    describe._apply_edits(data, [design_edit("stratum", None)], describe._Log())
+    assert data["gaps"] == []
+
+
+def test_a_design_edit_reaches_the_validated_card(data):
+    log = describe._Log()
+    describe._apply_edits(data, [design_edit("RemoteWork", "cluster")], log)
+    assert DataCard.model_validate(data).design.cluster == "RemoteWork"
+    assert log.gaps == ["describe: RemoteWork: rows with no cluster are left out of every analysis"]
