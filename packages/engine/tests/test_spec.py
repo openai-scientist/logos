@@ -43,7 +43,7 @@ def test_valid_spec_builds():
         dict(max_loops={("b", "a"): 1}),  # max_loops for an edge that is not declared
         dict(gates=[_gate(after="zzz")]),  # gate after an unknown step
         dict(gates=[_gate(modes=frozenset({InteractionMode.auto}))]),  # no mid gate in auto
-        dict(gates=[_gate("g1"), _gate("g2"), _gate("g3")]),  # more than two in light
+        dict(gates=[_gate(f"g{i}") for i in range(4)]),  # more than three declared in light
         dict(gates=[_gate("g"), _gate("g")]),  # duplicate gate key
         dict(primary_artifact="other.md"),  # primary not declared
         dict(output_schemas={"out.md": "other.out/v1"}),  # schema not under the engine key

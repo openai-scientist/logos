@@ -12,6 +12,7 @@ dependencies = [
     "pyreadstat>=1.2.8",
     "openpyxl>=3.1",
     "logos-contract",
+    "logos-discovery",
     "logos-tables",
     "logos-engine[typesafe]",
 ]
@@ -61,5 +62,6 @@ xfail_strict = true
 
 [tool.uv.sources]
 logos-contract = { workspace = true }
+logos-discovery = { workspace = true }
 logos-engine = { workspace = true }
 logos-tables = { workspace = true }

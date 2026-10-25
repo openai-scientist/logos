@@ -2203,6 +2203,7 @@ source = { editable = "stages/dataset" }
 dependencies = [
     { name = "httpx" },
     { name = "logos-contract" },
+    { name = "logos-discovery" },
     { name = "logos-engine", extra = ["typesafe"] },
     { name = "logos-tables" },
     { name = "openpyxl" },
@@ -2230,6 +2231,7 @@ requires-dist = [
     { name = "data-formulator", marker = "extra == 'df'", specifier = "==0.8.0b1" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "logos-contract", editable = "packages/contract" },
+    { name = "logos-discovery", editable = "packages/discovery" },
     { name = "logos-engine", extras = ["typesafe"], editable = "packages/engine" },
     { name = "logos-tables", editable = "packages/tables" },
     { name = "openpyxl", specifier = ">=3.1" },

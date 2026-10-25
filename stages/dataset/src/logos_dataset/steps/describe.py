@@ -41,6 +41,8 @@ from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged, summarize
 from logos_dataset.prompts import load, render, with_lead_feedback
 from logos_dataset.reading import Loaded
+from logos_dataset.steps.fetch import DATASET as FETCH_DATASET
+from logos_dataset.steps.fetch import STEP as FETCH_STEP
 from logos_dataset.steps.ingest import INGEST, TABLE
 from logos_dataset.steps.profile import CARD, CARD_MD
 
@@ -48,6 +50,10 @@ if TYPE_CHECKING:
     from logos_dataset.settings import DatasetSettings
 
 STEP = "describe"
+PUBLIC_CAVEAT = (
+    "public dataset: others may have analysed it; a confirmatory result is not a first test "
+    "of the hypothesis"
+)
 DESCRIBE = "describe.json"
 FEEDBACK = "feedback.json"  # written by the gate after this step; read by the rerun
 
@@ -900,6 +906,12 @@ def _stale(gap: str, names: list[str] | None) -> bool:
     return names is None or any(gap.startswith(f"describe: {n}:") for n in names)
 
 
+def add_public_caveat(ctx: RunContext, data: dict[str, Any]) -> None:
+    """A dataset the run imported from a public repository carries a caveat on the card."""
+    if ctx.exists(FETCH_STEP, FETCH_DATASET) and PUBLIC_CAVEAT not in data["caveats"]:
+        data["caveats"].append(PUBLIC_CAVEAT)
+
+
 def run(ctx: RunContext) -> StepResult:
     feedback = _gate_feedback(ctx)
     data = ctx.read_json(STEP if feedback and ctx.exists(STEP, CARD) else "profile", CARD)
@@ -932,6 +944,7 @@ def run(ctx: RunContext) -> StepResult:
         _dataset_fields(ctx, client, data, log)
         _ask_open_questions(ctx, data, log)
     data["gaps"] = list(dict.fromkeys([*data["gaps"], *log.gaps]))
+    add_public_caveat(ctx, data)
     if log.replies and _ACCESS not in data["access"]:
         data["access"].append(_ACCESS)
     card = DataCard.model_validate(data)

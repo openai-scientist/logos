@@ -20,3 +20,8 @@ class DatasetSettings(BaseModel):
     explore_max_tokens: int = Field(200_000, ge=1)  # model tokens all explore calls may use
     explore_max_iterations: int = Field(4, ge=1)  # tool rounds of one analyst run
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip
+    discover: bool = True  # a run with no dataset searches public repositories for one
+    discover_per_source: int = Field(10, ge=1)  # hits asked of each repository per search
+    discover_max_shown: int = Field(8, ge=1)  # candidates the researcher sees
+    discover_passes: int = Field(2, ge=1)  # searches the researcher may ask for, the first included
+    discover_max_bytes: int = Field(200_000_000, ge=1)  # largest public file offered as open

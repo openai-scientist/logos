@@ -3,15 +3,19 @@
 import asyncio
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 from logos_contract import PLATFORM_DATASET
 from logos_contract.artifacts import DATASET_BRIEF, DataCard, DatasetBrief
+from logos_contract.artifacts.discovery import Candidates
+from logos_engine import RunContext
 from logos_engine.testing import EngineHarness
 
 from logos_dataset.engine import build_spec
-from logos_dataset.steps import explore
-from tests.fakes import ScriptedLLM, case_params, default_describe
+from logos_dataset.steps import describe, explore
+from logos_dataset.steps import discover as discover_step
+from tests.fakes import BRIEF, ScriptedLLM, candidate, case_params, default_describe, manual
 from tests.fakes_df import fake_df, table_events
 from tests.fixtures import make
 
@@ -436,3 +440,89 @@ async def test_the_send_back_note_and_findings_reach_describe_and_propose(harnes
         assert "Treat blank WorkExp as zero experience." in prompt
         assert "R1 variable:WorkExp: Blank answers are read as missing." in prompt
         assert "(suggestion: Ask whether a blank means 0.)" in prompt
+
+
+# -- a run without a dataset finds a public one -------------------------------------------------
+
+
+def _found(*candidates) -> Candidates:
+    return Candidates.model_validate({"brief": BRIEF, "candidates": list(candidates)})
+
+
+@pytest.fixture
+def public(monkeypatch):
+    """The search returns two candidates; the Platform import returns a ref that serves a csv."""
+    calls = SimpleNamespace(searches=[], imports=[])
+
+    def search(ctx, problem, **kwargs):
+        calls.searches.append((problem, kwargs))
+        return _found(candidate(1), manual(2))
+
+    monkeypatch.setattr(discover_step, "discover", search)
+    monkeypatch.setattr(
+        RunContext,
+        "import_dataset_blocking",
+        lambda self, body: calls.imports.append(body) or SimpleNamespace(artifact_id="dv-9"),
+    )
+    monkeypatch.setattr(RunContext, "download_blocking", lambda self, ref: make.so_csv_bytes(60))
+    return calls
+
+
+async def start_without_dataset(h, mode: str) -> str:
+    return await h.create(
+        mode,
+        inputs={
+            "artifacts": [],
+            "params": case_params("Does salary change satisfaction?", kind="test"),
+        },
+    )
+
+
+async def test_a_light_run_without_a_dataset_imports_the_chosen_one_and_publishes_the_card(
+    harness, public
+):
+    run_id = await start_without_dataset(harness, "light")
+    gate = await next_gate(harness, run_id)
+    assert gate["kind"] == "question"
+    assert [o["option_id"] for o in gate["options"]] == ["C1", "search_again", "none"]
+    assert "needs access: Sign a data use agreement" in gate["prompt"]
+    sent = await harness.answer(run_id, gate["gate_id"], action="answer", option_id="C1")
+    assert sent.status_code == 200, sent.text
+    card_gate = await next_gate(harness, run_id, gate["gate_id"])
+    assert card_gate["kind"] == "artifact_review"
+    await harness.answer(run_id, card_gate["gate_id"])
+    await harness.wait_phase(run_id, "published")
+    await harness.wait_delivered(run_id)
+    card = DataCard.model_validate_json(published(harness, "dataset.data_card/v1"))
+    assert card.n_rows == 60 and card.source.dataset_version_id == "dv-9"
+    assert card.source.license == "CC0 1.0" and card.source.citation.startswith("Survey 1.")
+    assert describe.PUBLIC_CAVEAT in card.caveats
+    assert public.imports[0].file_url == "https://example.org/1.csv"
+    assert public.searches[0][1]["max_shown"] == 8
+    names = sorted(m.filename for m, _ in harness.platform.artifacts.values())
+    assert "candidates.json" in names and "candidates.md" in names
+
+
+async def test_an_auto_run_without_a_dataset_takes_the_first_open_candidate(harness, public):
+    run_id = await start_without_dataset(harness, "auto")
+    await harness.wait_phase(run_id, "published")
+    assert "run.gate_opened" not in harness.platform.types()
+    assert public.imports[0].record_id == "rec-1"
+    card = DataCard.model_validate_json(published(harness, "dataset.data_card/v1"))
+    assert describe.PUBLIC_CAVEAT in card.caveats
+
+
+async def test_none_at_the_dataset_gate_ends_the_run_with_the_error(harness, public):
+    run_id = await start_without_dataset(harness, "light")
+    gate = await next_gate(harness, run_id)
+    await harness.answer(run_id, gate["gate_id"], action="answer", option_id="none")
+    state = await harness.wait_phase(run_id, "failed")
+    assert state["failure"]["code"] == "NO_DATASET_CHOSEN"
+    assert public.imports == []
+
+
+async def test_a_run_with_a_dataset_never_searches(harness, public):
+    await run_zip(harness)
+    assert public.searches == [] and public.imports == []
+    card = DataCard.model_validate_json(published(harness, "dataset.data_card/v1"))
+    assert describe.PUBLIC_CAVEAT not in card.caveats and card.source.license is None
