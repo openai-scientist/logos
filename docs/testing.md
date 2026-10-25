@@ -74,6 +74,7 @@ open and fails when a change to one of them would not select the test.
 | `db` | needs `PLATFORM_POSTGRES_TEST_URL` or `PLATFORM_MYSQL_TEST_URL` | light, impact |
 | `df` | dataset: runs the real Data Formulator analyst (also `slow`) | light, impact |
 | `live` | calls a real model or service; needs keys | every tier |
+| `bench` | the full recovery bench (`stages/execution/tests/bench`); `task bench:recovery` | every tier |
 
 In light and impact, when every selected test of a project is left out by the markers, the run
 passes with a note to run a wider tier. In feature and critical, collecting no test fails.
@@ -102,6 +103,37 @@ Regenerate a fixture only when a family changes. From `services/runner`:
 Commit the `.R`, `.csv` and `.json` files together. The JSON records the hash of its generator and
 a test fails when it does not match. The header of the `regression` and `tables` scripts gives
 the one-line command that writes the hash; the `means` script writes it itself.
+
+## Recovery bench
+
+The bench checks the registry and the judge rules on simulated data: it asks whether a wrong
+`supported` verdict is as rare as it should be and whether a true effect is found. It lives in
+`stages/execution/tests/bench` (helpers `scenarios.py`, `run.py`, `gates.py`, `report.py` and the
+tests in `test_recovery.py`). The quick tests (each gate on hand-made counts, seeds stable across
+processes, a 5-seed run of two families with every report field) run in the normal lane. One test
+is marked `bench`: it runs all 14 families in one process and takes 20 to 60 minutes.
+
+```text
+task bench:recovery
+```
+
+Env: `LOGOS_BENCH_NULL_SEEDS` (default 1000, the `null` scenario) and `LOGOS_BENCH_SEEDS` (default
+200, every other scenario). The test writes `.cache/bench/recovery.json` (per family and scenario:
+counts, rates, each gate's p-value) and prints the gate table. Run it after a change to
+`services/runner/src/logos_runner/registry/` or to `judge_rules.py`; `.github/workflows/bench.yml`
+runs it on a pull request or push that touches those paths or the bench.
+
+| Gate | Data | Passes when |
+|---|---|---|
+| false supported | `null`, target row, null seeds | binomial test against alpha/3 (`greater`): p >= 0.01 |
+| FWER | `positive`, any of the 2 null rows `supported` | binomial test against 0.05 (`greater`): p >= 0.01 |
+| wrong direction | `reverse`, target row `supported` | none of the seeds |
+| confounder adjusted | `confounded`, target `supported` | binomial test against alpha (`greater`): p >= 0.01 |
+| equivalence | `equivalence`, target `supported` | rate >= 0.90 |
+| survey coverage | `survey`, 95% interval covers the population value | binomial test against 0.95 (`less`): p >= 0.01 |
+
+Power and the other rates go in the report only. A failed gate is a finding about the registry or
+the judge: change the code, never the threshold, the seed rule or a scenario.
 
 ## Management
 

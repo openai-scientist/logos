@@ -45,7 +45,7 @@ tasks:
       vars: [P]
     dir: '{{index . (print "DIR_" .P)}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live" {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live and not bench" {{.CLI_ARGS}}
 
   test:all:
     desc: "Every test of one project, slow and db ones too, never live (db tests skip without their server): task test:all P=<project>"
@@ -53,7 +53,7 @@ tasks:
       vars: [P]
     dir: '{{index . (print "DIR_" .P)}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not live" {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not live and not bench" {{.CLI_ARGS}}
 
   # Test tiers of the whole workspace, picked from what changed by the import graph
   # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 2.
@@ -123,3 +123,8 @@ tasks:
       - task: lint-imports
       - task: ruff
       - task: test:critical
+
+  bench:recovery:
+    desc: "Full recovery bench of the registry and the judge rules (20-60 minutes); report in .cache/bench/recovery.json"
+    cmds:
+      - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s

@@ -33,6 +33,7 @@ Run from the repository root.
 | `task test P=<project> -- -k name` | quick tests of one project while iterating |
 | `task verify:fast P=<project>` | import rules, ruff and one project's quick tests |
 | `task verify:contract` | after a contract change |
+| `task bench:recovery` | after a registry or judge change (20-60 minutes) |
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
