@@ -467,8 +467,8 @@ async def test_an_amendment_changes_the_case_and_the_next_stage_gets_it(tmp_path
         await settled_run(env)
         before = await case_of(env)
         assert before["status"] == "settled" and before["version"] == 2
-        (first,) = env.fakes["hypothesis"].requests
-        stage = await stage_row(env, "hypothesis")
+        (first,) = env.fakes["dataset"].requests
+        stage = await stage_row(env, "dataset")
 
         response = await amend(
             env,
@@ -493,9 +493,9 @@ async def test_an_amendment_changes_the_case_and_the_next_stage_gets_it(tmp_path
         assert response.json()["data"]["case"] == case
 
         # A running stage is not restarted and keeps the case it started on.
-        assert len(env.fakes["hypothesis"].requests) == 1
+        assert len(env.fakes["dataset"].requests) == 1
         assert first.inputs.params["case"]["version"] == 2
-        assert (await stage_row(env, "hypothesis")).id == stage.id
+        assert (await stage_row(env, "dataset")).id == stage.id
         (event,) = await env.events("case.amended")
         assert event.payload["version"] == 3 and event.actor == "user"
         async with env.harness.factory() as db:
@@ -509,21 +509,22 @@ async def test_an_amendment_changes_the_case_and_the_next_stage_gets_it(tmp_path
         assert any("amended the research case (v3)" in n.text for n in notes)
 
         # The next stage to start gets the new case; the stage list says which version each ran on.
-        await finish_stage(env, "hypothesis")
-        (sent,) = env.fakes["experiment_design"].requests
+        await finish_stage(env, "dataset")
+        (sent,) = env.fakes["hypothesis"].requests
         assert sent.inputs.params["case"] == case
         stages = (await env.client.get(env.url("/stages"))).json()["data"]
         assert [(s["stage_key"], s["case_version"]) for s in stages] == [
-            ("hypothesis", 2),
-            ("experiment_design", 3),
+            ("dataset", 2),
+            ("hypothesis", 3),
         ]
         # The PI sees the same, so its Critic can tell a stage ran on an earlier case.
         async with env.harness.factory() as db:
             run = await db.get(ResearchRun, env.run_id)
             views = await pipeline_view(db, env.harness.app.state, run)
         assert [(v.stage_key, v.case_version) for v in views] == [
-            ("hypothesis", 2),
-            ("experiment_design", 3),
+            ("dataset", 2),
+            ("hypothesis", 3),
+            ("experiment_design", None),  # not started yet
         ]
 
 

@@ -32,10 +32,10 @@ from management.datasets.dataset_ingest import (
     UploadOutcome,
     append_version,
     create_dataset_with_version,
-    dataset_by_name,
     media_type_for,
     name_exists,
     name_taken,
+    upload_target,
 )
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.preview import mask, read_rows
@@ -56,8 +56,8 @@ from management.datasets.service import (
     _get_dataset,
     _import_csv,
     _latest_versions,
-    _receive_csv,
     _version_item,
+    receive_csv,
     require_dataset_reader,
 )
 from management.db.session import get_db
@@ -107,19 +107,6 @@ UPLOAD_ERRORS = {
 READ_ERRORS_403 = {403: DATASET_ERRORS[403], 404: DATASET_ERRORS[404]}
 # Raw rows and files are never kept by a browser or a proxy cache.
 NO_STORE = {"Cache-Control": "private, no-store"}
-
-
-async def _upload_target(db: AsyncSession, project_id: UUID, name: str) -> tuple[dict, UUID]:
-    """The project's data settings, and the dataset id the new file is stored under.
-
-    That is the dataset of the same name when `same_name` is `version`; the final answer is
-    given under the project lock, where this is checked again.
-    """
-    data = await effective_section(db, project_id, "data")
-    existing = await dataset_by_name(db, project_id, name)
-    if existing is not None and data["same_name"] == "version":
-        return data, existing.id
-    return data, uuid4()
 
 
 def _upload_response(
@@ -239,12 +226,13 @@ async def create_dataset(
         raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
-    data, dataset_id = await _upload_target(db, project_id, name)
+    data, dataset_id = await upload_target(db, project_id, name)
 
     # The file is stored before any lock is taken, so a slow upload never blocks the project.
     version_id = uuid4()
-    csv = await _receive_csv(
-        file,
+    csv = await receive_csv(
+        file.filename,
+        file.file,
         store,
         version_id,
         project_id,
@@ -295,7 +283,7 @@ async def import_dataset(
     factory: ConnectorFactory = Depends(get_connector_factory),
 ) -> DatasetUploadResponse:
     saved = await saved_connection(db, principal, project_id, body.connection_id, box, gate)
-    _, dataset_id = await _upload_target(db, project_id, body.name)
+    _, dataset_id = await upload_target(db, project_id, body.name)
 
     csv = await _import_csv(
         request, db, store, gate, factory, project_id, dataset_id, principal, body, saved
@@ -506,8 +494,9 @@ async def add_dataset_version(
     await _get_dataset(db, project_id, dataset_id)
 
     version_id = uuid4()
-    csv = await _receive_csv(
-        file,
+    csv = await receive_csv(
+        file.filename,
+        file.file,
         store,
         version_id,
         project_id,

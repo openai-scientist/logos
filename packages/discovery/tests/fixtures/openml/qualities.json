@@ -1,0 +1,14 @@
+{
+ "data_qualities": {
+  "quality": [
+   {
+    "name": "NumberOfFeatures",
+    "value": "14.0"
+   },
+   {
+    "name": "NumberOfInstances",
+    "value": "8993.0"
+   }
+  ]
+ }
+}

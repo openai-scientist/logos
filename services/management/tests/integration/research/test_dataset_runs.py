@@ -191,21 +191,55 @@ async def test_the_problem_of_a_dataset_run_is_the_text_the_researcher_typed(env
     assert set(inputs.params) == {"dataset"}  # `start_stage` adds the case
 
 
-async def test_a_run_without_a_dataset_starts_on_a_settled_case(env):
+async def test_a_run_without_a_dataset_starts_its_dataset_stage_without_the_dataset(env):
     harness, client, session, project, _, fakes = env
     response = await _start(client, session, project, problem="Compare two retrieval methods")
     assert response.status_code == 201, response.text
     data = response.json()["data"]
-    assert data["pipeline_key"] == "default"
+    assert data["pipeline_key"] == "dataset_first"
+    assert data["current_stage"]["engine_key"] == "dataset"
     assert data["case"]["status"] == "settled" and data["case"]["version"] == 1
     assert data["case"]["domains"] == ["education"]
     async with harness.factory() as db:
         run = await db.get(ResearchRun, UUID(data["id"]))
         inputs = await first_stage_inputs(db, harness.app.state, run)
     assert inputs.params == {} and inputs.artifacts == []
-    (request,) = fakes["hypothesis"].requests
+    (request,) = fakes["dataset"].requests
     assert request.inputs.artifacts == []
     assert request.inputs.params == {"case": data["case"]}  # no topic, objective or domains
+
+
+async def test_a_run_that_imported_its_dataset_goes_on_to_the_next_stage(env):
+    harness, client, session, project, _, fakes = env
+    run = (await _start(client, session, project, problem="Compare two retrieval methods")).json()[
+        "data"
+    ]
+    stage = await _stage_row(harness, "dataset")
+    harness.app.state.public_download_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=b"a,b\n1,2\n3,4\n")
+    )
+    imported = await client.post(
+        f"/api/v1/internal/engines/dataset/runs/{stage.id}/dataset-import",
+        json={
+            "source": "zenodo",
+            "record_id": "7",
+            "file_url": "https://zenodo.org/records/7/files/t.csv",
+            "filename": "t.csv",
+            "title": "A public table",
+            "source_url": "https://zenodo.org/records/7",
+        },
+        headers={"X-Service-Key": "test-service-key"},
+    )
+    assert imported.status_code == 200, imported.text
+    async with harness.factory() as db:
+        row = await db.get(ResearchRun, UUID(run["id"]))
+        assert str(row.dataset_version_id) == imported.json()["artifact_id"]
+
+    await _finish_stage(harness, client, session, project, run, fakes, "dataset")
+
+    assert (await _stage_row(harness, "hypothesis")) is not None
+    (request,) = fakes["hypothesis"].requests
+    assert any(a.schema_id == PLATFORM_DATASET for a in request.inputs.artifacts)
 
 
 async def test_the_create_run_errors_say_what_to_change(env):
@@ -259,7 +293,7 @@ async def test_the_whole_case_reaches_the_stage(env):
         domains=["ML", "ml", " retrieval "],
     )
     assert response.status_code == 201, response.text
-    case = fakes["hypothesis"].requests[0].inputs.params["case"]
+    case = fakes["dataset"].requests[0].inputs.params["case"]
     assert case["context"] == "The lab searches long reports."
     assert case["constraints"] == ["Public data only"]
     assert case["references"] == [
@@ -427,7 +461,10 @@ async def test_a_version_of_another_project_is_not_found(env):
 
 async def test_a_missing_dataset_pipeline_is_refused(tmp_path):
     async with open_harness(
-        tmp_path, engines=ENGINES, pipelines={"default": PIPELINES["default"]}
+        tmp_path,
+        engines=ENGINES,
+        pipelines={"default": PIPELINES["default"]},
+        default_pipeline="default",
     ) as harness:
         async with harness.client() as client:
             session = await login(harness, client, uid="owner", email="owner@example.com")

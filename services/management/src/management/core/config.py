@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     pipelines: dict[str, list[PipelineStage]] = Field(default_factory=dict)
     # The AI PI service. Unset: no PI, and the pipeline runs as before.
     pi_service: EngineSettings | None = None
-    default_pipeline: str = "default"
+    default_pipeline: str = "dataset_first"
     # The pipeline a run with a dataset starts.
     dataset_pipeline: str = "dataset_first"
     # Email goes through Resend. Without a key, local and test write each message to the log.

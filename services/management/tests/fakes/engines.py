@@ -31,6 +31,7 @@ async def seed_models(harness, user_id):
 
 def engine_overrides():
     return dict(
+        default_pipeline="default",
         engines={
             key: {"base_url": f"http://{key}.test", "service_key": "test-service-key"}
             for key in ("hypothesis", "experiment_design")

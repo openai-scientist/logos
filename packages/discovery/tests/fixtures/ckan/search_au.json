@@ -1,0 +1,61 @@
+{
+ "success": true,
+ "result": {
+  "results": [
+   {
+    "id": "e7074952-3c63-41f3-af14-7e82198a7dd6",
+    "name": "vote-compass-2013-household-weekly-income",
+    "title": "Vote Compass 2013 - Household Weekly Income",
+    "notes": "Responses to Vote Compass questionnaire gathered prior to the 2013 federal election aggregated by household weekly income.",
+    "license_title": "Creative Commons Attribution 3.0 Australia",
+    "license_id": "cc-by",
+    "resources": [
+     {
+      "id": "580baed9-c384-4c5c-ba5e-787a18c437f6",
+      "format": "CSV",
+      "url": "https://data.gov.au/data/dataset/e7074952-3c63-41f3-af14-7e82198a7dd6/resource/580baed9-c384-4c5c-ba5e-787a18c437f6/download/votecompassquestions.csv",
+      "name": "Vote Compass Questions and Answer Key",
+      "size": null,
+      "datastore_active": true
+     }
+    ]
+   },
+   {
+    "id": "3f8ae654-1617-46d9-b1ce-6d78df51f47f",
+    "name": "nsw-fis_00302",
+    "title": "Bathurst Copper Butterfly population monitoring - survey report 2000",
+    "notes": "Bathurst Copper Butterfly population monitoring - survey report 2000",
+    "license_title": "Creative Commons Attribution 3.0 Australia",
+    "license_id": "cc-by",
+    "resources": [
+     {
+      "id": "0cbac125-fac8-4d76-87c2-20dcd5ec9296",
+      "format": "PDF",
+      "url": "https://datasets.seed.nsw.gov.au/dataset/bf83f6f8-6fa7-4d70-ae16-84f73d2dd225/resource/5121b66f-2de3-4b6c-8204-b602ee1e3c41/download/bathurst-copper-butterfly-population-monitoring-survey-report-2000.pdf",
+      "name": "FIS00302",
+      "size": null,
+      "datastore_active": false
+     }
+    ]
+   },
+   {
+    "id": "5db51968-5902-4bf5-a177-ad83d805bd38",
+    "name": "families-and-income",
+    "title": "Families and Income",
+    "notes": "The data file presents counts of families in different income and family composition categories based on their place of usual residence, from 2011 Census of Population and Housing.",
+    "license_title": "Creative Commons Attribution 3.0 Australia",
+    "license_id": "cc-by",
+    "resources": [
+     {
+      "id": "555b86be-16d7-4c55-8843-639cee21700f",
+      "format": "CSV",
+      "url": "https://data.sa.gov.au/data/storage/f/2013-05-27T07%3A50%3A31.175Z/tablebuilder-dependent-children-by-suburb-by-income-band-sa-22052013.csv",
+      "name": "Families and Income",
+      "size": 231312,
+      "datastore_active": false
+     }
+    ]
+   }
+  ]
+ }
+}

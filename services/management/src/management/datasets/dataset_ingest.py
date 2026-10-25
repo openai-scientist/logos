@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import IO, Any, Literal
@@ -128,6 +129,19 @@ async def _copy_name(db: AsyncSession, project_id: UUID, name: str) -> str:
         number += 1
 
 
+async def upload_target(db: AsyncSession, project_id: UUID, name: str) -> tuple[dict, UUID]:
+    """The project's data settings, and the dataset id the new file is stored under.
+
+    That is the dataset of the same name when `same_name` is `version`; the final answer is
+    given under the project lock, where this is checked again.
+    """
+    data = await effective_section(db, project_id, "data")
+    existing = await dataset_by_name(db, project_id, name)
+    if existing is not None and data["same_name"] == "version":
+        return data, existing.id
+    return data, uuid4()
+
+
 async def _locked_writable_project(
     db: AsyncSession, principal: Principal, project_id: UUID, csv: StoredCsv
 ):
@@ -237,8 +251,12 @@ async def create_dataset_with_version(
     description: str | None,
     csv: StoredCsv,
     request_id: str | None,
+    attach: Callable[[Dataset, DatasetVersion], Awaitable[None]] | None = None,
 ) -> tuple[Dataset, DatasetVersion, UploadOutcome]:
     """Record the stored file under `name`, and commit.
+
+    `attach` runs under the project lock just before the commit, so what it changes commits
+    with the version or not at all.
 
     When the project already has a dataset by that name, `data.same_name` decides:
     `version` adds the file as that dataset's next version, `copy` makes a new dataset
@@ -277,6 +295,8 @@ async def create_dataset_with_version(
                 request_id=request_id,
             )
         await refresh_project_status(db, project)
+        if attach is not None:
+            await attach(dataset, version)
     except BaseException:
         # Not only Exception: a cancelled request must not leave the file behind either.
         await asyncio.shield(_discard(store, csv.storage_key))

@@ -5,7 +5,8 @@ from logos_contract.base import ContractModel
 __all__ = ["IMPORT_HOSTS", "DatasetImport"]
 
 #: Hosts the Platform may download a public dataset file from, per source key. A download may
-#: follow redirects to a storage host; only the first URL's host is checked against this list.
+#: follow up to three https redirects to a storage host outside this list only when that host
+#: resolves to public addresses.
 IMPORT_HOSTS: dict[str, frozenset[str]] = {
     "openml": frozenset({"www.openml.org", "openml.org", "api.openml.org"}),
     "dataverse": frozenset(
