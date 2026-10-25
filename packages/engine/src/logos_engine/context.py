@@ -538,6 +538,21 @@ class RunContext:
             fresh=fresh,
         )
 
+    def run_job_blocking(
+        self,
+        request: JobRequest,
+        *,
+        poll_seconds: float = 5.0,
+        timeout_seconds: float,
+        fresh: bool = False,
+    ) -> JobResult:
+        """``run_job`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(
+            self.run_job(
+                request, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, fresh=fresh
+            )
+        )
+
     def _blocking(self, call: Coroutine[Any, Any, _T]) -> _T:
         if self._loop is None:
             call.close()

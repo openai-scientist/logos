@@ -23,6 +23,7 @@ from logos_experiment_design.steps.common import (
     with_replies,
     with_resources,
 )
+from logos_experiment_design.steps.dry_run import plan_dry_run
 from logos_experiment_design.steps.guard import guarded
 from logos_experiment_design.steps.revision import (
     pending_revision,
@@ -61,7 +62,10 @@ def _final_check(run: Run) -> AgentOutput:
         "plan": plan_text(store),
     }
     resources = with_resources(store, workspace)
-    deterministic = deterministic_findings(store)
+    deterministic = [
+        *deterministic_findings(store),
+        *plan_dry_run(run, store.state.plan_stage, store.state.plan_name),
+    ]
     text = json.dumps([f.model_dump() for f in deterministic], ensure_ascii=False)
     store.write(5, "deterministic_findings.json", text)
     earlier = previous_final(store)
