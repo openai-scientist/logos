@@ -306,6 +306,17 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "JobResult": job_result,
         "JobLimits": {},
         "JobRequest": job_request,
+        "DatasetImport": {
+            "source": "zenodo",
+            "record_id": "1234567",
+            "doi": "10.5281/zenodo.1234567",
+            "file_url": "https://zenodo.org/records/1234567/files/survey.csv",
+            "filename": "survey.csv",
+            "title": "Workplace survey 2024",
+            "license": "CC-BY-4.0",
+            "citation": "Author (2024). Workplace survey 2024. Zenodo.",
+            "source_url": "https://zenodo.org/records/1234567",
+        },
         "JobState": {"job_id": "j1", "state": "finished", "result": job_result},
         "Seal": {
             "seal_id": "seal1",
