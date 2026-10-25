@@ -1,20 +1,28 @@
-"""The two researcher gates (light mode): check the data card, then choose a question.
+"""The researcher gates (light mode): choose a public dataset, check the data card, then choose a
+question.
 
 A gate checks that a choice is traceable to the files; it never judges the science.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from logos_contract import GateAnswer, GateOption
+from logos_contract.artifacts.discovery import Candidate
 from logos_engine import RunContext
 
-from logos_dataset.steps import describe, propose
+from logos_dataset.steps import describe, discover, propose
 
+GATE_DATASET = "dataset_choice"
 GATE_CARD = "data_card_review"
 GATE_QUESTION = "question_choice"
 REWRITE = "rewrite"
+SEARCH_AGAIN = "search_again"
+NONE = "none"
+SEARCH_AGAIN_LABEL = "None of these: search again with a note"
+NONE_LABEL = "None of these: stop here, I will upload my own dataset"
 CARD_PROMPT = (
     "Check the data card: labels, measurement levels, missing codes and roles. "
     "Approve, or comment and the engine revises it."
@@ -85,4 +93,70 @@ def question_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
     # A note typed with "None of these" is not a refined objective.
     typed = "" if answer.option_id == REWRITE else answer.text or ""
     ctx.write(propose.CHOICE, {"question_id": chosen, "text": typed})
+    return None
+
+
+def _license(candidate: Candidate) -> str:
+    return candidate.license or "license unknown"
+
+
+def _coverage(candidate: Candidate, concepts: int) -> str:
+    if candidate.coverage is None:
+        return "no column list"
+    found = sum(column is not None for column in candidate.concept_columns.values())
+    return f"{found}/{concepts}"
+
+
+def _first_sentence(text: str) -> str:
+    return re.split(r"(?<=[.!?])\s+", " ".join(text.split()), maxsplit=1)[0]
+
+
+def dataset_needed(ctx: RunContext) -> bool:
+    """The gate opens when the search found something to choose or can run again."""
+    if not discover.has_candidates(ctx):
+        return False
+    return bool(discover.open_candidates(ctx)) or ctx.passes_left(discover.STEP) > 0
+
+
+def _candidate_line(candidate: Candidate, concepts: int) -> str:
+    line = (
+        f"{candidate.candidate_id}: {candidate.title} ({candidate.repository}); "
+        f"access {candidate.access}; {_license(candidate)}; "
+        f"coverage {_coverage(candidate, concepts)}; {_first_sentence(candidate.why)}"
+    )
+    if not discover.is_open(candidate):
+        line += f" (needs access: {candidate.access_note or 'not stated'})"
+    return line
+
+
+def dataset_payload(ctx: RunContext) -> tuple[str, list[GateOption]]:
+    found = discover.read_candidates(ctx)
+    concepts = len(found.brief.concepts)
+    lines = [_candidate_line(c, concepts) for c in found.candidates]
+    prompt = "\n".join(
+        ["Choose a public dataset for this run.", "", *(lines or ["No candidate was found."])]
+    )
+    options = [
+        GateOption(
+            option_id=c.candidate_id,
+            label=f"{c.candidate_id}: {c.title} ({c.repository}, {_license(c)}, "
+            f"coverage {_coverage(c, concepts)})",
+        )
+        for c in found.candidates
+        if discover.is_open(c)
+    ]
+    if ctx.passes_left(discover.STEP):
+        options.append(GateOption(option_id=SEARCH_AGAIN, label=SEARCH_AGAIN_LABEL))
+    options.append(GateOption(option_id=NONE, label=NONE_LABEL))
+    return prompt, options
+
+
+def dataset_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
+    if answer.option_id == SEARCH_AGAIN and ctx.passes_left(discover.STEP):
+        ctx.write(discover.FEEDBACK, {"attempt": ctx.attempt, "text": answer.text or ""})
+        return discover.STEP
+    ids = [c.candidate_id for c in discover.open_candidates(ctx)]
+    if answer.option_id not in ids:
+        raise discover.no_dataset()
+    ctx.write(discover.CHOICE, {"candidate_id": answer.option_id})
     return None

@@ -1,8 +1,8 @@
 """The run loop: one skeleton for every engine.
 
 Walks the steps of an EngineSpec, skips steps whose manifest is still valid, follows declared
-edges, bounds revision loops, opens gates by mode (auto opens none, light at most two), records
-assumptions, and ends in ``published``, ``failed``, ``cancelled`` or ``paused``.
+edges, bounds revision loops, opens gates by mode (auto opens none, light at most two per run),
+records assumptions, and ends in ``published``, ``failed``, ``cancelled`` or ``paused``.
 A limit never stops a run: it ends it early with ``review_complete=false`` and the gaps listed.
 """
 

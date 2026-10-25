@@ -15,6 +15,7 @@ every name, field, default and enum; this file points to it instead of copying i
 4. [A run, end to end](#a-run-end-to-end)
 5. [The engine contract](#the-engine-contract)
 6. [The engine skeleton](#the-engine-skeleton-logos_engine)
+   and [public dataset discovery](#public-dataset-discovery-logos_discovery)
 7. [The stages](#the-stages)
 8. [The runner](#the-runner-servicesrunner) and [the seal](#the-seal)
 9. [The Platform](#the-platform-management)
@@ -50,6 +51,7 @@ One uv workspace, one lockfile. Python 3.12 or newer.
 | `packages/contract` | `logos-contract` | `logos_contract` | none | library |
 | `packages/engine` | `logos-engine` | `logos_engine` | none | library |
 | `packages/tables` | `logos-tables` | `logos_tables` | none | library |
+| `packages/discovery` | `logos-discovery` | `logos_discovery` | none | library |
 | `stages/dataset` | `logos-dataset` | `logos_dataset` | `DATASET_` | `dataset-api` |
 | `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` | `python -m logos_hypothesis.main` |
 | `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` | `experiment-design-api` |
@@ -61,6 +63,8 @@ One uv workspace, one lockfile. Python 3.12 or newer.
 
 `packages/tables` reads the table formats (csv, xlsx, sav, dta, parquet, zip) and holds the
 split and row-mask rules; the dataset stage and the runner both use it, so they see the same rows.
+`packages/discovery` finds public datasets for a research problem (see
+[Public dataset discovery](#public-dataset-discovery-logos_discovery)).
 `scripts/` holds workspace tooling (`lanes.py`, the test selector; see `docs/testing.md`).
 `deploy/` holds the Compose files of the whole stack (build context: the repository root).
 
@@ -105,7 +109,7 @@ Share code only when two live copies exist: align their behaviour first, then mo
 4. **Inside the engine.** Steps run in order: draft, independent review, revise. A step may send
    the run back along a declared edge, a bounded number of times. Events and artifacts flow back
    to the Platform through callbacks.
-5. **Gates.** In `light` mode the engine opens at most two gates for the researcher. In `auto`
+5. **Gates.** In `light` mode a stage declares at most three gates and opens at most two in one run. In `auto`
    mode it opens none; the Platform answers review gates by rule and the PI decides the rest.
 6. **Stage end.** The Critic reviews the finished stage; the PI then accepts it, sends it back,
    or escalates to the researcher. On accept the Platform records open blocking findings as
@@ -254,6 +258,63 @@ harness for one structured call with validation and repair.
 **Testing an engine.** `logos_engine.testing` has `EngineHarness` (the real HTTP app with a
 `FakePlatform`), `FakeLLMFactory`, `ReplayLLM` (replays recorded model replies) and the
 sample engine.
+
+## Public dataset discovery (`logos_discovery`)
+
+`packages/discovery` finds public datasets for a research problem. It is shared code with no
+engine-specific name: a stage calls `discover(ctx, problem, ...)` from a step. It returns `Candidates` (`logos_contract.artifacts.discovery`): the search brief, the
+ranked candidates and the gaps.
+
+**Sources.** Each source client in `sources/` searches one kind of repository and normalizes the
+answer to a `Hit`: DataCite (an index of dataset DOIs), OpenML, the Dataverse installations in
+`IMPORT_HOSTS` and the CKAN portals. DataCite hits carry no files. A resolver (`sources.resolve`)
+reads the files of the record from the repository that holds it: Zenodo, Dryad, Figshare or a
+Dataverse installation. A record in any other repository becomes a `manual` hit that names the
+repository. A source that fails adds a gap and is skipped for the rest of the pass; it never
+stops the search.
+
+**Access.** `open`: the Platform can download the file; the researcher chooses it and it is
+imported. `manual`: the candidate is shown with what access needs (a registration, a data use
+agreement, a request) and is never imported. `token` is reserved and no source produces it. An
+`open` candidate has one file in a format the Platform takes on upload (csv, tsv, xlsx, sav,
+zsav, dta) and within the size limit.
+
+**Steps of `discover`.** One model call writes the search brief (concepts with synonyms, and the
+queries). Then code: search every source, resolve the DataCite hits, drop the files that are not
+in an open format or are too large, dedupe by DOI, source URL or title (an open hit wins over a
+manual one), and enrich the hits with the columns and counts the source publishes. One screen
+call reads at most 40 hits and says, for each, which column measures each concept, how well the
+dataset fits and why. Code computes the coverage (the share of concepts with a column), drops
+`weak` hits, orders the rest (`rank.py`) and numbers them `C1`, `C2`, .... When no candidate is a
+`strong` fit, one widening pass searches the concepts' synonyms and ranks the two passes
+together.
+
+**What a model sees.** Repository metadata only: title, a cut description, repository, access,
+license, counts and column names and types. Never a data row. Coverage, order and ids come from
+code, not from model text.
+
+**The Platform import route.** An engine calls `ctx.import_dataset(DatasetImport)`, which posts to
+`/internal/engines/{engine_key}/runs/{stage_run_id}/dataset-import`
+(`management/research/jobs/dataset_import.py`). The Platform checks, in this order: the stage run
+exists (`NOT_FOUND`) and is open (`STAGE_CLOSED`); the file URL uses https on the standard port
+and its host is listed for the source in `IMPORT_HOSTS` (`IMPORT_HOST_NOT_ALLOWED`); the run has
+no dataset yet (`RUN_HAS_DATASET`); the file extension is one the upload takes. The download then
+fails with `IMPORT_DOWNLOAD_FAILED` (a transport or HTTP error) or `DATASET_TOO_LARGE`.
+
+*Redirect rule.* The first host is a listed host. A listed host may redirect, at most three times,
+to its storage host (Dataverse and Figshare serve files from cloud storage). A redirect to an
+unlisted host is followed only over https and only when every address the host resolves to is
+public. The check runs before every request, redirects included.
+
+The file is stored as a dataset version of the run's project, owned by the run's creator, with
+`source_type = "public"` and `source_details` (source, record id, DOI, source URL, license,
+citation, file URL, import time). The run then has its dataset, and the Platform records the run
+event `dataset.imported` (dataset id, version id, source, record id, filename, size). The answer
+is the run's dataset input, as the stage would have received it.
+
+**In the pipeline.** A run without a dataset starts its dataset stage (`dataset_first` is the
+default pipeline). The stage's own flow (discover, the `dataset_choice` gate, fetch) is described
+in `stages/dataset/src/logos_dataset/engine.py`.
 
 ## The stages
 

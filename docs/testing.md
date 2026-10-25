@@ -73,7 +73,7 @@ open and fails when a change to one of them would not select the test.
 | `second_loop` | management: the asyncio run of a test that runs on asyncio and uvloop | light, impact |
 | `db` | needs `PLATFORM_POSTGRES_TEST_URL` or `PLATFORM_MYSQL_TEST_URL` | light, impact |
 | `df` | dataset: runs the real Data Formulator analyst (also `slow`) | light, impact |
-| `live` | calls a real model or service; needs keys | every tier |
+| `live` | calls a real model or service; needs keys or a variable | every tier |
 | `bench` | the full recovery bench (`stages/execution/tests/bench`); `task bench:recovery` | every tier |
 
 In light and impact, when every selected test of a project is left out by the markers, the run
@@ -134,6 +134,17 @@ runs it on a pull request or push that touches those paths or the bench.
 
 Power and the other rates go in the report only. A failed gate is a finding about the registry or
 the judge: change the code, never the threshold, the seed rule or a scenario.
+
+## Discovery
+
+`logos-discovery` tests replay recorded JSON answers of each source through `httpx.MockTransport`
+and never touch the network; a request the recording does not cover fails the test. The one `live`
+test (`packages/discovery/tests/test_live.py`) calls the real sources with no model. It skips
+itself unless `LOGOS_LIVE_DISCOVERY=1` and no tier runs it:
+
+```text
+LOGOS_LIVE_DISCOVERY=1 uv run --package logos-discovery pytest packages/discovery/tests/test_live.py -m live -q
+```
 
 ## Management
 
