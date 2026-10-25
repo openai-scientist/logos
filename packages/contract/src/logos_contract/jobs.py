@@ -5,13 +5,13 @@ A job result holds aggregates only. No data row appears in a request or a result
 
 from typing import Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 
 from .artifacts.dataset import DataCard
 from .artifacts.experiment_design import AnalysisFamily, ExperimentIndex
 from .base import ContractModel
 
-JobKind = Literal["execute"]
+JobKind = Literal["execute", "dry_run"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 RowStatus = Literal["computed", "not_computed"]
 NotComputed = Literal[
@@ -25,6 +25,8 @@ NotComputed = Literal[
     "snapshot_changed",
     "unsupported",
     "error",
+    "design_unsupported",
+    "design_invalid",
 ]
 Diagnostic = Literal[
     "expected_cell_below_5", "separation", "not_converged", "vif_above_10", "heteroscedasticity"
@@ -60,12 +62,18 @@ class JobRequest(ContractModel):
     kind: JobKind
     dataset_version_id: str
     snapshot_sha256: str  # the file the seal names
-    seal_id: str
-    spec_sha256: str  # sha256 of the sealed index bytes
+    seal_id: str | None = None  # required for "execute"; a dry run comes before the seal
+    spec_sha256: str | None = None  # sha256 of the sealed index bytes; required for "execute"
     spec: ExperimentIndex
     card: DataCard
     seed: int  # permutation seed, from the seal
     limits: JobLimits = JobLimits()
+
+    @model_validator(mode="after")
+    def _execute_is_sealed(self) -> "JobRequest":
+        if self.kind == "execute" and (self.seal_id is None or self.spec_sha256 is None):
+            raise ValueError("an execute job names its seal and the sealed spec's sha256")
+        return self
 
 
 class Estimate(ContractModel):

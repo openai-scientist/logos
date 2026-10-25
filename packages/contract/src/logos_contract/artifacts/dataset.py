@@ -34,6 +34,7 @@ __all__ = [
     "Question",
     "Split",
     "Summary",
+    "SurveyDesign",
     "ValueLabel",
     "Variable",
 ]
@@ -155,6 +156,15 @@ class Decision(ContractModel):
     by: Literal["researcher", "agent"]
 
 
+class SurveyDesign(ContractModel):
+    """The sampling design of a survey, named by card variables. A cluster is a primary sampling
+    unit nested inside its stratum."""
+
+    weight: str | None = None
+    cluster: str | None = None
+    strata: str | None = None
+
+
 class DataCard(_Open):
     dataset_id: str = Field(default="D1", min_length=1)
     title: str = Field(min_length=1)
@@ -171,6 +181,7 @@ class DataCard(_Open):
     caveats: list[str] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)  # what the engine could not settle
     decisions: list[Decision] = Field(default_factory=list)  # questions asked during describe
+    design: SurveyDesign | None = None  # None: a simple random sample is assumed
 
     @model_validator(mode="after")
     def _names_are_unique(self) -> "DataCard":
@@ -179,6 +190,10 @@ class DataCard(_Open):
             raise ValueError("variable names must be unique")
         if self.n_columns != len(self.variables):
             raise ValueError("n_columns must equal the number of variables")
+        if self.design is not None:
+            named = [self.design.weight, self.design.cluster, self.design.strata]
+            if any(n is not None and n not in names for n in named):
+                raise ValueError("the survey design must name variables of the card")
         return self
 
     def variable(self, name: str) -> Variable | None:

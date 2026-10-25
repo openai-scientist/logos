@@ -10,6 +10,7 @@ from .dataset import (
     Question,
     Split,
     Summary,
+    SurveyDesign,
     ValueLabel,
     Variable,
 )
@@ -23,6 +24,7 @@ from .execution import (
 )
 from .experiment_design import (
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
+    SURVEY_FAMILIES,
     AnalysisFamily,
     ExperimentIndex,
     Fallback,
@@ -54,6 +56,7 @@ __all__ = [
     "Question",
     "Split",
     "Summary",
+    "SurveyDesign",
     "ValueLabel",
     "Variable",
     "EXECUTION_RESULTS",
@@ -71,6 +74,7 @@ __all__ = [
     "Falsify",
     "EXPERIMENT_DESIGN_EXPERIMENT_INDEX",
     "AnalysisFamily",
+    "SURVEY_FAMILIES",
     "ExperimentIndex",
     "Fallback",
     "IndexedExperiment",

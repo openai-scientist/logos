@@ -110,6 +110,17 @@
           "default": null,
           "title": "Description"
         },
+        "design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SurveyDesign"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "gaps": {
           "items": {
             "type": "string"
@@ -876,6 +887,49 @@
       "title": "Summary",
       "type": "object"
     },
+    "SurveyDesign": {
+      "description": "The sampling design of a survey, named by card variables. A cluster is a primary sampling\nunit nested inside its stratum.",
+      "properties": {
+        "cluster": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cluster"
+        },
+        "strata": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strata"
+        },
+        "weight": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weight"
+        }
+      },
+      "title": "SurveyDesign",
+      "type": "object"
+    },
     "Transform": {
       "additionalProperties": false,
       "description": "A change to variables made before the analysis.",
@@ -1203,7 +1257,10 @@
       "type": "string"
     },
     "kind": {
-      "const": "execute",
+      "enum": [
+        "execute",
+        "dry_run"
+      ],
       "title": "Kind",
       "type": "string"
     },
@@ -1216,8 +1273,16 @@
       }
     },
     "seal_id": {
-      "title": "Seal Id",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Seal Id"
     },
     "seed": {
       "title": "Seed",
@@ -1231,16 +1296,22 @@
       "$ref": "#/$defs/ExperimentIndex"
     },
     "spec_sha256": {
-      "title": "Spec Sha256",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Spec Sha256"
     }
   },
   "required": [
     "kind",
     "dataset_version_id",
     "snapshot_sha256",
-    "seal_id",
-    "spec_sha256",
     "spec",
     "card",
     "seed"

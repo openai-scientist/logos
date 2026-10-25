@@ -5,6 +5,7 @@
     "dataset_id": "D1",
     "decisions": [],
     "description": null,
+    "design": null,
     "gaps": [],
     "min_cell": 5,
     "n_columns": 1,
