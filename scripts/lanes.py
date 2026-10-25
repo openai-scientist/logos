@@ -32,9 +32,11 @@ CACHE = ROOT / ".cache" / "lanes" / "parsed-5.json"  # a new name when the parse
 SKIP_DIRS = {"__pycache__", "node_modules", "runs"}  # and every dot directory
 
 # light and impact leave out what is slow, the second event loop and what needs a database
-# server; no tier runs live tests (they need keys, and skip themselves without them anyway).
-QUICK = "not slow and not second_loop and not db and not live"
-TIERS = {"light": QUICK, "impact": QUICK, "feature": "not live", "critical": "not live"}
+# server; no tier runs live tests (they need keys, and skip themselves without them anyway) or
+# the recovery bench (`task bench:recovery` runs it).
+QUICK = "not slow and not second_loop and not db and not live and not bench"
+FULL = "not live and not bench"
+TIERS = {"light": QUICK, "impact": QUICK, "feature": FULL, "critical": FULL}
 NO_TESTS_COLLECTED = 5
 SERIAL_UP_TO = 3  # test files; starting xdist workers costs more than it saves below this
 

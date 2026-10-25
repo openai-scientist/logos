@@ -379,7 +379,8 @@ def test_tier_markers_and_workers_reach_pytest(ws, pytest_calls):
     light, core, web = (cmd for _, cmd in calls)
     assert light[:4] == ["uv", "run", "--package", "core"] and light[-1] == "tests/test_money.py"
     assert light[light.index("-m") + 1] == lanes.QUICK
-    assert core[core.index("-m") + 1] == "not live" and core[-1] == "not live"  # all of core
+    assert core[core.index("-m") + 1] == "not live and not bench"  # all of core, no bench
+    assert core[-1] == "not live and not bench"
     # a handful of files runs in one process; a whole project on workers
     assert "no:xdist" in light and core[core.index("-n") + 1] == "2" and "-n" in web
 

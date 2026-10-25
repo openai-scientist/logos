@@ -393,6 +393,38 @@ becomes `not_computed`. Every string must be an id from the request, a registry 
 fixed error form, so free text cannot carry a cell out. A result that breaks a rule is not sent;
 the job fails technically.
 
+**Survey design.** The data card may record a survey design (`SurveyDesign`: a weight column, a
+cluster column, strata columns). The profiler only flags possible weight, cluster and strata
+variables (`possible_weight`, `possible_cluster`, `possible_strata`); only a researcher edit at the
+card gate (the `design` field) sets the design. The card Markdown states the design, or the simple
+random sample it assumes. With a design, four families (`SURVEY_FAMILIES` in
+`logos_contract.artifacts`: mean difference, two proportions, linear and logistic regression) are
+estimated by `registry/survey.py`: a weighted model with linearization variance over strata and
+clusters, matched to R `survey` (`svyglm`). Any other family under a design is `not_computed` with
+reason `design_unsupported` (`design_invalid` when the design columns do not fit the data).
+Experiment design keeps a design run on those families: a validator and one prompt sentence are
+both built from `SURVEY_FAMILIES`. The execution run records `sampling` (`survey` or
+`simple_random`) and `results.md` opens with a line that says which one was assumed.
+
+**Dry run.** A `JobRequest` of kind `dry_run` tries the analysis spec before the seal. The Platform
+needs no seal for it, takes the card and snapshot of the case, and never serves the dataset file
+(`JOB_NO_DATASET`, `JOB_HAS_NO_DATASET`). The runner builds a synthetic table from the card
+(`synthetic.py`, `synthesize(card, seed)`), runs the spec on it and returns only whether each row
+runs, with a reason. Experiment design submits a dry run from `critique` (draft plan) and `verify`
+(final plan) when the run has a data card (`steps/dry_run.py`; settings `dry_run`,
+`dry_run_timeout_seconds`). A row that cannot run becomes a code finding with id
+`dry-run-<experiment_id>`: MAJOR for a spec the runner cannot compute (missing variable or levels,
+unsupported family or design, error), MINOR for a size or numeric failure that the synthetic copy
+may not share with the data. A failed, timed-out or refused dry run leaves one MINOR
+`dry-run-unavailable` finding; the step still finishes.
+
+**Recovery bench** (`stages/execution/tests/bench`). A test, not a service: it runs the registry
+and `judge_all` on simulated analyses of three primary rows (one target and two true nulls), per
+family and scenario (`null`, `positive`, `reverse`; `confounded` and `confounded_unadjusted` for
+linear regression; `equivalence` and `survey` for mean difference), and gates the error rates with
+one-sided binomial tests. Seeds are `zlib.crc32("<family>:<scenario>:<i>")`. It is marked `bench`,
+left out of every test tier, and run with `task bench:recovery` (see `docs/testing.md`).
+
 ## The seal
 
 When an experiment design stage is accepted, the Platform writes a seal

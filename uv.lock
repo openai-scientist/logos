@@ -2315,6 +2315,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "logos-runner" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -2330,6 +2331,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "logos-runner", editable = "services/runner" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24,<2" },
     { name = "ruff", specifier = ">=0.5" },
