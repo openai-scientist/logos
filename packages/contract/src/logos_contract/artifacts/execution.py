@@ -37,6 +37,7 @@ class ExecutionRun(ContractModel):
     spec_sha256: str
     confirmatory: bool
     rule: Literal["verdict/2"] = "verdict/2"
+    sampling: Literal["simple_random", "survey"] = "simple_random"
     rows: list[JudgedRow]
     attempts: int
     gaps: list[str] = []

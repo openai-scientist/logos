@@ -17,7 +17,7 @@ from logos_contract import (
     RowResult,
     Seal,
 )
-from logos_contract.artifacts import DataCard, Split
+from logos_contract.artifacts import SURVEY_FAMILIES, AnalysisFamily, DataCard, Split, SurveyDesign
 from logos_contract.base import EXECUTION_RESULTS, EXECUTION_RUN
 from logos_contract.paths import (
     CALLBACK_JOB,
@@ -240,3 +240,43 @@ def test_job_paths_name_their_parameters():
     assert RUNNER_CLAIM == "/internal/runner/jobs/claim"
     assert RUNNER_RESULT.format(job_id="j1") == "/internal/runner/jobs/j1/result"
     assert RUNNER_DATASET.format(job_id="j1") == "/internal/runner/jobs/j1/dataset"
+
+
+def test_an_execute_job_needs_its_seal_and_spec_digest():
+    for missing in ("seal_id", "spec_sha256"):
+        with pytest.raises(ValidationError):
+            JobRequest.model_validate({k: v for k, v in REQUEST.items() if k != missing})
+
+
+def test_a_dry_run_job_needs_no_seal():
+    request = _roundtrip(
+        JobRequest,
+        {k: v for k, v in REQUEST.items() if k not in ("seal_id", "spec_sha256")}
+        | dict(kind="dry_run"),
+    )
+    assert request.seal_id is None and request.spec_sha256 is None
+
+
+def test_survey_families_are_the_four_with_a_design_based_estimator():
+    assert SURVEY_FAMILIES == {
+        AnalysisFamily.mean_difference,
+        AnalysisFamily.two_proportion,
+        AnalysisFamily.linear_regression,
+        AnalysisFamily.logistic_regression,
+    }
+
+
+def test_a_card_without_design_assumes_no_survey_design():
+    assert DataCard.model_validate(CARD).design is None
+
+
+def test_a_card_design_names_card_variables():
+    card = DataCard.model_validate(CARD | {"design": {"weight": "x"}})
+    assert card.design == SurveyDesign(weight="x")
+    with pytest.raises(ValidationError):
+        DataCard.model_validate(CARD | {"design": {"cluster": "school"}})
+
+
+def test_an_execution_run_assumes_simple_random_sampling_by_default():
+    run = ExecutionRun(seal_id="s1", spec_sha256=SHA, confirmatory=True, rows=[], attempts=1)
+    assert run.sampling == "simple_random"

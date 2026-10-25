@@ -173,7 +173,9 @@
                 "split_mismatch",
                 "snapshot_changed",
                 "unsupported",
-                "error"
+                "error",
+                "design_unsupported",
+                "design_invalid"
               ],
               "type": "string"
             },
@@ -280,7 +282,9 @@
             "split_mismatch",
             "snapshot_changed",
             "unsupported",
-            "error"
+            "error",
+            "design_unsupported",
+            "design_invalid"
           ],
           "type": "string"
         },
