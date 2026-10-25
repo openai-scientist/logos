@@ -17,6 +17,7 @@ from logos_experiment_design.publication.experiment_index import (
     extract_index,
     rebind_index,
 )
+from logos_experiment_design.publication.spec_table import with_spec_table
 from logos_experiment_design.vocabulary import REVIEW_ROLES
 from logos_experiment_design.workflow.convergence import due_later, keep_in_fix_loop
 from logos_experiment_design.workflow.plan_rules import (
@@ -226,20 +227,24 @@ def major_fix(finding: Finding) -> bool:
     return finding.severity == "MAJOR" and finding.kind == "fix"
 
 
-def index_plan(run: Run, stage: int, document: str) -> None:
+def index_plan(run: Run, stage: int, document: str) -> str:
+    """Write the stage's index and return the final plan, which the caller stores: in the
+    analysis role code adds the analysis specification table, so the index hash names the
+    stored bytes."""
     store = run.store
-    index = rebind_index(
-        extract_index(
-            store,
-            run.llm,
-            run.cfg,
-            document,
-            store.read(1, "hypothesis.md"),
-            analysis=store.state.role == "analysis",
-            ctx=run.ctx,
-        ),
+    analysis = store.state.role == "analysis"
+    index = extract_index(
+        store,
+        run.llm,
+        run.cfg,
         document,
+        store.read(1, "hypothesis.md"),
+        analysis=analysis,
+        ctx=run.ctx,
     )
+    if analysis:
+        document = with_spec_table(document, index)
+    index = rebind_index(index, document)
     if (
         store.state.role == "benchmark"
         and store.state.profile
@@ -249,6 +254,7 @@ def index_plan(run: Run, stage: int, document: str) -> None:
             if experiment.type == "base":
                 experiment.type = store.state.profile.research_type
     store.write(stage, "index.json", index.model_dump_json(by_alias=True, indent=2))
+    return document
 
 
 def resource_notes(store: RunStore, document: str) -> str:
@@ -389,7 +395,12 @@ def deterministic_findings(
         resources = {}
     ids = re.findall(r"^## (H\d+)\b", store.read(1, "hypothesis.md"), re.M)
     if store.state.role == "analysis":
-        resources = resources | {"data_card": stored_card(store.path), "plan": plan}
+        resources = resources | {
+            "data_card": stored_card(store.path),
+            "plan": plan,
+            "hypothesis_ids": ids,
+            "hypotheses": store.hypotheses(),
+        }
     pack = load_pack(store.state.profile, role=store.state.role)
     findings = check_index(index, plan, ids) + validators.run(pack, index, resources)
     findings += _plan_rule_findings(

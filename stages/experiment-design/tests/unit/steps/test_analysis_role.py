@@ -24,20 +24,19 @@ from tests.unit.steps.test_inputs import HYPOTHESES, _ctx
 
 BRIEF = {
     "data_card_sha256": "b" * 64,
-    "objective": {
-        "text": "Does remote work change satisfaction?",
-        "source": "proposed",
-        "question_id": "Q1",
-    },
     "questions": [
         {
             "id": "Q1",
             "text": "Is satisfaction different between office and remote staff?",
-            "family": "difference",
-            "outcome": ["satisfaction"],
-            "predictors": ["group"],
+            "variables": ["satisfaction", "group"],
+            "rationale": "Both variables are complete.",
         }
     ],
+    "chosen": {
+        "question_id": "Q1",
+        "text": "Is satisfaction different between office and remote staff?",
+        "source": "proposed",
+    },
 }
 WITH_CARD = [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (DATASET_DATA_CARD, card_body())]
 
@@ -76,6 +75,8 @@ def test_the_card_source_details_only_the_variables_the_hypotheses_name(tmp_path
                 "id": "H1",
                 "statement": "Remote staff are more satisfied",
                 "variables": {"outcome": ["satisfaction"], "exposure": ["group"]},
+                "prediction": "> 0",
+                "falsify": {"text": "No gain", "zone": [None, 0], "unit": "points"},
             }
         ]
     }
@@ -105,31 +106,16 @@ def test_a_malformed_data_card_is_a_validation_error(tmp_path):
         Workspaces(tmp_path / "ws").open(ctx, create=True, listen=False)
 
 
-def test_the_brief_adds_its_objective_and_chosen_question_to_the_hypothesis_source(tmp_path):
+def test_the_brief_adds_its_chosen_question_to_the_hypothesis_source(tmp_path):
     _, run = open_run(tmp_path, [*WITH_CARD, (DATASET_BRIEF, BRIEF)])
     text = run.store.read(1, "hypothesis.md")
-    assert "Does remote work change satisfaction?" in text
-    assert "Chosen question Q1" in text and "Outcome: satisfaction" in text
+    assert "Chosen question Q1" in text and "Variables: satisfaction, group" in text
+    assert "Objective" not in text and "superseded" not in text
 
 
-def test_a_brief_objective_that_differs_from_the_case_problem_is_labelled_superseded(tmp_path):
-    ctx = run_ctx(
-        tmp_path, [*WITH_CARD, (DATASET_BRIEF, BRIEF)]
-    )  # the case problem is another text
-    text = brief_text(ctx)
-    label = "Objective at the dataset stage (superseded by research case v1)"
-    assert f"- **{label}:** Does remote work change satisfaction?" in text
-    assert "- **Objective:**" not in text
-
-
-def test_a_brief_objective_equal_to_the_case_problem_keeps_its_plain_label(tmp_path):
-    ctx = run_ctx(tmp_path, [*WITH_CARD, (DATASET_BRIEF, BRIEF)])
-    ctx.params = {
-        "case": {**ctx.params["case"], "problem": {"text": " " + BRIEF["objective"]["text"]}}
-    }
-    text = brief_text(ctx)
-    assert "- **Objective:** Does remote work change satisfaction?" in text
-    assert "superseded" not in text
+def test_a_brief_without_a_chosen_question_adds_nothing(tmp_path):
+    ctx = run_ctx(tmp_path, [*WITH_CARD, (DATASET_BRIEF, {**BRIEF, "chosen": None})])
+    assert brief_text(ctx) == ""
 
 
 def test_a_malformed_brief_is_skipped(tmp_path):
@@ -210,6 +196,14 @@ def test_the_analysis_prompts_drop_the_benchmark_demands():
     assert "Write a statistical analysis plan for the dataset D1" in prompt("design", pack)
     # the benchmark prompts keep their lenses
     assert "four validity lenses" in prompt("skeptic", load_pack(Profile(domain="ml")))
+
+
+def test_the_analysis_indexer_states_the_bounds_the_index_schema_enforces():
+    indexer = prompt("indexer", analysis=True)
+    assert "a number above 0 and below 1" in indexer  # alpha
+    assert "as a positive number without its sign" in indexer  # sesoi
+    assert "fallbacks, at most three" in indexer
+    assert "When no family in this list fits the analysis, leave family empty" in indexer
 
 
 def test_the_five_threats_are_checked_in_the_analysis_role():

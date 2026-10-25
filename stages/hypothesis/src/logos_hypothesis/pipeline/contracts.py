@@ -637,6 +637,66 @@ def normalise_prediction(value: Any) -> Any:
     return mapping.get(compact, value)
 
 
+CLAIM_TYPES = ("association", "causal", "prediction")
+CAUSAL_VERBS = (
+    "causes", "caused by", "leads to", "results in", "reduces", "increases", "improves",
+    "drives", "affects", "impact of", "effect of",
+)  # fmt: skip
+_CAUSAL_VERB = re.compile(
+    r"\b(" + "|".join(re.escape(v) for v in CAUSAL_VERBS) + r")\b", re.IGNORECASE
+)
+CONSTRUCT_FITS = ("direct", "proxy", "unmeasured")
+CAUSAL_WITHOUT_CONFOUNDERS = "Stated as causal without named confounders; kept as an association."
+
+
+def _publishable_construct(c: Any) -> bool:
+    return (
+        isinstance(c, dict)
+        and _text(c.get("concept"))
+        and c.get("fit") in CONSTRUCT_FITS
+        and (c.get("fit") == "unmeasured") == (c.get("variable") is None)
+        and (c.get("variable") is None or isinstance(c.get("variable"), str))
+    )
+
+
+def settle_claim(h: dict[str, Any]) -> None:
+    """Make the claim fields of an accepted hypothesis safe to publish, in place.
+
+    An unknown claim type becomes an association; confounders that are not a list of names and
+    constructs that are not well formed are dropped (a dataset run rejects both before this).
+    Variables that are not an object are dropped, and a variable role that is not a list of names
+    becomes empty. A causal claim about dataset variables with no confounder is kept as an
+    association and says so in its limitations: observational data cannot support it as written.
+    """
+    if "variables" in h:
+        variables = h["variables"]
+        h["variables"] = (
+            {
+                key: variables.get(key) if _str_list(variables.get(key)) else []
+                for key in ("outcome", "exposure", "covariates")
+            }
+            if isinstance(variables, dict)
+            else None
+        )
+    confounders = h.get("confounders")
+    h["confounders"] = confounders if _str_list(confounders) else []
+    constructs = h.get("constructs")
+    h["constructs"] = (
+        [c for c in constructs if _publishable_construct(c)] if isinstance(constructs, list) else []
+    )
+    if h.get("claim_type") not in CLAIM_TYPES:
+        h["claim_type"] = "association"
+    elif (
+        h["claim_type"] == "causal"
+        and not h["confounders"]
+        and isinstance(h.get("variables"), dict)
+    ):
+        h["claim_type"] = "association"
+        limits = h.get("limitations")
+        limits = list(limits) if isinstance(limits, list) else [limits] if limits else []
+        h["limitations"] = [*limits, CAUSAL_WITHOUT_CONFOUNDERS]
+
+
 def check_hypotheses(
     data: Any,
     valid_gaps: set[str],
@@ -657,9 +717,9 @@ def check_hypotheses(
     ``variables`` is present and broken: not an object, ``outcome``/``exposure``/``covariates``
     not lists of names, a name that is not a variable of the data card, or a name in both
     ``outcome`` and ``exposure``. Soft: ``variables`` missing, an empty ``outcome`` or
-    ``exposure``, a name that is not allowed or has a concern, and no hypothesis on an outcome of
-    the chosen question. A hypothesis a researcher keeps is therefore never refused for a
-    missing ``variables``.
+    ``exposure``, a name that is not allowed or has a concern, and no hypothesis on a variable of
+    the chosen question (only when the run has a brief). A hypothesis a researcher keeps
+    is therefore never refused for a missing ``variables``.
     """
     tensions = valid_tensions or set()
     settled: set[str] = set()
@@ -698,6 +758,9 @@ def check_hypotheses(
         problem = equivalence_problem(h, tag)
         if problem:
             f.soft_error(problem)
+        claim = h.get("claim_type")
+        if claim is not None and claim not in CLAIM_TYPES:
+            f.soft_error(f"{tag}: claim_type must be one of {list(CLAIM_TYPES)}")
         crit = h.get("falsification_criteria")
         if f.require(_text(crit), f"{tag}: falsification_criteria is required"):
             f.expect(
@@ -721,6 +784,7 @@ def check_hypotheses(
             )
         if dataset is not None:
             _check_variables(f, h, tag, dataset)
+            _check_claim(f, h, tag, dataset)
         lim = h.get("limitations")
         f.expect(_text(lim) or _str_list(lim), f"{tag}: limitations are required")
         named = h.get("tension_ids")
@@ -798,15 +862,80 @@ def _check_variables(f: Findings, h: dict[str, Any], tag: str, dataset: DatasetC
     f.require(not both, f"{tag}: {both} are both outcome and exposure; they must differ")
 
 
+def _check_claim(f: Findings, h: dict[str, Any], tag: str, dataset: DatasetContext) -> None:
+    """The claim fields of a dataset run (see ``check_hypotheses``).
+
+    Hard: ``confounders`` is a list of variables of the card that are neither the outcome nor the
+    exposure; ``constructs`` is a list of objects with a ``concept``, a ``fit`` of ``direct``,
+    ``proxy`` or ``unmeasured``, and a ``variable`` of the card that is null exactly when ``fit``
+    is ``unmeasured``. Soft: a ``causal`` claim names a confounder; an ``association`` statement
+    uses no causal verb.
+    """
+    confounders = h.get("confounders")
+    named: list[str] = []
+    if confounders not in (None, []) and f.require(
+        _str_list(confounders), f"{tag}: confounders must be a list of names"
+    ):
+        named = confounders
+        unknown = sorted({n for n in named if dataset.card.variable(n) is None})
+        f.require(not unknown, f"{tag}: confounders {unknown} are not variables of the dataset")
+        roles = set(_variable_names(h, "outcome")) | set(_variable_names(h, "exposure"))
+        both = sorted(set(named) & roles)
+        f.require(not both, f"{tag}: confounders {both} are the outcome or the exposure")
+    constructs = h.get("constructs")
+    if constructs not in (None, []) and f.require(
+        isinstance(constructs, list), f"{tag}: constructs must be a list"
+    ):
+        for j, c in enumerate(constructs):
+            _check_construct(f, c, f"{tag}: constructs[{j}]", dataset)
+    claim = h.get("claim_type")
+    if claim == "causal":
+        if not named:
+            f.soft_error(f"{tag}: a causal claim must name at least one confounder")
+    elif claim in (None, "association"):
+        found = _CAUSAL_VERB.search(str(h.get("statement", "")))
+        if found:
+            f.soft_error(
+                f"{tag}: an association statement must not use the causal verb "
+                f"'{found.group(1).lower()}'; say 'is associated with' or set claim_type to causal"
+            )
+
+
+def _check_construct(f: Findings, c: Any, tag: str, dataset: DatasetContext) -> None:
+    if not f.require(isinstance(c, dict), f"{tag} must be an object"):
+        return
+    f.require(_text(c.get("concept")), f"{tag}: concept is required")
+    fit, variable = c.get("fit"), c.get("variable")
+    if not f.require(fit in CONSTRUCT_FITS, f"{tag}: fit must be one of {list(CONSTRUCT_FITS)}"):
+        return
+    f.require(
+        (fit == "unmeasured") == (variable is None),
+        f"{tag}: variable must be null exactly when fit is unmeasured",
+    )
+    if isinstance(variable, str):
+        f.require(
+            dataset.card.variable(variable) is not None,
+            f"{tag}: variable {variable} is not a variable of the dataset",
+        )
+    elif variable is not None:
+        f.require(False, f"{tag}: variable must be a name or null")
+
+
 def _check_question_outcome(f: Findings, items: list[Any], dataset: DatasetContext) -> None:
-    question = dataset.brief.question
+    question = dataset.brief.question if dataset.brief is not None else None
     if question is None:
         return
-    used = {n for h in items if isinstance(h, dict) for n in _variable_names(h, "outcome")}
+    used = {
+        n
+        for h in items
+        if isinstance(h, dict)
+        for key in ("outcome", "exposure", "covariates")
+        for n in _variable_names(h, key)
+    }
     f.expect(
-        used & set(question.outcome),
-        f"at least one hypothesis must use an outcome of the chosen question "
-        f"{question.id}: {question.outcome}",
+        used & set(question.variables),
+        f"at least one hypothesis must use a variable of the chosen question "
+        f"{question.id}: {question.variables}",
     )
 
 

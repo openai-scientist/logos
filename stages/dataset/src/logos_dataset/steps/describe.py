@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from dataclasses import dataclass
+from io import BytesIO
+from typing import TYPE_CHECKING, Any
 
-from logos_contract.artifacts import AccessRecord, DataCard
+import pandas as pd
+from logos_contract.artifacts import AccessRecord, DataCard, Variable
 from logos_engine import (
     AskLimitReached,
     AskOption,
@@ -34,9 +37,14 @@ from logos_dataset.ask import (
 )
 from logos_dataset.card import render_markdown
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import is_merged
+from logos_dataset.profiling import is_merged, occurs, summarize
 from logos_dataset.prompts import load, render, with_lead_feedback
+from logos_dataset.reading import Loaded
+from logos_dataset.steps.ingest import INGEST, TABLE
 from logos_dataset.steps.profile import CARD, CARD_MD
+
+if TYPE_CHECKING:
+    from logos_dataset.settings import DatasetSettings
 
 STEP = "describe"
 DESCRIBE = "describe.json"
@@ -326,7 +334,9 @@ def apply_model(v: dict[str, Any], item: dict[str, Any]) -> None:
         reorder(v, item["order"])
 
 
-def check_edit(v: dict[str, Any] | None, field: str, value: Any) -> list[str]:
+def check_edit(
+    v: dict[str, Any] | None, field: str, value: Any, table: Table | None = None
+) -> list[str]:
     """Why a researcher edit is not valid: the same name, length and permutation checks."""
     if v is None:
         return ["unknown variable"]
@@ -351,22 +361,50 @@ def check_edit(v: dict[str, Any] | None, field: str, value: Any) -> list[str]:
         )
     if field == "order":
         return check_order(v, value)
-    return _check_missing_values(v, value)
+    return _check_missing_values(v, value, table)
 
 
-def _check_missing_values(v: dict[str, Any], codes: Any) -> list[str]:
+@dataclass
+class Table:
+    """The loaded data and settings, to recompute a statistic after a researcher's edit."""
+
+    loaded: Loaded
+    settings: DatasetSettings
+
+    def column(self, v: dict[str, Any]) -> pd.Series:
+        return self.loaded.frame.iloc[:, v["position"]]
+
+
+def _check_missing_values(v: dict[str, Any], codes: Any, table: Table | None = None) -> list[str]:
     if not isinstance(codes, list) or not all(isinstance(x, str) for x in codes):
         return ["missing_values must be a list of listed values, as text"]
     known = {x["value"]: x for x in v["values"]}
-    if unknown := [c for c in codes if c not in known]:
+    # a scale with its column at hand recomputes its counts from the column, not the listed ones
+    recompute = v["measure"] == "scale" and table is not None
+    if recompute:
+        column = table.column(v)
+        # a scale lists no values: any code that is a number found in the column is allowed
+        if unknown := [
+            c for c in codes if c not in known and not (_is_number(c) and occurs(column, c))
+        ]:
+            return [f"{unknown} are neither listed values nor numbers found in the column"]
+    elif unknown := [c for c in codes if c not in known]:
         return [f"{unknown} are not listed values; only a listed value can be marked missing"]
     changed = [x for x in known.values() if bool(x.get("missing")) != (x["value"] in codes)]
-    if any(x.get("count") is None for x in changed):
+    if not recompute and any(x.get("count") is None for x in changed):
         return ["a changed value has a count below min_cell; the valid count cannot be recomputed"]
     return []
 
 
-def apply_edit(v: dict[str, Any], field: str, value: Any) -> str | None:
+def _is_number(code: str) -> bool:
+    try:
+        float(code)
+    except ValueError:
+        return False
+    return True
+
+
+def apply_edit(v: dict[str, Any], field: str, value: Any, table: Table | None = None) -> str | None:
     """Apply a valid researcher edit. Returns a gap text when the card stays less complete."""
     if field == "label":
         v["label"], v["label_source"] = value.strip(), "researcher"
@@ -380,22 +418,33 @@ def apply_edit(v: dict[str, Any], field: str, value: Any) -> str | None:
         reorder(v, value)
     else:
         _lock(v, field)
-        return _set_missing(v, value)
+        return _set_missing(v, value, table)
     _lock(v, field)
     return None
 
 
-def _set_missing(v: dict[str, Any], codes: list[str]) -> str:
+def _set_missing(v: dict[str, Any], codes: list[str], table: Table | None = None) -> str:
+    recompute = table is not None and v["measure"] == "scale"
     moved = 0
     for x in v["values"]:
         now = x["value"] in codes
         if bool(x.get("missing")) != now:
-            moved += x["count"] if now else -x["count"]
+            if not recompute:
+                moved += x["count"] if now else -x["count"]
             x["missing"] = now
     v["values"] = [x for x in v["values"] if not x["missing"]] + [
         x for x in v["values"] if x["missing"]
     ]
     v["missing_values"], v["missing_source"] = codes, "researcher"
+    if recompute:
+        variable = Variable.model_validate(v)
+        v["summary"] = summarize(
+            table.column(v), variable, table.loaded, table.settings
+        ).model_dump(mode="json")
+        return (
+            f"describe: {v['name']}: missing values changed by the researcher; "
+            "the counts and statistics are recomputed"
+        )
     v["summary"]["n_valid"] -= moved
     v["summary"]["n_missing"] += moved
     for key in ("mean", "sd", "min", "p25", "median", "p75", "max"):
@@ -769,16 +818,21 @@ def _named(text: str, names: list[str]) -> list[str]:
     return [n for n in names if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text)]
 
 
-def _apply_edits(data: dict[str, Any], edits: Any, log: _Log) -> None:
+def _table(ctx: RunContext) -> Table:
+    frame = pd.read_parquet(BytesIO(ctx.read_bytes("ingest", TABLE)))
+    return Table(Loaded.from_report(frame, ctx.read_json("ingest", INGEST)), ctx.settings)
+
+
+def _apply_edits(data: dict[str, Any], edits: Any, log: _Log, table: Table | None = None) -> None:
     by_name = {v["name"]: v for v in data["variables"]}
     for edit in edits if isinstance(edits, list) else []:
         if not isinstance(edit, dict):
             continue
         name, field, value = edit.get("name"), str(edit.get("field")), edit.get("value")
         v = by_name.get(name)
-        if errors := check_edit(v, field, value):
+        if errors := check_edit(v, field, value, table):
             log.gaps.append(f"describe: {name}: edit of {field} not applied: {'; '.join(errors)}")
-        elif gap := apply_edit(v, field, value):
+        elif gap := apply_edit(v, field, value, table):
             log.gaps.append(gap)
             log.edits.append({"name": name, "field": field})
         else:
@@ -802,7 +856,8 @@ def run(ctx: RunContext) -> StepResult:
     data.setdefault("decisions", [])
     if feedback:
         data["gaps"] = [g for g in data["gaps"] if not _stale(g, None if scope == names else scope)]
-        _apply_edits(data, feedback.get("edits"), log)
+        edits = feedback.get("edits")
+        _apply_edits(data, edits, log, _table(ctx) if edits else None)
     if not feedback or notes:  # an edit alone needs no model
         client = ctx.llm("stage")
         size = ctx.settings.describe_batch

@@ -6,8 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from logos_hypothesis import documents
 from logos_hypothesis.dataset_inputs import DatasetContext, read_dataset, screen_scope
-from logos_hypothesis.pipeline.contracts import Findings, check_hypotheses
+from logos_hypothesis.pipeline.contracts import (
+    CAUSAL_WITHOUT_CONFOUNDERS,
+    Findings,
+    check_hypotheses,
+    settle_claim,
+)
 from logos_hypothesis.pipeline.gates import review_hypotheses
 from tests.fixtures.dataset import DatasetFiles, run_with
 from tests.unit.test_stage_helpers import hypothesis
@@ -152,16 +158,26 @@ def test_a_multi_response_outcome_only_counts_as_a_concern_for_an_outcome(
     assert as_exposure.ok
 
 
-def test_some_hypothesis_must_use_the_outcome_of_the_chosen_question(
-    dataset: DatasetContext,
-) -> None:
-    result = check(
+def test_chosen_question_variable_rule_is_soft(dataset: DatasetContext) -> None:
+    # role and shoe_size are not variables of the chosen question; the rule is soft
+    miss = check(
         dataset,
-        named(1, ["tenure"], ["remote"]),
-        named(2, ["tenure"], ["role"], prediction="< 0"),
+        named(1, ["role"], ["shoe_size"]),
+        named(2, ["role"], ["shoe_size"], prediction="< 0"),
     )
-    assert not result.errors
-    assert any("chosen question Q1" in s for s in result.soft)
+    assert not miss.errors and any("chosen question Q1" in s for s in miss.soft)
+    # an exposure or a covariate of the question counts
+    assert not any("chosen question" in s for s in good(dataset).soft)
+
+
+def test_the_chosen_question_rule_needs_a_brief(tmp_path: Path) -> None:
+    card_only = read_dataset(run_with(tmp_path, DatasetFiles.make(), brief=False))
+    result = check(
+        card_only,
+        named(1, ["role"], ["shoe_size"]),
+        named(2, ["role"], ["shoe_size"], prediction="< 0"),
+    )
+    assert not any("chosen question" in s for s in result.soft)
 
 
 def _gate(dataset: DatasetContext, candidate: dict) -> tuple[dict, list[str]]:
@@ -198,7 +214,7 @@ def test_screen_scope_names_constructs_not_columns(dataset: DatasetContext) -> N
     scope = screen_scope(dataset.card, dataset.brief)
     q = dataset.brief.question
     assert scope.startswith("Dataset: Remote work survey; unit of observation: one respondent")
-    for name in [*q.outcome, *q.predictors]:
+    for name in q.variables:
         v = dataset.card.variable(name)
         assert v.label in scope and (v.concept is None or v.concept in scope)
 
@@ -212,3 +228,116 @@ def test_screen_scope_cuts_long_survey_wording_at_a_word() -> None:
     assert _short("If your answer is '0', please leave blank.") == (
         "If your answer is '0', please leave blank."
     )
+
+
+def _claim(dataset: DatasetContext, **extra: object) -> Findings:
+    return check(
+        dataset,
+        named(1, ["satisfaction"], ["remote"], **extra),
+        named(2, ["satisfaction"], ["tenure"], prediction="< 0"),
+    )
+
+
+def test_a_confounder_of_the_card_passes(dataset: DatasetContext) -> None:
+    result = _claim(dataset, claim_type="causal", confounders=["tenure"])
+    assert result.ok and not result.soft
+
+
+def test_unknown_confounder_is_rejected(dataset: DatasetContext) -> None:
+    result = _claim(dataset, confounders=["nope"])
+    assert any("confounders" in e and "nope" in e for e in result.errors)
+
+
+def test_confounder_cannot_be_the_exposure(dataset: DatasetContext) -> None:
+    result = _claim(dataset, confounders=["remote"])
+    assert any("confounders" in e and "outcome or the exposure" in e for e in result.errors)
+
+
+def test_malformed_constructs_are_hard_errors(dataset: DatasetContext) -> None:
+    bad = [
+        [{"concept": "pay", "variable": None, "fit": "proxy"}],
+        [{"concept": "pay", "variable": "tenure", "fit": "unmeasured"}],
+        [{"concept": "pay", "variable": "nope", "fit": "direct"}],
+        [{"concept": "pay", "variable": "tenure", "fit": "maybe"}],
+        "pay",
+    ]
+    for constructs in bad:
+        assert _claim(dataset, constructs=constructs).errors, constructs
+    good = [
+        {"concept": "pay", "variable": "tenure", "fit": "proxy"},
+        {"concept": "culture", "variable": None, "fit": "unmeasured"},
+    ]
+    assert not _claim(dataset, constructs=good).errors
+
+
+def test_causal_without_confounders_is_soft(dataset: DatasetContext) -> None:
+    result = _claim(dataset, claim_type="causal")
+    assert not result.errors
+    assert any("causal claim must name" in s for s in result.soft)
+
+
+def test_causal_verb_in_association_is_soft(dataset: DatasetContext) -> None:
+    result = _claim(dataset, statement="Remote work increases pay", claim_type="association")
+    assert not result.errors
+    assert any("'increases'" in s for s in result.soft)
+    causal = _claim(dataset, statement="Remote work increases pay", claim_type="causal")
+    assert not any("causal verb" in s for s in causal.soft)
+
+
+def test_an_unknown_claim_type_is_soft(dataset: DatasetContext) -> None:
+    result = _claim(dataset, claim_type="magic")
+    assert not result.errors and any("claim_type" in s for s in result.soft)
+    plain = check(None, hypothesis(1, claim_type="magic"), hypothesis(2, prediction="< 0"))
+    assert not plain.errors and any("claim_type" in s for s in plain.soft)
+
+
+def test_causal_without_confounders_is_kept_as_association() -> None:
+    h = {
+        "claim_type": "causal",
+        "confounders": [],
+        "limitations": ["observational"],
+        "variables": {"outcome": ["pay"], "exposure": ["remote"]},
+    }
+    settle_claim(h)
+    assert h["claim_type"] == "association"
+    assert h["limitations"] == ["observational", CAUSAL_WITHOUT_CONFOUNDERS]
+    assert "without named confounders" in CAUSAL_WITHOUT_CONFOUNDERS
+
+
+def test_accepted_claim_fields_are_made_safe() -> None:
+    odd = {"claim_type": "magic", "confounders": "tenure", "limitations": []}
+    settle_claim(odd)
+    assert odd == {
+        "claim_type": "association",
+        "confounders": [],
+        "constructs": [],
+        "limitations": [],
+    }
+    causal = {"claim_type": "causal", "confounders": ["tenure"], "limitations": []}
+    settle_claim(causal)
+    assert causal["claim_type"] == "causal" and causal["limitations"] == []
+
+
+def test_a_literature_causal_claim_stays_causal() -> None:
+    # an experiment that manipulates the exposure is causal by design: no data card variables
+    h = {"claim_type": "causal", "confounders": [], "limitations": []}
+    settle_claim(h)
+    assert h["claim_type"] == "causal" and h["limitations"] == []
+
+
+def test_a_kept_hypothesis_with_odd_claim_fields_still_publishes() -> None:
+    h = hypothesis(1, claim_type="Causal!", confounders="age", constructs=[{"concept": "x"}])
+    doc = documents.hypotheses_document({"topic": "t", "hypotheses": [h]}, None, [])
+    documents.validate_hypotheses(doc)
+    published = doc["hypotheses"][0]
+    assert published["claim_type"] == "association"
+    assert published["confounders"] == [] and published["constructs"] == []
+
+
+def test_a_kept_hypothesis_with_incomplete_variables_still_publishes() -> None:
+    h = hypothesis(1, variables={"outcome": ["pay"], "exposure": None, "covariates": None})
+    missing = hypothesis(2, variables={"outcome": ["pay"]})
+    doc = documents.hypotheses_document({"topic": "t", "hypotheses": [h, missing]}, None, [])
+    documents.validate_hypotheses(doc)
+    for published in doc["hypotheses"]:
+        assert published["variables"] == {"outcome": ["pay"], "exposure": [], "covariates": []}

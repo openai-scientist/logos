@@ -39,7 +39,7 @@ def test_describe_runs_on_a_recorded_reply(data):
 def test_propose_runs_on_a_recorded_reply(data, settings):
     card = DataCard.model_validate(data)
     ctx = host(ReplayLLM.from_dir(HERE / "propose"), settings)
-    accepted, _, log = propose.ask_questions(
+    accepted, log = propose.ask_questions(
         ctx, card, ResearchCase.from_params(case_params(), settled=False), ""
     )
     assert log["errors"] == [] and [q["id"] for q in accepted] == ["Q1"]

@@ -5,41 +5,21 @@ import hashlib
 import re
 from typing import Any, Literal
 
+from logos_contract.artifacts import ExperimentIndex, IndexedExperiment
 from logos_engine import OpenAIClient
-from pydantic import Field
 
 from logos_experiment_design.agents.structured import structured_call
 from logos_experiment_design.config import RunConfig
-from logos_experiment_design.contracts import Finding, Record
+from logos_experiment_design.contracts import Finding
 from logos_experiment_design.persistence.store import RunStore
 
-
-class IndexedExperiment(Record):
-    experiment_id: str
-    type: Literal["base", "comparative_benchmark", "controlled_experiment", "ablation", "analysis"]
-    hypothesis_ids: list[str] = Field(min_length=1)
-    datasets: list[str]
-    baselines: list[str]
-    metrics: list[str]
-    controls: list[str]
-    seeds: int | None = None
-    compute_budget: str | None = None
-    # Data role "analysis": the variables of the data card an analysis uses, and its plan.
-    outcome: list[str] = Field(default_factory=list)
-    exposure: list[str] = Field(default_factory=list)
-    covariates: list[str] = Field(default_factory=list)
-    test: str | None = None
-    missing_data: str | None = None
-    rows: Literal["confirmation", "exploration", "all"] | None = None
-    plan_section: str
-
-
-class ExperimentIndex(Record):
-    schema_id: Literal["experiment_design.experiment_index/v1"] = Field(
-        "experiment_design.experiment_index/v1", alias="schema"
-    )
-    plan_sha256: str
-    experiments: list[IndexedExperiment] = Field(min_length=1)
+__all__ = [
+    "ExperimentIndex",
+    "IndexedExperiment",
+    "check_index",
+    "extract_index",
+    "rebind_index",
+]
 
 
 def extract_index(

@@ -35,7 +35,7 @@ from tests.helpers.projects import PROJECTS, create_project
 from tests.helpers.research import make_scheduled_stages_due
 
 PROFILE = "dataset.profile/v1"
-HYPOTHESES = "hypothesis.hypotheses/v1"
+HYPOTHESES = "hypothesis.hypotheses/v2"
 PLAN = "experiment_design.exp_plan/v1"
 KEYS = ("dataset", "hypothesis", "experiment_design")
 ENGINES = {

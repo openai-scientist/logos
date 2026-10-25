@@ -81,14 +81,14 @@ def install_fake_engines(harness):
     fakes = {
         "hypothesis": FakeEngine(
             engine_key="hypothesis",
-            output_schema="hypothesis.hypotheses/v1",
+            output_schema="hypothesis.hypotheses/v2",
             auto_revision=False,
             callback_transport=harness.transport,
         ),
         "experiment_design": FakeEngine(
             engine_key="experiment_design",
             stage_keys=["experiment_design"],
-            input_schemas=["hypothesis.hypotheses/v1"],
+            input_schemas=["hypothesis.hypotheses/v2"],
             output_schema="experiment_design.exp_plan/v1",
             callback_transport=harness.transport,
         ),

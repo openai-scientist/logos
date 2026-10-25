@@ -4,8 +4,9 @@ import copy
 import json
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
-from logos_contract.artifacts import DataCard
+from logos_contract.artifacts import DataCard, DataSource
 from logos_engine import Answer, DirectoryLogStore, ProviderUnavailable
 
 from logos_dataset.card import build_card
@@ -560,3 +561,52 @@ def test_a_provider_error_on_the_repair_keeps_the_first_tries_valid_fields(data)
     assert var(data, "JobSat")["description"] == "How satisfied the respondent is"
     assert var(data, "RemoteWork")["measure"] == "nominal"
     assert [g.split(":")[1].strip() for g in log.gaps] == ["RemoteWork"] and log.errors
+
+
+def test_scale_missing_code_recomputes_the_summary(settings):
+    from logos_dataset.reading import Loaded
+
+    ages = [str(20 + i % 40) + ".0" for i in range(300)] + ["-99.0"] * 90
+    frame = pd.DataFrame({"age": ages})
+    loaded = Loaded(frame=frame, source=DataSource(filename="t.csv", format="csv", sha256="0" * 64))
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    data = json.loads(card.model_dump_json())
+    before = var(data, "age")["summary"]
+    assert var(data, "age")["measure"] == "scale" and before["min"] == -99
+    log = describe._Log()
+    edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]
+    describe._apply_edits(data, edits, log, describe.Table(loaded, settings))
+    after = var(data, "age")["summary"]
+    assert after["n_missing"] == before["n_missing"] + 90
+    assert after["min"] > 0 and after["mean"] is not None
+    assert len(log.gaps) == 1 and "recomputed" in log.gaps[0] and log.edits
+
+
+def test_a_scale_code_listed_without_a_count_is_still_recomputed(settings):
+    from logos_dataset.reading import Loaded
+
+    ages = [str(20 + i % 40) + ".0" for i in range(300)] + ["-99.0"] * 3
+    frame = pd.DataFrame({"age": ages})
+    loaded = Loaded(frame=frame, source=DataSource(filename="t.csv", format="csv", sha256="0" * 64))
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    data = json.loads(card.model_dump_json())
+    # a level listed while the variable was categorical, its count hidden below min_cell
+    var(data, "age")["values"] = [{"value": "-99", "count": None, "missing": False}]
+    log = describe._Log()
+    edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]
+    describe._apply_edits(data, edits, log, describe.Table(loaded, settings))
+    assert var(data, "age")["missing_values"] == ["-99"]
+    assert var(data, "age")["summary"]["min"] > 0 and "recomputed" in log.gaps[0]
+
+
+def test_a_scale_code_absent_from_the_column_is_rejected(settings):
+    from logos_dataset.reading import Loaded
+
+    frame = pd.DataFrame({"age": [f"{20 + i % 40}.0" for i in range(300)]})
+    loaded = Loaded(frame=frame, source=DataSource(filename="t.csv", format="csv", sha256="0" * 64))
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    data = json.loads(card.model_dump_json())
+    log = describe._Log()
+    edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]
+    describe._apply_edits(data, edits, log, describe.Table(loaded, settings))
+    assert var(data, "age")["missing_values"] == [] and "not applied" in log.gaps[0]

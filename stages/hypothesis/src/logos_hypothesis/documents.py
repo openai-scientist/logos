@@ -10,12 +10,57 @@ from logos_engine import StepError
 from pydantic import BaseModel, ValidationError
 
 from logos_hypothesis import names
-from logos_hypothesis.pipeline.contracts import hypothesis_quantities
+from logos_hypothesis.pipeline.contracts import hypothesis_quantities, settle_claim
+
+#: Where each prediction is wrong; a negligible effect ("≈ 0") is wrong outside its margin.
+_ZONES: dict[str, list[int | None]] = {
+    "> 0": [None, 0],
+    "< 0": [0, None],
+    "≠ 0": [0, 0],
+    "!= 0": [0, 0],
+    "≈ 0": [None, None],
+}
 
 EVIDENCE_CARD_FIELDS = (
     "card_id", "paper_id", "title", "year", "venue", "doi", "url",
     "data", "metrics", "findings", "limitations",
 )  # fmt: skip
+
+
+def _margin(h: dict[str, Any]) -> int | float | None:
+    margin = h.get("equivalence_margin")
+    return margin if isinstance(margin, int | float) and not isinstance(margin, bool) else None
+
+
+def falsifier(h: dict[str, Any]) -> dict[str, Any]:
+    """Where the hypothesis is wrong: its criterion, the zone of the effect by prediction, the
+    outcome as unit and, for a negligible effect with a numeric margin, the band ± margin."""
+    falsify: dict[str, Any] = {
+        "text": h["falsification_criteria"],
+        "zone": _ZONES.get(h["prediction"], [None, None]),
+        "unit": h["outcome"],
+    }
+    margin = _margin(h)
+    if h["prediction"] == "≈ 0" and margin is not None:
+        falsify["within"] = [-margin, margin]  # a negligible effect is wrong outside ± margin
+    return falsify
+
+
+def _published(h: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str, Any]:
+    prediction = "!= 0" if h["prediction"] == "≠ 0" else h["prediction"]
+    # A hypothesis a reviewer kept at a gate never passed the generator's settling.
+    h = dict(h)
+    settle_claim(h)
+    return {
+        **h,
+        "prediction": prediction,
+        "outcome": h.get("outcome") or "",
+        "exposure": h.get("exposure") or "",
+        "estimand": h.get("estimand") or "",
+        "equivalence_margin": _margin(h),
+        "falsify": {"within": None, **falsifier(h)},
+        "quantities": hypothesis_quantities(h, cards),
+    }
 
 
 def hypotheses_document(
@@ -26,9 +71,7 @@ def hypotheses_document(
     published = {
         "schema": names.HYPOTHESES,
         **doc,
-        "hypotheses": [
-            {**h, "quantities": hypothesis_quantities(h, cards)} for h in doc["hypotheses"]
-        ],
+        "hypotheses": [_published(h, cards) for h in doc["hypotheses"]],
     }
     if review is not None:
         published["review"] = review

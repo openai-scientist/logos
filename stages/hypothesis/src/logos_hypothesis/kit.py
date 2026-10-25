@@ -114,10 +114,6 @@ DATASET_RULE = (
 )
 
 
-def _unmeasured(dataset: DatasetContext) -> list[str]:
-    return [f"Not measured in the dataset: {c}" for c in dataset.brief.objective.unmeasured]
-
-
 def _invalid(message: str) -> StepError:
     return StepError(INVALID_PARAMS, message)
 
@@ -145,14 +141,14 @@ def read_job(ctx: RunContext) -> Job:
     if case.problem is None:  # a settled case always has one; the type says it may not
         raise _invalid("inputs.params.case has no problem")
     dataset = read_dataset(ctx, case)
-    # The problem of the case is the topic, with or without a dataset; the brief supplies the
-    # variables and the data card, not the objective.
+    # The problem of the case is the topic, with or without a dataset; the card supplies the
+    # variables, and the brief (when there is one) the chosen question.
     domains = [d.strip() for d in case.domains if d.strip()][:MAX_DOMAINS]
-    if dataset is not None and not domains:
+    if dataset is not None and dataset.brief is not None and not domains:
         domains = [d.strip() for d in dataset.brief.domains if d.strip()][:MAX_DOMAINS]
     guidance = _strings(params, "guidance", MAX_GUIDANCE_LINES, MAX_GUIDANCE_CHARS)
     notes = [c.strip() for c in case.constraints]
-    notes += [DATASET_RULE, *_unmeasured(dataset)] if dataset is not None else []
+    notes += [DATASET_RULE] if dataset is not None else []
     notes += [f"Research lead: {g.strip()}" for g in guidance if g.strip()]
     notes += [
         f"Feedback from a later stage: {f.note.strip()}"

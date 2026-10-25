@@ -68,8 +68,14 @@ def profile_of(case: Case) -> Profile:
 
 
 def hypotheses_document(case: Case) -> bytes:
-    """The one-hypothesis input of a case: its claim as the statement."""
-    hypothesis = {"id": "H1", "statement": case.novelty_claim}
+    """The one-hypothesis input of a case: its claim as the statement. The case gives no
+    direction or unit, so the prediction is two-sided and the hypothesis is wrong at no effect."""
+    hypothesis = {
+        "id": "H1",
+        "statement": case.novelty_claim,
+        "prediction": "!= 0",
+        "falsify": {"text": "Wrong if the comparison shows no effect.", "zone": [0, 0], "unit": ""},
+    }
     return json.dumps({"hypotheses": [hypothesis]}).encode()
 
 

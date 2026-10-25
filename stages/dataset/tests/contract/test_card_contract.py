@@ -4,7 +4,7 @@ import hashlib
 import json
 
 from logos_contract import PLATFORM_DATASET
-from logos_contract.artifacts import DataCard, DatasetBrief
+from logos_contract.artifacts import DATASET_BRIEF, DataCard, DatasetBrief
 from logos_engine.testing import EngineHarness
 
 from logos_dataset.engine import build_spec
@@ -28,7 +28,7 @@ async def test_artifacts_validate_and_hold_no_comment_or_email_value(tmp_path):
         await h.wait_delivered(run_id)
         card_bytes = published(h, "dataset.data_card/v1")
         markdown = published(h, "dataset.data_card_markdown/v1").decode()
-        brief_bytes = published(h, "dataset.brief/v1")
+        brief_bytes = published(h, DATASET_BRIEF)
         brief_markdown = published(h, "dataset.brief_markdown/v1").decode()
         kept = ("profile.json", "ingest.json", "describe.json", "questions.json")
         stored = {name: list((h.runs_root / run_id).rglob(name)) for name in kept}

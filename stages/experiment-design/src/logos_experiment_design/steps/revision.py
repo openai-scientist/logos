@@ -338,8 +338,8 @@ def run_revision(run: Run, old_plan: str, objections: dict[str, str]) -> bool:
         )
         if store.state.profile is not None:
             output.markdown = resource_notes(store, output.markdown)
+            output.markdown = index_plan(run, 4, output.markdown)
             store.write(4, "revised_plan.md", output.markdown)
-            index_plan(run, 4, output.markdown)
         for name, text in objections.items():
             store.write(4, name + ".md", text)
         store.write(4, "response.md", response_text(output))

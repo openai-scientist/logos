@@ -1298,7 +1298,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:ConsultationRequest",
+  "$id": "urn:research-contract:ConsultationRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {

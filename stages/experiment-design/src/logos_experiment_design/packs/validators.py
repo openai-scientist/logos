@@ -1,14 +1,17 @@
 """Deterministic checks on declared experiment metadata, without editing the plan."""
 
+import math
 import re
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
-from logos_contract.artifacts import DataCard, Variable
+from logos_contract.artifacts import AnalysisFamily, DataCard, Variable
 
-from logos_experiment_design.contracts import Finding, WorkflowError
+from logos_experiment_design.contracts import CalculationRequest, Finding, WorkflowError
 from logos_experiment_design.packs import Pack
 from logos_experiment_design.publication.experiment_index import ExperimentIndex, IndexedExperiment
+from logos_experiment_design.publication.spec_table import HEADING
+from logos_experiment_design.science.detectable import calculate
 
 Validator = Callable[[ExperimentIndex, Mapping[str, Any]], list[Finding]]
 
@@ -220,54 +223,40 @@ def variables_exist(index: ExperimentIndex, resources: Mapping[str, Any]) -> lis
     return findings
 
 
-#: Test keywords: a regex over the lower-cased test text. Specific phrases come first and are
-#: removed from the text once found, so "ordinal logistic regression" does not count as "logistic".
-_TESTS: dict[str, str] = {
-    "ordinal regression": r"ordinal (?:logistic|regression)",
-    "multinomial": r"multinomial(?: logistic| regression)*",
-    "linear regression": r"linear regression",
-    "wilcoxon rank-sum": r"wilcoxon rank[- ]sum",
-    "t-test": r"\bt[- ]?test",
-    "welch": r"welch",
-    "anova": r"anova",
-    "mann-whitney": r"mann[- ]whitney",
-    "kruskal": r"kruskal",
-    "spearman": r"spearman",
-    "pearson": r"pearson",
-    "chi-square": r"chi[- ]?squared?",
-    # "Fisher z" (a correlation transform) is not Fisher's exact test.
-    "fisher": r"fisher(?:'s)?\s+exact|exact\s+test",
-    "logistic": r"logistic",
-    "two-proportion": r"two[- ]proportion",
-    "mcnemar": r"mcnemar",
-}
-_FITS: dict[str, frozenset[str]] = {
+_FITS: dict[str, frozenset[AnalysisFamily]] = {
     "scale": frozenset(
-        {
-            "t-test",
-            "welch",
+        AnalysisFamily(name)
+        for name in (
+            "mean_difference",
+            "rank_difference",
             "anova",
-            "linear regression",
-            "mann-whitney",
             "kruskal",
-            "spearman",
+            "linear_regression",
             "pearson",
-        }
+            "spearman",
+        )
     ),
     "ordinal": frozenset(
-        {
-            "mann-whitney",
-            "wilcoxon rank-sum",
+        AnalysisFamily(name)
+        for name in (
+            "rank_difference",
             "kruskal",
             "spearman",
-            "ordinal regression",
-            "chi-square",
-        }
+            "ordinal_regression",
+            "chi_square",
+        )
     ),
     "nominal, 2 levels": frozenset(
-        {"chi-square", "fisher", "logistic", "two-proportion", "mcnemar"}
+        AnalysisFamily(name)
+        for name in (
+            "chi_square",
+            "fisher_exact",
+            "logistic_regression",
+            "two_proportion",
+            "mcnemar",
+        )
     ),
-    "nominal": frozenset({"chi-square", "multinomial"}),
+    "nominal": frozenset(AnalysisFamily(name) for name in ("chi_square", "multinomial_regression")),
 }
 
 
@@ -278,42 +267,44 @@ def _fit_key(variable: Variable) -> str:
     return "nominal, 2 levels" if len(listed) == 2 else "nominal"
 
 
-def _named_tests(text: str) -> set[str]:
-    text, found = text.casefold(), set()
-    for name, pattern in _TESTS.items():
-        if re.search(pattern, text):
-            found.add(name)
-            text = re.sub(pattern, " ", text)
-    return found
-
-
 def measure_fit(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
     card = _card(resources)
     if card is None:
         return []
     findings = []
     for e in index.experiments:
-        named = _named_tests(e.test or "")
+        if e.type != "analysis":
+            continue
+        if e.family is None:
+            findings.append(
+                _finding(
+                    "family",
+                    e.experiment_id,
+                    "measurement_level",
+                    f"{e.experiment_id} names no analysis family.",
+                    "Name one family from the list.",
+                    anchor=_anchor(e),
+                )
+            )
+            continue
+        # A transformed outcome is recoded before the analysis: its card level no longer applies.
+        recoded = {name for t in e.transforms for name in t.variables}
         problems = []
         for name in e.outcome:
-            variable = card.variable(name)
-            if variable is None:
-                continue
-            wrong = sorted(named - _FITS[_fit_key(variable)])
-            if wrong:
-                problems.append(f"{', '.join(wrong)} for {name} ({_fit_key(variable)})")
+            variable = None if name in recoded else card.variable(name)
+            if variable is not None and e.family not in _FITS[_fit_key(variable)]:
+                problems.append(f"{e.family.value} for {name} ({_fit_key(variable)})")
         if problems:
             findings.append(
                 _finding(
                     "measure",
                     e.experiment_id,
                     "measurement_level",
-                    "The test does not fit the measurement level of the outcome: "
+                    "The analysis family does not fit the measurement level of the outcome: "
                     + "; ".join(problems)
                     + ".",
-                    "Choose a test that fits the outcome's measurement level, or state the "
-                    "coding that makes the test valid.",
-                    severity="MINOR",
+                    "Choose a family that fits the outcome's measurement level, or state the "
+                    "coding that makes the family valid.",
                     anchor=_anchor(e),
                 )
             )
@@ -327,7 +318,7 @@ def _precision_check(e: IndexedExperiment) -> bool:
     """An exploration-rows experiment that only sizes precision or the detectable effect: the
     plan allows exploration rows for the MDE assumptions."""
     return e.rows == "exploration" and bool(
-        _PRECISION.search(" ".join([e.experiment_id, e.plan_section, e.test or "", *e.metrics]))
+        _PRECISION.search(" ".join([e.experiment_id, e.plan_section, *e.metrics]))
     )
 
 
@@ -340,16 +331,16 @@ def missing_plan(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[F
         if _precision_check(e):
             continue
         gaps = [v.name for v in _used(card, e) if v.summary.n_missing > 0]
-        if gaps and not (e.missing_data or "").strip():
+        if gaps:
             findings.append(
                 _finding(
                     "missing",
                     e.experiment_id,
                     "missing_data",
-                    f"No missing-data handling is declared for {e.experiment_id}, but these "
-                    "variables have missing values: " + ", ".join(gaps) + ".",
-                    "State how missing values are handled, its assumption and a sensitivity "
-                    "analysis.",
+                    f"{e.experiment_id} is analysed on complete cases, so it drops the rows "
+                    "with missing values in these variables: " + ", ".join(gaps) + ".",
+                    "Note how many rows each analysis loses and what the missing values may "
+                    "hide; the plan does not impute.",
                     severity="MINOR",
                     anchor=_anchor(e),
                 )
@@ -370,12 +361,39 @@ def split_discipline(index: ExperimentIndex, resources: Mapping[str, Any]) -> li
             "confirmation rows only.",
             "Run the confirmatory analysis once on the confirmation rows; label any analysis of "
             "the exploration rows as exploratory.",
-            severity="MINOR",
+            severity="MAJOR" if e.role == "primary" else "MINOR",
             anchor=_anchor(e),
         )
         for e in index.experiments
         if e.rows != "confirmation" and not _precision_check(e)
     ]
+
+
+def one_primary(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
+    """Each hypothesis has exactly one primary analysis; the hypotheses are the plan's own
+    (``resources["hypothesis_ids"]``), else those the analysis rows name."""
+    rows = [e for e in index.experiments if e.type == "analysis"]
+    ids = resources.get("hypothesis_ids") or list(
+        dict.fromkeys(h for e in rows for h in e.hypothesis_ids)
+    )
+    findings = []
+    for hypothesis_id in ids:
+        primaries = [e for e in rows if hypothesis_id in e.hypothesis_ids and e.role == "primary"]
+        if len(primaries) != 1:
+            found = ", ".join(e.experiment_id for e in primaries) or "none"
+            findings.append(
+                _finding(
+                    "primary",
+                    hypothesis_id,
+                    "multiplicity",
+                    f"Hypothesis {hypothesis_id} has {len(primaries)} primary analyses "
+                    f"({found}); it needs exactly one.",
+                    "Mark one analysis of the hypothesis as primary and the others as "
+                    "secondary or exploratory.",
+                    anchor=f"Hypothesis {hypothesis_id}",
+                )
+            )
+    return findings
 
 
 _RESAMPLING = re.compile(r"bootstrap|permutation|simulat|resampl", re.I)
@@ -387,13 +405,13 @@ def resampling_seed(index: ExperimentIndex, resources: Mapping[str, Any]) -> lis
             "resampling",
             e.experiment_id,
             "reproducibility",
-            f"{e.experiment_id} uses a random procedure ({e.test}) but declares no seed.",
+            f"{e.experiment_id} uses a random procedure but declares no seed.",
             "State the seed, so the resampling or simulation can be reproduced exactly.",
             severity="MINOR",
             anchor=_anchor(e),
         )
         for e in index.experiments
-        if e.seeds is None and _RESAMPLING.search(e.test or "")
+        if e.seeds is None and _RESAMPLING.search(" ".join([e.plan_section, *e.metrics]))
     ]
 
 
@@ -439,6 +457,166 @@ def small_cells(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Fi
     return findings
 
 
+#: The power the plan's sample must reach for the smallest effect of interest.
+TARGET_POWER = 0.8
+# A number that stands alone: not the 1 of "H1" or of "v2.1"; a full stop may end it.
+_NUMBER = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)(?!\w|\.\d)")
+_ANY_HEADING = re.compile(r"^## ", re.M)
+
+
+def _hypotheses(resources: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    return {h["id"]: h for h in resources.get("hypotheses") or [] if "id" in h}
+
+
+def _outside_spec(plan: str) -> str:
+    """The plan without its analysis specification section."""
+    start = re.search(rf"^{re.escape(HEADING)}[ \t]*$", plan, re.M)
+    if start is None:
+        return plan
+    rest = _ANY_HEADING.search(plan, start.end())
+    return plan[: start.start()] + (plan[rest.start() :] if rest else "")
+
+
+def _in_text(value: float, text: str) -> bool:
+    return any(math.isclose(float(n), value, rel_tol=1e-9) for n in _NUMBER.findall(text))
+
+
+def _mde(card: DataCard, e: IndexedExperiment) -> tuple[float, float, str] | None:
+    """The minimum detectable effect and the SESOI on the same scale, with the unit's name;
+    None when the family or an input is out of reach."""
+    if e.sesoi is None or e.rows != "confirmation":
+        return None
+    n_rows = card.n_rows
+    n_conf = card.split.n_confirmation if card.split else n_rows
+    if e.family in {AnalysisFamily.pearson, AnalysisFamily.spearman}:
+        result = calculate(
+            CalculationRequest(
+                calculator_id="correlation_mde",
+                alpha=e.alpha,
+                sidedness="two_sided",
+                target_power=TARGET_POWER,
+                n_total=n_conf,
+            )
+        )
+        return (result.mde, e.sesoi, "r") if result.status == "computed" else None
+    if e.family is not AnalysisFamily.mean_difference or len(e.exposure) != 1 or not e.outcome:
+        return None
+    exposure, outcome = card.variable(e.exposure[0]), card.variable(e.outcome[0])
+    if exposure is None or outcome is None or not outcome.summary.sd or n_rows <= 0:
+        return None
+    levels = [level for level in exposure.values if not level.missing]
+    if len(levels) != 2 or any(level.count is None for level in levels):
+        return None
+    sizes = [math.floor(level.count * n_conf / n_rows) for level in levels]
+    result = calculate(
+        CalculationRequest(
+            calculator_id="mde_two_groups",
+            alpha=e.alpha,
+            sidedness="two_sided",
+            target_power=TARGET_POWER,
+            n_groups=sizes,
+        )
+    )
+    if result.status != "computed":
+        return None
+    return result.mde, e.sesoi / outcome.summary.sd, "standard deviations"
+
+
+def smallest_effect(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
+    """Each primary analysis states the smallest effect of interest with its source, and the
+    confirmation sample can detect it."""
+    known = _hypotheses(resources)
+    card = _card(resources)
+    outside = _outside_spec(str(resources.get("plan", "")))
+    findings = []
+    for e in index.experiments:
+        if e.type != "analysis" or e.role != "primary":
+            continue
+        # Without the hypothesis there is no prediction to judge: nothing to check.
+        predictions = [known[h].get("prediction") for h in e.hypothesis_ids if h in known]
+        if not predictions or all(p == "≈ 0" for p in predictions):
+            continue
+        if e.sesoi is None:
+            findings.append(
+                _finding(
+                    "sesoi",
+                    e.experiment_id,
+                    "effect_size",
+                    f"{e.experiment_id} states no smallest effect of interest (SESOI), so the "
+                    "verdict cannot tell a trivial effect from a meaningful one.",
+                    "State the SESOI on the metric's scale and its source or reason.",
+                    severity="MINOR",
+                    anchor=_anchor(e),
+                )
+            )
+            continue
+        if not (e.sesoi_source or "").strip() or not _in_text(e.sesoi, outside):
+            findings.append(
+                _finding(
+                    "sesoi-source",
+                    e.experiment_id,
+                    "effect_size",
+                    f"The SESOI of {e.experiment_id} ({e.sesoi:g}) has no source or is not "
+                    "written in the plan outside the analysis specification: an unsourced "
+                    "number.",
+                    "Write the SESOI in the plan text with the reason or source it comes from.",
+                    anchor=_anchor(e),
+                )
+            )
+        detect = None if card is None else _mde(card, e)
+        if detect is not None and detect[0] > detect[1]:
+            findings.append(
+                _finding(
+                    "sesoi-power",
+                    e.experiment_id,
+                    "effect_size",
+                    f"The confirmation rows detect at best {detect[0]:.3f} {detect[2]} with "
+                    f"{TARGET_POWER:.0%} power, which is more than the SESOI of "
+                    f"{detect[1]:.3f}.",
+                    "Choose a SESOI the sample can detect, or state that the analysis cannot "
+                    "rule out an effect of that size.",
+                    anchor=_anchor(e),
+                )
+            )
+    return findings
+
+
+def causal_adjustment(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
+    """A causal claim is analysed as an association adjusted for every measured confounder."""
+    card = _card(resources)
+    known = _hypotheses(resources)
+    if card is None:
+        return []
+    findings = []
+    for e in index.experiments:
+        if e.type != "analysis" or e.role != "primary":
+            continue
+        named = dict.fromkeys(
+            c
+            for h in e.hypothesis_ids
+            if known.get(h, {}).get("claim_type") == "causal"
+            for c in known[h].get("confounders") or []
+        )
+        # A confounder adjusted through a derived variable (zscore(age) into age_z) counts.
+        adjusted = set(e.covariates) | {
+            name for t in e.transforms if t.into in e.covariates for name in t.variables
+        }
+        missing = [c for c in named if card.variable(c) is not None and c not in adjusted]
+        if missing:
+            findings.append(
+                _finding(
+                    "adjust",
+                    e.experiment_id,
+                    "confounding",
+                    f"The hypothesis claims a cause, but {e.experiment_id} does not adjust for "
+                    "these measured confounders: " + ", ".join(missing) + ".",
+                    "Add the confounders to the covariates of the primary analysis.",
+                    anchor=_anchor(e),
+                )
+            )
+    return findings
+
+
 VALIDATORS: dict[str, Validator] = {
     "seed_policy": seed_policy,
     "equal_compute": equal_compute,
@@ -450,8 +628,11 @@ VALIDATORS: dict[str, Validator] = {
     "measure_fit": measure_fit,
     "missing_plan": missing_plan,
     "split_discipline": split_discipline,
+    "one_primary": one_primary,
     "small_cells": small_cells,
     "resampling_seed": resampling_seed,
+    "smallest_effect": smallest_effect,
+    "causal_adjustment": causal_adjustment,
 }
 
 

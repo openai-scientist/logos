@@ -6,7 +6,7 @@ import json
 
 import pytest
 from logos_contract import PLATFORM_DATASET
-from logos_contract.artifacts import DataCard, DatasetBrief
+from logos_contract.artifacts import DATASET_BRIEF, DataCard, DatasetBrief
 from logos_engine.testing import EngineHarness
 
 from logos_dataset.engine import build_spec
@@ -76,7 +76,7 @@ async def next_gate(h, run_id: str, after: str | None = None) -> dict:
 async def finish(h, run_id: str) -> DatasetBrief:
     await h.wait_phase(run_id, "published")
     await h.wait_delivered(run_id)
-    return DatasetBrief.model_validate_json(published(h, "dataset.brief/v1"))
+    return DatasetBrief.model_validate_json(published(h, DATASET_BRIEF))
 
 
 COMMENT = {
@@ -113,38 +113,33 @@ async def test_only_declared_files_are_published(harness):
     names = sorted(m.filename for m, _ in harness.platform.artifacts.values())
     assert names == ["brief.json", "brief.md", "data_card.json", "data_card.md", "explore.md"]
     json.loads(published(harness, "dataset.data_card/v1"))  # strict JSON: no NaN literal
-    json.loads(published(harness, "dataset.brief/v1"))
+    json.loads(published(harness, DATASET_BRIEF))
 
 
 async def test_auto_has_no_gate_and_the_brief_chooses_q1(harness):
     await run_zip(harness)
     assert "run.gate_opened" not in harness.platform.types()
-    brief = DatasetBrief.model_validate_json(published(harness, "dataset.brief/v1"))
-    assert brief.objective.question_id == "Q1" and brief.objective.source == "proposed"
-    assert brief.objective.text == brief.question.text
+    brief = DatasetBrief.model_validate_json(published(harness, DATASET_BRIEF))
+    assert brief.chosen.question_id == "Q1" and brief.chosen.source == "proposed"
+    assert brief.chosen.text == brief.question.text
     assert len(brief.questions) == 3 and brief.domains == []
 
 
 async def test_the_proposed_questions_are_counted_and_ordered_by_code(harness):
     await run_zip(harness)
-    brief = DatasetBrief.model_validate_json(published(harness, "dataset.brief/v1"))
-    got = [
-        (q.id, q.predictors[0], q.n_complete, q.model_extra["concerns"]) for q in brief.questions
-    ]
+    brief = DatasetBrief.model_validate_json(published(harness, DATASET_BRIEF))
+    got = [(q.id, q.variables[1], q.n_complete, q.model_extra["concerns"]) for q in brief.questions]
     # no objective: fewer concerns first, then more complete rows; Q3 holds a free-text predictor
     assert got[:2] == [("Q1", "YearsCode", 190, []), ("Q2", "RemoteWork", 184, [])]
     assert got[2][:3] == ("Q3", "Comment", 190) and "free text" in got[2][3][0]
 
 
-async def test_a_researcher_objective_is_kept_and_matching_questions_come_first(harness):
+async def test_a_researcher_objective_orders_matching_questions_first(harness):
     objective = "Does salary change how satisfied developers are?"
-    await run_zip(
-        harness, **case_params(objective, kind="explain", domains=("software engineering",))
-    )
-    brief = DatasetBrief.model_validate_json(published(harness, "dataset.brief/v1"))
-    assert (brief.objective.text, brief.objective.source) == (objective, "researcher")
-    assert brief.objective.question_id == "Q1" and brief.question.predictors == ["YearsCode"]
-    assert brief.objective.unmeasured == ["salary"] and brief.domains == ["software engineering"]
+    await run_zip(harness, **case_params(objective, domains=("software engineering",)))
+    brief = DatasetBrief.model_validate_json(published(harness, DATASET_BRIEF))
+    assert brief.chosen.question_id == "Q1" and brief.question.variables == ["JobSat", "YearsCode"]
+    assert brief.chosen.source == "proposed" and brief.domains == ["software engineering"]
 
 
 async def test_light_run_stops_at_both_gates_and_the_brief_names_the_published_card(harness):
@@ -159,22 +154,20 @@ async def test_light_run_stops_at_both_gates_and_the_brief_names_the_published_c
     sent = await harness.answer(run_id, question_gate["gate_id"], action="answer", option_id="Q2")
     assert sent.status_code == 200, sent.text
     brief = await finish(harness, run_id)
-    assert brief.objective.question_id == "Q2"
+    assert brief.chosen.question_id == "Q2"
     card_bytes = published(harness, "dataset.data_card/v1")
     assert brief.data_card_sha256 == hashlib.sha256(card_bytes).hexdigest()
 
 
-async def test_text_typed_at_the_question_gate_refines_the_objective(harness):
-    run_id, _ = await start(
-        harness, "light", **case_params("Does salary change satisfaction?", kind="explain")
-    )
+async def test_text_typed_at_the_question_gate_is_the_researcher_refined_question(harness):
+    run_id, _ = await start(harness, "light", **case_params("Does salary change satisfaction?"))
     gate = await next_gate(harness, run_id)
     await harness.answer(run_id, gate["gate_id"])
     gate = await next_gate(harness, run_id, gate["gate_id"])
     typed = "Is satisfaction tied to how long people have coded?"
     await harness.answer(run_id, gate["gate_id"], action="answer", option_id="Q1", text=typed)
     brief = await finish(harness, run_id)
-    assert (brief.objective.text, brief.objective.source) == (typed, "researcher_refined")
+    assert (brief.chosen.text, brief.chosen.source) == (typed, "researcher_refined")
 
 
 async def test_card_send_back_reruns_describe_once_with_the_edits(harness, llm):
@@ -217,9 +210,30 @@ async def test_question_send_back_reruns_propose_once(harness, llm):
     second = await next_gate(harness, run_id, first["gate_id"])
     await harness.answer(run_id, second["gate_id"], action="answer", option_id="Q3")
     brief = await finish(harness, run_id)
-    assert brief.objective.question_id == "Q3"
+    assert brief.chosen.question_id == "Q3"
     calls = llm.of("propose")
     assert len(calls) == 2 and "ask about languages" in calls[1].user
+
+
+@pytest.mark.parametrize("kind", ["test", "compare", "explain"])
+async def test_a_run_that_is_not_exploring_publishes_the_card_and_no_brief(harness, llm, kind):
+    await run_zip(harness, **case_params("Does salary change satisfaction?", kind=kind))
+    names = sorted(m.filename for m, _ in harness.platform.artifacts.values())
+    assert names == ["data_card.json", "data_card.md", "explore.md"]
+    assert llm.of("propose") == []
+    assert [m.primary for m, _ in harness.platform.artifacts.values() if m.primary] == [True]
+    DataCard.model_validate_json(published(harness, "dataset.data_card/v1"))
+
+
+async def test_a_light_run_that_is_not_exploring_opens_no_question_gate(harness):
+    run_id, _ = await start(harness, "light", **case_params("Does salary change?", kind="test"))
+    card_gate = await next_gate(harness, run_id)
+    assert card_gate["kind"] == "artifact_review"
+    await harness.answer(run_id, card_gate["gate_id"])
+    await harness.wait_phase(run_id, "published")
+    await harness.wait_delivered(run_id)
+    opened = [e for e in await harness.events(run_id) if e["type"] == "run.gate_opened"]
+    assert [e["payload"].get("gate_id") for e in opened] == [card_gate["gate_id"]]
 
 
 async def test_a_run_whose_questions_are_all_untraceable_fails_clearly(tmp_path):
@@ -279,7 +293,7 @@ async def test_a_run_without_data_formulator_records_the_gap_and_goes_on(
     ) as h:
         await run_zip(h)
         card = DataCard.model_validate_json(published(h, "dataset.data_card/v1"))
-        brief = DatasetBrief.model_validate_json(published(h, "dataset.brief/v1"))
+        brief = DatasetBrief.model_validate_json(published(h, DATASET_BRIEF))
     assert any(g.startswith("explore: skipped") for g in card.gaps)
     assert {a.actor for a in card.access} == {"code", "llm"} and brief.question is not None
     assert "Exploration (exploratory" in llm.of("propose")[0].user
@@ -301,8 +315,8 @@ async def test_rewrite_is_offered_only_while_a_pass_is_left(harness, llm):
         )
     assert offered == [True, True, False]
     brief = await finish(harness, run_id)
-    assert brief.objective.question_id == "Q1" and len(llm.of("propose")) == 3
-    assert brief.objective.source == "proposed"  # the last note is recorded, not the objective
+    assert brief.chosen.question_id == "Q1" and len(llm.of("propose")) == 3
+    assert brief.chosen.source == "proposed"  # the last note is recorded, not the question text
 
 
 def asking(call):

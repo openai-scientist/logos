@@ -137,7 +137,8 @@ def _body(run: Run) -> StepResult:
         store.write(4, "index.json", store.read(3, "index.json"))
     else:
         # A requested change left unrevised: the index must match this plan.
-        index_plan(run, 4, draft)
+        draft = index_plan(run, 4, draft)
+        store.write(4, "revised_plan.md", draft)
     store.write(4, "route.json", json.dumps({"choice": chosen, "forced": forced}))
     store.complete(
         4,

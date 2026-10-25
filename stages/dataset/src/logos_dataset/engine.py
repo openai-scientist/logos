@@ -7,11 +7,13 @@
 ``ingest`` reads the file and its labels; ``profile`` computes every number with code;
 ``describe`` lets a model fill what code could not settle (it sees the card, never a data row);
 ``explore`` lets a Data Formulator analyst explore the exploration rows only (optional);
-``propose`` writes research questions in exact variable names; ``brief`` ties the objective to
-one question. Gates (``light`` mode only; ``auto`` opens none):
+``propose`` writes research questions in exact variable names; ``brief`` records the chosen
+question. Both do their work only when the intent is ``explore_dataset``; any other run publishes
+the data card alone. Gates (``light`` mode only; ``auto`` opens none):
 
     data_card_review   after describe   artifact_review   approve, or comment and describe reruns
     question_choice    after propose    question          pick a question, or send back a note
+                                                          (only when exploring)
 
 Read this file to know what the engine does; the work of each step is in ``steps/``.
 """
@@ -23,6 +25,7 @@ from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
 from logos_engine import EngineSpec, GateSpec, Step
 
 from logos_dataset import gates
+from logos_dataset.case import is_exploring
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.steps import brief, describe, explore, ingest, profile, propose
 
@@ -74,13 +77,15 @@ def build_spec() -> EngineSpec:
                 LIGHT,
                 gates.question_payload,
                 gates.question_apply,
+                when=is_exploring,
             ),
         ],
-        primary_artifact=brief.BRIEF,
+        primary_artifact=profile.CARD,
         # Only the files below are published; table.parquet, ingest.json, profile.json,
         # describe.json, explore.json and questions.json are step outputs the runner keeps but
         # never uploads (explore.md holds the same report as text).
-        # The last step publishes data_card.json again: the brief names its exact bytes.
+        # The last step publishes data_card.json again: the brief names its exact bytes. The brief
+        # exists only when the intent is explore_dataset, so the card is the primary artifact.
         output_schemas={
             profile.CARD: DATASET_DATA_CARD,
             profile.CARD_MD: DATA_CARD_MARKDOWN,

@@ -39,6 +39,8 @@ blocks:
       "method": "how the claim would be tested",
       "conditions": "population or regime where the claim applies",
       "prediction": "> 0   or   < 0   or   != 0   or   ≈ 0   (the sign of the estimand, exposure minus comparator, on the outcome as defined: 'retrieval reduces error rate' is '< 0'; or non-zero in either direction, or negligible)",
+      "claim_type": "association | causal | prediction  (association = the outcome differs with the exposure; causal = changing the exposure changes the outcome; prediction = the exposure forecasts the outcome)",
+      "confounders": ["variables believed to cause both exposure and outcome; [] when none"],
       "equivalence_margin": 0.1,   (only for ≈ 0: a bare JSON number in the outcome's unit, no text or unit; effects within ± it count as negligible; null for the other predictions)
       "falsification_criteria": "the specific observation that would prove the claim WRONG, with a threshold or interval, not 'results differ from expectations'",
       "chosen_values": [{"field": "falsification_criteria", "value": "0.2", "why": "numbers you chose yourself (threshold, margin, alpha, minimum effect) that no card reports; [] when none"}],
@@ -54,18 +56,33 @@ blocks:
     DATASET (the only variables you may use):
 
   dataset_fields: |
-    This is a dataset run. Every hypothesis object also has the field "variables":
+    This is a dataset run. Every hypothesis object also has the fields "variables" and "constructs":
       "variables": {"outcome": ["exact variable name"], "exposure": ["exact variable name"], "covariates": []}
+      "constructs": [{"concept": "...", "variable": "exact variable name or null", "fit": "direct | proxy | unmeasured"}]
     Rules for "variables": copy every name exactly from the dataset block above; use only
     variables listed there (not an identifier, free-text or personal-data column, and not one
     that is constant or mostly missing); "outcome" and "exposure" each list at least one name and
     never share a name; the "outcome" field of the hypothesis describes the same variable as
-    variables.outcome; at least one hypothesis of the set uses an outcome of the chosen question.
+    variables.outcome; when the dataset block names a chosen question, at least one hypothesis of
+    the set uses a variable of it.
     Hard rules (a hypothesis that breaks one is rejected): "variables" is an object, "outcome",
     "exposure" and "covariates" are lists of names, every name is a variable of the dataset, and
     "outcome" and "exposure" share no name. Soft rules (the answer is asked again, then kept with
     a note): "variables" is present, "outcome" and "exposure" are not empty, every name is one
-    you may use, and one hypothesis of the set uses an outcome of the chosen question.
+    you may use, and (when the dataset block names a chosen question) one hypothesis of the set
+    uses a variable of it.
+    Rules for "confounders", "constructs" and "claim_type": every name in "confounders" and every
+    non-null "variable" in "constructs" is copied exactly from the dataset block; a confounder is
+    never in variables.outcome or variables.exposure; "constructs" lists each concept the
+    statement is about, with the variable that measures it ("fit" direct or proxy) or null when
+    no variable does ("fit" unmeasured); "variable" is null exactly when "fit" is "unmeasured".
+    Hard rules: "confounders" is a list of dataset variables that are not the outcome or the
+    exposure, and every "constructs" entry is an object whose "fit" is one of the three values
+    and whose "variable" is a dataset variable, or null exactly when "fit" is "unmeasured".
+    Soft rules: "claim_type" is one of the three values; a "causal" claim names at least one
+    confounder; a statement of an "association" claim uses none of these causal verbs: causes,
+    caused by, leads to, results in, reduces, increases, improves, drives, affects, impact of,
+    effect of. Write "is associated with" for an association.
 
   # Dataset runs only: the literature screen's relevance scale (see PromptLoader.dataset_rubric).
   dataset_rubric: |
@@ -773,6 +790,7 @@ sub_prompts:
       Other perspectives this round, each under its name and numbered:
       {{others}}
 
+      Research constraints: {{constraints}}
       Allowed evidence references: {{valid_refs}}
       Allowed gap ids: {{valid_gaps}}
       Synthesis the hypotheses must stay grounded in:
@@ -937,6 +955,7 @@ sub_prompts:
       reviewed already, so a new problem there is at most "major".
 
       Topic: {{topic}}
+      Research constraints: {{constraints}}
       Goal:
       {{goal_json}}
 

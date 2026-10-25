@@ -54,12 +54,11 @@ async def test_a_dataset_run_publishes_hypotheses_that_name_card_variables(make)
     # the variables
     topic = next(c for c in llm.calls if c.key == "topic_init")
     assert topic.topic == TOPIC and f"Topic: {TOPIC}" in topic.user
-    assert f"Topic: {OBJECTIVE}" not in topic.user and "commute time" in topic.user
+    assert f"Topic: {OBJECTIVE}" not in topic.user and "Chosen question Q1" in topic.user
     gen = next(c for c in llm.calls if c.key == "hypothesis_gen")
     assert "DATASET (the only variables you may use)" in gen.user
     assert "remote — Works remotely" in gen.user and "respondent_id" not in gen.user
     assert '"variables": {"outcome"' in gen.user
-    assert "Not measured in the dataset: commute time" in gen.user
     # every prompt that writes a hypothesis, and the reviewer, sees the variables too
     for key in ("perspective", "debate_answer"):
         written = [c for c in llm.calls if c.key == key]
@@ -67,6 +66,19 @@ async def test_a_dataset_run_publishes_hypotheses_that_name_card_variables(make)
         assert all("remote — Works remotely" in c.user for c in written), key
         assert all('"variables": {"outcome"' in c.user for c in written), key
     assert "hypotheses must be testable with the variables listed" in gen.user
+
+
+async def test_a_dataset_run_without_a_brief_runs_on_the_card_and_the_case_problem(make):
+    llm = FixtureLLM()
+    llm.overrides["hypothesis_gen"] = _with_variables(llm)
+    h = await make(llm=llm)
+    run_id = await h.create("auto", inputs=_inputs(h, DatasetFiles.make(), brief=False))
+    await published(h, run_id)
+    _, doc = primary(h)
+    assert doc["hypotheses"] and all("falsify" in x for x in doc["hypotheses"])
+    topic = next(c for c in llm.calls if c.key == "topic_init")
+    assert f"Objective: {TOPIC}" in topic.user and "Chosen question" not in topic.user
+    assert "remote — Works remotely" in topic.user
 
 
 async def test_a_dataset_run_retries_a_set_with_an_unknown_variable(make):

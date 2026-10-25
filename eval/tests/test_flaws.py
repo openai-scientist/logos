@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from logos_contract.artifacts import HypothesesArtifact
 from logos_experiment_design.contracts import Finding
 
 from logos_eval.flaws import CLEAN, FLAWS_DIR, Flaw, detected, inject, load_flaws, run_bench
@@ -16,6 +17,11 @@ def finding(issue: str, *, category: str = "other", severity: str = "MINOR") -> 
         id="F1", severity=severity, category=category, issue=issue,
         consequence="c", suggestion="s",
     )  # fmt: skip
+
+
+def test_the_base_hypotheses_are_a_valid_published_set() -> None:
+    text = (FLAWS_DIR / "base" / "hypotheses.json").read_text(encoding="utf-8")
+    assert len(HypothesesArtifact.model_validate_json(text).hypotheses) == 5
 
 
 def test_every_flaw_has_a_section_of_the_base_plan_and_is_injected_there() -> None:

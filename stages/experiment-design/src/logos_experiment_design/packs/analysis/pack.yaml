@@ -1,14 +1,27 @@
 # Data role "analysis": a statistical analysis plan for a dataset the researcher uploaded.
 calculators: [mde_two_groups, correlation_mde, holm, bootstrap_ci]
-validators: [variables_exist, measure_fit, missing_plan, split_discipline, small_cells, resampling_seed]
+validators:
+  - variables_exist
+  - measure_fit
+  - one_primary
+  - missing_plan
+  - split_discipline
+  - small_cells
+  - resampling_seed
+  - smallest_effect
+  - causal_adjustment
 role_addenda:
   design: >-
     Write a statistical analysis plan for the dataset D1 described in data_card.md. The data are
-    observational: every claim is an association or a group difference, never an effect of an
-    intervention. Give each analysis its own heading ## Analysis A<n>: <hypothesis id>. Name every
+    observational: a hypothesis whose claim type is causal is analysed as an association adjusted
+    for every measured confounder it names, worded as an adjusted association, with its
+    unmeasured confounders as a limitation; every other claim is an association or a group
+    difference, never an effect of an intervention. State one smallest effect of interest (SESOI)
+    per primary analysis, on the metric's scale, with its source or reason; the minimum
+    detectable effect must not exceed it. Give each analysis its own heading ## Analysis A<n>: <hypothesis id>. Name every
     variable exactly as in the data card, with its measurement level. Choose each test from the
-    measurement levels of its outcome and exposure. Treat the data card's missing codes as missing and
-    state the handling. Confirmatory tests run once, on the confirmation rows of the recorded split,
+    measurement levels of its outcome and exposure. Treat the data card's missing codes as missing; every
+    analysis uses complete cases. Confirmatory tests run once, on the confirmation rows of the recorded split,
     after this plan is locked; anything else is exploratory and labelled so. Take every count from the
     data card and every power or minimum detectable effect from a calculation.
 rubric:

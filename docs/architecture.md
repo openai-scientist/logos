@@ -143,7 +143,9 @@ which reject them.
 
 **Generated JSON.** `services/management/scripts/export_contract.py` writes a JSON Schema and an
 example for every wire model to `services/management/contract/` (`schema/`, `examples/`, `pi/`,
-`activity/`). `tests/unit/research/contracts/test_export_is_current.py` fails when the files are
+`activity/`). Schema ids (`urn:research-contract:<name>`) carry no version; `manifest.json` holds
+the contract version, so a version bump changes that one file.
+`tests/unit/research/contracts/test_export_is_current.py` fails when the files are
 stale. Run the export after every contract change, then `task verify:contract`.
 
 **Routes an engine serves** (all but public health need `X-Service-Key`; requests carry
@@ -254,8 +256,9 @@ every knob with its default. The tables below give the shape; the code gives the
 
 ### dataset
 
-Reads the researcher's uploaded table and publishes an SPSS-style data card and a research
-brief that ties the case to one question. Code computes every number; a model sees the data card
+Reads the researcher's uploaded table and publishes an SPSS-style data card. Only a run with the
+intent `explore_dataset` also proposes questions and publishes a research brief that records the
+chosen one; every other intent publishes the card alone. Code computes every number; a model sees the data card
 only, never a data row, and no row is copied into a published artifact.
 
 | Step | Does |
@@ -264,10 +267,10 @@ only, never a data row, and no row is copied into a published artifact.
 | `profile` | profiles every column; builds the card and the exploration split |
 | `describe` | the model fills labels, concepts, ordinal order and roles; researcher edits win |
 | `explore` | experimental and off by default (see below) |
-| `propose` | candidate questions, concerns and complete-case counts, ordered by code |
-| `brief` | the objective and the brief (`dataset.brief/v1`, primary), which names the SHA-256 of the card |
+| `propose` | `explore_dataset` only: candidate questions (id, text, variables, rationale), concerns and complete-case counts, ordered by code |
+| `brief` | republishes the card (primary); when exploring, also the brief (`dataset.brief/v2`) with the chosen question, which names the SHA-256 of the card |
 
-Gates (`light`): `data_card_review`, `question_choice`. Disclosure rules live in `card.py` and
+Gates (`light`): `data_card_review`, and `question_choice` only when exploring. Disclosure rules live in `card.py` and
 `DatasetSettings`: values are listed only up to `max_levels`, levels under `min_cell` are merged,
 near-unique text is `free_text`, and every attribute records its source.
 `explore` runs a Data Formulator analyst on the exploration rows. It is off because Data
@@ -290,8 +293,14 @@ Turns the research case into evidence-linked, falsifiable hypotheses from real l
 | `lock` | applies the researcher's decision and publishes |
 
 Gates (`light`): `shortlist` after `screen`, `hypotheses` after `verify`. Outputs:
-`hypothesis.hypotheses/v1` (primary), `hypothesis.evidence/v1`, `hypothesis.argument_map/v1`.
+`hypothesis.hypotheses/v2` (primary), `hypothesis.evidence/v1`, `hypothesis.argument_map/v1`.
 A missing model, credential or literature result ends in a clear error, never in template output.
+Each hypothesis has a `claim_type` (`association`, `causal` or `prediction`). In a dataset run it
+also names `confounders` (variables of the data card, never the outcome or exposure) and
+`constructs` (a concept, the variable that measures it, and a fit of `direct`, `proxy` or
+`unmeasured`). A causal claim with no confounder, or an association worded with a causal verb, is
+retried; if it is still accepted, a causal claim with no confounder is published as an association
+with a limitation line.
 The science modules are numbered by stage (`workspace.py` maps step outputs to `stage-NN/`
 folders). Contract checks over the science are in `pipeline/contracts.py`: `Findings.error` is
 only for traceability; content rules are soft, retried, and surface as review findings.
@@ -317,6 +326,7 @@ workspace is a filesystem store with checksummed manifests and an event journal
 legal. Statistics come only from calculators in `science/registry.py`, each tested against
 independent reference values. The run's case enters the plan inputs as a `## Research case`
 section; its constraints bind the plan and the critics turn breaches into findings.
+With a data card the plan carries a code-rendered `## Analysis specification` table: the indexer types each analysis row (hypothesis, role, one of 14 families, variables, rows, alpha, a smallest effect of interest (SESOI) with its source, transforms, fallbacks; the index is `experiment_design.experiment_index/v2`), code writes the table into the plan before review and the index hash names those stored bytes. A family that does not fit the outcome's measurement level, a hypothesis without exactly one primary row, or a primary row outside the confirmation rows is a MAJOR finding. A primary row without a SESOI is a MINOR finding; a SESOI without a source, absent from the plan text, or larger than the minimum detectable effect of the confirmation rows is MAJOR. The run store keeps the input hypotheses (`hypotheses.json`); a primary row of a causal hypothesis that leaves a measured confounder out of its covariates is a MAJOR finding.
 
 ## The Platform (`management`)
 

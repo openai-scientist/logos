@@ -806,7 +806,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:ConsultationResult",
+  "$id": "urn:research-contract:ConsultationResult",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "assumptions": {

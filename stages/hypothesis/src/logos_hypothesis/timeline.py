@@ -26,6 +26,7 @@ from logos_contract.activity import ContentPayload
 from logos_contract.activity import hypothesis as kinds
 from logos_engine import RunContext
 
+from logos_hypothesis.documents import falsifier
 from logos_hypothesis.pipeline.contracts import normalise_margin
 from logos_hypothesis.storage.artifacts import ArtifactStore
 
@@ -504,13 +505,6 @@ _ROLE_WORDS = re.compile(r"\b(" + "|".join(_ML_ROLES) + r")\b", re.IGNORECASE)
 _CANDIDATE_IDS = re.compile(r"\b(" + "|".join(_ROLE_ACTORS) + r")-(\d+)\b", re.IGNORECASE)
 #: Thread of the judge's ranking, which is about the positions, not one hypothesis.
 _VERDICT = "Verdict"
-#: Where each prediction is wrong; a negligible effect ("≈ 0") is wrong outside its margin.
-_ZONES: dict[str, list[int | None]] = {
-    "> 0": [None, 0],
-    "< 0": [0, None],
-    "≠ 0": [0, 0],
-    "≈ 0": [None, None],
-}
 #: Order of a round's documents: the critiques come before the answers to them.
 _PHASES = {"critique": 1, "answer": 2, "review": 3}
 
@@ -771,18 +765,6 @@ def _objection(o: dict[str, Any]) -> dict[str, Any]:
 
 def _hypothesis(h: dict[str, Any]) -> dict[str, Any]:
     sq = h.get("sub_question_ids") or []
-    margin = h.get("equivalence_margin")
-    falsify: dict[str, Any] = {
-        "text": h["falsification_criteria"],
-        "zone": _ZONES.get(h["prediction"], [None, None]),
-        "unit": h["outcome"],
-    }
-    if (
-        h["prediction"] == "≈ 0"
-        and isinstance(margin, int | float)
-        and not isinstance(margin, bool)
-    ):
-        falsify["within"] = [-margin, margin]  # a negligible effect is wrong outside ± margin
     out: dict[str, Any] = {
         "id": h["id"],
         "statement": h["statement"],
@@ -796,7 +778,7 @@ def _hypothesis(h: dict[str, Any]) -> dict[str, Any]:
         "gap": h["gap_id"],
         "novelty": h["novelty"],
         "rationale": h["rationale"],
-        "falsify": falsify,
+        "falsify": falsifier(h),
         "evidence_refs": h["evidence_refs"],
         "conditions": h.get("conditions"),
         "limitations": h.get("limitations"),

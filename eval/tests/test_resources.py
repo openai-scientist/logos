@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from logos_contract.artifacts import HypothesesArtifact
 from logos_experiment_design.agents.resources.models import Resource, ResourcesDoc
 from logos_experiment_design.packs import load_pack
 
@@ -106,8 +106,10 @@ def test_profile_comes_from_the_case_area_and_the_input_is_the_claim() -> None:
         "domain": "se",
         "research_type": "comparative_benchmark",
     }
-    document = json.loads(hypotheses_document(_case()))
-    assert document == {"hypotheses": [{"id": "H1", "statement": "X beats Y on SWE-bench."}]}
+    document = HypothesesArtifact.model_validate_json(hypotheses_document(_case()))
+    (hypothesis,) = document.hypotheses
+    assert (hypothesis.id, hypothesis.statement) == ("H1", "X beats Y on SWE-bench.")
+    assert hypothesis.prediction == "!= 0" and hypothesis.falsify.zone == [0, 0]
 
 
 def _cost(step: str, tokens: int, seconds: int) -> Any:

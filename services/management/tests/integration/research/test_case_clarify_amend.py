@@ -191,7 +191,7 @@ async def test_a_dataset_stage_redone_with_another_question_amends_the_case(tmp_
         assert redo.inputs.params["case"]["problem"]["source"] == "dataset_proposed"
 
         other = "Does sleep raise exam scores?"
-        env.fakes["dataset"].brief_objective = {"text": other, "source": "proposed"}
+        env.fakes["dataset"].brief_chosen = {"text": other, "source": "proposed"}
         assert (await finish_stage(env, "dataset")).status_code == 200
         case = await case_of(env)
         assert case["problem"] == {"text": other, "source": "dataset_proposed"}

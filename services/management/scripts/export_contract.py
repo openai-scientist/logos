@@ -31,6 +31,7 @@ def _models(parent: type[c.ContractModel]) -> dict[str, type[c.ContractModel]]:
 
 WIRE_MODELS = _models(c.ContractModel)
 DIRECTORIES = (
+    "",  # manifest.json
     "schema",
     "examples",
     "pi/schema",
@@ -51,7 +52,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
     models = {"stage": model, "review": model | {"model": "review-example"}}
     ref = {
         "artifact_id": "a1",
-        "schema": "hypothesis.hypotheses/v1",
+        "schema": "hypothesis.hypotheses/v2",
         "version": 1,
         "sha256": "0" * 64,
         "download_url": "http://platform.test/internal/artifacts/a1",
@@ -213,7 +214,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
     }
     delivered = {
         "artifact_id": "a1",
-        "schema": "hypothesis.hypotheses/v1",
+        "schema": "hypothesis.hypotheses/v2",
         "version": 1,
         "primary": True,
     }
@@ -353,13 +354,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "open_gate": gate,
         },
         "StepInfo": {"step_key": "work", "label": "Work", "order": 1},
-        "OutputDecl": {"schema": "hypothesis.hypotheses/v1", "primary": True},
+        "OutputDecl": {"schema": "hypothesis.hypotheses/v2", "primary": True},
         "Capabilities": {
             "engine_key": "hypothesis",
             "engine_version": "example",
             "contract_version": c.CONTRACT_VERSION,
             "stage_keys": ["hypothesis"],
-            "output_schemas": [{"schema": "hypothesis.hypotheses/v1", "primary": True}],
+            "output_schemas": [{"schema": "hypothesis.hypotheses/v2", "primary": True}],
             "steps": [{"step_key": "work", "label": "Work", "order": 1}],
             "activity_types": ["hypothesis.screen.scored"],
             "auto_revision": False,
@@ -372,7 +373,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "active_runs": 0,
         },
         "ArtifactMeta": {
-            "schema": "hypothesis.hypotheses/v1",
+            "schema": "hypothesis.hypotheses/v2",
             "version": 1,
             "primary": True,
             "filename": "hypotheses.json",
@@ -429,7 +430,7 @@ _PAYLOADS = {
 def wire_schema(model: type[c.ContractModel]) -> dict[str, Any]:
     schema = model.model_json_schema(by_alias=True)
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-    schema["$id"] = f"urn:research-contract:{c.CONTRACT_VERSION}:{model.__name__}"
+    schema["$id"] = f"urn:research-contract:{model.__name__}"
     envelope = schema if model is c.EventEnvelope else schema.get("$defs", {}).get("EventEnvelope")
     if envelope is not None:
         definitions = schema.setdefault("$defs", {})
@@ -470,6 +471,8 @@ def render_contract() -> dict[str, str]:
     def render(value):
         return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
+    # Schema ids carry no version, so a version bump changes only this file.
+    output["manifest.json"] = render({"contract_version": c.CONTRACT_VERSION})
     for name, model in sorted(WIRE_MODELS.items()):
         example = model.model_validate(samples[name]).model_dump(mode="json", by_alias=True)
         output[f"{folder(model)}schema/{name}.json"] = render(wire_schema(model))
@@ -484,7 +487,7 @@ def render_contract() -> dict[str, str]:
             name = f"{engine_key}.{kind}"
             schema = model.model_json_schema(by_alias=True)
             schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-            schema["$id"] = f"urn:research-contract:{c.CONTRACT_VERSION}:{name}"
+            schema["$id"] = f"urn:research-contract:{name}"
             example = model.model_validate(model.EXAMPLE).model_dump(
                 mode="json", by_alias=True, exclude_none=True
             )

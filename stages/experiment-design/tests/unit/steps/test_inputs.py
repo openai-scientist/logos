@@ -14,7 +14,7 @@ from logos_contract import (
 from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
 from logos_engine import InputFile, StepError
 
-from logos_experiment_design.inputs import quantity_values, write_hypotheses
+from logos_experiment_design.inputs import quantity_values, selected_hypotheses, write_hypotheses
 from logos_experiment_design.persistence.store import RunStore
 from logos_experiment_design.workflow.plan_rules import unmatched_numbers
 from tests.support.case import CASE, PARAMS
@@ -49,10 +49,17 @@ def _ctx(tmp_path, documents, *, params=None, decisions=None, feedback=(), histo
     )
 
 
+TYPED = {"prediction": "> 0", "falsify": {"text": "No gain", "zone": [None, 0], "unit": "points"}}
 HYPOTHESES = {
     "hypotheses": [
-        {"id": "H1", "statement": "First", "evidence_refs": ["c1"], "predictions": ["p1", "p2"]},
-        {"id": "H2", "statement": "Second"},
+        {
+            "id": "H1",
+            "statement": "First",
+            "evidence_refs": ["c1"],
+            "predictions": ["p1", "p2"],
+            **TYPED,
+        },
+        {"id": "H2", "statement": "Second", **TYPED},
     ]
 }
 EVIDENCE = {
@@ -303,7 +310,8 @@ def test_without_feedback_or_history_the_output_is_unchanged(tmp_path):
     ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)])
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     assert "send-back" not in text and "Previous plan" not in text
-    assert "  - p2\n\n## H2: Second\n\n## Research case\n\n- **Problem:**" in text
+    assert "## H2: Second\n\n- **prediction:** > 0" in text
+    assert 'points"}\n\n## Research case\n\n- **Problem:**' in text
     assert text.endswith("- **Design posture (intent):** confirmatory\n")  # the case ends the text
 
 
@@ -325,6 +333,7 @@ QUANTIFIED = {
             "id": "H1",
             "statement": "RRF with a rank constant of 60 beats BM25",
             "evidence_refs": ["c1"],
+            **TYPED,
             "quantities": [
                 {"name": "statement figure", "value": "60", "provenance": "source", "ref": "c1"},
                 {
@@ -336,7 +345,7 @@ QUANTIFIED = {
                 },
             ],
         },
-        {"id": "H2", "statement": "Second", "quantities": []},
+        {"id": "H2", "statement": "Second", **TYPED, "quantities": []},
     ]
 }
 
@@ -370,3 +379,15 @@ def test_producer_quantities_reach_the_numbers_check(tmp_path):
     # The snapshot prose already carries the numbers; check the typed list on its own.
     found = unmatched_numbers(plan, [], [], store.quantities())
     assert found == {"rule": ["777"], "other": []}
+
+
+def test_the_run_store_keeps_the_selected_hypotheses(tmp_path):
+    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
+    source = write_hypotheses(ctx, tmp_path / "out")
+    store = RunStore.create(
+        tmp_path / "runs", [source], {}, {}, hypotheses=selected_hypotheses(ctx)
+    )
+    assert [h["id"] for h in store.hypotheses()] == ["H1", "H2"]
+    assert store.valid(1)
+    plain = RunStore.create(tmp_path / "runs2", [source], {}, {})
+    assert plain.hypotheses() == []

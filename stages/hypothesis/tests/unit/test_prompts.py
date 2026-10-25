@@ -48,7 +48,13 @@ STAGE_VARIABLES = {
     ),
     "novelty_probe": dict(topic="t", hypothesis_json="{}", papers_json="[]"),
     "debate_critique": dict(
-        role="r", own_position="x", others="y", valid_refs="r", valid_gaps="g", synthesis_json="{}"
+        role="r",
+        own_position="x",
+        others="y",
+        constraints="c",
+        valid_refs="r",
+        valid_gaps="g",
+        synthesis_json="{}",
     ),
     "debate_answer": dict(
         role="r",
@@ -64,6 +70,7 @@ STAGE_VARIABLES = {
     "debate_judge": dict(perspectives="p"),
     "hypothesis_review": dict(
         topic="t",
+        constraints="c",
         goal_json="{}",
         hypotheses_json="{}",
         novelty_json="none",
@@ -320,7 +327,7 @@ def test_dataset_prompts_show_the_block_and_state_the_variables_rule() -> None:
         "copy every name exactly",
         "never share a name",
         "at least one name",
-        "uses an outcome of the chosen question",
+        "uses a variable of it",
         "Hard rules",
         "Soft rules",
     ):

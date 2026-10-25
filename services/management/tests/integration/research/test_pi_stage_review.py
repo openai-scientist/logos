@@ -449,7 +449,7 @@ async def test_the_next_stage_gets_the_other_artifacts_its_engine_accepts(tmp_pa
     async with pi_env(tmp_path, "auto", scripted=False, start=False) as env:
         experiment_design = env.fakes["experiment_design"]
         experiment_design.capabilities.input_schemas = [
-            "hypothesis.hypotheses/v1",
+            "hypothesis.hypotheses/v2",
             "review.findings/v1",
             "hypothesis.evidence/v1",
         ]
@@ -466,7 +466,7 @@ async def test_the_next_stage_gets_the_other_artifacts_its_engine_accepts(tmp_pa
         await env.pi.respond(outcome, decided(outcome, ACCEPT_H1))
         refs = experiment_design.requests[0].inputs.artifacts
         assert [(r.schema_id, r.primary) for r in refs] == [
-            ("hypothesis.hypotheses/v1", True),
+            ("hypothesis.hypotheses/v2", True),
             ("hypothesis.evidence/v1", False),
             ("review.findings/v1", False),
         ]

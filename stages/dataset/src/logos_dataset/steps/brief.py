@@ -1,7 +1,9 @@
-"""``brief``: tie the objective to one question and publish ``brief.json`` with the data card.
+"""``brief``: record the chosen question and publish ``brief.json`` with the data card.
 
-The brief names the data card by the SHA-256 of the exact ``data_card.json`` bytes this step
-publishes, so a later stage can check it read the card the brief was written for.
+Only a run that explores the dataset has questions to choose from; any other run republishes the
+data card and its Markdown and writes no brief. The brief names the data card by the SHA-256 of
+the exact ``data_card.json`` bytes this step publishes, so a later stage can check it read the
+card the brief was written for.
 """
 
 from __future__ import annotations
@@ -10,11 +12,12 @@ import hashlib
 import json
 from typing import Any
 
-from logos_contract.artifacts import AccessRecord, DataCard, DatasetBrief, Objective, Question
+from logos_contract.artifacts import AccessRecord, Chosen, DataCard, DatasetBrief, Question
+from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepResult
 
 from logos_dataset.card import render_markdown
-from logos_dataset.case import objective_of, read_case
+from logos_dataset.case import read_case
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.steps import describe, explore, propose
 
@@ -46,24 +49,17 @@ def clean_typed(typed: str) -> tuple[str, str | None]:
     if not typed[MAX_OBJECTIVE].isspace() and any(c.isspace() for c in cut):
         cut = cut.rsplit(None, 1)[0]
     gap = (
-        f"brief: the objective typed at the gate has {len(typed)} characters; "
+        f"brief: the question text typed at the gate has {len(typed)} characters; "
         f"it was cut to {len(cut.rstrip())}"
     )
     return cut.rstrip(), gap
 
 
-def objective_for(
-    researcher: str | None, typed: str, question: dict[str, Any], unmeasured: list[str]
-) -> Objective:
+def chosen_of(typed: str, question: dict[str, Any]) -> Chosen:
+    """The researcher's typed refinement when there is one, else the proposed question text."""
     if typed:
-        text, source = typed, "researcher_refined"
-    elif researcher:
-        text, source = researcher, "researcher"
-    else:
-        text, source = question["text"], "proposed"
-    if len(text) < MIN_OBJECTIVE:
-        text, source = question["text"], "proposed"
-    return Objective(text=text, source=source, question_id=question["id"], unmeasured=unmeasured)
+        return Chosen(question_id=question["id"], text=typed, source="researcher_refined")
+    return Chosen(question_id=question["id"], text=question["text"], source="proposed")
 
 
 def _bytes(value: Any) -> bytes:
@@ -75,32 +71,25 @@ def _concerns(question: Question) -> list[str]:
 
 
 def render_brief(brief: DatasetBrief, card: DataCard) -> str:
-    chosen = brief.question
-    lines = ["# Research brief", "", "## Objective", "", brief.objective.text, ""]
-    lines += [f"Source: {brief.objective.source}"]
+    lines = ["# Research brief", ""]
     if brief.domains:
-        lines += [f"Domains: {', '.join(brief.domains)}"]
-    if chosen:
-        lines += ["", f"## Chosen question {chosen.id}", "", chosen.text, ""]
-        for role, names in (
-            ("Outcome", chosen.outcome),
-            ("Predictors", chosen.predictors),
-            ("Covariates", chosen.covariates),
-        ):
-            for name in names:
-                v = card.variable(name)
-                label = f" - {v.label}" if v and v.label else ""
-                measure = f" ({v.measure})" if v else ""
-                lines.append(f"- {role}: {name}{label}{measure}")
-        lines += ["", f"Complete rows: {chosen.n_complete}"]
+        lines += [f"Domains: {', '.join(brief.domains)}", ""]
+    question = brief.question
+    if brief.chosen and question:
+        lines += [f"## Chosen question {question.id}", "", brief.chosen.text, ""]
+        lines += [f"Source: {brief.chosen.source}"]
+        for name in question.variables:
+            v = card.variable(name)
+            label = f" - {v.label}" if v and v.label else ""
+            measure = f" ({v.measure})" if v else ""
+            lines.append(f"- {name}{label}{measure}")
+        lines += ["", f"Complete rows: {question.n_complete}"]
     lines += ["", "## Other questions", ""]
     lines += [
-        f"- {q.id} ({q.family}): {q.text}"
+        f"- {q.id}: {q.text} ({', '.join(q.variables)})"
         for q in brief.questions
-        if q.id != brief.objective.question_id
+        if brief.chosen is None or q.id != brief.chosen.question_id
     ] or ["- none"]
-    lines += ["", "## Not measured by any variable", ""]
-    lines += [f"- {u}" for u in brief.objective.unmeasured] or ["- none"]
     lines += ["", "## Concerns", ""]
     found = [f"- {q.id}: {c}" for q in brief.questions for c in _concerns(q)]
     lines += found or ["- none"]
@@ -114,14 +103,15 @@ def render_brief(brief: DatasetBrief, card: DataCard) -> str:
 
 def run(ctx: RunContext) -> StepResult:
     case = read_case(ctx)
+    exploring = case.intent.kind == IntentKind.explore_dataset
     card = DataCard.model_validate(ctx.read_json(describe.STEP, describe.CARD))
-    doc = ctx.read_json(propose.STEP, propose.QUESTIONS)
+    doc = ctx.read_json(propose.STEP, propose.QUESTIONS) if exploring else {}
     report = (
         ctx.read_json(explore.STEP, explore.EXPLORE)
         if ctx.exists(explore.STEP, explore.EXPLORE)
         else {}
     )
-    question, typed = choose(ctx, doc["questions"])
+    question, typed = choose(ctx, doc["questions"]) if exploring else ({}, "")
     typed, typed_gap = clean_typed(typed)
     card.gaps.extend(g for g in [*report.get("gaps", []), typed_gap] if g and g not in card.gaps)
     for record in [*report.get("access", []), *doc.get("access", [])]:
@@ -129,23 +119,18 @@ def run(ctx: RunContext) -> StepResult:
         if access not in card.access:
             card.access.append(access)
     card_bytes = _bytes(card.model_dump(mode="json"))
-    brief = DatasetBrief(
-        data_card_sha256=hashlib.sha256(card_bytes).hexdigest(),
-        objective=objective_for(
-            objective_of(case),
-            typed,
-            question,
-            doc.get("unmeasured", []),
-        ),
-        questions=[Question.model_validate(q) for q in doc["questions"]],
-        domains=list(case.domains),
-    )
-    return StepResult(
-        outputs={
-            # the card is published again here, so the last pass holds the bytes the sha names
-            describe.CARD: card_bytes,
-            describe.CARD_MD: render_markdown(card),
-            BRIEF: _bytes(brief.model_dump(mode="json")),
-            BRIEF_MD: render_brief(brief, card),
-        }
-    )
+    outputs: dict[str, Any] = {
+        # the card is published again here, so the last pass holds the bytes the sha names
+        describe.CARD: card_bytes,
+        describe.CARD_MD: render_markdown(card),
+    }
+    if exploring:
+        brief = DatasetBrief(
+            data_card_sha256=hashlib.sha256(card_bytes).hexdigest(),
+            questions=[Question.model_validate(q) for q in doc["questions"]],
+            chosen=chosen_of(typed, question),
+            domains=list(case.domains),
+        )
+        outputs[BRIEF] = _bytes(brief.model_dump(mode="json"))
+        outputs[BRIEF_MD] = render_brief(brief, card)
+    return StepResult(outputs=outputs)

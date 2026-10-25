@@ -445,6 +445,7 @@ async def run_debate(
     objections: dict[tuple[str, int, str], Objection] = {}
     record: dict[str, Any] = {"rounds": rounds, "roles": sorted(current), "concessions": {}}
     common = {
+        "constraints": variables["constraints"],
         "valid_refs": variables["valid_refs"],
         "valid_gaps": variables["valid_gaps"],
         "synthesis_json": variables["synthesis_json"],

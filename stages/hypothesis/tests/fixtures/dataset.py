@@ -50,25 +50,16 @@ def card_dict() -> dict[str, Any]:
     }
 
 
-def brief_dict(card_bytes: bytes, **objective: Any) -> dict[str, Any]:
+def brief_dict(card_bytes: bytes) -> dict[str, Any]:
     return {
         "dataset_id": "D1",
         "data_card_sha256": hashlib.sha256(card_bytes).hexdigest(),
-        "objective": {
-            "text": OBJECTIVE,
-            "source": "proposed",
-            "question_id": "Q1",
-            "unmeasured": ["commute time"],
-            **objective,
-        },
+        "chosen": {"question_id": "Q1", "text": OBJECTIVE, "source": "proposed"},
         "questions": [
             {
                 "id": "Q1",
                 "text": "Do remote workers report higher satisfaction?",
-                "family": "difference",
-                "outcome": ["satisfaction"],
-                "predictors": ["remote"],
-                "covariates": ["tenure"],
+                "variables": ["satisfaction", "remote", "tenure"],
                 "n_complete": 180,
             }
         ],
@@ -82,9 +73,9 @@ class DatasetFiles:
     brief: bytes
 
     @classmethod
-    def make(cls, **objective: Any) -> DatasetFiles:
+    def make(cls) -> DatasetFiles:
         card = json.dumps(card_dict()).encode()
-        return cls(card, json.dumps(brief_dict(card, **objective)).encode())
+        return cls(card, json.dumps(brief_dict(card)).encode())
 
 
 class FakeRun:
@@ -102,5 +93,8 @@ class FakeRun:
         return self._inputs.get(schema_id)
 
 
-def run_with(tmp: Path, files: DatasetFiles, **kw: Any) -> FakeRun:
-    return FakeRun(tmp, {DATASET_BRIEF: files.brief, DATASET_DATA_CARD: files.card}, **kw)
+def run_with(tmp: Path, files: DatasetFiles, *, brief: bool = True, **kw: Any) -> FakeRun:
+    inputs = {DATASET_DATA_CARD: files.card}
+    if brief:
+        inputs[DATASET_BRIEF] = files.brief
+    return FakeRun(tmp, inputs, **kw)

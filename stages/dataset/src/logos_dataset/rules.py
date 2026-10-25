@@ -59,11 +59,8 @@ PROPOSE = (
     Rule("ids are Q1, Q2, ... each used once.", "propose.check_question: unique ids"),
     Rule("Each text has at least 12 characters.", "propose.check_question: text length"),
     Rule(
-        "family is one of difference, association, prediction.",
-        "propose.check_question: family",
-    ),
-    Rule(
-        "Use exact variable names from the list in outcome, predictors and covariates.",
+        "Use exact variable names from the list in variables: every variable the question is "
+        "about.",
         "propose.check_question: known names",
     ),
     Rule(
@@ -71,16 +68,8 @@ PROPOSE = (
         "propose.plain_text: a name in text becomes its concept",
     ),
     Rule(
-        "Outcome and predictors must be different variables.",
-        "propose.check_question: outcome and predictors disjoint",
-    ),
-    Rule(
         "Never use identifier, free-text or possible-PII variables.",
         "propose.concerns: card.concerns, content",
-    ),
-    Rule(
-        "A multi-response variable may be a predictor or covariate, never the outcome.",
-        "propose.concerns: card.concerns as_outcome, content",
     ),
     Rule(
         "In rationale, say how the question serves the researcher's intent.",
@@ -89,10 +78,5 @@ PROPOSE = (
     Rule(
         "Prefer variables with few missing values.",
         "propose.run: order by matches, concerns, n_complete",
-    ),
-    Rule(
-        "A difference question needs a scale or ordinal outcome and a nominal or ordinal "
-        "predictor with 2 to 10 listed levels.",
-        "propose.family_concerns: content",
     ),
 )

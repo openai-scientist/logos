@@ -94,9 +94,9 @@ class FakeEngine:
         self.final_ids: list[str] | None = (
             None  # the published set, when it differs from the gate's
         )
-        # The objective the fake `dataset` engine writes in its brief: {"text", "source"}. Unset,
-        # it repeats the case's problem (source researcher), or proposes a question.
-        self.brief_objective: dict | None = None
+        # The chosen question the fake `dataset` engine writes in its brief: {"text", "source"}.
+        # Unset, it repeats the case's problem (researcher_refined), or proposes a question.
+        self.brief_chosen: dict | None = None
         self._briefed: set[str] = set()
         self._by_stage: dict[str, str] = {}
         self._requests: dict[str, RunCreateRequest] = {}
@@ -472,21 +472,28 @@ class FakeEngine:
         return gate
 
     async def _upload_brief(self, engine_run_id: str) -> None:
-        """The `dataset` engine leaves a brief whose objective the Platform reads at accept."""
+        """The `dataset` engine leaves a brief with a chosen question when the researcher explores
+        the dataset; for any other intent it publishes the data card only."""
         if self.engine_key != "dataset" or engine_run_id in self._briefed:
             return
         self._briefed.add(engine_run_id)
         case = self._requests[engine_run_id].inputs.params.get("case") or {}
+        if (case.get("intent") or {}).get("kind") != "explore_dataset":
+            return
         # Like the real engine, only the researcher's own problem is kept; a proposed one (a
         # redo after a question was chosen) is proposed again.
         problem = case.get("problem") or {}
         problem = problem.get("text") if problem.get("source") == "researcher" else None
-        objective = self.brief_objective or (
-            {"text": problem, "source": "researcher"}
+        chosen = self.brief_chosen or (
+            {"text": problem, "source": "researcher_refined"}
             if problem
             else {"text": "Does study time raise exam scores?", "source": "proposed"}
         )
-        brief = {"data_card_sha256": "0" * 64, "objective": objective}
+        brief = {
+            "data_card_sha256": "0" * 64,
+            "questions": [{"id": "Q1", "text": chosen["text"], "variables": ["hours", "score"]}],
+            "chosen": {"question_id": "Q1", **chosen},
+        }
         await self._upload(engine_run_id, DATASET_BRIEF, json.dumps(brief).encode())
 
     async def complete_review(

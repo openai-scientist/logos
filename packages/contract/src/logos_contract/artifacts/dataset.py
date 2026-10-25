@@ -18,19 +18,19 @@ from pydantic import ConfigDict, Field, model_validator
 from logos_contract.base import ContractModel
 
 DATASET_DATA_CARD = "dataset.data_card/v1"
-DATASET_BRIEF = "dataset.brief/v1"
+DATASET_BRIEF = "dataset.brief/v2"
 
 __all__ = [
     "DATASET_BRIEF",
     "DATASET_DATA_CARD",
     "AccessRecord",
     "AttributeSource",
+    "Chosen",
     "DataCard",
     "DataSource",
     "Decision",
     "DatasetBrief",
     "Measure",
-    "Objective",
     "Question",
     "Split",
     "Summary",
@@ -210,36 +210,28 @@ class Question(_Open):
 
     id: str = Field(min_length=1)  # "Q1", "Q2", ...
     text: str = Field(min_length=1)
-    family: Literal["difference", "association", "prediction"]
-    outcome: list[str] = Field(min_length=1)  # variable names
-    predictors: list[str] = Field(min_length=1)
-    covariates: list[str] = Field(default_factory=list)
+    variables: list[str] = Field(min_length=1)  # names in the data card
     rationale: str | None = None
     n_complete: int | None = Field(default=None, ge=0)  # code: rows valid on every variable
     source: Literal["llm", "researcher"] = "llm"
 
-    @property
-    def variables(self) -> list[str]:
-        return list(dict.fromkeys([*self.outcome, *self.predictors, *self.covariates]))
 
+class Chosen(ContractModel):
+    """The question the researcher settled on."""
 
-class Objective(ContractModel):
+    question_id: str = Field(min_length=1)
     text: str = Field(min_length=12)
-    # researcher: typed by the researcher; proposed: a question the engine proposed;
-    # researcher_refined: the researcher's objective tied to one proposed question.
-    source: Literal["researcher", "proposed", "researcher_refined"]
-    question_id: str | None = None
-    # Concepts of the objective that no variable measures.
-    unmeasured: list[str] = Field(default_factory=list)
+    # proposed: a question the engine proposed; researcher_refined: the researcher's wording of one.
+    source: Literal["proposed", "researcher_refined"]
 
 
 class DatasetBrief(_Open):
-    """What the next stages start from: the objective, tied to variables of the data card."""
+    """What the next stages start from: the questions the data can answer, in card variables."""
 
     dataset_id: str = Field(default="D1", min_length=1)
     data_card_sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")  # body of the data card artifact
-    objective: Objective
     questions: list[Question] = Field(default_factory=list)
+    chosen: Chosen | None = None
     domains: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -247,12 +239,13 @@ class DatasetBrief(_Open):
         ids = [q.id for q in self.questions]
         if len(set(ids)) != len(ids):
             raise ValueError("question ids must be unique")
-        chosen = self.objective.question_id
-        if chosen is not None and chosen not in ids:
-            raise ValueError(f"objective names unknown question {chosen}")
+        if self.chosen is not None and self.chosen.question_id not in ids:
+            raise ValueError(f"chosen names unknown question {self.chosen.question_id}")
         return self
 
     @property
     def question(self) -> Question | None:
-        """The question the objective is tied to, if any."""
-        return next((q for q in self.questions if q.id == self.objective.question_id), None)
+        """The chosen question, if any."""
+        if self.chosen is None:
+            return None
+        return next((q for q in self.questions if q.id == self.chosen.question_id), None)

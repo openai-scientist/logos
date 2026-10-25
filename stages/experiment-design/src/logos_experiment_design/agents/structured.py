@@ -13,10 +13,11 @@ from logos_engine import (
     StandaloneHost,
     run_call_blocking,
 )
+from pydantic import BaseModel
 
 from logos_experiment_design.agents.prompts import prompt
 from logos_experiment_design.config import RunConfig
-from logos_experiment_design.contracts import Record, WorkflowError
+from logos_experiment_design.contracts import WorkflowError
 from logos_experiment_design.persistence.store import RunStore
 
 
@@ -35,7 +36,7 @@ def agent_host(store: RunStore, llm: OpenAIClient, cfg: RunConfig, ctx: Any = No
     )
 
 
-def structured_call[T: Record](
+def structured_call[T: BaseModel](
     store: RunStore,
     llm: OpenAIClient,
     cfg: RunConfig,

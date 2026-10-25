@@ -1,6 +1,7 @@
 """The data role "analysis" through the real engine: a data card turns the run into a statistical
 analysis plan for the uploaded dataset."""
 
+import hashlib
 import json
 
 import pytest
@@ -26,8 +27,8 @@ ANALYSIS = {
     "outcome": ["satisfaction"],
     "exposure": ["group"],
     "covariates": ["rank"],
-    "test": "Welch t-test of the group difference",
-    "missing_data": "Listwise deletion with a multiple imputation sensitivity analysis",
+    "role": "primary",
+    "family": "mean_difference",
     "rows": "confirmation",
 }
 
@@ -61,7 +62,9 @@ def hypotheses() -> bytes:
                 {
                     "id": "H1",
                     "statement": "Remote staff report higher satisfaction than office staff",
-                    "variables": ["satisfaction", "group"],
+                    "variables": {"outcome": ["satisfaction"], "exposure": ["group"]},
+                    "prediction": "> 0",
+                    "falsify": {"text": "No gain", "zone": [None, 0], "unit": "points"},
                 }
             ]
         }
@@ -98,8 +101,12 @@ async def test_auto_publishes_an_analysis_plan_and_an_analysis_index(make):
     ]
     assert {e["type"] for e in index["experiments"]} == {"analysis"}
     assert index["experiments"][0]["outcome"] == ["satisfaction"]
-    (plan,) = [m for m, _ in h.platform.artifacts.values() if m.primary]
+    ((plan, body),) = [(m, c) for m, c in h.platform.artifacts.values() if m.primary]
     assert plan.schema_id == EXPERIMENT_DESIGN_EXP_PLAN
+    # code renders the typed rows into the plan once, and the index hash names the stored bytes
+    text = body.decode() if isinstance(body, bytes) else body
+    assert text.count("## Analysis specification") == 1 and "mean_difference" in text
+    assert index["plan_sha256"] == hashlib.sha256(text.encode()).hexdigest()
     # no research type was inferred, no resource gate opened
     assert "experiment_design.profile.inferred" not in h.platform.types()
     assert "run.gate_opened" not in h.platform.types()

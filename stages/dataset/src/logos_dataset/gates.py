@@ -50,10 +50,8 @@ def _questions(ctx: RunContext) -> dict[str, Any]:
 
 
 def _line(q: dict[str, Any]) -> str:
-    variables = f"  outcome: {', '.join(q['outcome'])}; predictors: {', '.join(q['predictors'])}"
-    if q.get("covariates"):
-        variables += f"; covariates: {', '.join(q['covariates'])}"
-    lines = [f"{q['id']} ({q['family']}, {q.get('n_complete')} complete rows): {q['text']}"]
+    variables = f"  variables: {', '.join(q['variables'])}"
+    lines = [f"{q['id']} ({q.get('n_complete')} complete rows): {q['text']}"]
     return "\n".join([*lines, variables, *(f"  concern: {c}" for c in q.get("concerns", []))])
 
 

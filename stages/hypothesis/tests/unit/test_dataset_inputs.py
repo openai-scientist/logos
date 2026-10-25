@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
+from logos_contract.artifacts import DATASET_BRIEF
 from logos_engine import StepError
 
 from logos_hypothesis.dataset_inputs import read_dataset
@@ -26,7 +26,7 @@ from tests.fixtures.dataset import (
 def test_both_inputs_make_a_context(tmp_path: Path) -> None:
     ctx = read_dataset(run_with(tmp_path, DatasetFiles.make()))
     assert ctx is not None
-    assert ctx.brief.objective.text == OBJECTIVE
+    assert ctx.brief is not None and ctx.brief.chosen.text == OBJECTIVE
     assert ctx.allowed == {"satisfaction", "remote", "tenure", "role", "shoe_size"}
 
 
@@ -34,13 +34,17 @@ def test_no_input_is_no_dataset(tmp_path: Path) -> None:
     assert read_dataset(FakeRun(tmp_path, {})) is None
 
 
-@pytest.mark.parametrize("schema", [DATASET_BRIEF, DATASET_DATA_CARD])
-def test_one_input_alone_is_refused(tmp_path: Path, schema: str) -> None:
-    files = DatasetFiles.make()
-    only = {schema: files.brief if schema == DATASET_BRIEF else files.card}
+def test_the_brief_alone_is_refused(tmp_path: Path) -> None:
     with pytest.raises(StepError) as err:
-        read_dataset(FakeRun(tmp_path, only))
+        read_dataset(FakeRun(tmp_path, {DATASET_BRIEF: DatasetFiles.make().brief}))
     assert err.value.code == "INVALID_PARAMS"
+
+
+def test_the_card_alone_makes_a_context_without_a_brief(tmp_path: Path) -> None:
+    ctx = read_dataset(run_with(tmp_path, DatasetFiles.make(), brief=False))
+    assert ctx is not None and ctx.brief is None
+    assert ctx.allowed == {"satisfaction", "remote", "tenure", "role", "shoe_size"}
+    assert "Chosen question" not in ctx.block and "satisfaction —" in ctx.block
 
 
 def test_a_brief_for_another_card_is_refused(tmp_path: Path) -> None:
@@ -61,10 +65,8 @@ def test_an_invalid_card_is_refused(tmp_path: Path) -> None:
 def test_the_block_shows_allowed_variables_only(tmp_path: Path) -> None:
     block = read_dataset(run_with(tmp_path, DatasetFiles.make())).block  # type: ignore[union-attr]
     assert "Remote work survey (200 rows; unit of observation: one respondent)" in block
-    assert f"Objective: {OBJECTIVE}" in block
     assert "Chosen question Q1: Do remote workers report higher satisfaction?" in block
-    assert "outcome: satisfaction" in block and "covariates: tenure" in block
-    assert "Not measured in the dataset: commute time" in block
+    assert "variables: satisfaction, remote, tenure" in block
     assert "remote — Works remotely [nominal; single; 190 valid; levels: On site, Remote]" in block
     for hidden in ("respondent_id", "comment", "email"):
         assert hidden not in block
@@ -103,11 +105,7 @@ def test_a_dataset_run_takes_the_case_problem_not_the_brief_objective(tmp_path: 
     assert job.topic == TOPIC and job.topic != OBJECTIVE
     # no domains in the case: the brief supplies them; the rules and the lead line follow
     assert job.domains == ("psychology",)
-    assert job.constraints == (
-        DATASET_RULE,
-        "Not measured in the dataset: commute time",
-        "Research lead: go",
-    )
+    assert job.constraints == (DATASET_RULE, "Research lead: go")
     # the domains of the case win over the domains of the brief
     job = read_job(_job_ctx(tmp_path, {"domains": ["education"]}))
     assert job.domains == ("education",) and job.dataset is not None
@@ -195,16 +193,17 @@ def test_the_block_shows_missing_codes_and_the_split(tmp_path: Path) -> None:
     assert "seed 4242" in block and "exploration rows only before the plan is locked" in block
 
 
-def test_a_brief_objective_that_differs_from_the_case_problem_is_labelled_superseded(
-    tmp_path: Path,
-) -> None:
-    job = read_job(_job_ctx(tmp_path, {"version": 3}))  # the case problem is TOPIC, not OBJECTIVE
-    lines = job.dataset.block.splitlines()
-    assert f"Objective at the dataset stage (superseded by research case v3): {OBJECTIVE}" in lines
-    assert f"Objective: {OBJECTIVE}" not in lines
+def test_the_case_problem_is_the_only_objective_line(tmp_path: Path) -> None:
+    lines = read_job(_job_ctx(tmp_path, {"version": 3})).dataset.block.splitlines()
+    assert f"Objective: {TOPIC}" in lines
+    assert not any("superseded" in line or line == f"Objective: {OBJECTIVE}" for line in lines)
 
 
-def test_a_brief_objective_equal_to_the_case_problem_keeps_its_plain_line(tmp_path: Path) -> None:
-    ctx = _job_ctx(tmp_path, {"problem": {"text": f"  {OBJECTIVE} "}})
-    block = read_job(ctx).dataset.block
-    assert f"Objective: {OBJECTIVE}" in block.splitlines() and "superseded" not in block
+def test_a_dataset_run_without_brief_uses_the_case_problem(tmp_path: Path) -> None:
+    run = _job_ctx(tmp_path, {"domains": []})
+    run._inputs.pop(DATASET_BRIEF)
+    job = read_job(run)
+    assert job.dataset is not None and job.dataset.brief is None
+    assert f"Objective: {TOPIC}" in job.dataset.block.splitlines()
+    assert job.topic == TOPIC and job.domains == ()
+    assert job.constraints == (DATASET_RULE,)
