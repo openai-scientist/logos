@@ -103,6 +103,79 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "domains": ["information retrieval"],
         "charter": charter,
     }
+    case_dataset = {
+        "dataset_version_id": "d1",
+        "snapshot_sha256": "1" * 64,
+        "card_sha256": "2" * 64,
+        "storage": "platform",
+    }
+    estimate = {
+        "metric": "mean_difference",
+        "value": 0.4,
+        "ci_low": 0.1,
+        "ci_high": 0.7,
+        "ci90_low": 0.15,
+        "ci90_high": 0.65,
+        "p_value": 0.01,
+        "n_used": 120,
+    }
+    row_result = {
+        "experiment_id": "E1",
+        "status": "computed",
+        "family": "mean_difference",
+        "estimate": estimate,
+        "diagnostics": [{"check": "vif_above_10", "value": 2.1, "bad": False}],
+        "variants": [{"variant": "no_covariates", "status": "computed", "estimate": estimate}],
+        "negative_control": {"k": 20, "n_significant": 1},
+    }
+    job_result = {
+        "status": "done",
+        "rows": [row_result],
+        "runner_version": "example",
+        "split_mask_sha256": "3" * 64,
+    }
+    job_request = {
+        "kind": "execute",
+        "dataset_version_id": "d1",
+        "snapshot_sha256": "1" * 64,
+        "seal_id": "seal1",
+        "spec_sha256": "4" * 64,
+        "spec": {
+            "plan_sha256": "5" * 64,
+            "experiments": [
+                {
+                    "experiment_id": "E1",
+                    "type": "analysis",
+                    "hypothesis_ids": ["H1"],
+                    "datasets": ["D1"],
+                    "baselines": [],
+                    "metrics": [],
+                    "controls": [],
+                    "outcome": ["score"],
+                    "exposure": ["group"],
+                    "plan_section": "## Experiment E1",
+                    "family": "mean_difference",
+                }
+            ],
+        },
+        "card": {
+            "title": "Example survey",
+            "n_rows": 120,
+            "n_columns": 1,
+            "source": {"filename": "data.csv", "format": "csv", "sha256": "1" * 64},
+            "variables": [
+                {
+                    "name": "score",
+                    "position": 0,
+                    "type": "numeric",
+                    "measure": "scale",
+                    "measure_source": "code",
+                    "summary": {"n_valid": 120, "n_missing": 0},
+                }
+            ],
+        },
+        "seed": 7,
+    }
     request = {
         "contract_version": c.CONTRACT_VERSION,
         "platform_run_id": "r1",
@@ -224,6 +297,29 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "Problem": research_case["problem"],
         "Reference": research_case["references"][0],
         "ResearchCase": research_case,
+        "CaseDataset": case_dataset,
+        "Estimate": estimate,
+        "DiagnosticResult": row_result["diagnostics"][0],
+        "VariantResult": row_result["variants"][0],
+        "NegativeControl": row_result["negative_control"],
+        "RowResult": row_result,
+        "JobResult": job_result,
+        "JobLimits": {},
+        "JobRequest": job_request,
+        "JobState": {"job_id": "j1", "state": "finished", "result": job_result},
+        "Seal": {
+            "seal_id": "seal1",
+            "research_run_id": "r1",
+            "plan_sha256": "5" * 64,
+            "spec_sha256": "4" * 64,
+            "case_version": 2,
+            "dataset_version_id": "d1",
+            "snapshot_sha256": "1" * 64,
+            "card_sha256": "2" * 64,
+            "split_mask_sha256": "3" * 64,
+            "confirmatory": True,
+            "created_at": now,
+        },
         "Clarification": {
             "question": "Which retrieval benchmark do you trust?",
             "answer": "The long-document one the lab built",

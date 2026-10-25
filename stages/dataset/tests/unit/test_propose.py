@@ -9,7 +9,7 @@ from logos_contract.case import ResearchCase
 from logos_engine import DirectoryLogStore, ProviderUnavailable, StepError
 
 from logos_dataset.card import build_card
-from logos_dataset.profiling import profile, settled_mask
+from logos_dataset.profiling import profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import propose
 from tests.fakes import Call, Host, ScriptedLLM, case_params, host
@@ -188,41 +188,6 @@ def test_plain_text_is_one_pass_and_keeps_names_whose_concept_is_shared(card):
     assert propose.plain_text(card, f"Does {a} differ by {b} and {c}?") == (
         f"Does {b} level differ by {b} and {c}?"
     )
-
-
-def test_settled_mask_counts_blank_zero_as_valid_and_new_missing_levels_as_missing():
-    import pandas as pd
-
-    column = pd.Series([None, "3", "I don't know", ""])
-    valid = pd.Series([False, True, True, False])
-    zero = SimpleNamespace(blank_means="0", missing_values=[])
-    assert settled_mask(column, zero, valid).tolist() == [True, True, True, True]
-    missing = SimpleNamespace(blank_means=None, missing_values=["I don't know"])
-    assert settled_mask(column, missing, valid).tolist() == [False, True, False, False]
-
-
-def test_settled_mask_counts_a_blank_written_as_na_as_zero_when_blank_means_is_set():
-    # Live9: the SO file writes WorkExp's blanks as "NA", and "NA" is also the card's missing code.
-    import pandas as pd
-
-    column = pd.Series(["3", "NA", "", "-99"])
-    valid = pd.Series([True, False, False, False])
-    zero = SimpleNamespace(blank_means="0", missing_values=["NA", "-99"])
-    assert settled_mask(column, zero, valid).tolist() == [True, True, True, False]
-    kept = SimpleNamespace(blank_means=None, missing_values=["NA"])
-    assert settled_mask(column, kept, valid).tolist() == [True, False, False, False]
-
-
-def test_settled_mask_matches_a_missing_code_in_a_float_column():
-    # SPSS and Stata give float columns: the code "99" is the cell 99.0.
-    import pandas as pd
-
-    column = pd.Series([1.0, 99.0, None, 2.5])
-    valid = pd.Series([True, True, False, True])
-    coded = SimpleNamespace(blank_means=None, missing_values=["99"])
-    assert settled_mask(column, coded, valid).tolist() == [True, False, False, True]
-    text = pd.Series(["1", "99", None, "x"])
-    assert settled_mask(text, coded, valid).tolist() == [True, False, False, True]
 
 
 class _RunContext(Host):

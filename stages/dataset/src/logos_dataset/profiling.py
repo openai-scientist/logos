@@ -7,31 +7,30 @@ which attributes came from the file and which from these rules (``*_source``).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import Summary, ValueLabel, Variable
-
-from logos_dataset.reading import number_text
+from logos_tables.masks import (
+    Cells,
+    column_cells,
+    number_text,
+    settled_mask,
+    valid_mask,
+)
 
 if TYPE_CHECKING:
     from logos_dataset.reading import Loaded
     from logos_dataset.settings import DatasetSettings
 
-#: Strings that mean "no answer" in a text table. Only those present in a column are listed.
-MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
-_TOKEN_FORMATS = frozenset({"csv", "tsv", "xlsx", "parquet"})
 # id, uuid or key as a whole token: "ID", "user_id", "ResponseId"; not "Paid", "valid", "Android".
 _ID_NAME = re.compile(r"(?i:(?:^|_)(?:id|uuid|key))$|[a-z](?:Id|ID)$")
 _PII_NAME = re.compile(r"(?i)e-?mail|phone|name|address|(?<![a-z])ip(?![a-z])")
 _EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 _PHONE = r"^\+?[\d\s().-]{9,}$"
 _URL = r"^(?:https?://|www\.)\S+$"
-_DATE_START = r"^\d{4}-\d{2}-\d{2}"
 _PII_SAMPLE = 200
-_PARSE_SAMPLE = 1000
 _PII_SHARE = 0.2
 _MULTI_SHARE = 0.1
 _MULTI_MAX_TOKENS = 500
@@ -50,19 +49,6 @@ _NINES = re.compile(r"^-?9+(\.0+)?$")
 _FENCE = 3.0
 
 
-@dataclass
-class _Cells:
-    """The cells of one column after the missing cells are set aside."""
-
-    vtype: str  # numeric | string | date
-    n_valid: int
-    numbers: pd.Series | None = None  # valid numeric part, float
-    text: pd.Series | None = None  # valid strings (the non-numeric part for text codes)
-    user_codes: dict[str, int] = field(default_factory=dict)  # user-missing code -> rows
-    missing_source: str | None = None
-    text_codes: bool = False
-
-
 def merged_value(k: int) -> str:
     """The one entry that stands for the levels too rare to list by text."""
     return f"<{k} levels below min_cell>"
@@ -74,139 +60,6 @@ def is_merged(value: str) -> bool:
 
 def _significant(value: float) -> float:
     return float(f"{value:.6g}")
-
-
-def _finite(numbers: pd.Series) -> pd.Series:
-    return numbers.where(np.isfinite(numbers))
-
-
-def _native_cells(series: pd.Series, codes: list[str]) -> _Cells:
-    numbers = _finite(series.astype(float))
-    wanted: dict[str, float] = {}
-    for code in codes:
-        try:
-            wanted[code] = float(code)
-        except ValueError:
-            continue
-    counts = {code: int((numbers == value).sum()) for code, value in wanted.items()}
-    user = numbers.isin(list(wanted.values())) if wanted else pd.Series(False, index=numbers.index)
-    valid = numbers[~user].dropna()
-    return _Cells(
-        "numeric",
-        len(valid),
-        numbers=valid,
-        user_codes={c: n for c, n in counts.items() if n},
-        missing_source="file" if codes else None,
-    )
-
-
-def _text_cells(series: pd.Series, name: str, loaded: Loaded, settings: DatasetSettings) -> _Cells:
-    stripped = series.astype("str").fillna("").str.strip()
-    empty = stripped == ""
-    if loaded.source.format in _TOKEN_FORMATS:
-        user = stripped.isin(MISSING_TOKENS)
-        present = set(stripped[user].unique())
-        codes = [t for t in MISSING_TOKENS if t in present]
-        source = "code" if codes else None
-    else:
-        codes = loaded.user_missing.get(name, [])
-        user = stripped.isin(codes) if codes else pd.Series(False, index=stripped.index)
-        source = "file" if codes else None
-    counts = stripped[user].value_counts()
-    user_codes = {c: int(counts[c]) for c in codes if c in counts.index}
-    valid = stripped[~empty & ~user]
-    if valid.empty:
-        return _Cells("string", 0, text=valid, user_codes=user_codes, missing_source=source)
-    if _plainly_text(valid, settings.numeric_share):
-        numbers = pd.Series(np.nan, index=valid.index)
-    else:
-        numbers = _finite(pd.to_numeric(valid, errors="coerce"))
-    parsed = numbers.notna()
-    share = float(parsed.mean())
-    if share == 1.0:
-        return _Cells(
-            "numeric", len(valid), numbers=numbers, user_codes=user_codes, missing_source=source
-        )
-    rest = valid[~parsed]
-    if share >= settings.numeric_share and rest.nunique() <= settings.text_codes_max:
-        return _Cells(
-            "string",
-            len(valid),
-            numbers=numbers.dropna(),
-            text=rest,
-            user_codes=user_codes,
-            missing_source=source,
-            text_codes=True,
-        )
-    if _is_date(valid, settings.numeric_share):
-        return _Cells("date", len(valid), user_codes=user_codes, missing_source=source)
-    return _Cells("string", len(valid), text=valid, user_codes=user_codes, missing_source=source)
-
-
-def _plainly_text(valid: pd.Series, numeric_share: float) -> bool:
-    """True when an even sample of the cells is so far from numeric that the whole column cannot
-    reach ``numeric_share``; it saves parsing every cell of a free-text column."""
-    if len(valid) <= _PARSE_SAMPLE:
-        return False
-    sample = valid.iloc[:: len(valid) // _PARSE_SAMPLE]
-    share = float(pd.to_numeric(sample, errors="coerce").notna().mean())
-    return share < numeric_share - 0.08
-
-
-def _is_date(valid: pd.Series, share: float) -> bool:
-    if not valid.head(50).str.match(_DATE_START).mean() >= 0.5:
-        return False
-    parsed = pd.to_datetime(valid, format="ISO8601", errors="coerce")
-    return bool(parsed.notna().mean() >= share)
-
-
-def _cells(series: pd.Series, name: str, loaded: Loaded, settings: DatasetSettings) -> _Cells:
-    if pd.api.types.is_datetime64_any_dtype(series):
-        return _Cells("date", int(series.notna().sum()))
-    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
-        return _native_cells(series, loaded.user_missing.get(name, []))
-    return _text_cells(series, name, loaded, settings)
-
-
-def valid_mask(
-    series: pd.Series, name: str, loaded: Loaded, settings: DatasetSettings
-) -> pd.Series:
-    """True for the rows whose cell is a valid answer: not empty and not a user-missing code."""
-    cells = _cells(series, name, loaded, settings)
-    valid = pd.Series(False, index=series.index)
-    if cells.vtype == "date":
-        stripped = series.astype("str").str.strip()
-        return series.notna() & ~stripped.isin(["", *MISSING_TOKENS])
-    for part in (cells.numbers, cells.text):
-        if part is not None:
-            valid.loc[part.index] = True
-    return valid
-
-
-def _coded(column: pd.Series, text: pd.Series, codes: list[str]) -> pd.Series:
-    """True where the cell holds one of the codes: as a number in a numeric column (SPSS and Stata
-    give float columns: the code "99" is the cell 99.0), as text otherwise."""
-    numbers = [n for n in (_number(c) for c in codes) if n is not None]
-    if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
-        return column.isin(numbers)
-    coded = text.isin(codes).fillna(False)
-    if numbers:
-        # a text column spells one number several ways: the code "-99" is also the cell "-99.0"
-        parsed = pd.to_numeric(text, errors="coerce")
-        coded = coded | parsed.isin(numbers).fillna(False)
-    return coded
-
-
-def _number(code: str) -> float | None:
-    try:
-        return float(code)
-    except ValueError:
-        return None
-
-
-def occurs(column: pd.Series, code: str) -> bool:
-    """True when some cell of the column holds the code, however the file spells the number."""
-    return bool(_coded(column, column.astype("string").str.strip(), [code]).any())
 
 
 def _possible_missing_code(numbers: pd.Series | None) -> bool:
@@ -227,22 +80,7 @@ def _possible_missing_code(numbers: pd.Series | None) -> bool:
     return False
 
 
-def settled_mask(column: pd.Series, v: Any, valid: pd.Series) -> pd.Series:
-    """``valid`` after the card's decisions: a blank that means 0 is an answer, and a level the
-    researcher made missing is not. Live8: WorkExp's blanks were settled as 0 years, yet the
-    brief still counted them as missing."""
-    text = column.astype("string").str.strip()
-    # A file writes an empty cell as "" or a token such as "NA" (seen in the SO survey, WorkExp).
-    blank = column.isna() | text.eq("").fillna(False) | text.isin(MISSING_TOKENS).fillna(False)
-    if v.blank_means is not None:
-        valid = valid | blank
-    if v.missing_values:
-        coded = _coded(column, text, v.missing_values)
-        valid = valid & ~(coded & ~blank if v.blank_means is not None else coded)
-    return valid
-
-
-def _summary(cells: _Cells, n_rows: int, n_distinct: int | None) -> Summary:
+def _summary(cells: Cells, n_rows: int, n_distinct: int | None) -> Summary:
     base: dict[str, Any] = {
         "n_valid": cells.n_valid,
         "n_missing": n_rows - cells.n_valid,
@@ -268,7 +106,7 @@ def _summary(cells: _Cells, n_rows: int, n_distinct: int | None) -> Summary:
 def summarize(column: pd.Series, v: Variable, loaded: Loaded, settings: DatasetSettings) -> Summary:
     """The variable's summary over the rows its card settles as valid, rounded as ``_summary``
     does; it follows a change of the card's missing values."""
-    cells = _cells(column, v.name, loaded, settings)
+    cells = column_cells(column, v.name, loaded, settings)
     settled = settled_mask(column, v, valid_mask(column, v.name, loaded, settings))
     numbers = None if cells.numbers is None else cells.numbers[settled.reindex(cells.numbers.index)]
     text = None if cells.text is None else cells.text[settled.reindex(cells.text.index)]
@@ -277,7 +115,7 @@ def summarize(column: pd.Series, v: Variable, loaded: Loaded, settings: DatasetS
         if cells.vtype == "date"
         else int(sum(p.nunique() for p in (numbers, text) if p is not None))
     )
-    chosen = _Cells(cells.vtype, int(settled.sum()), numbers=numbers, text=text)
+    chosen = Cells(cells.vtype, int(settled.sum()), numbers=numbers, text=text)
     return _summary(chosen, len(column), distinct)
 
 
@@ -298,7 +136,7 @@ def _tokens(text: pd.Series, separator: str) -> pd.Series:
     return tokens[tokens != ""]
 
 
-def _is_identifier(name: str, cells: _Cells, n_rows: int, n_distinct: int) -> bool:
+def _is_identifier(name: str, cells: Cells, n_rows: int, n_distinct: int) -> bool:
     if cells.n_valid != n_rows or n_distinct != n_rows or n_rows == 0:
         return False
     if _ID_NAME.search(name):
@@ -309,7 +147,7 @@ def _is_identifier(name: str, cells: _Cells, n_rows: int, n_distinct: int) -> bo
     return bool((numbers % 1 == 0).all() and numbers.max() - numbers.min() + 1 == n_rows)
 
 
-def _pii(name: str, cells: _Cells) -> bool:
+def _pii(name: str, cells: Cells) -> bool:
     if _PII_NAME.search(name):
         return True
     if cells.vtype != "string" or cells.text_codes or cells.text is None or cells.text.empty:
@@ -339,7 +177,7 @@ def _value_labels(
 
 
 def _missing_values(
-    cells: _Cells, labels: dict[str, str], settings: DatasetSettings
+    cells: Cells, labels: dict[str, str], settings: DatasetSettings
 ) -> list[ValueLabel]:
     return [
         ValueLabel(
@@ -356,7 +194,7 @@ def _variable(
     position: int, name: str, series: pd.Series, loaded: Loaded, settings: DatasetSettings
 ) -> Variable:
     n_rows = len(series)
-    cells = _cells(series, name, loaded, settings)
+    cells = column_cells(series, name, loaded, settings)
     labels = loaded.value_labels.get(name, {})
     flags: list[str] = []
     kind = "single"
@@ -480,7 +318,7 @@ def _variable(
 
 def _measure(
     name: str,
-    cells: _Cells,
+    cells: Cells,
     kind: str,
     n_distinct: int | None,
     loaded: Loaded,

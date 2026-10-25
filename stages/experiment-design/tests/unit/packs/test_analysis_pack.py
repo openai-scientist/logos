@@ -17,6 +17,8 @@ from tests.support.data_card import card_body, make_card
 NAMES = [
     "variables_exist",
     "measure_fit",
+    "levels_named",
+    "signed_effect",
     "one_primary",
     "missing_plan",
     "split_discipline",
@@ -48,7 +50,13 @@ def experiment(**changes) -> IndexedExperiment:
 
 
 # no variable of the clean analysis has missing values
-CLEAN = dict(outcome=["rank"], exposure=["group"], covariates=[], family="rank_difference")
+CLEAN = dict(
+    outcome=["rank"],
+    exposure=["group"],
+    covariates=[],
+    family="rank_difference",
+    reference_level="office",
+)
 
 
 def scenario(plan="", card=None, **changes):
@@ -148,6 +156,85 @@ def test_an_analysis_without_a_family_is_a_major_finding():
     index, resources = scenario(family=None)
     (finding,) = VALIDATORS["measure_fit"](index, resources)
     assert finding.severity == "MAJOR" and "family" in finding.issue
+
+
+def levels(**changes):
+    index, resources = scenario(**changes)
+    return VALIDATORS["levels_named"](index, resources)
+
+
+def test_levels_named_requires_a_reference_level_for_a_two_level_exposure():
+    (finding,) = levels(exposure=["group"])
+    assert finding.severity == "MAJOR" and finding.category == "measurement_level"
+    assert "reference_level" in finding.issue and "group" in finding.issue
+    assert levels(exposure=["group"], reference_level="remote") == []
+
+
+def test_levels_named_ignores_exposures_that_need_no_reference():
+    assert levels(exposure=["region"]) == []  # three levels
+    assert levels(exposure=["satisfaction"], family="pearson", outcome=["rank"]) == []  # scale
+    assert levels(role="secondary") == []
+    recode = {"kind": "binarize", "variables": ["group"], "levels": ["remote"]}
+    assert levels(transforms=[recode]) == []
+    # an effect size without a sign has no level to measure it against
+    assert levels(exposure=["group"], family="chi_square", outcome=["region"]) == []
+
+
+def test_levels_named_requires_an_event_level_for_an_event_family():
+    base = dict(outcome=["group"], exposure=["satisfaction"], reference_level=None)
+    (finding,) = levels(family="logistic_regression", **base)
+    assert finding.severity == "MAJOR" and "event_level" in finding.issue
+    assert levels(family="logistic_regression", event_level="remote", **base) == []
+    assert levels(family="chi_square", **base) == []
+
+
+def test_levels_named_rejects_a_level_the_card_does_not_list():
+    (finding,) = levels(reference_level="Remote")
+    assert finding.severity == "MAJOR" and "'Remote'" in finding.issue
+    (finding,) = levels(
+        family="logistic_regression",
+        outcome=["group"],
+        exposure=["satisfaction"],
+        event_level="home",
+    )
+    assert "'home'" in finding.issue and "office, remote" in finding.issue
+
+
+def signed(prediction="> 0", **changes):
+    index, resources = scenario(**changes)
+    resources["hypotheses"] = [{"id": "H1", "prediction": prediction}]
+    return VALIDATORS["signed_effect"](index, resources)
+
+
+@pytest.mark.parametrize("family", ["anova", "kruskal", "chi_square", "multinomial_regression"])
+@pytest.mark.parametrize("prediction", ["> 0", "< 0"])
+def test_signed_effect_rejects_an_unsigned_family_for_a_directional_prediction(family, prediction):
+    (finding,) = signed(prediction, family=family)
+    assert finding.severity == "MAJOR" and finding.category == "measurement_level"
+    assert family in finding.issue and "!= 0" in finding.suggestion
+
+
+def test_signed_effect_allows_what_needs_no_sign():
+    assert signed(family="mean_difference") == []
+    assert signed("!= 0", family="anova") == []
+    assert signed("≈ 0", family="chi_square") == []
+    assert signed(family="anova", role="secondary") == []
+    assert VALIDATORS["signed_effect"](*scenario(family="anova")) == []  # no hypotheses given
+
+
+def test_signed_effect_requires_two_paired_outcomes_for_mcnemar():
+    (finding,) = signed("!= 0", family="mcnemar", outcome=["group"])
+    assert finding.severity == "MAJOR" and "McNemar" in finding.issue
+    assert signed("!= 0", family="mcnemar", outcome=["group", "region"]) == []
+
+
+def test_the_analysis_prompt_states_the_sign_and_mcnemar_rules():
+    from logos_experiment_design.agents.prompts import prompt
+
+    text = prompt("indexer", analysis=True)
+    assert "signed effect" in text and "!= 0" in text
+    assert "first the earlier measure" in text and "more events in the second" in text
+    assert "mcnemar" not in prompt("indexer").lower()
 
 
 def test_two_primaries_for_one_hypothesis_is_major():

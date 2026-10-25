@@ -1,10 +1,10 @@
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from logos_tables.split import exploration_mask, mask_sha256
 
-from logos_dataset.card import exploration_mask, make_split
+from logos_dataset.card import make_split
 from logos_dataset.profiling import profile, repeat_gaps
 from logos_dataset.reading import Loaded, read_dataset
 
@@ -132,6 +132,7 @@ def test_split_is_reproducible_and_matches_the_counts(settings):
     assert mask.sum() == split.n_exploration and split.n_exploration + split.n_confirmation == 1000
     assert np.array_equal(mask, exploration_mask(1000, split))
     assert 200 < split.n_exploration < 400
+    assert split.mask_sha256 == mask_sha256(mask)
 
 
 def test_ordinal_values_follow_the_scale_not_the_frequency(settings):
@@ -307,12 +308,3 @@ def test_flags_a_nine_series_extreme_outside_the_fence(settings):
 def test_does_not_flag_a_plausible_ninety_nine(settings):
     frame = pd.DataFrame({"age": [f"{20 + i % 80}.0" for i in range(3000)]})
     assert "possible_missing_code" not in _profile_one(frame, settings).flags
-
-
-def test_text_code_matches_its_float_spelling():
-    from logos_dataset.profiling import settled_mask
-
-    column = pd.Series(["-99.0", "-99", "45.0", "50"])
-    valid = pd.Series(True, index=column.index)
-    coded = SimpleNamespace(blank_means=None, missing_values=["-99"])
-    assert settled_mask(column, coded, valid).tolist() == [False, False, True, True]

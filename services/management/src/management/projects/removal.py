@@ -22,6 +22,7 @@ from management.projects.models import (
     ProjectSetting,
     SpendingAlert,
 )
+from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import (
     CostEntry,
     FrameReview,
@@ -69,11 +70,13 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(RunEvent).where(RunEvent.run_id.in_(runs)),
         delete(RunGate).where(RunGate.run_id.in_(runs)),
         delete(FrameReview).where(FrameReview.run_id.in_(runs)),
+        delete(RunnerJob).where(RunnerJob.stage_run_id.in_(stages)),
         delete(StageRun).where(StageRun.id.in_(stages)),
         delete(Notification).where(
             (Notification.project_id == project_id) | Notification.run_id.in_(runs)
         ),
         delete(CostEntry).where(CostEntry.project_id == project_id),
+        delete(ResearchSeal).where(ResearchSeal.research_run_id.in_(runs)),
         delete(ResearchRun).where(ResearchRun.project_id == project_id),
         delete(ResearchContext).where(ResearchContext.project_id == project_id),
         delete(DatasetVersion).where(DatasetVersion.dataset_id.in_(datasets)),

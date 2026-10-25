@@ -86,6 +86,23 @@ per selected project from that saved plan (`lanes.py run --plan plan.json --proj
 `gate` job is the one required check: a test job skipped because nothing was selected passes,
 a failed or cancelled job does not.
 
+## Runner, execution and tables
+
+`logos-tables`, `logos-runner` and `logos-execution` have quick tests only; `lanes.toml` maps them
+like the other projects. The runner's registry tests compare every family with R reference values
+in `services/runner/tests/fixtures/<name>_reference.json` (`means`, `regression`, `tables`).
+
+R is a regeneration tool, never a CI dependency: CI reads the committed JSON and never runs R.
+Regenerate a fixture only when a family changes. From `services/runner`:
+
+```text
+"%LOCALAPPDATA%/Programs/R/bin/Rscript.exe" tests/fixtures/<name>_reference.R
+```
+
+Commit the `.R`, `.csv` and `.json` files together. The JSON records the hash of its generator and
+a test fails when it does not match. The header of the `regression` and `tables` scripts gives
+the one-line command that writes the hash; the `means` script writes it itself.
+
 ## Management
 
 Lanes: `tests/unit/<area>` (no app, database or network), `tests/integration/<feature>` (the app

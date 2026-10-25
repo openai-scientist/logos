@@ -3,7 +3,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
-CONTRACT_VERSION = "5.0.0"
+CONTRACT_VERSION = "5.1.0"
 
 
 class ContractModel(BaseModel):
@@ -83,6 +83,8 @@ PIPELINE_FEEDBACK = "pipeline.feedback/v1"
 PIPELINE_RECOMMENDATION = "pipeline.recommendation/v1"
 HYPOTHESIS_HYPOTHESES = "hypothesis.hypotheses/v2"
 EXPERIMENT_DESIGN_EXP_PLAN = "experiment_design.exp_plan/v1"
+EXECUTION_RUN = "execution.run/v1"
+EXECUTION_RESULTS = "execution.results/v1"
 SELECTION_HYPOTHESIS_IDS = "hypothesis_ids"
 FAILURE_ENGINE_RESTARTED = "engine_restarted"
 FAILURE_ENGINE_RUN_LOST = "engine_run_lost"

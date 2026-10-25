@@ -1,0 +1,26 @@
+{
+  "$id": "urn:research-contract:JobLimits",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "max_seconds": {
+      "default": 1800,
+      "exclusiveMinimum": 0,
+      "title": "Max Seconds",
+      "type": "integer"
+    },
+    "min_residual_df": {
+      "default": 10,
+      "minimum": 1,
+      "title": "Min Residual Df",
+      "type": "integer"
+    },
+    "negative_control_k": {
+      "default": 20,
+      "minimum": 0,
+      "title": "Negative Control K",
+      "type": "integer"
+    }
+  },
+  "title": "JobLimits",
+  "type": "object"
+}

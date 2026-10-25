@@ -71,6 +71,8 @@ class IndexedExperiment(_Strict):
     # Data role "analysis": the variables of the data card an analysis uses, and its plan.
     outcome: list[str] = Field(default_factory=list)
     exposure: list[str] = Field(default_factory=list)
+    reference_level: str | None = None
+    event_level: str | None = None
     covariates: list[str] = Field(default_factory=list)
     rows: Literal["confirmation", "exploration", "all"] | None = None
     plan_section: str

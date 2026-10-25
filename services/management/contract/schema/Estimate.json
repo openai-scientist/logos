@@ -1,0 +1,74 @@
+{
+  "$id": "urn:research-contract:Estimate",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "ci90_high": {
+      "title": "Ci90 High",
+      "type": "number"
+    },
+    "ci90_low": {
+      "title": "Ci90 Low",
+      "type": "number"
+    },
+    "ci_high": {
+      "title": "Ci High",
+      "type": "number"
+    },
+    "ci_low": {
+      "title": "Ci Low",
+      "type": "number"
+    },
+    "metric": {
+      "title": "Metric",
+      "type": "string"
+    },
+    "min_cell": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Min Cell"
+    },
+    "n_used": {
+      "title": "N Used",
+      "type": "integer"
+    },
+    "p_value": {
+      "title": "P Value",
+      "type": "number"
+    },
+    "residual_df": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Residual Df"
+    },
+    "value": {
+      "title": "Value",
+      "type": "number"
+    }
+  },
+  "required": [
+    "metric",
+    "value",
+    "ci_low",
+    "ci_high",
+    "ci90_low",
+    "ci90_high",
+    "p_value",
+    "n_used"
+  ],
+  "title": "Estimate",
+  "type": "object"
+}

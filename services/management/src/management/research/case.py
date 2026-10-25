@@ -10,6 +10,7 @@ from uuid import UUID
 
 from logos_contract import (
     Amendment,
+    CaseDataset,
     Charter,
     Clarification,
     Inputs,
@@ -18,6 +19,7 @@ from logos_contract import (
     Problem,
     Reference,
     ResearchCase,
+    Seal,
 )
 from logos_contract.artifacts import DATASET_BRIEF, DatasetBrief
 from logos_contract.case import TEXT_MIN
@@ -153,6 +155,12 @@ def settle(run, *, problem: Problem | None = None, charter: Charter | None = Non
     _save(run, settled)
 
 
+def set_dataset(run, dataset: CaseDataset) -> None:
+    """Bind the case to the dataset snapshot and data card the accepted dataset stage produced.
+    This is the Platform's record, not a change of the question, so the version stays."""
+    _save(run, load(run).model_copy(update={"dataset": dataset}))
+
+
 #: Why the Platform amended a settled case itself: the researcher redid the dataset stage.
 REDONE_REASON = (
     "The dataset stage was redone and accepted with another research question; "
@@ -214,6 +222,15 @@ def with_case(inputs: Inputs, run) -> Inputs:
     params the case replaced."""
     params = {k: v for k, v in inputs.params.items() if k not in _REPLACED_PARAMS}
     return inputs.model_copy(update={"params": {**params, "case": run.research_case}})
+
+
+def with_seal(inputs: Inputs, seal: Seal | None) -> Inputs:
+    """A copy of `inputs` that carries the run's latest seal at `params.seal`; without a seal the
+    stale one is dropped."""
+    params = {k: v for k, v in inputs.params.items() if k != "seal"}
+    if seal is not None:
+        params["seal"] = seal.model_dump(mode="json", by_alias=True)
+    return inputs.model_copy(update={"params": params})
 
 
 def title(case: ResearchCase, dataset_name: str | None) -> str:

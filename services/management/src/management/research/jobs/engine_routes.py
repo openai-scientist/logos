@@ -1,0 +1,93 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+from logos_contract import JobRequest, JobState
+from logos_contract.artifacts import (
+    DATASET_DATA_CARD,
+    EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
+    DataCard,
+    ExperimentIndex,
+)
+from sqlalchemy import select
+
+from management.core.engine_auth import require_engine_service
+from management.core.errors import APIError
+from management.db.session import get_db
+from management.research.jobs import service
+from management.research.models import ResearchRun, StageRun
+from management.research.seal import seal_of_run, sealed_artifact
+
+# A stage run in one of these states is over: it takes no new work.
+CLOSED_STAGE_STATUSES = ("ACCEPTED", "SUPERSEDED", "STOPPED", "FAILED")
+
+router = APIRouter(
+    prefix="/internal/engines/{engine_key}/runs/{stage_run_id}/jobs",
+    tags=["engine jobs"],
+    dependencies=[Depends(require_engine_service)],
+)
+
+
+@router.post("", status_code=201)
+async def submit(
+    engine_key: str, stage_run_id: UUID, body: JobRequest, request: Request, db=Depends(get_db)
+) -> dict[str, str]:
+    stage = await db.scalar(
+        select(StageRun).where(StageRun.id == stage_run_id, StageRun.engine_key == engine_key)
+    )
+    if stage is None:
+        raise APIError(404, "NOT_FOUND", "Stage run was not found")
+    if stage.status in CLOSED_STAGE_STATUSES:
+        raise APIError(409, "STAGE_CLOSED", "Stage run is closed")
+    run = await db.get(ResearchRun, stage.research_run_id)
+    if run.dataset_version_id is None or body.dataset_version_id != str(run.dataset_version_id):
+        raise APIError(
+            409,
+            "JOB_DATASET_MISMATCH",
+            "The job names a dataset version that is not the run's. Use the run's dataset version.",
+        )
+    seal = await seal_of_run(db, run, body.seal_id)
+    if seal is None or seal.spec_sha256 != body.spec_sha256:
+        raise APIError(
+            409,
+            "SEAL_MISMATCH",
+            "The job names a seal that is not a seal of this run, or a spec that differs from "
+            "the sealed one. Use the run's seal and its spec_sha256 from params.seal.",
+        )
+    # The engine's spec, card and snapshot are not trusted: the job carries the sealed ones.
+    spec = await sealed_artifact(
+        db,
+        request.app.state,
+        run,
+        EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
+        seal.spec_sha256,
+        ExperimentIndex,
+    )
+    card = await sealed_artifact(
+        db, request.app.state, run, DATASET_DATA_CARD, seal.card_sha256, DataCard
+    )
+    if spec is None or card is None:
+        raise APIError(
+            409,
+            "SEAL_MISMATCH",
+            "The sealed analysis spec or data card is missing or unreadable. "
+            "Redo the experiment design stage, then accept it.",
+        )
+    sealed = body.model_copy(
+        update={
+            "spec": spec,
+            "card": card,
+            "snapshot_sha256": seal.snapshot_sha256,
+            "dataset_version_id": str(seal.dataset_version_id),
+        }
+    )
+    job = service.add_job(db, stage_run_id=stage.id, engine_key=engine_key, request=sealed)
+    await db.flush()
+    return {"job_id": str(job.id)}
+
+
+@router.get("/{job_id}")
+async def poll(engine_key: str, stage_run_id: UUID, job_id: UUID, db=Depends(get_db)) -> JobState:
+    job = await service.get_job(db, job_id)
+    if job.stage_run_id != stage_run_id or job.engine_key != engine_key:
+        raise APIError(404, "JOB_NOT_FOUND", "Job was not found")
+    return service.job_state(job)

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pandas as pd
+from logos_tables.masks import MISSING_TOKENS
 
 if TYPE_CHECKING:
     from logos_dataset.reading import Loaded
@@ -52,16 +53,8 @@ def _key_column(table: pd.DataFrame, names: set[str]) -> tuple[str | None, float
     return best, share
 
 
-def names_a_column(table: pd.DataFrame, columns: list[str]) -> bool:
-    """True when some column of ``table`` holds the name of at least one of ``columns``."""
-    names = {c.strip() for c in columns if c.strip()}
-    return bool(names) and _key_column(table, names)[1] > 0
-
-
 def find_codebook(tables: dict[str, pd.DataFrame], columns: list[str]) -> CodebookMatch | None:
     """The candidate table with a column that names at least 30 % of ``columns``, else None."""
-    from logos_dataset.profiling import MISSING_TOKENS  # profiling imports reading imports this
-
     names = {c.strip() for c in columns if c.strip()}
     if not names:
         return None

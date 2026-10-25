@@ -18,6 +18,7 @@ import pandas as pd
 from logos_contract.artifacts import AccessRecord, DataCard, Question
 from logos_contract.case import IntentKind, ResearchCase
 from logos_engine import Finish, RunContext, StepError, StepResult, run_call_blocking
+from logos_tables.masks import settled_mask, valid_mask
 from pydantic import BaseModel, Field
 
 from logos_dataset.ask import (
@@ -32,7 +33,7 @@ from logos_dataset.ask import (
 )
 from logos_dataset.case import objective_of, read_case
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import is_merged, settled_mask, valid_mask
+from logos_dataset.profiling import is_merged
 from logos_dataset.prompts import load, render, with_lead_feedback
 from logos_dataset.reading import Loaded
 from logos_dataset.steps.describe import CARD

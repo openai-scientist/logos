@@ -187,6 +187,8 @@ def test_the_analysis_prompts_drop_the_benchmark_demands():
     pack = load_pack(None, role="analysis")
     indexer = prompt("indexer", analysis=True)
     assert indexer.startswith(prompt("indexer")) and "type 'analysis'" in indexer
+    assert "set reference_level to the level the effect is measured against" in indexer
+    assert "Copy level values exactly as the data card lists them." in indexer
     for role in ("design", "methodologist", "skeptic", "final_check"):
         text = prompt(role, pack)
         assert "four validity lenses" not in text

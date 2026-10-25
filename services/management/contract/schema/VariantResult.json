@@ -1,0 +1,138 @@
+{
+  "$defs": {
+    "Estimate": {
+      "properties": {
+        "ci90_high": {
+          "title": "Ci90 High",
+          "type": "number"
+        },
+        "ci90_low": {
+          "title": "Ci90 Low",
+          "type": "number"
+        },
+        "ci_high": {
+          "title": "Ci High",
+          "type": "number"
+        },
+        "ci_low": {
+          "title": "Ci Low",
+          "type": "number"
+        },
+        "metric": {
+          "title": "Metric",
+          "type": "string"
+        },
+        "min_cell": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Cell"
+        },
+        "n_used": {
+          "title": "N Used",
+          "type": "integer"
+        },
+        "p_value": {
+          "title": "P Value",
+          "type": "number"
+        },
+        "residual_df": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Residual Df"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "metric",
+        "value",
+        "ci_low",
+        "ci_high",
+        "ci90_low",
+        "ci90_high",
+        "p_value",
+        "n_used"
+      ],
+      "title": "Estimate",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:VariantResult",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "estimate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Estimate"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "missing_variable",
+            "levels",
+            "too_few_rows",
+            "not_converged",
+            "separation",
+            "disclosure",
+            "split_mismatch",
+            "snapshot_changed",
+            "unsupported",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
+    },
+    "status": {
+      "enum": [
+        "computed",
+        "not_computed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "variant": {
+      "enum": [
+        "no_covariates",
+        "winsorized",
+        "rank_family"
+      ],
+      "title": "Variant",
+      "type": "string"
+    }
+  },
+  "required": [
+    "variant",
+    "status"
+  ],
+  "title": "VariantResult",
+  "type": "object"
+}

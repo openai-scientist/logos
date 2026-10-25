@@ -57,8 +57,15 @@ def test_the_table_lists_every_column_of_an_analysis_row():
     header = next(line for line in text.splitlines() if line.startswith("| Analysis"))
     assert header.split(" | ")[0] == "| Analysis" and header.endswith("| Fallbacks |")
     line = next(line for line in text.splitlines() if line.startswith("| A1 "))
-    assert "| H1 | primary | mean_difference | satisfaction | group | rank | confirmation |" in line
+    head = "| H1 | primary | mean_difference | satisfaction | group | - | - | rank | confirmation |"
+    assert head in line
     assert "collapse(rank; levels a, b)" in line and "not_converged -> rank_difference" in line
+
+
+def test_the_table_shows_the_reference_and_event_levels():
+    text = with_spec_table(PLAN, index_of(row(reference_level="office", event_level="remote")))
+    line = next(line for line in text.splitlines() if line.startswith("| A1 "))
+    assert "| group | office | remote | rank |" in line
 
 
 def test_a_section_in_the_middle_is_replaced_and_the_rest_is_kept():

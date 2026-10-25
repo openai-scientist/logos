@@ -9,8 +9,14 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from logos_contract import ArtifactMeta, EventBatch, EventEnvelope
-from logos_contract.paths import CALLBACK_ARTIFACTS, CALLBACK_EVENTS, SERVICE_KEY_HEADER
+from logos_contract import ArtifactMeta, EventBatch, EventEnvelope, JobRequest, JobState
+from logos_contract.paths import (
+    CALLBACK_ARTIFACTS,
+    CALLBACK_EVENTS,
+    CALLBACK_JOB,
+    CALLBACK_JOBS,
+    SERVICE_KEY_HEADER,
+)
 
 from .store import sha256
 
@@ -131,3 +137,25 @@ class PlatformClient:
         if sha256(response.content) != expected_sha256.lower():
             raise PlatformError("input artifact does not match its sha256")
         return response.content
+
+    async def submit_job(self, request: JobRequest) -> str:
+        """Queue a runner job under this stage run; returns the job id."""
+        body = request.model_dump(mode="json", by_alias=True)
+        response = await self._send("POST", self.base + CALLBACK_JOBS, json=body)
+        if response.status_code not in (200, 201, 202):
+            raise self._reject(CALLBACK_JOBS, response)
+        try:
+            return str(response.json()["job_id"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PlatformError("Platform job response has no job_id") from exc
+
+    async def get_job(self, job_id: str) -> JobState:
+        """The state of a job this stage run submitted."""
+        path = CALLBACK_JOB.format(job_id=job_id)
+        response = await self._send("GET", self.base + path)
+        if response.status_code != 200:
+            raise self._reject(CALLBACK_JOB, response)
+        try:
+            return JobState.model_validate(response.json())
+        except ValueError as exc:
+            raise PlatformError("Platform job state is malformed") from exc
