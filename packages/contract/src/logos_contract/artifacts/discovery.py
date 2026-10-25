@@ -61,7 +61,7 @@ class CandidateColumn(ContractModel):
 class CandidateFile(ContractModel):
     url: str
     filename: str
-    format: str  # a format the dataset reader opens: csv, tsv, xlsx, parquet, sav, zsav, dta
+    format: str  # a format the Platform takes on upload: csv, tsv, xlsx, sav, zsav, dta
     size_bytes: int | None = Field(default=None, ge=0)
 
 
