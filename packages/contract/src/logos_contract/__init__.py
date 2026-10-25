@@ -52,6 +52,7 @@ from .events import (
     RunUsage,
     TokenUsage,
 )
+from .imports import IMPORT_HOSTS, DatasetImport
 from .jobs import (
     DiagnosticResult,
     Estimate,
@@ -229,6 +230,8 @@ __all__ = [
     "ExecutionRun",
     "JobLimits",
     "JobRequest",
+    "IMPORT_HOSTS",
+    "DatasetImport",
     "JobResult",
     "JobState",
     "JudgedRow",

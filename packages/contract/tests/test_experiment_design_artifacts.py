@@ -24,7 +24,7 @@ ROW = dict(
 
 def test_schema_id_and_version():
     assert EXPERIMENT_DESIGN_EXPERIMENT_INDEX == "experiment_design.experiment_index/v2"
-    assert CONTRACT_VERSION == "5.2.0"
+    assert CONTRACT_VERSION == "5.3.0"
 
 
 def test_index_rejects_unknown_family_and_fourth_fallback():
