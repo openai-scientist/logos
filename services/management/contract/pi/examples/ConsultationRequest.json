@@ -13,7 +13,7 @@
       "download_url": "http://platform.test/internal/artifacts/a1",
       "primary": true,
       "role": "primary",
-      "schema": "hypothesis.hypotheses/v1",
+      "schema": "hypothesis.hypotheses/v2",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "size_bytes": 1024,
       "stage_key": "hypothesis",
@@ -70,7 +70,7 @@
     "version": 2
   },
   "consultation_id": "c1",
-  "contract_version": "4.0.0",
+  "contract_version": "5.0.0",
   "critique": {
     "model": "openai_compatible/critic-example",
     "model_shared_with": null,

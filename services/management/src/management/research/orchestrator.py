@@ -39,6 +39,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.notifications.service import notify_project_members
 from management.projects.project_status import refresh_project_status
 from management.research.case import (
+    explores_dataset,
     problem_from_brief,
     restate_problem,
     set_problem,
@@ -256,7 +257,10 @@ async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
         .limit(1)
     )
     if accepted is not None:
-        settle(run, problem=await problem_from_brief(db, app_state, accepted))
+        problem = (
+            await problem_from_brief(db, app_state, accepted) if explores_dataset(run) else None
+        )
+        settle(run, problem=problem)
 
 
 def _engine_profile(run, caps) -> ResearchProfile:
@@ -824,16 +828,20 @@ async def accept_stage(
                 409, "SCHEMA_MISMATCH", "Next engine does not accept the primary artifact schema"
             )
     extra_refs = await _extra_input_refs(db, app_state, run, stage_run, artifact, next_config)
-    # Accepting the dataset stage settles the case: its brief names the problem. Read it before
-    # anything changes, so a missing brief leaves the stage completed. A dataset stage redone
-    # after the case settled changes the problem only through a disclosed amendment.
-    from_brief = run.dataset_version_id is not None and stage_run.stage_key == pipeline[0].stage_key
-    settling = from_brief and run.research_case["status"] == "draft"
+    # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
+    # chosen question is the problem: read it before anything changes, so a missing one leaves the
+    # stage completed. Otherwise the researcher's problem stands. A dataset stage redone after the
+    # case settled changes the problem only through a disclosed amendment.
+    first_stage = (
+        run.dataset_version_id is not None and stage_run.stage_key == pipeline[0].stage_key
+    )
+    from_brief = first_stage and explores_dataset(run)
+    settling = first_stage and run.research_case["status"] == "draft"
     redone = from_brief and not settling
     problem = await problem_from_brief(db, app_state, stage_run) if from_brief else None
     # A run whose charter waits for the chosen question (explore_dataset): the case stays a draft
     # until the charter settles; the next stage waits with its inputs.
-    holding = settling and run.charter_status == "pending"
+    holding = settling and from_brief and run.charter_status == "pending"
     transition(stage_run, "accept")
     if holding:
         set_problem(run, problem)

@@ -244,7 +244,7 @@ async def make_scheduled_stages_due(harness, run_id: str) -> None:
         await db.commit()
 
 
-async def publish(db, run, stage, schema="hypothesis.hypotheses/v1"):
+async def publish(db, run, stage, schema="hypothesis.hypotheses/v2"):
     artifact = RunArtifact(
         id=uuid4(),
         run_id=run.id,

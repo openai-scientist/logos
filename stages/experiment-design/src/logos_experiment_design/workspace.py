@@ -155,6 +155,7 @@ class Workspaces:
                     snapshot(),
                     run_id=ctx.run_id,
                     quantities=quantity_values(ctx),
+                    hypotheses=selected_hypotheses(ctx),
                 )
             except WorkflowError as exc:
                 raise StepError("VALIDATION_ERROR", str(exc)) from None

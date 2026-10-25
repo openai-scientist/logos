@@ -43,8 +43,11 @@ _FLAG_ORDER = (
     "near_unique",
     "possible_pii",
     "numeric_with_text_codes",
+    "possible_missing_code",
     "date",
 )
+_NINES = re.compile(r"^-?9+(\.0+)?$")
+_FENCE = 3.0
 
 
 @dataclass
@@ -183,10 +186,15 @@ def valid_mask(
 def _coded(column: pd.Series, text: pd.Series, codes: list[str]) -> pd.Series:
     """True where the cell holds one of the codes: as a number in a numeric column (SPSS and Stata
     give float columns: the code "99" is the cell 99.0), as text otherwise."""
+    numbers = [n for n in (_number(c) for c in codes) if n is not None]
     if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
-        numbers = [n for n in (_number(c) for c in codes) if n is not None]
         return column.isin(numbers)
-    return text.isin(codes).fillna(False)
+    coded = text.isin(codes).fillna(False)
+    if numbers:
+        # a text column spells one number several ways: the code "-99" is also the cell "-99.0"
+        parsed = pd.to_numeric(text, errors="coerce")
+        coded = coded | parsed.isin(numbers).fillna(False)
+    return coded
 
 
 def _number(code: str) -> float | None:
@@ -194,6 +202,29 @@ def _number(code: str) -> float | None:
         return float(code)
     except ValueError:
         return None
+
+
+def occurs(column: pd.Series, code: str) -> bool:
+    """True when some cell of the column holds the code, however the file spells the number."""
+    return bool(_coded(column, column.astype("string").str.strip(), [code]).any())
+
+
+def _possible_missing_code(numbers: pd.Series | None) -> bool:
+    """A column whose lowest or highest cell is a run of nines (``-99``, ``9999``) far outside
+    the other values. An age of 99 among ages 20 to 60 is not flagged; ``-99`` is."""
+    if numbers is None or len(numbers) < 4:
+        return False
+    for extreme in (numbers.min(), numbers.max()):
+        if not _NINES.match(number_text(float(extreme))):
+            continue
+        rest = numbers[numbers != extreme]
+        if rest.empty:
+            continue
+        q1, q3 = np.percentile(rest.to_numpy(), [25, 75])
+        spread = _FENCE * (q3 - q1)
+        if extreme < q1 - spread or extreme > q3 + spread:
+            return True
+    return False
 
 
 def settled_mask(column: pd.Series, v: Any, valid: pd.Series) -> pd.Series:
@@ -232,6 +263,22 @@ def _summary(cells: _Cells, n_rows: int, n_distinct: int | None) -> Summary:
         p75=_significant(float(q75)),
         max=_significant(float(numbers.max())),
     )
+
+
+def summarize(column: pd.Series, v: Variable, loaded: Loaded, settings: DatasetSettings) -> Summary:
+    """The variable's summary over the rows its card settles as valid, rounded as ``_summary``
+    does; it follows a change of the card's missing values."""
+    cells = _cells(column, v.name, loaded, settings)
+    settled = settled_mask(column, v, valid_mask(column, v.name, loaded, settings))
+    numbers = None if cells.numbers is None else cells.numbers[settled.reindex(cells.numbers.index)]
+    text = None if cells.text is None else cells.text[settled.reindex(cells.text.index)]
+    distinct = (
+        None
+        if cells.vtype == "date"
+        else int(sum(p.nunique() for p in (numbers, text) if p is not None))
+    )
+    chosen = _Cells(cells.vtype, int(settled.sum()), numbers=numbers, text=text)
+    return _summary(chosen, len(column), distinct)
 
 
 def _ranked(counts: pd.Series) -> pd.Series:
@@ -396,6 +443,8 @@ def _variable(
         flags.append("near_unique")
     if _pii(name, cells):
         flags.append("possible_pii")
+    if cells.vtype == "numeric" and _possible_missing_code(cells.numbers):
+        flags.append("possible_missing_code")
     flags = [f for f in _FLAG_ORDER if f in flags]
     summary = _summary(cells, n_rows, n_distinct)
     if "possible_pii" in flags:

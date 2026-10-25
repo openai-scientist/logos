@@ -4,8 +4,10 @@ from pydantic import ValidationError
 from logos_contract.artifacts import (
     DATASET_BRIEF,
     DATASET_DATA_CARD,
+    Chosen,
     DataCard,
     DatasetBrief,
+    Question,
 )
 
 SHA = "a" * 64
@@ -49,7 +51,7 @@ def _card(**extra) -> dict:
 
 def test_schema_ids():
     assert DATASET_DATA_CARD == "dataset.data_card/v1"
-    assert DATASET_BRIEF == "dataset.brief/v1"
+    assert DATASET_BRIEF == "dataset.brief/v2"
 
 
 def test_card_validates_and_keeps_extra_fields():
@@ -85,36 +87,53 @@ def test_scale_stored_as_text_needs_the_flag():
     assert DataCard.model_validate(card).variable("JobSat").measure == "scale"
 
 
-def _brief(**objective) -> dict:
+def _brief(**chosen) -> dict:
     return {
         "data_card_sha256": SHA,
-        "objective": {"text": "Does AI tool use relate to job satisfaction?", "source": "proposed"}
-        | objective,
+        "chosen": {
+            "question_id": "Q1",
+            "text": "Is daily AI use associated with higher JobSat?",
+            "source": "proposed",
+        }
+        | chosen,
         "questions": [
             {
                 "id": "Q1",
                 "text": "Is daily AI use associated with higher JobSat?",
-                "family": "association",
-                "outcome": ["JobSat"],
-                "predictors": ["AISelect"],
-                "covariates": ["WorkExp", "JobSat"],
+                "variables": ["JobSat", "AISelect", "WorkExp"],
             }
         ],
     }
 
 
-def test_brief_ties_the_objective_to_a_question():
-    brief = DatasetBrief.model_validate(_brief(question_id="Q1"))
+def test_brief_names_the_chosen_question():
+    brief = DatasetBrief.model_validate(_brief())
     assert brief.question.id == "Q1"
     assert brief.question.variables == ["JobSat", "AISelect", "WorkExp"]
-    assert DatasetBrief.model_validate(_brief()).question is None
+    assert "family" not in brief.question.model_dump()
+    assert DatasetBrief.model_validate(_brief() | {"chosen": None}).question is None
 
 
-def test_brief_rejects_an_unknown_question_and_a_short_objective():
+def test_brief_rejects_an_unknown_question_and_a_short_text():
     with pytest.raises(ValidationError, match="unknown question"):
         DatasetBrief.model_validate(_brief(question_id="Q9"))
     with pytest.raises(ValidationError):
         DatasetBrief.model_validate(_brief(text="too short"))
+    with pytest.raises(ValidationError):
+        DatasetBrief(
+            data_card_sha256=SHA,
+            questions=[],
+            chosen=Chosen(question_id="Q9", text="a chosen question text", source="proposed"),
+        )
+
+
+def test_question_needs_variables_and_ids_are_unique():
+    with pytest.raises(ValidationError):
+        Question(id="Q1", text="t", variables=[])
+    doubled = _brief()
+    doubled["questions"] *= 2
+    with pytest.raises(ValidationError, match="unique"):
+        DatasetBrief.model_validate(doubled)
 
 
 def test_concerns_name_poor_analysis_choices_but_not_unknown_names():

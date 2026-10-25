@@ -17,7 +17,10 @@ __all__ = [
     "HYPOTHESIS_HYPOTHESES",
     "EvidenceCard",
     "Quantity",
+    "Construct",
+    "Falsify",
     "Hypothesis",
+    "HypothesisVariables",
     "EvidenceArtifact",
     "HypothesesArtifact",
 ]
@@ -46,11 +49,52 @@ class Quantity(ContractModel):
         return self
 
 
+class HypothesisVariables(ContractModel):
+    """Variables of the data card a dataset-backed hypothesis is about."""
+
+    outcome: list[str]
+    exposure: list[str]
+    covariates: list[str] = Field(default_factory=list)
+
+
+class Falsify(ContractModel):
+    """What result would show the hypothesis wrong, as a zone of the effect."""
+
+    text: str
+    zone: list[float | None] = Field(min_length=2, max_length=2)  # a None end is open
+    unit: str
+    within: list[float] | None = Field(default=None, min_length=2, max_length=2)
+
+
+class Construct(ContractModel):
+    """A concept the hypothesis is about and how well a variable of the card measures it."""
+
+    concept: str = Field(min_length=1)
+    variable: str | None = None
+    fit: Literal["direct", "proxy", "unmeasured"]
+
+    @model_validator(mode="after")
+    def _unmeasured_iff_no_variable(self) -> "Construct":
+        if (self.fit == "unmeasured") != (self.variable is None):
+            raise ValueError("a construct is unmeasured exactly when it has no variable")
+        return self
+
+
 class Hypothesis(_Open):
     id: str = Field(min_length=1)  # stable across revisions: "H1", "H2", ...
     statement: str
+    prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
+    outcome: str = ""
+    exposure: str = ""
+    estimand: str = ""
+    equivalence_margin: float | None = None
+    variables: HypothesisVariables | None = None
+    falsify: Falsify
     evidence_refs: list[str] = Field(default_factory=list)  # EvidenceCard.card_id values
     quantities: list[Quantity] = Field(default_factory=list)
+    claim_type: Literal["association", "causal", "prediction"] = "association"
+    confounders: list[str] = Field(default_factory=list)  # variables of the card
+    constructs: list[Construct] = Field(default_factory=list)
 
 
 class HypothesesArtifact(_Open):

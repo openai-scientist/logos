@@ -6,7 +6,7 @@ import json
 import threading
 from collections import Counter
 
-from logos_contract import PauseReason, Phase, RunCreateRequest, RunResumeRequest
+from logos_contract import CONTRACT_VERSION, PauseReason, Phase, RunCreateRequest, RunResumeRequest
 
 from logos_engine import EngineSpec, Step, StepResult
 from logos_engine.context import PriorRun
@@ -145,7 +145,7 @@ def _request(stage_run_id: str, prior: str | None = None) -> RunCreateRequest:
     inputs = {"prior_engine_run_id": prior} if prior else {}
     return RunCreateRequest.model_validate(
         {
-            "contract_version": "4.0.0",
+            "contract_version": CONTRACT_VERSION,
             "platform_run_id": "p",
             "stage_run_id": stage_run_id,
             "stage_key": "x",

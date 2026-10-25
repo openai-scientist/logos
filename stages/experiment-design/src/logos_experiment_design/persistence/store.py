@@ -195,9 +195,12 @@ class RunStore:
         *,
         run_id: str | None = None,
         quantities: Sequence[str] = (),
+        hypotheses: Sequence[dict] = (),
     ) -> "RunStore":
         """``quantities`` are the values of the input hypotheses' typed quantities, kept as the
-        stage-1 output ``quantities.json`` so the numbers check reads them, not the prose."""
+        stage-1 output ``quantities.json`` so the numbers check reads them, not the prose.
+        ``hypotheses`` are the input hypotheses as plain dicts, kept as ``hypotheses.json`` for
+        the checks that compare the analysis with each hypothesis."""
         if not inputs or any(not Path(path).is_file() for path in inputs):
             raise WorkflowError("Supply at least one existing Markdown input file")
         # Read before creating a run, so an input failure cannot look like completed intake.
@@ -230,7 +233,8 @@ class RunStore:
         _json(path / "sources.json", {"sources": sources})
         store = cls(path)
         store.write(1, "quantities.json", json.dumps(list(quantities), ensure_ascii=False))
-        store.complete(1, [], ["hypothesis.md", "quantities.json"])
+        store.write(1, "hypotheses.json", json.dumps(list(hypotheses), ensure_ascii=False))
+        store.complete(1, [], ["hypothesis.md", "quantities.json", "hypotheses.json"])
         return store
 
     def subscribe(self, listener: Callable[[StoreChange], None]) -> None:
@@ -489,6 +493,12 @@ class RunStore:
         if not self.valid(1) or not self._artifact(1, "quantities.json").is_file():
             return []
         return [str(v) for v in json.loads(self.read(1, "quantities.json"))]
+
+    def hypotheses(self) -> list[dict]:
+        """The input hypotheses (none for a run created without them)."""
+        if not self.valid(1) or not self._artifact(1, "hypotheses.json").is_file():
+            return []
+        return json.loads(self.read(1, "hypotheses.json"))
 
     def sources(self) -> dict[str, str]:
         if not self.valid(1):

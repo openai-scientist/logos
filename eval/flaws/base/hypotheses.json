@@ -17,6 +17,15 @@
       ],
       "exposure": "Retrieve the same SciFact documents and queries with Pyserini Lucene BM25 rather than the BEIR reference Contriever dense system.",
       "falsification_criteria": "The claim is falsified if the paired 95% confidence interval for the nDCG@10 difference lies wholly at or below zero; an interval crossing zero is inconclusive.",
+      "falsify": {
+        "text": "The claim is falsified if the paired 95% confidence interval for the nDCG@10 difference lies wholly at or below zero; an interval crossing zero is inconclusive.",
+        "unit": "Per-query nDCG@10 score against official SciFact qrels, in nDCG units.",
+        "within": null,
+        "zone": [
+          null,
+          0
+        ]
+      },
       "from": [
         "innovator-1",
         "pragmatist-1",
@@ -65,6 +74,15 @@
       ],
       "exposure": "Retrieve the same NFCorpus documents and queries with Pyserini Lucene BM25 rather than the BEIR reference Contriever dense system.",
       "falsification_criteria": "The claim is falsified if the paired 95% confidence interval for the nDCG@10 difference lies wholly at or below zero; an interval crossing zero is inconclusive.",
+      "falsify": {
+        "text": "The claim is falsified if the paired 95% confidence interval for the nDCG@10 difference lies wholly at or below zero; an interval crossing zero is inconclusive.",
+        "unit": "Per-query nDCG@10 score against official NFCorpus qrels, in nDCG units.",
+        "within": null,
+        "zone": [
+          null,
+          0
+        ]
+      },
       "from": [
         "innovator-2",
         "pragmatist-2",
@@ -113,6 +131,15 @@
       ],
       "exposure": "Retrieve the same TREC-COVID documents and queries with Pyserini Lucene BM25 rather than the BEIR reference Contriever dense system.",
       "falsification_criteria": "The claim is falsified if the paired 95% confidence interval for the Recall@100 difference lies wholly at or below zero; an interval crossing zero is inconclusive.",
+      "falsify": {
+        "text": "The claim is falsified if the paired 95% confidence interval for the Recall@100 difference lies wholly at or below zero; an interval crossing zero is inconclusive.",
+        "unit": "Per-query Recall@100 against official TREC-COVID qrels, in recall units.",
+        "within": null,
+        "zone": [
+          null,
+          0
+        ]
+      },
       "from": [
         "innovator-3",
         "pragmatist-3",
@@ -154,6 +181,15 @@
       ],
       "exposure": "Retrieve the same TREC-COVID documents and queries with Pyserini Lucene BM25 rather than the BEIR reference Contriever dense system.",
       "falsification_criteria": "The claim is falsified if the paired 95% confidence interval for the nDCG@10 difference lies wholly at or below zero; an interval crossing zero is inconclusive.",
+      "falsify": {
+        "text": "The claim is falsified if the paired 95% confidence interval for the nDCG@10 difference lies wholly at or below zero; an interval crossing zero is inconclusive.",
+        "unit": "Per-query nDCG@10 score against official TREC-COVID qrels, in nDCG units.",
+        "within": null,
+        "zone": [
+          null,
+          0
+        ]
+      },
       "from": [
         "innovator-4",
         "pragmatist-4",
@@ -201,6 +237,15 @@
       ],
       "exposure": "Build each task corpus index with Pyserini Lucene BM25 rather than the BEIR reference Contriever dense system.",
       "falsification_criteria": "The claim is falsified if the paired 95% confidence interval for the equal-weight mean memory difference lies wholly at or above zero; an interval crossing zero is inconclusive.",
+      "falsify": {
+        "text": "The claim is falsified if the paired 95% confidence interval for the equal-weight mean memory difference lies wholly at or above zero; an interval crossing zero is inconclusive.",
+        "unit": "Peak resident memory during indexing, in MiB, measured separately for each corpus.",
+        "within": null,
+        "zone": [
+          0,
+          null
+        ]
+      },
       "from": [
         "innovator-5",
         "pragmatist-5",
@@ -563,7 +608,7 @@
     "reviewer_model": "cx/gpt-5.6-sol-review",
     "round": 3
   },
-  "schema": "hypothesis.hypotheses/v1",
+  "schema": "hypothesis.hypotheses/v2",
   "schema_version": 1,
   "topic": "Under a common zero-shot evaluation protocol on the public BEIR SciFact, NFCorpus, and TREC-COVID tasks, how do a reproducible sparse retriever and a reproducible dense retriever compare in retrieval effectiveness and resource cost?"
 }

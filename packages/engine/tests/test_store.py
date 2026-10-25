@@ -1,6 +1,6 @@
 import json
 
-from logos_contract import RunCreateRequest
+from logos_contract import CONTRACT_VERSION, RunCreateRequest
 
 from logos_engine.host import DirectoryLogStore
 from logos_engine.store import RunRecord, RunStore, StepManifest, sha256
@@ -12,7 +12,7 @@ STEPS = ["a", "b"]
 def _store(tmp_path):
     request = RunCreateRequest.model_validate(
         {
-            "contract_version": "4.0.0",
+            "contract_version": CONTRACT_VERSION,
             "platform_run_id": "p",
             "stage_run_id": "s",
             "stage_key": "x",

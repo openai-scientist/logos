@@ -1,0 +1,93 @@
+"""Typed body of the experiment index that experiment design publishes beside its plan.
+
+Every model forbids extra fields and non-finite numbers, because the indexer's structured call
+uses these models as a strict schema.
+"""
+
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from logos_contract.base import EXPERIMENT_DESIGN_EXPERIMENT_INDEX
+
+__all__ = [
+    "EXPERIMENT_DESIGN_EXPERIMENT_INDEX",
+    "AnalysisFamily",
+    "ExperimentIndex",
+    "Fallback",
+    "IndexedExperiment",
+    "Transform",
+]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
+
+
+class AnalysisFamily(StrEnum):
+    mean_difference = "mean_difference"
+    rank_difference = "rank_difference"
+    anova = "anova"
+    kruskal = "kruskal"
+    linear_regression = "linear_regression"
+    logistic_regression = "logistic_regression"
+    ordinal_regression = "ordinal_regression"
+    multinomial_regression = "multinomial_regression"
+    chi_square = "chi_square"
+    fisher_exact = "fisher_exact"
+    two_proportion = "two_proportion"
+    mcnemar = "mcnemar"
+    pearson = "pearson"
+    spearman = "spearman"
+
+
+class Transform(_Strict):
+    """A change to variables made before the analysis."""
+
+    kind: Literal["reverse", "collapse", "binarize", "scale_sum", "scale_mean", "log", "zscore"]
+    variables: list[str] = Field(min_length=1)
+    levels: list[str] = Field(default_factory=list)  # collapse and binarize
+    into: str | None = None  # name of the derived variable
+
+
+class Fallback(_Strict):
+    """The family to use instead when the primary one cannot run."""
+
+    when: Literal["not_converged", "expected_cell_below_5", "separation"]
+    use: AnalysisFamily
+
+
+class IndexedExperiment(_Strict):
+    experiment_id: str
+    type: Literal["base", "comparative_benchmark", "controlled_experiment", "ablation", "analysis"]
+    hypothesis_ids: list[str] = Field(min_length=1)
+    datasets: list[str]
+    baselines: list[str]
+    metrics: list[str]
+    controls: list[str]
+    seeds: int | None = None
+    compute_budget: str | None = None
+    # Data role "analysis": the variables of the data card an analysis uses, and its plan.
+    outcome: list[str] = Field(default_factory=list)
+    exposure: list[str] = Field(default_factory=list)
+    covariates: list[str] = Field(default_factory=list)
+    rows: Literal["confirmation", "exploration", "all"] | None = None
+    plan_section: str
+    role: Literal["primary", "secondary", "exploratory"] | None = None
+    family: AnalysisFamily | None = None
+    alpha: float = Field(default=0.05, gt=0, lt=1)
+    # The smallest effect worth acting on, on the metric's scale, and where the plan got it.
+    sesoi: float | None = Field(default=None, gt=0)
+    sesoi_source: str | None = None
+    missing_data: Literal["complete_case"] = "complete_case"
+    transforms: list[Transform] = Field(default_factory=list)
+    fallbacks: list[Fallback] = Field(default_factory=list, max_length=3)
+
+
+class ExperimentIndex(_Strict):
+    schema_id: Literal["experiment_design.experiment_index/v2"] = Field(
+        EXPERIMENT_DESIGN_EXPERIMENT_INDEX, alias="schema"
+    )
+    plan_sha256: str
+    experiments: list[IndexedExperiment] = Field(min_length=1)

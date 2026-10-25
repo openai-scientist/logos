@@ -32,7 +32,7 @@ async def send(client, stage, events, **kwargs):
 
 async def upload(client, stage, content=b"{}", version=1, sha=None):
     meta = ArtifactMeta(
-        schema="hypothesis.hypotheses/v1",
+        schema="hypothesis.hypotheses/v2",
         version=version,
         primary=True,
         filename="result.json",

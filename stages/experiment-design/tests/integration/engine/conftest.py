@@ -66,8 +66,12 @@ def hypotheses_document(count=2) -> bytes:
                 {
                     "id": f"H{n}",
                     "statement": f"Statement {n}",
-                    "falsification_criteria": f"Falsified when outcome {n} fails",
-                    "predictions": [f"P{n}a", f"P{n}b"],
+                    "prediction": "> 0",
+                    "falsify": {
+                        "text": f"Falsified when outcome {n} fails",
+                        "zone": [None, 0],
+                        "unit": "points",
+                    },
                 }
                 for n in range(1, count + 1)
             ]

@@ -1,7 +1,9 @@
-"""The dataset inputs of a run: the brief and the data card of pipeline ``dataset_first``.
+"""The dataset inputs of a run: the data card, and the brief when the dataset stage wrote one.
 
 Both are inputs of the engine, never required: a run without them is the literature-only flow.
-With them, the topic comes from the brief and every hypothesis names variables of the card.
+With a card, every hypothesis names variables of the card. The brief is optional: it adds the
+chosen question, whose variables then focus the block and the literature screen. The topic is
+always the problem of the research case.
 """
 
 from __future__ import annotations
@@ -31,7 +33,8 @@ UNUSABLE_KINDS = ("identifier", "free_text")
 @dataclass(frozen=True)
 class DatasetContext:
     card: DataCard
-    brief: DatasetBrief
+    #: None when the dataset stage wrote no brief (the case problem alone sets the aim).
+    brief: DatasetBrief | None
     #: Names of the variables a hypothesis may use.
     allowed: frozenset[str]
     #: The text shown to the model.
@@ -66,38 +69,25 @@ def _variable_line(card: DataCard, name: str) -> str:
     )
 
 
-def _objective_line(brief: DatasetBrief, case: ResearchCase | None) -> str:
-    """The brief's objective; labelled when the case problem says something else (an amended or
-    refined case), so the prompt never shows two aims as equals."""
-    text = brief.objective.text
-    if case is None or case.problem is None or case.problem.text.strip() == text.strip():
-        return f"Objective: {text}"
-    return f"Objective at the dataset stage (superseded by research case v{case.version}): {text}"
-
-
-def _head(card: DataCard, brief: DatasetBrief, case: ResearchCase | None = None) -> list[str]:
+def _head(
+    card: DataCard, brief: DatasetBrief | None, case: ResearchCase | None = None
+) -> list[str]:
     unit = f"; unit of observation: {card.unit_of_observation}" if card.unit_of_observation else ""
-    lines = [
-        f"Dataset: {card.title} ({card.n_rows} rows{unit})",
-        _objective_line(brief, case),
-    ]
+    lines = [f"Dataset: {card.title} ({card.n_rows} rows{unit})"]
+    if case is not None and case.problem is not None:
+        lines.append(f"Objective: {case.problem.text.strip()}")
     if (s := card.split) is not None:
         lines.append(
             f"Split ({s.method}, seed {s.seed}): {s.n_exploration} exploration rows (fraction "
             f"{s.exploration_fraction}) and {s.n_confirmation} confirmation rows; exploration "
             "rows only before the plan is locked"
         )
-    q = brief.question
+    q = brief.question if brief is not None else None
     if q is not None:
         lines.append(f"Chosen question {q.id}: {q.text}")
-        lines.append(f"  outcome: {', '.join(q.outcome)}")
-        lines.append(f"  predictors: {', '.join(q.predictors)}")
-        if q.covariates:
-            lines.append(f"  covariates: {', '.join(q.covariates)}")
+        lines.append(f"  variables: {', '.join(q.variables)}")
         if q.n_complete is not None:
             lines.append(f"  rows complete on all of them: {q.n_complete}")
-    if brief.objective.unmeasured:
-        lines.append(f"Not measured in the dataset: {'; '.join(brief.objective.unmeasured)}")
     if card.decisions:  # what the researcher (or, in auto mode, the agent) settled about the data
         lines.append("Decisions:")
         lines.extend(f"  {d.question} -> {d.label} ({d.by})" for d in card.decisions)
@@ -115,21 +105,19 @@ def _short(text: str) -> str:
     return text[:MAX_LABEL].rsplit(" ", 1)[0] + " …"
 
 
-def _question_variables(card: DataCard, brief: DatasetBrief) -> list[tuple[str, list[Any]]]:
-    q = brief.question
-    if q is None:
-        return []
-    roles = (("outcome", q.outcome), ("predictors", q.predictors), ("covariates", q.covariates))
-    return [(role, [card.variable(n) or n for n in names]) for role, names in roles if names]
+def _question_variables(card: DataCard, brief: DatasetBrief | None) -> list[Any]:
+    """The chosen question's variables: card entries, or the bare name when the card has none."""
+    q = brief.question if brief is not None else None
+    return [card.variable(n) or n for n in q.variables] if q is not None else []
 
 
-def scope_terms(card: DataCard, brief: DatasetBrief) -> str:
+def scope_terms(card: DataCard, brief: DatasetBrief | None) -> str:
     """The survey's title and the question's concepts: the words a paper on topic shares."""
     words = [card.title]
-    for _, variables in _question_variables(card, brief):
-        words.extend(
-            v if isinstance(v, str) else (v.concept or v.label or v.name) for v in variables
-        )
+    words.extend(
+        v if isinstance(v, str) else (v.concept or v.label or v.name)
+        for v in _question_variables(card, brief)
+    )
     return " ".join(words)
 
 
@@ -142,20 +130,21 @@ def _construct(v) -> str:
     return v.concept or label or v.name
 
 
-def screen_scope(card: DataCard, brief: DatasetBrief) -> str:
+def screen_scope(card: DataCard, brief: DatasetBrief | None) -> str:
     """What the literature screen judges a dataset run against: the survey, its unit and the
     constructs of the chosen question, in words (concepts, not column names)."""
     unit = f"; unit of observation: {card.unit_of_observation}" if card.unit_of_observation else ""
     lines = [f"Dataset: {card.title}{unit}"]
-    for role, variables in _question_variables(card, brief):
+    variables = _question_variables(card, brief)
+    if variables:
         words = [v if isinstance(v, str) else _construct(v) for v in variables]
-        lines.append(f"  {role}: {'; '.join(words)}")
+        lines.append(f"  variables: {'; '.join(words)}")
     return "\n".join(lines)
 
 
 def build_block(
     card: DataCard,
-    brief: DatasetBrief,
+    brief: DatasetBrief | None,
     allowed: list[str],
     max_chars: int,
     case: ResearchCase | None = None,
@@ -163,7 +152,7 @@ def build_block(
     """The head, then one line per allowed variable. Over ``max_chars``, variables outside the
     chosen question go first, the last one first, and a final line counts them."""
     head = _head(card, brief, case)
-    q = brief.question
+    q = brief.question if brief is not None else None
     keep = set(q.variables) if q is not None else set()
     shown = list(allowed)
 
@@ -184,21 +173,27 @@ def build_block(
 
 
 def read_dataset(ctx: RunContext, case: ResearchCase | None = None) -> DatasetContext | None:
-    """The brief and the card of this run, checked; ``None`` when the run has neither."""
+    """The card of this run, and its brief when there is one, checked; ``None`` when the run has
+    neither. A brief without a card is refused."""
     brief_file, card_file = ctx.input(DATASET_BRIEF), ctx.input(DATASET_DATA_CARD)
     if brief_file is None and card_file is None:
         return None
-    if brief_file is None or card_file is None:
-        raise StepError(
-            INVALID_PARAMS, "a dataset run needs both the brief and the data card as inputs"
-        )
+    if card_file is None:
+        raise StepError(INVALID_PARAMS, "a dataset run needs the data card as an input")
     card_bytes = card_file.path.read_bytes()
     try:
-        brief = DatasetBrief.model_validate(json.loads(brief_file.path.read_bytes()))
+        brief = (
+            DatasetBrief.model_validate(json.loads(brief_file.path.read_bytes()))
+            if brief_file is not None
+            else None
+        )
         card = DataCard.model_validate(json.loads(card_bytes))
     except ValueError as exc:  # JSON errors and pydantic's ValidationError
         raise StepError(INVALID_PARAMS, f"the dataset inputs are not valid: {exc}") from exc
-    if brief.data_card_sha256.lower() != hashlib.sha256(card_bytes).hexdigest():
+    if (
+        brief is not None
+        and brief.data_card_sha256.lower() != hashlib.sha256(card_bytes).hexdigest()
+    ):
         raise StepError(
             INVALID_PARAMS, "the brief was written for another data card (checksums differ)"
         )

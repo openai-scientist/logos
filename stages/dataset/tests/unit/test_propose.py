@@ -31,9 +31,7 @@ def question(qid="Q1", **fields):
     base = {
         "id": qid,
         "text": "Does job satisfaction differ by remote work?",
-        "family": "difference",
-        "outcome": ["JobSat"],
-        "predictors": ["RemoteWork"],
+        "variables": ["JobSat", "RemoteWork"],
         "rationale": "It shows whether remote work goes with satisfaction.",
     }
     return {**base, **fields}
@@ -41,9 +39,11 @@ def question(qid="Q1", **fields):
 
 def test_unknown_variable_is_repaired_then_dropped(card, settings):
     llm = ScriptedLLM(
-        propose=lambda c: {"questions": [question("Q1"), question("Q2", predictors=["Salary"])]}
+        propose=lambda c: {
+            "questions": [question("Q1"), question("Q2", variables=["JobSat", "Salary"])]
+        }
     )
-    accepted, _, log = ask(card, settings, llm)
+    accepted, log = ask(card, settings, llm)
     assert [q["id"] for q in accepted] == ["Q1"]
     assert [c.repair for c in llm.calls] == [False, True]
     assert "Salary" in llm.calls[1].messages[-1]["content"] and log["repairs"]
@@ -52,21 +52,24 @@ def test_unknown_variable_is_repaired_then_dropped(card, settings):
 def test_a_repair_can_fix_a_question(card, settings):
     def reply(call: Call):
         fixed = question("Q2")
-        return {"questions": [question("Q1"), fixed if call.repair else question("Q2", outcome=[])]}
+        return {
+            "questions": [question("Q1"), fixed if call.repair else question("Q2", variables=[])]
+        }
 
-    accepted, _, _ = ask(card, settings, ScriptedLLM(propose=reply))
+    accepted, _ = ask(card, settings, ScriptedLLM(propose=reply))
     assert [q["id"] for q in accepted] == ["Q1", "Q2"]
 
 
-def test_outcome_equal_to_predictor_is_rejected(card, settings):
-    llm = ScriptedLLM(propose=lambda c: {"questions": [question(predictors=["JobSat"])]})
-    accepted, _, _ = ask(card, settings, llm)
-    assert accepted == [] and len(llm.calls) == 2
+def test_the_model_is_asked_for_no_roles():
+    item = propose.QUESTIONS_SCHEMA["properties"]["questions"]["items"]
+    assert set(item["properties"]) == {"id", "text", "variables", "rationale", "matches_objective"}
+    assert item["required"] == ["id", "text", "variables"]
+    assert set(propose.QUESTIONS_SCHEMA["properties"]) == {"questions"}
 
 
 @pytest.mark.parametrize(
     "bad",
-    [{"family": "causal"}, {"text": "short"}, {"id": ""}, {"outcome": "JobSat"}],
+    [{"text": "short"}, {"id": ""}, {"variables": "JobSat"}, {"variables": []}],
 )
 def test_shape_breaks_are_rejected(card, settings, bad):
     llm = ScriptedLLM(propose=lambda c: {"questions": [question(**bad)]})
@@ -75,7 +78,7 @@ def test_shape_breaks_are_rejected(card, settings, bad):
 
 def test_duplicate_ids_are_rejected(card, settings):
     llm = ScriptedLLM(propose=lambda c: {"questions": [question("Q1"), question("Q1")]})
-    accepted, _, _ = ask(card, settings, llm)
+    accepted, _ = ask(card, settings, llm)
     assert len(accepted) == 1
 
 
@@ -98,7 +101,7 @@ def test_the_most_questions_still_fit_the_question_gate(card, settings):
     with pytest.raises(ValidationError):
         DatasetSettings(max_questions=4)
     llm = ScriptedLLM(propose=lambda c: {"questions": [question(f"Q{i}") for i in range(1, 7)]})
-    accepted, _, _ = ask(card, settings, llm)
+    accepted, _ = ask(card, settings, llm)
     ctx = SimpleNamespace(read_json=lambda *_: {"questions": accepted}, passes_left=lambda _: 1)
     prompt, options = gates.question_payload(ctx)
     Gate(
@@ -112,38 +115,21 @@ def test_the_most_questions_still_fit_the_question_gate(card, settings):
     )
 
 
-def test_a_free_text_outcome_is_kept_with_a_concern(card):
-    q = Question.model_validate(question(outcome=["Comment"], family="association"))
+def test_a_free_text_variable_is_kept_with_a_concern(card):
+    q = Question.model_validate(question(variables=["JobSat", "Comment"]))
     assert propose.check_question(card, q.model_dump(), set()) == []
     assert any("free text" in c for c in propose.concerns(card, q))
 
 
-def test_multi_response_outcome_and_wrong_family_fit_are_concerns(card):
-    q = Question.model_validate(
-        question(outcome=["LanguageHaveWorkedWith"], predictors=["YearsCode"])
-    )
-    found = propose.concerns(card, q)
-    assert any("multi-response" in c for c in found)
-    assert any("nominal" in c for c in found)  # a difference outcome must be scale or ordinal
-    assert any("YearsCode" in c and "levels" in c for c in found)  # a scale predictor has no groups
-
-
-def test_a_clean_difference_question_has_no_concern(card):
+def test_a_clean_question_has_no_concern(card):
     assert propose.concerns(card, Question.model_validate(question())) == []
-
-
-def test_unmeasured_comes_back_only_from_the_model(card, settings):
-    _, unmeasured, _ = ask(
-        card, settings, ScriptedLLM(), objective="Does salary change satisfaction?"
-    )
-    assert unmeasured == ["salary"]
 
 
 def test_a_repair_after_a_reply_that_is_not_json_is_used(card, settings):
     def reply(call: Call):
         return {"questions": [question("Q1"), question("Q2")]} if call.repair else "not json"
 
-    accepted, _, _ = ask(card, settings, ScriptedLLM(propose=reply))
+    accepted, _ = ask(card, settings, ScriptedLLM(propose=reply))
     assert [q["id"] for q in accepted] == ["Q1", "Q2"]
 
 
@@ -152,7 +138,7 @@ def test_a_question_without_id_is_repaired_under_any_id(card, settings):
         fixed = question("Q2")
         return {"questions": [question("Q1"), fixed if call.repair else {**fixed, "id": None}]}
 
-    accepted, _, _ = ask(card, settings, ScriptedLLM(propose=reply))
+    accepted, _ = ask(card, settings, ScriptedLLM(propose=reply))
     assert [q["id"] for q in accepted] == ["Q1", "Q2"]
 
 
@@ -177,9 +163,9 @@ def test_variable_names_in_question_text_become_concepts(card, settings):
     llm = ScriptedLLM(
         propose=lambda c: {"questions": [question(text="Does JobSat differ by RemoteWork?")]}
     )
-    accepted, _, _ = ask(card, settings, llm)
+    accepted, _ = ask(card, settings, llm)
     assert accepted[0]["text"] == "Does job satisfaction differ by remote work arrangement?"
-    assert accepted[0]["outcome"] == ["JobSat"] and accepted[0]["predictors"] == ["RemoteWork"]
+    assert accepted[0]["variables"] == ["JobSat", "RemoteWork"]
     assert "never their names" in llm.calls[0].messages[0]["content"]
 
 
@@ -242,9 +228,9 @@ def test_settled_mask_matches_a_missing_code_in_a_float_column():
 class _RunContext(Host):
     """The parts of the step context that ``propose.run`` reads."""
 
-    def __init__(self, card, settings, llm, loaded, objective):
+    def __init__(self, card, settings, llm, loaded, objective, kind="explore_dataset"):
         super().__init__(llm, settings)
-        self.params = case_params(objective)
+        self.params = case_params(objective, kind=kind)
         self.attempt = 1
         self.request = SimpleNamespace(inputs=SimpleNamespace(feedback=[]))
         self._files = {
@@ -271,6 +257,22 @@ def _run(so_csv, settings, objective):
     return propose.run(ctx).outputs[propose.QUESTIONS]
 
 
+@pytest.mark.parametrize("kind", ["test", "compare", "explain"])
+def test_a_run_that_is_not_exploring_proposes_nothing_and_calls_no_model(so_csv, settings, kind):
+    loaded = read_dataset(so_csv, "so.csv")
+    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    card = DataCard.model_validate(json.loads(built.model_dump_json()))
+    llm = ScriptedLLM()
+    ctx = _RunContext(card, settings, llm, loaded, "Does salary change satisfaction?", kind=kind)
+    assert propose.run(ctx).outputs == {} and llm.calls == []
+
+
+def test_every_proposed_question_is_in_card_variables_with_a_code_counted_n(so_csv, settings):
+    doc = _run(so_csv, settings, None)
+    assert all(set(q) >= {"id", "text", "variables", "n_complete"} for q in doc["questions"])
+    assert all("family" not in q and "outcome" not in q for q in doc["questions"])
+
+
 def test_no_objective_means_no_match_even_when_the_model_says_so(so_csv, settings):
     # The fake model answers matches_objective: true for Q2 whatever the run asked.
     doc = _run(so_csv, settings, None)
@@ -285,7 +287,9 @@ def test_with_an_objective_the_match_is_kept(so_csv, settings):
 
 def test_a_rerun_replays_the_call_with_the_same_questions_and_log(card, settings, tmp_path):
     llm = ScriptedLLM(
-        propose=lambda c: {"questions": [question("Q1"), question("Q2", predictors=["Salary"])]}
+        propose=lambda c: {
+            "questions": [question("Q1"), question("Q2", variables=["JobSat", "Salary"])]
+        }
     )
     logs = DirectoryLogStore(tmp_path)
     first = propose.ask_questions(
@@ -296,31 +300,29 @@ def test_a_rerun_replays_the_call_with_the_same_questions_and_log(card, settings
         host(llm, settings, logs), card, ResearchCase.from_params(case_params(), settled=False), ""
     )
     assert len(llm.calls) == 2 and again == first
-    assert [q["id"] for q in again[0]] == ["Q1"] and again[2]["repairs"]
+    assert [q["id"] for q in again[0]] == ["Q1"] and again[1]["repairs"]
 
 
 def first_try_then(repair):
     """Q1 is valid on the first try and Q2 is not; ``repair`` answers the repair."""
 
     def reply(call: Call):
-        bad = question("Q2", predictors=["Salary"])
+        bad = question("Q2", variables=["JobSat", "Salary"])
         return repair if call.repair else {"questions": [question("Q1"), bad]}
 
     return reply
 
 
 def test_a_repair_with_only_broken_questions_keeps_the_first_tries_valid_ones(card, settings):
-    broken = {"questions": [question("Q2", predictors=["Salary"])]}
-    accepted, _, log = ask(card, settings, ScriptedLLM(propose=first_try_then(broken)))
+    broken = {"questions": [question("Q2", variables=["JobSat", "Salary"])]}
+    accepted, log = ask(card, settings, ScriptedLLM(propose=first_try_then(broken)))
     assert [q["id"] for q in accepted] == ["Q1"] and log["repairs"]
 
 
 def test_a_repair_that_renumbers_a_question_does_not_repeat_it(card, settings):
     # Q1 of the first try comes back as Q2, with other spacing and case.
     again = question("Q2", text="  does JOB satisfaction differ  by remote work? ")
-    accepted, _, _ = ask(
-        card, settings, ScriptedLLM(propose=first_try_then({"questions": [again]}))
-    )
+    accepted, _ = ask(card, settings, ScriptedLLM(propose=first_try_then({"questions": [again]})))
     assert [q["id"] for q in accepted] == ["Q2"]
 
 
@@ -328,20 +330,16 @@ def test_a_repair_that_reuses_an_id_for_another_question_keeps_both(card, settin
     other = question(
         "Q1",
         text="Does experience rise with years of coding?",
-        outcome=["JobSat"],
-        predictors=["YearsCode"],
-        family="association",
+        variables=["JobSat", "YearsCode"],
     )
-    accepted, _, _ = ask(
-        card, settings, ScriptedLLM(propose=first_try_then({"questions": [other]}))
-    )
+    accepted, _ = ask(card, settings, ScriptedLLM(propose=first_try_then({"questions": [other]})))
     assert [q["id"] for q in accepted] == ["Q1", "Q2"]
     assert [q["text"] for q in accepted] == [other["text"], question()["text"]]
 
 
 def test_a_provider_error_on_the_repair_keeps_the_first_tries_valid_questions(card, settings):
     llm = ScriptedLLM(propose=first_try_then(RuntimeError("boom")))
-    accepted, _, log = ask(card, settings, llm)
+    accepted, log = ask(card, settings, llm)
     assert [q["id"] for q in accepted] == ["Q1"] and log["errors"]
 
 

@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.0.0:hypothesis.literature.batch",
+  "$id": "urn:research-contract:hypothesis.literature.batch",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "description": "What one source returned for one planned query.",

@@ -1,4 +1,4 @@
-"""brief: the objective text typed at the gate."""
+"""brief: the chosen question, and no brief when the run does not explore."""
 
 import json
 
@@ -15,10 +15,7 @@ from tests.fakes import case_params
 QUESTION = {
     "id": "Q1",
     "text": "Does job satisfaction differ by remote work?",
-    "family": "difference",
-    "outcome": ["JobSat"],
-    "predictors": ["RemoteWork"],
-    "covariates": [],
+    "variables": ["JobSat", "RemoteWork"],
     "n_complete": 100,
 }
 
@@ -26,11 +23,11 @@ QUESTION = {
 class Ctx:
     """The files of earlier steps, in memory."""
 
-    def __init__(self, card, typed, objective=None):
-        self.params = case_params(objective, domains=("software engineering",))
+    def __init__(self, card, typed, objective=None, kind="explore_dataset"):
+        self.params = case_params(objective, kind=kind, domains=("software engineering",))
         self.files = {
             (describe.STEP, describe.CARD): json.loads(card.model_dump_json()),
-            (propose.STEP, propose.QUESTIONS): {"questions": [QUESTION], "unmeasured": []},
+            (propose.STEP, propose.QUESTIONS): {"questions": [QUESTION]},
             (propose.STEP, propose.CHOICE): {"question_id": "Q1", "text": typed},
         }
 
@@ -54,31 +51,38 @@ def run(card, typed, objective=None):
     return doc, DataCard.model_validate_json(result.outputs[describe.CARD])
 
 
-def test_short_typed_text_is_ignored_and_the_researcher_objective_stays(card):
-    doc, _ = run(card, "ok", objective="Understand why satisfaction varies")
-    assert doc.objective.text == "Understand why satisfaction varies"
-    assert doc.objective.source == "researcher"
+def test_the_chosen_question_is_recorded_as_proposed(card):
+    doc, _ = run(card, "")
+    assert doc.chosen.question_id == "Q1" and doc.chosen.source == "proposed"
+    assert doc.chosen.text == QUESTION["text"] and doc.question.variables == [
+        "JobSat",
+        "RemoteWork",
+    ]
 
 
-def test_short_typed_text_without_an_objective_gives_the_question_text(card):
-    doc, _ = run(card, "short", objective=None)
-    assert doc.objective.text == QUESTION["text"] and doc.objective.source == "proposed"
+def test_the_researcher_objective_does_not_replace_the_chosen_text(card):
+    doc, _ = run(card, "", objective="Understand why satisfaction varies")
+    assert doc.chosen.text == QUESTION["text"] and doc.chosen.source == "proposed"
 
 
-def test_typed_text_of_enough_length_refines_the_objective(card):
-    doc, _ = run(
-        card, "  Compare satisfaction across work modes  ", objective="Something else long"
-    )
-    assert doc.objective.text == "Compare satisfaction across work modes"
-    assert doc.objective.source == "researcher_refined"
+def test_short_typed_text_is_ignored(card):
+    doc, _ = run(card, "ok")
+    assert doc.chosen.text == QUESTION["text"] and doc.chosen.source == "proposed"
+
+
+def test_typed_text_of_enough_length_is_researcher_refined(card):
+    doc, _ = run(card, "  Compare satisfaction across work modes  ")
+    assert doc.chosen.text == "Compare satisfaction across work modes"
+    assert doc.chosen.source == "researcher_refined"
+    assert doc.chosen.question_id == "Q1"
 
 
 def test_long_typed_text_is_cut_on_a_word_boundary_with_a_gap(card):
     typed = "alpha " * 500  # 3000 characters
     doc, out = run(card, typed)
-    assert len(doc.objective.text) <= brief.MAX_OBJECTIVE
-    assert doc.objective.text.endswith("alpha") and not doc.objective.text.endswith(" ")
-    assert any("objective typed at the gate" in g and "2999" in g for g in out.gaps)
+    assert len(doc.chosen.text) <= brief.MAX_OBJECTIVE
+    assert doc.chosen.text.endswith("alpha") and not doc.chosen.text.endswith(" ")
+    assert any("typed at the gate" in g and "2999" in g for g in out.gaps)
 
 
 def test_cut_does_not_split_a_word():
@@ -92,11 +96,26 @@ def test_text_at_the_limit_is_kept_whole():
     assert brief.clean_typed("a" * (brief.MIN_OBJECTIVE - 1)) == ("", None)
 
 
-def test_a_researcher_problem_becomes_the_objective_and_the_case_domains_are_kept(card):
-    doc, _ = run(card, "", objective="Understand why satisfaction varies")
-    assert doc.objective.source == "researcher"
-    assert doc.objective.text == "Understand why satisfaction varies"
+def test_the_case_domains_are_kept(card):
+    doc, _ = run(card, "")
     assert doc.domains == ["software engineering"]
+
+
+def test_the_markdown_lists_questions_with_variables_and_no_role_lines(card):
+    result = brief.run(Ctx(card, ""))
+    text = result.outputs[brief.BRIEF_MD]
+    assert "## Chosen question Q1" in text and "- JobSat" in text and "- RemoteWork" in text
+    assert "Outcome" not in text and "Predictors" not in text and "Objective" not in text
+
+
+@pytest.mark.parametrize("kind", ["test", "compare", "explain"])
+def test_a_run_that_is_not_exploring_republishes_the_card_and_writes_no_brief(card, kind):
+    ctx = Ctx(card, "", objective="Does salary change satisfaction?", kind=kind)
+    del ctx.files[(propose.STEP, propose.QUESTIONS)]
+    del ctx.files[(propose.STEP, propose.CHOICE)]
+    result = brief.run(ctx)
+    assert set(result.outputs) == {describe.CARD, describe.CARD_MD}
+    DataCard.model_validate_json(result.outputs[describe.CARD])
 
 
 def test_a_missing_case_fails_the_brief(card):

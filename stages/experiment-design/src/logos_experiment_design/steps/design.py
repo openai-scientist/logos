@@ -50,8 +50,7 @@ def _body(run: Run) -> StepResult:
                 break
             assume(run, [designed])
         document = resource_notes(store, designed.markdown)
-        store.write(3, "draft_plan.md", document)
-        index_plan(run, 3, document)
+        store.write(3, "draft_plan.md", index_plan(run, 3, document))
         store.complete(
             3,
             [(1, "hypothesis.md"), (2, "research_brief.md")],

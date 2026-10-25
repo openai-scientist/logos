@@ -41,6 +41,7 @@ from logos_hypothesis.pipeline.contracts import (
     hypothesis_unsupported_numbers,
     normalise_margin,
     normalise_prediction,
+    settle_claim,
     tension_ids,
     written_text,
 )
@@ -100,6 +101,8 @@ def render_hypotheses_markdown(doc: dict[str, Any]) -> str:
             ("Method", h.get("method")),
             ("Conditions", h.get("conditions")),
             ("Prediction", _prediction(h)),
+            ("Claim type", h.get("claim_type")),
+            ("Confounders", ", ".join(h.get("confounders") or [])),
             ("Falsified if", h["falsification_criteria"]),
             ("Rationale", h["rationale"]),
             ("Novelty", h["novelty"]),
@@ -681,6 +684,7 @@ async def generate(ctx: StageContext) -> list[str]:
         )
         if "chosen_values" in h:
             h["chosen_values"] = _valid_chosen_values(h["chosen_values"])
+        settle_claim(h)
         h["tension_ids"] = [t for t in h.get("tension_ids") or [] if t in valid_tensions]
         h.pop("reoriented", None)  # a check aid; merge_note says which sign was flipped
         if len(set(h["from"])) < 2:
@@ -945,7 +949,7 @@ UNCHANGED_PREFIX = "[unchanged] "
 CONTENT_FIELDS = (
     "statement", "gap_id", "evidence_refs", "exposure", "outcome", "estimand", "method",
     "conditions", "prediction", "equivalence_margin", "falsification_criteria", "rationale",
-    "novelty", "risk", "tension_ids",
+    "novelty", "risk", "tension_ids", "claim_type", "confounders",
 )  # fmt: skip
 FINDING_FIELDS = ("hypothesis_id", "field", "severity", "category", "kind", "issue", "suggestion")
 
@@ -1145,6 +1149,7 @@ async def review(ctx: StageContext) -> dict[str, Any]:
     prompt = ctx.prompts.render(
         "hypothesis_review",
         topic=ctx.topic,
+        constraints=bullet_list(ctx.constraints),
         goal_json=compact_json(ctx.artifacts.read_json(1, "goal.json")),
         hypotheses_json=compact_json(view),
         novelty_json=compact_json(novelty) if novelty else "none",

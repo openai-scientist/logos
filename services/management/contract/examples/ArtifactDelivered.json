@@ -1,6 +1,6 @@
 {
   "artifact_id": "a1",
   "primary": true,
-  "schema": "hypothesis.hypotheses/v1",
+  "schema": "hypothesis.hypotheses/v2",
   "version": 1
 }

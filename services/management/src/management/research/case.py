@@ -27,9 +27,8 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.research.models import RunArtifact
 
-#: The brief's objective source, as the case records it.
+#: The chosen question's source, as the case records it.
 _PROBLEM_SOURCE = {
-    "researcher": "researcher",
     "researcher_refined": "researcher",
     "proposed": "dataset_proposed",
 }
@@ -223,11 +222,16 @@ def title(case: ResearchCase, dataset_name: str | None) -> str:
     return f"Explore dataset {dataset_name}" if dataset_name else "Explore dataset"
 
 
+def explores_dataset(run) -> bool:
+    """True when the run's problem comes from the dataset stage's chosen question."""
+    return load(run).intent.kind == IntentKind.explore_dataset
+
+
 async def problem_from_brief(db, app_state, stage_run) -> Problem:
     """The problem the accepted dataset stage settled on, read from its newest brief.
 
-    Raises 409 CASE_PROBLEM_MISSING when the brief is absent or unreadable; the stage then stays
-    completed and the researcher redoes it."""
+    Raises 409 CASE_PROBLEM_MISSING when the brief is absent, unreadable or holds no chosen
+    question; the stage then stays completed and the researcher redoes it."""
     artifact = await db.scalar(
         select(RunArtifact)
         .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == DATASET_BRIEF)
@@ -238,14 +242,16 @@ async def problem_from_brief(db, app_state, stage_run) -> Problem:
         if artifact is None:
             raise ValueError("no brief")
         body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
-        objective = DatasetBrief.model_validate_json(body).objective
-        return Problem(text=objective.text, source=_PROBLEM_SOURCE[objective.source])
+        chosen = DatasetBrief.model_validate_json(body).chosen
+        if chosen is None:
+            raise ValueError("no chosen question")
+        return Problem(text=chosen.text, source=_PROBLEM_SOURCE[chosen.source])
     except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
         raise APIError(
             409,
             "CASE_PROBLEM_MISSING",
-            "The dataset stage left no readable brief, so the research problem is unknown. "
-            "Redo the dataset stage, then accept it.",
+            "The dataset stage left no chosen question, so the research problem is unknown. "
+            "Pick a question at the dataset gate, or redo the dataset stage, then accept it.",
         ) from None
 
 

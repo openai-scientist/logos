@@ -83,40 +83,30 @@ def default_dataset(call: Call) -> dict[str, Any]:
 
 
 def default_propose(call: Call) -> dict[str, Any]:
-    objective = "No objective was given" not in call.user
     questions = [
         {
             "id": "Q1",
             "text": "Does job satisfaction differ by remote work?",
-            "family": "difference",
-            "outcome": ["JobSat"],
-            "predictors": ["RemoteWork"],
+            "variables": ["JobSat", "RemoteWork"],
             "rationale": "It shows whether working remotely goes with satisfaction.",
             "matches_objective": False,
         },
         {
             "id": "Q2",
             "text": "Is job satisfaction associated with years of coding?",
-            "family": "association",
-            "outcome": ["JobSat"],
-            "predictors": ["YearsCode"],
+            "variables": ["JobSat", "YearsCode"],
             "rationale": "It shows whether experience goes with satisfaction.",
             "matches_objective": True,
         },
         {
             "id": "Q3",
             "text": "Does job satisfaction relate to the free comment?",
-            "family": "association",
-            "outcome": ["JobSat"],
-            "predictors": ["Comment"],
+            "variables": ["JobSat", "Comment"],
             "rationale": "It shows whether the comment goes with satisfaction.",
             "matches_objective": False,
         },
     ]
-    reply: dict[str, Any] = {"questions": questions}
-    if objective:
-        reply["unmeasured"] = ["salary"]
-    return reply
+    return {"questions": questions}
 
 
 class ScriptedLLM:

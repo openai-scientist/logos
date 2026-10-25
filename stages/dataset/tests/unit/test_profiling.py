@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -290,3 +292,27 @@ def test_the_card_says_min_and_max_are_single_rows(so_csv, settings):
     card = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
     assert card.caveats == [SCALE_EXTREMES_CAVEAT]
     assert render_markdown(card).count(SCALE_EXTREMES_CAVEAT) == 1
+
+
+def _ages(extra):
+    ages = np.random.default_rng(7).normal(45, 12, 3000).round(0).clip(18, 80)
+    return pd.DataFrame({"age": [f"{a:.1f}" for a in ages] + extra})
+
+
+def test_flags_a_nine_series_extreme_outside_the_fence(settings):
+    v = _profile_one(_ages(["-99.0"] * 90), settings)
+    assert "possible_missing_code" in v.flags
+
+
+def test_does_not_flag_a_plausible_ninety_nine(settings):
+    frame = pd.DataFrame({"age": [f"{20 + i % 80}.0" for i in range(3000)]})
+    assert "possible_missing_code" not in _profile_one(frame, settings).flags
+
+
+def test_text_code_matches_its_float_spelling():
+    from logos_dataset.profiling import settled_mask
+
+    column = pd.Series(["-99.0", "-99", "45.0", "50"])
+    valid = pd.Series(True, index=column.index)
+    coded = SimpleNamespace(blank_means=None, missing_values=["-99"])
+    assert settled_mask(column, coded, valid).tolist() == [False, False, True, True]
