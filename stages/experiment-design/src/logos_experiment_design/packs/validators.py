@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
-from logos_contract.artifacts import AnalysisFamily, DataCard, Variable
+from logos_contract.artifacts import SURVEY_FAMILIES, AnalysisFamily, DataCard, Variable
 
 from logos_experiment_design.contracts import CalculationRequest, Finding, WorkflowError
 from logos_experiment_design.packs import Pack
@@ -731,6 +731,32 @@ def causal_adjustment(index: ExperimentIndex, resources: Mapping[str, Any]) -> l
     return findings
 
 
+def survey_design(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
+    """With a survey design on the card, every family used has a design-based estimator."""
+    card = _card(resources)
+    if card is None or card.design is None:
+        return []
+    findings = []
+    for e in index.experiments:
+        used = [e.family, *(f.use for f in e.fallbacks)]
+        outside = sorted({f.value for f in used if f is not None and f not in SURVEY_FAMILIES})
+        if outside:
+            allowed = ", ".join(sorted(f.value for f in SURVEY_FAMILIES))
+            findings.append(
+                _finding(
+                    "survey",
+                    e.experiment_id,
+                    "statistics",
+                    f"The data card records a survey design, but {e.experiment_id} uses "
+                    + ", ".join(outside)
+                    + ", which has no design-based estimator.",
+                    f"Use only these families for the primary choice and the fallbacks: {allowed}.",
+                    anchor=_anchor(e),
+                )
+            )
+    return findings
+
+
 VALIDATORS: dict[str, Validator] = {
     "seed_policy": seed_policy,
     "equal_compute": equal_compute,
@@ -749,6 +775,7 @@ VALIDATORS: dict[str, Validator] = {
     "resampling_seed": resampling_seed,
     "smallest_effect": smallest_effect,
     "causal_adjustment": causal_adjustment,
+    "survey_design": survey_design,
 }
 
 

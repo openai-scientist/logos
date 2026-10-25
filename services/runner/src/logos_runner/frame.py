@@ -18,7 +18,7 @@ from logos_contract.jobs import NotComputed
 from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
 
-from logos_runner.registry import Analysis, NotComputedError
+from logos_runner.registry import Analysis, Design, NotComputedError
 
 _MERGED_LEVELS = re.compile(r"^<\d+ levels below min_cell>$")
 #: The levels a binarized variable has. The event and the non-reference level default to these.
@@ -302,12 +302,69 @@ def build_analysis(
     if any(n not in columns.series for n in names):
         raise NotComputedError("missing_variable")
     frame = pd.DataFrame({n: columns.series[n] for n in names}).dropna(how="any")
+    design = None
+    if card.design is not None and any(
+        (card.design.weight, card.design.cluster, card.design.strata)
+    ):
+        design_columns = _design_columns(card, variables, kept)
+        complete = pd.DataFrame(design_columns).notna().all(axis=1)
+        frame = frame.loc[complete.loc[frame.index].to_numpy()]
+        design = _design_arrays(design_columns, frame.index)
     for name in names:
         if not pd.api.types.is_numeric_dtype(frame[name]):
             frame[name] = frame[name].astype(str).astype(object)
     levels = {n: columns.levels_of(n) for n in names if not _is_numeric(frame[n])}
     return Analysis(
-        row=_with_binary_defaults(row, binarized), frame=frame, levels=levels, seed=seed
+        row=_with_binary_defaults(row, binarized),
+        frame=frame,
+        levels=levels,
+        seed=seed,
+        design=design,
+    )
+
+
+def _design_columns(
+    card: DataCard, variables: dict[str, Variable], kept: pd.DataFrame
+) -> dict[str, pd.Series]:
+    """The card's design variables on the kept rows: the weight as numbers, the cluster and the
+    strata as text. An empty cell or a missing code is NaN. ``missing_variable`` when the card or
+    the file lacks one; ``design_invalid`` for a weight that is not a scale variable."""
+    columns: dict[str, pd.Series] = {}
+    for slot, name in (
+        ("weight", card.design.weight),
+        ("cluster", card.design.cluster),
+        ("strata", card.design.strata),
+    ):
+        if name is None:
+            continue
+        if name not in variables or name not in kept.columns:
+            raise NotComputedError("missing_variable")
+        variable = variables[name]
+        if slot == "weight":
+            if variable.measure != "scale":
+                raise NotComputedError("design_invalid")
+            columns[slot] = _numeric_column(kept[name], variable)
+            continue
+        text = _texts(kept[name])
+        text = text.mask(text == "")
+        codes = _missing_codes(variable)
+        if codes:
+            text = text.mask(text.isin(codes))
+        columns[slot] = text
+    return columns
+
+
+def _design_arrays(columns: dict[str, pd.Series], index: pd.Index) -> Design:
+    """The design of the kept rows; a part the card does not name is a weight of 1, one cluster
+    per row, or one stratum."""
+    n = len(index)
+    weight = columns["weight"].loc[index].to_numpy(dtype=float) if "weight" in columns else None
+    cluster = columns["cluster"].loc[index].to_numpy() if "cluster" in columns else None
+    strata = columns["strata"].loc[index].to_numpy() if "strata" in columns else None
+    return Design(
+        weight=np.ones(n) if weight is None else weight,
+        cluster=np.arange(n).astype(str) if cluster is None else cluster,
+        strata=np.full(n, "") if strata is None else strata,
     )
 
 

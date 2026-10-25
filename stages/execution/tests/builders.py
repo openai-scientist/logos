@@ -89,9 +89,10 @@ def control(k=20, n_significant=1) -> NegativeControl:
     return NegativeControl(k=k, n_significant=n_significant)
 
 
-def card() -> DataCard:
+def card(design: dict | None = None) -> DataCard:
     return DataCard.model_validate(
         {
+            "design": design,
             "title": "Survey",
             "n_rows": 10,
             "n_columns": 2,

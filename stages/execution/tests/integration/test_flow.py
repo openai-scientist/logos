@@ -68,9 +68,9 @@ def failed(error="timeout in poll") -> JobResult:
     return JobResult(status="failed_technical", error=error, runner_version="r-1")
 
 
-async def start(h, *, params, index=None):
+async def start(h, *, params, index=None, design=None):
     index = index_bytes() if index is None else index
-    card = b.card().model_dump_json().encode()
+    card = b.card(design).model_dump_json().encode()
     refs = [
         h.platform.add_input(EXPERIMENT_DESIGN_EXPERIMENT_INDEX, index, "in-index"),
         {**h.platform.add_input(DATASET_DATA_CARD, card, "in-card"), "primary": False},
@@ -265,3 +265,38 @@ async def test_the_engine_waits_longer_than_the_time_it_gives_the_runner(tmp_pat
         await finish(h, await start(h, params=sealed_params()))
     assert jobs.requests[0].limits.max_seconds == timeout
     assert waits == [timeout + margin]
+
+
+async def test_a_card_with_a_design_gives_a_survey_run_and_a_survey_line(tmp_path):
+    design = {"weight": "x", "cluster": "y"}
+    async with engine(tmp_path, [done(b.row("E1"), b.row("E2"))]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params(), design=design))
+    assert run_of(h).sampling == "survey"
+    table = published(h, EXECUTION_RESULTS).decode()
+    assert (
+        "Sampling: survey design (weight x, cluster y); "
+        "estimates and intervals follow the design.\n"
+    ) in table
+    assert table.index("Sampling:") < table.index("| Analysis |")
+    assert jobs.requests[0].card.design.weight == "x"
+
+
+async def test_a_card_without_a_design_gives_a_simple_random_run_and_line(tmp_path):
+    async with engine(tmp_path, [done(b.row("E1"), b.row("E2"))]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params()))
+    assert run_of(h).sampling == "simple_random"
+    table = published(h, EXECUTION_RESULTS).decode()
+    assert (
+        "Sampling: simple random sample assumed; the data card records no survey design.\n"
+    ) in table
+
+
+async def test_a_row_with_an_unsupported_design_is_not_tested_with_its_reason(tmp_path):
+    rows = [b.row("E1"), b.not_computed("E2", "design_unsupported")]
+    async with engine(tmp_path, [done(*rows)]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params(), design={"weight": "x"}))
+    run = run_of(h)
+    assert run.rows[1].verdict == "not_tested"
+    assert run.rows[1].result.reason == "design_unsupported"
+    table = published(h, EXECUTION_RESULTS).decode()
+    assert "| not_tested (not_computed: design_unsupported) |" in table

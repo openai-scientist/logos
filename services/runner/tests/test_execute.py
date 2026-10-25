@@ -3,15 +3,25 @@ import time
 import numpy as np
 import pytest
 import scipy.stats as st
-from logos_contract.artifacts import AnalysisFamily, Fallback
+from logos_contract.artifacts import AnalysisFamily, Fallback, ValueLabel
 from logos_contract.jobs import DiagnosticResult, Estimate
 
-from logos_runner.execute import _negative_control, execute
+from logos_runner.execute import _negative_control, dry_run, execute
 from logos_runner.firewall import check
 from logos_runner.frame import build_analysis
 from logos_runner.registry import REGISTRY, Analysis
 from logos_runner.registry.core import Entry
-from tests.helpers import TRUE_EFFECT, experiment, make_card, make_request, survey, write_csv
+from logos_runner.synthetic import synthesize
+from tests.helpers import (
+    SEED,
+    TRUE_EFFECT,
+    experiment,
+    make_card,
+    make_dry_run_request,
+    make_request,
+    survey,
+    write_csv,
+)
 
 
 def run(dataset, experiments, **limits):
@@ -197,3 +207,76 @@ def test_a_negative_control_cut_short_by_the_deadline_is_not_reported(dataset, m
     full = _negative_control(analysis, family, 0, request, time.monotonic() + 600)
     assert cut is None
     assert full is not None and full.k == 50
+
+
+# -- dry run ------------------------------------------------------------------------------------
+
+
+def dry(experiments, **limits):
+    return dry_run(make_dry_run_request(make_card("0" * 64), experiments, **limits))
+
+
+def test_a_dry_run_computes_a_valid_row_on_the_synthetic_copy():
+    result = dry([experiment()])
+    (row,) = result.rows
+    assert result.status == "done" and row.status == "computed"
+    assert row.estimate is not None
+
+
+def test_a_dry_run_row_naming_an_absent_variable_is_missing_variable():
+    result = dry([experiment("E1", outcome=["absent"]), experiment("E2")])
+    assert [(r.experiment_id, r.status, r.reason) for r in result.rows] == [
+        ("E1", "not_computed", "missing_variable"),
+        ("E2", "computed", None),
+    ]
+
+
+def test_a_dry_run_runs_no_negative_control_and_no_variant():
+    (row,) = dry([experiment(covariates=["age"])], negative_control_k=20).rows
+    assert row.status == "computed"
+    assert row.negative_control is None and row.variants == []
+
+
+def test_a_dry_run_uses_the_request_seed(monkeypatch):
+    seen = []
+    real = synthesize
+
+    def spy(card, seed):
+        seen.append(seed)
+        return real(card, seed)
+
+    monkeypatch.setattr("logos_runner.execute.synthesize", spy)
+    dry([experiment()])
+    assert seen == [SEED]
+
+
+def rare_level_card():
+    card = make_card("0" * 64, n_rows=3000)
+    card.variables[0].values = [
+        ValueLabel(value="a", count=1500),
+        ValueLabel(value="b", count=1500),
+    ]
+    card.variables[3].values = [
+        ValueLabel(value="no", count=2992),
+        ValueLabel(value="yes", count=8),
+    ]
+    return card
+
+
+def test_a_declared_fallback_fires_on_a_synthetic_copy_built_to_trigger_it():
+    fallback = Fallback(when="expected_cell_below_5", use=AnalysisFamily.fisher_exact)
+    row = experiment(
+        family="chi_square", outcome=["liked"], exposure=["group"], reference_level=None,
+        fallbacks=[fallback],
+    )  # fmt: skip
+    (out,) = dry_run(make_dry_run_request(rare_level_card(), [row])).rows
+    assert out.fallback == "expected_cell_below_5"
+    assert out.family == AnalysisFamily.fisher_exact
+
+
+def test_a_dry_run_on_a_card_without_a_split_is_split_mismatch():
+    card = make_card("0" * 64)
+    card.split = None
+    result = dry_run(make_dry_run_request(card, [experiment()]))
+    assert result.status == "not_computed"
+    assert [r.reason for r in result.rows] == ["split_mismatch"]

@@ -68,6 +68,13 @@ async def result(job_id: UUID, body: JobResult, db=Depends(get_db)) -> dict[str,
 async def dataset(job_id: UUID, request: Request, db=Depends(get_db)):
     """The stored file of the dataset version of a job that is running."""
     job = await service.get_job(db, job_id)
+    if job.kind == "dry_run":
+        raise APIError(
+            409,
+            "JOB_HAS_NO_DATASET",
+            "A dry run runs on a synthetic copy built from the data card. "
+            "Do not ask for the dataset file.",
+        )
     if job.state != "running":
         raise APIError(409, "JOB_NOT_RUNNING", "Only a claimed job can read its dataset")
     version = await db.scalar(

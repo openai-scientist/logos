@@ -8,7 +8,7 @@ from logos_contract import paths as wire
 
 from logos_runner.settings import Settings, SettingsError
 from logos_runner.worker import Worker
-from tests.helpers import experiment, make_request
+from tests.helpers import experiment, make_dry_run_request, make_request
 
 JOB_ID = "11111111-2222-3333-4444-555555555555"
 KEY = "runner-key"
@@ -127,3 +127,32 @@ def test_the_loop_clears_leftover_files_but_keeps_the_folder(job, tmp_path):
     runner = worker(platform, workdir)
     runner.run_forever(stop=lambda: not platform.queued)
     assert workdir.is_dir() and list(workdir.iterdir()) == []
+
+
+def test_a_dry_run_job_never_calls_the_dataset_route(dataset, tmp_path):
+    _, _, card = dataset
+    request = make_dry_run_request(card, [experiment(), experiment("E2", outcome=["absent"])])
+    path = tmp_path / "unused.csv"
+    path.write_bytes(b"")
+    platform = FakePlatform(request, path)
+    calls: list[str] = []
+    inner = platform.handle
+
+    def handle(http):
+        calls.append(http.url.path)
+        if http.url.path == wire.RUNNER_DATASET.format(job_id=JOB_ID):
+            raise AssertionError("a dry run asked for the dataset")
+        return inner(http)
+
+    client = httpx.Client(
+        base_url="http://platform",
+        headers={wire.SERVICE_KEY_HEADER: KEY},
+        transport=httpx.MockTransport(handle),
+    )
+    assert Worker(client, tmp_path / "work").run_once() is True
+    (posted,) = platform.results
+    assert posted["status"] == "done"
+    assert wire.RUNNER_DATASET.format(job_id=JOB_ID) not in calls
+    computed, missing = posted["rows"]
+    assert computed["status"] == "computed" and computed["estimate"] is None
+    assert missing["reason"] == "missing_variable"

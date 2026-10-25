@@ -43,10 +43,17 @@ _FLAG_ORDER = (
     "possible_pii",
     "numeric_with_text_codes",
     "possible_missing_code",
+    "possible_weight",
+    "possible_cluster",
+    "possible_strata",
     "date",
 )
 _NINES = re.compile(r"^-?9+(\.0+)?$")
 _FENCE = 3.0
+_WEIGHT_NAME = re.compile(r"(?i)(^|_)(w|wt|wgt|weight|pweight|finalwt|perwt)\d*($|_)")
+_CLUSTER_NAME = re.compile(r"(?i)(psu|cluster|clust|school|village|household|hh_?id)")
+_STRATA_NAME = re.compile(r"(?i)strat")
+_STRATA_MAX_LEVELS = 100
 
 
 def merged_value(k: int) -> str:
@@ -78,6 +85,14 @@ def _possible_missing_code(numbers: pd.Series | None) -> bool:
         if extreme < q1 - spread or extreme > q3 + spread:
             return True
     return False
+
+
+def _possible_weight(name: str, cells: Cells) -> bool:
+    """A numeric column named like a survey weight whose every valid cell is positive."""
+    numbers = cells.numbers
+    if cells.vtype != "numeric" or numbers is None or numbers.empty:
+        return False
+    return bool(_WEIGHT_NAME.search(name) and (numbers > 0).all())
 
 
 def _summary(cells: Cells, n_rows: int, n_distinct: int | None) -> Summary:
@@ -283,6 +298,12 @@ def _variable(
         flags.append("possible_pii")
     if cells.vtype == "numeric" and _possible_missing_code(cells.numbers):
         flags.append("possible_missing_code")
+    if _possible_weight(name, cells):
+        flags.append("possible_weight")
+    if _CLUSTER_NAME.search(name) and 2 <= (n_distinct or 0) <= n_rows / 2:
+        flags.append("possible_cluster")
+    if _STRATA_NAME.search(name) and 2 <= (n_distinct or 0) <= _STRATA_MAX_LEVELS:
+        flags.append("possible_strata")
     flags = [f for f in _FLAG_ORDER if f in flags]
     summary = _summary(cells, n_rows, n_distinct)
     if "possible_pii" in flags:

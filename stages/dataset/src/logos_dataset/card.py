@@ -102,6 +102,14 @@ def _number(value: float | None) -> str:
     return "" if value is None else f"{value:.6g}"
 
 
+def _design_line(card: DataCard) -> str:
+    design = card.design
+    if design is None or not (design.weight or design.cluster or design.strata):
+        return "Survey design: none recorded; analyses assume a simple random sample."
+    slots = [(k, getattr(design, k)) for k in ("weight", "cluster", "strata")]
+    return "Survey design: " + ", ".join(f"{k} {name}" for k, name in slots if name)
+
+
 def render_markdown(card: DataCard) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row."""
     source = card.source
@@ -121,6 +129,7 @@ def render_markdown(card: DataCard) -> str:
     if card.description:
         lines += [card.description.strip(), ""]
     lines += [f"- {fact}" for fact in facts]
+    lines += [f"- {_design_line(card)}"]
     lines += ["", "## Access before the plan", ""]
     lines += [
         f"- {a.actor} saw {'no' if a.rows == 'none' else a.rows} rows: {a.what}"

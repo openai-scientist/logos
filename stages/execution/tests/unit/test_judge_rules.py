@@ -44,6 +44,14 @@ def test_a_row_the_runner_did_not_compute_is_not_tested():
     assert (v, reason, flags) == ("not_tested", "not_computed", [])
 
 
+@pytest.mark.parametrize("reason", ["design_unsupported", "design_invalid"])
+def test_a_design_row_that_is_not_computed_is_not_tested_and_keeps_its_reason(reason):
+    result = b.not_computed(reason=reason)
+    judged = judge_all([b.experiment()], [b.hypothesis()], [result], MAX_SHARE)[0]
+    assert judged.verdict == "not_tested"
+    assert judged.result.reason == reason
+
+
 def test_a_missing_runner_row_is_not_tested():
     assert verdict(b.experiment(), b.hypothesis(), None)[:2] == ("not_tested", "no_result")
 

@@ -73,6 +73,7 @@ def run(ctx: RunContext) -> StepResult:
                 "spec_sha256": seal.spec_sha256,
                 "split_mask_sha256": seal.split_mask_sha256,
                 "confirmatory": seal.confirmatory,
+                "design": card.design.model_dump(mode="json") if card.design else None,
                 "gaps": [],
             },
             REQUEST: request.model_dump(mode="json", by_alias=True),

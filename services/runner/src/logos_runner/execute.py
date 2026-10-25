@@ -30,6 +30,7 @@ from logos_runner.frame import (
     rebuild_split,
 )
 from logos_runner.registry import Analysis, NotComputedError, diagnose, estimate
+from logos_runner.synthetic import synthesize
 
 _HASH_CHUNK = 1024 * 1024
 #: The family a rank-based variant uses in place of the row's family.
@@ -85,6 +86,27 @@ def execute(request: JobRequest, path: Path) -> JobResult:
             rows=_all_not_computed(request, "split_mismatch"),
             runner_version=__version__,
         )
+    return _run_rows(table.frame, split, request, dry=False)
+
+
+def dry_run(request: JobRequest) -> JobResult:
+    """The result of ``request`` on a synthetic copy of the card's data.
+
+    No file is read. Negative control and variants are left out: a dry run only shows whether
+    each row can run."""
+    table = synthesize(request.card, request.seed)
+    try:
+        split = rebuild_split(len(table), request.card)
+    except SplitMismatch:
+        return JobResult(
+            status="not_computed",
+            rows=_all_not_computed(request, "split_mismatch"),
+            runner_version=__version__,
+        )
+    return _run_rows(table, split, request, dry=True)
+
+
+def _run_rows(table, split, request: JobRequest, *, dry: bool) -> JobResult:
     deadline = time.monotonic() + request.limits.max_seconds
     rows = []
     for index, row in enumerate(_analysis_rows(request)):
@@ -93,7 +115,7 @@ def execute(request: JobRequest, path: Path) -> JobResult:
             continue
         keep = split.keep(row.rows)
         try:
-            rows.append(_run_row(table.frame, keep, row, index, request, deadline))
+            rows.append(_run_row(table, keep, row, index, request, deadline, dry))
         except Exception as error:  # one row never ends the job
             rows.append(_failed(row, not_computed_reason(error)))
     computed = any(r.status == "computed" for r in rows)
@@ -111,7 +133,7 @@ def _failed(row: IndexedExperiment, reason: NotComputed) -> RowResult:
     )
 
 
-def _run_row(table, keep, row, index, request, deadline) -> RowResult:
+def _run_row(table, keep, row, index, request, deadline, dry) -> RowResult:
     try:
         analysis = build_analysis(table, request.card, row, keep, request.seed)
     except NotComputedError as error:
@@ -134,7 +156,7 @@ def _run_row(table, keep, row, index, request, deadline) -> RowResult:
         estimate=result,
         diagnostics=diagnostics,
     )
-    if row.role == "primary":
+    if row.role == "primary" and not dry:
         out.negative_control = _negative_control(analysis, ran, index, request, deadline)
         out.variants = _variants(table, keep, request, analysis, ran)
     return out

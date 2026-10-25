@@ -1,7 +1,7 @@
 """The data role "analysis": its pack and the validators over a data card."""
 
 import pytest
-from logos_contract.artifacts import DataCard, Split
+from logos_contract.artifacts import SURVEY_FAMILIES, DataCard, Split
 
 from logos_experiment_design.contracts import Profile
 from logos_experiment_design.packs import load_pack
@@ -10,6 +10,7 @@ from logos_experiment_design.packs.validators import (
     causal_adjustment,
     run,
     smallest_effect,
+    survey_design,
 )
 from logos_experiment_design.publication.experiment_index import ExperimentIndex, IndexedExperiment
 from tests.support.data_card import card_body, make_card
@@ -26,6 +27,7 @@ NAMES = [
     "resampling_seed",
     "smallest_effect",
     "causal_adjustment",
+    "survey_design",
 ]
 
 
@@ -492,3 +494,41 @@ def test_old_run_without_hypotheses_file_finds_nothing_new():
     index, resources = scenario(**CLEAN)
     assert smallest_effect(index, resources) == []
     assert causal_adjustment(index, resources) == []
+
+
+def survey_scenario(design=True, **changes):
+    card = make_card(design={"weight": "satisfaction"}) if design else make_card()
+    index = ExperimentIndex(plan_sha256="0" * 64, experiments=[experiment(**changes)])
+    return index, {"data_card": card}
+
+
+def test_survey_design_finds_nothing_without_a_card_design():
+    index, resources = survey_scenario(design=False, family="anova")
+    assert survey_design(index, resources) == []
+
+
+def test_survey_design_rejects_a_family_without_a_design_based_estimator():
+    index, resources = survey_scenario(family="anova")
+    (finding,) = survey_design(index, resources)
+    assert (finding.severity, finding.category) == ("MAJOR", "statistics")
+    assert finding.anchor == "Analysis A1: H1" and "anova" in finding.issue
+
+
+def test_survey_design_rejects_a_fallback_outside_the_list():
+    fallback = {"when": "not_converged", "use": "rank_difference"}
+    index, resources = survey_scenario(family="linear_regression", fallbacks=[fallback])
+    (finding,) = survey_design(index, resources)
+    assert "rank_difference" in finding.issue and "linear_regression" not in finding.issue
+
+
+def test_survey_design_accepts_the_listed_families():
+    for family in SURVEY_FAMILIES:
+        index, resources = survey_scenario(family=family.value)
+        assert survey_design(index, resources) == []
+
+
+def test_the_design_prompt_names_exactly_the_survey_families():
+    text = load_pack(None, role="analysis").role_addenda["design"]
+    names = ", ".join(sorted(f.value for f in SURVEY_FAMILIES))
+    assert "{" not in text and f"uses one of: {names};" in text
+    assert len(SURVEY_FAMILIES) == 4

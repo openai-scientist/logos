@@ -120,3 +120,18 @@ def make_request(
         seed=SEED,
         limits=JobLimits(**limits),
     )
+
+
+def make_dry_run_request(
+    card: DataCard, experiments: list[IndexedExperiment], **limits
+) -> JobRequest:
+    """A dry run: no seal, no sealed spec digest, and no file behind the snapshot digest."""
+    return JobRequest(
+        kind="dry_run",
+        dataset_version_id="00000000-0000-0000-0000-000000000001",
+        snapshot_sha256="0" * 64,
+        spec=ExperimentIndex(plan_sha256="1" * 64, experiments=experiments),
+        card=card,
+        seed=SEED,
+        limits=JobLimits(**limits),
+    )

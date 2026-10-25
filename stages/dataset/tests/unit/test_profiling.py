@@ -1,4 +1,3 @@
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -308,3 +307,70 @@ def test_flags_a_nine_series_extreme_outside_the_fence(settings):
 def test_does_not_flag_a_plausible_ninety_nine(settings):
     frame = pd.DataFrame({"age": [f"{20 + i % 80}.0" for i in range(3000)]})
     assert "possible_missing_code" not in _profile_one(frame, settings).flags
+
+
+def _flags(frame, settings, name):
+    loaded = Loaded(frame=frame, source=_source())
+    return next(v for v in profile(frame, loaded, settings) if v.name == name).flags
+
+
+def _survey_frame():
+    n = 200
+    return pd.DataFrame(
+        {
+            "age": [f"{20 + i % 50}" for i in range(n)],
+            "income": [f"{1000 + 37 * i}.5" for i in range(n)],
+            "pweight": [f"{1 + (i % 7) / 4}" for i in range(n)],
+            "psu": [f"p{i % 40}" for i in range(n)],
+            "stratum": [f"s{i % 5}" for i in range(n)],
+        }
+    )
+
+
+def test_the_design_flags_fire_on_their_named_columns(settings):
+    frame = _survey_frame()
+    assert "possible_weight" in _flags(frame, settings, "pweight")
+    assert "possible_cluster" in _flags(frame, settings, "psu")
+    assert "possible_strata" in _flags(frame, settings, "stratum")
+    for name in ("age", "income"):
+        flags = _flags(frame, settings, name)
+        assert not {"possible_weight", "possible_cluster", "possible_strata"} & set(flags)
+
+
+def test_a_weight_with_a_zero_or_text_is_not_flagged(settings):
+    frame = _survey_frame()
+    frame.loc[0, "pweight"] = "0"
+    assert "possible_weight" not in _flags(frame, settings, "pweight")
+    frame["wt"] = ["heavy"] * len(frame)
+    assert "possible_weight" not in _flags(frame, settings, "wt")
+
+
+def test_a_cluster_needs_two_to_half_the_rows_distinct(settings):
+    frame = _survey_frame()
+    frame["school_a"] = "only"
+    frame["school_b"] = [f"s{i}" for i in range(len(frame))]
+    assert "possible_cluster" not in _flags(frame, settings, "school_a")
+    assert "possible_cluster" not in _flags(frame, settings, "school_b")
+
+
+def test_strata_over_a_hundred_levels_is_not_flagged(settings):
+    frame = pd.DataFrame({"strata": [f"s{i % 150}" for i in range(600)]})
+    assert "possible_strata" not in _flags(frame, settings, "strata")
+
+
+def test_the_card_markdown_states_the_survey_design_or_its_absence(so_csv, settings):
+    from logos_contract.artifacts import SurveyDesign
+
+    from logos_dataset.card import build_card, render_markdown
+
+    loaded = read_dataset(so_csv, "so.csv")
+    card = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    assert (
+        "Survey design: none recorded; analyses assume a simple random sample."
+        in render_markdown(card)
+    )
+    names = [v.name for v in card.variables]
+    card = card.model_copy(update={"design": SurveyDesign(weight=names[0], cluster=names[1])})
+    text = render_markdown(card)
+    assert f"Survey design: weight {names[0]}, cluster {names[1]}" in text
+    assert "none recorded" not in text
