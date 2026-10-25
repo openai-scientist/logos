@@ -56,7 +56,7 @@ def test_every_stage_of_a_good_run_satisfies_its_contract(art: ArtifactStore, st
     findings = validate_stage(stage, art)
     assert findings.ok, findings.errors
     assert missing_inputs(stage, art) == []
-    assert CONTRACTS[stage].dod and CONTRACTS[stage].error_code
+    assert CONTRACTS[stage].error_code
 
 
 def test_json_artifacts_carry_a_schema_version(art: ArtifactStore) -> None:

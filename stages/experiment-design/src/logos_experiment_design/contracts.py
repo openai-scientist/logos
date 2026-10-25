@@ -63,12 +63,6 @@ class Finding(Record):
     kind: Literal["fix", "needs_evidence"] = "fix"
 
 
-class Resolution(Record):
-    finding_id: str
-    status: Literal["resolved", "maintained"]
-    reason: str
-
-
 class RevisionDisposition(Record):
     finding_id: str
     outcome: Literal["fixed", "rebutted", "not_fixed"]
@@ -90,7 +84,6 @@ class AgentOutput(Record):
     options: list[str] = Field(default_factory=list)
     default: int = Field(default=1, ge=1, le=4)
     responses: list[RevisionDisposition] = Field(default_factory=list)
-    resolutions: list[Resolution] = Field(default_factory=list)
 
     @field_validator("markdown")
     @classmethod
@@ -146,10 +139,6 @@ class RunState(Record):
     plan_hash: str | None = None
     review_complete: bool = False
     approval: str = "pending"
-    question: str = ""
-    question_kind: str = ""
-    question_options: list[str] = Field(default_factory=list)
-    question_default: int = Field(default=1, ge=1, le=4)
 
 
 class Quantity(Record):

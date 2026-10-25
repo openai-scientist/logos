@@ -195,7 +195,6 @@ def _run_config(ctx: RunContext, **extra) -> RunConfig:
         jev_max_calls=s.jev_max_calls,
         task_max_turns=s.task_max_turns,
         task_max_tokens=s.task_max_tokens,
-        context_clear_over=s.context_clear_over,
         budget=ctx.budget,
         usage=ctx.usage,
         **extra,

@@ -7,7 +7,7 @@ from sqlalchemy import select
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.models import User
 from management.projects.models import Project
-from management.research.models import FrameReview, ResearchRun, StageRun
+from management.research.models import ResearchRun, StageRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 from tests.helpers.research import case_dict
@@ -144,16 +144,6 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                     },
                 )
             )
-            db.add(
-                FrameReview(
-                    id=uuid4(),
-                    run_id=pending_run.id,
-                    sequence=1,
-                    request_storage_key="reviews/pending.json",
-                    requested_at=now,
-                    submitted_at=None,
-                )
-            )
             await db.commit()
 
         denied = await member_client.get(
@@ -188,7 +178,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
         assert data["metrics"]["successful_runs_rate"]["previous_value"] == 0
         assert data["metrics"]["successful_runs_rate"]["change"] == 100
         assert data["metrics"]["active_runs"]["value"] == 1
-        assert data["metrics"]["review_queue"]["value"] == 1
+        assert data["metrics"]["review_queue"]["value"] == 0
         assert "money_metrics" not in data
         token_usage = data["metrics"]["token_usage"]
         assert (token_usage["value"], token_usage["unit"], token_usage["available"]) == (

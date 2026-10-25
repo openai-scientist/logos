@@ -24,10 +24,9 @@ def test_client_charges_the_usage_meter_by_role():
         ModelRole.review,
         _model(max_tokens=99),
         usage,
-        ExperimentDesignSettings(retry_base_delay=0.5),
+        ExperimentDesignSettings(),
     )
     assert client.role == "review" and client.cfg.max_tokens == 99
-    assert client.cfg.retry_base_delay == 0.5  # a run setting reaches the client
     body = {
         "choices": [{"message": {"content": "hi"}}],
         "usage": {"prompt_tokens": 7, "completion_tokens": 3},

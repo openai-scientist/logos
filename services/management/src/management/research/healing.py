@@ -116,7 +116,7 @@ async def _stop_requested(db, run, stage) -> bool:
     ) is not None
 
 
-def _aware(moment: datetime) -> datetime:
+def aware(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)  # SQLite drops the zone
 
 
@@ -133,7 +133,7 @@ async def _researcher_paused(db, run, stage) -> bool:
     return (
         last is not None
         and (last.payload or {}).get("status") == "paused"
-        and _aware(last.created_at) >= _aware(stage.created_at)
+        and aware(last.created_at) >= aware(stage.created_at)
     )
 
 

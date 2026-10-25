@@ -172,8 +172,7 @@
               "recommended_action": {},
               "options": {},
               "default": {},
-              "responses": {},
-              "resolutions": {}
+              "responses": {}
             },
             "required": [
               "markdown"

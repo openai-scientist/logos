@@ -43,14 +43,11 @@ class _Store:
         return [dict(r) for r in self._records.get(name, [])]
 
 
-def _store(tmp_path, *, final=False, records, files=(), maintained=None):
-    """`maintained` maps a rejoinder file to the raw findings it still holds."""
-    maintained = maintained or {}
+def _store(tmp_path, *, final=False, records, files=()):
     for stage, name in files:
         folder = tmp_path / f"stage-0{stage}"
         folder.mkdir(exist_ok=True)
-        body = {"findings": maintained.get(name, [])}
-        (folder / name).write_text(json.dumps(body), encoding="utf-8")
+        (folder / name).write_text(json.dumps({"findings": []}), encoding="utf-8")
     return _Store(tmp_path, final=final, records=records)
 
 
@@ -79,53 +76,19 @@ def test_a_stop_with_a_blocking_finding_adds_nothing(tmp_path):
     assert passed is False and [f.finding_id for f in findings] == ["F1-1"]
 
 
-def _records(anchor):
-    return {**_record("F1-1", "MAJOR"), "anchor": anchor}
-
-
-def _revised(tmp_path, maintained):
-    return _store(
+def test_the_critics_findings_stay_open_beside_the_final_findings(tmp_path):
+    store = _store(
         tmp_path,
         final=True,
         records={
-            "methodologist_review.json": [_records("Power"), _records("Sampling")],
-            "skeptic_review.json": [_records("Bias")],
-            "final_review.json": [],
+            "methodologist_review.json": [_record("F1-1", "MAJOR", "needs_evidence")],
+            "final_review.json": [_record("F1-2")],
         },
-        files=[
-            (4, "methodologist_review.json"),
-            (4, "skeptic_review.json"),
-            (4, "methodologist_rejoinder.json"),
-            (5, "final_review.json"),
-        ],
-        maintained={"methodologist_rejoinder.json": maintained},
+        files=[(4, "methodologist_review.json"), (5, "final_review.json")],
     )
-
-
-def test_a_rejoinder_closes_only_the_objections_it_does_not_maintain(tmp_path):
-    store = _revised(tmp_path, [{"id": "x", "anchor": " power "}])
-    findings, _ = review_outcome(store, round=1)
-    by_locator = {f.anchor.locator: f.open for f in findings}
-    # Power is maintained; Sampling is closed; the skeptic wrote no rejoinder, so Bias is open.
-    assert by_locator == {"section:Power": True, "section:Sampling": False, "section:Bias": True}
-
-
-def test_a_rejoinder_with_no_findings_closes_all_of_its_critics_objections(tmp_path):
-    findings, _ = review_outcome(_revised(tmp_path, []), round=1)
-    assert {f.anchor.locator: f.open for f in findings} == {
-        "section:Power": False,
-        "section:Sampling": False,
-        "section:Bias": True,
-    }
-
-
-def test_an_objection_without_an_anchor_stays_open_while_the_rejoinder_maintains_anything(
-    tmp_path,
-):
-    store = _revised(tmp_path, [{"id": "x", "anchor": "Other"}])
-    store._records["methodologist_review.json"][0]["anchor"] = ""
-    findings, _ = review_outcome(store, round=1)
-    assert {f.anchor.locator: f.open for f in findings}["document:exp_plan.md"] is True
+    findings, passed = review_outcome(store, round=1)
+    assert [(f.finding_id, f.open) for f in findings] == [("F1-1", True), ("F1-2", True)]
+    assert passed is True  # only the final review decides
 
 
 def test_every_local_category_is_a_contract_category():

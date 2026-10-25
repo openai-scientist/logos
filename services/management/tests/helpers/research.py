@@ -6,29 +6,19 @@ from uuid import UUID, uuid4
 
 from httpx import AsyncClient
 from logos_contract import EventEnvelope, Intent, Problem, ResearchCase
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from management.identity.models import User
-from management.infra.file_store import put_json
 from management.projects.models import Project
 from management.research.case import new_case
-from management.research.models import FrameReview, ModelProfile, ResearchRun, RunArtifact, StageRun
+from management.research.models import ModelProfile, ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import apply_engine_event, start_research_run
-from management.research.service import apply_run_status, pending_frame_review
+from management.research.service import apply_run_status
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
-
-REVIEW = {
-    "frame": "Exam performance",
-    "items": {
-        "variables.exam_score.role": {"value": "outcome", "status": "proposed"},
-        "variables.school.role": {"value": "cluster", "status": "proposed"},
-        "questions.q1": {"value": {"text": "Does study time matter?"}, "status": "proposed"},
-    },
-}
 
 
 def case_dict(problem: str | None = "Compare two retrieval methods", **more) -> dict:
@@ -83,12 +73,10 @@ async def report(
     status: str,
     tokens_used: int | None = None,
     message: str | None = None,
-    review: dict | None = None,
-    review_sequence: int | None = None,
 ) -> None:
     """Move a run to `status` the way an engine report would, without an engine.
 
-    `failed:<stage>` words the failure message; `review` opens a frame review request.
+    `failed:<stage>` words the failure message.
     """
     app = client._transport.app  # noqa: SLF001 - the client was built by the harness
     state, _, stage = status.partition(":")
@@ -101,25 +89,6 @@ async def report(
             tokens_used=tokens_used,
             message=message or (f"Failed at stage: {stage}" if stage else None),
         )
-        if (
-            state == "awaiting_review"
-            and review is not None
-            and await pending_frame_review(db, run.id) is None
-        ):
-            newest = await db.scalar(
-                select(func.max(FrameReview.sequence)).where(FrameReview.run_id == run.id)
-            )
-            review_id = uuid4()
-            key = f"projects/{run.project_id}/runs/{run.id}/reviews/{review_id}/request.json"
-            await put_json(app.state.file_store, key, review)
-            db.add(
-                FrameReview(
-                    id=review_id,
-                    run_id=run.id,
-                    sequence=review_sequence or int(newest or 0) + 1,
-                    request_storage_key=key,
-                )
-            )
         await db.commit()
 
 

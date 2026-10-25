@@ -43,9 +43,7 @@ ASSUMED_ANSWER = (
 )
 
 
-def inputs(
-    store: RunStore, *, critic_round: bool = False, exclude_roles: frozenset[str] = frozenset()
-) -> dict[str, str]:
+def inputs(store: RunStore, *, critic_round: bool = False) -> dict[str, str]:
     """The workspace documents every agent may read: sources, replies, accepted calculations."""
     result = dict(store.sources())
     events = store.events()
@@ -59,7 +57,6 @@ def inputs(
         and e["data"].get("task") in accepted_tasks
         and e["data"]["result"].get("status") == "computed"
         and not (critic_round and _peer_critic_task(store, e["data"]["task"]))
-        and e["data"]["task"].split(":")[0] not in exclude_roles
     ]
     result["prior_accepted_calculations"] = json.dumps(calculations, ensure_ascii=False, indent=2)
     return result
@@ -96,12 +93,9 @@ def load(store: RunStore, stage: int, name: str) -> AgentOutput:
     )
 
 
-def _pack(store: RunStore) -> Pack | None:
-    """The methodology of the run; the analysis role always has its pack."""
-    state = store.state
-    if state.role == "analysis":
-        return load_pack(state.profile, role="analysis")
-    return load_pack(state.profile) if state.profile is not None else None
+def _pack(store: RunStore) -> Pack:
+    """The methodology of the run: every run has a profile (an empty one runs the base pack)."""
+    return load_pack(store.state.profile, role=store.state.role)
 
 
 def agent(
@@ -430,22 +424,19 @@ def deterministic_findings(
 
 # Specialist runs a path still needs, so the fresh final check always keeps its allowance.
 _REFINE_TASKS = {
-    "REVISE": 4,  # revision, two rejoinders, final check
-    "REFRAME": 5,  # framing, design, two critics, final check
-    "REQUEST_CHANGES": 6,  # two critics, revision, two rejoinders, final check
+    "REVISE": 3,  # revision, indexer, final check
+    "REFRAME": 8,  # surveyor, selector, framing, design, two critics, indexer, final check
+    "REQUEST_CHANGES": 5,  # two critics, revision, indexer, final check
 }
-# Profiled runs also call the indexer, and a reframe reruns the surveyor and selector.
-_PROFILED_EXTRA_TASKS = {"REVISE": 1, "REFRAME": 3, "REQUEST_CHANGES": 1}
 
 
-def refine_reserve(path: str, task_max_tokens: int, *, profiled: bool = False) -> int:
-    return (_REFINE_TASKS[path] + profiled * _PROFILED_EXTRA_TASKS[path]) * task_max_tokens
+def refine_reserve(path: str, task_max_tokens: int) -> int:
+    return _REFINE_TASKS[path] * task_max_tokens
 
 
 def can_refine(run: Run, path: str) -> bool:
     state = run.store.state
     return (
         state.refinements < run.cfg.max_refinements
-        and run.cfg.budget.remaining
-        >= refine_reserve(path, run.cfg.task_max_tokens, profiled=state.profile is not None)
+        and run.cfg.budget.remaining >= refine_reserve(path, run.cfg.task_max_tokens)
     )

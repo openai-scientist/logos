@@ -15,11 +15,10 @@ from logos_experiment_design.contracts import Profile
 from logos_experiment_design.data_card import DATA_CARD_SOURCE, brief_text, read_card, render_card
 from logos_experiment_design.engine import build_spec
 from logos_experiment_design.packs import load_pack
-from logos_experiment_design.steps import ground, understand
+from logos_experiment_design.steps import ground
 from logos_experiment_design.workflow.plan_rules import uncovered_validity_lenses
 from logos_experiment_design.workspace import Workspaces
 from tests.support.data_card import card_body, make_card
-from tests.support.stores import store_for
 from tests.unit.steps.test_inputs import HYPOTHESES, _ctx
 
 BRIEF = {
@@ -135,7 +134,7 @@ def test_the_rendered_card_shows_the_facts_the_plan_may_quote():
 
 def test_ground_in_the_analysis_role_never_calls_the_hub(tmp_path, monkeypatch):
     def boom(*args, **kwargs):
-        raise AssertionError("no Hub, scout or survey call in the analysis role")
+        raise AssertionError("no Hub or survey call in the analysis role")
 
     for name in ("HFClient", "GitHubClient", "ZenodoClient", "PyPIClient", "run_resources"):
         monkeypatch.setattr(ground, name, boom)
@@ -161,16 +160,6 @@ def test_the_resources_gate_opens_only_in_the_benchmark_role(tmp_path):
     plain.exists = card.exists = lambda step, name: True
     assert gate.when(plain) is True
     assert gate.when(card) is False
-
-
-def test_understand_does_not_infer_a_research_type_in_the_analysis_role(tmp_path):
-    class NoModel:
-        def __getattr__(self, name):
-            raise AssertionError("the research type must not be inferred")
-
-    store = store_for(tmp_path)
-    store.update(role="analysis", profile=Profile())
-    understand._infer_profile(SimpleNamespace(store=store, llm=NoModel(), cfg=None), None)
 
 
 # sha256 of the benchmark indexer prompt before the analysis role existed

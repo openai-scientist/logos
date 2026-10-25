@@ -50,8 +50,6 @@ def _outputs(run: Run) -> dict[str, str]:
         "revised_plan.md",
         "response.md",
         "plan_diff.md",
-        "methodologist_rejoinder.md",
-        "skeptic_rejoinder.md",
         "index.json",
     )
 
@@ -74,7 +72,7 @@ def _done(run: Run) -> StepResult:
 
 
 def _revise(run: Run, plan: str, objections: dict[str, str]) -> StepResult:
-    """Run a revision now (a queued one, or a researcher's request) and its rejoinders."""
+    """Run a revision now (a queued one, or a researcher's request)."""
     if not run_revision(run, plan, objections):
         run.store.update(stage=5)
     return _done(run)

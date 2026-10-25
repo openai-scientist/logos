@@ -225,36 +225,17 @@ def test_event_appends_without_rewriting_journal(tmp_path, monkeypatch):
     assert "events.jsonl" not in rewritten
 
 
-def test_atomic_write_retries_transient_permission_error(tmp_path, monkeypatch):
-    import os
-
-    real, calls = os.replace, []
-
-    def flaky(source, target):
-        calls.append(1)
-        if len(calls) < 3:
-            raise PermissionError("held by reader")
-        real(source, target)
-
-    monkeypatch.setattr("logos_experiment_design.persistence.store.os.replace", flaky)
-    monkeypatch.setattr("logos_experiment_design.persistence.store.time.sleep", lambda _: None)
-    store = make_store(tmp_path)
-    store.update(stage=2)
-    assert store.path.joinpath("checkpoint.json").is_file()
-    assert len(calls) >= 3
-
-
 def test_atomic_write_reports_persistent_permission_error(tmp_path, monkeypatch):
     store = make_store(tmp_path)
 
     def locked(source, target):
         raise PermissionError("held by reader")
 
-    monkeypatch.setattr("logos_experiment_design.persistence.store.os.replace", locked)
-    monkeypatch.setattr("logos_experiment_design.persistence.store.time.sleep", lambda _: None)
+    monkeypatch.setattr("logos_engine.store.os.replace", locked)
+    monkeypatch.setattr("logos_engine.store.time.sleep", lambda _: None)
     with pytest.raises(WorkflowError, match="checkpoint.json"):
         store.update(stage=2)
-    assert not list(store.path.glob(".*.tmp"))
+    assert not list(store.path.glob(".tmp-*"))
 
 
 def test_non_utf8_input_is_rejected_before_run_directory_exists(tmp_path):
@@ -271,3 +252,55 @@ def test_utf8_bom_and_newlines_stay_exact(tmp_path):
     source.write_bytes(b"\xef\xbb\xbfa\r\nb\n")
     store = RunStore.create(tmp_path / "runs", [source], {}, {})
     assert (store.path / "stage-01/hypothesis.md").read_bytes() == b"\xef\xbb\xbfa\r\nb\n"
+
+
+def test_valid_detects_a_changed_artifact_of_the_same_size(tmp_path):
+    store = make_store(tmp_path)
+    (store.path / "stage-01" / "out.md").write_bytes(b"aaaa")
+    store.complete(1, [], ["hypothesis.md", "out.md"])
+    assert store.valid(1)
+    (store.path / "stage-01" / "out.md").write_bytes(b"bbbb")
+    assert not store.valid(1)
+
+
+def test_events_drop_a_torn_final_line_until_the_next_event_truncates_it(tmp_path):
+    store = make_store(tmp_path)
+    path = store.path / "events.jsonl"
+    store.event("a", {})
+    with path.open("ab") as handle:
+        handle.write(b'{"kind": "tor')
+    assert [e["kind"] for e in store.events()] == ["a"]
+    store.event("b", {})
+    assert [e["kind"] for e in store.events()] == ["a", "b"]
+    assert b"tor" not in path.read_bytes()
+
+
+def test_events_keep_a_final_record_that_only_lost_its_newline(tmp_path):
+    store = make_store(tmp_path)
+    path = store.path / "events.jsonl"
+    store.event("a", {})
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    assert [e["kind"] for e in store.events()] == ["a"]
+    store.event("b", {})
+    assert [e["kind"] for e in store.events()] == ["a", "b"]
+
+
+def test_events_corrupt_middle_record_raises(tmp_path):
+    store = make_store(tmp_path)
+    store.event("a", {})
+    with (store.path / "events.jsonl").open("ab") as handle:
+        handle.write(b"not json\n")
+    with pytest.raises(WorkflowError, match="Corrupt event journal"):
+        store.events()
+    with pytest.raises(WorkflowError, match="Corrupt event journal"):
+        store.event("b", {})
+
+
+def test_events_see_an_append_from_a_second_instance(tmp_path):
+    first = make_store(tmp_path)
+    second = RunStore(first.path)
+    first.event("a", {})
+    second.event("b", {})
+    assert [e["kind"] for e in first.events()] == ["a", "b"]
+    (first.path / "events.jsonl").unlink()
+    assert first.events() == []

@@ -10,7 +10,6 @@ from logos_experiment_design.contracts import AgentOutput, WorkflowError
 from logos_experiment_design.persistence.store import RunStore
 from logos_experiment_design.publication.findings import deliver_revision
 from logos_experiment_design.steps.common import (
-    CRITICS,
     HYPOTHESES_INPUT,
     agent,
     index_plan,
@@ -277,41 +276,8 @@ def reframe_inputs(store: RunStore) -> dict[str, str]:
     return {"reframe_objections": json.dumps(recorded[-1]["objections"], ensure_ascii=False)}
 
 
-def _rejoinders(run: Run, objections: dict[str, str]) -> None:
-    """Each critic answers the designer's response; an accepted rejoinder is never re-run."""
-    store = run.store
-    for critic in CRITICS:
-        name = critic + "_rejoinder"
-        if (store.path / "stage-04" / (name + ".json")).is_file():
-            continue
-        peer = next(c for c in CRITICS if c != critic)
-        own = {k: v for k, v in objections.items() if k in {critic + "_review", "final_objections"}}
-        if not own:
-            raise WorkflowError(f"No objection document for the {critic} rejoinder")
-        workspace = (
-            inputs(store, exclude_roles=frozenset({peer, peer + "_rejoinder"}))
-            | {
-                "research_brief": store.read(2, "research_brief.md"),
-                "plan": store.read(4, "revised_plan.md"),
-                "plan_diff": store.read(4, "plan_diff.md"),
-                "response": store.read(4, "response.md"),
-                "revision_responses": store.read(4, "revision_responses.md"),
-            }
-            | own
-        )
-        required = [
-            HYPOTHESES_INPUT,
-            "plan",
-            "plan_diff",
-            "response",
-            *own,
-            *with_resources(store, workspace),
-        ]
-        agent(run, name, 4, name, workspace, required)
-
-
 def run_revision(run: Run, old_plan: str, objections: dict[str, str]) -> bool:
-    """Revise the plan, then collect the critics' rejoinders. True when the reviser asks."""
+    """Revise the plan. True when the reviser asks the researcher."""
     store = run.store
     store.update(stage=4)
     # route.json is written last, so a resumed run never replays an accepted revision.
@@ -336,10 +302,9 @@ def run_revision(run: Run, old_plan: str, objections: dict[str, str]) -> bool:
                 *with_resources(store, workspace),
             ),
         )
-        if store.state.profile is not None:
-            output.markdown = resource_notes(store, output.markdown)
-            output.markdown = index_plan(run, 4, output.markdown)
-            store.write(4, "revised_plan.md", output.markdown)
+        output.markdown = resource_notes(store, output.markdown)
+        output.markdown = index_plan(run, 4, output.markdown)
+        store.write(4, "revised_plan.md", output.markdown)
         for name, text in objections.items():
             store.write(4, name + ".md", text)
         store.write(4, "response.md", response_text(output))
@@ -360,18 +325,9 @@ def run_revision(run: Run, old_plan: str, objections: dict[str, str]) -> bool:
         "revision_responses.md",
         "plan_diff.md",
         "route.json",
+        "index.json",
     ] + [name + ".md" for name in objections]
-    if store.state.profile is not None:
-        outputs.append("index.json")
     asking = json.loads(store.read(4, "route.json"))["choice"] == "ASK_RESEARCHER"
-    if not asking:
-        _rejoinders(run, objections)
-        outputs += [
-            "methodologist_rejoinder.md",
-            "methodologist_rejoinder.json",
-            "skeptic_rejoinder.md",
-            "skeptic_rejoinder.json",
-        ]
     dependencies = [(1, "hypothesis.md"), (2, "research_brief.md"), (3, "draft_plan.md")]
     store.complete(4, dependencies, outputs)
     set_plan(store, 4, "revised_plan.md")

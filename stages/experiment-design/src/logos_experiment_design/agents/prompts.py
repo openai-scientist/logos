@@ -258,11 +258,6 @@ _ANALYSIS_INDEXER = (
     + "Leave a field empty when the plan does not state it. "
 )
 _ROLES = {
-    "profile_inference": (
-        "Infer the research type from the hypotheses and brief: comparative_benchmark, "
-        "controlled_experiment, ablation, or unclear. For mixed types choose the first "
-        "hypothesis's type; other experiments may use other designs. Submit using the tool."
-    ),
     "surveyor": (
         "Survey evaluation resources for the research brief and hypotheses. Submit at most "
         "five short HuggingFace dataset search queries, the task keywords that describe the "
@@ -277,23 +272,6 @@ _ROLES = {
         "version. Leave package empty when you do not know one. Consider first the resources "
         "listed under 'Resources named in the hypothesis "
         "evidence'. Do not invent resources, sizes, licenses or URLs. Submit using the schema tool."
-    ),
-    "resource_scout": (
-        "You find the datasets, benchmarks, baselines and metric implementations that an "
-        "experiment plan for the supplied hypotheses needs. Use the tools to search the "
-        "HuggingFace Hub, GitHub and PyPI; read the card or repository of a promising result "
-        "to check its license and splits before you pick it; refine your queries from what you "
-        "see. The task lists the minimum benchmarks and baselines and the curated registry "
-        "(refs 'registry:...'), the resources named in the evidence and the datasets the "
-        "researcher attached. A public dataset used to evaluate the hypotheses is a benchmark; a "
-        "baseline is a Hub model (ref 'hf:model:...'), a GitHub repository or an algorithm "
-        "package on PyPI. Stop when the minimums are covered or more searches stop helping. "
-        "Then call finish with candidates: each resource_id is a ref a tool returned in this "
-        "run (copy it exactly; never invent one), its kind and a one-sentence why. "
-        "Give in tasks a few keywords for the research task: "
-        "they select the curated registry entries that code adds to your candidates. Put in gaps "
-        "what you could not find. Do not claim a resource is verified, and do not state sizes, "
-        "licenses or URLs the tools did not return."
     ),
     "selector": (
         "Rank and select evaluation resources for the research brief from the supplied "
@@ -406,37 +384,18 @@ _ROLES = {
     "final_check": (
         "Freshly inspect this exact current plan against the hypothesis, replies, "
         "research_brief and resources; you do not see the critics' objections or the "
-        "designer's response, and code carries their open findings forward. Confirm every "
+        "designer's response. Confirm every "
         "stated hypothesis keeps its claim and decision rule. Report remaining "
         "material defects as MAJOR "
         "findings. Minor disclosed uncertainty need not block completeness. Do not infer "
-        "approval or execution permission. When previous_final_findings and "
-        "plan_diff_since_last_final are supplied, this plan answers a researcher change request: "
-        "give one resolution {finding_id, status: resolved|maintained, reason} for every "
-        "previous finding (ids P1, P2, ...) and report each maintained one again as a MAJOR "
-        "finding with the same anchor. Raise a new MAJOR finding only on a section the "
-        "plan_diff_since_last_final changed; anything else you notice there is MINOR. "
-    ),
-    "methodologist_rejoinder": (
-        "You wrote the earlier methodologist objections. Independently read the revised "
-        "plan, the plan_diff and the designer's response. In Markdown state, for each of "
-        "your objections, whether it is resolved, the rebuttal is accepted, or it is "
-        "maintained with grounds. Put every maintained objection in findings with its "
-        "severity; leave findings empty when none remains. Do not ask the researcher. "
-    ),
-    "skeptic_rejoinder": (
-        "You wrote the earlier skeptic objections. Independently read the revised plan, "
-        "the plan_diff and the designer's response. In Markdown state, for each of your "
-        "objections, whether it is resolved, the rebuttal is accepted, or it is "
-        "maintained with grounds. Put every maintained objection in findings with its "
-        "severity; leave findings empty when none remains. Do not ask the researcher. "
+        "approval or execution permission. "
     ),
 }
 
 
 CALCULATING_ROLES = frozenset({"design", "methodologist", "revision"})
 ASKING_ROLES = frozenset({"framing", "design"})  # get the ask_user tool
-_SUBMIT_ONLY = frozenset({"indexer", "surveyor", "selector", "profile_inference", "resource_scout"})
+_SUBMIT_ONLY = frozenset({"indexer", "surveyor", "selector"})
 
 
 def prompt(role: str, pack: Pack | None = None, *, analysis: bool = False) -> str:

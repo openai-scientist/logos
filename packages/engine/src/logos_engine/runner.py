@@ -386,37 +386,25 @@ class Runner:
                 "run.step_changed", payload={"from": previous}, phase=step.phase, step_key=step.key
             )
         ctx.begin(step.key)
-        result = None
-        for attempt in (1, 2):
-            try:
-                result = await self._call(step.run, ctx)
-                break
-            except RunInterrupted:
-                raise
-            except Exception as exc:  # noqa: BLE001 - reported as the step's failure
-                spent = _budget_cause(exc)
-                if spent is not None:
-                    if spent is exc:
-                        raise
-                    raise spent from exc
-                unavailable = _provider_cause(exc)
-                if unavailable is not None:
-                    if unavailable is exc:
-                        raise
-                    raise unavailable from exc
-                if step.retryable and attempt == 1:
-                    logger.warning("step %s failed once, retrying: %s", step.key, scrub(str(exc)))
-                    ctx.emit(
-                        f"{self.spec.engine_key}.step_retry",
-                        {"error": type(exc).__name__},
-                        summary=f"Step {step.key} failed, retrying once",
-                    )
-                    ctx.begin(step.key)
-                    continue
-                code = getattr(exc, "code", "STEP_FAILED")
-                raise StepError(
-                    code, f"step {step.key} failed: {type(exc).__name__}: {exc}"
-                ) from exc
+        try:
+            result = await self._call(step.run, ctx)
+        except RunInterrupted:
+            raise
+        except Exception as exc:  # noqa: BLE001 - reported as the step's failure
+            spent = _budget_cause(exc)
+            if spent is not None:
+                if spent is exc:
+                    raise
+                raise spent from exc
+            unavailable = _provider_cause(exc)
+            if unavailable is not None:
+                if unavailable is exc:
+                    raise
+                raise unavailable from exc
+            code = getattr(exc, "code", "STEP_FAILED")
+            raise StepError(
+                code, f"step {step.key} failed: {type(exc).__name__}: {exc}"
+            ) from exc
         if not isinstance(result, StepResult):
             raise StepError("STEP_RESULT_INVALID", f"step {step.key} did not return a StepResult")
         if result.next is not None:

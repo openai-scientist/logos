@@ -308,7 +308,5 @@ async def test_the_final_check_reads_the_plan_brief_and_resources_not_the_critic
         "skeptic_review",
         "response",
         "plan_diff",
-        "methodologist_rejoinder",
-        "skeptic_rejoinder",
         "deterministic_findings",
     }

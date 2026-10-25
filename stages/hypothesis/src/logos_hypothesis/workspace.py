@@ -151,6 +151,7 @@ class Workspace:
         self.timeline = Timeline(ctx, self.art)
         self._load(upstream)
         self._baseline = self._snapshot()
+        self._kept: set[tuple[int, str]] = set()
         if revises:
             self._load_previous_round()
 
@@ -320,13 +321,19 @@ class Workspace:
 
     # -- finishing ----------------------------------------------------------------------
 
+    def keep(self, stage: int, relpath: str) -> None:
+        """Make the file an output of this step even when the step did not change it."""
+        self._kept.add((stage, relpath))
+
     def collect(self) -> dict[str, bytes]:
-        """The stage files this step wrote or changed, as flat outputs."""
+        """The stage files this step wrote or changed, and those it keeps, as flat outputs."""
         out: dict[str, bytes] = {}
         for stage in range(1, STAGE_COUNT + 1):
             for relpath in self.art.list_files(stage):
                 data = self.art.path(stage, relpath).read_bytes()
-                if self._baseline.get((stage, relpath)) != _sha(data):
+                if (stage, relpath) in self._kept or self._baseline.get((stage, relpath)) != _sha(
+                    data
+                ):
                     out[file_name(stage, relpath)] = data
         return out
 

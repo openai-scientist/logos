@@ -1342,7 +1342,6 @@ class StageContract:
     stage: Step
     inputs: tuple[tuple[Step, str], ...]
     outputs: tuple[str, ...]
-    dod: str
     error_code: str
 
 
@@ -1351,66 +1350,54 @@ CONTRACTS: dict[Step, StageContract] = {
         Step.TOPIC_INIT,
         (),
         ("goal.json", "goal.md"),
-        "Problem, objective, scope and success criteria; topic judged researchable",
         "INVALID_GOAL",
     ),
     Step.PROBLEM_DECOMPOSE: StageContract(
         Step.PROBLEM_DECOMPOSE,
         ((Step.TOPIC_INIT, "goal.json"),),
         ("problem_tree.json", "problem_tree.md", "topic_evaluation.json"),
-        ">=3 prioritised sub-questions linked to the goal; valid topic scores",
         "INVALID_PROBLEM_TREE",
     ),
     Step.SEARCH_STRATEGY: StageContract(
         Step.SEARCH_STRATEGY,
         ((Step.PROBLEM_DECOMPOSE, "problem_tree.json"),),
         ("search_plan.yaml", "queries.json", "sources.json"),
-        ">=2 strategies with non-empty queries linked to sub-questions",
         "INVALID_SEARCH_PLAN",
     ),
     Step.LITERATURE_COLLECT: StageContract(
         Step.LITERATURE_COLLECT,
         ((Step.SEARCH_STRATEGY, "queries.json"),),
         ("candidates.jsonl", "references.bib", "search_meta.json"),
-        "Real, deduplicated papers with provenance; per-source errors recorded",
         "NO_LITERATURE",
     ),
     Step.LITERATURE_SCREEN: StageContract(
         Step.LITERATURE_SCREEN,
         ((Step.LITERATURE_COLLECT, "candidates.jsonl"),),
         ("shortlist.jsonl", "screen_meta.json", "review.json"),
-        "Every paper has a decision, reason and (when scored) relevance/quality; "
-        "non-empty shortlist",
         "EMPTY_SHORTLIST",
     ),
     Step.KNOWLEDGE_EXTRACT: StageContract(
         Step.KNOWLEDGE_EXTRACT,
         ((Step.LITERATURE_SCREEN, "shortlist.jsonl"),),
         ("knowledge_meta.json",),
-        "One evidence card per shortlisted paper with unknown fields marked null",
         "INVALID_CARDS",
     ),
     Step.SYNTHESIS: StageContract(
         Step.SYNTHESIS,
         ((Step.KNOWLEDGE_EXTRACT, "knowledge_meta.json"),),
         ("synthesis.json", "synthesis.md"),
-        "Clusters and >=2 gaps linked to sub-questions and cards",
         "INVALID_SYNTHESIS",
     ),
     Step.HYPOTHESIS_GEN: StageContract(
         Step.HYPOTHESIS_GEN,
         ((Step.SYNTHESIS, "synthesis.json"),),
         ("hypotheses.json", "hypotheses.md"),
-        ">=2 falsifiable hypotheses with gap, evidence references and falsification criteria",
         "INVALID_HYPOTHESES",
     ),
     Step.ARGUMENT_MAP: StageContract(
         Step.ARGUMENT_MAP,
         ((Step.HYPOTHESIS_GEN, "hypotheses.json"), (Step.SYNTHESIS, "synthesis.json")),
         ("argument_map.json", "semantic_graph.json", "research_canvas.json"),
-        "Every clustered card judged against its claim and every hypothesis grounded in a claim; "
-        "relations within the vocabulary, each with rationale, provenance and status; nine "
-        "canvas pieces",
         "INVALID_ARGUMENT_MAP",
     ),
 }

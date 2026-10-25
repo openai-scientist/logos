@@ -93,7 +93,6 @@ def render_hypotheses_markdown(doc: dict[str, Any]) -> str:
         lines += [f"## {h['id']}: {h['statement']}", ""]
         rows = (
             ("Gap", h["gap_id"]),
-            ("Evidence support", h.get("evidence_support")),
             ("Evidence", ", ".join(h["evidence_refs"])),
             ("Exposure", h.get("exposure")),
             ("Outcome", h["outcome"]),
@@ -1172,8 +1171,8 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         )  # fmt: skip
         for item in data["findings"]:
             finding = {k: item.get(k) for k in FINDING_FIELDS}
-            # Evidence support is a label, not a gate: a card that does not back a claim is major
-            # at most (code findings of this category keep their severity).
+            # A card that does not back a claim is major at most: a hypothesis may stand as a
+            # conjecture (code findings of this category keep their severity).
             if finding["category"] == "evidence" and finding["severity"] == "blocking":
                 finding["severity"] = "major"
             # Only protocol details wait for experiment design; missing evidence and design

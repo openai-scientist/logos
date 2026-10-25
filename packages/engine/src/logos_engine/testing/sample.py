@@ -157,7 +157,6 @@ def sample_spec(hooks: SampleHooks | None = None) -> EngineSpec:
         input_schemas=["sample.brief/v1"],
         activity_types=[
             "sample.assumption",
-            "sample.step_retry",
             "sample.agent.tool",
             "sample.agent.done",
             "sample.agent.usage_assumed",

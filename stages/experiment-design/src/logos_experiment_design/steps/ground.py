@@ -29,7 +29,7 @@ def pending_comment(run: Run) -> str | None:
 
 def _uploaded_dataset(run: Run) -> None:
     """Data role "analysis": the one resource is the dataset the researcher uploaded, as the
-    data card describes it. No survey, no scout, no Hub call."""
+    data card describes it. No survey, no Hub call."""
     store = run.store
     store.update(stage=2)
     card = stored_card(store.path)
@@ -61,7 +61,6 @@ def _body(run: Run) -> StepResult:
     if not (store.path / "stage-03" / "resources.json").is_file() or comment is not None:
         # Same stage number as framing, so a rerun keeps its agent task names.
         store.update(stage=2)
-        settings = run.ctx.settings
         token = run.ctx.integrations.get("huggingface")
         hf = HFClient(token=token.get_secret_value() if token else None)
         github = GitHubClient()
@@ -78,8 +77,6 @@ def _body(run: Run) -> StepResult:
                 zenodo=zenodo,
                 pypi=pypi,
                 comments=comment or "",
-                scout_ctx=run.ctx if settings.resource_scout else None,
-                scout_max=settings.resource_scout_max,
                 ctx=run.ctx,
             )
         finally:

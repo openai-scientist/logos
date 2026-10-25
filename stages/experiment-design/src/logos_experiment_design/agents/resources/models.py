@@ -11,8 +11,7 @@ class Resource(Record):
     resource_id: str
     kind: Literal["dataset", "benchmark", "baseline", "metric"]
     name: str
-    # "scout": found by the resource scout on GitHub or PyPI (a Hub find is "hf_hub").
-    origin: Literal["researcher", "evidence_card", "registry", "hf_hub", "scout"]
+    origin: Literal["researcher", "evidence_card", "registry", "hf_hub"]
     source_url: str | None = None
     revision: str | None = None
     license: str | None = None

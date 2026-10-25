@@ -19,7 +19,7 @@ from logos_engine.store import encode, write_atomic
 from logos_hypothesis import documents, names
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.pipeline.models import Step
-from logos_hypothesis.science import claim_support, hypothesis_gen
+from logos_hypothesis.science import hypothesis_gen
 from logos_hypothesis.science.hypothesis_gen import render_hypotheses_markdown
 from logos_hypothesis.science.synthesis import load_cards
 from logos_hypothesis.steps import CRITIQUE, LOCK, VERIFY, upstream
@@ -166,17 +166,9 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
                 failed_revision = str(exc)
 
         review = await ws.call(ws.stage_context(Step.HYPOTHESIS_GEN), hypothesis_gen.review)
-        support_gaps: list[str] = []
-        support: dict[str, Any] = {"pairs": []}
-        if ctx.settings.claim_support_check and not review.get("error"):
-            sctx = ws.stage_context(Step.HYPOTHESIS_GEN)
-            support = await claim_support.check(
-                ctx, ws.art.read_json(8, "hypotheses.json")["hypotheses"], load_cards(sctx)
-            )
-            ws.art.write_json(8, claim_support.FILE, support)
-            support_gaps = claim_support.apply(review, support)
-            ws.art.write_json(8, "review.json", review)
-        _label_support(ws, support)
+        # The reviewed set is this step's output, revised or not: later steps read it from here.
+        ws.keep(8, "hypotheses.json")
+        ws.keep(8, "hypotheses.md")
         answered = revision is not None or bool(state.get("researcher_revision"))
         draft_id = await _publish_review(ctx, ws, review, before, before_id, answered)
         for finding in review["findings"]:
@@ -197,7 +189,7 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
             and not failed_revision
             and auto_used < ctx.limits.max_auto_revisions
         )
-        gaps = [*support_gaps]
+        gaps: list[str] = []
         if failed_revision:
             gaps.append(f"the revision could not produce a valid set: {failed_revision}")
         if error:
@@ -219,16 +211,6 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
             review_complete=bool(review["passed"]) and not error,
             gaps=gaps,
         )
-
-
-def _label_support(ws: Workspace, support: dict[str, Any]) -> None:
-    """Record each hypothesis' evidence-support label in the set (json and Markdown)."""
-    doc = ws.art.read_json(8, "hypotheses.json")
-    labels = claim_support.support_labels(support, doc["hypotheses"])
-    for h in doc["hypotheses"]:
-        h["evidence_support"] = labels[str(h["id"])]
-    ws.art.write_json(8, "hypotheses.json", doc)
-    ws.art.write_text(8, "hypotheses.md", render_hypotheses_markdown(doc))
 
 
 def _draft(ws: Workspace) -> tuple[str, str, bytes]:

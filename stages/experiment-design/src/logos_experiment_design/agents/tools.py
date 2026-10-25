@@ -11,7 +11,6 @@ from typing import Any
 
 from logos_engine import (
     AgentLimits,
-    ContextPolicy,
     Finish,
     OpenAIClient,
     Reply,
@@ -36,10 +35,10 @@ from logos_experiment_design.contracts import (
     RevisionDisposition,
     WorkflowError,
 )
-from logos_experiment_design.packs import Pack
+from logos_experiment_design.packs import Pack, load_pack
 from logos_experiment_design.persistence.store import RunStore
 from logos_experiment_design.science.evidence import supports_number
-from logos_experiment_design.science.registry import LEGACY_CALCULATORS, calculate
+from logos_experiment_design.science.registry import calculate
 from logos_experiment_design.vocabulary import REVIEW_ROLES
 from logos_experiment_design.workflow.convergence import enforce_evidence
 
@@ -354,7 +353,7 @@ class _Specialist:
         workspace: dict[str, str],
         required: list[str],
         given: dict[str, set[int]],
-        pack: Pack | None,
+        pack: Pack,
         task: str,
     ):
         self.role = role
@@ -369,10 +368,9 @@ class _Specialist:
         # the trace (``observe``); ``restore`` refills it when a resume folds the agent log.
         self.covered = {name: set(lines) for name, lines in given.items()}
         self.accepted_refs: set[str] = set()
-        # Live: a rejoinder issued the same read nine times in one turn and its next prompt
-        # passed the task token ceiling. A repeated identical read returns a pointer instead.
+        # Live: an agent issued the same read nine times in one turn and its next prompt passed
+        # the task token ceiling. A repeated identical read returns a pointer instead.
         self.reads_done: set[str] = set()
-        self.recall = False  # old results can leave the prompt (``context_clear_over``)
         self.ref_rejections = 0
         self.contract_rejections = 0
         self.contract_failure = False
@@ -424,9 +422,7 @@ class _Specialist:
                     "Optional supported computation; explicit calculator_id required",
                     dict,
                     self.calculate,
-                    parameters=_calculate_schema(
-                        self.pack.calculators if self.pack else LEGACY_CALCULATORS
-                    ),
+                    parameters=_calculate_schema(self.pack.calculators),
                 )
             )
         return tools
@@ -447,12 +443,7 @@ class _Specialist:
     def read(self, ctx: object, args: dict) -> dict:
         key = _read_key(args)
         if key in self.reads_done:
-            where = (
-                "above, or, if it was removed to save space, call recall with its stored id"
-                if self.recall
-                else "above"
-            )
-            return {"repeated": f"Same read as an earlier call; its result is {where}."}
+            return {"repeated": "Same read as an earlier call; its result is above."}
         if not self.reviewer and _given(args) <= set(self.required):
             # Live: a designer read the 2600-line data card it already had up front.
             return {"given": "Full text is in required_documents; read it there."}
@@ -484,7 +475,7 @@ class _Specialist:
         return {"ok": not problems, "problems": problems}
 
     def calculate(self, ctx: object, args: dict) -> dict:
-        calculators = self.pack.calculators if self.pack else LEGACY_CALCULATORS
+        calculators = self.pack.calculators
         request = CalculationRequest.model_validate(args)
         if not request.calculator_id:
             raise ValueError("Explicit calculator_id required")
@@ -679,6 +670,7 @@ def run_specialist(
     closed = asking_closed(store)
     if closed:
         brief["asking"] = _ASKING_CLOSED
+    pack = pack or load_pack(None)
     system = prompt(role, pack)
     # The task key: role, attempt, stage. The host numbers repeats of it within a step run, so a
     # step rerun after a pause finds each finished specialist again.
@@ -686,7 +678,6 @@ def run_specialist(
 
     cfg.budget.ensure_open()
     spec = _Specialist(role, store, workspace, required, covered, pack, task)
-    spec.recall = cfg.context_clear_over > 0
     observer = _Observer(spec, cfg)
     result = run_agent_blocking(
         agent_host(store, llm, cfg, ctx),
@@ -703,7 +694,6 @@ def run_specialist(
             max_attempts=cfg.task_max_turns,  # provider retries count against the allowance
         ),
         finish_name="submit",
-        context=ContextPolicy(clear_over=cfg.context_clear_over or None),
         observer=observer,
         ask_user=role in ASKING_ROLES,
         key=task,

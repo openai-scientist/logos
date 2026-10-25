@@ -1,13 +1,12 @@
 """Legal routes after a review, and the one choice a judge makes (REVISE or REFRAME)."""
 
-import json
 from collections.abc import Sequence
 
 from logos_engine import Question, decide_blocking
 
 from logos_experiment_design.contracts import AgentOutput, Finding, WorkflowError
 from logos_experiment_design.persistence.store import RunStore
-from logos_experiment_design.steps.common import can_refine, load, major_fix
+from logos_experiment_design.steps.common import can_refine, major_fix
 from logos_experiment_design.workspace import Run
 
 _REFINE_QUESTION = Question(
@@ -144,27 +143,17 @@ def final_review_names(store: RunStore) -> list[str]:
         "final_objections",
         "plan_diff",
         "revision_responses",
-        "methodologist_rejoinder",
-        "skeptic_rejoinder",
     )
     return ["methodologist_review", "skeptic_review", "response"] + [
         name for name in optional if (store.path / "stage-04" / (name + ".md")).is_file()
     ]
 
 
-def maintained(store: RunStore, review_names: list[str]) -> list[AgentOutput]:
-    return [
-        load(store, 4, name)
-        for name in ("methodologist_rejoinder", "skeptic_rejoinder")
-        if name in review_names
-    ]
-
-
-def final_options(run: Run, final: AgentOutput, held: list[AgentOutput]) -> tuple[list[str], bool]:
-    fixable = any(major_fix(f) for o in [final, *held] for f in o.findings)
+def final_options(run: Run, final: AgentOutput) -> tuple[list[str], bool]:
+    fixable = any(major_fix(f) for f in final.findings)
     # A review stopped by its budget did not inspect the plan: it cannot be presented as
     # reviewed complete.
-    unfinished = any(f.id == "review-incomplete" for o in [final, *held] for f in o.findings)
+    unfinished = any(f.id == "review-incomplete" for f in final.findings)
     material = final.needs_input or fixable or unfinished
     options = [] if material else ["PRESENT"]
     paths = ["REVISE", "REFRAME"]
@@ -178,39 +167,3 @@ def final_options(run: Run, final: AgentOutput, held: list[AgentOutput]) -> tupl
     if not options:
         options.append("STOP")
     return options, options == ["STOP"] and fixable and available != paths
-
-
-def previous_final(store: RunStore) -> tuple[list[Finding], str] | None:
-    """The model's findings and plan of the most recent archived final check, if any.
-
-    Code re-checks its own findings every round, so they and `review-incomplete` are left out.
-    A reframe discards the framing, so a final check archived at or before one does not carry.
-    """
-    root = store.path / "attempts"
-    reframed = max(
-        (e["data"]["attempt"] for e in store.events() if e["kind"] == "reframe.objections"),
-        default=0,
-    )
-    numbers = sorted(
-        (n for d in root.glob("*") if d.name.isdigit() and (n := int(d.name)) > reframed),
-        reverse=True,
-    )
-    for number in numbers:
-        archive = root / str(number)
-        try:
-            raw = json.loads(
-                (archive / "stage-05" / "final_review.json").read_text(encoding="utf-8")
-            )
-            plan = (archive / "stage-04" / "revised_plan.md").read_text(encoding="utf-8")
-            code = archive / "stage-05" / "deterministic_findings.json"
-            own = (
-                {f["id"] for f in json.loads(code.read_text(encoding="utf-8"))}
-                if code.exists()
-                else set()
-            )
-            own.add("review-incomplete")
-            findings = [Finding.model_validate(f) for f in raw["findings"]]
-            return [f for f in findings if f.id not in own], plan
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
-    return None

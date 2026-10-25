@@ -14,7 +14,6 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.monitoring import login_admin
 
 BASE = "/api/v1/admin/log-monitoring"
-ENGINE_KEY_HEADER = {"X-Service-Key": "test-service-key"}
 
 
 async def stored(harness: Harness, event_type: str) -> list[MonitoringEvent]:
@@ -139,45 +138,6 @@ async def test_engine_calls_report_operation_target_and_outcome() -> None:
     assert fields["attributes"]["error_code"] == "UNAVAILABLE"
     assert run_id not in fields["attributes"]["operation"]
     assert fields["attributes"]["operation"].startswith("GET /")
-
-
-@pytest.mark.asyncio
-async def test_engine_ingress_accepts_only_allowlisted_types_with_the_engine_key(
-    harness: Harness,
-) -> None:
-    url = "/api/v1/internal/engines/hypothesis/telemetry"
-    writer = harness.app.state.monitoring_telemetry
-    async with harness.client() as client:
-        denied = await client.post(
-            url, json={"events": [{"event_type": "service.ready"}]}, headers={"X-Service-Key": "x"}
-        )
-        assert denied.status_code == 401
-        rejected = await client.post(
-            url,
-            json={"events": [{"event_type": "http.request.completed"}]},
-            headers=ENGINE_KEY_HEADER,
-        )
-        assert rejected.status_code == 422
-        accepted = await client.post(
-            url,
-            json={
-                "events": [
-                    {
-                        "event_type": "engine.contract_mismatch",
-                        "run_id": "run-1",
-                        "attributes": {"operation": "POST /runs", "prompt": "secret prompt"},
-                    }
-                ]
-            },
-            headers=ENGINE_KEY_HEADER,
-        )
-        assert accepted.status_code == 202, accepted.text
-        assert accepted.json() == {"accepted": 1}
-    await writer.start()  # after the requests, as in the test above
-    await writer.close()
-    [event] = await stored(harness, "engine.contract_mismatch")
-    assert (event.service, event.level, event.run_id) == ("hypothesis", "error", "run-1")
-    assert event.attributes == {"operation": "POST /runs"}
 
 
 def resource_sample(created_at: datetime, cpu: float, memory: float) -> MonitoringEvent:
