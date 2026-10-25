@@ -141,6 +141,7 @@ class Split(ContractModel):
     exploration_fraction: float = Field(gt=0, lt=1)
     n_exploration: int = Field(ge=0)
     n_confirmation: int = Field(ge=0)
+    mask_sha256: str | None = None  # sha256 of numpy.packbits(exploration_mask).tobytes()
 
 
 class Decision(ContractModel):

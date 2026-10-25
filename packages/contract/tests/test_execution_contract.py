@@ -1,0 +1,242 @@
+import math
+from datetime import UTC, datetime
+
+import pytest
+from pydantic import ValidationError
+
+from logos_contract import (
+    CaseDataset,
+    Estimate,
+    ExecutionRun,
+    JobLimits,
+    JobRequest,
+    JobResult,
+    JobState,
+    JudgedRow,
+    ResearchCase,
+    RowResult,
+    Seal,
+)
+from logos_contract.artifacts import DataCard, Split
+from logos_contract.base import EXECUTION_RESULTS, EXECUTION_RUN
+from logos_contract.paths import (
+    CALLBACK_JOB,
+    CALLBACK_JOBS,
+    RUNNER_CLAIM,
+    RUNNER_DATASET,
+    RUNNER_RESULT,
+)
+
+SHA = "a" * 64
+ESTIMATE = dict(
+    metric="mean_difference",
+    value=0.4,
+    ci_low=0.1,
+    ci_high=0.7,
+    ci90_low=0.15,
+    ci90_high=0.65,
+    p_value=0.01,
+    n_used=120,
+)
+ROW = dict(experiment_id="E1", status="computed", family="mean_difference", estimate=ESTIMATE)
+SPEC = {
+    "plan_sha256": SHA,
+    "experiments": [
+        {
+            "experiment_id": "E1",
+            "type": "analysis",
+            "hypothesis_ids": ["H1"],
+            "datasets": ["D1"],
+            "baselines": [],
+            "metrics": [],
+            "controls": [],
+            "plan_section": "## Experiment E1",
+            "family": "mean_difference",
+            "reference_level": "control",
+            "event_level": "yes",
+        }
+    ],
+}
+CARD = {
+    "title": "Survey",
+    "n_rows": 12,
+    "n_columns": 1,
+    "source": {"filename": "d.csv", "format": "csv", "sha256": SHA},
+    "variables": [
+        {
+            "name": "x",
+            "position": 0,
+            "type": "numeric",
+            "measure": "scale",
+            "measure_source": "code",
+            "summary": {"n_valid": 12, "n_missing": 0},
+        }
+    ],
+}
+REQUEST = dict(
+    kind="execute",
+    dataset_version_id="d1",
+    snapshot_sha256=SHA,
+    seal_id="s1",
+    spec_sha256=SHA,
+    spec=SPEC,
+    card=CARD,
+    seed=7,
+)
+
+
+def _roundtrip(model, value):
+    first = model.model_validate(value)
+    dumped = first.model_dump(mode="json", by_alias=True)
+    assert model.model_validate(dumped).model_dump(mode="json", by_alias=True) == dumped
+    return first
+
+
+def test_job_request_round_trips_with_default_limits():
+    request = _roundtrip(JobRequest, REQUEST)
+    assert request.limits == JobLimits(min_residual_df=10, negative_control_k=20, max_seconds=1800)
+    assert request.spec.experiments[0].reference_level == "control"
+
+
+def test_job_request_rejects_unknown_kind():
+    with pytest.raises(ValidationError):
+        JobRequest.model_validate(REQUEST | dict(kind="profile"))
+
+
+def test_job_result_and_state_round_trip():
+    result = _roundtrip(
+        JobResult,
+        dict(
+            status="done",
+            rows=[
+                ROW
+                | dict(
+                    diagnostics=[{"check": "vif_above_10", "value": 2.0, "bad": False}],
+                    variants=[
+                        {"variant": "winsorized", "status": "computed", "estimate": ESTIMATE}
+                    ],
+                    negative_control={"k": 20, "n_significant": 1},
+                )
+            ],
+            runner_version="1",
+            split_mask_sha256=SHA,
+        ),
+    )
+    state = _roundtrip(JobState, dict(job_id="j1", state="finished", result=result.model_dump()))
+    assert state.result is not None and state.result.rows[0].estimate.n_used == 120
+
+
+def test_job_result_rejects_unknown_status():
+    with pytest.raises(ValidationError):
+        JobResult.model_validate(dict(status="succeeded", runner_version="1"))
+
+
+def test_row_result_rejects_unknown_reason_and_family():
+    with pytest.raises(ValidationError):
+        RowResult.model_validate(ROW | dict(status="not_computed", reason="gave_up"))
+    with pytest.raises(ValidationError):
+        RowResult.model_validate(ROW | dict(family="t_test"))
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_estimate_rejects_non_finite_numbers(bad):
+    with pytest.raises(ValidationError):
+        Estimate.model_validate(ESTIMATE | dict(value=bad))
+    with pytest.raises(ValidationError):
+        Estimate.model_validate(ESTIMATE | dict(p_value=bad))
+
+
+def test_diagnostic_rejects_non_finite_value():
+    with pytest.raises(ValidationError):
+        RowResult.model_validate(
+            ROW | dict(diagnostics=[{"check": "vif_above_10", "value": math.inf, "bad": True}])
+        )
+
+
+def test_execution_run_round_trips_with_schema_alias():
+    run = _roundtrip(
+        ExecutionRun,
+        dict(
+            seal_id="s1",
+            spec_sha256=SHA,
+            confirmatory=True,
+            rows=[
+                dict(
+                    experiment_id="E1",
+                    hypothesis_ids=["H1"],
+                    role="primary",
+                    verdict="supported",
+                    reason="p_and_direction",
+                    p_adjusted=0.02,
+                    flags=["no_sesoi"],
+                    result=ROW,
+                )
+            ],
+            attempts=1,
+        ),
+    )
+    assert run.schema_id == EXECUTION_RUN == "execution.run/v1"
+    assert EXECUTION_RESULTS == "execution.results/v1"
+    assert run.model_dump(by_alias=True)["schema"] == EXECUTION_RUN
+    assert run.rule == "verdict/2"
+
+
+def test_judged_row_rejects_unknown_verdict_and_flag():
+    row = dict(
+        experiment_id="E1",
+        hypothesis_ids=["H1"],
+        role="primary",
+        verdict="supported",
+        reason="x",
+        result=ROW,
+    )
+    with pytest.raises(ValidationError):
+        JudgedRow.model_validate(row | dict(verdict="proven"))
+    with pytest.raises(ValidationError):
+        JudgedRow.model_validate(row | dict(flags=["weird"]))
+
+
+def test_seal_round_trips_and_needs_a_datetime():
+    seal = dict(
+        seal_id="s1",
+        research_run_id="r1",
+        plan_sha256=SHA,
+        spec_sha256=SHA,
+        case_version=2,
+        dataset_version_id="d1",
+        snapshot_sha256=SHA,
+        card_sha256=SHA,
+        split_mask_sha256=None,
+        confirmatory=False,
+        created_at=datetime(2026, 10, 25, tzinfo=UTC),
+    )
+    assert _roundtrip(Seal, seal).created_at.year == 2026
+    with pytest.raises(ValidationError):
+        Seal.model_validate(seal | dict(created_at="not a time"))
+
+
+def test_case_dataset_block_is_optional_and_platform_only():
+    block = dict(dataset_version_id="d1", snapshot_sha256=SHA, card_sha256=SHA, storage="platform")
+    case = dict(
+        intent={"kind": "compare", "text": "Choose a retrieval method for the lab"},
+        problem={"text": "Does method A beat method B on long documents?", "source": "researcher"},
+    )
+    assert ResearchCase.model_validate(case).dataset is None
+    assert ResearchCase.model_validate(case | dict(dataset=block)).dataset == CaseDataset(**block)
+    with pytest.raises(ValidationError):
+        CaseDataset.model_validate(block | dict(storage="s3"))
+
+
+def test_split_mask_digest_is_optional():
+    split = dict(seed=1, exploration_fraction=0.5, n_exploration=6, n_confirmation=6)
+    assert Split.model_validate(split).mask_sha256 is None
+    assert Split.model_validate(split | dict(mask_sha256=SHA)).mask_sha256 == SHA
+    assert DataCard.model_validate(CARD | dict(split=split | dict(mask_sha256=SHA))).split
+
+
+def test_job_paths_name_their_parameters():
+    assert CALLBACK_JOBS == "/jobs"
+    assert CALLBACK_JOB.format(job_id="j1") == "/jobs/j1"
+    assert RUNNER_CLAIM == "/internal/runner/jobs/claim"
+    assert RUNNER_RESULT.format(job_id="j1") == "/internal/runner/jobs/j1/result"
+    assert RUNNER_DATASET.format(job_id="j1") == "/internal/runner/jobs/j1/dataset"

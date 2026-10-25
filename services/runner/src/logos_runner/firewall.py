@@ -1,0 +1,99 @@
+"""The output firewall: the last check before a result leaves the runner.
+
+A result holds numbers about the rows, never the rows. A small count discloses a person, so an
+estimate that rests on few rows becomes `not_computed`. Every string must be an id from the
+request or a fixed word, so free text cannot carry a cell of the data out."""
+
+from __future__ import annotations
+
+import re
+
+from logos_contract import JobRequest, JobResult
+from logos_contract.jobs import Estimate, RowResult, VariantResult
+from pydantic import ValidationError
+
+from logos_runner import __version__
+
+#: The metric names the registry gives to an estimate.
+METRICS = frozenset(
+    {
+        "mean_difference",
+        "a12_minus_half",
+        "eta_squared",
+        "epsilon_squared",
+        "pearson_r",
+        "spearman_rho",
+        "linear_coefficient",
+        "log_odds_ratio",
+        "likelihood_ratio",
+        "cramers_v",
+        "difference_of_proportions",
+        "log_discordant_ratio",
+    }
+)
+_ERROR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60} in [a-z_]{1,30}$")
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+
+
+class FirewallError(Exception):
+    """The result holds something that must not leave the runner."""
+
+
+def check(result: JobResult, request: JobRequest) -> JobResult:
+    """``result`` with every undisclosable estimate removed; ``FirewallError`` when a string or
+    a number is not allowed."""
+    try:
+        # Rebuilding from a dump checks the enums and that every number is finite.
+        result = JobResult.model_validate(result.model_dump(mode="json", by_alias=True))
+    except ValidationError as error:
+        raise FirewallError("the result does not match the contract") from error
+    ids = {e.experiment_id for e in request.spec.experiments}
+    _check_strings(result, ids)
+    rows = [_row(r, request) for r in result.rows]
+    return result.model_copy(update={"rows": rows})
+
+
+def _check_strings(result: JobResult, ids: set[str]) -> None:
+    if result.error is not None and not _ERROR.match(result.error):
+        raise FirewallError("the error text is not '<ExceptionType> in <phase>'")
+    if result.runner_version != __version__:
+        raise FirewallError("the runner version is not this runner's version")
+    if result.split_mask_sha256 is not None and not _DIGEST.match(result.split_mask_sha256):
+        raise FirewallError("the split digest is not a sha256")
+    for row in result.rows:
+        if row.experiment_id not in ids:
+            raise FirewallError("a row names an experiment that is not in the request")
+        for estimate in (row.estimate, *(v.estimate for v in row.variants)):
+            if estimate is not None and estimate.metric not in METRICS:
+                raise FirewallError("an estimate names a metric that is not a registry metric")
+
+
+def _discloses(estimate: Estimate, request: JobRequest) -> bool:
+    """True when the estimate rests on too few rows, cells or residual degrees of freedom."""
+    min_cell = request.card.min_cell
+    if estimate.n_used < min_cell:
+        return True
+    if estimate.min_cell is not None and estimate.min_cell < min_cell:
+        return True
+    return (
+        estimate.residual_df is not None and estimate.residual_df < request.limits.min_residual_df
+    )
+
+
+def _row(row: RowResult, request: JobRequest) -> RowResult:
+    if row.estimate is not None and _discloses(row.estimate, request):
+        return RowResult(
+            experiment_id=row.experiment_id,
+            status="not_computed",
+            reason="disclosure",
+            family=row.family,
+            fallback=row.fallback,
+        )
+    variants = [_variant(v, request) for v in row.variants]
+    return row.model_copy(update={"variants": variants})
+
+
+def _variant(variant: VariantResult, request: JobRequest) -> VariantResult:
+    if variant.estimate is not None and _discloses(variant.estimate, request):
+        return VariantResult(variant=variant.variant, status="not_computed", reason="disclosure")
+    return variant

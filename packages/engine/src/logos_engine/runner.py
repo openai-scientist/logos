@@ -296,6 +296,7 @@ class Runner:
         store, spec = self.store, self.spec
         self.control.check()
         self.ctx.bind_uploader(self._upload_for_step, asyncio.get_running_loop())
+        self.ctx.bind_platform(self.platform)
         self.ctx.bind_asker(self._ask, self._close_ask)
         await self._fetch_inputs()
         key: str | None = spec.steps[0].key

@@ -1,0 +1,61 @@
+"""Run a runner job through the Platform and wait for its result."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+from logos_contract import JobRequest, JobResult
+
+from .publish import PlatformClient
+from .store import encode, sha256, write_atomic
+
+JOB_FILE = "job.json"
+
+
+def _saved_id(path: Path, request_sha256: str) -> str | None:
+    try:
+        saved = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if isinstance(saved, dict) and saved.get("request_sha256") == request_sha256:
+        job_id = saved.get("job_id")
+        return job_id if isinstance(job_id, str) else None
+    return None
+
+
+def _failed(error: str) -> JobResult:
+    return JobResult(status="failed_technical", error=error, runner_version="")
+
+
+async def run_job(
+    platform: PlatformClient,
+    step_dir: Path,
+    request: JobRequest,
+    *,
+    poll_seconds: float,
+    timeout_seconds: float,
+    checkpoint: Callable[[], None],
+    fresh: bool = False,
+) -> JobResult:
+    """Submit ``request`` (or reuse the job id saved in the step directory for the same request),
+    then poll until it finishes. ``fresh`` submits a new job even when one is saved: a retry
+    after a failed job. A wait past ``timeout_seconds`` returns a failed_technical result."""
+    path = step_dir / JOB_FILE
+    digest = sha256(encode(request.model_dump(mode="json", by_alias=True)))
+    job_id = None if fresh else _saved_id(path, digest)
+    if job_id is None:
+        job_id = await platform.submit_job(request)
+        write_atomic(path, encode({"job_id": job_id, "request_sha256": digest}))
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            while True:
+                checkpoint()
+                state = await platform.get_job(job_id)
+                if state.state == "finished":
+                    return state.result or _failed("missing result in poll")
+                await asyncio.sleep(poll_seconds)
+    except TimeoutError:
+        return _failed("timeout in poll")

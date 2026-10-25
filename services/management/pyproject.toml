@@ -92,6 +92,8 @@ layers = [
 ]
 ignore_imports = [
     "management.** -> management.*.models",
+    "management.** -> management.research.jobs.models",
+    "management.db.models_registry -> management.research.jobs.models",
 ]
 
 # No module imports a router of another feature, or of its own. `management.main` mounts the

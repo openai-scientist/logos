@@ -1,0 +1,73 @@
+{
+  "$id": "urn:research-contract:Seal",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "card_sha256": {
+      "title": "Card Sha256",
+      "type": "string"
+    },
+    "case_version": {
+      "title": "Case Version",
+      "type": "integer"
+    },
+    "confirmatory": {
+      "title": "Confirmatory",
+      "type": "boolean"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "dataset_version_id": {
+      "title": "Dataset Version Id",
+      "type": "string"
+    },
+    "plan_sha256": {
+      "title": "Plan Sha256",
+      "type": "string"
+    },
+    "research_run_id": {
+      "title": "Research Run Id",
+      "type": "string"
+    },
+    "seal_id": {
+      "title": "Seal Id",
+      "type": "string"
+    },
+    "snapshot_sha256": {
+      "title": "Snapshot Sha256",
+      "type": "string"
+    },
+    "spec_sha256": {
+      "title": "Spec Sha256",
+      "type": "string"
+    },
+    "split_mask_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Split Mask Sha256"
+    }
+  },
+  "required": [
+    "seal_id",
+    "research_run_id",
+    "plan_sha256",
+    "spec_sha256",
+    "case_version",
+    "dataset_version_id",
+    "snapshot_sha256",
+    "card_sha256",
+    "split_mask_sha256",
+    "confirmatory",
+    "created_at"
+  ],
+  "title": "Seal",
+  "type": "object"
+}

@@ -311,6 +311,120 @@ def measure_fit(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Fi
     return findings
 
 
+#: Families whose two-level outcome needs the level counted as the event.
+_EVENT_FAMILIES = frozenset(
+    AnalysisFamily(name)
+    for name in ("logistic_regression", "two_proportion", "fisher_exact", "mcnemar")
+)
+
+
+def _listed(variable: Variable) -> list[str]:
+    return [level.value for level in variable.values if not level.missing]
+
+
+# Their effect size has no sign, so no level is the one the effect is measured against.
+_UNSIGNED_FAMILIES = frozenset(
+    AnalysisFamily(name) for name in ("anova", "kruskal", "chi_square", "multinomial_regression")
+)
+
+
+def levels_named(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
+    card = _card(resources)
+    if card is None:
+        return []
+    findings = []
+    for e in index.experiments:
+        if e.type != "analysis" or e.role != "primary":
+            continue
+        # A recoded variable is no longer the card's variable: its card levels do not apply.
+        recoded = {name for t in e.transforms for name in t.variables}
+        problems = []
+        exposure = next(
+            (
+                v
+                for name in e.exposure
+                if name not in recoded
+                and (v := card.variable(name)) is not None
+                and v.measure != "scale"
+                and len(_listed(v)) == 2
+            ),
+            None,
+        )
+        if exposure is not None and e.family not in _UNSIGNED_FAMILIES:
+            if e.reference_level is None:
+                problems.append(f"no reference_level for the exposure {exposure.name}")
+            elif e.reference_level not in _listed(exposure):
+                problems.append(
+                    f"reference_level {e.reference_level!r} is not a listed value of "
+                    f"{exposure.name} ({', '.join(_listed(exposure))})"
+                )
+        if e.family in _EVENT_FAMILIES:
+            if e.event_level is None:
+                problems.append("no event_level for the outcome")
+            else:
+                for name in e.outcome:
+                    variable = None if name in recoded else card.variable(name)
+                    if variable is not None and e.event_level not in _listed(variable):
+                        problems.append(
+                            f"event_level {e.event_level!r} is not a listed value of "
+                            f"{name} ({', '.join(_listed(variable))})"
+                        )
+        if problems:
+            findings.append(
+                _finding(
+                    "levels",
+                    e.experiment_id,
+                    "measurement_level",
+                    "The primary analysis does not name its contrast: " + "; ".join(problems) + ".",
+                    "Set reference_level to the level the effect is measured against and "
+                    "event_level to the level counted as the event, each copied exactly as the "
+                    "data card lists it.",
+                    anchor=_anchor(e),
+                )
+            )
+    return findings
+
+
+def signed_effect(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
+    """A directional prediction needs a family whose effect has a sign, and a McNemar analysis
+    names its two paired measures so the sign has a meaning."""
+    known = _hypotheses(resources)
+    findings = []
+    for e in index.experiments:
+        if e.type != "analysis":
+            continue
+        directional = e.role == "primary" and any(
+            known.get(h, {}).get("prediction") in ("> 0", "< 0") for h in e.hypothesis_ids
+        )
+        if directional and e.family in _UNSIGNED_FAMILIES:
+            findings.append(
+                _finding(
+                    "sign",
+                    e.experiment_id,
+                    "measurement_level",
+                    f"The hypothesis predicts a direction, but {e.experiment_id} uses "
+                    f"{e.family.value}, whose effect has no sign.",
+                    "Choose a family with a signed effect (for example two_proportion, "
+                    "logistic_regression, mean_difference) or state the prediction as != 0.",
+                    anchor=_anchor(e),
+                )
+            )
+        if e.family is AnalysisFamily.mcnemar and len(e.outcome) != 2:
+            findings.append(
+                _finding(
+                    "paired",
+                    e.experiment_id,
+                    "measurement_level",
+                    f"{e.experiment_id} is a McNemar analysis but lists {len(e.outcome)} "
+                    "outcome variables instead of the two paired measures.",
+                    "List the two paired variables in outcome, first the earlier measure; a "
+                    "positive effect means more events in the second.",
+                    anchor=_anchor(e),
+                )
+            )
+    return findings
+
+
 _PRECISION = re.compile(r"mde|precision|detectable", re.I)
 
 
@@ -626,6 +740,8 @@ VALIDATORS: dict[str, Validator] = {
     "project_diversity": project_diversity,
     "variables_exist": variables_exist,
     "measure_fit": measure_fit,
+    "levels_named": levels_named,
+    "signed_effect": signed_effect,
     "missing_plan": missing_plan,
     "split_discipline": split_discipline,
     "one_primary": one_primary,

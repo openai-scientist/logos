@@ -15,10 +15,12 @@ from logos_engine import (
     ToolCall,
     Usage,
 )
+from logos_tables.masks import settled_mask, valid_mask
+from logos_tables.split import exploration_mask
 
-from logos_dataset.card import build_card, exploration_mask
+from logos_dataset.card import build_card
 from logos_dataset.df_client import BudgetedClient, ExploreBudgetExceeded, StageChatClient
-from logos_dataset.profiling import merged_value, profile, settled_mask, valid_mask
+from logos_dataset.profiling import merged_value, profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.steps import explore

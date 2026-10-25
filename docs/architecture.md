@@ -16,11 +16,12 @@ every name, field, default and enum; this file points to it instead of copying i
 5. [The engine contract](#the-engine-contract)
 6. [The engine skeleton](#the-engine-skeleton-logos_engine)
 7. [The stages](#the-stages)
-8. [The Platform](#the-platform-management)
-9. [Oversight: the AI PI](#oversight-the-ai-pi)
-10. [Eval](#eval)
-11. [Extending Logos](#extending-logos)
-12. [Configuration and deployment](#configuration-and-deployment)
+8. [The runner](#the-runner-servicesrunner) and [the seal](#the-seal)
+9. [The Platform](#the-platform-management)
+10. [Oversight: the AI PI](#oversight-the-ai-pi)
+11. [Eval](#eval)
+12. [Extending Logos](#extending-logos)
+13. [Configuration and deployment](#configuration-and-deployment)
 
 ## The system
 
@@ -48,13 +49,18 @@ One uv workspace, one lockfile. Python 3.12 or newer.
 |---|---|---|---|---|
 | `packages/contract` | `logos-contract` | `logos_contract` | none | library |
 | `packages/engine` | `logos-engine` | `logos_engine` | none | library |
+| `packages/tables` | `logos-tables` | `logos_tables` | none | library |
 | `stages/dataset` | `logos-dataset` | `logos_dataset` | `DATASET_` | `dataset-api` |
 | `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` | `python -m logos_hypothesis.main` |
 | `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` | `experiment-design-api` |
+| `stages/execution` | `logos-execution` | `logos_execution` | `EXECUTION_` | `python -m logos_execution.main` |
+| `services/runner` | `logos-runner` | `logos_runner` | `RUNNER_` | `runner` |
 | `services/oversight` | `logos-oversight` | `logos_oversight` | `OVERSIGHT_` | `oversight-api` |
 | `services/management` | `management` | `management` | Platform settings | `uvicorn management.main:app` |
 | `eval` | `logos-eval` | `logos_eval` | none | `python -m logos_eval.run`, `python -m logos_eval.flaws` |
 
+`packages/tables` reads the table formats (csv, xlsx, sav, dta, parquet, zip) and holds the
+split and row-mask rules; the dataset stage and the runner both use it, so they see the same rows.
 `scripts/` holds workspace tooling (`lanes.py`, the test selector; see `docs/testing.md`).
 `deploy/` holds the Compose files of the whole stack (build context: the repository root).
 
@@ -328,6 +334,79 @@ independent reference values. The run's case enters the plan inputs as a `## Res
 section; its constraints bind the plan and the critics turn breaches into findings.
 With a data card the plan carries a code-rendered `## Analysis specification` table: the indexer types each analysis row (hypothesis, role, one of 14 families, variables, rows, alpha, a smallest effect of interest (SESOI) with its source, transforms, fallbacks; the index is `experiment_design.experiment_index/v2`), code writes the table into the plan before review and the index hash names those stored bytes. A family that does not fit the outcome's measurement level, a hypothesis without exactly one primary row, or a primary row outside the confirmation rows is a MAJOR finding. A primary row without a SESOI is a MINOR finding; a SESOI without a source, absent from the plan text, or larger than the minimum detectable effect of the confirmation rows is MAJOR. The run store keeps the input hypotheses (`hypotheses.json`); a primary row of a causal hypothesis that leaves a measured confounder out of its covariates is a MAJOR finding.
 
+### execution
+
+Computes the sealed analysis plan on the real data and judges each row. It calls no model.
+
+| Step | Does |
+|---|---|
+| `prepare` | needs `params.seal`; checks that the experiment index has the exact bytes the seal names, and builds the job request. Without a seal the run ends empty with a gap and queues no job |
+| `execute` | submits the job to the Platform and polls it; a technical failure is tried again as a new job (`job_attempts`), then the stage goes on with a gap |
+| `judge` | applies the verdict rules to the runner's rows (`judge_rules.py`) |
+| `publish` | writes `run.json` (`execution.run/v1`, primary) and `results.md` |
+
+Judge rules are pure code over the runner's numbers. A row is `not_tested` when the runner
+returned nothing (`no_result`), did not compute it (`not_computed`), its negative control failed
+(`negative_control_failed`: more than `negative_control_max_share` of the permuted runs were
+significant) or its hypothesis is missing (`no_hypothesis`). Holm adjusts the p-values of the
+computed primary rows; other roles keep their plain p-value. A `≈ 0` prediction is `supported`
+when the 90% interval lies inside the margin. A `> 0` or `< 0` prediction is `supported` when the
+adjusted p-value is below alpha, the interval excludes zero on the predicted side and the effect
+reaches the SESOI; `trivial` when the interval lies inside the SESOI; `not_supported` in the
+falsify zone or on a significant opposite effect. Any other prediction is judged as non-zero.
+Otherwise the verdict is `insufficient`. Flags: `not_robust`, `bad_diagnostic`, `no_sesoi`,
+`fallback_used`. Every verdict carries a fixed reason code.
+
+## The runner (`services/runner`)
+
+The runner computes estimates next to the data. It is a worker with no port: it only calls the
+Platform, with its own service key (`RUNNER_SERVICE_KEY`; the Platform setting is
+`runner_service_key`; without one the runner routes refuse all calls). It reads
+`RUNNER_PLATFORM_URL`, `RUNNER_SERVICE_KEY` and `RUNNER_WORKDIR`; every limit of a job comes in
+the job itself.
+
+**Job protocol** (models in `logos_contract.jobs`, routes in `logos_contract/paths.py`):
+
+1. The execution engine posts a `JobRequest` to
+   `/internal/engines/{engine_key}/runs/{stage_run_id}/jobs` (`CALLBACK_JOBS`) and polls
+   `CALLBACK_JOB`, which answers a `JobState`. The Platform refuses a closed stage
+   (`STAGE_CLOSED`), a dataset version that is not the run's (`JOB_DATASET_MISMATCH`) and a seal
+   or `spec_sha256` that is not the run's (`SEAL_MISMATCH`). The stored request carries the sealed
+   index, the sealed data card and the sealed snapshot, never the engine's copies.
+2. The runner long-polls `RUNNER_CLAIM`; `204` means no job. A claimed job that is not finished in
+   its `max_seconds` plus `job_claim_margin_seconds` goes back to the queue; after `job_max_claims`
+   claims it finishes as `failed_technical`. A result is taken only for a claimed job.
+3. The runner downloads the dataset version from `RUNNER_DATASET` (only while the job is
+   `running`), computes, and posts a `JobResult` to `RUNNER_RESULT`. The file is deleted when the
+   job ends. A failure in a phase posts `failed_technical` with the error
+   `<ExceptionType> in <phase>`.
+
+**Registry** (`logos_runner/registry`): 14 analysis families in three modules: means (mean
+difference, rank difference, ANOVA, Kruskal, Pearson, Spearman), regression (linear, logistic,
+ordinal, multinomial) and tables (chi-square, Fisher exact, two proportions, McNemar). Each
+family returns an estimate with a 95% interval and its diagnostics. Every family is tested
+against R reference values (`services/runner/tests/fixtures/*_reference.json`).
+
+**Firewall** (`firewall.py`) is the last check before a result leaves. An estimate that rests on
+fewer rows or cells than the card's `min_cell`, or on too few residual degrees of freedom,
+becomes `not_computed`. Every string must be an id from the request, a registry metric or the
+fixed error form, so free text cannot carry a cell out. A result that breaks a rule is not sent;
+the job fails technically.
+
+## The seal
+
+When an experiment design stage is accepted, the Platform writes a seal
+(`management/research/seal.py`, table `research_seals`, wire model `Seal`) from the published
+plan, the experiment index, the case and the case's dataset block. The seal records the plan and
+spec hashes, the case version, the dataset snapshot and card hashes and the split mask digest.
+
+The case's `dataset` block (`CaseDataset`) binds a case to one dataset version: version id,
+snapshot hash, data card hash, `storage: platform`. A run without it gets no seal.
+
+A seal is `confirmatory` until a confirmatory seal on the same logical dataset has a finished
+`execute` job that is `done`: the confirmation rows are used up by the first analysis that was
+allowed to look at them.
+
 ## The Platform (`management`)
 
 FastAPI, PostgreSQL (SQLAlchemy async, Alembic), files on a local volume or Cloudflare R2, email
@@ -448,7 +527,8 @@ change to a published schema is a new version.
 
 - **Infrastructure** comes from the environment: each engine reads only `<PREFIX>SERVICE_KEY`,
   `<PREFIX>RUNS_ROOT` and `<PREFIX>PORT`; oversight reads `OVERSIGHT_SERVICE_KEY`,
-  `OVERSIGHT_STORE_DIR`, `OVERSIGHT_HOST`, `OVERSIGHT_PORT`. The Platform's settings are
+  `OVERSIGHT_STORE_DIR`, `OVERSIGHT_HOST`, `OVERSIGHT_PORT`; the runner reads
+  `RUNNER_PLATFORM_URL`, `RUNNER_SERVICE_KEY`, `RUNNER_WORKDIR`. The Platform's settings are
   `management.core.config.Settings`, documented line by line in
   `services/management/.env.example` (production: `deploy/.env.example`).
 - **Behaviour** is not environment: run budgets, revision limits, the PI Critic switch, engine

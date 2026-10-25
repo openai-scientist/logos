@@ -23,6 +23,8 @@ from logos_contract import (
     Finding,
     GateAnswer,
     InteractionMode,
+    JobRequest,
+    JobResult,
     ModelConfig,
     ModelRole,
     Models,
@@ -40,6 +42,8 @@ from pydantic import BaseModel, SecretStr
 
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
+from .jobs import run_job
+from .publish import PlatformClient
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
 
@@ -362,6 +366,7 @@ class RunContext:
         self.step_key = ""
         self.new_assumptions: list[Assumption] = []
         self._uploader: Uploader | None = None
+        self._platform: PlatformClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
         self._ask_close: Callable[[], None] | None = None
@@ -382,6 +387,10 @@ class RunContext:
         """Runner only: where ``upload`` sends artifacts, and the loop that owns the HTTP client."""
         self._uploader = uploader
         self._loop = loop
+
+    def bind_platform(self, platform: PlatformClient) -> None:
+        """Runner only: the Platform client that ``run_job`` submits and polls through."""
+        self._platform = platform
 
     def bind_asker(self, asker: Asker, close: Callable[[], None]) -> None:
         """Runner only: how ``ask`` opens a question gate and waits, and how it closes it."""
@@ -504,6 +513,30 @@ class RunContext:
     ) -> str:
         """``upload`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(self.upload(name, schema_id, body, primary))
+
+    async def run_job(
+        self,
+        request: JobRequest,
+        *,
+        poll_seconds: float = 5.0,
+        timeout_seconds: float,
+        fresh: bool = False,
+    ) -> JobResult:
+        """Run a job on the runner and wait for it. The job id is saved in the step directory
+        before the first poll, so a resumed step waits for the same job instead of submitting
+        again; ``fresh`` submits a new job instead (a retry after a failed one). A wait past
+        ``timeout_seconds`` returns a ``failed_technical`` result."""
+        if self._platform is None:
+            raise RuntimeError("run_job is only available while a run is being driven")
+        return await run_job(
+            self._platform,
+            self._store.step_dir(self.step_key),
+            request,
+            poll_seconds=poll_seconds,
+            timeout_seconds=timeout_seconds,
+            checkpoint=self.checkpoint,
+            fresh=fresh,
+        )
 
     def _blocking(self, call: Coroutine[Any, Any, _T]) -> _T:
         if self._loop is None:

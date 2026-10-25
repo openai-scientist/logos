@@ -97,6 +97,8 @@ class FakeEngine:
         # The chosen question the fake `dataset` engine writes in its brief: {"text", "source"}.
         # Unset, it repeats the case's problem (researcher_refined), or proposes a question.
         self.brief_chosen: dict | None = None
+        # Further (schema, bytes) artifacts the engine publishes with its primary one.
+        self.extra_artifacts: list[tuple[str, bytes]] = []
         self._briefed: set[str] = set()
         self._by_stage: dict[str, str] = {}
         self._requests: dict[str, RunCreateRequest] = {}
@@ -559,6 +561,8 @@ class FakeEngine:
                 engine_run_id, self.output_schema, self.primary_content, primary=True
             )
         await self._upload_brief(engine_run_id)
+        for schema, content in self.extra_artifacts:
+            await self._upload(engine_run_id, schema, content)
         if recommendation:
             await self._upload(
                 engine_run_id, PIPELINE_RECOMMENDATION, recommendation.model_dump_json().encode()

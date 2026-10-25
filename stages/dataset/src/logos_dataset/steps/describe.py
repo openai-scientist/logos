@@ -23,6 +23,7 @@ from logos_engine import (
     StepResult,
     run_call_blocking,
 )
+from logos_tables.masks import occurs
 from pydantic import BaseModel, Field
 
 from logos_dataset.ask import (
@@ -37,7 +38,7 @@ from logos_dataset.ask import (
 )
 from logos_dataset.card import render_markdown
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import is_merged, occurs, summarize
+from logos_dataset.profiling import is_merged, summarize
 from logos_dataset.prompts import load, render, with_lead_feedback
 from logos_dataset.reading import Loaded
 from logos_dataset.steps.ingest import INGEST, TABLE

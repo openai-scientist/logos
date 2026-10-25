@@ -28,12 +28,13 @@ from typing import Any
 import pandas as pd
 from logos_contract.artifacts import AccessRecord, DataCard, Variable
 from logos_engine import BudgetExhausted, RunContext, StageCapReached, StepResult
+from logos_tables.masks import settled_mask, valid_mask
+from logos_tables.split import exploration_mask
 
-from logos_dataset.card import exploration_mask
 from logos_dataset.case import objective_of, read_case
 from logos_dataset.df_client import BudgetedClient, StageChatClient
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import is_merged, settled_mask, valid_mask
+from logos_dataset.profiling import is_merged
 from logos_dataset.reading import Loaded
 from logos_dataset.steps.describe import CARD
 from logos_dataset.steps.ingest import INGEST, TABLE

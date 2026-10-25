@@ -3,6 +3,8 @@ calculators: [mde_two_groups, correlation_mde, holm, bootstrap_ci]
 validators:
   - variables_exist
   - measure_fit
+  - levels_named
+  - signed_effect
   - one_primary
   - missing_plan
   - split_discipline

@@ -13,6 +13,14 @@ from .dataset import (
     ValueLabel,
     Variable,
 )
+from .execution import (
+    EXECUTION_RESULTS,
+    EXECUTION_RUN,
+    ExecutionRun,
+    Flag,
+    JudgedRow,
+    Verdict,
+)
 from .experiment_design import (
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     AnalysisFamily,
@@ -48,6 +56,12 @@ __all__ = [
     "Summary",
     "ValueLabel",
     "Variable",
+    "EXECUTION_RESULTS",
+    "EXECUTION_RUN",
+    "ExecutionRun",
+    "Flag",
+    "JudgedRow",
+    "Verdict",
     "HYPOTHESIS_EVIDENCE",
     "HYPOTHESIS_HYPOTHESES",
     "EvidenceCard",

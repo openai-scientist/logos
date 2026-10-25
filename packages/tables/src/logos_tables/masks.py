@@ -1,0 +1,204 @@
+"""Which cells of a column are valid answers, after the file's missing codes and the card's
+decisions. Pure pandas over one column: no stage, no model."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import numpy as np
+import pandas as pd
+
+#: Strings that mean "no answer" in a text table. Only those present in a column are listed.
+MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
+_TOKEN_FORMATS = frozenset({"csv", "tsv", "xlsx", "parquet"})
+_DATE_START = r"^\d{4}-\d{2}-\d{2}"
+_PARSE_SAMPLE = 1000
+
+
+class _Source(Protocol):
+    format: str
+
+
+class HasMissingCodes(Protocol):
+    """What the masks read of a table: where it came from and the missing codes its file named."""
+
+    source: _Source
+    user_missing: dict[str, list[str]]
+
+
+class ParseSettings(Protocol):
+    """The two knobs that decide whether a text column is numeric."""
+
+    numeric_share: float
+    text_codes_max: int
+
+
+def number_text(value: float) -> str:
+    """A stored number as text: ``7.0`` is ``7``."""
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
+@dataclass
+class Cells:
+    """The cells of one column after the missing cells are set aside."""
+
+    vtype: str  # numeric | string | date
+    n_valid: int
+    numbers: pd.Series | None = None  # valid numeric part, float
+    text: pd.Series | None = None  # valid strings (the non-numeric part for text codes)
+    user_codes: dict[str, int] = field(default_factory=dict)  # user-missing code -> rows
+    missing_source: str | None = None
+    text_codes: bool = False
+
+
+def _finite(numbers: pd.Series) -> pd.Series:
+    return numbers.where(np.isfinite(numbers))
+
+
+def _native_cells(series: pd.Series, codes: list[str]) -> Cells:
+    numbers = _finite(series.astype(float))
+    wanted: dict[str, float] = {}
+    for code in codes:
+        try:
+            wanted[code] = float(code)
+        except ValueError:
+            continue
+    counts = {code: int((numbers == value).sum()) for code, value in wanted.items()}
+    user = numbers.isin(list(wanted.values())) if wanted else pd.Series(False, index=numbers.index)
+    valid = numbers[~user].dropna()
+    return Cells(
+        "numeric",
+        len(valid),
+        numbers=valid,
+        user_codes={c: n for c, n in counts.items() if n},
+        missing_source="file" if codes else None,
+    )
+
+
+def _text_cells(
+    series: pd.Series, name: str, loaded: HasMissingCodes, settings: ParseSettings
+) -> Cells:
+    stripped = series.astype("str").fillna("").str.strip()
+    empty = stripped == ""
+    if loaded.source.format in _TOKEN_FORMATS:
+        user = stripped.isin(MISSING_TOKENS)
+        present = set(stripped[user].unique())
+        codes = [t for t in MISSING_TOKENS if t in present]
+        source = "code" if codes else None
+    else:
+        codes = loaded.user_missing.get(name, [])
+        user = stripped.isin(codes) if codes else pd.Series(False, index=stripped.index)
+        source = "file" if codes else None
+    counts = stripped[user].value_counts()
+    user_codes = {c: int(counts[c]) for c in codes if c in counts.index}
+    valid = stripped[~empty & ~user]
+    if valid.empty:
+        return Cells("string", 0, text=valid, user_codes=user_codes, missing_source=source)
+    if _plainly_text(valid, settings.numeric_share):
+        numbers = pd.Series(np.nan, index=valid.index)
+    else:
+        numbers = _finite(pd.to_numeric(valid, errors="coerce"))
+    parsed = numbers.notna()
+    share = float(parsed.mean())
+    if share == 1.0:
+        return Cells(
+            "numeric", len(valid), numbers=numbers, user_codes=user_codes, missing_source=source
+        )
+    rest = valid[~parsed]
+    if share >= settings.numeric_share and rest.nunique() <= settings.text_codes_max:
+        return Cells(
+            "string",
+            len(valid),
+            numbers=numbers.dropna(),
+            text=rest,
+            user_codes=user_codes,
+            missing_source=source,
+            text_codes=True,
+        )
+    if _is_date(valid, settings.numeric_share):
+        return Cells("date", len(valid), user_codes=user_codes, missing_source=source)
+    return Cells("string", len(valid), text=valid, user_codes=user_codes, missing_source=source)
+
+
+def _plainly_text(valid: pd.Series, numeric_share: float) -> bool:
+    """True when an even sample of the cells is so far from numeric that the whole column cannot
+    reach ``numeric_share``; it saves parsing every cell of a free-text column."""
+    if len(valid) <= _PARSE_SAMPLE:
+        return False
+    sample = valid.iloc[:: len(valid) // _PARSE_SAMPLE]
+    share = float(pd.to_numeric(sample, errors="coerce").notna().mean())
+    return share < numeric_share - 0.08
+
+
+def _is_date(valid: pd.Series, share: float) -> bool:
+    if not valid.head(50).str.match(_DATE_START).mean() >= 0.5:
+        return False
+    parsed = pd.to_datetime(valid, format="ISO8601", errors="coerce")
+    return bool(parsed.notna().mean() >= share)
+
+
+def column_cells(
+    series: pd.Series, name: str, loaded: HasMissingCodes, settings: ParseSettings
+) -> Cells:
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return Cells("date", int(series.notna().sum()))
+    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        return _native_cells(series, loaded.user_missing.get(name, []))
+    return _text_cells(series, name, loaded, settings)
+
+
+def valid_mask(
+    series: pd.Series, name: str, loaded: HasMissingCodes, settings: ParseSettings
+) -> pd.Series:
+    """True for the rows whose cell is a valid answer: not empty and not a user-missing code."""
+    cells = column_cells(series, name, loaded, settings)
+    valid = pd.Series(False, index=series.index)
+    if cells.vtype == "date":
+        stripped = series.astype("str").str.strip()
+        return series.notna() & ~stripped.isin(["", *MISSING_TOKENS])
+    for part in (cells.numbers, cells.text):
+        if part is not None:
+            valid.loc[part.index] = True
+    return valid
+
+
+def _coded(column: pd.Series, text: pd.Series, codes: list[str]) -> pd.Series:
+    """True where the cell holds one of the codes: as a number in a numeric column (SPSS and Stata
+    give float columns: the code "99" is the cell 99.0), as text otherwise."""
+    numbers = [n for n in (_number(c) for c in codes) if n is not None]
+    if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
+        return column.isin(numbers)
+    coded = text.isin(codes).fillna(False)
+    if numbers:
+        # a text column spells one number several ways: the code "-99" is also the cell "-99.0"
+        parsed = pd.to_numeric(text, errors="coerce")
+        coded = coded | parsed.isin(numbers).fillna(False)
+    return coded
+
+
+def _number(code: str) -> float | None:
+    try:
+        return float(code)
+    except ValueError:
+        return None
+
+
+def occurs(column: pd.Series, code: str) -> bool:
+    """True when some cell of the column holds the code, however the file spells the number."""
+    return bool(_coded(column, column.astype("string").str.strip(), [code]).any())
+
+
+def settled_mask(column: pd.Series, v: Any, valid: pd.Series) -> pd.Series:
+    """``valid`` after the card's decisions: a blank that means 0 is an answer, and a level the
+    researcher made missing is not. Live8: WorkExp's blanks were settled as 0 years, yet the
+    brief still counted them as missing."""
+    text = column.astype("string").str.strip()
+    # A file writes an empty cell as "" or a token such as "NA" (seen in the SO survey, WorkExp).
+    blank = column.isna() | text.eq("").fillna(False) | text.isin(MISSING_TOKENS).fillna(False)
+    if v.blank_means is not None:
+        valid = valid | blank
+    if v.missing_values:
+        coded = _coded(column, text, v.missing_values)
+        valid = valid & ~(coded & ~blank if v.blank_means is not None else coded)
+    return valid

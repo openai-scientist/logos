@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 from logos_contract.artifacts import AccessRecord, DataCard, Split, Variable
+from logos_tables.split import exploration_mask, mask_sha256, split_seed
 
 from logos_dataset.profiling import is_merged
 
@@ -21,22 +21,21 @@ SCALE_EXTREMES_CAVEAT = "min and max of scale variables are single values of one
 _COLUMNS = "# | Name | Label | Type | Measure | Role | Values | Missing | Valid | Flags"
 
 
-def exploration_mask(n_rows: int, split: Split) -> np.ndarray:
-    """True for the exploration rows. The same seed and size give the same rows in any step."""
-    return np.random.default_rng(split.seed).random(n_rows) < split.exploration_fraction
-
-
 def make_split(sha256: str, n_rows: int, settings: DatasetSettings) -> Split:
-    seed = int(sha256[:8], 16)
     draft = Split(
-        seed=seed,
+        seed=split_seed(sha256),
         exploration_fraction=settings.exploration_fraction,
         n_exploration=0,
         n_confirmation=0,
     )
-    n_exploration = int(exploration_mask(n_rows, draft).sum())
+    mask = exploration_mask(n_rows, draft)
+    n_exploration = int(mask.sum())
     return draft.model_copy(
-        update={"n_exploration": n_exploration, "n_confirmation": n_rows - n_exploration}
+        update={
+            "n_exploration": n_exploration,
+            "n_confirmation": n_rows - n_exploration,
+            "mask_sha256": mask_sha256(mask),
+        }
     )
 
 

@@ -26,6 +26,7 @@ ANALYSIS = {
     "datasets": ["D1"],
     "outcome": ["satisfaction"],
     "exposure": ["group"],
+    "reference_level": "office",
     "covariates": ["rank"],
     "role": "primary",
     "family": "mean_difference",

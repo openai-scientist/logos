@@ -11,6 +11,7 @@ from logos_contract import (
     TERMINAL_PHASES,
     Anchor,
     ArtifactRef,
+    CaseDataset,
     Decisions,
     Finding,
     Gate,
@@ -42,10 +43,12 @@ from management.research.case import (
     explores_dataset,
     problem_from_brief,
     restate_problem,
+    set_dataset,
     set_problem,
     settle,
     settled_from_start,
     with_case,
+    with_seal,
 )
 from management.research.cost_ledger import record_stage_usage
 from management.research.engines.client import (
@@ -87,6 +90,7 @@ from management.research.platform_settings import (
 )
 from management.research.project_budget import over_budget
 from management.research.reviews import validate_gate_action
+from management.research.seal import data_card, latest_seal, to_contract, write_seal
 from management.research.stage_runs import (
     append_run_event,
     pause_running_stage_over_budget,
@@ -382,6 +386,7 @@ async def start_stage(
         return row
     caps = await engine_capabilities(app_state, stage.engine)
     inputs = with_case(inputs, run)
+    inputs = await _with_run_seal(db, app_state, run, stage, inputs)
     pi = pi_active(app_state, run)
     if pi:
         inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))
@@ -796,6 +801,21 @@ def artifact_ref(app_state, engine_key, artifact, *, primary=True):
     )
 
 
+async def _with_run_seal(db, app_state, run, stage, inputs: Inputs) -> Inputs:
+    """The run's latest seal goes to every stage after the one that sealed."""
+    seal = await latest_seal(db, run)
+    if seal is None:
+        return inputs
+    keys = [config.stage_key for config in app_state.settings.pipelines.get(run.pipeline_key, [])]
+    if (
+        seal.stage_key not in keys
+        or stage.stage_key not in keys
+        or keys.index(stage.stage_key) <= keys.index(seal.stage_key)
+    ):
+        return inputs
+    return with_seal(inputs, to_contract(seal))
+
+
 async def accept_stage(
     db,
     app_state,
@@ -839,6 +859,7 @@ async def accept_stage(
     settling = first_stage and run.research_case["status"] == "draft"
     redone = from_brief and not settling
     problem = await problem_from_brief(db, app_state, stage_run) if from_brief else None
+    card = await data_card(db, stage_run) if first_stage else None
     # A run whose charter waits for the chosen question (explore_dataset): the case stays a draft
     # until the charter settles; the next stage waits with its inputs.
     holding = settling and from_brief and run.charter_status == "pending"
@@ -856,6 +877,18 @@ async def accept_stage(
             {"version": amendment.version, "fields": amendment.fields, "reason": amendment.reason},
             actor="system",
         )
+    if card is not None:
+        version = await db.get(DatasetVersion, run.dataset_version_id)
+        set_dataset(
+            run,
+            CaseDataset(
+                dataset_version_id=str(version.id),
+                snapshot_sha256=version.sha256,
+                card_sha256=card.sha256,
+                storage="platform",
+            ),
+        )
+    await write_seal(db, app_state, run, stage_run, artifact)
     if pi_active(app_state, run):
         await carry_forward(db, app_state, run, stage_run, selection, next_config)
     decision = StageDecision(
