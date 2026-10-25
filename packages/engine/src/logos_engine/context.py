@@ -19,6 +19,7 @@ from logos_contract import (
     REVISION_DIFF,
     REVISION_RESPONSE,
     ArtifactRef,
+    DatasetImport,
     EventClass,
     Finding,
     GateAnswer,
@@ -552,6 +553,31 @@ class RunContext:
                 request, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, fresh=fresh
             )
         )
+
+    async def import_dataset(self, body: DatasetImport) -> ArtifactRef:
+        """Import a public dataset into this run through the Platform; returns its artifact."""
+        platform = self._require_platform("import_dataset")
+        self.checkpoint()
+        return await platform.import_dataset(body)
+
+    def import_dataset_blocking(self, body: DatasetImport) -> ArtifactRef:
+        """``import_dataset`` for sync steps (run in a worker thread); never call it from async
+        code."""
+        return self._blocking(self.import_dataset(body))
+
+    async def download(self, ref: ArtifactRef) -> bytes:
+        """The bytes of a Platform artifact, checked against its sha256."""
+        platform = self._require_platform("download")
+        return await platform.download(ref.download_url, ref.sha256)
+
+    def download_blocking(self, ref: ArtifactRef) -> bytes:
+        """``download`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(self.download(ref))
+
+    def _require_platform(self, what: str) -> PlatformClient:
+        if self._platform is None:
+            raise RuntimeError(f"{what} is only available while a run is being driven")
+        return self._platform
 
     def _blocking(self, call: Coroutine[Any, Any, _T]) -> _T:
         if self._loop is None:

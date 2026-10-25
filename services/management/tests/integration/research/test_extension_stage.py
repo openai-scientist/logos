@@ -44,7 +44,9 @@ PIPELINES = {
 
 @pytest.fixture
 async def env(tmp_path):
-    async with open_harness(tmp_path, engines=ENGINES, pipelines=PIPELINES) as harness:
+    async with open_harness(
+        tmp_path, engines=ENGINES, pipelines=PIPELINES, default_pipeline="default"
+    ) as harness:
         fakes = {
             "hypothesis": FakeEngine(
                 engine_key="hypothesis",

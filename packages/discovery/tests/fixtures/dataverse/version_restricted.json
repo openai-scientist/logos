@@ -1,0 +1,39 @@
+{
+ "status": "OK",
+ "data": {
+  "datasetPersistentId": "doi:10.7910/DVN/CD3KUL",
+  "license": {
+   "name": "CC0 1.0",
+   "uri": "http://creativecommons.org/publicdomain/zero/1.0",
+   "iconUri": "https://licensebuttons.net/p/zero/1.0/88x31.png",
+   "rightsIdentifier": "CC0-1.0",
+   "rightsIdentifierScheme": "SPDX",
+   "schemeUri": "https://spdx.org/licenses/",
+   "languageCode": "en"
+  },
+  "files": [
+   {
+    "label": "0203teacher diversity survey data.tab",
+    "restricted": true,
+    "dataFile": {
+     "id": 2415271,
+     "filename": "0203teacher diversity survey data.tab",
+     "contentType": "text/tab-separated-values",
+     "filesize": 675035,
+     "tabularData": true
+    }
+   },
+   {
+    "label": "Teacher Survey Final Q 11-2.doc",
+    "restricted": true,
+    "dataFile": {
+     "id": 2415270,
+     "filename": "Teacher Survey Final Q 11-2.doc",
+     "contentType": "application/msword",
+     "filesize": 220672,
+     "tabularData": false
+    }
+   }
+  ]
+ }
+}

@@ -4,7 +4,7 @@ version: '3'
 vars:
   # Test workers, the same default as scripts/lanes.py; each management worker holds up to 1GB.
   N: '{{.N | default 2}}'
-  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval logos-tables logos-runner logos-execution
+  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval logos-tables logos-runner logos-execution logos-discovery
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
   DIR_logos-hypothesis: stages/hypothesis
@@ -16,6 +16,7 @@ vars:
   DIR_logos-tables: packages/tables
   DIR_logos-runner: services/runner
   DIR_logos-execution: stages/execution
+  DIR_logos-discovery: packages/discovery
 
 includes:
   platform:

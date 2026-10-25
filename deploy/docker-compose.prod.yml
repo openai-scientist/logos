@@ -69,7 +69,7 @@ x-platform-environment: &platform-environment
   # keys must equal the *_SERVICE_KEY values given to each service.
   ENGINES: ${ENGINES:?Set ENGINES}
   PIPELINES: ${PIPELINES:?Set PIPELINES}
-  DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-default}
+  DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-dataset_first}
   PI_SERVICE: ${PI_SERVICE:?Set PI_SERVICE}
   # The key the data job runner sends with every call; it must equal the runner's own.
   RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:?Set RUNNER_SERVICE_KEY}

@@ -10,6 +10,7 @@ def config(**kwargs):
 
 def configured(**kwargs):
     return config(
+        default_pipeline="default",
         engines={
             "hypothesis": {"base_url": "http://hypothesis:8000", "service_key": "test-secret"},
             "experiment_design": {

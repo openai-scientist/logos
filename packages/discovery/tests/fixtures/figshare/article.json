@@ -1,0 +1,28 @@
+{
+ "id": 30540464,
+ "title": "<b>Soil metallic micronutrients regulate belowground functional potential through positive within-group associations</b>",
+ "doi": "10.6084/m9.figshare.30540464.v3",
+ "license": {
+  "value": 1,
+  "name": "CC BY 4.0",
+  "url": "https://creativecommons.org/licenses/by/4.0/"
+ },
+ "is_embargoed": false,
+ "is_confidential": false,
+ "files": [
+  {
+   "id": 70625136,
+   "name": "data and code.zip",
+   "size": 33209629,
+   "is_link_only": false,
+   "download_url": "https://ndownloader.figshare.com/files/70625136"
+  },
+  {
+   "id": 70633800,
+   "name": "README.md",
+   "size": 10835,
+   "is_link_only": false,
+   "download_url": "https://ndownloader.figshare.com/files/70633800"
+  }
+ ]
+}

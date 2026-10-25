@@ -17,6 +17,7 @@ resolution-markers = [
 members = [
     "logos-contract",
     "logos-dataset",
+    "logos-discovery",
     "logos-engine",
     "logos-eval",
     "logos-execution",
@@ -2244,6 +2245,33 @@ provides-extras = ["df"]
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24,<2" },
+    { name = "ruff", specifier = ">=0.5" },
+]
+
+[[package]]
+name = "logos-discovery"
+version = "0.1.0"
+source = { editable = "packages/discovery" }
+dependencies = [
+    { name = "httpx" },
+    { name = "logos-contract" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-contract", editable = "packages/contract" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.5" },
 ]
 

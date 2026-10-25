@@ -1,0 +1,42 @@
+{
+ "hits": {
+  "total": 190,
+  "max_score": 55.74357,
+  "hits": [
+   {
+    "_id": "47588",
+    "_source": {
+     "licence": "Public",
+     "data_id": "47588",
+     "format": "arff",
+     "name": "marketing-income",
+     "description": "Household income from a marketing survey in the San Francisco Bay Area (8,993 instances, 13 attributes, 9 classes), from the KEEL repository.",
+     "qualities": {
+      "NumberOfFeatures": 14.0,
+      "NumberOfInstances": 8993.0
+     },
+     "version": 1.0,
+     "url": "https://openml.org/data/download/22127097/dataset",
+     "status": "active"
+    }
+   },
+   {
+    "_id": "4535",
+    "_source": {
+     "licence": "Public",
+     "data_id": "4535",
+     "format": "ARFF",
+     "name": "Census-Income",
+     "description": "**Author**: U.S. Census Bureau  http://www.census.gov/  United States Department of Commerce  \n**Source**: UCI\n**Please cite**: Please refer to the Machine Learning Repository's citation policy  \n\nSou",
+     "qualities": {
+      "NumberOfFeatures": 42.0,
+      "NumberOfInstances": 299285.0
+     },
+     "version": 1.0,
+     "url": "https://www.openml.org/data/download/1798107/phprAeXmK",
+     "status": "active"
+    }
+   }
+  ]
+ }
+}
