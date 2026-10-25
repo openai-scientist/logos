@@ -206,3 +206,27 @@ async def test_a_step_runs_a_job_through_its_context(tmp_path):
         run_id = await h.create("auto")
         await h.wait_phase(run_id, "published")
     assert seen == ["done"] and len(platform.jobs.submitted) == 1
+
+
+async def test_a_sync_step_runs_a_job_through_run_job_blocking(tmp_path):
+    seen = []
+
+    def step(ctx):
+        result = ctx.run_job_blocking(_request(), poll_seconds=0.001, timeout_seconds=5)
+        seen.append(result.status)
+        return StepResult(outputs={"out.md": "ok"})
+
+    spec = EngineSpec(
+        engine_key="jb",
+        version="1",
+        steps=[Step("s0", "S0", Phase.drafting, step)],
+        primary_artifact="out.md",
+        output_schemas={"out.md": "jb.out/v1"},
+    )
+    platform = JobPlatform()
+    harness = EngineHarness(spec, tmp_path / "runs", client_factory=FakeLLMFactory({}))
+    harness.platform = platform
+    async with harness as h:
+        run_id = await h.create("auto")
+        await h.wait_phase(run_id, "published")
+    assert seen == ["done"] and len(platform.jobs.submitted) == 1

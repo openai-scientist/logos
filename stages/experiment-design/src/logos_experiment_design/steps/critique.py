@@ -21,6 +21,7 @@ from logos_experiment_design.steps.common import (
     with_replies,
     with_resources,
 )
+from logos_experiment_design.steps.dry_run import plan_dry_run
 from logos_experiment_design.steps.guard import guarded
 from logos_experiment_design.steps.revision import (
     changes_requested,
@@ -95,7 +96,7 @@ def _body(run: Run) -> StepResult:
     # Code checks (seeds, index) run on the draft too, so the first revision fixes them
     # instead of the final check finding them after the revision loop.
     early = (
-        deterministic_findings(store, 3, "draft_plan.md")
+        [*deterministic_findings(store, 3, "draft_plan.md"), *plan_dry_run(run, 3, "draft_plan.md")]
         if not requested and (store.path / "stage-03" / "index.json").is_file()
         else []
     )

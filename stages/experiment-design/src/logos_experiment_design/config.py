@@ -45,3 +45,7 @@ class ExperimentDesignSettings(BaseModel):
     context_clear_over: int = Field(
         default=RunConfig.model_fields["context_clear_over"].default, ge=0
     )
+    # An analysis plan is tried on a synthetic copy of the data before the plan is sealed; the
+    # runner gets this many seconds.
+    dry_run: bool = True
+    dry_run_timeout_seconds: int = Field(default=600, gt=0)
