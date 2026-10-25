@@ -182,7 +182,7 @@ def test_a_major_dry_run_finding_routes_the_final_check_and_the_critics_to_a_rev
     deterministic = dry_run_findings(run, ctx, index())
     final = AgentOutput(markdown="ok", findings=[])
     final.findings = merge_deterministic(final.findings, deterministic)
-    options, forced = final_options(run, final, [])
+    options, forced = final_options(run, final)
     assert "REVISE" in options and "PRESENT" not in options and not forced
     clean = AgentOutput(markdown="ok", findings=[])
     critic_choices, _ = critic_options(run, clean, clean, False, deterministic)

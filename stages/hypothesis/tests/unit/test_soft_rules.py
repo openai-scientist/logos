@@ -12,7 +12,6 @@ from logos_hypothesis.pipeline.contracts import Findings
 from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
 from logos_hypothesis.prompts.loader import RenderedPrompt
-from logos_hypothesis.science import claim_support
 from logos_hypothesis.science.base import StageFailure, request_json
 from logos_hypothesis.science.hypothesis_debate import Candidate, Objection
 from logos_hypothesis.science.hypothesis_gen import check_merge, unresolved_findings
@@ -146,35 +145,3 @@ def test_unresolved_findings_are_major_and_name_the_hypothesis_when_they_can() -
     assert out[0]["issue"] == (
         "The generator left this unresolved: hypothesis H2: limitations are required"
     )
-
-
-def _pairs(*rows: tuple[str, str, str]) -> dict:
-    return {"pairs": [
-        {"hypothesis_id": h, "card_id": "c", "choice": c, "confidence": 0.5, "source": s}
-        for h, c, s in rows
-    ]}  # fmt: skip
-
-
-def test_support_labels() -> None:
-    hyps = [{"id": f"H{n}"} for n in range(1, 6)]
-    result = _pairs(
-        ("H1", "supports", "llm"), ("H1", "unrelated", "llm"),
-        ("H2", "partial", "llm"), ("H2", "unrelated", "llm"),
-        ("H3", "unrelated", "llm"),
-        ("H4", "supports", "default"),
-    )  # fmt: skip
-    assert claim_support.support_labels(result, hyps) == {
-        "H1": "supported", "H2": "partial", "H3": "conjectural", "H4": "unchecked",
-        "H5": "unchecked",
-    }  # fmt: skip
-
-
-def test_an_unrelated_card_is_major_never_blocking() -> None:
-    review: dict = {"findings": [], "passed": True}
-    claim_support.apply(
-        review,
-        _pairs(("H1", "unrelated", "llm"), ("H1", "partial", "llm"), ("H1", "supports", "llm")),
-    )
-    assert [f["severity"] for f in review["findings"]] == ["major", "minor"]
-    assert review["passed"] is True
-    assert "conjecture" in review["findings"][0]["suggestion"]

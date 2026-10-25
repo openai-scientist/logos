@@ -787,7 +787,6 @@ def _hypothesis(h: dict[str, Any]) -> dict[str, Any]:
         "from": [_thread(str(c)) for c in h.get("from") or []],
         "contested": [_objection(o) for o in h.get("contested") or []],
         "caveats": [_objection(o) for o in h.get("caveats") or []],
-        "evidence_support": h.get("evidence_support"),
         "quantities": h.get("quantities") or [],
     }
     if h.get("merge_note"):

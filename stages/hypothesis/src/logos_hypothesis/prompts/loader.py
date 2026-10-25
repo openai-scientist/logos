@@ -1,4 +1,4 @@
-"""Prompt loading, domain/user overrides, strict rendering.
+"""Prompt loading, domain overrides, strict rendering.
 
 Prompt assets ship inside the package and are read through :mod:`importlib.resources`, so
 they work from an installed wheel as well as from a source checkout.
@@ -10,7 +10,6 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import resources
-from pathlib import Path
 from typing import Any
 
 import yaml
@@ -23,7 +22,6 @@ _ENTRY_FIELDS = {"system", "user", "json_mode", "max_tokens", "temperature", "gu
 _VAR_RE = re.compile(r"\{\{(\w+)\}\}")
 _INCLUDE_RE = re.compile(r"\{\{>\s*(\w+)\s*\}\}")
 _MAX_INCLUDE_DEPTH = 5
-RESERVED_VARIABLES = frozenset({"domain_guidance"})
 
 
 class PromptError(Exception):
@@ -75,7 +73,7 @@ def run_domain(names: Sequence[str], default: str) -> str:
 
 
 class PromptLoader:
-    """Resolves prompts for one domain, with optional user override file.
+    """Resolves prompts for one domain.
 
     ``roles_domain`` (default ``domain``) picks only the hypothesis role set; stage prompt
     overrides follow ``domain`` alone.
@@ -84,7 +82,6 @@ class PromptLoader:
     def __init__(
         self,
         domain: str = "ml",
-        override_file: str | Path | None = None,
         roles_domain: str | None = None,
     ) -> None:
         roles_domain = roles_domain or domain
@@ -114,18 +111,6 @@ class PromptLoader:
 
         if domain in OVERRIDE_DOMAINS:
             self._apply(_read_package_yaml("domains", f"{domain}.yaml"), f"domains/{domain}.yaml")
-        if override_file:
-            self._apply(self._read_override(Path(override_file)), str(override_file))
-
-    @staticmethod
-    def _read_override(path: Path) -> dict[str, Any]:
-        try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError) as exc:
-            raise PromptError(f"cannot read prompt override file {path}: {exc}") from exc
-        if not isinstance(data, dict):
-            raise PromptError(f"prompt override file {path} must contain a mapping")
-        return data
 
     def _apply(self, data: dict[str, Any], origin: str) -> None:
         allowed = {"version", "stages", "sub_prompts", "blocks", "roles"}
@@ -152,11 +137,6 @@ class PromptLoader:
 
     def role_names(self) -> list[str]:
         return list(self._roles)
-
-    def required_variables(self, key: str) -> frozenset[str]:
-        entry = self._entry(key)
-        text = self._expand(str(entry.get("system", "")) + "\n" + str(entry.get("user", "")))
-        return frozenset(_VAR_RE.findall(text)) - RESERVED_VARIABLES
 
     def _entry(self, key: str) -> dict[str, Any]:
         try:

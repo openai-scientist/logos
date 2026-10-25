@@ -21,9 +21,9 @@ def test_waits_ride_out_a_long_outage():
     assert MAX_PROVIDER_PAUSES == len(PROVIDER_WAITS) + 1
 
 
-def _spec(*runs, retryable=False):
+def _spec(*runs):
     steps = [
-        Step(f"s{i}", f"S{i}", Phase.drafting, run, retryable=retryable)
+        Step(f"s{i}", f"S{i}", Phase.drafting, run)
         for i, run in enumerate(runs)
     ]
     return EngineSpec(
@@ -32,7 +32,7 @@ def _spec(*runs, retryable=False):
         steps=steps,
         primary_artifact="out.md",
         output_schemas={"out.md": "pp.out/v1"},
-        activity_types=["pp.provider_unavailable", "pp.step_retry"],
+        activity_types=["pp.provider_unavailable"],
     )
 
 
@@ -133,15 +133,6 @@ async def test_wrapped_provider_unavailable_also_pauses(tmp_path):
         run_id = await h.create("auto")
         state = await h.wait_phase(run_id, "paused")
     assert state["pause_reason"] == "interrupted"
-
-
-async def test_retryable_step_is_not_retried_on_provider_unavailable(tmp_path):
-    calls = []
-    async with EngineHarness(_spec(_down(calls), retryable=True), tmp_path / "runs") as h:
-        run_id = await h.create("auto")
-        await h.wait_phase(run_id, "paused")
-        assert not h.platform.of_type("pp.step_retry")
-    assert len(calls) == 1
 
 
 async def test_another_service_outage_also_pauses(tmp_path):

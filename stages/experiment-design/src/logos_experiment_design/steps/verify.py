@@ -27,7 +27,6 @@ from logos_experiment_design.steps.dry_run import plan_dry_run
 from logos_experiment_design.steps.guard import guarded
 from logos_experiment_design.steps.revision import (
     pending_revision,
-    plan_diff,
     queue_revision,
     reframe,
     revision_input_plan,
@@ -36,15 +35,9 @@ from logos_experiment_design.steps.revision import (
 from logos_experiment_design.steps.routing import (
     final_options,
     final_review_names,
-    maintained,
-    previous_final,
     route,
 )
-from logos_experiment_design.workflow.convergence import (
-    converge_final,
-    previous_majors,
-    severity_adjustments,
-)
+from logos_experiment_design.workflow.convergence import severity_adjustments
 from logos_experiment_design.workspace import Run, Workspaces, set_plan
 
 _STOP_GAP = (
@@ -53,8 +46,7 @@ _STOP_GAP = (
 
 
 def _final_check(run: Run) -> AgentOutput:
-    """Independent of the critics: it reads the plan, the brief and the resources only. Code
-    brings the critics' open findings back (``converge_final`` and the held rejoinders)."""
+    """Independent of the critics: it reads the plan, the brief and the resources only."""
     store = run.store
     store.update(stage=5)
     workspace = inputs(store) | {
@@ -68,27 +60,8 @@ def _final_check(run: Run) -> AgentOutput:
     ]
     text = json.dumps([f.model_dump() for f in deterministic], ensure_ascii=False)
     store.write(5, "deterministic_findings.json", text)
-    earlier = previous_final(store)
-    prior = previous_majors(earlier[0]) if earlier else []
-    convergent = []
-    if earlier:
-        workspace["previous_final_findings"] = json.dumps(prior, ensure_ascii=False, indent=2)
-        workspace["plan_diff_since_last_final"] = plan_diff(earlier[1], workspace["plan"])
-        store.write(5, "previous_final_findings.json", workspace["previous_final_findings"])
-        store.write(5, "plan_diff_since_last_final.md", workspace["plan_diff_since_last_final"])
-        convergent = ["previous_final_findings", "plan_diff_since_last_final"]
-    needed = with_replies(
-        workspace,
-        HYPOTHESES_INPUT,
-        "research_brief",
-        "plan",
-        *resources,
-        *convergent,
-    )
+    needed = with_replies(workspace, HYPOTHESES_INPUT, "research_brief", "plan", *resources)
     final = agent(run, "final_check", 5, "final_review", workspace, needed)
-    # A check that ran out of budget resolved nothing; do not reopen old findings.
-    if earlier and not any(f.id == "review-incomplete" for f in final.findings):
-        converge_final(final, prior, earlier[1], workspace["plan"])
     if adjustments := severity_adjustments(final):
         store.write(5, "final_review.md", final.markdown.rstrip() + adjustments)
     final.findings = merge_deterministic(final.findings, deterministic)
@@ -102,20 +75,14 @@ def _decide(run: Run, review_names: list[str]) -> AgentOutput:
     if store.valid(5):
         return load(store, 5, "final_review")
     final = _final_check(run)
-    held = maintained(store, review_names)
-    options, forced = final_options(run, final, held)
-    chosen = route(run, options, [final, *held])
+    options, forced = final_options(run, final)
+    chosen = route(run, options, [final])
     store.write(5, "route.json", json.dumps({"choice": chosen, "forced": forced}))
     store.complete(
         5,
         [(1, "hypothesis.md"), (2, "research_brief.md"), (4, "revised_plan.md")]
         + [(4, name + ".md") for name in review_names],
-        ["final_review.md", "final_review.json", "route.json", "deterministic_findings.json"]
-        + [
-            name
-            for name in ("previous_final_findings.json", "plan_diff_since_last_final.md")
-            if (store.path / "stage-05" / name).is_file()
-        ],
+        ["final_review.md", "final_review.json", "route.json", "deterministic_findings.json"],
     )
     return final
 

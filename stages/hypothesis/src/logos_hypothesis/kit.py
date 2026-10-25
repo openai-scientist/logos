@@ -156,7 +156,7 @@ def read_job(ctx: RunContext) -> Job:
         if f.note and f.note.strip()
     ]
     roles = run_domain([*domains, ctx.profile.domain or ""], ctx.settings.prompt_domain)
-    prompts = PromptLoader(ctx.settings.prompt_domain, None, roles)
+    prompts = PromptLoader(ctx.settings.prompt_domain, roles)
     charter = case.charter
     case_context = CaseContext(
         intent_kind=case.intent.kind.value,

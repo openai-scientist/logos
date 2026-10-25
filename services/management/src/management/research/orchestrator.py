@@ -61,6 +61,7 @@ from management.research.healing import (
     FAILURE_ENGINE_EVENTS_LOST,
     FAILURE_ENGINE_UNREACHABLE,
     after_stage_failed,
+    aware,
 )
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
@@ -372,7 +373,6 @@ async def start_stage(
             prior_stage_run_id=prior_stage_run_id,
             origin_decision_id=origin_decision_id,
             status="PENDING",
-            input_refs=[ref.model_dump(mode="json", by_alias=True) for ref in inputs.artifacts],
             config_snapshot={"inputs": inputs.model_dump(mode="json", by_alias=True)}
             | ({"start_after": start_after.isoformat()} if start_after is not None else {})
             | ({AWAITS_CHARTER: True} if await_charter else {}),
@@ -415,7 +415,6 @@ async def start_stage(
         prior_stage_run_id=prior_stage_run_id,
         origin_decision_id=origin_decision_id,
         status="PENDING",
-        input_refs=[ref.model_dump(mode="json", by_alias=True) for ref in inputs.artifacts],
         config_snapshot=snapshot,
     )
     run.current_stage_key = stage.stage_key
@@ -436,7 +435,6 @@ async def start_stage(
             if k not in ("start_after", AWAITS_CHARTER)
         }
         row.config_snapshot = {**kept, **snapshot}
-        row.input_refs = [ref.model_dump(mode="json", by_alias=True) for ref in inputs.artifacts]
     if remaining <= 0:
         run.status, row.phase = "budget_exceeded", "paused"
         await db.commit()
@@ -1863,8 +1861,8 @@ async def _sweep_candidates(app_state):
             )
         )
     cutoff = datetime.now(UTC) - STALL_AFTER
-    quiet = [row[:5] for row in rows if _aware(row[6] or row[5]) < cutoff]
-    others = [row[:5] for row in rows if _aware(row[6] or row[5]) >= cutoff]
+    quiet = [row[:5] for row in rows if aware(row[6] or row[5]) < cutoff]
+    others = [row[:5] for row in rows if aware(row[6] or row[5]) >= cutoff]
     return quiet + others[:LOST_RUN_CHECKS_PER_SWEEP]
 
 
@@ -1945,10 +1943,10 @@ async def _record_stall(app_state, stage_id, state) -> None:
         events = await db.execute(
             select(RunEvent.type, RunEvent.created_at).where(RunEvent.stage_run_id == stage_id)
         )
-        times = [(kind, _aware(at)) for kind, at in events]
+        times = [(kind, aware(at)) for kind, at in events]
         if any(kind == "stage.stalled" for kind, _ in times):
             return
-        newest = max((at for _, at in times), default=_aware(stage.created_at))
+        newest = max((at for _, at in times), default=aware(stage.created_at))
         quiet = datetime.now(UTC) - newest
         if quiet < STALL_AFTER:
             return
@@ -2002,14 +2000,61 @@ async def replay_lost_events(db, app_state, run_id, stage_id, events, engine_pha
     return resume
 
 
-def _aware(moment: datetime) -> datetime:
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)  # SQLite drops the zone
-
-
 def _waits_for_start(config_snapshot) -> bool:
     """A scheduled rerun whose time has not come (`start_after`, see `start_stage`)."""
     raw = (config_snapshot or {}).get("start_after")
-    return bool(raw) and _aware(datetime.fromisoformat(raw)) > datetime.now(UTC)
+    return bool(raw) and aware(datetime.fromisoformat(raw)) > datetime.now(UTC)
+
+
+async def _start_pending_stages(app_state, ids: list, *, scheduled: bool) -> None:
+    """Start each PENDING stage row in ``ids``, one commit per stage.
+
+    A ``scheduled`` start (a rerun that waited for ``start_after``) settles a refusal of the
+    engine at once. A restart of a row the engine could not be reached for first checks that the
+    row is not waiting again and has not been unreachable for too long. Either way, a stage that
+    raises is logged and tried again on the next sweep.
+    """
+    for stage_id in ids:
+        try:
+            async with app_state.session_factory() as db:
+                app_state.notification_hub.bind(db)
+                app_state.run_event_hub.bind(db)
+                stage = await db.get(StageRun, stage_id)
+                run = await _relock(db, ResearchRun, stage.research_run_id)
+                stage = await _relock(db, StageRun, stage_id)
+                if (
+                    stage.status != "PENDING"
+                    or stage.engine_run_id is not None
+                    or run.status != "running"
+                ):
+                    continue
+                if not scheduled:
+                    if _waits_for_start(stage.config_snapshot):
+                        continue
+                    if datetime.now(UTC) - aware(stage.engine_unreachable_since) > (
+                        ENGINE_UNREACHABLE_LIMIT
+                    ):
+                        failure = {
+                            "code": FAILURE_ENGINE_UNREACHABLE,
+                            "message": "The engine could not be reached for too long. "
+                            "Start the stage again with rerun.",
+                        }
+                        await mark_engine_run_lost(db, app_state, run.id, stage_id, failure=failure)
+                        await db.commit()
+                        continue
+                config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
+                inputs = Inputs.model_validate(stage.config_snapshot["inputs"])
+                run_id = run.id  # read now: a rollback expires `run`
+                try:
+                    await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
+                except (APIError, EngineError) as exc:
+                    if not scheduled:
+                        raise
+                    await db.rollback()
+                    await _scheduled_start_failed(db, app_state, run_id, stage_id, exc)
+                await db.commit()
+        except Exception:  # noqa: BLE001 - one stage must not stop the sweep of the others
+            logger.exception("Starting stage run %s failed", stage_id)
 
 
 async def start_scheduled_stages(app_state) -> None:
@@ -2034,31 +2079,7 @@ async def start_scheduled_stages(app_state) -> None:
             for stage_id, snapshot in rows
             if (snapshot or {}).get("start_after") and not _waits_for_start(snapshot)
         ]
-    for stage_id in ids:
-        try:
-            async with app_state.session_factory() as db:
-                app_state.notification_hub.bind(db)
-                app_state.run_event_hub.bind(db)
-                stage = await db.get(StageRun, stage_id)
-                run = await _relock(db, ResearchRun, stage.research_run_id)
-                stage = await _relock(db, StageRun, stage_id)
-                if (
-                    stage.status != "PENDING"
-                    or stage.engine_run_id is not None
-                    or run.status != "running"
-                ):
-                    continue
-                config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
-                inputs = Inputs.model_validate(stage.config_snapshot["inputs"])
-                run_id = run.id  # read now: a rollback expires `run`
-                try:
-                    await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
-                except (APIError, EngineError) as exc:
-                    await db.rollback()
-                    await _scheduled_start_failed(db, app_state, run_id, stage_id, exc)
-                await db.commit()
-        except Exception:  # noqa: BLE001 - one stage must not stop the sweep of the others
-            logger.exception("Starting scheduled stage run %s failed", stage_id)
+    await _start_pending_stages(app_state, ids, scheduled=True)
 
 
 #: Runs whose brief could not be read; not tried again until the Platform restarts.
@@ -2138,39 +2159,7 @@ async def restart_unreached_stages(app_state) -> None:
                 )
             )
         )
-    for stage_id in ids:
-        try:
-            async with app_state.session_factory() as db:
-                app_state.notification_hub.bind(db)
-                app_state.run_event_hub.bind(db)
-                stage = await db.get(StageRun, stage_id)
-                run = await _relock(db, ResearchRun, stage.research_run_id)
-                stage = await _relock(db, StageRun, stage_id)
-                if (
-                    stage.status != "PENDING"
-                    or stage.engine_run_id is not None
-                    or run.status != "running"
-                ):
-                    continue
-                if _waits_for_start(stage.config_snapshot):
-                    continue
-                if datetime.now(UTC) - _aware(stage.engine_unreachable_since) > (
-                    ENGINE_UNREACHABLE_LIMIT
-                ):
-                    failure = {
-                        "code": FAILURE_ENGINE_UNREACHABLE,
-                        "message": "The engine could not be reached for too long. "
-                        "Start the stage again with rerun.",
-                    }
-                    await mark_engine_run_lost(db, app_state, run.id, stage_id, failure=failure)
-                    await db.commit()
-                    continue
-                config, _, _ = _pipeline_config(app_state, run, stage.stage_key)
-                inputs = Inputs.model_validate(stage.config_snapshot["inputs"])
-                await start_stage(db, app_state, run, config, inputs=inputs, pending_row=stage)
-                await db.commit()
-        except Exception:  # noqa: BLE001 - one stage must not stop the sweep of the others
-            logger.exception("Restarting stage run %s failed", stage_id)
+    await _start_pending_stages(app_state, ids, scheduled=False)
 
 
 async def resume_interrupted_runs(app_state) -> None:

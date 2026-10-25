@@ -1,12 +1,12 @@
 """Score the experiment-design resource step on the bench cases.
 
-    python -m logos_eval.resources --cases eval/cases [--scout] --label baseline
+    python -m logos_eval.resources --cases eval/cases --label baseline
 
 Each case runs through the real experiment-design engine (``logos_engine.testing.EngineHarness``)
 in ``light`` mode up to the ``resources_review`` gate, which opens right after the ``ground`` step
-(survey or scout, select, acquire, validate, minimums). The input is one hypothesis (the case claim)
-and the case topic as the research-lead brief. The profile comes from the case area. ``--scout``
-turns the ``resource_scout`` setting on. The run is cancelled at the gate; later steps never run.
+(survey, select, acquire, validate, minimums). The input is one hypothesis (the case claim)
+and the case topic as the research-lead brief. The profile comes from the case area. The run is
+cancelled at the gate; later steps never run.
 Hub and GitHub lookups are live. Keys stay in memory.
 """
 
@@ -153,14 +153,6 @@ def _total(payload: dict[str, Any]) -> int:
 # -- the run ----------------------------------------------------------------------------------
 
 
-def _journal(workspace: Path, kind: str) -> list[dict[str, Any]]:
-    path = workspace / "events.jsonl"
-    if not path.is_file():
-        return []
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [e["data"] for e in map(json.loads, lines) if e.get("kind") == kind]
-
-
 async def _until_gate(h: EngineHarness, run_id: str) -> dict[str, Any]:
     """Poll until the resources gate is open or the run has ended."""
     async with asyncio.timeout(CASE_TIMEOUT_SEC):
@@ -172,13 +164,9 @@ async def _until_gate(h: EngineHarness, run_id: str) -> dict[str, Any]:
 
 
 async def run_pipeline(
-    case: Case, env: RunEnv, runs_root: Path, *, scout: bool, scout_max: int, token_cap: int
+    case: Case, env: RunEnv, runs_root: Path, *, token_cap: int
 ) -> dict[str, Any]:
-    settings = {
-        "stage_max_tokens": token_cap,
-        "resource_scout": scout,
-        "resource_scout_max": scout_max,
-    }
+    settings = {"stage_max_tokens": token_cap}
     profile = profile_of(case)
     async with EngineHarness(
         build_spec(runs_root),
@@ -211,8 +199,6 @@ async def run_pipeline(
         if state["phase"] not in {"failed", "cancelled", "published"}:
             await h.cancel(run_id)
         failure = state.get("failure")
-        scout_calls = len(_journal(workspace, "resources.scout.call"))
-        scout_fallback = bool(_journal(workspace, "resources.scout.fallback"))
     result: dict[str, Any] = {}
     if failure:
         result["error"] = f"{failure.get('code')}: {failure.get('message')}"[:300]
@@ -225,7 +211,6 @@ async def run_pipeline(
         result["resources"] = None
     else:
         scored = score_resources(doc, case, load_pack(profile))
-        scored.update(scout_calls=scout_calls, scout_fallback=scout_fallback)
         scored["resources_found"] = [
             {"id": r.resource_id, "kind": r.kind, "status": r.status, "origin": r.origin}
             for r in doc.resources
@@ -234,22 +219,11 @@ async def run_pipeline(
     return result
 
 
-async def run_case(
-    case: Case, env: RunEnv, scratch: Path, *, scout: bool, scout_max: int, token_cap: int
-) -> dict[str, Any]:
+async def run_case(case: Case, env: RunEnv, scratch: Path, *, token_cap: int) -> dict[str, Any]:
     started = time.monotonic()
     row: dict[str, Any] = {"id": case.id, "area": case.area, "resources": None}
     try:
-        row.update(
-            await run_pipeline(
-                case,
-                env,
-                scratch / case.id,
-                scout=scout,
-                scout_max=scout_max,
-                token_cap=token_cap,
-            )
-        )
+        row.update(await run_pipeline(case, env, scratch / case.id, token_cap=token_cap))
     except Exception as exc:  # noqa: BLE001 - one failed case must not end the whole bench
         row["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
     row.setdefault("tokens", 0)
@@ -293,8 +267,6 @@ def format_table(rows: Sequence[dict[str, Any]], summary: dict[str, Any]) -> str
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cases", type=Path, default=EVAL_DIR / "cases")
-    parser.add_argument("--scout", action="store_true", help="turn the resource_scout setting on")
-    parser.add_argument("--scout-max", type=int, default=25, help="resource_scout_max (scout only)")
     parser.add_argument("--label", default="resources")
     parser.add_argument("--limit", type=int, default=0, help="run only the first N cases")
     parser.add_argument(
@@ -318,27 +290,16 @@ def main(argv: list[str] | None = None) -> None:
     rows: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="logos-eval-res-") as scratch:
         for case in cases:
-            row = asyncio.run(
-                run_case(
-                    case,
-                    env,
-                    Path(scratch),
-                    scout=args.scout,
-                    scout_max=args.scout_max,
-                    token_cap=args.token_cap,
-                )
-            )
+            row = asyncio.run(run_case(case, env, Path(scratch), token_cap=args.token_cap))
             rows.append(row)
             print(f"{case.id}: {row['tokens']} tokens, {row['wall_sec']}s")
     summary = summarise(rows)
-    label = f"{args.label} [resource_scout={'true' if args.scout else 'false'}]"
     path = args.out / f"resources-{args.label}-{stamp}.json"
     path.write_text(
         json.dumps(
             {
-                "label": label,
+                "label": args.label,
                 "timestamp": stamp,
-                "settings": {"resource_scout": args.scout, "resource_scout_max": args.scout_max},
                 "research_type": RESEARCH_TYPE,
                 "token_cap": args.token_cap,
                 "total_tokens": sum(r["tokens"] for r in rows),
@@ -350,7 +311,7 @@ def main(argv: list[str] | None = None) -> None:
         + "\n",
         encoding="utf-8",
     )
-    print(f"label: {label}")
+    print(f"label: {args.label}")
     print(format_table(rows, summary))
     print(f"results: {path}")
 

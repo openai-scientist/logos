@@ -3,11 +3,8 @@
 # Display names shared in style with the other engine (the activity actor is a persona).
 _PERSONAS = {
     "framing": "strategist",
-    "profile_inference": "strategist",
     "design": "designer",
     "revision": "reviser",
-    "methodologist_rejoinder": "methodologist",
-    "skeptic_rejoinder": "skeptic",
     "final_check": "reviewer",
     "indexer": "reporter",
     "surveyor": "librarian",

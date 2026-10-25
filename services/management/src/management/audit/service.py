@@ -4,7 +4,6 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.audit import notify  # noqa: F401  (registers the commit signal)
 from management.audit.models import AuditEvent
 
 

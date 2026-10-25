@@ -901,19 +901,6 @@ class RunContext:
         ``key~1``, ``key~2`` for repeats. A rerun of the step counts from the start again."""
         return claim(self._keys, self._keys_lock, key)
 
-    def key_mark(self) -> dict[str, int]:
-        """Where log key counting stands now; ``rewind_keys`` goes back to it."""
-        with self._keys_lock:
-            return dict(self._keys)
-
-    def rewind_keys(self, mark: dict[str, int] | None = None) -> None:
-        """Count log keys from ``mark`` (from ``key_mark``; default: the step's start) again.
-        Call it before a step runs part of its code again in the same step run (an in-step
-        retry), with the mark taken before that part, so its finished calls are replayed and
-        the calls made before the mark keep their own keys."""
-        with self._keys_lock:
-            self._keys = dict(mark or {})
-
     def _agent_state_path(self, agent: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.~-]", "_", agent)  # ``~`` marks a repeat, as in safe_key
         return self._store.step_dir(self.step_key) / f"agent-{safe}.json"

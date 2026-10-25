@@ -16,7 +16,7 @@ def test_defaults_match_run_config():
         run.task_max_turns,
     )
     assert settings.task_max_tokens == run.task_max_tokens
-    assert settings.jev_model is None and settings.retry_base_delay == 2.0
+    assert settings.jev_model is None
 
 
 def test_engine_spec_merges_the_settings_with_the_stage_cap():

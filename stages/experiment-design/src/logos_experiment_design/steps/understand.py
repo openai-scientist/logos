@@ -6,7 +6,6 @@ from logos_engine import RunContext, StepResult
 
 from logos_experiment_design.agents.tools import MAX_SYSTEM_ANSWERS
 from logos_experiment_design.contracts import AgentOutput
-from logos_experiment_design.packs.infer import infer_research_type
 from logos_experiment_design.steps.common import (
     HYPOTHESES_INPUT,
     agent,
@@ -42,32 +41,12 @@ def _frame(run: Run) -> AgentOutput:
     return output
 
 
-def _infer_profile(run: Run, brief: AgentOutput) -> None:
-    store = run.store
-    if (
-        store.state.role == "analysis"
-        or store.state.profile is None
-        or store.state.profile.research_type is not None
-    ):
-        return
-    inferred = [
-        e
-        for e in store.events()
-        if e["kind"] == "activity"
-        and e["data"].get("type") == "experiment_design.profile.inferred"
-        and e["data"].get("payload", {}).get("attempt") == store.state.attempt
-    ]
-    if not inferred:
-        infer_research_type(store, run.llm, run.cfg, brief, ctx=run.ctx)
-
-
 def _body(run: Run) -> StepResult:
     store = run.store
     # A question settled by its default restarts framing with the reply (questions never block).
     # Agents may not ask again after MAX_SYSTEM_ANSWERS defaults, so this ends.
     for attempt in range(MAX_SYSTEM_ANSWERS + 1):
         brief = _frame(run)
-        _infer_profile(run, brief)
         asked = json.loads(store.read(2, "route.json"))["choice"] == "ASK_RESEARCHER"
         if not asked or attempt == MAX_SYSTEM_ANSWERS:
             break

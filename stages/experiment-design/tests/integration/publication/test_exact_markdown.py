@@ -1,10 +1,10 @@
 import hashlib
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
-from logos_experiment_design.publication import export, publish, render_review
+from logos_experiment_design.publication import publish
+from logos_experiment_design.publication.experiment_index import ExperimentIndex
 
 
 class DocumentStore:
@@ -20,14 +20,30 @@ class DocumentStore:
             review_complete=complete,
             approval="pending",
             status="AWAITING_RESEARCHER",
-            question="",
-            question_kind="",
-            profile=None,
+        )
+        self.index = ExperimentIndex.model_validate(
+            {
+                "plan_sha256": hashlib.sha256(self.document.encode()).hexdigest(),
+                "experiments": [
+                    {
+                        "experiment_id": "E1",
+                        "type": "base",
+                        "hypothesis_ids": ["H1"],
+                        "datasets": [],
+                        "baselines": [],
+                        "metrics": [],
+                        "controls": [],
+                        "plan_section": "## E1",
+                    }
+                ],
+            }
         )
         self.valid_stages = {4, 5, 6}
         self.recorded = []
 
     def read(self, stage, name):
+        if name == "index.json":
+            return self.index.model_dump_json(by_alias=True)
         return self.document
 
     def valid(self, stage):
@@ -42,21 +58,14 @@ class DocumentStore:
     def complete(self, stage, inputs, outputs):
         self.valid_stages.add(stage)
 
-    def execution(self):
-        return nullcontext(self)
-
     def events(self):
         return self.recorded
-
-    def event(self, kind, data):
-        self.recorded.append({"kind": kind, "data": data, "timestamp": "t"})
 
 
 def test_pending_acceptance_publishes_exact_bytes(tmp_path):
     store = DocumentStore(tmp_path / "run")
     result = publish(store)
     assert result.read_bytes() == store.document.encode()
-    assert "pending" in render_review(store)
     assert store.state.approval == "pending"
 
 
@@ -80,45 +89,10 @@ def test_stale_document_or_review_cannot_publish_complete(tmp_path, change):
         publish(store)
 
 
-def test_export_refuses_existing_destination_and_run_overlap(tmp_path):
-    store = DocumentStore(tmp_path / "run")
-    destination = tmp_path / "export"
-    export(store, destination)
-    assert (destination / "exp_plan.md").read_bytes() == store.document.encode()
-    with pytest.raises(ValueError, match="exist"):
-        export(store, destination)
-    with pytest.raises(ValueError, match="overlap"):
-        export(store, store.path / "stage-01")
-
-
-def test_invalidated_review_does_not_export_old_approval(tmp_path):
+def test_invalidated_review_does_not_publish_old_approval(tmp_path):
     store = DocumentStore(tmp_path / "run", complete=False)
     store.state.approval = "approved"
     target = publish(store, allow_draft=True)
     import json
 
     assert json.loads((target.parent / "publication.json").read_text())["approval"] == "pending"
-    assert "acceptance: pending" in render_review(store)
-
-
-def test_review_shows_current_plan_explanations_outside_exact_body(tmp_path):
-    store = DocumentStore(tmp_path / "run")
-    current = store.state.plan_hash
-    store.event(
-        "clarification.answer",
-        {"question": "Why A?", "markdown": "Because A.", "plan_hash": current},
-    )
-    store.event(
-        "clarification.answer",
-        {"question": "Old?", "markdown": "Stale text.", "plan_hash": "other"},
-    )
-    store.event(
-        "clarification.answer",
-        {"question": "Why B?", "markdown": "Because B.", "plan_hash": current},
-    )
-    text = render_review(store)
-    assert text.endswith("\n\n" + store.document)
-    header = text[: -len(store.document)]
-    assert header.index("Why A?") < header.index("Because A.") < header.index("Why B?")
-    assert "Because B." in header
-    assert "Old?" not in text and "Stale text." not in text

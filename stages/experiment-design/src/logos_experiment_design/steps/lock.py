@@ -11,22 +11,16 @@ from logos_engine import RunContext, StepError, StepResult
 
 from logos_experiment_design.contracts import WorkflowError
 from logos_experiment_design.publication.plan import assumptions, assumptions_header, publish
-from logos_experiment_design.steps.common import plan_text
+from logos_experiment_design.steps.common import load, plan_text
 from logos_experiment_design.steps.guard import guarded
 from logos_experiment_design.workspace import Run, Workspaces, keep_best_plan
 
 
 def _open_evidence(run: Run) -> str:
     """Limitations section for MAJOR findings that only evidence or a lookup can resolve."""
-    from logos_experiment_design.steps.common import load
-    from logos_experiment_design.steps.routing import final_review_names, maintained
-
-    store = run.store
-    outputs = [load(store, 5, "final_review"), *maintained(store, final_review_names(store))]
     items = [
         f"- {f.issue}"
-        for o in outputs
-        for f in o.findings
+        for f in load(run.store, 5, "final_review").findings
         if f.severity == "MAJOR" and f.kind == "needs_evidence"
     ]
     if not items:

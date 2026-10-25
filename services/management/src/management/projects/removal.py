@@ -25,7 +25,6 @@ from management.projects.models import (
 from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import (
     CostEntry,
-    FrameReview,
     PiConsultation,
     PiNote,
     ResearchContext,
@@ -50,8 +49,6 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         (ProjectFile.storage_key, ProjectFile.project_id == project_id),
         (DatasetVersion.storage_key, DatasetVersion.dataset_id.in_(datasets)),
         (RunArtifact.storage_key, RunArtifact.run_id.in_(runs)),
-        (FrameReview.request_storage_key, FrameReview.run_id.in_(runs)),
-        (FrameReview.decision_storage_key, FrameReview.run_id.in_(runs)),
     ):
         keys.extend(key for key in await db.scalars(select(column).where(where)) if key)
 
@@ -69,7 +66,6 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(RunArtifact).where(RunArtifact.run_id.in_(runs)),
         delete(RunEvent).where(RunEvent.run_id.in_(runs)),
         delete(RunGate).where(RunGate.run_id.in_(runs)),
-        delete(FrameReview).where(FrameReview.run_id.in_(runs)),
         delete(RunnerJob).where(RunnerJob.stage_run_id.in_(stages)),
         delete(StageRun).where(StageRun.id.in_(stages)),
         delete(Notification).where(

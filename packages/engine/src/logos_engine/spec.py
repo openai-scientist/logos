@@ -63,14 +63,12 @@ StepFn = Callable[["RunContext"], "StepResult | Awaitable[StepResult]"]
 
 @dataclass(frozen=True)
 class Step:
-    """``run`` may be sync (runs in a thread) or async. ``retryable`` allows one retry after an
-    exception."""
+    """``run`` may be sync (runs in a thread) or async."""
 
     key: str
     label: str
     phase: Phase
     run: StepFn
-    retryable: bool = False
 
 
 # question: (prompt, options) with the first option as the default.

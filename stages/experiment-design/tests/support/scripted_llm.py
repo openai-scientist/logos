@@ -21,17 +21,6 @@ class EndlessProvider(Reader):
         task = json.loads(messages[1]["content"])
         if "input" in task:
             properties = tools[0]["function"]["parameters"]["properties"]
-            if "research_type" in properties:
-                return Reply(
-                    tool_calls=(
-                        ToolCall(
-                            id="infer",
-                            name="submit",
-                            arguments=json.dumps({"research_type": "unclear"}),
-                        ),
-                    ),
-                    usage=Usage(2, 3),
-                )
             if "experiments" in properties:
                 payload = task["input"]
                 heading = next(

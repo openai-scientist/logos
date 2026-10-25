@@ -8,7 +8,7 @@ from management.research.models import ResearchRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
-from tests.helpers.research import REVIEW, case_dict, ready_project, report, start_run
+from tests.helpers.research import case_dict, ready_project, report, start_run
 
 SLACK = "https://hooks.slack.com/services/T000/B000/secretTOKEN9876"
 ALL_EVENTS = ["run.awaiting_review", "run.finished", "run.commented", "member.joined"]
@@ -42,9 +42,9 @@ async def test_run_review_and_finish_queue_one_delivery_each(harness: Harness) -
         run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
         assert await deliveries(harness) == []
 
-        await report(client, run["id"], status="awaiting_review", review=REVIEW)
+        await report(client, run["id"], status="awaiting_review")
         # The same status again is no transition.
-        await report(client, run["id"], status="awaiting_review", review=REVIEW)
+        await report(client, run["id"], status="awaiting_review")
         await report(client, run["id"], status="completed", tokens_used=1000)
 
     rows = await deliveries(harness)

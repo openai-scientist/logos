@@ -252,7 +252,7 @@ harness for one structured call with validation and repair.
   option marked `safe`. It never raises for a provider failure and never blocks a run.
 
 **Testing an engine.** `logos_engine.testing` has `EngineHarness` (the real HTTP app with a
-`FakePlatform`), `FakeLLMFactory`, `TranscriptLLM` (replays a logged agent strictly) and the
+`FakePlatform`), `FakeLLMFactory`, `ReplayLLM` (replays recorded model replies) and the
 sample engine.
 
 ## The stages

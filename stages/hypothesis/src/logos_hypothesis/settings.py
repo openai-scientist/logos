@@ -21,8 +21,6 @@ class HypothesisSettings(BaseModel):
     min_quality: float = Field(0.5, ge=0.0)
     min_topic_score: float = Field(5.0, ge=0.0)
     novelty_check: bool = True
-    #: Check by a typed decision that each cited card supports the claim it is cited for.
-    claim_support_check: bool = True
     #: Most papers kept for reading (best scores first); 0 keeps every paper that clears both bars.
     max_shortlist: int = Field(20, ge=0)
     #: Size of the final hypothesis set: every hypothesis that survives the debate, within these.

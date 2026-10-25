@@ -10,7 +10,6 @@ ACTIVITY_TYPES: tuple[str, ...] = (
     "experiment_design.review.reframed",
     "experiment_design.revision.started",
     "experiment_design.researcher.responded",
-    "experiment_design.profile.inferred",
     "experiment_design.resources.surveyed",
     "experiment_design.resources.selected",
     "experiment_design.resources.acquired",
@@ -20,9 +19,7 @@ ACTIVITY_TYPES: tuple[str, ...] = (
 )
 
 # Roles that run on the review model; every other role uses the stage model.
-REVIEW_ROLES = frozenset(
-    {"methodologist", "skeptic", "methodologist_rejoinder", "skeptic_rejoinder", "final_check"}
-)
+REVIEW_ROLES = frozenset({"methodologist", "skeptic", "final_check"})
 
 INTEGRATIONS: tuple[str, ...] = ("typesafe",)
 OPTIONAL_INTEGRATIONS: tuple[str, ...] = ("huggingface",)

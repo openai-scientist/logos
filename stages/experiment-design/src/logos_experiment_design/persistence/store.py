@@ -1,146 +1,41 @@
 """Atomic filesystem checkpoints and checksum-bound stage manifests."""
 
-import copy
-import hashlib
 import json
 import os
-import threading
-import time
 import uuid
-from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import Literal
 
+from logos_engine.store import sha256, write_atomic
 from pydantic import ValidationError
 
 from logos_experiment_design.contracts import RunState, WorkflowError
-from logos_experiment_design.persistence import filecache
 from logos_experiment_design.vocabulary import ACTIVITY_TYPES
-
-_HASHES: dict[tuple[str, int, int, int], str] = {}
-_HASHES_LOCK = threading.Lock()
 
 
 def _hash(path: Path) -> str:
-    """SHA-256 of a file, memoised until its size, mtime or inode changes."""
-    status = path.stat()
-    key = (str(path.resolve()), status.st_size, status.st_mtime_ns, status.st_ino)
-    with _HASHES_LOCK:
-        cached = _HASHES.get(key)
-    if cached is not None:
-        return cached
-    digest = hashlib.sha256(filecache.read_bytes(path)).hexdigest()
-    with _HASHES_LOCK:
-        _HASHES[key] = digest
-    return digest
+    return sha256(path.read_bytes())
 
 
-@dataclass(frozen=True)
-class LogSnapshot:
-    """A parsed append-only log: ``records`` come from complete lines, ``tail`` from an
-    unterminated final line that still parses (None when absent or torn)."""
-
-    signature: tuple[int, int, int]
-    offset: int  # end of the last newline-terminated line
-    records: tuple
-    tail: object | None
-
-    @property
-    def all(self) -> list:
-        return [*self.records, *([] if self.tail is None else [self.tail])]
-
-    @property
-    def torn(self) -> bool:
-        """Bytes follow the last complete line."""
-        return self.signature[0] > self.offset
+def _text(path: Path) -> str:
+    return path.read_bytes().decode("utf-8")
 
 
-_LOG_LIMIT = 64
-_LOGS: OrderedDict[Path, LogSnapshot] = OrderedDict()
-
-
-def forget_log(path: Path) -> None:
-    _LOGS.pop(path.resolve(), None)
-
-
-def read_log(path: Path, parse: Callable[[bytes], object], corrupt: str) -> LogSnapshot | None:
-    """Incrementally parse a JSONL file; None when it does not exist.
-
-    Same signature returns the cache. A grown file with the same inode parses only the new
-    bytes. Anything else re-reads the file. A torn final line is dropped; a corrupt earlier
-    record raises ``WorkflowError``.
-    """
-    key = path.resolve()
-    try:
-        status = path.stat()
-    except FileNotFoundError:
-        _LOGS.pop(key, None)
-        return None
-    signature = (status.st_size, status.st_mtime_ns, status.st_ino)
-    previous = _LOGS.get(key)
-    if previous is not None and previous.signature == signature:
-        _LOGS.move_to_end(key)
-        return previous
-    start, records = 0, ()
-    if (
-        previous is not None
-        and previous.signature[2] == status.st_ino
-        and previous.offset <= status.st_size
-        and previous.signature[0] <= status.st_size
-    ):
-        start, records = previous.offset, previous.records
-    lines = filecache.read_bytes(path)[start:].splitlines(keepends=True)
-    parsed, tail, offset = list(records), None, start
-    for index, line in enumerate(lines):
-        try:
-            record = parse(line)
-        except ValueError as exc:
-            if index == len(lines) - 1 and not line.endswith(b"\n"):
-                break  # a torn final append is dropped, never delivered
-            raise WorkflowError(corrupt) from exc
-        if line.endswith(b"\n"):
-            parsed.append(record)
-            offset += len(line)
-        else:
-            tail = record
-    snapshot = LogSnapshot(signature, offset, tuple(parsed), tail)
-    _LOGS[key] = snapshot
-    _LOGS.move_to_end(key)
-    while len(_LOGS) > _LOG_LIMIT:
-        _LOGS.popitem(last=False)
-    return snapshot
-
-
-_REPLACE_TRIES = 5
+def _load(path: Path):
+    return json.loads(path.read_bytes())
 
 
 def _atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with temporary.open("xb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        for attempt in range(_REPLACE_TRIES):
-            try:
-                os.replace(temporary, path)
-                filecache.wrote(path, data)
-                break
-            except PermissionError as exc:
-                # Windows refuses to replace a file another process is reading.
-                if attempt == _REPLACE_TRIES - 1:
-                    raise WorkflowError(
-                        f"Cannot update {path.name}: another process holds it open; "
-                        "close any reader (for example experiment_design status) and retry"
-                    ) from exc
-                time.sleep(0.05 * 2**attempt)
-    finally:
-        temporary.unlink(missing_ok=True)
+        write_atomic(path, data)
+    except PermissionError as exc:
+        # Windows refuses to replace a file another process is reading.
+        raise WorkflowError(
+            f"Cannot update {path.name}: another process holds it open; close it and retry"
+        ) from exc
 
 
 def _json(path: Path, data: dict) -> None:
@@ -154,8 +49,29 @@ def _parse_event(line: bytes) -> dict:
     return entry
 
 
-def _read_events(path: Path) -> LogSnapshot | None:
-    return read_log(path, _parse_event, "Corrupt event journal")
+def _read_events(path: Path) -> tuple[list[dict], dict | None, int, bool]:
+    """The records of the complete lines, an unterminated final record that still parses (else
+    None), the end of the last complete line, and whether bytes follow it. A torn final line is
+    dropped, never delivered; a corrupt earlier record raises ``WorkflowError``."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return [], None, 0, False
+    records, tail, offset = [], None, 0
+    lines = data.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        try:
+            entry = _parse_event(line)
+        except ValueError as exc:
+            if index == len(lines) - 1 and not line.endswith(b"\n"):
+                break
+            raise WorkflowError("Corrupt event journal") from exc
+        if line.endswith(b"\n"):
+            records.append(entry)
+            offset += len(line)
+        else:
+            tail = entry
+    return records, tail, offset, len(data) > offset
 
 
 # A store change: ('event', kind, data) after the journal write, or ('state', old, new)
@@ -181,9 +97,7 @@ class RunStore:
             raise WorkflowError(f"Invalid filesystem run {self.path}: {exc}") from exc
 
     def _load_state(self) -> None:
-        self.state = RunState.model_validate_json(
-            filecache.read_bytes(self.path / "checkpoint.json")
-        )
+        self.state = RunState.model_validate_json((self.path / "checkpoint.json").read_bytes())
 
     @classmethod
     def create(
@@ -253,12 +167,12 @@ class RunStore:
         return state
 
     def config(self) -> dict:
-        return filecache.read_json(self.path / "config.json")
+        return _load(self.path / "config.json")
 
     def bound_findings(self, stage: int, name: str, round: int) -> list[dict]:
         """Assign persistent IDs to records bound to exact review bytes and their round."""
         text = self.read(stage, name)
-        source = f"{round}:{stage}/{name}:" + hashlib.sha256(text.encode()).hexdigest()
+        source = f"{round}:{stage}/{name}:" + sha256(text.encode())
         known = {
             e["data"]["binding"]: e["data"]["finding_id"]
             for e in self.events()
@@ -305,7 +219,7 @@ class RunStore:
         return target
 
     def read(self, stage: int, name: str) -> str:
-        return filecache.read_text(self._artifact(stage, name))
+        return _text(self._artifact(stage, name))
 
     def write(self, stage: int, name: str, text: str) -> Path:
         path = self._artifact(stage, name)
@@ -321,7 +235,7 @@ class RunStore:
         for source_stage, name in inputs:
             if source_stage >= stage or not self.valid(source_stage):
                 raise WorkflowError("Stage dependency must be an earlier valid stage")
-            source_manifest = filecache.read_json(self._artifact(source_stage, "manifest.json"))
+            source_manifest = _load(self._artifact(source_stage, "manifest.json"))
             if name not in source_manifest["outputs"]:
                 raise WorkflowError("Stage dependency must be a declared output")
             artifact = self._artifact(source_stage, name)
@@ -342,14 +256,14 @@ class RunStore:
         }
         if stage == 1:
             manifest["source_index_hash"] = _hash(self.path / "sources.json")
-            manifest["sources"] = filecache.read_json(self.path / "sources.json")["sources"]
+            manifest["sources"] = _load(self.path / "sources.json")["sources"]
         _json(self._artifact(stage, "manifest.json"), manifest)
 
     def tampered(self, stage: int) -> bool:
         """True when the stage was completed and one of its own outputs changed since; a stage
         that is only stale (an input changed) or never completed is not tampered."""
         try:
-            manifest = filecache.read_json(self._artifact(stage, "manifest.json"))
+            manifest = _load(self._artifact(stage, "manifest.json"))
         except (OSError, ValueError):
             return False
         try:
@@ -362,7 +276,7 @@ class RunStore:
 
     def valid(self, stage: int) -> bool:
         try:
-            manifest = filecache.read_json(self._artifact(stage, "manifest.json"))
+            manifest = _load(self._artifact(stage, "manifest.json"))
             if manifest["stage"] != stage or not manifest["outputs"]:
                 return False
             for name, digest in manifest["outputs"].items():
@@ -372,7 +286,7 @@ class RunStore:
                 source_stage = dependency["stage"]
                 if source_stage >= stage or not self.valid(source_stage):
                     return False
-                source_manifest = filecache.read_json(self._artifact(source_stage, "manifest.json"))
+                source_manifest = _load(self._artifact(source_stage, "manifest.json"))
                 if dependency["name"] not in source_manifest["outputs"]:
                     return False
                 if _hash(self._artifact(source_stage, dependency["name"])) != dependency["sha256"]:
@@ -400,9 +314,6 @@ class RunStore:
             stopped=False,
             review_complete=False,
             approval="pending",
-            question="",
-            question_kind="",
-            question_options=[],
         )
         if self.state.plan_stage is None or self.state.plan_stage >= stage:
             next_state.update(plan_stage=None, plan_name=None, plan_hash=None)
@@ -414,7 +325,7 @@ class RunStore:
         marker = self.path / "archive-pending.json"
         if not marker.exists():
             return
-        transaction = filecache.read_json(marker)
+        transaction = _load(marker)
         stage, attempt = transaction["stage"], transaction["attempt"]
         self._artifact(stage, "manifest.json")
         if not isinstance(attempt, int) or attempt < 1:
@@ -438,26 +349,21 @@ class RunStore:
 
     def event(self, kind: str, data: dict) -> None:
         path = self.path / "events.jsonl"
-        snapshot = _read_events(
-            path
-        )  # a corrupt middle record is an integrity error before appending
+        # A corrupt middle record is an integrity error before appending.
+        _, tail, offset, torn = _read_events(path)
         prefix = b""
-        if snapshot is not None and snapshot.torn:
-            if snapshot.tail is not None:
+        if torn:
+            if tail is not None:
                 prefix = b"\n"  # complete record that only lost its newline
             else:
                 with path.open("r+b") as handle:  # drop the torn final append
-                    handle.truncate(snapshot.offset)
-                filecache.forget(path)
-                forget_log(path)
+                    handle.truncate(offset)
         entry = {"kind": kind, "data": data, "timestamp": datetime.now(UTC).isoformat()}
         line = prefix + (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
-        before = filecache.signature(path)
         with path.open("ab") as handle:
             handle.write(line)
             handle.flush()
             os.fsync(handle.fileno())
-        filecache.appended(path, before, line)
         self._notify(("event", kind, data))
 
     def activity(
@@ -485,8 +391,8 @@ class RunStore:
         )
 
     def events(self) -> list[dict]:
-        snapshot = _read_events(self.path / "events.jsonl")
-        return [] if snapshot is None else copy.deepcopy(snapshot.all)
+        records, tail, _, _ = _read_events(self.path / "events.jsonl")
+        return [*records, *([] if tail is None else [tail])]
 
     def quantities(self) -> list[str]:
         """Values of the input hypotheses' quantities (none for a run created without them)."""
@@ -503,13 +409,13 @@ class RunStore:
     def sources(self) -> dict[str, str]:
         if not self.valid(1):
             raise WorkflowError("Supplied source snapshot changed or source index is invalid")
-        records = filecache.read_json(self.path / "sources.json")["sources"]
+        records = _load(self.path / "sources.json")["sources"]
         result = {}
         for record in records:
             path = (self.path / record["path"]).resolve()
             if not path.is_relative_to(self.path) or _hash(path) != record["sha256"]:
                 raise WorkflowError("Supplied source snapshot changed")
-            result[record["path"]] = filecache.read_text(path)
+            result[record["path"]] = _text(path)
         return result
 
     @contextmanager

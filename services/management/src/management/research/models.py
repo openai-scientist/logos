@@ -27,7 +27,6 @@ _ACTIVE_RUN = text(
     "status IN ('queued', 'running', 'paused', 'awaiting_review') "
     "OR (status = 'budget_exceeded' AND pipeline_key IS NOT NULL)"
 )
-_PENDING_REVIEW = text("submitted_at IS NULL")
 
 
 class ResearchContext(Base):
@@ -44,7 +43,6 @@ class ResearchContext(Base):
     )
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
-    front_matter: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
@@ -215,40 +213,6 @@ class RunGate(Base):
     )
 
 
-class FrameReview(Base):
-    """A request from Popper to review the research frame, and the decision a person gave.
-
-    The request and the decision are files; this row records who decided and when.
-    """
-
-    __tablename__ = "frame_reviews"
-    __table_args__ = (
-        UniqueConstraint("run_id", "sequence", name="uq_frame_reviews_sequence"),
-        Index(
-            "uq_frame_reviews_pending_run",
-            "run_id",
-            unique=True,
-            postgresql_where=_PENDING_REVIEW,
-            sqlite_where=_PENDING_REVIEW,
-        ),
-    )
-
-    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    run_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
-    )
-    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
-    request_storage_key: Mapped[str] = mapped_column(String(400), nullable=False)
-    requested_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
-    decision_storage_key: Mapped[str | None] = mapped_column(String(400))
-    submitted_by_user_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT")
-    )
-    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
 class RunArtifact(Base):
     """A result file Popper produced for a run. Never changed once received."""
 
@@ -318,7 +282,6 @@ class StageRun(Base):
     step_key: Mapped[str | None] = mapped_column(String(100))
     waiting_input: Mapped[bool] = mapped_column(Boolean, default=False)
     open_gate: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    input_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     config_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_source_seq: Mapped[int] = mapped_column(Integer, default=0)

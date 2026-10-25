@@ -114,12 +114,6 @@ def test_every_prompt_renders_in_every_domain(domain: str) -> None:
         assert rendered.json_mode and "{{" not in rendered.user
 
 
-def test_required_variables_match_what_the_stages_pass() -> None:
-    loader = PromptLoader("ml")
-    for key, variables in STAGE_VARIABLES.items():
-        assert loader.required_variables(key) == set(variables), key
-
-
 def test_every_stage_prompt_requests_a_single_json_object() -> None:
     loader = PromptLoader("ml")
     for key in (
@@ -201,37 +195,9 @@ def test_domain_overrides_replace_only_what_they_define() -> None:
     ]
 
 
-def test_user_override_file(tmp_path: Path) -> None:
-    override = tmp_path / "over.yaml"
-    override.write_text(
-        "stages:\n  topic_evaluation:\n    system: custom system\n"
-        "blocks:\n  json_rules: CUSTOM RULES\n",
-        encoding="utf-8",
-    )
-    loader = PromptLoader("ml", override)
-    rendered = loader.render("topic_evaluation", **STAGE_VARIABLES["topic_evaluation"])
-    assert rendered.system == "custom system" and "CUSTOM RULES" in rendered.user
-
-
-def test_bad_override_files_are_rejected(tmp_path: Path) -> None:
-    bad_key = tmp_path / "a.yaml"
-    bad_key.write_text("stages:\n  nonexistent:\n    system: x\n", encoding="utf-8")
-    with pytest.raises(PromptError, match="unknown prompt key"):
-        PromptLoader("ml", bad_key)
-    bad_field = tmp_path / "b.yaml"
-    bad_field.write_text("stages:\n  topic_init:\n    sistem: x\n", encoding="utf-8")
-    with pytest.raises(PromptError, match="unknown fields"):
-        PromptLoader("ml", bad_field)
-    with pytest.raises(PromptError, match="cannot read"):
-        PromptLoader("ml", tmp_path / "missing.yaml")
-
-
-def test_unknown_block_is_reported(tmp_path: Path) -> None:
-    override = tmp_path / "o.yaml"
-    override.write_text(
-        "stages:\n  topic_evaluation:\n    user: 'Hi {{> nowhere}} {{topic}}'\n", encoding="utf-8"
-    )
-    loader = PromptLoader("ml", override)
+def test_unknown_block_is_reported() -> None:
+    loader = PromptLoader("ml")
+    loader._apply({"stages": {"topic_evaluation": {"user": "Hi {{> nowhere}} {{topic}}"}}}, "test")
     with pytest.raises(PromptError, match="unknown prompt block"):
         loader.render("topic_evaluation", topic="t", goal_json="{}")
 
@@ -252,13 +218,11 @@ def test_extracting_and_judging_prompts_run_at_temperature_zero() -> None:
     assert loader.render_role(role, **ROLE_VARIABLES).temperature is None
 
 
-def test_a_prompt_temperature_outside_zero_to_one_is_rejected(tmp_path: Path) -> None:
-    override = tmp_path / "override.yaml"
-    override.write_text("stages:\n  synthesis:\n    temperature: 1.5\n", encoding="utf-8")
+def test_a_prompt_temperature_outside_zero_to_one_is_rejected() -> None:
+    loader = PromptLoader("ml")
     with pytest.raises(PromptError, match="temperature"):
-        PromptLoader("ml", override)
-    override.write_text("stages:\n  synthesis:\n    temperature: 0.2\n", encoding="utf-8")
-    loader = PromptLoader("ml", override)
+        loader._apply({"stages": {"synthesis": {"temperature": 1.5}}}, "test")
+    loader._apply({"stages": {"synthesis": {"temperature": 0.2}}}, "test")
     assert loader.render("synthesis", **STAGE_VARIABLES["synthesis"]).temperature == 0.2
 
 

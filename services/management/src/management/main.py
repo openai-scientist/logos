@@ -16,9 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.integrations.events  # noqa: F401  Posts run, comment and member changes.
-from management.audit.admin_router import router as admin_audit_log_router
 from management.audit.router import router as audit_router
-from management.audit.stream import AuditHub
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
 from management.connections.google_drive_oauth import build_google_drive_oauth
@@ -55,7 +53,6 @@ from management.monitoring.metrics_cache import MetricsSnapshotCache
 from management.monitoring.router.admin_log_monitoring import router as admin_log_monitoring_router
 from management.monitoring.router.admin_overview import router as admin_overview_router
 from management.monitoring.router.admin_usage import router as admin_usage_router
-from management.monitoring.router.internal_telemetry import router as internal_telemetry_router
 from management.monitoring.stream import MonitoringHub
 from management.notifications.email_dispatch import dispatch_forever
 from management.notifications.notification_stream import NotificationHub
@@ -77,7 +74,6 @@ from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
-from management.research.router.frame_reviews import router as frame_reviews_router
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.run_artifacts import router as run_artifacts_router
@@ -111,7 +107,6 @@ v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)
-v1_router.include_router(frame_reviews_router)
 v1_router.include_router(run_artifacts_router)
 v1_router.include_router(run_stages_router)
 v1_router.include_router(comments_router)
@@ -119,8 +114,6 @@ v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_log_monitoring_router)
-v1_router.include_router(internal_telemetry_router)
-v1_router.include_router(admin_audit_log_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
@@ -174,7 +167,6 @@ def create_app(
     invite_candidates_hub = InviteCandidatesHub(app_engine)
     run_event_hub = RunEventHub(app_engine)
     monitoring_hub = MonitoringHub(app_engine)
-    audit_hub = AuditHub(app_engine)
     alert_evaluator = MonitoringAlertEvaluator(
         app_session_factory,
         environment=settings.app_env,
@@ -222,13 +214,10 @@ def create_app(
                             try:
                                 await monitoring_hub.close()
                             finally:
-                                try:
-                                    await audit_hub.close()
-                                finally:
-                                    # Do not wait on a server that may never answer.
-                                    connector_executor.shutdown(wait=False, cancel_futures=True)
-                                    if owned_engine:
-                                        await app_engine.dispose()
+                                # Do not wait on a server that may never answer.
+                                connector_executor.shutdown(wait=False, cancel_futures=True)
+                                if owned_engine:
+                                    await app_engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,
@@ -254,7 +243,6 @@ def create_app(
     app.state.invite_candidates_hub = invite_candidates_hub
     app.state.run_event_hub = run_event_hub
     app.state.monitoring_hub = monitoring_hub
-    app.state.audit_hub = audit_hub
     app.state.monitoring_metrics_cache = MetricsSnapshotCache()
     app.state.monitoring_telemetry = monitoring_telemetry
     app.state.secret_box = (
@@ -342,12 +330,9 @@ def create_app(
         is_sse = "text/event-stream" in request.headers.get(
             "accept", ""
         ).lower() or content_type.startswith("text/event-stream")
-        is_monitoring_request = any(
-            request.url.path == path or request.url.path.startswith(f"{path}/")
-            for path in (
-                f"{settings.api_prefix}/admin/log-monitoring",
-                f"{settings.api_prefix}/admin/audit-log",
-            )
+        log_monitoring = f"{settings.api_prefix}/admin/log-monitoring"
+        is_monitoring_request = request.url.path == log_monitoring or request.url.path.startswith(
+            f"{log_monitoring}/"
         )
         if not is_sse and not is_monitoring_request:
             route = request.scope.get("route")

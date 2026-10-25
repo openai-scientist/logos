@@ -138,7 +138,7 @@ def build_spec(
                     },
                 )
                 return None
-            reserve = refine_reserve("REQUEST_CHANGES", run.cfg.task_max_tokens, profiled=True)
+            reserve = refine_reserve("REQUEST_CHANGES", run.cfg.task_max_tokens)
             if run.cfg.budget.remaining < reserve:
                 reason = (
                     "the researcher asked for changes but the token allowance does not cover "
