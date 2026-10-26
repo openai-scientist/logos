@@ -1,0 +1,74 @@
+import pytest
+from pydantic import ValidationError
+
+from logos_contract import (
+    CATALOGUE,
+    CONTRACT_VERSION,
+    FLOORS,
+    LEVEL_ORDER,
+    PRESET_LEVELS,
+    ActionGroup,
+    Level,
+    ModelRole,
+    PermissionPolicy,
+    Preset,
+    RunCreateRequest,
+)
+
+
+def test_preset_table_matches_the_design():
+    assert PRESET_LEVELS[Preset.milestones][ActionGroup.content_judgment] is Level.do_then_review
+    assert PRESET_LEVELS[Preset.autopilot][ActionGroup.spending] is Level.auto
+    assert PRESET_LEVELS[Preset.co_work][ActionGroup.technical_fix] is Level.do_then_review
+    assert all(PRESET_LEVELS[p][ActionGroup.pinned] is Level.must_ask for p in Preset)
+    assert all(set(PRESET_LEVELS[p]) == set(ActionGroup) for p in Preset)
+
+
+def test_floors_and_level_order():
+    assert FLOORS == {
+        ActionGroup.object_drafting: Level.do_then_review,
+        ActionGroup.acceptance: Level.do_then_review,
+        ActionGroup.pinned: Level.must_ask,
+    }
+    assert [LEVEL_ORDER[level] for level in Level] == [0, 1, 2]
+
+
+def test_every_catalogue_entry_is_named_by_its_key():
+    assert all(key == action.name for key, action in CATALOGUE.items())
+    assert CATALOGUE["execution.unseal"].group is ActionGroup.unseal
+    assert CATALOGUE["dataset.accept_fitness"].group is ActionGroup.acceptance
+    assert CATALOGUE["paper.export"].group is ActionGroup.pinned
+
+
+def test_policy_version_ignores_presence_and_key_order():
+    a = PermissionPolicy(presets={"dataset": "milestones", "hypothesis": "co_work"}, overrides={})
+    b = PermissionPolicy(
+        presets={"hypothesis": "co_work", "dataset": "milestones"}, overrides={}, presence="away"
+    )
+    assert a.version() == b.version() and len(a.version()) == 64
+    c = PermissionPolicy(presets={"dataset": "autopilot", "hypothesis": "co_work"}, overrides={})
+    assert c.version() != a.version()
+
+
+def test_policy_rejects_an_unknown_level():
+    with pytest.raises(ValidationError):
+        PermissionPolicy(overrides={"paper.export": "never"})
+
+
+def test_request_without_policy_still_parses(request_data):
+    req = RunCreateRequest.model_validate(request_data)
+    assert req.permission_policy is None and req.models.vision is None
+    assert req.to_wire()["models"]["vision"] is None
+
+
+def test_vision_key_is_revealed_only_on_the_wire(request_data):
+    request_data["models"]["vision"] = {
+        "provider": "openai_compatible",
+        "model": "look",
+        "api_key": "sk-vision",
+    }
+    req = RunCreateRequest.model_validate(request_data)
+    assert "sk-vision" not in repr(req)
+    assert req.to_wire()["models"]["vision"]["api_key"] == "sk-vision"
+    assert ModelRole.vision.value == "vision"
+    assert CONTRACT_VERSION == "6.7.0"

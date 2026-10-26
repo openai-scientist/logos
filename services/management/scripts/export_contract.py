@@ -19,10 +19,11 @@ CONTRACT = Path(__file__).resolve().parents[1] / "contract"
 def _models(parent: type[c.ContractModel]) -> dict[str, type[c.ContractModel]]:
     result = {}
     for model in parent.__subclasses__():
-        # Artifact bodies (`logos_contract.artifacts`) are stage-to-stage files, not Platform wire
-        # models; importing them elsewhere must not add them here.
+        # Artifact bodies (`logos_contract.artifacts`) and hand-off objects
+        # (`logos_contract.handoff`) are stage-to-stage files, not Platform wire models; importing
+        # them elsewhere must not add them here.
         if model.__module__.startswith("logos_contract.") and not model.__module__.startswith(
-            "logos_contract.artifacts"
+            ("logos_contract.artifacts", "logos_contract.handoff")
         ):
             result[model.__name__] = model
         result.update(_models(model))
@@ -516,6 +517,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "Inputs": {"artifacts": [ref]},
         "ReviewPolicy": {"max_auto_revisions": 2},
+        "ActionType": {"name": "experiment_design.lock_plan", "group": "pinned", "floor": None},
+        "PermissionPolicy": {
+            "presets": {"hypothesis": "milestones", "experiment_design": "co_work"},
+            "overrides": {"hypothesis.accept_protocol": "must_ask"},
+            "presence": "present",
+        },
         "RunCreateRequest": request,
         "RunResumeRequest": {"models": models, "integrations": {}, "token_budget": 8000000},
         "RunCreateResponse": {"engine_run_id": "e1", "phase": "drafting", "created": True},

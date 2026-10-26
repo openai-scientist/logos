@@ -233,7 +233,8 @@
     "ModelRole": {
       "enum": [
         "stage",
-        "review"
+        "review",
+        "vision"
       ],
       "title": "ModelRole",
       "type": "string"

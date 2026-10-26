@@ -1,0 +1,82 @@
+import pytest
+from pydantic import ValidationError
+
+from logos_contract import (
+    HANDOFF_SCHEMAS,
+    DatasetSnapshot,
+    EvidenceBundle,
+    HypothesisSet,
+    content_hash,
+    parse_schema_id,
+)
+
+
+def _set(claim_keys, primaries=1):
+    return {
+        "id": "hs1",
+        "version": 1,
+        "hypotheses": [
+            {
+                "statement": f"claim {key}",
+                "claim_key": key,
+                "claim_type": "association",
+                "primary": index < primaries,
+                "contribution_type": "extension",
+                "origin": "literature",
+            }
+            for index, key in enumerate(claim_keys)
+        ],
+    }
+
+
+def _snapshot(order="ab"):
+    roles = {"a": "primary", "b": "enrichment"}
+    keys = list(order)
+    return DatasetSnapshot.model_validate(
+        {
+            "id": "ds1",
+            "version": 1,
+            "pinned": {k: "h" for k in keys},
+            "source_roles": {k: roles[k] for k in keys},
+            "fitness": "fit",
+        }
+    )
+
+
+def test_hypothesis_set_needs_two_distinct_claims_and_one_primary():
+    with pytest.raises(ValidationError):
+        HypothesisSet.model_validate(_set(claim_keys=["a"]))
+    with pytest.raises(ValidationError):
+        HypothesisSet.model_validate(_set(claim_keys=["a", "a"]))
+    with pytest.raises(ValidationError):
+        HypothesisSet.model_validate(_set(claim_keys=["a", "b"], primaries=0))
+    with pytest.raises(ValidationError):
+        HypothesisSet.model_validate(_set(claim_keys=["a", "b"], primaries=2))
+    assert len(HypothesisSet.model_validate(_set(claim_keys=["a", "b"])).hypotheses) == 2
+
+
+def test_content_hash_is_stable_across_key_order():
+    assert content_hash(_snapshot(order="ab")) == content_hash(_snapshot(order="ba"))
+    assert len(content_hash(_snapshot())) == 64
+
+
+def test_every_handoff_model_round_trips_its_schema_id():
+    assert len(HANDOFF_SCHEMAS) == 7
+    for model, schema in HANDOFF_SCHEMAS.items():
+        assert parse_schema_id(schema)[1] == 1 and model.model_json_schema()
+
+
+def test_handoff_objects_are_frozen_and_versioned():
+    snapshot = _snapshot()
+    with pytest.raises(ValidationError):
+        snapshot.version = 2
+    with pytest.raises(ValidationError):
+        DatasetSnapshot.model_validate({"id": "x", "version": 0, "fitness": "fit"})
+
+
+def test_bundle_candidate_needs_a_confirmation_tier():
+    base = {"id": "b1", "version": 1}
+    ok = {"claim_key": "a", "confirmation_tier": "reserve"}
+    assert EvidenceBundle.model_validate(base | {"candidates": [ok]}).candidates
+    with pytest.raises(ValidationError):
+        EvidenceBundle.model_validate(base | {"candidates": [{"claim_key": "a"}]})

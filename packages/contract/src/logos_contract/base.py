@@ -3,7 +3,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
-CONTRACT_VERSION = "6.6.0"
+CONTRACT_VERSION = "6.7.0"
 
 
 class ContractModel(BaseModel):
@@ -60,6 +60,7 @@ class EventClass(StrEnum):
 class ModelRole(StrEnum):
     stage = "stage"
     review = "review"
+    vision = "vision"
 
 
 def is_compatible(version: str) -> bool:
