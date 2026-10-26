@@ -494,6 +494,12 @@
     "review_policy": {
       "$ref": "#/$defs/ReviewPolicy"
     },
+    "round": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Round",
+      "type": "integer"
+    },
     "settings": {
       "additionalProperties": true,
       "title": "Settings",

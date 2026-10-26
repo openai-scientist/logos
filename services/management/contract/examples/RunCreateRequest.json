@@ -1,6 +1,6 @@
 {
   "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
-  "contract_version": "6.1.0",
+  "contract_version": "6.2.0",
   "inputs": {
     "artifacts": [],
     "decisions": null,
@@ -71,6 +71,7 @@
   "review_policy": {
     "max_auto_revisions": 2
   },
+  "round": 1,
   "settings": {},
   "stage_key": "hypothesis",
   "stage_run_id": "s1",

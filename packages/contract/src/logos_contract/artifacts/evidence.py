@@ -10,15 +10,25 @@ from logos_contract.jobs import DiagnosticResult, NegativeControl
 from .execution import Flag, Verdict
 from .experiment_design import AnalysisFamily
 
-__all__ = ["EVIDENCE_RECORDS", "Attempt", "EvidenceRecord", "EvidenceRecords", "Grade"]
+__all__ = [
+    "EVIDENCE_RECORDS",
+    "Attempt",
+    "EvidenceRecord",
+    "EvidenceRecords",
+    "Grade",
+    "NextStep",
+    "Suggestion",
+]
 
 Grade = Literal["A", "B", "C", "D"]
+Suggestion = Literal["rerun", "refine", "pivot", "underpowered", "proceed"]
 
 
 class EvidenceRecord(ContractModel):
     record_id: str  # "<engine_run_id>/<experiment_id>"
     kind: Literal["empirical", "literature"] = "empirical"
     analysis_id: str  # IndexedExperiment.experiment_id
+    round: int = Field(1, ge=1)  # the evidence round of the run
     hypothesis_ids: list[str]
     role: Literal["primary", "secondary", "exploratory"]
     family: AnalysisFamily | None = None
@@ -57,8 +67,19 @@ class Attempt(ContractModel):
     record_ids: list[str] = []
 
 
+class NextStep(ContractModel):
+    """The step code suggests after a round of evidence, and the rule that chose it."""
+
+    suggestion: Suggestion
+    action: Literal["rerun", "send_back", "accept"]
+    target_stage_key: str | None = None  # only for send_back
+    rule: str
+    record_ids: list[str] = []
+
+
 class EvidenceRecords(ContractModel):
     schema_id: Literal["evidence.records/v1"] = Field(EVIDENCE_RECORDS, alias="schema")
     engine_run_id: str
     records: list[EvidenceRecord] = []
     attempts: list[Attempt] = []
+    next_step: NextStep | None = None

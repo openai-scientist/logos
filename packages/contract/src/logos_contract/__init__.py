@@ -1,4 +1,12 @@
-from .artifacts import Attempt, EvidenceRecord, EvidenceRecords, ExecutionRun, Grade, JudgedRow
+from .artifacts import (
+    Attempt,
+    EvidenceRecord,
+    EvidenceRecords,
+    ExecutionRun,
+    Grade,
+    JudgedRow,
+    NextStep,
+)
 from .base import (
     CONTRACT_VERSION,
     EVIDENCE_RECORDS,
@@ -222,6 +230,7 @@ __all__ = [
     "EvidenceRecords",
     "ExecutionRun",
     "Grade",
+    "NextStep",
     "JobLimits",
     "JobRequest",
     "IMPORT_HOSTS",

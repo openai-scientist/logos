@@ -17,8 +17,10 @@ from logos_contract import (
     JobResult,
     JobState,
     JudgedRow,
+    NextStep,
     ResearchCase,
     RowResult,
+    RunCreateRequest,
     Seal,
 )
 from logos_contract.artifacts import SURVEY_FAMILIES, AnalysisFamily, DataCard, Split, SurveyDesign
@@ -321,5 +323,31 @@ def test_a_record_rejects_an_unknown_grade():
         EvidenceRecord(**_record(grade="E"))
 
 
-def test_the_contract_version_is_6_1_0():
-    assert CONTRACT_VERSION == "6.1.0"
+def test_the_contract_version_is_6_2_0():
+    assert CONTRACT_VERSION == "6.2.0"
+
+
+def test_a_record_defaults_to_round_one():
+    assert EvidenceRecord(**_record()).round == 1
+    with pytest.raises(ValidationError):
+        EvidenceRecord(**_record(round=0))
+
+
+def test_next_step_round_trips():
+    step = NextStep(
+        suggestion="pivot",
+        action="send_back",
+        target_stage_key="hypothesis",
+        rule="a primary hypothesis is not supported",
+        record_ids=["run1/E1"],
+    )
+    records = EvidenceRecords(engine_run_id="run1", next_step=step)
+    assert EvidenceRecords.model_validate_json(records.model_dump_json(by_alias=True)) == records
+    with pytest.raises(ValidationError):
+        NextStep(suggestion="stop", action="accept", rule="x")
+
+
+def test_a_run_request_carries_its_round():
+    fields = RunCreateRequest.model_fields
+    assert fields["round"].default == 1
+    assert any(getattr(m, "ge", None) == 1 for m in fields["round"].metadata)

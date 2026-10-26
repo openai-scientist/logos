@@ -30,7 +30,15 @@ from .discovery import (
     Purpose,
     SearchBrief,
 )
-from .evidence import EVIDENCE_RECORDS, Attempt, EvidenceRecord, EvidenceRecords, Grade
+from .evidence import (
+    EVIDENCE_RECORDS,
+    Attempt,
+    EvidenceRecord,
+    EvidenceRecords,
+    Grade,
+    NextStep,
+    Suggestion,
+)
 from .execution import (
     EXECUTION_RESULTS,
     EXECUTION_RUN,
@@ -97,6 +105,8 @@ __all__ = [
     "EvidenceRecord",
     "EvidenceRecords",
     "Grade",
+    "NextStep",
+    "Suggestion",
     "ExecutionRun",
     "Flag",
     "JudgedRow",
