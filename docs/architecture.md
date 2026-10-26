@@ -385,6 +385,14 @@ does not run experiments.
 | `critique` | Methodologist and Skeptic, then a bounded revision or a reframe |
 | `verify` | a fresh final check with code checks |
 | `lock` | publishes the exact reviewed plan bytes (`experiment_design.exp_plan/v1`, primary) |
+| `suggest` | a run with a data card: reference public datasets for replication, a missing construct and a larger sample (`data_suggestions.json` and `.md`) |
+
+`suggest` runs after `lock`, outside the plan and its hash. One `discover()` search uses the
+constructs of the selected hypotheses as fixed concepts (no widening); code derives a view per
+purpose: `replication` (not the run's own dataset), `missing_construct` (a column for an
+unmeasured construct) and `power` (more rows than the run, only when the final code checks found
+a `sesoi-power` finding). Suggestions never gate, import or block the run (settings `suggest`,
+`suggest_per_source`, `suggest_max_shown`).
 
 Gates (`light`): `resources_review` after `ground`, `plan_review` after `verify`. The science
 workspace is a filesystem store with checksummed manifests and an event journal

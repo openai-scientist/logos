@@ -11,10 +11,16 @@ from logos_contract import (
     EXPERIMENT_DESIGN_RESOURCES,
     HYPOTHESIS_HYPOTHESES,
 )
-from logos_contract.artifacts import DATASET_DATA_CARD
+from logos_contract.artifacts import (
+    DATASET_DATA_CARD,
+    EXPERIMENT_DESIGN_DATA_SUGGESTIONS,
+    Candidates,
+    DataSuggestions,
+)
 from logos_engine import Reply, ToolCall, Usage
 
 from logos_experiment_design.engine import ENGINE_KEY
+from logos_experiment_design.steps import suggest
 from tests.integration.engine.conftest import Factory, RoleProvider, workspace
 from tests.support.case import PARAMS
 from tests.support.data_card import card_body
@@ -126,3 +132,32 @@ async def test_light_opens_only_the_plan_gate(make):
     assert steps == ["understand", "ground", "design", "critique", "verify"]
     assert (await h.answer(run_id, gate["gate_id"], decided_by="u1")).status_code == 200
     await h.wait_phase(run_id, "published", timeout=60)
+
+
+async def test_the_suggestions_are_published_beside_the_plan_and_never_gate_it(make, monkeypatch):
+    searched = []
+
+    def search(ctx, problem, **kwargs):
+        searched.append(kwargs)
+        brief = {
+            "concepts": [{"name": n, "synonyms": ["alt"]} for n in kwargs["concepts"]],
+            "queries": ["survey data"],
+        }
+        return Candidates.model_validate(
+            {"purpose": "replication", "brief": brief, "candidates": []}
+        )
+
+    monkeypatch.setattr(suggest, "discover", search)
+    h = await make(factory=AnalysisFactory(), settings={"suggest": True})
+    run_id = await create(h, "auto")
+    await h.wait_phase(run_id, "published", timeout=60)
+    await h.wait_delivered(run_id)
+    published = {m.schema_id: c for m, c in h.platform.artifacts.values()}
+    document = DataSuggestions.model_validate_json(published[EXPERIMENT_DESIGN_DATA_SUGGESTIONS])
+    assert [view.purpose for view in document.suggestions] == ["replication"]
+    assert searched[0]["concepts"] == ["satisfaction", "group"]
+    markdown = published["experiment_design.data_suggestions_markdown/v1"]
+    assert "# Data suggestions" in (markdown.decode() if isinstance(markdown, bytes) else markdown)
+    ((plan, _),) = [(m, c) for m, c in h.platform.artifacts.values() if m.primary]
+    assert plan.schema_id == EXPERIMENT_DESIGN_EXP_PLAN
+    assert "run.gate_opened" not in h.platform.types()
