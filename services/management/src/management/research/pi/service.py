@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from logos_contract import ConsultationRequest, PIModels
+from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from management.core.errors import APIError
@@ -377,9 +378,15 @@ async def _send(db, app_state, client, rows) -> None:
                 )
             except APIError:
                 pass
-        if request is None:
+            except ValidationError:
+                # Queued under an older contract: the stored request no longer parses.
+                failure = (
+                    "pi_request_invalid",
+                    "The stored question is out of date; ask the PI again",
+                )
+        if failure is None and request is None:
             failure = ("models_not_configured", "The PI models are not configured")
-        else:
+        elif failure is None:
             try:
                 await client.consult(request)
             except PIUnavailable:

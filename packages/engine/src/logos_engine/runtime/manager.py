@@ -149,10 +149,15 @@ class RunManager:
         self.outbox.attach(asyncio.get_running_loop())
         root = self.settings.runs_root
         root.mkdir(parents=True, exist_ok=True)
-        step_keys = [s.key for s in self.spec.steps]
+        current = [s.key for s in self.spec.steps]
         for path in sorted(p for p in root.iterdir() if (p / "run.json").is_file()):
             try:
-                store = RunStore(path, step_keys)
+                store = RunStore(path, current)
+                if store.record.step_keys is not None:
+                    # A run keeps the step list it was made with, so its directories stay found
+                    # after a deploy adds or removes a step; new steps follow the recorded ones.
+                    recorded = store.record.step_keys
+                    store.step_keys = [*recorded, *(k for k in current if k not in recorded)]
             except (OSError, ValueError):
                 logger.error("run directory %s is unreadable; skipped", path.name)
                 continue

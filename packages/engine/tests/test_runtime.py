@@ -2,7 +2,11 @@
 
 import asyncio
 from collections import Counter
+from dataclasses import replace
 
+from logos_contract import Phase
+
+from logos_engine.spec import Step, StepResult
 from logos_engine.testing import SampleHooks, sample_spec
 from logos_engine.testing.harness import keys
 
@@ -116,6 +120,20 @@ async def test_undelivered_events_resume_after_restart(make):
     assert h.platform.types()[-1] == "run.published"
     seqs = [e.source_seq for e in h.platform.events]
     assert seqs == list(range(1, len(seqs) + 1))
+
+
+async def test_a_restart_after_a_deploy_keeps_the_step_list_a_run_was_made_with(make):
+    h = await make()
+    run_id = await h.create("auto")
+    await h.wait_phase(run_id, "published")
+    steps = [s for s in h.spec.steps if s.key != "collect"]  # a deploy removes a step
+    steps.append(Step("polish", "Polish", Phase.reviewing, lambda ctx: StepResult()))  # adds one
+    h.spec = replace(h.spec, steps=steps)
+    await h.restart()
+    store = h.manager.runs[run_id].store
+    assert store.step_dir("review").name == "03-review"  # still the position it was written at
+    assert store.valid("write") is not None and store.valid("review") is not None
+    assert store.step_keys == ["collect", "write", "review", "polish"]
 
 
 async def test_platform_gap_reply_makes_the_outbox_resend(make):

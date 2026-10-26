@@ -1,4 +1,4 @@
-"""Hypothesize: perspectives, debate and the first final set (stage 8, generation)."""
+"""Hypothesize: the perspectives propose candidates and the merge writes the first set (stage 8)."""
 
 from __future__ import annotations
 
