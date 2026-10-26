@@ -10,7 +10,7 @@ from __future__ import annotations
 from logos_contract import JobRequest, JobResult
 from logos_engine import RunContext, StepResult
 
-from logos_execution.steps import prepare
+from logos_execution.steps import code, prepare
 
 STEP = "execute"
 EXECUTE = "execute.json"
@@ -21,6 +21,7 @@ async def run(ctx: RunContext) -> StepResult:
         empty = {"attempts": 0, "history": [], "result": None, "gaps": []}
         return StepResult(outputs={EXECUTE: empty})
     request = JobRequest.model_validate(ctx.read_json(prepare.STEP, prepare.REQUEST))
+    request = request.model_copy(update={"bundles": code.sealed_bundles(code.saved_rows(ctx))})
     settings = ctx.settings
     wait_seconds = settings.job_timeout_seconds + settings.job_wait_margin_seconds
     result: JobResult | None = None

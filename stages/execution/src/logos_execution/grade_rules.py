@@ -23,8 +23,10 @@ def grade(
     hypothesis: Hypothesis | None,
     flags: Sequence[Flag],
     confirmatory: bool,
+    agent_code: bool = False,
 ) -> tuple[Grade, list[str]]:
-    """The grade of one row and the reasons for every point it lost."""
+    """The grade of one row and the reasons for every point it lost. ``agent_code`` is true for a
+    row computed by a coding agent's sealed code, which has no sensitivity variants."""
     points = 4
     reasons: list[str] = []
     if not confirmatory or experiment.role == "exploratory":
@@ -39,6 +41,9 @@ def grade(
     if "not_robust" in flags:
         points -= 1
         reasons.append("not robust: the conclusion changes across sensitivity variants")
+    if agent_code:
+        points -= 1
+        reasons.append("robustness not checked for agent code")
     if "bad_diagnostic" in flags:
         points -= 1
         reasons.append("a model diagnostic is bad")

@@ -402,9 +402,7 @@ class Runner:
                     raise
                 raise unavailable from exc
             code = getattr(exc, "code", "STEP_FAILED")
-            raise StepError(
-                code, f"step {step.key} failed: {type(exc).__name__}: {exc}"
-            ) from exc
+            raise StepError(code, f"step {step.key} failed: {type(exc).__name__}: {exc}") from exc
         if not isinstance(result, StepResult):
             raise StepError("STEP_RESULT_INVALID", f"step {step.key} did not return a StepResult")
         if result.next is not None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from logos_contract import Attempt, EvidenceRecord, EvidenceRecords
 from logos_contract.artifacts import Hypothesis
@@ -24,9 +24,11 @@ def _record(
     snapshot_sha256: str,
     runner_version: str | None,
     round: int,
+    bundle_sha256: str | None,
 ) -> EvidenceRecord:
     result = row.result
     estimate = result.estimate
+    agent_code = result.computed_by == "sealed_agent_code"
     if row.verdict == "not_tested":
         grade, reasons = grade_rules.NOT_TESTED
     else:
@@ -35,6 +37,7 @@ def _record(
             judge_rules.hypothesis_for(experiment, hypotheses),
             row.flags,
             run.confirmatory,
+            agent_code,
         )
     return EvidenceRecord(
         record_id=f"{engine_run_id}/{row.experiment_id}",
@@ -42,7 +45,7 @@ def _record(
         round=round,
         hypothesis_ids=row.hypothesis_ids,
         role=row.role,
-        family=result.family,
+        family=None if agent_code else result.family,
         metric=estimate.metric if estimate else None,
         estimate=estimate.value if estimate else None,
         ci_low=estimate.ci_low if estimate else None,
@@ -57,6 +60,8 @@ def _record(
         negative_control=result.negative_control,
         diagnostics=result.diagnostics,
         confirmatory=run.confirmatory,
+        computed_by=result.computed_by,
+        bundle_sha256=bundle_sha256 if agent_code else None,
         deviations=[f"fallback: {result.fallback}"] if result.fallback else [],
         grade=grade,
         grade_reasons=reasons,
@@ -76,9 +81,11 @@ def build(
     snapshot_sha256: str,
     runner_version: str | None,
     round: int,
+    bundle_shas: Mapping[str, str] | None = None,
 ) -> EvidenceRecords:
     """The records and attempts of a run: every judged row is a record, a row without numbers
-    too (it is `not_tested` and must still be reported)."""
+    too (it is `not_tested` and must still be reported). ``bundle_shas`` maps an agent row to the
+    digest of its sealed code."""
     by_id = {e.experiment_id: e for e in experiments}
     last_done = max(
         (i for i, entry in enumerate(history) if entry["status"] in _DONE_STATUSES), default=None
@@ -95,6 +102,7 @@ def build(
             snapshot_sha256,
             runner_version,
             round,
+            (bundle_shas or {}).get(row.experiment_id),
         )
         for row in run.rows
     ]

@@ -67,3 +67,11 @@ def test_a_missing_sesoi_is_a_reason_without_a_deduction():
 
 def test_a_row_without_its_hypothesis_is_graded_on_the_run_and_flags():
     assert grade(b.experiment(), None, ["bad_diagnostic"], True)[0] == "B"
+
+
+def test_agent_code_loses_one_point_because_its_robustness_was_not_checked():
+    experiment = b.experiment()
+    plain = grade(experiment, b.hypothesis(), [], True)
+    agent = grade(experiment, b.hypothesis(), [], True, agent_code=True)
+    assert plain == ("A", [])
+    assert agent == ("B", ["robustness not checked for agent code"])

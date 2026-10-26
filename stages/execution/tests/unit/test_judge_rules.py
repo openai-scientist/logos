@@ -432,3 +432,32 @@ def test_the_runner_numbers_pass_through_unchanged():
     rows = estimates(0.001)
     judged = judge_all([b.experiment()], [b.hypothesis()], rows, MAX_SHARE)
     assert judged[0].result == rows[0]
+
+
+def agent_experiment(experiment_id="E1"):
+    return b.experiment(experiment_id, family=None, method="a mean contrast", metric="m")
+
+
+def test_an_agent_row_is_judged_from_the_runner_row_of_its_sealed_code():
+    row = b.row("E1", b.estimate(0.5, 0.3, 0.7, 0.001), computed_by="sealed_agent_code")
+    [judged] = judge_all([agent_experiment()], [b.hypothesis()], [row], MAX_SHARE)
+    assert (judged.verdict, judged.reason) == ("supported", "p_and_direction")
+    assert judged.result.computed_by == "sealed_agent_code"
+
+
+def test_an_agent_row_without_sealed_code_is_not_tested_whatever_the_runner_returned():
+    row = b.row("E1", b.estimate(0.5, 0.3, 0.7, 0.001))
+    [judged] = judge_all(
+        [agent_experiment()],
+        [b.hypothesis()],
+        [row],
+        MAX_SHARE,
+        unsealed={"E1": "calibration_failed"},
+    )
+    assert (judged.verdict, judged.reason) == ("not_tested", "not_computed")
+    assert judged.result.reason == "calibration_failed" and judged.result.estimate is None
+
+
+def test_a_row_with_a_method_but_a_family_is_not_an_agent_row():
+    assert not judge_rules.is_agent_row(b.experiment(method="words"))
+    assert judge_rules.is_agent_row(agent_experiment())

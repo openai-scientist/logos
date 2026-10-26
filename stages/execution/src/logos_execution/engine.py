@@ -1,9 +1,12 @@
 """The execution engine: run the sealed analysis spec on the runner and judge each result by code.
 
-    prepare -> execute -> judge -> publish
+    prepare -> code -> execute -> judge -> publish
 
-``prepare`` checks the seal and builds the job request; ``execute`` queues the job on the Platform
-and waits for the runner, trying again after a technical failure; ``judge`` applies the verdict
+``prepare`` checks the seal and builds the job request; ``code`` has a coding agent write, on a
+synthetic copy, the analysis of each row the registry has no family for, calibrates it by code and
+asks the Platform to seal it (it does nothing without such a row); ``execute`` queues the job,
+with the sealed bundles, on the Platform and waits for the runner, trying again after a technical
+failure; ``judge`` applies the verdict
 rules and the Holm adjustment to the runner's numbers; ``publish`` writes ``run.json``,
 ``records.json`` and ``results.md``. The engine reads no data row and calls no model: every number
 is the runner's, and the engine adds only the Holm adjustment and the rule comparisons. It opens
@@ -24,7 +27,7 @@ from logos_contract.artifacts import (
 from logos_engine import EngineSpec, Step
 
 from logos_execution.settings import ExecutionSettings
-from logos_execution.steps import execute, judge, prepare, publish
+from logos_execution.steps import code, execute, judge, prepare, publish
 
 ENGINE_KEY = "execution"
 
@@ -42,6 +45,7 @@ def build_spec() -> EngineSpec:
         version=_version(),
         steps=[
             Step(prepare.STEP, "Prepare", Phase.drafting, prepare.run),
+            Step(code.STEP, "Code", Phase.drafting, code.run),
             Step(execute.STEP, "Execute", Phase.drafting, execute.run),
             Step(judge.STEP, "Judge", Phase.drafting, judge.run),
             Step(publish.STEP, "Publish", Phase.drafting, publish.run),

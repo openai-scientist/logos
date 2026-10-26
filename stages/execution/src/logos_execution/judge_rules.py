@@ -6,12 +6,12 @@ statistic is computed except the Holm adjustment.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from logos_contract.artifacts import Hypothesis
 from logos_contract.artifacts.execution import Flag, JudgedRow, Verdict
-from logos_contract.artifacts.experiment_design import IndexedExperiment
-from logos_contract.jobs import Estimate, NegativeControl, RowResult
+from logos_contract.artifacts.experiment_design import AnalysisFamily, IndexedExperiment
+from logos_contract.jobs import Estimate, NegativeControl, NotComputed, RowResult
 
 # Metrics that carry a direction (the sign of the estimate means something).
 SIGNED_METRICS = frozenset(
@@ -29,6 +29,15 @@ SIGNED_METRICS = frozenset(
 # Metrics that are zero or above: a direction cannot be judged on them. A metric in neither set is
 # judged as unsigned.
 UNSIGNED_METRICS = frozenset({"eta_squared", "epsilon_squared", "cramers_v", "likelihood_ratio"})
+
+
+def is_agent_row(experiment: IndexedExperiment) -> bool:
+    """An analysis row the registry has no family for: a coding agent writes its code."""
+    return (
+        experiment.type == "analysis"
+        and experiment.family is None
+        and experiment.method is not None
+    )
 
 
 def holm(p_values: Sequence[float]) -> list[float]:
@@ -221,12 +230,16 @@ def judge_all(
     max_share: float,
     required_k: int = 0,
     split_mismatch: bool = False,
+    unsealed: Mapping[str, str] | None = None,
 ) -> list[JudgedRow]:
     """Judge every analysis row of the index, in index order. Holm runs over the computed
     primary rows; the other roles keep their plain p-value. With ``split_mismatch`` the runner
-    split the data differently from the seal, so no row is tested."""
-    rows = [e for e in experiments if e.family is not None]
+    split the data differently from the seal, so no row is tested. ``unsealed`` maps an agent row
+    with no sealed code to the reason it was not computed; the runner's row, if any, is ignored."""
+    rows = [e for e in experiments if e.family is not None or is_agent_row(e)]
     by_id = {r.experiment_id: r for r in results}
+    for experiment_id, reason in (unsealed or {}).items():
+        by_id[experiment_id] = _agent_result(experiment_id, reason)
     adjusted = _holm_by_row(rows, by_id)
     judged: list[JudgedRow] = []
     for experiment in rows:
@@ -276,10 +289,17 @@ def incomplete_control_gaps(rows: Sequence[JudgedRow], required_k: int) -> list[
 
 def _without_result(experiment: IndexedExperiment) -> RowResult:
     """A placeholder for a row the runner returned nothing for."""
-    assert experiment.family is not None
+    return _agent_result(experiment.experiment_id, "error", experiment.family)
+
+
+def _agent_result(
+    experiment_id: str, reason: NotComputed, family: AnalysisFamily | None = None
+) -> RowResult:
+    """A row with no number; an agent row has no registry family."""
     return RowResult(
-        experiment_id=experiment.experiment_id,
+        experiment_id=experiment_id,
         status="not_computed",
-        reason="error",
-        family=experiment.family,
+        reason=reason,
+        family=family,
+        computed_by="registry" if family else "sealed_agent_code",
     )

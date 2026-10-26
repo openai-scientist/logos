@@ -44,7 +44,8 @@ async def run_job(
     """Submit ``request`` (or reuse the job id saved in the step directory for the same request),
     then poll until it finishes. ``fresh`` submits a new job even when one is saved: a retry
     after a failed job. A job whose runner is offline asks ``request_pause`` for a pause with
-    reason ``runner_offline``; the next ``checkpoint`` raises it and the saved job id survives. A wait past ``timeout_seconds`` returns a failed_technical result."""
+    reason ``runner_offline``; the next ``checkpoint`` raises it and the saved job id survives.
+    A wait past ``timeout_seconds`` returns a failed_technical result."""
     path = step_dir / JOB_FILE
     digest = sha256(encode(request.model_dump(mode="json", by_alias=True)))
     job_id = None if fresh else _saved_id(path, digest)

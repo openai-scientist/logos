@@ -51,6 +51,7 @@ class EvidenceRecord(ContractModel):
     diagnostics: list[DiagnosticResult] = []
     confirmatory: bool
     computed_by: Literal["registry", "sealed_agent_code"] = "registry"
+    bundle_sha256: str | None = None  # the sealed agent code that computed the row
     deviations: list[str] = []
     grade: Grade
     grade_rule: Literal["grade/1"] = "grade/1"

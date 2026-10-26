@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from logos_contract import Grade
+from collections.abc import Sequence
+
+from logos_contract import Calibration, Grade
 from logos_contract.artifacts.dataset import SurveyDesign
 from logos_contract.artifacts.execution import ExecutionRun, JudgedRow
+
+from logos_execution import calibration
 
 
 def _number(value: float | None) -> str:
@@ -28,6 +32,20 @@ def _verdict(row: JudgedRow) -> str:
     return f"{row.verdict} ({why})"
 
 
+def _family(row: JudgedRow) -> str:
+    return (
+        "agent code" if row.result.computed_by == "sealed_agent_code" else row.result.family.value
+    )
+
+
+def _calibration(item: Calibration) -> str:
+    checks = "; ".join(
+        f"{c.name} {'passed' if c.passed else 'failed'}" + (f" ({c.detail})" if c.detail else "")
+        for c in item.checks
+    )
+    return f"- {item.experiment_id}: {'passed' if item.passed else 'failed'}: {checks}"
+
+
 def _sampling(run: ExecutionRun, design: SurveyDesign | None) -> str:
     if run.sampling != "survey" or design is None:
         return "Sampling: simple random sample assumed; the data card records no survey design."
@@ -46,10 +64,14 @@ def _sampling(run: ExecutionRun, design: SurveyDesign | None) -> str:
 
 
 def render(
-    run: ExecutionRun, design: SurveyDesign | None = None, grades: dict[str, Grade] | None = None
+    run: ExecutionRun,
+    design: SurveyDesign | None = None,
+    grades: dict[str, Grade] | None = None,
+    calibrations: Sequence[Calibration] = (),
 ) -> str:
     """The results table; ``design`` is the survey design of the data card, if it records one and
-    ``grades`` maps an experiment id to the grade of its evidence record."""
+    ``grades`` maps an experiment id to the grade of its evidence record; ``calibrations`` are the
+    checks of the coding agent bundles."""
     grades = grades or {}
     lines = [
         "# Results",
@@ -71,7 +93,7 @@ def render(
                 [
                     row.experiment_id,
                     row.role,
-                    row.result.family.value,
+                    _family(row),
                     _estimate(row),
                     _number(estimate.p_value if estimate else None),
                     _number(row.p_adjusted),
@@ -82,6 +104,15 @@ def render(
             )
             + " |"
         )
+    if calibrations:
+        lines += [
+            "",
+            "## Calibration",
+            "",
+            f"Each bundle ran on synthetic data with a planted effect ({calibration.CHECKS_ARE}).",
+            "",
+            *[_calibration(item) for item in calibrations],
+        ]
     if run.gaps:
         lines += ["", "## Gaps", "", *[f"- {gap}" for gap in run.gaps]]
     return "\n".join(lines) + "\n"

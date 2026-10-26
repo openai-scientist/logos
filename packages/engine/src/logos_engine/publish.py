@@ -12,6 +12,8 @@ import httpx
 from logos_contract import (
     ArtifactMeta,
     ArtifactRef,
+    BundleSeal,
+    BundleSealed,
     DatasetImport,
     EventBatch,
     EventEnvelope,
@@ -20,6 +22,7 @@ from logos_contract import (
 )
 from logos_contract.paths import (
     CALLBACK_ARTIFACTS,
+    CALLBACK_BUNDLE_SEAL,
     CALLBACK_DATASET_IMPORT,
     CALLBACK_EVENTS,
     CALLBACK_JOB,
@@ -180,6 +183,18 @@ class PlatformClient:
             return str(response.json()["job_id"])
         except (ValueError, KeyError, TypeError) as exc:
             raise PlatformError("Platform job response has no job_id") from exc
+
+    async def seal_bundles(self, seal: BundleSeal) -> BundleSealed:
+        """Ask the Platform to seal the digests of the coding agent's bundles. A refusal carries
+        the Platform's error code in the raised error (BUNDLE_AFTER_EXECUTE, ...)."""
+        body = seal.model_dump(mode="json", by_alias=True)
+        response = await self._send("POST", self.base + CALLBACK_BUNDLE_SEAL, json=body)
+        if response.status_code not in (200, 201):
+            raise self._reject(CALLBACK_BUNDLE_SEAL, response)
+        try:
+            return BundleSealed.model_validate(response.json())
+        except ValueError as exc:
+            raise PlatformError("Platform bundle seal answer is malformed") from exc
 
     async def get_job(self, job_id: str) -> JobState:
         """The state of a job this stage run submitted."""

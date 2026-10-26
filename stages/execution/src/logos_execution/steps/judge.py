@@ -6,7 +6,7 @@ from logos_contract import JobResult
 from logos_engine import RunContext, StepResult
 
 from logos_execution import inputs, judge_rules
-from logos_execution.steps import execute, prepare
+from logos_execution.steps import code, execute, prepare
 
 STEP = "judge"
 JUDGED = "judged.json"
@@ -26,6 +26,7 @@ def run(ctx: RunContext) -> StepResult:
         job and sealed_mask and job.split_mask_sha256 and job.split_mask_sha256 != sealed_mask
     )
     settings = ctx.settings
+    unsealed = code.unsealed_reasons(code.saved_rows(ctx))
     judged = judge_rules.judge_all(
         index.experiments,
         hypotheses,
@@ -33,6 +34,7 @@ def run(ctx: RunContext) -> StepResult:
         settings.negative_control_max_share,
         settings.negative_control_k,
         split_mismatch,
+        unsealed,
     )
     gaps = []
     if split_mismatch:
@@ -41,7 +43,8 @@ def run(ctx: RunContext) -> StepResult:
     gaps += [
         f"judge: {e.experiment_id} names no hypothesis of the run, so it is not tested"
         for e in index.experiments
-        if e.family is not None and judge_rules.hypothesis_for(e, hypotheses) is None
+        if (e.family is not None or judge_rules.is_agent_row(e))
+        and judge_rules.hypothesis_for(e, hypotheses) is None
     ]
     return StepResult(
         outputs={

@@ -12,3 +12,5 @@ class ExecutionSettings(BaseModel):
     job_timeout_seconds: int = Field(1800, gt=0)  # longest wait for one job
     # The runner stops a job after job_timeout_seconds; the engine waits this much longer.
     job_wait_margin_seconds: int = Field(600, ge=0)
+    code_max_turns: int = Field(12, ge=1)  # model turns of the coding agent for one row
+    code_max_tokens: int = Field(150_000, ge=1)  # model tokens of the coding agent for one row

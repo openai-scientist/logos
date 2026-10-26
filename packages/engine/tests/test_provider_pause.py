@@ -22,10 +22,7 @@ def test_waits_ride_out_a_long_outage():
 
 
 def _spec(*runs):
-    steps = [
-        Step(f"s{i}", f"S{i}", Phase.drafting, run)
-        for i, run in enumerate(runs)
-    ]
+    steps = [Step(f"s{i}", f"S{i}", Phase.drafting, run) for i, run in enumerate(runs)]
     return EngineSpec(
         engine_key="pp",
         version="1",

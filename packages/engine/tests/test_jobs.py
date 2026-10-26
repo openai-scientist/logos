@@ -4,7 +4,15 @@ import json
 
 import httpx
 import pytest
-from logos_contract import JobResult, JobState, Phase
+from logos_contract import (
+    BundleDigest,
+    BundleSeal,
+    Calibration,
+    CalibrationCheck,
+    JobResult,
+    JobState,
+    Phase,
+)
 from logos_contract.paths import SERVICE_KEY_HEADER
 
 from logos_engine import EngineSpec, Step, StepResult
@@ -275,3 +283,37 @@ async def test_a_job_of_an_offline_runner_pauses_the_run_and_a_resume_reuses_the
         assert (await h.resume(run_id, keys())).status_code == 200
         await h.wait_phase(run_id, "published")
     assert seen == ["done"] and len(platform.jobs.submitted) == 1
+
+
+SEAL = BundleSeal(
+    bundles=[BundleDigest(experiment_id="E1", sha256="a" * 64)],
+    calibrations=[
+        Calibration(
+            experiment_id="E1",
+            passed=True,
+            checks=[CalibrationCheck(name="planted", passed=True, estimate=0.5, p_value=0.01)],
+        )
+    ],
+)
+
+
+async def test_seal_bundles_posts_the_digests_under_the_stage_run():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(201, json={"bundle_seal_ids": ["bs-1"]})
+
+    sealed = await _client(handler).seal_bundles(SEAL)
+    assert sealed.bundle_seal_ids == ["bs-1"]
+    method, path, body = seen[0]
+    assert (method, path) == ("POST", "/api/internal/engines/execution/runs/sr-1/bundle-seal")
+    assert body["bundles"] == [{"experiment_id": "E1", "sha256": "a" * 64}]
+    assert body["calibrations"][0]["checks"][0]["name"] == "planted"
+
+
+async def test_a_refused_bundle_seal_keeps_the_platform_code_in_the_error():
+    client = _client(lambda r: httpx.Response(409, json={"code": "BUNDLE_AFTER_EXECUTE"}))
+    with pytest.raises(PlatformError, match="BUNDLE_AFTER_EXECUTE") as raised:
+        await client.seal_bundles(SEAL)
+    assert raised.value.code == "BUNDLE_AFTER_EXECUTE"
