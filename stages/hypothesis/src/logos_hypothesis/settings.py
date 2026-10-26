@@ -28,6 +28,11 @@ class HypothesisSettings(BaseModel):
     max_hypotheses: int = Field(6, ge=2)
     #: Dataset runs: most characters of the variable list shown to the model.
     dataset_block_chars: int = Field(24_000, ge=2_000)
+    #: Dataset runs: the exploration screen tests at most this many variable pairs on the
+    #: exploration rows, waits this long for the runner, and shows the model this many patterns.
+    explore_max_pairs: int = Field(40, ge=1)
+    explore_timeout_seconds: float = Field(600.0, ge=1.0)
+    explore_shown: int = Field(10, ge=1)
 
     # -- runtime
     #: Repair rounds after a model answer fails its contract.

@@ -108,6 +108,13 @@ class PromptLoader:
             "dataset_schema": f"{self._blocks['dataset_fields']}\n",
         }
 
+    def with_exploration(self, shown: dict[str, str], block: str) -> dict[str, str]:
+        """``shown`` plus the patterns of the exploration rows and the verdicts of earlier rounds
+        (tables rendered by code); unchanged when there is nothing to show."""
+        if not block:
+            return shown
+        return {**shown, "dataset_block": f"{shown['dataset_block']}{block}"}
+
     def with_suggestions(self, shown: dict[str, str], block: str) -> dict[str, str]:
         """``shown`` (from ``dataset_variables``) plus the suggested public datasets and the rules
         for ``next_run_directions``; unchanged when there is nothing to suggest."""

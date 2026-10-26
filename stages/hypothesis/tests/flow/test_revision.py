@@ -82,7 +82,7 @@ async def test_a_revision_runs_critique_from_the_accepted_set_and_answers_every_
 
     events = await h.events(second)
     revising = [e for e in events if e["type"] == "hypothesis.run_revising"]
-    assert [e["payload"]["steps"] for e in revising] == [list(ORDER[:6])]
+    assert [e["payload"]["steps"] for e in revising] == [list(ORDER[: ORDER.index("critique")])]
     assert revising[0]["payload"]["findings"] == 2
     new_calls = h.llm.calls[calls:]
     assert {c.key for c in new_calls}.isdisjoint(

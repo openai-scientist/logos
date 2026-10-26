@@ -121,7 +121,15 @@ async def test_content_leaves_the_results_unchanged(make, monkeypatch):
     assert _content(await _events(h, run_off)) == []
 
     def plain(doc: dict[str, Any]) -> list[Any]:
-        return [{k: v for k, v in x.items() if k != "generated_at"} for x in doc["hypotheses"]]
+        # the time a search ran differs between two runs
+        return [
+            {
+                k: {**v, "searched_at": None} if k == "novelty_log" else v
+                for k, v in x.items()
+                if k != "generated_at"
+            }
+            for x in doc["hypotheses"]
+        ]
 
     _, doc_off = _primaries(h)  # in upload order: the run with content came first
     assert plain(doc_on) == plain(doc_off)

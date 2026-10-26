@@ -7,6 +7,10 @@ always the problem of the research case.
 
 The dataset stage may also suggest public datasets outside the run (an optional third input). They
 reach the prompt of the final set only, as directions for a later run.
+
+A run may also carry what exploration found (``patterns.json`` of the ``explore`` step) and, after
+a send-back, the evidence records of earlier rounds. Both reach the generation prompts as tables
+that code renders.
 """
 
 from __future__ import annotations
@@ -22,16 +26,23 @@ from logos_contract.artifacts import (
     DATASET_BRIEF,
     DATASET_DATA_CARD,
     DATASET_DATA_SUGGESTIONS,
+    EVIDENCE_RECORDS,
     Candidate,
     DataCard,
     DatasetBrief,
     DataSuggestions,
+    EvidenceRecord,
+    EvidenceRecords,
     ValueLabel,
 )
 from logos_contract.case import ResearchCase
+from logos_contract.jobs import Pattern
 from logos_engine import RunContext, StepError
 
+from logos_hypothesis.steps import EXPLORE
+
 INVALID_PARAMS = "INVALID_PARAMS"
+PATTERNS_FILE = "patterns.json"
 MAX_LEVELS = 8
 MAX_LABEL = 400
 #: Kinds of variable a hypothesis never analyses.
@@ -51,6 +62,12 @@ class DatasetContext:
     suggestions: Mapping[str, Candidate] = field(default_factory=dict)
     #: The text of the suggestions shown to the model; empty without suggestions.
     suggestions_block: str = ""
+    #: The pairs the exploration screen found, by pattern id; empty when it found none.
+    patterns: Mapping[str, Pattern] = field(default_factory=dict)
+    #: The evidence records of earlier rounds (a send-back); empty in a first round.
+    records: tuple[EvidenceRecord, ...] = ()
+    #: The patterns and the earlier verdicts as tables for the generation prompts.
+    exploration_block: str = ""
 
 
 def _usable(card: DataCard) -> list[str]:
@@ -219,6 +236,78 @@ def read_suggestions(ctx: RunContext) -> dict[str, Candidate]:
     }
 
 
+def _number(value: float) -> str:
+    return f"{value:.3g}"
+
+
+def exploration_block(
+    card: DataCard, patterns: list[Pattern], records: tuple[EvidenceRecord, ...], shown: int
+) -> str:
+    """The top ``shown`` patterns by adjusted p and the verdicts of earlier rounds, as text.
+
+    The numbers are the runner's and the Platform's, rendered here; a model never writes one.
+    A card with no split has no exploration rows, so it gets no patterns section."""
+    sections: list[str] = []
+    if card.split is not None and not patterns:
+        sections.append(
+            "No pattern from the exploration rows is available in this run: give every "
+            'hypothesis origin "literature".'
+        )
+    elif patterns:
+        top = sorted(patterns, key=lambda p: p.p_adjusted)[:shown]
+        lines = [
+            "PATTERNS FROM THE EXPLORATION ROWS (computed by code on the exploration rows only; "
+            "they are leads to test, not evidence; the confirmation rows are untouched). A "
+            'hypothesis built on one has origin "data" and lists its id in "pattern_ids":',
+            "id | exposure | outcome | family | estimate [CI] | adjusted p",
+        ]
+        lines.extend(
+            f"{p.pattern_id} | {p.exposure} | {p.outcome} | {p.family} | "
+            f"{_number(p.estimate.value)} [{_number(p.estimate.ci_low)}, "
+            f"{_number(p.estimate.ci_high)}] | {_number(p.p_adjusted)}"
+            for p in top
+        )
+        sections.append("\n".join(lines))
+    if records:
+        lines = [
+            "TRIED BEFORE (evidence records of earlier rounds; code set the verdicts and grades):",
+            "claim (exposure|outcome|direction) | verdict | grade | estimate [CI]",
+        ]
+        for r in records:
+            estimate = (
+                f"{_number(r.estimate)} [{_number(r.ci_low)}, {_number(r.ci_high)}]"
+                if r.estimate is not None and r.ci_low is not None and r.ci_high is not None
+                else "none"
+            )
+            claim = r.claim_key or f"hypotheses {', '.join(r.hypothesis_ids)}"
+            lines.append(f"{claim} | {r.verdict} | {r.grade} | {estimate}")
+        sections.append("\n".join(lines))
+    return "".join(f"{section}\n\n" for section in sections)
+
+
+def read_patterns(ctx: RunContext) -> dict[str, Pattern]:
+    """The patterns the ``explore`` step stored, by pattern id; empty when it stored none."""
+    if not ctx.exists(EXPLORE, PATTERNS_FILE):
+        return {}
+    try:
+        rows = ctx.read_json(EXPLORE, PATTERNS_FILE)["patterns"]
+        found = [Pattern.model_validate(r) for r in rows]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise StepError(INVALID_PARAMS, f"the stored patterns are not valid: {exc}") from exc
+    return {p.pattern_id: p for p in found}
+
+
+def read_records(ctx: RunContext) -> tuple[EvidenceRecord, ...]:
+    """The evidence records of earlier rounds, when the run is a send-back that carries them."""
+    file = ctx.input(EVIDENCE_RECORDS)
+    if file is None:
+        return ()
+    try:
+        return tuple(EvidenceRecords.model_validate(json.loads(file.path.read_bytes())).records)
+    except ValueError as exc:
+        raise StepError(INVALID_PARAMS, f"the evidence records are not valid: {exc}") from exc
+
+
 def read_dataset(ctx: RunContext, case: ResearchCase | None = None) -> DatasetContext | None:
     """The card of this run, and its brief when there is one, checked; ``None`` when the run has
     neither. A brief without a card is refused."""
@@ -247,6 +336,15 @@ def read_dataset(ctx: RunContext, case: ResearchCase | None = None) -> DatasetCo
     allowed = _usable(card)
     block = build_block(card, brief, allowed, ctx.settings.dataset_block_chars, case)
     suggestions = read_suggestions(ctx)
+    patterns, records = read_patterns(ctx), read_records(ctx)
     return DatasetContext(
-        card, brief, frozenset(allowed), block, suggestions, suggestions_block(suggestions)
+        card,
+        brief,
+        frozenset(allowed),
+        block,
+        suggestions,
+        suggestions_block(suggestions),
+        patterns,
+        records,
+        exploration_block(card, list(patterns.values()), records, ctx.settings.explore_shown),
     )

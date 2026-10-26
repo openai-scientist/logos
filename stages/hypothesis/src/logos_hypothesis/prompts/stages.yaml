@@ -81,6 +81,17 @@ blocks:
     confounder; a statement of an "association" claim uses none of these causal verbs: causes,
     caused by, leads to, results in, reduces, increases, improves, drives, affects, impact of,
     effect of. Write "is associated with" for an association.
+    Rules for "origin", "pattern_ids" and "new_reason" (add these three fields to every
+    hypothesis): "origin" is "literature" when the cited cards led to the claim, or "data" when a
+    pattern from the exploration rows did; "pattern_ids" lists the ids of the patterns listed
+    above that the claim builds on ([] when none). The patterns are leads, not evidence, and
+    never go in "evidence_refs". "new_reason" is null, except when a table "TRIED BEFORE" lists
+    the same exposure, outcome and direction with the verdict not_supported or trivial: then
+    say in "new_reason" what is different now.
+    Hard rules: "origin" is "literature" or "data"; every id in "pattern_ids" is an id listed in
+    the patterns above (none is listed when no patterns are shown); a hypothesis with origin
+    "data" lists at least one. Soft rules: a claim that a "TRIED BEFORE" row judged not_supported
+    or trivial has a "new_reason".
 
   # Dataset runs with suggested public datasets only: shown to the final set (see
   # PromptLoader.with_suggestions).
@@ -152,6 +163,8 @@ blocks:
        a reason of at least four words, so experiment design can justify it. The conventional levels 90%, 95%, 99%, 0.05
        and 0.01 and the `equivalence_margin` need no declaration. A number that is neither
        sourced nor declared is rejected.
+    9. NO NOVELTY CLAIM: the statement never says "novel", "new finding" or "first to"; code
+       writes a novelty log with the queries, the sources and the papers checked.
 
 stages:
   topic_init:
@@ -520,16 +533,16 @@ stages:
       candidates says in "merge_note" what it takes from each, naming their ids. When a
       candidate states the same claim with the subtraction reversed (B minus A instead of A minus
       B, so the opposite sign), list it in "reoriented" and say in "merge_note" that its sign is
-      flipped. Conversely, two candidates with the same exposure, outcome, prediction and
-      conditions make the same claim: merge them, or say in each "rationale" the testable
-      difference that sets them apart; never keep two hypotheses whose tests would be the same
-      study. Two "≈ 0" candidates that differ only in equivalence_margin are the same study with
-      two thresholds (a different margin is not a testable difference), never merged into one:
-      keep the one whose margin the cards support (when they support both, the smaller margin,
+      flipped. Code merges hypotheses with the same exposure, outcome and
+      predicted direction (the first is kept). Two "≈ 0" candidates that differ only in
+      equivalence_margin are the same study with two thresholds (a different margin is not a
+      testable difference), never merged into one: keep the one whose margin the cards support (when they support both, the smaller margin,
       the stronger claim) and leave the other out. When the limit forces you to leave candidates
       out, leave out first those whose claim another final hypothesis already contains (a part of
       a broader claim in the set), before any candidate that makes a claim no final hypothesis
       tests.
+      The set covers at least as many different gap ids as the smaller of 3 and the number of
+      allowed gaps.
       When the synthesis lists tensions, at least one hypothesis of the set settles one of them
       (rule 7). Tensions the set leaves open are reported as open; do not attach a tension to a
       hypothesis that would not decide it.

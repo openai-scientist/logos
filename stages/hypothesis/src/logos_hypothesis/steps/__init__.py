@@ -1,16 +1,28 @@
-"""The nine steps of the engine, in order. Each module has ``async def run(ctx, kit)``."""
+"""The ten steps of the engine, in order. Each module has ``async def run(ctx, kit)``."""
 
 UNDERSTAND = "understand"
 SEARCH = "search"
 SCREEN = "screen"
 EXTRACT = "extract"
 SYNTHESIZE = "synthesize"
+EXPLORE = "explore"
 HYPOTHESIZE = "hypothesize"
 CRITIQUE = "critique"
 VERIFY = "verify"
 LOCK = "lock"
 
-ORDER = (UNDERSTAND, SEARCH, SCREEN, EXTRACT, SYNTHESIZE, HYPOTHESIZE, CRITIQUE, VERIFY, LOCK)
+ORDER = (
+    UNDERSTAND,
+    SEARCH,
+    SCREEN,
+    EXTRACT,
+    SYNTHESIZE,
+    EXPLORE,
+    HYPOTHESIZE,
+    CRITIQUE,
+    VERIFY,
+    LOCK,
+)
 
 
 def upstream(step_key: str) -> tuple[str, ...]:

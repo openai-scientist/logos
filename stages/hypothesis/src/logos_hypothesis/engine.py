@@ -1,10 +1,13 @@
 """The hypothesis engine: what it does, step by step. Read this file to know the whole flow.
 
-    understand -> search -> screen -> extract -> synthesize -> hypothesize
-                                                                  |
+    understand -> search -> screen -> extract -> synthesize -> explore -> hypothesize
+                                                                              |
                           critique <-> critique  (revise while the review finds flaws)
-                                                                  |
-                                       verify -> lock             v
+                                                                              |
+                                       verify -> lock                         v
+
+``explore`` runs only in a dataset run whose card has a split: one runner job screens the
+variable pairs on the exploration rows and ``hypothesize`` shows the model what it found.
 
 Gates (opened in ``light`` mode only; ``auto`` opens none):
 
@@ -32,7 +35,12 @@ from logos_contract import (
     InteractionMode,
     Phase,
 )
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, DATASET_DATA_SUGGESTIONS
+from logos_contract.artifacts import (
+    DATASET_BRIEF,
+    DATASET_DATA_CARD,
+    DATASET_DATA_SUGGESTIONS,
+    EVIDENCE_RECORDS,
+)
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -51,6 +59,7 @@ from logos_hypothesis.pipeline import gates
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.steps import (
     CRITIQUE,
+    EXPLORE,
     EXTRACT,
     HYPOTHESIZE,
     LOCK,
@@ -60,6 +69,7 @@ from logos_hypothesis.steps import (
     UNDERSTAND,
     VERIFY,
     critique,
+    explore,
     extract,
     hypothesize,
     lock,
@@ -204,6 +214,7 @@ def build_spec(kit: Kit) -> EngineSpec:
             bind("Screen", SCREEN, Phase.drafting, screen.run),
             bind("Extract", EXTRACT, Phase.drafting, extract.run),
             bind("Synthesize", SYNTHESIZE, Phase.drafting, synthesize.run),
+            bind("Explore the data", EXPLORE, Phase.drafting, explore.run),
             bind("Hypothesize", HYPOTHESIZE, Phase.drafting, hypothesize.run),
             bind("Critique & Refine", CRITIQUE, Phase.reviewing, critique.run),
             bind("Novelty & argument map", VERIFY, Phase.reviewing, verify.run),
@@ -239,8 +250,14 @@ def build_spec(kit: Kit) -> EngineSpec:
                 _hypotheses_selection,
             ),  # fmt: skip
         ],
-        # All are optional: only a dataset run sends them (read in ``dataset_inputs``).
-        input_schemas=[DATASET_BRIEF, DATASET_DATA_CARD, DATASET_DATA_SUGGESTIONS],
+        # All are optional: only a dataset run sends them, the records only after a send-back
+        # (read in ``dataset_inputs``).
+        input_schemas=[
+            DATASET_BRIEF,
+            DATASET_DATA_CARD,
+            DATASET_DATA_SUGGESTIONS,
+            EVIDENCE_RECORDS,
+        ],
         primary_artifact=names.HYPOTHESES_FILE,
         output_schemas={
             names.HYPOTHESES_FILE: names.HYPOTHESES,

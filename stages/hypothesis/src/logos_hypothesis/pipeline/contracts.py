@@ -21,6 +21,7 @@ from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 
 from logos_hypothesis.literature.models import title_key
 from logos_hypothesis.pipeline.models import Step
+from logos_hypothesis.science.claims import claim_of, verdicts_by_claim
 from logos_hypothesis.storage.artifacts import ArtifactStore
 
 if TYPE_CHECKING:
@@ -56,6 +57,13 @@ MAX_DIRECTIONS = 3  # next-run directions in one set
 #: Words in a novelty search query (fewest, most).
 NOVELTY_QUERY_WORDS = (2, 7)
 NOVELTY_VERDICTS = ("tested", "related", "new")
+ORIGINS = ("literature", "data")
+#: Verdicts of an earlier round after which a claim needs a stated reason to be proposed again.
+SPENT_VERDICTS = ("not_supported", "trivial")
+#: Most distinct gaps the set must cover (fewer when the synthesis has fewer gaps).
+GAP_COVERAGE = 3
+#: Words that claim novelty; the novelty log states what was searched instead.
+_NOVELTY_CLAIM = re.compile(r"\b(novel|new finding|first to)\b", re.IGNORECASE)
 _QUERY_SYNTAX = re.compile(r"\"|\b[a-z]{2,3}:|\b(?:AND|OR|NOT)\b")
 #: Syntheses from this schema on give each tension an id and the cards on each of its two sides.
 SIDED_TENSION_SCHEMA = 2
@@ -761,6 +769,9 @@ def check_hypotheses(
         if dataset is not None:
             _check_variables(f, h, tag, dataset)
             _check_claim(f, h, tag, dataset)
+        _check_origin(f, h, tag, dataset)
+        _check_not_repeated(f, h, tag, dataset)
+        _check_novelty_words(f, h, tag)
         lim = h.get("limitations")
         f.expect(_text(lim) or _str_list(lim), f"{tag}: limitations are required")
         named = h.get("tension_ids")
@@ -781,11 +792,72 @@ def check_hypotheses(
         )
     if dataset is not None:
         _check_question_outcome(f, items, dataset)
+    _check_gap_coverage(f, items, valid_gaps)
     _check_directions(f, data.get("next_run_directions"), dataset)
     _check_distinct(f, items, "novelty")
     _check_distinct(f, items, "rationale")
     # The predicted directions follow the evidence; a set that all points one way is not a fault.
     return f
+
+
+def _check_origin(f: Findings, h: dict[str, Any], tag: str, dataset: DatasetContext | None) -> None:
+    """``origin`` is ``literature`` or ``data``. Hard: every id in ``pattern_ids`` is a pattern the
+    exploration stored for this run, and a ``data`` hypothesis lists at least one."""
+    origin = h.get("origin", "literature")
+    f.require(origin in ORIGINS, f"{tag}: origin must be one of {list(ORIGINS)}")
+    ids = h.get("pattern_ids")
+    known = set(dataset.patterns) if dataset is not None else set()
+    named: list[str] = []
+    if ids not in (None, []) and f.require(
+        _str_list(ids), f"{tag}: pattern_ids must be a list of pattern ids"
+    ):
+        named = ids
+    unknown = sorted(set(named) - known)
+    f.require(
+        not unknown,
+        f"{tag}: pattern_ids {unknown} are not patterns of this run "
+        f"(allowed: {sorted(known) or 'none: no pattern was found'})",
+    )
+    if origin == "data":
+        f.require(named, f'{tag}: origin "data" needs at least one id of a pattern in pattern_ids')
+
+
+def _check_not_repeated(
+    f: Findings, h: dict[str, Any], tag: str, dataset: DatasetContext | None
+) -> None:
+    """Soft: a claim an earlier round judged ``not_supported`` or ``trivial`` comes back only with a
+    ``new_reason`` that says what is different now."""
+    if dataset is None or not dataset.records:
+        return
+    claim = claim_of(h)
+    spent = sorted(set(verdicts_by_claim(dataset.records).get(claim, ())) & set(SPENT_VERDICTS))
+    if claim is not None and spent and not _text(h.get("new_reason")):
+        f.soft_error(
+            f"{tag}: an earlier round judged this exposure, outcome and direction {spent[0]}; "
+            "say in new_reason what is different now, or change the claim"
+        )
+
+
+def _check_novelty_words(f: Findings, h: dict[str, Any], tag: str) -> None:
+    """Soft: a statement claims no novelty; the novelty log states what was searched."""
+    for key in ("statement", "prediction"):
+        found = _NOVELTY_CLAIM.search(str(h.get(key) or ""))
+        if found:
+            f.soft_error(
+                f"{tag}: {key} says '{found.group(1).lower()}'; do not claim novelty in the text: "
+                "the novelty log states what was searched and how many papers were checked"
+            )
+
+
+def _check_gap_coverage(f: Findings, items: list[Any], valid_gaps: set[str]) -> None:
+    """Soft: the set covers at least ``min(GAP_COVERAGE, number of gaps)`` distinct gaps."""
+    covered = {h.get("gap_id") for h in items if isinstance(h, dict)} & valid_gaps
+    wanted = min(GAP_COVERAGE, len(valid_gaps))
+    f.expect(
+        len(covered) >= wanted,
+        f"the set covers {len(covered)} gaps; it must cover at least {wanted} different gaps "
+        f"(allowed: {sorted(valid_gaps)})",
+    )
 
 
 def _check_directions(f: Findings, directions: Any, dataset: DatasetContext | None) -> None:

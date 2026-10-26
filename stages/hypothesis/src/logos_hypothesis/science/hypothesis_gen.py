@@ -44,7 +44,7 @@ from logos_hypothesis.pipeline.contracts import (
     written_text,
 )
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science import novelty_probe
+from logos_hypothesis.science import hypothesis_set, novelty_probe
 from logos_hypothesis.science.base import (
     StageFailure,
     bullet_list,
@@ -433,7 +433,10 @@ async def generate(ctx: StageContext) -> list[str]:
         # evidence it cites (already shown, or contradicted).
         "cards": [_evidence_view(c) for c in cards],
     }
-    dataset_vars = ctx.prompts.dataset_variables(ctx.dataset.block if ctx.dataset else None)
+    dataset_vars = ctx.prompts.with_exploration(
+        ctx.prompts.dataset_variables(ctx.dataset.block if ctx.dataset else None),
+        ctx.dataset.exploration_block if ctx.dataset else "",
+    )
     variables: dict[str, Any] = {
         "topic": ctx.topic,
         "case_block": case_block(ctx),
@@ -541,6 +544,12 @@ async def generate(ctx: StageContext) -> list[str]:
             h.pop("merge_note", None)  # only a hypothesis merged from several candidates has one
         if h["prediction"] != EQUIVALENCE:
             h.pop("equivalence_margin", None)
+    for h in hypotheses:
+        for key in hypothesis_set.CODE_FIELDS:
+            h.pop(key, None)  # only code writes a rank or a search record
+    hypotheses, merges = hypothesis_set.merge_duplicates(hypotheses)
+    hypothesis_set.rank(hypotheses, ctx.dataset)
+    ctx.artifacts.write_json(STAGE, "merged.json", merges)
     unsupported = hypothesis_unsupported_numbers(hypotheses, number_source)
     ctx.artifacts.write_json(STAGE, "unsupported_numbers.json", unsupported)
     # Soft problems the last attempt left; the review turns each into a finding.
@@ -575,6 +584,20 @@ async def generate(ctx: StageContext) -> list[str]:
             STAGE, "revision_responses.json", {"items": data["revision_responses"]}
         )
     return [*warnings, *soft]
+
+
+def _write_novelty_logs(ctx: StageContext, doc: dict[str, Any], report: dict[str, Any]) -> None:
+    """Each hypothesis gets the log of what the searches looked at, built from the stored
+    literature search and the novelty check; ``hypotheses.json`` is written again with them."""
+    if not ctx.artifacts.exists(4, "search_meta.json"):
+        return
+    meta = ctx.artifacts.read_json(4, "search_meta.json")
+    card_ids = {str(c["paper_id"]): str(c["card_id"]) for c in load_cards(ctx) if c.get("paper_id")}
+    rows = {str(r["hypothesis_id"]): r for r in report.get("per_hypothesis", [])}
+    for h in doc["hypotheses"]:
+        if str(h["id"]) in rows:
+            h["novelty_log"] = hypothesis_set.novelty_log(meta, rows[str(h["id"])], card_ids)
+    ctx.artifacts.write_json(STAGE, "hypotheses.json", doc)
 
 
 async def assess_novelty(ctx: StageContext) -> list[str]:
@@ -612,6 +635,7 @@ async def assess_novelty(ctx: StageContext) -> list[str]:
     if ctx.settings.novelty_probe:
         report["probe"] = probes  # what each agent did, by hypothesis id
     ctx.artifacts.write_json(STAGE, "novelty_report.json", report)
+    _write_novelty_logs(ctx, doc, report)
     blocking = [f for f in code_findings(doc, {}, report) if f["category"] == "evidence"]
     if blocking and ctx.artifacts.exists(STAGE, "review.json"):
         # The novelty check runs after the review: a paper that already tests a hypothesis
@@ -1053,6 +1077,11 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         else {},
         novelty,
     )
+    # A merge the code made is told as a minor finding on the hypothesis that stayed.
+    if ctx.artifacts.exists(STAGE, "merged.json"):
+        result["findings"] += hypothesis_set.merge_findings(
+            m for m in ctx.artifacts.read_json(STAGE, "merged.json") if m["kept"] in ids
+        )
     # A soft problem the generator left is visible to the researcher (never blocking).
     if ctx.artifacts.exists(STAGE, "unresolved.json"):
         result["findings"] += unresolved_findings(

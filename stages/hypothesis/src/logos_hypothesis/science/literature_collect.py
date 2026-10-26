@@ -136,6 +136,7 @@ async def run(ctx: StageContext) -> list[str]:
     duplicates = raw - dropped - len(unique)
     errors = [f"{n}: {e}" for n, s in per_source.items() for e in s.errors]
 
+    searched_at = utc_now()
     meta: dict[str, Any] = {
         "schema_version": 1,
         "queries_used": [
@@ -150,7 +151,8 @@ async def run(ctx: StageContext) -> list[str]:
         "per_source": {name: stats.to_dict() for name, stats in per_source.items()},
         "per_query": per_query,
         "errors": errors,
-        "ts": utc_now(),
+        "ts": searched_at,
+        "searched_at": searched_at,
     }
     if scout_record is not None:
         meta["literature_scout"] = scout_record
