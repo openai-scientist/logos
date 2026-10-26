@@ -147,6 +147,37 @@ class Workspace:
         doc = await self.json(latest.artifact_id) if latest else None
         return doc if isinstance(doc, dict) else None
 
+    async def all_evidence_records(self) -> list[dict]:
+        """Every `evidence.records` artifact of the catalogue, oldest first: ordered by the
+        highest evidence round it holds, then by version. The last one is the latest."""
+        found = []
+        for r in self.refs.values():
+            if not r.schema_id.startswith("evidence.records/"):
+                continue
+            doc = await self.json(r.artifact_id)
+            if isinstance(doc, dict):
+                rounds = [
+                    x.get("round") if isinstance(x.get("round"), int) else 1
+                    for x in doc.get("records") or []
+                    if isinstance(x, dict)
+                ]
+                found.append(((max(rounds, default=1), r.version), doc))
+        return [doc for _, doc in sorted(found, key=lambda f: f[0])]
+
+    async def cards(self) -> dict[str, dict]:
+        """Every evidence card of the catalogue, by card_id. A card is found by structure: an
+        object with `card_id` and `abstract` inside a top-level `cards` list of an artifact."""
+        found: dict[str, dict] = {}
+        for r in self.refs.values():
+            try:
+                doc = await self.json(r.artifact_id)
+            except ArtifactError:
+                continue  # the agent sees an unreadable artifact when it reads it
+            for card in (doc.get("cards") if isinstance(doc, dict) else None) or []:
+                if isinstance(card, dict) and card.get("card_id") and "abstract" in card:
+                    found.setdefault(str(card["card_id"]), card)
+        return found
+
     async def blocking(self, stage_key: str | None) -> tuple[bool, dict[str, set[str]]] | None:
         """Blocking findings of the latest review: (whole artifact blocked, id -> finding ids).
 

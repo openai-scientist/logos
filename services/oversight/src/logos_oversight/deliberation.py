@@ -12,6 +12,7 @@ from logos_contract import (
 from logos_oversight.agent import AgentLimit, run_consultation_agent
 from logos_oversight.guards import Draft, directive_entries, selectable
 from logos_oversight.llm import ChatLLM, LLMError
+from logos_oversight.report import build_report
 from logos_oversight.request_rules import allowed_for
 from logos_oversight.tools import Session, decide_summary, pi_finish, pi_tools
 from logos_oversight.workspace import ArtifactError
@@ -222,6 +223,16 @@ async def deliberate(
         raise DeliberationError("llm_failed", str(exc)) from exc
 
     _keep_researcher_profile(draft, req)
+    report = None
+    if req.kind == "close":
+        try:
+            report = await build_report(
+                req.platform_run_id, draft.decision.note or "", draft.claims, session.ws
+            )
+        except ArtifactError as exc:
+            raise DeliberationError(
+                "report_failed", f"the report could not be built: {exc}"
+            ) from exc
     return ConsultationResult(
         consultation_id=req.consultation_id,
         status="decided",
@@ -239,6 +250,7 @@ async def deliberate(
         brief=draft.brief,
         usage=dict(session.meter.usage),
         trace=session.trace,
+        report=report,
     )
 
 

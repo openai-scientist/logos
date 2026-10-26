@@ -447,6 +447,23 @@ async def test_a_closing_report_without_obligations_needs_no_limitations_list():
     req = request(kind="close", allowed=[{"action": "report"}])
     result, _ = await _run(req, [call("decide", **decision("report", note="Done."))])
     assert result.decision.action == "report"
+    assert result.report.text == "Done."
+    assert result.report.claims == []
+
+
+async def test_a_stage_outcome_result_carries_no_report():
+    req, artifacts = _hypothesis_request()
+    result, _ = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
+    assert result.report is None
+
+
+async def test_claims_that_are_not_a_list_are_sent_back():
+    req = request(kind="close", allowed=[{"action": "report"}])
+    bad = decision("report", note="Done.", claims="all of them")
+    good = decision("report", note="Done.", claims="[]")
+    result, lead = await _run(req, [call("decide", **bad), call("decide", **good)])
+    assert "`claims` must be a list" in lead.observations()[0]
+    assert result.report.claims == []
 
 
 # -- kinds ---------------------------------------------------------------------------------
@@ -549,6 +566,7 @@ def test_the_prompts_state_the_rules_the_guards_enforce():
     assert "do not ask again any question already answered" in text
     close = " ".join(prompt("close").split())
     assert "list every one by version with its reason" in close
+    assert "Make a claim about every primary result" in close
 
 
 def _charter_with(questions):
