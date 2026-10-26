@@ -2,7 +2,6 @@
 
 from logos_contract import (
     CONTRACT_VERSION,
-    EVIDENCE_RECORDS,
     PIPELINE_RECOMMENDATION,
     REVIEW_FINDINGS,
     AllowedAction,
@@ -28,6 +27,7 @@ from management.research.pi.authority import run_mode
 from management.research.pi.obligations import load
 from management.research.platform_settings import load_platform_settings
 from management.research.service import case_version_of
+from management.research.stage_runs import has_evidence_records
 
 NOTEBOOK_LIMIT = 40
 #: The PI may send a stage back to itself this many times per run; more is not offered.
@@ -91,19 +91,6 @@ def allowed_actions(
         if targets:
             actions.append(AllowedAction(action="send_back", targets=targets))
     return actions
-
-
-async def _has_records(db, stage_run) -> bool:
-    return bool(
-        await db.scalar(
-            select(RunArtifact.id)
-            .where(
-                RunArtifact.stage_run_id == stage_run.id,
-                RunArtifact.schema_id == EVIDENCE_RECORDS,
-            )
-            .limit(1)
-        )
-    )
 
 
 async def pipeline_view(db, app_state, run) -> list[PipelineStageView]:
@@ -291,7 +278,7 @@ async def build_request(
             if kind == "stage_outcome" and stage_run
             else 0,
             max_rounds=platform.max_rounds,
-            has_records=await _has_records(db, stage_run) if stage_run else False,
+            has_records=await has_evidence_records(db, stage_run) if stage_run else False,
         ),
         artifacts=await artifact_catalogue(db, app_state, run, stage_run),
         notebook=await notebook_entries(db, run),

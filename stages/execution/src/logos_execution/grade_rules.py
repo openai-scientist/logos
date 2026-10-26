@@ -1,7 +1,9 @@
 """The evidence grade of each judged row, by a fixed rule over what the row rests on.
 
 Every function here is pure. A row starts at four points; each weakness takes points away and
-adds one reason. Four points are grade A, three B, two C and fewer D.
+adds one reason, and a missing smallest effect of interest adds a reason without a deduction. Four
+points are grade A, three B, two C and fewer D. A row that was not tested has no result to rest
+on, so it is grade D.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from logos_contract.artifacts.execution import Flag
 from logos_contract.artifacts.experiment_design import IndexedExperiment
 
 _GRADES: dict[int, Grade] = {4: "A", 3: "B", 2: "C"}
+NOT_TESTED: tuple[Grade, list[str]] = ("D", ["not tested: there is no result to grade"])
 
 
 def grade(

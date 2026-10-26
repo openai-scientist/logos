@@ -5,7 +5,6 @@ from uuid import UUID
 
 from logos_contract import (
     CONTRACT_VERSION,
-    EVIDENCE_RECORDS,
     FAILURE_ENGINE_RUN_LOST,
     PLATFORM_DATASET,
     REVISION_RESPONSE,
@@ -95,6 +94,7 @@ from management.research.reviews import validate_gate_action
 from management.research.seal import data_card, latest_seal, to_contract, write_seal
 from management.research.stage_runs import (
     append_run_event,
+    has_evidence_records,
     pause_running_stage_over_budget,
     recompute_run_tokens,
     sync_run_status,
@@ -1384,15 +1384,8 @@ async def send_back(
         raise APIError(409, "MAX_ITERATIONS_REACHED", "The run reached its maximum iterations")
     # A send-back out of a stage that published evidence records starts a new evidence round.
     # A refine of that stage itself does not.
-    starts_round = target_stage_key != stage_run.stage_key and bool(
-        await db.scalar(
-            select(RunArtifact.id)
-            .where(
-                RunArtifact.stage_run_id == stage_run.id,
-                RunArtifact.schema_id == EVIDENCE_RECORDS,
-            )
-            .limit(1)
-        )
+    starts_round = target_stage_key != stage_run.stage_key and await has_evidence_records(
+        db, stage_run
     )
     if starts_round and run.round >= (await load_platform_settings(db)).max_rounds:
         raise APIError(

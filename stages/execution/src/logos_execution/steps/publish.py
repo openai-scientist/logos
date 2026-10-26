@@ -51,7 +51,7 @@ def _records(ctx: RunContext, prepared: dict, executed: dict, execution: Executi
         execution,
         inputs.parse_index(inputs.read_index_bytes(ctx)).experiments,
         inputs.read_hypotheses(ctx).hypotheses,
-        executed["history"],
+        executed.get("history", []),  # an execute step saved before attempts were kept
         request.snapshot_sha256,
         saved["runner_version"] if saved else None,
         ctx.request.round,

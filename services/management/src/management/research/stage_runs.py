@@ -1,9 +1,10 @@
 from datetime import UTC, datetime
 
+from logos_contract import EVIDENCE_RECORDS
 from sqlalchemy import func, select, update
 
 from management.audit.service import record_audit
-from management.research.models import PiConsultation, RunEvent, RunGate, StageRun
+from management.research.models import PiConsultation, RunArtifact, RunEvent, RunGate, StageRun
 from management.research.run_event_stream import run_events_changed
 
 
@@ -18,6 +19,20 @@ def previous_published_artifact(by_id: dict, stage) -> str | None:
         seen.add(prior_id)
         prior_id = row.prior_stage_run_id
     return None
+
+
+async def has_evidence_records(db, stage_run) -> bool:
+    """Whether the stage run published `evidence.records/v1`."""
+    return bool(
+        await db.scalar(
+            select(RunArtifact.id)
+            .where(
+                RunArtifact.stage_run_id == stage_run.id,
+                RunArtifact.schema_id == EVIDENCE_RECORDS,
+            )
+            .limit(1)
+        )
+    )
 
 
 def append_run_event(

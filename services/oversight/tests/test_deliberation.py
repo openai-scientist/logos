@@ -881,15 +881,18 @@ def _evidence_request(doc=None, *, reviewed=True):
     refs = [ref("e1", records, schema="evidence.records/v1", role="primary")]
     if reviewed:  # a blocking fix finding lets the stage be sent back
         refs.append(ref("r1", review, schema="review.findings/v1", role="review"))
+    for each in refs:
+        each["stage_key"] = "execution"
     req = request(
         artifacts=refs,
         allowed=[
             {"action": "accept"},
-            {"action": "send_back", "targets": ["hypothesis"]},
+            {"action": "send_back", "targets": ["hypothesis", "execution"]},
             {"action": "rerun"},
         ],
     )
-    return req, {"e1": records, "r1": review}
+    situation = req.situation.model_copy(update={"stage_key": "execution"})
+    return req.model_copy(update={"situation": situation}), {"e1": records, "r1": review}
 
 
 def _back(note, **fields):
@@ -967,6 +970,37 @@ async def test_an_accept_that_matches_the_suggestion_needs_no_note():
     assert result.decision.action == "accept"
 
 
+async def test_a_send_back_to_the_stage_itself_follows_a_suggested_rerun():
+    doc = _records_doc("rerun", "rerun", None)
+    req, artifacts = _evidence_request(doc, reviewed=False)
+    again = decision(
+        "send_back", target_stage_key="execution", note="e1/X1: the job was cut short."
+    )
+    result, lead = await _run(req, [call("decide", **again)], artifacts)
+    assert lead.observations() == []
+    assert result.decision.target_stage_key == "execution"
+
+
+async def test_a_departing_send_back_needs_a_fixable_review_finding():
+    doc = _records_doc("refine", "send_back", "experiment_design")
+    req, artifacts = _evidence_request(doc, reviewed=False)
+    replies = [
+        call("decide", **_back("e1/X1: the hypothesis is the problem.")),
+        call("decide", **decision("accept", note="e1/X1 stands; nothing to fix here.")),
+    ]
+    result, lead = await _run(req, replies, artifacts)
+    assert "cannot be fixed by revising this stage" in lead.observations()[0]
+    assert result.decision.action == "accept"
+
+
+async def test_an_evidence_artifact_without_records_needs_no_citation():
+    doc = _records_doc() | {"records": [], "next_step": None}
+    req, artifacts = _evidence_request(doc)
+    result, lead = await _run(req, [call("decide", **_back("Seal the plan first."))], artifacts)
+    assert lead.observations() == []
+    assert result.decision.action == "send_back"
+
+
 async def test_a_stage_without_records_needs_no_citation():
     req, artifacts = _blocked_request()
     result, _ = await _run(req, [call("decide", **SEND_BACK)], artifacts)
@@ -979,4 +1013,5 @@ def test_the_stage_outcome_prompt_states_the_evidence_rules():
     text = " ".join(prompt("stage_outcome").split())
     assert "must cite at least one `record_id`" in text
     assert "must say why you depart from the suggested step" in text
-    assert "needs no blocking review finding" in text
+    assert "follows the suggested step acts on that evidence" in text
+    assert "counts as `rerun`" in text

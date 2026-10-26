@@ -13,7 +13,8 @@ def test_a_failed_job_suggests_a_rerun():
 
 
 def test_a_primary_that_was_not_computed_sends_back_to_the_plan():
-    for reason in ("not_computed", "no_result"):
+    reasons = ("not_computed", "no_result", "split_mismatch", "negative_control_failed")
+    for reason in (*reasons, "no_hypothesis"):
         step = suggest([b.record("R1"), not_tested("R2", reason)], job_failed=False)
         assert (step.suggestion, step.action) == ("refine", "send_back")
         assert step.target_stage_key == "experiment_design"

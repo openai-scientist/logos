@@ -27,12 +27,15 @@ def _record(
 ) -> EvidenceRecord:
     result = row.result
     estimate = result.estimate
-    grade, reasons = grade_rules.grade(
-        experiment,
-        judge_rules.hypothesis_for(experiment, hypotheses),
-        row.flags,
-        run.confirmatory,
-    )
+    if row.verdict == "not_tested":
+        grade, reasons = grade_rules.NOT_TESTED
+    else:
+        grade, reasons = grade_rules.grade(
+            experiment,
+            judge_rules.hypothesis_for(experiment, hypotheses),
+            row.flags,
+            run.confirmatory,
+        )
     return EvidenceRecord(
         record_id=f"{engine_run_id}/{row.experiment_id}",
         analysis_id=row.experiment_id,
@@ -80,6 +83,8 @@ def build(
     last_done = max(
         (i for i, entry in enumerate(history) if entry["status"] in _DONE_STATUSES), default=None
     )
+    # Only a technical failure is worth running again; a changed snapshot needs a new seal.
+    job_failed = bool(history) and all(e["status"] == "failed_technical" for e in history)
     records = [
         _record(
             engine_run_id,
@@ -110,5 +115,5 @@ def build(
         engine_run_id=engine_run_id,
         records=records,
         attempts=attempts,
-        next_step=suggest(records, job_failed=last_done is None),
+        next_step=suggest(records, job_failed=job_failed),
     )
