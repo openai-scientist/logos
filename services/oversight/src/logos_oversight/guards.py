@@ -187,6 +187,7 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
     options = _models(raw.get("options_considered"), ConsideredOption, 6)
     directives_applied = _models(raw.get("directives_applied"), DirectiveApplied, 60)
 
+    await _check_evidence(req, ws, data)
     if escalate is None:
         await _check_actionable(req, ws, action)
     if escalate is None:
@@ -263,6 +264,41 @@ async def _check_actionable(req: ConsultationRequest, ws: Workspace, action: str
         "the open problems cannot be fixed by revising this stage; accept (a subset if needed) "
         "and carry them in `handoff` as known risks, or set `escalate` for the researcher"
     )
+
+
+async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[str, Any]) -> None:
+    """Evidence guard: after an evidence stage, a loop-back cites a record and a departure from
+    the suggested next step is argued."""
+    if req.kind != "stage_outcome":
+        return
+    try:
+        doc = await ws.evidence_records(req.situation.stage_key)
+    except ArtifactError:
+        return  # nothing can be verified; the agent already saw the read error
+    if doc is None:
+        return
+    action, note = data["action"], (data["note"] or "").strip()
+    if action in ("send_back", "rerun"):
+        ids = [
+            str(r["record_id"])
+            for r in doc.get("records") or []
+            if isinstance(r, dict) and r.get("record_id")
+        ]
+        if not any(_token(i).search(note) for i in ids):
+            raise GuardError(
+                "send_back and rerun after an evidence stage must cite a record_id from the records"
+            )
+    step = doc.get("next_step")
+    if not isinstance(step, dict):
+        return
+    departs = action != step.get("action") or (
+        action == "send_back" and data.get("target_stage_key") != step.get("target_stage_key")
+    )
+    if departs and not note:
+        raise GuardError(
+            f"the decision departs from the suggested next step ({step.get('suggestion')}); "
+            "say why in note"
+        )
 
 
 RESEARCHER_NOTE = "Researcher's note:"

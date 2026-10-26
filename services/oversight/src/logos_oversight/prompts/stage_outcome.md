@@ -48,6 +48,10 @@ Only a problem that revising this stage can fix justifies `send_back` or `rerun`
 engine finding of kind `fix`. Points that need evidence or belong to a later stage travel in
 `handoff` as known risks, or you set `escalate`.
 
+Evidence stages. When the stage published `evidence.records`, `send_back` and `rerun` must cite at
+least one `record_id` from those records in `note`. When your action or target differs from the
+`next step` line of the records, `note` must say why you depart from the suggested step.
+
 Researcher directives. Every directive listed in the context goes in `directives_applied` with
 `how` this decision follows it.
 
