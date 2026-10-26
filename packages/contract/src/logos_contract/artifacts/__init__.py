@@ -67,6 +67,7 @@ from .hypothesis import (
     HypothesesArtifact,
     Hypothesis,
     HypothesisVariables,
+    NoveltyLog,
     Quantity,
 )
 
@@ -118,6 +119,7 @@ __all__ = [
     "EvidenceCard",
     "Construct",
     "Hypothesis",
+    "NoveltyLog",
     "HypothesisVariables",
     "Falsify",
     "EXPERIMENT_DESIGN_EXPERIMENT_INDEX",

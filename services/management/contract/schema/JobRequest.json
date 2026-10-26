@@ -471,6 +471,23 @@
       "title": "ExperimentIndex",
       "type": "object"
     },
+    "ExploreAsk": {
+      "properties": {
+        "alpha": {
+          "default": 0.05,
+          "title": "Alpha",
+          "type": "number"
+        },
+        "max_pairs": {
+          "default": 40,
+          "minimum": 1,
+          "title": "Max Pairs",
+          "type": "integer"
+        }
+      },
+      "title": "ExploreAsk",
+      "type": "object"
+    },
     "Fallback": {
       "additionalProperties": false,
       "description": "The family to use instead when the primary one cannot run.",
@@ -1469,13 +1486,25 @@
       "title": "Disclosure",
       "type": "string"
     },
+    "explore": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExploreAsk"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "kind": {
       "enum": [
         "execute",
         "dry_run",
         "profile",
         "count",
-        "agent_trial"
+        "agent_trial",
+        "explore"
       ],
       "title": "Kind",
       "type": "string"

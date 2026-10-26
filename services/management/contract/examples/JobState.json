@@ -3,6 +3,7 @@
   "result": {
     "counts": null,
     "error": null,
+    "patterns": null,
     "profile": null,
     "recomputed": null,
     "rows": [

@@ -340,8 +340,8 @@ def test_a_record_rejects_an_unknown_grade():
         EvidenceRecord(**_record(grade="E"))
 
 
-def test_the_contract_version_is_6_5_0():
-    assert CONTRACT_VERSION == "6.5.0"
+def test_the_contract_version_is_6_6_0():
+    assert CONTRACT_VERSION == "6.6.0"
 
 
 def test_a_record_defaults_to_round_one():
@@ -399,6 +399,29 @@ def test_a_count_job_needs_a_card_and_a_non_empty_count():
     for bad in (dict(count=[["a"]]), dict(card=CARD), dict(card=CARD, count=[])):
         with pytest.raises(ValidationError):
             JobRequest.model_validate(base | bad)
+
+
+def test_an_explore_job_needs_a_card_and_its_ask():
+    base = _NO_EXECUTE_INPUTS | dict(kind="explore")
+    request = _roundtrip(JobRequest, base | dict(card=CARD, explore={}))
+    assert request.explore.max_pairs == 40 and request.explore.alpha == 0.05
+    for bad in (dict(card=CARD), dict(explore={}), dict(card=CARD, explore=dict(max_pairs=0))):
+        with pytest.raises(ValidationError):
+            JobRequest.model_validate(base | bad)
+
+
+def test_phase_six_fields_default_to_the_literature_origin_and_no_evalue():
+    from logos_contract.artifacts.hypothesis import Hypothesis
+    from logos_contract.pi import Claim
+
+    hypothesis = Hypothesis(
+        id="H1", statement="s", prediction="> 0", falsify=dict(text="t", zone=[0, None], unit="u")
+    )
+    assert hypothesis.origin == "literature" and hypothesis.pattern_ids == []
+    assert hypothesis.novelty_log is None and hypothesis.rank is None and hypothesis.rank_keys == {}
+    assert EvidenceRecord(**_record()).e_value is None
+    claim = Claim(claim_id="c", text="t", kind="empirical", status="sourced")
+    assert claim.e_product is None and claim.promoted is False
 
 
 def test_profile_options_keep_the_bounds_of_the_dataset_settings():

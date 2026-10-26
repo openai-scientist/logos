@@ -1,0 +1,19 @@
+{
+  "estimate": {
+    "ci90_high": 0.65,
+    "ci90_low": 0.15,
+    "ci_high": 0.7,
+    "ci_low": 0.1,
+    "metric": "mean_difference",
+    "min_cell": null,
+    "n_used": 120,
+    "p_value": 0.01,
+    "residual_df": null,
+    "value": 0.4
+  },
+  "exposure": "group",
+  "family": "mean_difference",
+  "outcome": "score",
+  "p_adjusted": 0.01,
+  "pattern_id": "p1"
+}

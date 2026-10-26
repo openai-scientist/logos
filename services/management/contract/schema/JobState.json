@@ -394,6 +394,21 @@
           "default": null,
           "title": "Error"
         },
+        "patterns": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Pattern"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Patterns"
+        },
         "profile": {
           "anyOf": [
             {
@@ -478,6 +493,43 @@
         "n_significant"
       ],
       "title": "NegativeControl",
+      "type": "object"
+    },
+    "Pattern": {
+      "description": "One variable pair the exploration screen found, with its adjusted p-value.",
+      "properties": {
+        "estimate": {
+          "$ref": "#/$defs/Estimate"
+        },
+        "exposure": {
+          "title": "Exposure",
+          "type": "string"
+        },
+        "family": {
+          "$ref": "#/$defs/AnalysisFamily"
+        },
+        "outcome": {
+          "title": "Outcome",
+          "type": "string"
+        },
+        "p_adjusted": {
+          "title": "P Adjusted",
+          "type": "number"
+        },
+        "pattern_id": {
+          "title": "Pattern Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern_id",
+        "outcome",
+        "exposure",
+        "family",
+        "estimate",
+        "p_adjusted"
+      ],
+      "title": "Pattern",
       "type": "object"
     },
     "ProfileResult": {

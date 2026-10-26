@@ -1,7 +1,9 @@
 {
   "claim_id": "C1",
+  "e_product": null,
   "grade": "B",
   "kind": "empirical",
+  "promoted": false,
   "sources": [
     {
       "id": "e1/E1",

@@ -4,7 +4,8 @@ Every model allows extra fields, so hypothesis may add fields without a contract
 fields the consumer needs are required.
 """
 
-from typing import Literal
+from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -21,6 +22,7 @@ __all__ = [
     "Construct",
     "Falsify",
     "Hypothesis",
+    "NoveltyLog",
     "HypothesisVariables",
     "EvidenceArtifact",
     "HypothesesArtifact",
@@ -81,6 +83,16 @@ class Construct(ContractModel):
         return self
 
 
+class NoveltyLog(ContractModel):
+    """What the search for prior work looked at, so a reader can repeat it."""
+
+    papers_checked: int = Field(ge=0)
+    queries: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    searched_at: datetime | None = None
+    closest: list[str] = Field(default_factory=list)  # card ids of the nearest prior work
+
+
 class Hypothesis(_Open):
     id: str = Field(min_length=1)  # stable across revisions: "H1", "H2", ...
     statement: str
@@ -96,6 +108,13 @@ class Hypothesis(_Open):
     claim_type: Literal["association", "causal", "prediction"] = "association"
     confounders: list[str] = Field(default_factory=list)  # variables of the card
     constructs: list[Construct] = Field(default_factory=list)
+    origin: Literal["literature", "data"] = "literature"
+    pattern_ids: list[str] = Field(default_factory=list)  # Pattern.pattern_id values, origin "data"
+    # why a claim already tested as not supported or trivial is proposed again
+    new_reason: str | None = None
+    novelty_log: NoveltyLog | None = None
+    rank: int | None = None
+    rank_keys: dict[str, Any] = Field(default_factory=dict)  # the computed facts the rank rests on
 
 
 class HypothesesArtifact(_Open):

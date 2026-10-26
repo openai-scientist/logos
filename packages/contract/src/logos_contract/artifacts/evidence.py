@@ -39,6 +39,9 @@ class EvidenceRecord(ContractModel):
     n: int | None = None
     p: float | None = None
     p_adj: float | None = None
+    claim_key: str | None = None  # "exposure|outcome|direction", set by code
+    # kappa * p^(kappa - 1) with kappa 0.5; a confirmatory record on rows not used before
+    e_value: float | None = None
     sesoi: float | None = None
     verdict: Verdict
     reason: str

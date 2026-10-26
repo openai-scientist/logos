@@ -32,6 +32,18 @@
           "title": "Claim Id",
           "type": "string"
         },
+        "e_product": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "E Product"
+        },
         "grade": {
           "anyOf": [
             {
@@ -59,6 +71,11 @@
           ],
           "title": "Kind",
           "type": "string"
+        },
+        "promoted": {
+          "default": false,
+          "title": "Promoted",
+          "type": "boolean"
         },
         "sources": {
           "items": {

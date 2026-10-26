@@ -68,6 +68,7 @@
   "count": null,
   "dataset_version_id": "d1",
   "disclosure": "standard",
+  "explore": null,
   "kind": "execute",
   "limits": {
     "max_seconds": 1800,

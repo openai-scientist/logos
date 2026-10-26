@@ -280,6 +280,8 @@ class Claim(ContractModel):
     sources: list[ClaimSource] = Field(default_factory=list)
     grade: Grade | None = None  # set by code: the weakest grade of the cited records
     status: Literal["sourced", "unsourced"]  # set by code
+    e_product: float | None = None  # product of the claim's e-values across rounds
+    promoted: bool = False  # the product reached 1 / alpha
 
 
 class ReportRecord(ContractModel):

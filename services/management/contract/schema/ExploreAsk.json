@@ -1,0 +1,19 @@
+{
+  "$id": "urn:research-contract:ExploreAsk",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "alpha": {
+      "default": 0.05,
+      "title": "Alpha",
+      "type": "number"
+    },
+    "max_pairs": {
+      "default": 40,
+      "minimum": 1,
+      "title": "Max Pairs",
+      "type": "integer"
+    }
+  },
+  "title": "ExploreAsk",
+  "type": "object"
+}

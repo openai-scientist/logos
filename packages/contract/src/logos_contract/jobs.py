@@ -20,7 +20,7 @@ from .artifacts.dataset import (
 from .artifacts.experiment_design import AnalysisFamily, ExperimentIndex
 from .base import ContractModel
 
-JobKind = Literal["execute", "dry_run", "profile", "count", "agent_trial"]
+JobKind = Literal["execute", "dry_run", "profile", "count", "agent_trial", "explore"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 RowStatus = Literal["computed", "not_computed"]
 NotComputed = Literal[
@@ -57,6 +57,7 @@ __all__ = [
     "DiagnosticResult",
     "Disclosure",
     "Estimate",
+    "ExploreAsk",
     "IngestReport",
     "JobKind",
     "JobLimits",
@@ -66,6 +67,7 @@ __all__ = [
     "JobStatus",
     "NegativeControl",
     "NotComputed",
+    "Pattern",
     "Plant",
     "ProfileAsk",
     "ProfileOptions",
@@ -124,6 +126,11 @@ class Plant(ContractModel):
     seed: int
 
 
+class ExploreAsk(ContractModel):
+    max_pairs: int = Field(40, ge=1)  # the most variable pairs the screen tests
+    alpha: float = 0.05
+
+
 class JobRequest(ContractModel):
     kind: JobKind
     dataset_version_id: str
@@ -137,6 +144,7 @@ class JobRequest(ContractModel):
     count: list[list[str]] | None = None  # "count": sets of variable names
     bundles: list[Bundle] = []  # "agent_trial": the code to run on the synthetic copy
     plant: Plant | None = None  # "agent_trial": the effect planted in the synthetic copy
+    explore: ExploreAsk | None = None  # "explore"
     disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
     limits: JobLimits = JobLimits()
 
@@ -156,6 +164,8 @@ class JobRequest(ContractModel):
             raise ValueError("a profile job carries its profile ask")
         if self.kind == "count" and (self.card is None or not self.count):
             raise ValueError("a count job carries a card and at least one variable set")
+        if self.kind == "explore" and (self.card is None or self.explore is None):
+            raise ValueError("an explore job carries a card and its explore ask")
         return self
 
 
@@ -236,6 +246,17 @@ class RowResult(ContractModel):
     computed_by: Literal["registry", "sealed_agent_code"] = "registry"
 
 
+class Pattern(ContractModel):
+    """One variable pair the exploration screen found, with its adjusted p-value."""
+
+    pattern_id: str
+    outcome: str
+    exposure: str
+    family: AnalysisFamily
+    estimate: Estimate
+    p_adjusted: float
+
+
 class JobResult(ContractModel):
     status: JobStatus
     rows: list[RowResult] = []
@@ -245,6 +266,7 @@ class JobResult(ContractModel):
     profile: ProfileResult | None = None  # "profile"
     recomputed: list[Recomputed] | None = None  # "profile" with variables
     counts: list[int] | None = None  # "count": complete cases per variable set
+    patterns: list[Pattern] | None = None  # "explore": the pairs that passed the screen
 
 
 class JobState(ContractModel):
