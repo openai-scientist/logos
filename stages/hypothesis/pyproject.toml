@@ -47,7 +47,10 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra"
-markers = ["slow: runs the whole pipeline; run before a merge, not on every edit"]
+markers = [
+    "slow: runs the whole pipeline; run before a merge, not on every edit",
+    "live: calls real models and literature sources; needs LOGOS_STAGE_* and LOGOS_REVIEW_*",
+]
 
 [tool.uv.sources]
 logos-contract = { workspace = true }

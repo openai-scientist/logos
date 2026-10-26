@@ -3,6 +3,7 @@ repairs the contract and a ``review`` step that reviews the result and writes th
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from logos_contract import Phase
 from logos_contract.actions import CATALOGUE, ActionType
@@ -53,6 +54,9 @@ class HarnessSpec:
     #: returns the fields it changed). Both are needed when ``reviewers`` is not empty.
     review_object: str = ""
     fix: Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[set[str]]] | None = None
+    #: Extra artifacts (file name, schema id, builder) the review step writes after the hand-off.
+    #: A builder that returns ``None`` writes nothing: that artifact does not exist for this run.
+    outputs: Sequence[tuple[str, str, Callable[[Workspace], Any]]] = ()
 
 
 def _check(h: HarnessSpec) -> None:
@@ -71,6 +75,9 @@ def _check(h: HarnessSpec) -> None:
                 f"tool {ht.tool.name!r} uses action {ht.action!r}, which the engine does not "
                 "declare and the catalogue does not list"
             )
+    names = [h.handoff[0], *(name for name, _, _ in h.outputs)]
+    if repeated := sorted({n for n in names if names.count(n) > 1}):
+        raise SpecError(f"output file names must be distinct: {', '.join(repeated)}")
     if h.reviewers and (not h.review_object or h.fix is None):
         raise SpecError("reviewers need review_object and fix")
 
@@ -151,6 +158,10 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         _write_records(ctx, state)
         name, _ = h.handoff
         ctx.write(name, h.build_handoff(ws).model_dump(mode="json"))
+        for out_name, _, build in h.outputs:
+            built = build(ws)
+            if built is not None:
+                ctx.write(out_name, built.model_dump(mode="json"))
         return StepResult(gaps=_gaps(state))
 
     key = h.engine_key
@@ -162,7 +173,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             Step(REVIEW, "Review and hand off", Phase.reviewing, run_review),
         ],
         primary_artifact=h.handoff[0],
-        output_schemas={h.handoff[0]: h.handoff[1]},
+        output_schemas={h.handoff[0]: h.handoff[1], **{n: schema for n, schema, _ in h.outputs}},
         input_schemas=h.input_schemas,
         activity_types=[f"{key}.item", f"{key}.action", f"{key}.inbox_item", f"{key}.review"],
         settings_model=_settings_model(h),

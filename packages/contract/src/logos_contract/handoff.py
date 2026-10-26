@@ -92,6 +92,8 @@ class LiteratureBase(HandoffObject):
     search_log: list[dict[str, Any]] = Field(default_factory=list)
     prisma_flow: dict[str, Any] = Field(default_factory=dict)
     screening: list[dict[str, Any]] = Field(default_factory=list)
+    #: Cohen's kappa of the first and second screeners; None when too few records had both.
+    screening_agreement: float | None = None
     evidence_cards: list[dict[str, Any]] = Field(default_factory=list)
     appraisals: list[dict[str, Any]] = Field(default_factory=list)
     evidence_map: dict[str, Any] = Field(default_factory=dict)

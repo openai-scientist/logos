@@ -52,6 +52,10 @@ class Workspace:
     def history(self, name: str) -> list[int]:
         return list(range(1, len(self._versions.get(name, [])) + 1))
 
+    def versions(self, name: str) -> list[Any]:
+        """Every version of ``name``, oldest first."""
+        return list(self._versions.get(name, []))
+
     def take_user_put(self, name: str) -> bool:
         """True once after a user put on ``name``."""
         if name in self._user_puts:

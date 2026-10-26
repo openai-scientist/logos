@@ -1,0 +1,243 @@
+"""The artifacts the stage publishes, built from the workspace.
+
+The builders read the workspace loosely: the hand-off is built even when contract items are still
+open, and the run's gaps say what is missing."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from logos_contract.artifacts.hypothesis import (
+    Construct,
+    EvidenceArtifact,
+    EvidenceCard,
+    Falsify,
+    HypothesesArtifact,
+    Hypothesis,
+    HypothesisVariables,
+)
+from logos_contract.handoff import (
+    DatasetSnapshot,
+    HypothesisEntry,
+    HypothesisSet,
+    LiteratureBase,
+    Origin,
+    content_hash,
+)
+from logos_engine import StepError
+from logos_engine.harness import Workspace
+
+from logos_hypothesis.evidence.models import Card, Protocol, Record
+from logos_hypothesis.evidence.search import build_prisma
+from logos_hypothesis.hypotheses import check_selected_set
+
+LITERATURE_BASE_ID = "literature-base"
+HYPOTHESIS_SET_ID = "hypothesis-set"
+RESEARCHER_REASON = "proposed by the researcher"
+NO_HYPOTHESIS = "NO_HYPOTHESIS"
+_QUOTED = ("population", "setting", "design", "sample_size")
+
+
+def _selected(ws: Workspace) -> list[dict[str, Any]]:
+    """The selected hypotheses in the order of the selection; all proposed ones before a
+    selection exists."""
+    found = ws.get("hypotheses") or []
+    selection = ws.get("selected_set")
+    if selection:
+        by_id = {h["id"]: h for h in found}
+        chosen = [by_id[i] for i in selection["ids"] if i in by_id]
+        if chosen:
+            return chosen
+    return found
+
+
+def _protocol(ws: Workspace) -> Protocol | None:
+    raw = ws.get("protocol")
+    return Protocol.model_validate(raw) if raw else None
+
+
+def _label(protocol: Protocol | None, key: str) -> str:
+    if protocol is not None:
+        for concept in [*protocol.exposures, *protocol.outcomes]:
+            if concept.key == key:
+                return concept.label
+    return key
+
+
+def _estimand_text(estimand: dict[str, str]) -> str:
+    return (
+        f"Population: {estimand['population']}. Contrast: {estimand['exposure_contrast']}. "
+        f"Outcome: {estimand['outcome']}. Summary measure: {estimand['summary_measure']}."
+    )
+
+
+def _pinned(ws: Workspace) -> dict[str, str]:
+    snapshot = ws.get("snapshot")
+    if snapshot is None:
+        return {}
+    return {snapshot["id"]: content_hash(DatasetSnapshot.model_validate(snapshot))}
+
+
+# -- hypotheses.json --------------------------------------------------------------------------
+
+
+def _hypothesis(h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
+    variables = h["variables"]
+    by_researcher = h["origin"] == "user"
+    return Hypothesis(
+        id=h["id"],
+        statement=h["statement"],
+        prediction=h["prediction"],
+        exposure=_label(protocol, h["exposure"]),
+        outcome=_label(protocol, h["outcome"]),
+        estimand=_estimand_text(h["draft_estimand"]),
+        variables=(
+            HypothesisVariables(**variables)
+            if variables["exposure"] or variables["outcome"]
+            else None
+        ),
+        falsify=Falsify(**h["falsify"]),
+        evidence_refs=list(h["card_ids"]),
+        claim_type=h["claim_type"],
+        confounders=[c["name"] for c in h["confounders"]],
+        constructs=[Construct(**c) for c in h["constructs"]],
+        origin="literature",
+        new_reason=RESEARCHER_REASON if by_researcher else None,
+    )
+
+
+def build_hypotheses(ws: Workspace) -> HypothesesArtifact:
+    """The primary artifact; a run without any hypothesis has nothing valid to publish, so it
+    fails with the contract status instead of publishing an empty set."""
+    protocol = _protocol(ws)
+    mapped = [_hypothesis(h, protocol) for h in _selected(ws)]
+    if not mapped:
+        raise StepError(
+            NO_HYPOTHESIS,
+            "the review ended without a hypothesis that meets the contract; the stage needs at "
+            "least one to publish. Widen the question or the search and run the stage again.",
+        )
+    return HypothesesArtifact(hypotheses=mapped)
+
+
+# -- evidence.json ----------------------------------------------------------------------------
+
+
+def build_evidence(ws: Workspace) -> EvidenceArtifact:
+    records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}
+    citing: dict[str, list[str]] = {}
+    for h in ws.get("hypotheses") or []:
+        for card_id in h["card_ids"]:
+            citing.setdefault(card_id, []).append(h["id"])
+    cards: list[EvidenceCard] = []
+    for raw in ws.get("cards") or []:
+        card = Card.model_validate(raw)
+        record = records.get(card.record_id)
+        quotes: dict[str, list[str]] = {}
+        for name in _QUOTED:
+            quote = getattr(card, name).quote
+            if quote:
+                quotes[name] = [quote]
+        if card.effects:
+            quotes["effects"] = [e.quote for e in card.effects]
+        cards.append(
+            EvidenceCard(
+                card_id=card.card_id,
+                title=record.title if record else "",
+                paper_id=card.record_id,
+                year=(record.year or None) if record else None,
+                doi=(record.doi or None) if record else None,
+                abstract=record.abstract if record else None,
+                quotes=quotes,
+                hypothesis_ids=citing.get(card.card_id, []),
+            )
+        )
+    return EvidenceArtifact(cards=cards)
+
+
+# -- literature_base.json ---------------------------------------------------------------------
+
+
+def _bibtex(records: list[Record]) -> str:
+    def clean(value: object) -> str:
+        return re.sub(r"[{}]", "", str(value))
+
+    entries = []
+    for record in records:
+        fields = [("title", record.title)]
+        if record.year:
+            fields.append(("year", str(record.year)))
+        if record.doi:
+            fields.append(("doi", record.doi))
+        body = ",\n".join(f"  {name} = {{{clean(value)}}}" for name, value in fields)
+        entries.append(f"@article{{{record.record_id},\n{body}\n}}")
+    return "\n\n".join(entries)
+
+
+def _protocol_versions(ws: Workspace) -> list[dict[str, Any]]:
+    """Each protocol version once, in its locked form when it was locked."""
+    by_version: dict[int, dict[str, Any]] = {}
+    for protocol in ws.versions("protocol"):
+        by_version[protocol["version"]] = protocol
+    return [by_version[v] for v in sorted(by_version)]
+
+
+def build_literature_base(ws: Workspace) -> LiteratureBase:
+    search_log = ws.get("search_log") or []
+    records = ws.get("records") or []
+    screening = ws.get("screening") or []
+    included = {s["record_id"] for s in screening if s["include"]}
+    return LiteratureBase(
+        id=LITERATURE_BASE_ID,
+        version=1,
+        pinned=_pinned(ws),
+        protocol_versions=_protocol_versions(ws),
+        search_log=search_log,
+        prisma_flow=build_prisma(search_log, records, screening).model_dump(mode="json"),
+        screening=screening,
+        screening_agreement=ws.get("kappa"),
+        evidence_cards=ws.get("cards") or [],
+        appraisals=ws.get("appraisals") or [],
+        evidence_map=ws.get("evidence_map") or {},
+        pooled_priors=ws.get("pooled_priors") or [],
+        bibtex=_bibtex([Record.model_validate(r) for r in records if r["record_id"] in included]),
+    )
+
+
+# -- hypothesis_set.json ----------------------------------------------------------------------
+
+
+def _entry(h: dict[str, Any], primary: str) -> HypothesisEntry:
+    variables = h["variables"]
+    columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
+    return HypothesisEntry(
+        statement=h["statement"],
+        claim_key=h["claim_key"],
+        claim_type=h["claim_type"],
+        primary=h["id"] == primary,
+        draft_estimand=h["draft_estimand"],
+        variables=list(dict.fromkeys(columns)),
+        constructs=[c["concept"] for c in h["constructs"]],
+        confounders=h["confounders"],
+        prior_effect_range=h["prior_effect_range"],
+        falsification=h["falsify"]["text"],
+        contribution_type=h["contribution_type"],
+        origin=Origin(h["origin"]),
+        evidence_trail=h["evidence_trail"],
+    )
+
+
+def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
+    """The selected set, or ``None`` while no valid selection exists."""
+    if not check_selected_set(ws).ok:
+        return None
+    selection = ws.get("selected_set")
+    by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
+    base = build_literature_base(ws)
+    return HypothesisSet(
+        id=HYPOTHESIS_SET_ID,
+        version=1,
+        pinned={**_pinned(ws), base.id: content_hash(base)},
+        hypotheses=[_entry(by_id[i], selection["primary"]) for i in selection["ids"]],
+    )
