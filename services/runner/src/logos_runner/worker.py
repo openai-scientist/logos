@@ -16,8 +16,11 @@ from logos_contract import paths as wire
 from pydantic import ValidationError
 
 from logos_runner import __version__
+from logos_runner.datasets import DatasetList
+from logos_runner.disclosure import disclose
 from logos_runner.execute import dry_run, execute
 from logos_runner.firewall import check
+from logos_runner.profile import Tails, count, profile
 from logos_runner.settings import Settings
 
 log = logging.getLogger("logos_runner")
@@ -29,9 +32,14 @@ CLAIM_READ_TIMEOUT = 150.0
 
 
 def make_client(settings: Settings) -> httpx.Client:
+    headers = (
+        {"Authorization": f"Bearer {settings.token}"}
+        if settings.local
+        else {wire.SERVICE_KEY_HEADER: settings.service_key}
+    )
     return httpx.Client(
         base_url=settings.platform_url,
-        headers={wire.SERVICE_KEY_HEADER: settings.service_key},
+        headers=headers,
         timeout=httpx.Timeout(30.0, read=CLAIM_READ_TIMEOUT),
     )
 
@@ -45,9 +53,18 @@ def _phase_error(error: Exception, phase: str) -> JobResult:
 
 
 class Worker:
-    def __init__(self, client: httpx.Client, workdir: Path) -> None:
+    """A cloud worker downloads each file into ``workdir``. A local runner, given the list of its
+    ``datasets``, opens each file where it is and applies the dataset's disclosure level."""
+
+    def __init__(
+        self,
+        client: httpx.Client,
+        workdir: Path | None = None,
+        datasets: DatasetList | None = None,
+    ) -> None:
         self.client = client
         self.workdir = workdir
+        self.datasets = datasets
 
     def run_once(self) -> bool:
         """Claim and finish one job; False when the Platform had none."""
@@ -66,8 +83,9 @@ class Worker:
         return True
 
     def run_forever(self, stop: Callable[[], bool] = lambda: False) -> None:
-        self.workdir.mkdir(parents=True, exist_ok=True)
-        self._clear_workdir()
+        if self.workdir is not None:
+            self.workdir.mkdir(parents=True, exist_ok=True)
+            self._clear_workdir()
         while not stop():
             try:
                 self.run_once()
@@ -85,19 +103,56 @@ class Worker:
     def _compute(self, job_id: str, request: JobRequest) -> JobResult:
         if request.kind == "dry_run":
             return self._dry_run(request)
+        if request.kind not in ("execute", "profile", "count"):
+            return _failure("UnsupportedKind in claim")
+        if self.datasets is not None:
+            return self._compute_local(request)
         self.workdir.mkdir(parents=True, exist_ok=True)
-        path = self.workdir / f"{job_id}-{Path(request.card.source.filename).name}"
-        phase = "download"
+        filename = (
+            request.profile.filename
+            if request.kind == "profile"
+            else (request.card.source.filename)
+        )
+        path = self.workdir / f"{job_id}-{Path(filename).name}"
         try:
             self._download(job_id, path)
-            phase = "execute"
-            result = execute(request, path)
-            phase = "firewall"
-            return check(result, request)
         except Exception as error:  # the job ends with a technical failure, the loop goes on
-            return _phase_error(error, phase)
+            path.unlink(missing_ok=True)
+            return _phase_error(error, "download")
+        try:
+            return self._on_file(request, path)
         finally:
             path.unlink(missing_ok=True)
+
+    def _compute_local(self, request: JobRequest) -> JobResult:
+        """Open the registered file where it is; it is never copied or deleted."""
+        dataset = self.datasets.get(request.dataset_version_id)
+        if dataset is None:
+            return _failure("UnknownDataset in claim")
+        path = Path(dataset.path)
+        if not path.is_file():
+            return JobResult(status="snapshot_changed", runner_version=__version__)
+        return self._on_file(request, path)
+
+    def _on_file(self, request: JobRequest, path: Path) -> JobResult:
+        """Compute, check and, for a local dataset, apply its disclosure level."""
+        phase = "execute"
+        tails: Tails = {}
+        try:
+            if request.kind == "profile":
+                result, tails = profile(request, path)
+            elif request.kind == "count":
+                result = count(request, path)
+            else:
+                result = execute(request, path)
+            phase = "firewall"
+            result = check(result, request)
+            if self.datasets is not None:
+                phase = "disclosure"
+                result = disclose(result, request, tails)
+            return result
+        except Exception as error:  # the job ends with a technical failure, the loop goes on
+            return _phase_error(error, phase)
 
     def _dry_run(self, request: JobRequest) -> JobResult:
         """Run the spec on a synthetic copy of the card; no data file is requested."""

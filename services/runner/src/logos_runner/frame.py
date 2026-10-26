@@ -18,6 +18,7 @@ from logos_contract.jobs import NotComputed
 from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
 
+from logos_runner.disclosure import round_count
 from logos_runner.registry import Analysis, Design, NotComputedError
 
 _MERGED_LEVELS = re.compile(r"^<\d+ levels below min_cell>$")
@@ -49,7 +50,9 @@ def rebuild_split(n_rows: int, card: DataCard) -> Split:
     """The split of a table of ``n_rows``; ``SplitMismatch`` when it differs from the card's."""
     if card.split is None:
         raise SplitMismatch("the card has no split")
-    if n_rows != card.n_rows:
+    # a strict card shows its row count rounded; the digest below checks the true split
+    rounded = card.disclosure == "strict" and round_count(n_rows) == card.n_rows
+    if n_rows != card.n_rows and not rounded:
         raise SplitMismatch("the file has a different number of rows than the card")
     mask = exploration_mask(n_rows, card.split)
     digest = mask_sha256(mask)
@@ -196,10 +199,13 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         for name in names:
             target = _target(transform, name) if single else name
             if _is_numeric(columns.series[name]):
-                summary = variables[name].summary
+                variable = variables[name]
+                summary = variable.summary
                 observed = columns.numeric(name)
-                low = summary.min if summary.min is not None else observed.min()
-                high = summary.max if summary.max is not None else observed.max()
+                # a top-coded or hidden extreme is not the column's own: use the cells
+                shown = summary.min is not None and "top_coded" not in variable.flags
+                low = summary.min if shown else observed.min()
+                high = summary.max if shown else observed.max()
                 columns.series[target] = low + high - observed
                 columns.levels.pop(target, None)
             else:

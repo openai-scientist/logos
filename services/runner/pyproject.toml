@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
+logos-runner = "logos_runner.__main__:main"
 runner = "logos_runner.__main__:main"
 
 [build-system]
