@@ -29,10 +29,6 @@ _MARKERS: list[tuple[str, str]] = [
     ("Extract a structured knowledge card", "knowledge_extract"),
     ("Produce a synthesis (topic clusters", "synthesis"),
     ("Write the final set of hypotheses", "hypothesis_gen"),
-    ("Examine the other perspectives' hypotheses point by point", "debate_critique"),
-    ("Answer each challenge to your position", "debate_answer"),
-    ("Review the answers to your challenges", "debate_review"),
-    ("Score each perspective 1-10", "debate_judge"),
     ("Allowed evidence references", "perspective"),
     ("Judge how the evidence bears on each claim", "argument_map"),
     ("Write one search query for each hypothesis", "novelty_queries"),
@@ -342,7 +338,7 @@ class FixtureLLM:
         match = re.search(r"Allowed evidence references[^:\n]*:\s*(.+)", info.user)
         refs = [r.strip() for r in match.group(1).split(",")] if match else []
         predictions = ["> 0", "< 0", "≠ 0", "> 0"]
-        # Candidates of the debate argue from other mechanisms than the final set's first ones.
+        # Candidates argue from other mechanisms than the final set's first ones.
         shift = 0 if tag == "final" else 2
         has_tension = re.search(r'"id":\s*"X1"', info.user) is not None
         items = []
@@ -385,79 +381,13 @@ class FixtureLLM:
     def _default_perspective(self, info: PromptInfo) -> dict[str, Any]:
         return {"hypotheses": self._hypotheses(info, f"role{info.index}", 3)}
 
-    def _default_debate_critique(self, info: PromptInfo) -> dict[str, Any]:
-        others = re.findall(r"^### (\w+)$", info.user, re.MULTILINE)
-        responses = [
-            {
-                "to": others[0],
-                "hypothesis": 1,
-                "stance": "challenge",
-                "severity": "fatal",
-                "flaw": "unsupported",
-                "field": "statement",
-                "text": "confounded by age",
-            },  # fmt: skip
-            {"to": others[-1], "hypothesis": 2, "stance": "concede", "text": "well grounded"},
-            {"to": "nobody", "hypothesis": 1, "stance": "challenge", "text": "unusable"},
-        ]
-        return {"responses": responses}
-
-    def _default_debate_answer(self, info: PromptInfo) -> dict[str, Any]:
-        """The first challenge is met with a rewrite, every other one is defended."""
-        own = info.user.split("numbered:\n", 1)[1].split("\n\nChallenges to your", 1)[0]
-        hyps = [
-            {"statement": "WITHDRAWN"} if part.strip().startswith("WITHDRAWN") else json.loads(part)
-            for part in re.split(r"^\d+\. ", own, flags=re.MULTILINE)[1:]
-        ]
-        answers = []
-        for n, k in re.findall(r"^(\d+)\. \(to your hypothesis (\d+)", info.user, re.MULTILINE):
-            n, k = int(n), int(k)
-            if n == 1:
-                hyps[k - 1] = {**hyps[k - 1], "statement": f"{hyps[k - 1]['statement']}, by age"}
-                answers.append(
-                    {"challenge": n, "action": "revise", "text": "age is now held fixed"}
-                )
-            else:
-                answers.append(
-                    {"challenge": n, "action": "defend", "text": "the cards adjust for it"}
-                )
-        return {"answers": answers, "hypotheses": hyps, "withdrawn": []}
-
-    def _default_debate_review(self, info: PromptInfo) -> dict[str, Any]:
-        """Answers resolve every objection, except that the contrarian keeps a caveat."""
-        section = info.user.split("numbered (each shows the hypothesis as it now reads):", 1)[1]
-        items = re.findall(r"^(\d+)\. Your challenge", section, re.MULTILINE)
-        keeps = "as the contrarian perspective" in info.system
-        reviews = [
-            {"item": int(n), "verdict": "stands", "severity": "caveat", "text": "age still varies"}
-            if keeps
-            else {"item": int(n), "verdict": "resolved", "text": "the answer deals with it"}
-            for n in items
-        ]
-        added = re.findall(r"^(\d+)\. \w+ hypothesis \d+:", info.user, re.MULTILINE)
-        concede = [{"item": int(n), "stance": "concede", "text": "sound"} for n in added]
-        return {"reviews": reviews, "added": concede}
-
-    def _default_debate_judge(self, info: PromptInfo) -> dict[str, Any]:
-        return {"rankings": [{"role": "any", "score": 7, "reason": "solid"}]}
-
     def _default_hypothesis_gen(self, info: PromptInfo) -> dict[str, Any]:
-        """Three hypotheses from the first candidates without a standing fatal objection; the
-        other such candidates are left out as duplicates."""
-        candidates = re.findall(r"^### ([a-z_]+-\d+) \[(\w+)\]", info.user, re.MULTILINE)
-        usable = [c for c, label in candidates if label != "FATAL"]
-        usable += [c for c, label in candidates if label == "FATAL"]
+        """Three hypotheses, each built from one of the first candidates."""
+        candidates = re.findall(r"^### ([a-z_]+-\d+)$", info.user, re.MULTILINE)
         hypotheses = self._hypotheses(info, "final", 3)
-        for h, source in zip(hypotheses, usable, strict=False):
+        for h, source in zip(hypotheses, candidates, strict=False):
             h["from"] = [source]
-        cleared = [c for c, label in candidates if label != "FATAL"]
-        # A perspective's hypothesis n predicts what the final Hn predicts.
-        not_used = [
-            {"candidate": c, "reason": "duplicate", "of": f"H{c.rsplit('-', 1)[1]}",
-             "text": "same claim"}
-            for c in cleared[3:]
-        ]  # fmt: skip
-        data = {"hypotheses": hypotheses, "not_used": not_used, "disagreements": ["effect size"]}
+        data = {"hypotheses": hypotheses, "disagreements": ["effect size"]}
         owed = re.findall(r"^- finding (\S+) at ", info.user, re.MULTILINE)
         if owed:
             data["revision_responses"] = [

@@ -1,11 +1,9 @@
-# Stage prompts for the idea -> hypothesis stages and the argument map (default "ml" domain).
+# Stage prompts for the idea -> hypothesis stages and the argument map.
 #
 # Syntax:
 #   {{name}}      variable, substituted at render time (missing variable -> PromptError)
 #   {{> block}}   include of an entry from `blocks`
 # JSON examples use single braces and are left untouched.
-# Domain files (domains/*.yaml) and the optional override file may replace any entry
-# field-by-field (system, user, json_mode, max_tokens, temperature) or any block.
 # `temperature: 0` is set on every prompt that extracts, scores or judges, so the same input
 # gives the same answer; prompts that propose ideas use the model's temperature (`ModelConfig.extra`).
 version: 1
@@ -117,36 +115,6 @@ blocks:
       0.30-0.49 shares a term, not the constructs.
       0.00-0.29 unrelated.
 
-  objection_rules: |
-    HOW SERIOUS AN OBJECTION IS (pick one for every challenge):
-    - "fatal": the hypothesis cannot go forward as written. Name the flaw, exactly one of
-      "unsupported" (its mechanism or premise contradicts the cited cards, or rests on no card at
-      all; a new prediction the cards have not tested yet is NOT unsupported, since testing it
-      is the point of the hypothesis), "unfalsifiable" (no result could show it wrong),
-      "undecidable_test" (the proposed test cannot tell the claim from its alternative),
-      "already_established" (a card already reports the predicted result in the setting the
-      hypothesis would test; give that card's id in "card_id"). Name the hypothesis field that
-      holds the flaw in "field" (statement, falsification_criteria, method, conditions,
-      evidence_refs, ...).
-    CHECK AGAINST THE CARDS: the synthesis lists what every card reports under "cards". Read the
-    findings of the cards a hypothesis cites, and of the others, before you concede it: a card
-    that reports its predicted result makes it "already_established"; a card whose findings go
-    against its premise makes it "unsupported". A test in a setting, population, scale or
-    condition no card covers is not already established; that a card found something similar
-    elsewhere is at most a caveat.
-    - "caveat": a limit or risk worth recording; the hypothesis can still be tested as written.
-    Call an objection fatal only when it is one of the four flaws; everything else is a caveat.
-    "concede" means you have no reservation at all. Any reservation, however small, is a
-    challenge with severity "caveat", so that its author answers it; never put a reservation in
-    the text of a concession.
-    THRESHOLDS (an equivalence_margin, a minimum effect, a cut-off) are operational choices the
-    author states; the cards rarely fix one. Challenge a threshold only when the cards show it is
-    wrong for this claim: it would count an effect a card reports as meaningful as negligible,
-    or it is finer than the measure's reliability can resolve. That the cards do not establish
-    it, or that another hypothesis uses a different one, is at most a caveat. A negligible-effect
-    hypothesis ("≈ 0") always keeps a positive equivalence_margin; removing it leaves the claim
-    untestable.
-
   hypothesis_quality: |
     QUALITY RULES FOR HYPOTHESES (all mandatory):
     1. FALSIFIABLE (Popper): state the observation that would show the claim is wrong. A claim
@@ -214,7 +182,6 @@ stages:
       {{case_block}}{{dataset_block}}Domains: {{domains}}
       Research constraints: {{constraints}}
       {{feedback}}
-      {{domain_guidance}}
       Create a SMART research goal as JSON.
 
       Field guidance:
@@ -292,7 +259,6 @@ stages:
 
       Topic: {{topic}}
       {{feedback}}
-      {{domain_guidance}}
       Goal:
       {{goal_json}}
 
@@ -326,7 +292,6 @@ stages:
       - Queries must be written so that papers from unrelated fields that merely share a word
         are unlikely to match (add disambiguating terms for polysemous words).
       {{year_hint}}
-      {{domain_guidance}}
 
       Topic: {{topic}}
       {{case_block}}{{feedback}}
@@ -360,7 +325,6 @@ stages:
         terms for the same problem, and terms these papers use that the old queries lack.
       - Write queries so that papers from unrelated fields that merely share a word are
         unlikely to match.
-      {{domain_guidance}}
 
       Topic: {{topic}}
       Queries already used:
@@ -393,7 +357,6 @@ stages:
       Topic: {{topic}}
       Domains: {{domains}}
       {{case_block}}Minimum relevance to keep: {{min_relevance}}   Minimum quality to keep: {{min_quality}}
-      {{domain_guidance}}
 
       SCREENING RULES (apply strictly):
       1. DOMAIN MATCH: the paper's actual research domain must match the topic's domain. Shared
@@ -453,7 +416,6 @@ stages:
       Extract a structured knowledge card for this paper in the context of the research topic.
 
       Topic: {{topic}}
-      {{domain_guidance}}
 
       Rules:
       - problem: the problem the paper addresses.
@@ -510,7 +472,6 @@ stages:
         disagreements the cards show; when the cards agree, "tensions" is an empty list.
 
       Topic: {{topic}}
-      {{domain_guidance}}
       Problem tree:
       {{problem_tree_json}}
 
@@ -546,12 +507,10 @@ stages:
       takes the strongest element of each view rather than a compromise, and it preserves genuine
       disagreement.
     user: |
-      Write the final set of hypotheses: every candidate that survived the debate, merged where
-      two say the same thing, between {{min_hypotheses}} and {{max_hypotheses}} hypotheses.
-      Each final hypothesis lists in "from" the candidate ids it is built from (the ids after ###
-      below). Build only from candidates marked CLEARED or CAVEATS. A candidate marked FATAL has
-      an objection that stands; use one only when fewer than {{min_hypotheses}} final hypotheses
-      can be built otherwise, and it is then reported as contested with its objection.
+      Write the final set of hypotheses from the candidates below: the strongest candidates,
+      merged where two say the same thing, between {{min_hypotheses}} and {{max_hypotheses}}
+      hypotheses. Each final hypothesis lists in "from" the candidate ids it is built from (the
+      ids after ### below).
       MERGING: merge candidates only when they make the same claim: the same exposure and
       outcome, the same predicted sign, and the same claim about the size and the conditions of
       the effect (for "≈ 0", the same equivalence_margin). Candidates that disagree (one predicts
@@ -561,25 +520,16 @@ stages:
       candidates says in "merge_note" what it takes from each, naming their ids. When a
       candidate states the same claim with the subtraction reversed (B minus A instead of A minus
       B, so the opposite sign), list it in "reoriented" and say in "merge_note" that its sign is
-      flipped; a duplicate in "not_used" takes "reoriented": true for the same case. Conversely, two
-      candidates with the same exposure, outcome, prediction and conditions make the same claim:
-      merge them, or say in each "rationale" the testable difference that sets them apart; never
-      keep two hypotheses whose tests would be the same study. Two "≈ 0" candidates that differ
-      only in equivalence_margin are the same study with two thresholds (a different margin is
-      not a testable difference), never merged into one: keep the one whose margin the cards
-      support (when they support both, the smaller margin, the stronger claim) and leave the
-      other out as its duplicate.
-      LEFT OUT: every CLEARED or CAVEATS candidate the set does not use goes in "not_used" with
-      its "reason": "duplicate" (a final hypothesis with the same prediction already tests its
-      claim; give that hypothesis's id in "of"; for "≈ 0" with another margin, name both margins
-      in "text"), "over_limit" (the set already has {{max_hypotheses}} hypotheses) or
-      "lead_direction" (a "Research lead: Handoff:" or "Feedback from a later stage:" constraint, or a
-      review comment, excludes the claim; name that direction in "text"); "text"
-      says in one sentence why it is left out rather than another. When the limit forces you to
-      leave candidates out, leave out first those whose claim another final hypothesis already
-      contains (a part of a broader claim in the set), before any candidate that makes a claim no
-      final hypothesis tests. A FATAL candidate left out needs no entry; it is reported as held
-      back.
+      flipped. Conversely, two candidates with the same exposure, outcome, prediction and
+      conditions make the same claim: merge them, or say in each "rationale" the testable
+      difference that sets them apart; never keep two hypotheses whose tests would be the same
+      study. Two "≈ 0" candidates that differ only in equivalence_margin are the same study with
+      two thresholds (a different margin is not a testable difference), never merged into one:
+      keep the one whose margin the cards support (when they support both, the smaller margin,
+      the stronger claim) and leave the other out. When the limit forces you to leave candidates
+      out, leave out first those whose claim another final hypothesis already contains (a part of
+      a broader claim in the set), before any candidate that makes a claim no final hypothesis
+      tests.
       When the synthesis lists tensions, at least one hypothesis of the set settles one of them
       (rule 7). Tensions the set leaves open are reported as open; do not attach a tension to a
       hypothesis that would not decide it.
@@ -589,7 +539,6 @@ stages:
       Research constraints: {{constraints}}
       {{case_block}}{{dataset_block}}Allowed evidence references (use only these ids): {{valid_refs}}
       Allowed gap ids: {{valid_gaps}}
-      {{domain_guidance}}
 
       {{> hypothesis_quality}}
 
@@ -604,12 +553,11 @@ stages:
       Synthesis:
       {{synthesis_json}}
 
-      Candidates from the debate, each with its standing:
+      Candidates:
       {{perspectives}}
-      {{judge_assessment}}
 
       {{> json_rules}}
-      Return {"hypotheses": [ {... every schema field ..., "from": ["innovator-1", "pragmatist-2"], "merge_note": "innovator-1 gives ...; pragmatist-2 gives ..."} ], "not_used": [{"candidate": "contrarian-3", "reason": "duplicate", "of": "H2", "text": "..."}], "disagreements": ["unresolved disagreement between perspectives", ...]}
+      Return {"hypotheses": [ {... every schema field ..., "from": ["innovator-1", "pragmatist-2"], "merge_note": "innovator-1 gives ...; pragmatist-2 gives ..."} ], "disagreements": ["unresolved disagreement between perspectives", ...]}
       Only when the feedback above lists reviewer findings (lines starting "- finding"), also return "revision_responses": [{"finding_id": "...", "outcome": "fixed|rebutted|not_fixed", "note": "..."}] with one entry for each finding.
       When the feedback above lists previous hypotheses, a hypothesis that no "Research lead:" line (other than its Research question, Topic, Success criterion and Objective lines), no "Feedback from a later stage:" line and no finding names keeps its id and its exact statement; a hypothesis they name keeps its id (its statement may change); every new hypothesis gets an id that no previous hypothesis used.
 
@@ -642,7 +590,6 @@ stages:
       - Do NOT introduce numbers that are not in the text below.
 
       Topic: {{topic}}
-      {{domain_guidance}}
       Claims and their cards:
       {{claims_json}}
 
@@ -677,7 +624,6 @@ stages:
         "approximately") and statistical vocabulary (estimand, interval, threshold).
       - No double quotes, field prefixes (ti:, abs:) or AND/OR/NOT.
       - Exactly one query for every hypothesis id below.
-      {{domain_guidance}}
 
       Topic: {{topic}}
 
@@ -712,7 +658,6 @@ stages:
       Name only papers listed with that hypothesis. "reason" says, in one sentence, what in the
       paper decides the verdict (or, for "new", what the papers study instead).
       Judge every hypothesis id below exactly once.
-      {{domain_guidance}}
 
       Topic: {{topic}}
 
@@ -790,133 +735,6 @@ stages:
       {{papers_json}}
 
 sub_prompts:
-  debate_critique:
-    json_mode: true
-    max_tokens: 4096
-    temperature: 0
-    system: |
-      You are participating in a structured research debate as the {{role}} perspective. In this
-      turn you examine the other perspectives' hypotheses: point out real weak points and
-      concede where they are right. Be rigorous, not contrary for its own sake.
-    user: |
-      Examine the other perspectives' hypotheses point by point.
-
-      Your own position ({{role}}), for reference:
-      {{own_position}}
-
-      Other perspectives this round, each under its name and numbered:
-      {{others}}
-
-      Research constraints: {{constraints}}
-      Allowed evidence references: {{valid_refs}}
-      Allowed gap ids: {{valid_gaps}}
-      Synthesis the hypotheses must stay grounded in:
-      {{synthesis_json}}
-
-      Each answer is about one of their hypotheses: "to" is the perspective's name as written
-      after ###, "hypothesis" is that hypothesis's number, "stance" is "challenge" (a weak point:
-      a confound, a claim the cards do not support, a test that cannot fail, a tension it claims
-      to settle but would not decide) or "concede" (it is right as it stands, with no
-      reservation), and "text" says
-      why in one or two sentences. Do not name perspectives inside "text"; "to" already says whom
-      you answer. Skip hypotheses marked WITHDRAWN.
-      {{> objection_rules}}
-      {{> json_rules}}
-      Return {"responses": [{"to": "<perspective>", "hypothesis": 1, "stance": "challenge", "severity": "fatal", "flaw": "unsupported", "field": "statement", "card_id": null, "text": "..."}, {"to": "<perspective>", "hypothesis": 2, "stance": "concede", "text": "..."}]}
-
-  debate_answer:
-    json_mode: true
-    max_tokens: 6144
-    system: |
-      You are participating in a structured research debate as the {{role}} perspective. The
-      other perspectives have challenged some of your hypotheses. Answer every challenge on its
-      merits: revise the hypothesis when the point is right, defend it with evidence when it is
-      not, or withdraw it when it cannot be saved. Be rigorous, not stubborn.
-    user: |
-      Answer each challenge to your position.
-
-      Your position ({{role}}), numbered:
-      {{own_position}}
-
-      Challenges to your hypotheses, numbered:
-      {{challenges}}
-
-      {{dataset_block}}Allowed evidence references: {{valid_refs}}
-      Allowed gap ids: {{valid_gaps}}
-      Synthesis the hypotheses must stay grounded in:
-      {{synthesis_json}}
-
-      Answer EVERY challenge exactly once in "answers": "challenge" is its number, "action" is
-      "revise" (you rewrite that hypothesis so the point no longer holds), "defend" (you keep it
-      and say, citing the cards, why the point does not hold; when a challenge is marked fatal
-      and you think it is only a caveat, say why here) or "withdraw" (you drop that hypothesis),
-      and "text" gives your reason in one or two sentences. The challenger reviews every answer.
-      Then write your full position in "hypotheses", in the same numbered order: a revised
-      hypothesis keeps its number and the field the challenge is about changes (the statement
-      only when the claim itself changes); a defended one stays as it was. Change a threshold
-      (an equivalence_margin, a minimum effect, a cut-off) only for a reason from the cards, never
-      just to match another hypothesis; a
-      withdrawn one stays in place unchanged and its number goes in "withdrawn"; one already
-      marked WITHDRAWN above is written as {"statement": "WITHDRAWN"}. You may add a new
-      hypothesis at the end to replace one you withdraw or one hit by a fatal challenge; it is
-      reviewed like the others. Keep the same hypothesis schema and keep gap_id, evidence_refs and
-      tension_ids valid.
-      {{> hypothesis_schema}}
-      {{dataset_schema}}{{> json_rules}}
-      Return {"answers": [{"challenge": 1, "action": "revise", "text": "..."}], "hypotheses": [ ... ], "withdrawn": []}
-
-  debate_review:
-    json_mode: true
-    max_tokens: 4096
-    temperature: 0
-    system: |
-      You are participating in a structured research debate as the {{role}} perspective. You
-      challenged some hypotheses and their authors have answered. Judge each answer on its
-      merits: an objection is resolved when the revision or the defence removes it, not when the
-      author merely disagrees. Do not repeat an objection the answer has dealt with.
-    user: |
-      Review the answers to your challenges, then the hypotheses added this round.
-
-      Your challenges and the answers, numbered (each shows the hypothesis as it now reads):
-      {{answered}}
-
-      Hypotheses added this round, numbered:
-      {{added}}
-
-      Allowed evidence references: {{valid_refs}}
-      Synthesis the hypotheses must stay grounded in:
-      {{synthesis_json}}
-
-      In "reviews", review EVERY numbered challenge exactly once: "item" is its number, "verdict"
-      is "resolved" (the answer removes the objection) or "stands" (it does not; "text" says
-      what the answer leaves unaddressed, not the original point again). An objection that
-      stands keeps its severity or is lowered from fatal to caveat; it is never raised. A fatal
-      one that stands names its flaw. A threshold moved only to match another hypothesis, with no
-      reason from the cards, does not resolve an objection about that threshold.
-      In "added", answer each added hypothesis as in a critique: "item" is its number, "stance"
-      is "challenge" or "concede", with "severity", "flaw", "field" and "card_id" for a
-      challenge. Leave "added" empty when there are none.
-      {{> objection_rules}}
-      {{> json_rules}}
-      Return {"reviews": [{"item": 1, "verdict": "resolved", "text": "..."}, {"item": 2, "verdict": "stands", "severity": "caveat", "text": "..."}], "added": [{"item": 1, "stance": "concede", "text": "..."}]}
-
-  debate_judge:
-    json_mode: true
-    max_tokens: 2048
-    temperature: 0
-    system: |
-      You are the judge of this research debate. Evaluate only; do not rewrite or merge the
-      positions. Judge each perspective on its own evidence, not on who wrote it.
-    user: |
-      Score each perspective 1-10 for rigor, evidence and falsifiability, then rank them best
-      first with a one-line reason each.
-
-      {{perspectives}}
-
-      {{> json_rules}}
-      Schema:
-      {"rankings": [{"role": "...", "score": 8, "reason": "..."}]}
-
   hypothesis_review:
     json_mode: true
     max_tokens: 4096
@@ -938,10 +756,8 @@ sub_prompts:
       - reproducibility: the method, conditions or data are too vague for another group to
         repeat the test.
       - evidence: the cited cards do not support the claim, or contradict it, or a paper already
-        reports it. Use this group for every objection that still stands.
+        reports it.
       - other: any other problem.
-      For every objection listed as standing against a hypothesis ("contested", "held_back"),
-      confirm or reject it with the evidence, in a finding. Look for new problems as well.
       Severity: "blocking" (the hypothesis should not go to experiment design as written),
       "major" (should be fixed), "minor". Kind: "fix" (the text can be changed) or
       "needs_evidence" (only new evidence settles it). "hypothesis_id" must be an id of the
@@ -975,8 +791,8 @@ sub_prompts:
       Goal:
       {{goal_json}}
 
-      {{dataset_block}}Hypotheses under review (with the candidates held back or not used, the open tensions and
-      the disagreements of the debate):
+      {{dataset_block}}Hypotheses under review (with the open tensions and the disagreements between
+      perspectives):
       {{hypotheses_json}}
 
       Novelty report:

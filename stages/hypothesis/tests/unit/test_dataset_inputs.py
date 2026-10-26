@@ -96,7 +96,6 @@ def _job_ctx(tmp_path: Path, case: dict | None = None, **params):
     run.params = {"case": research_case(**(case or {})), **params}
     run.request = SimpleNamespace(inputs=SimpleNamespace(feedback=[]))
     run.profile = SimpleNamespace(domain=None)
-    run.settings.prompt_domain = "ml"
     return run
 
 

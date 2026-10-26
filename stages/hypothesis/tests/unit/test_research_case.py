@@ -42,7 +42,7 @@ def _ctx(tmp_path: Path, case: CaseContext, literature: Any = None, **settings: 
         ),
         llm=FixtureLLM(),
         literature=literature or FixtureLiterature(),
-        prompts=PromptLoader("ml"),
+        prompts=PromptLoader(),
         artifacts=art,
         case=case,
     )

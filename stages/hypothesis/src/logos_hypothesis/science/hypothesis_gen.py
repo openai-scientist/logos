@@ -1,17 +1,13 @@
-"""Stage 8 - HYPOTHESIS_GEN: perspectives, debate, final set, independent review and novelty.
+"""Stage 8 - HYPOTHESIS_GEN: perspectives, final set, independent review and novelty.
 
 ``generate`` (step ``hypothesize``, and the revision inside ``critique``) writes the set,
 ``review`` (step ``critique``) judges it and ``assess_novelty`` (step ``verify``) checks it
 against the literature.
 
-The perspectives propose candidates, the debate (``stages/hypothesis_debate.py``) challenges,
-answers and reviews them, and the final merge builds the set from the candidates that survived:
-each final hypothesis names the candidates it is built from, carries the caveats that still stand
-against them, and is marked contested when one of them has a fatal objection standing. Candidates
-with a standing fatal objection that the set does not use are kept on record as held back; any
-other candidate the set leaves out is on record as not used, with the reason (a duplicate of a
-final hypothesis, or over the limit). A hypothesis merged from several candidates says what it
-takes from each, and candidates that predict different effects are never merged.
+The perspectives propose candidates and the final merge builds the set from them: each final
+hypothesis names the candidates it is built from. A hypothesis merged from several candidates
+says what it takes from each, and candidates that predict different effects are never merged.
+The independent review alone judges the set.
 """
 
 from __future__ import annotations
@@ -19,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from logos_hypothesis.literature.novelty import Judge, check_novelty
@@ -37,6 +34,7 @@ from logos_hypothesis.pipeline.contracts import (
     check_hypotheses,
     check_novelty_judgements,
     check_novelty_queries,
+    equivalence_problem,
     hypothesis_reference_sets,
     hypothesis_unsupported_numbers,
     normalise_margin,
@@ -54,12 +52,6 @@ from logos_hypothesis.science.base import (
     compact_json,
     gather_limited,
     request_json,
-)
-from logos_hypothesis.science.hypothesis_debate import (
-    Candidate,
-    Debate,
-    check_perspective,
-    run_debate,
 )
 from logos_hypothesis.science.synthesis import load_cards
 from logos_hypothesis.storage.artifacts import utc_now
@@ -113,24 +105,6 @@ def render_hypotheses_markdown(doc: dict[str, Any]) -> str:
         lines += [f"- **{k}:** {v}" for k, v in rows if v]
         limits = h["limitations"] if isinstance(h["limitations"], list) else [h["limitations"]]
         lines += ["- **Limitations:**"] + [f"  - {item}" for item in limits]
-        if h.get("contested"):
-            lines += ["- **Contested:** a fatal objection still stands:"]
-            lines += [f"  - {o['from']}: {o['text']}" for o in h["contested"]]
-        if h.get("kept_by_reviewer"):
-            lines.append(f"- **Kept by the reviewer:** {h['kept_by_reviewer']}")
-        lines.append("")
-    if doc.get("held_back"):
-        lines += ["## Held back", "", "A fatal objection stands against these candidates:", ""]
-        for b in doc["held_back"]:
-            lines.append(f"- **{b['candidate']}**: {b['hypothesis'].get('statement', '')}")
-            lines += [f"  - {o['from']} ({o.get('flaw')}): {o['text']}" for o in b["objections"]]
-        lines.append("")
-    if doc.get("not_used"):
-        lines += ["## Not used", "", "No fatal objection stands against these candidates:", ""]
-        for u in doc["not_used"]:
-            why = f"same claim as {u['of']}" if u["reason"] == "duplicate" else "over the limit"
-            lines.append(f"- **{u['candidate']}** ({why}): {u['hypothesis'].get('statement', '')}")
-            lines.append(f"  - {u['text']}")
         lines.append("")
     if doc.get("next_run_directions"):
         lines += [
@@ -151,6 +125,45 @@ def render_hypotheses_markdown(doc: dict[str, Any]) -> str:
             ["## Unresolved disagreements", ""] + [f"- {d}" for d in doc["disagreements"]] + [""]
         )
     return "\n".join(lines)
+
+
+@dataclass
+class Candidate:
+    """A perspective's hypothesis, as the final merge sees it."""
+
+    id: str
+    role: str
+    number: int
+    hypothesis: dict[str, Any]
+
+    def block(self) -> str:
+        return "\n".join([f"### {self.id}", compact_json(self.hypothesis)])
+
+
+def candidate_id(role: str, number: int) -> str:
+    """How the final merge names a perspective's hypothesis, such as ``innovator-2``."""
+    return f"{role}-{number}"
+
+
+def check_perspective(data: Any) -> Findings:
+    """Light structural check of one role's output; the strict contract applies to the final set.
+    A negligible-effect hypothesis must keep the margin that makes it testable."""
+    f = Findings()
+    items = data.get("hypotheses") if isinstance(data, dict) else None
+    if f.require(
+        isinstance(items, list) and items, "the answer needs a non-empty 'hypotheses' list"
+    ):
+        for i, h in enumerate(items):
+            if f.require(
+                isinstance(h, dict)
+                and isinstance(h.get("statement"), str)
+                and h["statement"].strip(),
+                f"hypotheses[{i}] needs a statement",
+            ):
+                problem = equivalence_problem(h, f"hypotheses[{i}]")
+                if problem:
+                    f.error(problem)
+    return f
 
 
 def _perspective_markdown(role: str, hypotheses: list[dict[str, Any]]) -> str:
@@ -212,8 +225,6 @@ def _evidence_view(card: dict[str, Any]) -> dict[str, Any]:
     return view
 
 
-#: Why a candidate with no fatal objection standing is left out of the final set.
-NOT_USED_REASONS = ("duplicate", "over_limit", "lead_direction")
 #: Run-constraint prefixes that carry the research lead's direction to this stage.
 #: Other "Research lead:" lines (a directive, a known risk) are not direction.
 LEAD_DIRECTION_PREFIXES = ("Research lead: Handoff:", "Feedback from a later stage: ")
@@ -225,8 +236,8 @@ _SIGN_ADVICE = (
     "if the claims are the same and only the subtraction order differs (exposure and "
     "comparator, or which subgroup is subtracted from which), write the hypothesis in the "
     "canonical orientation (exposure minus comparator), list the reversed candidate in "
-    "'reoriented' and say in its text that its sign is flipped; if they truly predict opposite "
-    "effects, keep them separate"
+    "'reoriented' and say in merge_note that its sign is flipped; if they truly predict "
+    "opposite effects, keep them separate"
 )
 _FLIP = {"< 0": "> 0", "> 0": "< 0"}
 
@@ -269,69 +280,11 @@ def _merge_problems(
         problems.append(
             f"{tag}: merges negligible-effect candidates with different equivalence margins "
             f"({sorted(map(str, margins))}); keep the one whose margin the cards support and "
-            "list the other in not_used as its duplicate, naming both margins in text"
+            "leave the other out"
         )
     if not (isinstance(h.get("merge_note"), str) and h["merge_note"].strip()):
         problems.append(f"{tag}: built from {sorted(set(sources))}; say in merge_note what it "
                         "takes from each")  # fmt: skip
-    return problems
-
-
-def _predicts(h: dict[str, Any]) -> Any:
-    return normalise_prediction(h.get("prediction"))
-
-
-def _not_used_problems(
-    data: dict[str, Any],
-    items: list,
-    unused: set[str],
-    maximum: int,
-    candidates: dict[str, Candidate],
-    lead_directed: bool = False,
-) -> list[str]:
-    """Every candidate without a fatal objection that the set leaves out says why."""
-    raw = data.get("not_used") or []
-    if not isinstance(raw, list):
-        return ["not_used must be a list"]
-    final = {str(h.get("id")): h for h in items if isinstance(h, dict)}
-    problems, seen = [], set()
-    for i, entry in enumerate(raw):
-        c = entry.get("candidate") if isinstance(entry, dict) else None
-        tag = f"not_used[{i}]"
-        if c not in unused:
-            problems.append(f"{tag}: candidate {c!r} is used by the set or is held back by a "
-                            f"fatal objection; list only {sorted(unused)}")  # fmt: skip
-            continue
-        seen.add(c)
-        reason = entry.get("reason")
-        if reason not in NOT_USED_REASONS:
-            problems.append(f"{tag}: reason must be one of {list(NOT_USED_REASONS)}")
-        elif reason == "duplicate" and str(entry.get("of")) not in final:
-            problems.append(f"{tag}: a duplicate names in 'of' the final hypothesis that already "
-                            "makes its claim")  # fmt: skip
-        elif reason == "duplicate" and _oriented(
-            candidates[c], c in _reoriented(entry) or entry.get("reoriented") is True
-        ) != _predicts(final[str(entry["of"])]):
-            # Two negligible-effect claims that differ only in margin are one study: a duplicate.
-            problems.append(
-                f"{tag}: {c} predicts {_predicts(candidates[c].hypothesis)} but {entry['of']} "
-                f"predicts {_predicts(final[str(entry['of'])])}; {_SIGN_ADVICE}; if they are "
-                "separate claims, use it, or give over_limit when the set is full"
-            )
-        elif reason == "over_limit" and len(items) < maximum:
-            problems.append(f"{tag}: the set has {len(items)} of at most {maximum} hypotheses; "
-                            f"there is room for {c}")  # fmt: skip
-        elif reason == "lead_direction" and not lead_directed:
-            problems.append(f"{tag}: this run has no research-lead direction (no "
-                            f"'Research lead: Handoff:' or 'Feedback from a later stage:' "
-                            f"constraint, no review comments); "
-                            f"use {c} or give duplicate or over_limit")  # fmt: skip
-        if not _text(entry.get("text")):
-            problems.append(f"{tag}: say why in text")
-    missing = sorted(unused - seen)
-    if missing:
-        problems.append(f"candidates {missing} are not used; build hypotheses from them or list "
-                        "them in not_used with the reason")  # fmt: skip
     return problems
 
 
@@ -344,11 +297,8 @@ def check_merge(
     candidates: dict[str, Candidate],
     minimum: int,
     maximum: int,
-    lead_directed: bool = False,
 ) -> Findings:
-    """The final set's size, its sources, the rule that a candidate with a fatal objection
-    standing is used only when the set cannot be filled from cleared ones, merges that keep
-    each source's claim, and a reason for every cleared candidate left out.
+    """The final set's size, its sources, and merges that keep each source's claim.
 
     Only ``from`` naming known candidates is hard (traceability). The rest is soft: on the last
     attempt it is accepted and recorded, and it never ends the run."""
@@ -360,10 +310,9 @@ def check_merge(
     f.require(bool(items), "write at least one hypothesis")
     f.expect(
         low <= len(items) <= maximum or not items,
-        f"write between {low} and {maximum} hypotheses (every candidate that survived, merged "
+        f"write between {low} and {maximum} hypotheses (the strongest candidates, merged "
         f"where two say the same thing); got {len(items)}",
     )
-    clean, contested, used = 0, [], set()
     for i, h in enumerate(items):
         if not isinstance(h, dict):
             continue
@@ -376,21 +325,7 @@ def check_merge(
         if unknown:
             f.error(f"{tag}: from {unknown} are not candidates (allowed: {sorted(candidates)})")
             continue
-        used |= set(sources)
         for problem in _merge_problems(tag, h, sources, candidates):
-            f.soft_error(problem)
-        if any(candidates[x].fatal for x in sources):
-            contested.append(str(h.get("id") or i))
-        else:
-            clean += 1
-    if contested and clean >= minimum:
-        f.soft_error(
-            f"hypotheses {contested} build on candidates whose fatal objection stands, while "
-            f"{clean} are built from cleared ones; leave them out"
-        )
-    if not f.errors:
-        unused = {c.id for c in candidates.values() if not c.fatal and c.id not in used}
-        for problem in _not_used_problems(data, items, unused, maximum, candidates, lead_directed):
             f.soft_error(problem)
     return f
 
@@ -409,97 +344,13 @@ def _valid_chosen_values(value: Any) -> list[dict[str, Any]]:
     ]
 
 
-def _annotate(hypotheses: list[dict[str, Any]], candidates: dict[str, Candidate]) -> None:
-    """Carry what still stands against each hypothesis's sources onto it: fatal objections make
-    it contested, caveats become limitations."""
-    for h in hypotheses:
-        sources = [candidates[x] for x in h["from"]]
-        h["contested"] = [o.summary() for c in sources for o in c.fatal]
-        h["caveats"] = [o.summary() for c in sources for o in c.caveats]
-        limits = h.get("limitations")
-        limits = list(limits) if isinstance(limits, list) else [limits] if limits else []
-        limits += [
-            f"Debate caveat from the {c['from']} perspective: {c['text']}" for c in h["caveats"]
-        ]
-        h["limitations"] = limits
-
-
-def _held_back(hypotheses: list[dict[str, Any]], candidates: dict[str, Candidate]) -> list[dict]:
-    """Candidates with a fatal objection standing that the set does not use."""
-    used = {x for h in hypotheses for x in h["from"]}
-    return [
-        {
-            "candidate": c.id,
-            "role": c.role,
-            "number": c.number,
-            "hypothesis": c.hypothesis,
-            "objections": [o.summary() for o in c.fatal],
-        }
-        for c in candidates.values()
-        if c.fatal and c.id not in used
-    ]
-
-
-def drop_redundant_not_used(data: Any, candidates: dict[str, Candidate]) -> None:
-    """Drop not_used entries for candidates the set uses or a fatal objection holds back: code
-    already records both, so a repair round for them is wasted (live: 9 of 23 rejected merges)."""
-    items = data.get("hypotheses") if isinstance(data, dict) else None
-    raw = data.get("not_used") if isinstance(data, dict) else None
-    if not (isinstance(items, list) and isinstance(raw, list)):
-        return
-    used = {
-        x
-        for h in items
-        if isinstance(h, dict) and isinstance(h.get("from"), list)
-        for x in h["from"]
-        if isinstance(x, str)
-    }
-    accounted = used | {c.id for c in candidates.values() if c.fatal}
-    # A malformed entry (e.g. a list of ids) stays for check_merge to report.
-    data["not_used"] = [
-        e
-        for e in raw
-        if not (
-            isinstance(e, dict)
-            and isinstance(e.get("candidate"), str)
-            and e["candidate"] in accounted
-        )
-    ]
-
-
-def _not_used(data: dict[str, Any], candidates: dict[str, Candidate]) -> list[dict[str, Any]]:
-    """Candidates with no fatal objection standing that the set leaves out, with the reason.
-    An entry the last attempt left invalid (a warning by then) is dropped."""
-    ids = {str(h.get("id")) for h in data["hypotheses"]}
-    out = []
-    for entry in data.get("not_used") or []:
-        if not (
-            isinstance(entry, dict)
-            and entry.get("candidate") in candidates
-            and entry.get("reason") in NOT_USED_REASONS
-            and (entry["reason"] != "duplicate" or str(entry.get("of")) in ids)
-        ):
-            continue
-        c = candidates[entry["candidate"]]
-        out.append(
-            {
-                "candidate": c.id, "role": c.role, "number": c.number, "hypothesis": c.hypothesis,
-                "reason": entry["reason"],
-                "of": str(entry["of"]) if entry["reason"] == "duplicate" else None,
-                "text": _text(entry.get("text")),
-                "caveats": [o.summary() for o in c.caveats],
-            }
-        )  # fmt: skip
-    return out
-
-
 async def _novelty_queries(
     ctx: StageContext, hypotheses: list[dict[str, Any]]
 ) -> tuple[list[str], list[str]]:
     """One keyword query per hypothesis, in the set's order, and the problems met writing them.
 
     The novelty check is advisory: when no valid queries come back the search is skipped and the
-    report says why, rather than the stage failing after the debate.
+    report says why, rather than the stage failing after the set is written.
     """
     ids = {str(h["id"]) for h in hypotheses}
     views = [
@@ -528,7 +379,7 @@ def _novelty_judge(ctx: StageContext, problems: list[str]) -> Judge:
     """The model reads the papers closest to each hypothesis and says whether one tests it.
 
     When no valid judgement comes back the report says so (``problems``) instead of the stage
-    failing after the debate: the novelty check is advisory.
+    failing after the set is written: the novelty check is advisory.
     """
 
     async def judge(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
@@ -561,7 +412,7 @@ def _novelty_judge(ctx: StageContext, problems: list[str]) -> Judge:
 
 
 async def generate(ctx: StageContext) -> list[str]:
-    """Perspectives, debate and the final set: writes ``hypotheses.json`` and ``.md``."""
+    """Perspectives and the final set: writes ``hypotheses.json`` and ``.md``."""
     synthesis = ctx.artifacts.read_json(7, "synthesis.json")
     cards = load_cards(ctx)
     valid_gaps, valid_refs = hypothesis_reference_sets(synthesis, cards)
@@ -595,10 +446,11 @@ async def generate(ctx: StageContext) -> list[str]:
     }
 
     positions = await _generate_perspectives(ctx, variables, warnings)
-    debate: Debate = await run_debate(ctx, positions, variables, valid_refs, warnings)
-    candidates = debate.candidates()
-    if not candidates:
-        raise StageFailure("NO_PERSPECTIVES", "every hypothesis of the debate was withdrawn")
+    candidates = {
+        candidate_id(role, n): Candidate(candidate_id(role, n), role, n, h)
+        for role, hyps in positions.items()
+        for n, h in enumerate(hyps, 1)
+    }
 
     prompt = ctx.prompts.render(
         "hypothesis_gen",
@@ -610,7 +462,6 @@ async def generate(ctx: StageContext) -> list[str]:
         valid_gaps=variables["valid_gaps"],
         synthesis_json=variables["synthesis_json"],
         perspectives="\n\n".join(c.block() for c in candidates.values()),
-        judge_assessment=debate.assessment,
         min_hypotheses=str(settings.min_hypotheses),
         max_hypotheses=str(settings.max_hypotheses),
         **ctx.prompts.with_suggestions(
@@ -620,10 +471,6 @@ async def generate(ctx: StageContext) -> list[str]:
 
     owed = (
         re.findall(r"^- finding (\S+) at ", ctx.feedback, re.MULTILINE) if ctx.review_phase else []
-    )
-
-    lead_directed = bool(owed) or any(
-        c.startswith(LEAD_DIRECTION_PREFIXES) for c in ctx.constraints
     )
 
     prior = _prior_statements(ctx)
@@ -651,7 +498,6 @@ async def generate(ctx: StageContext) -> list[str]:
 
     def validate(data: dict[str, Any]) -> Findings:
         normalise_hypotheses(data)
-        drop_redundant_not_used(data, candidates)
         f = check_hypotheses(data, valid_gaps, valid_refs, valid_tensions, ctx.dataset)
         # An invented number is repaired in the repair rounds; if the last attempt still has one,
         # it passes as a warning and the review raises a blocking finding (no crashed run).
@@ -665,22 +511,14 @@ async def generate(ctx: StageContext) -> list[str]:
                 "them, or declare a number you chose yourself in chosen_values with field, "
                 "value and why"
             )
-        f.extend(
-            check_merge(
-                data,
-                candidates,
-                settings.min_hypotheses,
-                settings.max_hypotheses,
-                lead_directed,
-            )
-        )
+        f.extend(check_merge(data, candidates, settings.min_hypotheses, settings.max_hypotheses))
         if owed:
             f.extend(_check_revision_responses(data, owed, gone))
         if prior:
             f.extend(_check_ids_bound(data, prior, named))
         return f
 
-    await ctx.progress("merge", perspectives=sorted(debate.positions))
+    await ctx.progress("merge", perspectives=sorted(positions))
     data, soft = await request_json(ctx, prompt, label="hypothesis_gen", validate=validate)
     hypotheses = data["hypotheses"]
     for h in hypotheses:
@@ -703,7 +541,6 @@ async def generate(ctx: StageContext) -> list[str]:
             h.pop("merge_note", None)  # only a hypothesis merged from several candidates has one
         if h["prediction"] != EQUIVALENCE:
             h.pop("equivalence_margin", None)
-    _annotate(hypotheses, candidates)
     unsupported = hypothesis_unsupported_numbers(hypotheses, number_source)
     ctx.artifacts.write_json(STAGE, "unsupported_numbers.json", unsupported)
     # Soft problems the last attempt left; the review turns each into a finding.
@@ -713,24 +550,12 @@ async def generate(ctx: StageContext) -> list[str]:
         "schema_version": 1,
         "topic": ctx.topic,
         "hypotheses": hypotheses,
-        # Candidates left out with a fatal objection standing; a reviewer may keep one.
-        "held_back": _held_back(hypotheses, candidates),
-        # Candidates with no fatal objection that the set leaves out, with the reason; a
-        # reviewer may keep one too.
-        "not_used": _not_used(data, candidates),
         # Tensions of the synthesis that no hypothesis of the set settles.
         "open_tensions": sorted(valid_tensions - settled),
         "disagreements": [str(d) for d in data.get("disagreements") or []],
-        "perspectives": sorted(debate.positions),
-        "debate_rounds": ctx.settings.debate_rounds,
+        "perspectives": sorted(positions),
         "generated_at": utc_now(),
     }
-    contested = [h["id"] for h in hypotheses if h["contested"]]
-    if contested:
-        warnings.append(
-            f"hypotheses {', '.join(contested)} are contested: a fatal objection to what they "
-            "are built from still stands"
-        )
     suggestions = ctx.dataset.suggestions if ctx.dataset else {}
     directions = [
         {
@@ -1158,9 +983,7 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         if ctx.artifacts.exists(STAGE, "novelty_report.json")
         else None
     )
-    view = {k: doc.get(k) for k in (
-        "hypotheses", "held_back", "not_used", "open_tensions", "disagreements"
-    )}  # fmt: skip
+    view = {k: doc.get(k) for k in ("hypotheses", "open_tensions", "disagreements")}
     previous_view = (
         {
             "findings": previous[0],
@@ -1235,17 +1058,6 @@ async def review(ctx: StageContext) -> dict[str, Any]:
         result["findings"] += unresolved_findings(
             doc, ctx.artifacts.read_json(STAGE, "unresolved.json")
         )
-    # Hard rule: a hypothesis whose fatal objection still stands is never passed unremarked.
-    blocked = {f["hypothesis_id"] for f in result["findings"] if f["severity"] == "blocking"}
-    for h in doc["hypotheses"]:
-        if h.get("contested") and str(h["id"]) not in blocked:
-            standing = "; ".join(f"{o['from']}: {o['text']}" for o in h["contested"])
-            finding = {
-                "hypothesis_id": str(h["id"]), "field": "statement", "severity": "blocking",
-                "category": "evidence", "kind": "needs_evidence", "issue": standing,
-                "suggestion": None,
-            }  # fmt: skip
-            result["findings"].append(finding)
     result["passed"] = "error" not in result and not any(
         f["severity"] == "blocking" for f in result["findings"]
     )

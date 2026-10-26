@@ -90,30 +90,6 @@ def test_due_later_cannot_demote_evidence_falsifiability_or_novelty_findings() -
     assert not may_wait(finding(kind="needs_evidence"))
 
 
-async def test_the_debate_judge_never_uses_the_review_model(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from logos_hypothesis.science import hypothesis_debate as debate_mod
-
-    seen: dict = {}
-
-    async def fake_request_json(ctx, prompt, *, label, validate=None, llm=None, max_tokens=None):
-        seen["llm"] = llm
-        return {"rankings": [{"role": "a", "score": 7, "reason": "r"}]}, ()
-
-    monkeypatch.setattr(debate_mod, "request_json", fake_request_json)
-    ctx = SimpleNamespace(
-        llm="stage-model", reviewer="review-model",
-        prompts=SimpleNamespace(render=lambda *a, **k: "prompt"),
-    )  # fmt: skip
-    debate = SimpleNamespace(
-        candidates=lambda: {}, positions={}, record={}, assessment=""
-    )  # fmt: skip
-    text = await debate_mod._judge(ctx, debate, [])
-    assert seen["llm"] is None  # None = the stage model (ctx.llm), not ctx.reviewer
-    assert "review" not in text.lower().split(":")[0]
-
-
 CARDS = [
     {
         "card_id": "card-p-1",

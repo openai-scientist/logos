@@ -30,11 +30,9 @@ def apply_decision(
     return gates.review_hypotheses(
         doc,
         ws.art.read_json(7, "synthesis.json"),
-        load_cards(ws.stage_context(Step.ARGUMENT_MAP)),
         dropped=tuple(decision.get("dropped") or ()),
         kept=tuple(decision.get("kept") or ()),
         note=str(decision.get("note") or ""),
-        dataset=ws.job.dataset,
     )
 
 

@@ -287,7 +287,7 @@ def stage_ctx(
         settings=HypothesisSettings(**{"repair_rounds": 1, "concurrency": 2, **settings}),
         llm=model,
         literature=literature,
-        prompts=PromptLoader("ml"),
+        prompts=PromptLoader(),
         artifacts=art,
         call=standalone_call(model),
     )

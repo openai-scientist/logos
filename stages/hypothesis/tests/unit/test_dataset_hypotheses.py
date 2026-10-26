@@ -180,34 +180,14 @@ def test_the_chosen_question_rule_needs_a_brief(tmp_path: Path) -> None:
     assert not any("chosen question" in s for s in result.soft)
 
 
-def _gate(dataset: DatasetContext, candidate: dict) -> tuple[dict, list[str]]:
-    synthesis = {"gaps": [{"id": "G1"}]}
-    cards = [{"card_id": "card-p-1", "paper_id": "p-1"}]
-    doc = {
-        "hypotheses": [
-            named(1, ["satisfaction"], ["remote"]),
-            named(2, ["satisfaction"], ["tenure"], prediction="< 0"),
-        ],
-        "held_back": [{"candidate": "innovator-1", "hypothesis": candidate, "objections": []}],
-    }
-    return review_hypotheses(
-        doc, synthesis, cards, dropped=(), kept=("innovator-1",), note="", dataset=dataset
+def test_a_kept_id_is_reported_because_the_set_holds_no_candidate_outside_it() -> None:
+    first, second = named(1, ["satisfaction"], ["remote"]), named(2, ["satisfaction"], ["tenure"])
+    doc = {"hypotheses": [first, second]}
+    final, problems = review_hypotheses(
+        doc, {"gaps": [{"id": "G1"}]}, dropped=(), kept=("innovator-1",), note=""
     )
-
-
-def test_a_kept_candidate_without_variables_is_not_refused(dataset: DatasetContext) -> None:
-    final, problems = _gate(dataset, hypothesis(3, prediction="≠ 0"))
-    assert not problems
-    assert [h["id"] for h in final["hypotheses"]] == ["H1", "H2", "H3"]
-
-
-def test_a_kept_candidate_with_broken_variables_is_refused(dataset: DatasetContext) -> None:
-    broken = hypothesis(
-        3, prediction="≠ 0", variables={"outcome": ["nope"], "exposure": ["remote"]}
-    )
-    final, problems = _gate(dataset, broken)
-    assert any("innovator-1 cannot join" in p and "not variables" in p for p in problems)
-    assert len(final["hypotheses"]) == 2
+    assert any("innovator-1" in p for p in problems)
+    assert [h["id"] for h in final["hypotheses"]] == ["H1", "H2"]
 
 
 def test_screen_scope_names_constructs_not_columns(dataset: DatasetContext) -> None:

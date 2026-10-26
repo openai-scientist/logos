@@ -66,7 +66,7 @@ async def test_a_dataset_run_publishes_hypotheses_that_name_card_variables(make)
     assert "remote — Works remotely" in gen.user and "respondent_id" not in gen.user
     assert '"variables": {"outcome"' in gen.user
     # every prompt that writes a hypothesis, and the reviewer, sees the variables too
-    for key in ("perspective", "debate_answer"):
+    for key in ("perspective",):
         written = [c for c in llm.calls if c.key == key]
         assert written, key
         assert all("remote — Works remotely" in c.user for c in written), key

@@ -23,12 +23,9 @@ class HypothesisSettings(BaseModel):
     novelty_check: bool = True
     #: Most papers kept for reading (best scores first); 0 keeps every paper that clears both bars.
     max_shortlist: int = Field(20, ge=0)
-    #: Size of the final hypothesis set: every hypothesis that survives the debate, within these.
+    #: Size of the final hypothesis set.
     min_hypotheses: int = Field(3, ge=2)
     max_hypotheses: int = Field(6, ge=2)
-    #: Each perspective answers the others this many times, then a judge ranks them.
-    debate_rounds: int = Field(1, ge=0)
-    prompt_domain: Literal["ml", "hep", "biology", "se"] = "ml"
     #: Dataset runs: most characters of the variable list shown to the model.
     dataset_block_chars: int = Field(24_000, ge=2_000)
 

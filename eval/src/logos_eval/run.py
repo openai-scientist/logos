@@ -45,7 +45,6 @@ from logos_eval.stats import mean_ci
 
 EVAL_DIR = Path(__file__).resolve().parents[2]
 STEPS = ("search", "screen", "verify")
-PROMPT_DOMAIN = {"ml": "ml", "se": "se"}
 DOMAINS = {"ml": ["machine learning"], "se": ["software engineering"]}
 STOP_PHASES = frozenset({"published", "failed", "cancelled", "paused"})
 NOVELTY_QUERY_WORDS = 6
@@ -81,7 +80,6 @@ BENCH_OWNED = frozenset(
         "literature_cache",
         "literature_sources",
         "literature_cache_dir",
-        "prompt_domain",
         "stage_max_tokens",
     }
 )
@@ -155,7 +153,6 @@ def _case_settings(
         "literature_cache": False,
         "literature_sources": list(sources),
         "literature_cache_dir": str(cache_dir),
-        "prompt_domain": PROMPT_DOMAIN[case.area],
         "stage_max_tokens": token_cap,
     }
 
@@ -285,7 +282,7 @@ def _probe_context(
         settings=settings,
         llm=llm,
         literature=literature,
-        prompts=PromptLoader(PROMPT_DOMAIN[case.area]),
+        prompts=PromptLoader(),
         artifacts=None,  # type: ignore[arg-type] # the probe never reads artifacts
         agent=agent,
     )

@@ -352,7 +352,7 @@ Turns the research case into evidence-linked, falsifiable hypotheses from real l
 | `screen` | scores and shortlists papers; unscored papers are excluded with a reason |
 | `extract` | evidence cards from abstracts (`evidence_scope: "abstract"`) |
 | `synthesize` | research gaps |
-| `hypothesize` | generation and debate |
+| `hypothesize` | three perspectives propose candidates; one merge builds the set from them |
 | `critique` | independent review; revises while blocking findings remain (bounded) |
 | `verify` | novelty (a heuristic, labelled as such) and the argument map |
 | `lock` | applies the researcher's decision and publishes |

@@ -16,7 +16,7 @@ from logos_hypothesis.literature.models import LiteraturePort, Paper, SearchRepo
 from logos_hypothesis.literature.providers.http import ProviderError
 from logos_hypothesis.literature.search import build_literature
 from logos_hypothesis.pipeline.models import CaseContext, Sleep
-from logos_hypothesis.prompts.loader import PromptLoader, run_domain
+from logos_hypothesis.prompts.loader import PromptLoader
 from logos_hypothesis.settings import HypothesisSettings
 
 MAX_DOMAINS = 6
@@ -155,8 +155,7 @@ def read_job(ctx: RunContext) -> Job:
         for f in ctx.request.inputs.feedback
         if f.note and f.note.strip()
     ]
-    roles = run_domain([*domains, ctx.profile.domain or ""], ctx.settings.prompt_domain)
-    prompts = PromptLoader(ctx.settings.prompt_domain, roles)
+    prompts = PromptLoader()
     charter = case.charter
     case_context = CaseContext(
         intent_kind=case.intent.kind.value,
