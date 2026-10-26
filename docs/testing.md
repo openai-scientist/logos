@@ -14,9 +14,13 @@ CI run test the same thing. Its map is `scripts/lanes.toml`.
 | critical | every test of every project | before a merge; CI on `main`, the merge queue, tags, nightly | `task test:critical` |
 
 light and impact read your uncommitted work: staged, unstaged and untracked files. Extra pytest
-arguments go after `--`, for example `task test:impact -- -k invite`. Set `N=4` for more xdist
-workers (default 2). A run of three test files or fewer uses one process, because starting
+arguments go after `--`, for example `task test:impact -- -k invite`. Set `N` for more or fewer xdist
+workers (default 4). A run of three test files or fewer uses one process, because starting
 workers costs more than it saves.
+
+While you implement, run light after each edit and impact once before a commit. CI runs the
+feature tier on a pull request with one job per project and management in four shards (about 4
+minutes; 20 or more on one machine), so a draft pull request is the cheaper place to run it.
 
 Two commands explain and check the selection:
 

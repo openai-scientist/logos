@@ -2,8 +2,8 @@ version: '3'
 
 # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
 vars:
-  # Test workers, the same default as scripts/lanes.py; each management worker holds up to 1GB.
-  N: '{{.N | default 2}}'
+  # Test workers, the same default as scripts/lanes.py; four management workers peak at about 2.5GB.
+  N: '{{.N | default 4}}'
   PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval logos-tables logos-runner logos-execution logos-discovery
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
@@ -57,7 +57,7 @@ tasks:
       - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not live and not bench" {{.CLI_ARGS}}
 
   # Test tiers of the whole workspace, picked from what changed by the import graph
-  # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 2.
+  # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 4.
   test:light:
     desc: "Tests that import what you changed, uncommitted work (seconds; every edit)"
     cmds:

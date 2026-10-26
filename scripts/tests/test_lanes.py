@@ -382,7 +382,7 @@ def test_tier_markers_and_workers_reach_pytest(ws, pytest_calls):
     assert core[core.index("-m") + 1] == "not live and not bench"  # all of core, no bench
     assert core[-1] == "not live and not bench"
     # a handful of files runs in one process; a whole project on workers
-    assert "no:xdist" in light and core[core.index("-n") + 1] == "2" and "-n" in web
+    assert "no:xdist" in light and core[core.index("-n") + 1] == "4" and "-n" in web
 
 
 def test_a_docs_only_plan_does_not_start_pytest(ws, pytest_calls, capsys):
