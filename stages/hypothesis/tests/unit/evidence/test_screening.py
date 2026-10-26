@@ -275,7 +275,7 @@ async def test_kappa_is_written_over_all_pairs_so_far():
     assert len(ws.get("screening")) == 3
 
 
-async def test_after_an_amendment_every_record_is_screened_again_and_replaces_the_old_one():
+async def test_after_an_amendment_of_the_criteria_every_record_is_screened_again():
     ctx = Ctx(
         [
             answer(("r1", False, 0.05, "wrong_population"), ("r2", False, 0.05, "wrong_design")),
@@ -284,11 +284,11 @@ async def test_after_an_amendment_every_record_is_screened_again_and_replaces_th
     )
     ws = workspace(ctx, [record("r1"), record("r2")])
     await run(ctx, ws)
-    amended = {**protocol(), "version": 2}
+    amended = {**protocol(), "version": 2, "inclusion": ["empirical study of any workforce"]}
     ws.put("protocol", {**amended, "locked": False}, Actor.agent)
     assert "lock it and screen again" in check_screening(ws).reason
     ws.put("protocol", amended, Actor.agent)
-    assert "screened against an older protocol version" in check_screening(ws).reason
+    assert "screened against older eligibility criteria" in check_screening(ws).reason
     await run(ctx, ws)
     stored = ws.get("screening")
     assert [(s["record_id"], s["protocol_version"], s["include"]) for s in stored] == [
@@ -447,3 +447,23 @@ def test_the_check_is_red_when_kappa_is_empty_but_two_records_have_two_decisions
     result = checked([record("r1"), record("r2")], screenings, None)
     assert not result.ok and "kappa" in result.reason
     assert checked([record("r1"), record("r2")], screenings, 0.0).ok
+
+
+async def test_new_search_strings_keep_the_screening_and_only_new_records_are_screened():
+    ctx = Ctx(
+        [
+            answer(("r1", True, 0.95, None)),
+            answer(("r2", False, 0.05, "wrong_design")),
+        ]
+    )
+    ws = workspace(ctx, [record("r1")])
+    await run(ctx, ws)
+    amended = {**protocol(), "version": 2, "search_strings": ["remote work salary"]}
+    ws.put("protocol", amended, Actor.agent)
+    assert check_screening(ws).ok
+    ws.put("records", [record("r1"), record("r2")], Actor.code)
+    got = await run(ctx, ws)
+    assert got["screened"] == 1 and ctx.llms["stage"].calls == 2
+    stored = ws.get("screening")
+    assert [(s["record_id"], s["protocol_version"]) for s in stored] == [("r1", 1), ("r2", 2)]
+    assert check_screening(ws).ok

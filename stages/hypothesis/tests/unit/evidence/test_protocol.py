@@ -116,5 +116,5 @@ def test_an_edit_after_screening_is_an_amendment_that_keeps_every_version() -> N
     run.call("write_protocol", **_args())
     run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
     result = run.call("write_protocol", **_args(year_min=2020))
-    assert result["version"] == 2 and "screen the records again" in result["note"]
+    assert result["version"] == 2 and "screens every record again" in result["note"]
     assert [p["version"] for p in run.ws.versions("protocol")] == [1, 2]

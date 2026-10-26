@@ -1,8 +1,9 @@
 """The review protocol: the question, the criteria and the search strings.
 
 Each edit is a new version. Locking is the acceptance of the protocol; search and screening read
-only a locked version. An edit after screening is an amendment: the records are screened again
-against the new version, and every version stays in the record."""
+only a locked version. An edit after screening is an amendment, and every version stays in the
+record. The records are screened again only when the amendment changes the eligibility criteria;
+new sources or search strings keep the screening done so far."""
 
 from __future__ import annotations
 
@@ -85,7 +86,10 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)
     result: dict[str, Any] = {"ok": True, "version": version, "locked": False}
     if ws.get("screening"):
-        result["note"] = "an amendment: lock it, then screen the records again against it"
+        result["note"] = (
+            "an amendment: lock it, then screen the new records; a change of the eligibility "
+            "criteria screens every record again"
+        )
     return result
 
 
@@ -112,8 +116,9 @@ def protocol_tools() -> list[HarnessTool]:
         "write_protocol",
         "Write the review protocol as a new version: question, PECO, exposure and outcome "
         "concepts (with dataset columns when a dataset is given), inclusion and exclusion "
-        "criteria, sources and search strings. After screening it is an amendment: the records are "
-        "screened again against the new version once it is locked.",
+        "criteria, sources and search strings. After screening it is an amendment: once it is "
+        "locked, new search strings or sources keep the screening done so far, and a change of "
+        "the eligibility criteria screens every record again.",
         WriteProtocolArgs,
         _write_protocol,
         mutates=True,

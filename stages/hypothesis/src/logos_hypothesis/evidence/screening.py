@@ -188,6 +188,26 @@ def _shown(decision: ScreeningDecision) -> dict[str, Any]:
     }
 
 
+# An amendment of these fields alone changes where the review searches, not what is eligible.
+_SEARCH_FIELDS = {"version", "locked", "sources", "search_strings"}
+
+
+def _criteria(protocol: Protocol) -> dict[str, Any]:
+    return protocol.model_dump(mode="json", exclude=_SEARCH_FIELDS)
+
+
+def valid_versions(ws: Workspace, protocol: Protocol) -> set[int]:
+    """The protocol versions a screening may come from: those with the eligibility criteria of
+    ``protocol``. A record screened against one of them is not screened again."""
+    criteria = _criteria(protocol)
+    same = {
+        p.version
+        for p in (Protocol.model_validate(raw) for raw in ws.versions("protocol"))
+        if _criteria(p) == criteria
+    }
+    return same | {protocol.version}
+
+
 def _kappa_of(screenings: list[Screening]) -> float | None:
     pairs = []
     for s in screenings:
@@ -208,8 +228,9 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
         return {"error": "The protocol is not locked. Lock it before screening."}
     records = [Record.model_validate(r) for r in ws.get("records") or []]
     screened = [Screening.model_validate(s) for s in ws.get("screening") or []]
-    # A record screened against an older protocol version is screened again.
-    done = {s.record_id for s in screened if s.protocol_version == protocol.version}
+    # A record screened against a version with other eligibility criteria is screened again.
+    valid = valid_versions(ws, protocol)
+    done = {s.record_id for s in screened if s.protocol_version in valid}
     known = {r.record_id for r in records}
 
     if args.record_ids:
@@ -326,7 +347,7 @@ def screening_tools() -> list[HarnessTool]:
         "screen",
         "Screen records against the locked protocol's eligibility criteria. record_ids lists "
         "the records to screen; empty means every record not yet screened against the current "
-        "protocol version (after an amendment, all of them).",
+        "protocol's eligibility criteria (after an amendment of the criteria, all of them).",
         ScreenArgs,
         _screen,
     )
@@ -345,11 +366,12 @@ def check_screening(ws: Workspace) -> CheckResult:
         protocol = Protocol.model_validate(raw)
         if not protocol.locked:
             return CheckResult(False, "the protocol was amended; lock it and screen again")
-        old = [s.record_id for s in screenings if s.protocol_version != protocol.version]
+        valid = valid_versions(ws, protocol)
+        old = [s.record_id for s in screenings if s.protocol_version not in valid]
         if old:
             return CheckResult(
                 False,
-                f"{len(old)} records were screened against an older protocol version; screen "
+                f"{len(old)} records were screened against older eligibility criteria; screen "
                 f"them again against version {protocol.version}",
             )
     unreasoned = [s.record_id for s in screenings if not s.include and s.reason is None]

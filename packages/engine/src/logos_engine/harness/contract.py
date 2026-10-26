@@ -1,5 +1,6 @@
 """Contract items: the checks a stage output must pass, and the versioned workspace they read."""
 
+import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -46,7 +47,9 @@ class Workspace:
         if actor is Actor.user and name not in self._user_puts:
             self._user_puts.append(name)
         self._save()
-        self._ctx.write(f"{name}.v{version}.json", value)
+        # A number, a bool or None is saved as its JSON text; the store writes a str as is.
+        saved = value if isinstance(value, dict | list) else json.dumps(value)
+        self._ctx.write(f"{name}.v{version}.json", saved)
         return version
 
     def history(self, name: str) -> list[int]:

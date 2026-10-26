@@ -1,3 +1,5 @@
+import json
+
 from logos_engine.harness import (
     Actor,
     CheckResult,
@@ -8,6 +10,7 @@ from logos_engine.harness import (
     no_unreferenced_digits,
     references_resolve,
 )
+from logos_engine.store import encode
 
 
 def _boom(ws):
@@ -72,3 +75,9 @@ def test_workspace_versions_are_append_only(ws, ctx):
     assert ctx.writes["protocol.v1.json"] == {"a": 1}
     assert ctx.writes["protocol.v2.json"] == {"a": 2}
     assert ws.get("missing") is None and ws.history("missing") == []
+
+
+def test_a_number_none_or_text_is_saved_as_json_the_store_can_write(ws, ctx):
+    for name, value in (("kappa", 0.4), ("empty", None), ("flag", True), ("label", "x")):
+        ws.put(name, value, Actor.agent)
+        assert json.loads(encode(ctx.writes[f"{name}.v1.json"])) == value

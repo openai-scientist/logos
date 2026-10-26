@@ -81,8 +81,10 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
   and comparable ones (for example other occupations or a general workforce when the target is
   one profession); how well each study's population matches is judged in the appraisal and shown
   as a gap of the evidence map, so do not exclude for population what can inform the question.
-  An edit after screening is an amendment: lock it and screen the records again; every version
-  stays in the record. Amend when screening keeps nothing.
+  An edit after screening is an amendment; every version stays in the record. Lock it, then
+  screen: new search strings or sources keep the screening done so far, and a change of the
+  eligibility criteria screens every record again. Amend when screening keeps nothing, and add
+  search strings when the stopping rule asks for another round.
 - Search: run_search takes only search strings of the protocol. The PRISMA counts come from code.
   After each round, screen the new records. Run another round while the last round added as many
   eligible papers as saturation_k (an object "limits") or more; stop when it added fewer.
