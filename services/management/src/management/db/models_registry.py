@@ -9,3 +9,4 @@ import management.monitoring.models  # noqa: F401
 import management.projects.models  # noqa: F401
 import management.research.jobs.models  # noqa: F401
 import management.research.models  # noqa: F401
+import management.runners.models  # noqa: F401

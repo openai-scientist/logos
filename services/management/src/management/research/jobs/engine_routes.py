@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
+from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.research.case import load
 from management.research.jobs import service
@@ -118,15 +119,24 @@ async def submit(
                 "The job names a dataset version that is not the run's. "
                 "Use the run's dataset version.",
             )
-        sealed = await _execute_request(db, request, run, body)
+        sealed = (
+            body
+            if body.kind in ("profile", "count")
+            else await _execute_request(db, request, run, body)
+        )
+    # The level of disclosure comes from the dataset version, never from the engine's body.
+    version = await db.get(DatasetVersion, UUID(sealed.dataset_version_id))
+    sealed = sealed.model_copy(update={"disclosure": version.disclosure})
     job = service.add_job(db, stage_run_id=stage.id, engine_key=engine_key, request=sealed)
     await db.flush()
     return {"job_id": str(job.id)}
 
 
 @router.get("/{job_id}")
-async def poll(engine_key: str, stage_run_id: UUID, job_id: UUID, db=Depends(get_db)) -> JobState:
+async def poll(
+    engine_key: str, stage_run_id: UUID, job_id: UUID, request: Request, db=Depends(get_db)
+) -> JobState:
     job = await service.get_job(db, job_id)
     if job.stage_run_id != stage_run_id or job.engine_key != engine_key:
         raise APIError(404, "JOB_NOT_FOUND", "Job was not found")
-    return service.job_state(job)
+    return await service.job_state(db, job, request.app.state.settings.runner_offline_after_seconds)

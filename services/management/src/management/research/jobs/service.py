@@ -6,7 +6,10 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.models import DatasetVersion
 from management.research.jobs.models import RunnerJob
+from management.runners.models import Runner
+from management.runners.service import is_online
 
 
 async def get_job(db: AsyncSession, job_id: UUID, *, lock: bool = False) -> RunnerJob:
@@ -15,6 +18,20 @@ async def get_job(db: AsyncSession, job_id: UUID, *, lock: bool = False) -> Runn
         query = query.with_for_update().execution_options(populate_existing=True)
     job = await db.scalar(query)
     if job is None:
+        raise APIError(404, "JOB_NOT_FOUND", "Job was not found")
+    return job
+
+
+async def get_job_of_runner(
+    db: AsyncSession, job_id: UUID, runner_id: UUID | None, *, lock: bool = False
+) -> RunnerJob:
+    """The job, for the caller it belongs to: the local runner that holds the dataset file, or
+    (`runner_id` None) the cloud worker for a Platform-stored file. Any other caller gets 404."""
+    job = await get_job(db, job_id, lock=lock)
+    owner = await db.scalar(
+        select(DatasetVersion.runner_id).where(DatasetVersion.id == job.dataset_version_id)
+    )
+    if owner != runner_id:
         raise APIError(404, "JOB_NOT_FOUND", "Job was not found")
     return job
 
@@ -44,23 +61,34 @@ def _stale(job: RunnerJob, now: datetime, margin_seconds: int) -> bool:
     return claimed + timedelta(seconds=limit + margin_seconds) < now
 
 
-async def claim_next(db: AsyncSession, margin_seconds: int, max_claims: int) -> RunnerJob | None:
-    """The oldest job that is queued, or running past its time limit plus the margin; it becomes
-    running. A stale job that was already claimed `max_claims` times is finished as failed."""
+async def claim_next(
+    db: AsyncSession, margin_seconds: int, max_claims: int, runner_id: UUID | None = None
+) -> RunnerJob | None:
+    """The oldest job of the caller that is queued, or running past its time limit plus the
+    margin; it becomes running. The caller is a local runner, which gets the jobs of its own
+    datasets, or (`runner_id` None) the cloud worker, which gets those of Platform-stored files.
+    A stale job that was already claimed `max_claims` times is finished as failed."""
     now = datetime.now(UTC)
+    mine = (
+        DatasetVersion.storage == "platform"
+        if runner_id is None
+        else DatasetVersion.runner_id == runner_id
+    )
     candidates = await db.scalars(
         select(RunnerJob)
+        .join(DatasetVersion, DatasetVersion.id == RunnerJob.dataset_version_id)
         .where(
+            mine,
             or_(
                 RunnerJob.state == "queued",
                 and_(
                     RunnerJob.state == "running",
                     RunnerJob.claimed_at < now - timedelta(seconds=margin_seconds),
                 ),
-            )
+            ),
         )
         .order_by(RunnerJob.created_at)
-        .with_for_update(skip_locked=True)
+        .with_for_update(skip_locked=True, of=RunnerJob)
     )
     for job in candidates:
         if job.state == "running":
@@ -92,9 +120,21 @@ def finish(job: RunnerJob, result: JobResult) -> None:
     job.state = "finished"
 
 
-def job_state(job: RunnerJob) -> JobState:
+async def job_state(db: AsyncSession, job: RunnerJob, offline_after_seconds: int) -> JobState:
+    """A queued job of a local dataset says `runner_offline` while its runner is revoked or has
+    not called the Platform for `offline_after_seconds`."""
+    waiting = None
+    if job.state == "queued":
+        runner_id = await db.scalar(
+            select(DatasetVersion.runner_id).where(DatasetVersion.id == job.dataset_version_id)
+        )
+        if runner_id is not None:
+            runner = await db.get(Runner, runner_id)
+            if runner is None or not is_online(runner, offline_after_seconds):
+                waiting = "runner_offline"
     return JobState(
         job_id=str(job.id),
         state=job.state,
         result=JobResult.model_validate(job.result) if job.result is not None else None,
+        waiting=waiting,
     )

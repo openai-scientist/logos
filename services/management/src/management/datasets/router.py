@@ -32,6 +32,7 @@ from management.datasets.dataset_ingest import (
     UploadOutcome,
     append_version,
     create_dataset_with_version,
+    dataset_is_local,
     media_type_for,
     name_exists,
     name_taken,
@@ -402,7 +403,7 @@ async def delete_dataset(
             f"{dataset.name} is used by {runs} research run{'s' if runs != 1 else ''} "
             "and can't be deleted",
         )
-    storage_keys = [version.storage_key for version in versions]
+    storage_keys = [version.storage_key for version in versions if version.storage_key]
     for version in versions:
         await db.delete(version)
     await db.flush()
@@ -578,6 +579,8 @@ async def download_dataset_version(
 ) -> StreamingResponse:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.storage == "local":
+        raise dataset_is_local()
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     # End the transaction now so a slow download does not hold a database connection.
@@ -636,6 +639,8 @@ async def preview_dataset_version(
 ) -> ApiResponse[DatasetPreview]:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.storage == "local":
+        raise dataset_is_local()
     data = await effective_section(db, project_id, "data")
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")

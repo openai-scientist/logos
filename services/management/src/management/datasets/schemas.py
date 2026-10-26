@@ -31,6 +31,19 @@ class DatasetVersionItem(BaseModel):
             "`citation`, `file_url` and `imported_at`. Null for an upload."
         )
     )
+    storage: Literal["platform", "local"] = Field(
+        description=(
+            "`local`: the file stays on a runner's machine and the Platform has no copy; "
+            "it cannot be downloaded or previewed (409 DATASET_IS_LOCAL)."
+        )
+    )
+    disclosure: Literal["standard", "strict"] = Field(
+        description=(
+            "How much of a local file's summary may leave the runner. "
+            "`standard` for a Platform file."
+        )
+    )
+    runner_id: str | None = Field(description="The runner that holds a local file; else null.")
     created_by_user_id: str
     created_at: datetime
 

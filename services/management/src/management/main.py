@@ -86,6 +86,7 @@ from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
 from management.research.router.system import router as system_router
 from management.research.run_event_stream import RunEventHub
+from management.runners.router import router as runners_router
 
 logger = logging.getLogger("management.http")
 
@@ -109,6 +110,7 @@ v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
+v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)
 v1_router.include_router(run_artifacts_router)

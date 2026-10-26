@@ -99,6 +99,8 @@ from management.research.stage_runs import (
     recompute_run_tokens,
     sync_run_status,
 )
+from management.runners.models import Runner
+from management.runners.service import is_online
 
 logger = logging.getLogger(__name__)
 
@@ -242,8 +244,12 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             "source_type": version.source_type,
             "name": dataset.name,
             "description": dataset.description,
+            "storage": version.storage,
+            "disclosure": version.disclosure,
         },
     }
+    if version.storage == "local":
+        return Inputs(params=params)  # the file stays on the runner's machine
     return Inputs(
         params=params, artifacts=[dataset_ref(app_state, engine_key, version, primary=True)]
     )
@@ -879,7 +885,7 @@ async def accept_stage(
                 dataset_version_id=str(version.id),
                 snapshot_sha256=version.sha256,
                 card_sha256=card.sha256,
-                storage="platform",
+                storage=version.storage,
             ),
         )
     await write_seal(db, app_state, run, stage_run, artifact)
@@ -1023,7 +1029,8 @@ async def _extra_input_refs(
         and parse_schema_id(PLATFORM_DATASET) in accepted
     ):
         version = await db.get(DatasetVersion, run.dataset_version_id)
-        refs.append(dataset_ref(app_state, next_config.engine, version, primary=False))
+        if version.storage == "platform":
+            refs.append(dataset_ref(app_state, next_config.engine, version, primary=False))
     return refs
 
 
@@ -1876,6 +1883,18 @@ async def _sweep_candidates(app_state):
     return quiet + others[:LOST_RUN_CHECKS_PER_SWEEP]
 
 
+async def _dataset_runner_online(app_state, run_id) -> bool:
+    """True when the run's dataset is local and its runner called the Platform recently."""
+    async with app_state.session_factory() as db:
+        runner = await db.scalar(
+            select(Runner)
+            .join(DatasetVersion, DatasetVersion.runner_id == Runner.id)
+            .join(ResearchRun, ResearchRun.dataset_version_id == DatasetVersion.id)
+            .where(ResearchRun.id == run_id)
+        )
+    return runner is not None and is_online(runner, app_state.settings.runner_offline_after_seconds)
+
+
 async def detect_lost_engine_runs(app_state) -> None:
     """Sweep watchdog: ask the engine about each running stage run.
 
@@ -1883,6 +1902,8 @@ async def detect_lost_engine_runs(app_state) -> None:
     - The engine is ahead of the Platform (events the callbacks never delivered): replay them.
       An engine run that ended without its terminal event fails or completes the stage.
     - An interrupted engine run that the replay shows: resume it.
+    - An engine run paused because its local runner is offline: resume it once that runner
+      called the Platform again.
     - Nothing new for `STALL_AFTER` while the engine works: record `stage.stalled` once.
 
     An engine that cannot be reached is skipped: it is asked again on a later sweep.
@@ -1919,6 +1940,12 @@ async def detect_lost_engine_runs(app_state) -> None:
                 resume
                 and state.phase == Phase.paused
                 and state.pause_reason == PauseReason.interrupted
+            ):
+                await engine_action_safely(app_state, stage_id, "resume")
+            elif (
+                state.phase == Phase.paused
+                and state.pause_reason == PauseReason.runner_offline
+                and await _dataset_runner_online(app_state, run_id)
             ):
                 await engine_action_safely(app_state, stage_id, "resume")
             elif state.phase not in TERMINAL_PHASES and state.phase != Phase.paused:

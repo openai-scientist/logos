@@ -35,6 +35,7 @@ from management.research.models import (
     StageDecision,
     StageRun,
 )
+from management.runners.models import Runner
 
 
 async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
@@ -80,6 +81,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(ResearchContext).where(ResearchContext.project_id == project_id),
         delete(DatasetVersion).where(DatasetVersion.dataset_id.in_(datasets)),
         delete(Dataset).where(Dataset.project_id == project_id),
+        delete(Runner).where(Runner.project_id == project_id),
         delete(DataConnection).where(DataConnection.project_id == project_id),
         delete(GoogleConnectionGrant).where(GoogleConnectionGrant.project_id == project_id),
         delete(IntegrationDelivery).where(IntegrationDelivery.integration_id.in_(integrations)),
