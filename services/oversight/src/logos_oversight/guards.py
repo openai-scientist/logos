@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from logos_contract import (
+    Claim,
     ConsideredOption,
     ConsultationRequest,
     DirectiveApplied,
@@ -60,6 +61,7 @@ class Draft:
     handoff: list[str] = field(default_factory=list)
     notebook: list[NoteDraft] = field(default_factory=list)
     directives_applied: list[DirectiveApplied] = field(default_factory=list)
+    claims: list[Claim] = field(default_factory=list)
     brief: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -192,8 +194,10 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
     if escalate is None:
         _check_directives(req, directives_applied)
     await _check_subset(req, ws, action, options)
+    claims: list[Claim] = []
     if req.kind == "close":
         _check_close(req, data["note"] or "")
+        claims = await _check_claims(decision_raw.get("claims"), ws)
 
     return Draft(
         decision=decision,
@@ -207,6 +211,7 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
         handoff=handoff,
         notebook=_models(raw.get("notebook"), NoteDraft, MAX_NOTES),
         directives_applied=directives_applied,
+        claims=claims,
         brief=str(raw.get("brief") or "").strip()[:1500],
         raw=raw,
     )
@@ -402,6 +407,75 @@ def _check_close(req: ConsultationRequest, note: str) -> None:
             f"the report must list every amendment to the case by version with its reason; "
             f"missing versions {missing}. Write each as `version N: <what changed and why>`"
         )
+
+
+def _squash(text: str) -> str:
+    """Whitespace collapsed and lower-cased, so a quote matches across line breaks and case."""
+    return " ".join(text.lower().split())
+
+
+async def _check_claims(raw: Any, ws: Workspace) -> list[Claim]:
+    """Claims guard: every source of a claim names a stored record or card, a quote is the
+    abstract's own words, and every primary result of the latest records is claimed.
+    Grade and status are set by code later, so the model's values are ignored."""
+    if isinstance(raw, str):  # models sometimes pass the nested list as JSON text
+        with contextlib.suppress(ValueError):
+            raw = json.loads(raw)
+    if raw in (None, ""):
+        raw = []
+    if not isinstance(raw, list):
+        raise GuardError("`claims` must be a list of claim objects")
+    docs = await ws.all_evidence_records()
+    known = {
+        str(r["record_id"])
+        for doc in docs
+        for r in doc.get("records") or []
+        if isinstance(r, dict) and r.get("record_id")
+    }
+    cards = await ws.cards() if any(isinstance(c, dict) and c.get("sources") for c in raw) else {}
+    claims: list[Claim] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise GuardError("each claim must be an object with claim_id, text, kind and sources")
+        try:
+            claim = Claim.model_validate({**item, "grade": None, "status": "unsourced"})
+        except ValidationError as exc:
+            error = exc.errors()[0]
+            where = ".".join(str(p) for p in error["loc"])
+            raise GuardError(
+                f"claim {item.get('claim_id')!r} is invalid at {where}: {error['msg']}"
+            ) from None
+        if claim.claim_id in {c.claim_id for c in claims}:
+            raise GuardError(f"claim ids must be unique; {claim.claim_id} is used twice")
+        for source in claim.sources:
+            if source.kind == "result" and source.id not in known:
+                raise GuardError(f"claim {claim.claim_id} cites an unknown record {source.id}")
+            if source.kind == "ref":
+                card = cards.get(source.id)
+                if card is None:
+                    raise GuardError(f"claim {claim.claim_id} cites an unknown card {source.id}")
+                quote = _squash(source.quote or "")
+                if not quote or quote not in _squash(str(card.get("abstract") or "")):
+                    raise GuardError(
+                        f"claim {claim.claim_id}: the quote is not in the abstract of {source.id}"
+                    )
+        kinds = {s.kind for s in claim.sources}
+        if claim.kind == "empirical" and "result" not in kinds:
+            raise GuardError(f"empirical claim {claim.claim_id} must cite a result:<record_id>")
+        if claim.kind == "literature" and "ref" not in kinds:
+            raise GuardError(f"literature claim {claim.claim_id} must cite a ref:<card_id>")
+        claims.append(claim)
+    cited = {s.id for c in claims for s in c.sources if s.kind == "result"}
+    primary = [
+        str(r["record_id"])
+        for r in (docs[-1].get("records") or [] if docs else [])
+        if isinstance(r, dict) and r.get("role") == "primary" and r.get("record_id")
+    ]
+    if missing := [i for i in primary if i not in cited]:
+        raise GuardError(
+            f"the report must make a claim about every primary result; missing {missing}"
+        )
+    return claims
 
 
 async def selectable(ws: Workspace, stage_key: str | None) -> list[str]:
