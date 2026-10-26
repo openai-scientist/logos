@@ -463,9 +463,10 @@ async def test_a_missing_dataset_pipeline_is_refused(tmp_path):
     async with open_harness(
         tmp_path,
         engines=ENGINES,
-        pipelines={"default": PIPELINES["default"]},
+        pipelines=PIPELINES,
         default_pipeline="default",
     ) as harness:
+        harness.app.state.settings.dataset_pipeline = "missing"
         async with harness.client() as client:
             session = await login(harness, client, uid="owner", email="owner@example.com")
             project = await create_project(client, session)

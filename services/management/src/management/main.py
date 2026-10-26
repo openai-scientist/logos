@@ -68,6 +68,7 @@ from management.projects.router.projects import router as projects_router
 from management.projects.router.settings import router as project_settings_router
 from management.projects.router.spending import router as project_spending_router
 from management.research.engines.registry import build_engine_registry
+from management.research.features import config_features
 from management.research.jobs.dataset_import import router as dataset_import_router
 from management.research.jobs.engine_routes import router as engine_jobs_router
 from management.research.jobs.runner_routes import router as runner_jobs_router
@@ -82,6 +83,7 @@ from management.research.router.run_case import router as run_case_router
 from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
+from management.research.router.system import router as system_router
 from management.research.run_event_stream import RunEventHub
 
 logger = logging.getLogger("management.http")
@@ -124,6 +126,7 @@ v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
+v1_router.include_router(system_router)
 
 
 AUTH_EVENT_BY_CODE = {
@@ -190,6 +193,15 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        for feature in config_features(settings):
+            if feature.state != "on":
+                logger.warning(
+                    "feature %s is %s: %s Fix: %s",
+                    feature.key,
+                    feature.state,
+                    feature.reason,
+                    feature.fix,
+                )
         await ensure_default_admin(app_session_factory, settings)
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
