@@ -21,7 +21,7 @@ from .contract import (
     references_resolve,
 )
 from .loop import HarnessTool, current_workspace, work
-from .permissions import effective_level, policy_for
+from .permissions import effective_level, floor_note, policy_for
 from .review import HarnessFinding, Reviewer, ReviewOutcome, Verification, review_loop
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
 
@@ -47,6 +47,7 @@ __all__ = [
     "Workspace",
     "current_workspace",
     "effective_level",
+    "floor_note",
     "evaluate",
     "no_unreferenced_digits",
     "policy_for",

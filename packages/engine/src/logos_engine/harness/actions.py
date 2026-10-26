@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from ..context import Answer, AskOption, RunContext
 from .contract import Actor, Workspace
-from .permissions import effective_level
+from .permissions import effective_level, floor_note
 
 if TYPE_CHECKING:
     from .journal import Journal
@@ -130,6 +130,7 @@ class ActionPipeline:
         researcher (only ``approve`` runs it) or queues a question while the researcher is away.
         A user actor is the one asking, so ``must_ask`` does not stop it."""
         level = effective_level(action, self._policy, self._stage_key, hint)
+        note = floor_note(action, self._policy)
         for guard in self._guards:
             reason = guard(action, args)
             if reason:
@@ -137,7 +138,7 @@ class ActionPipeline:
         if level is Level.must_ask and actor is not Actor.user:
             if self._policy.presence is Presence.away:
                 self._add_item(InboxKind.question, action, args, blocks)
-                return self._finish(action, level, args, actor, Outcome.queued)
+                return self._finish(action, level, args, actor, Outcome.queued, note)
             answer = await self._ctx.ask_async(
                 f"Allow {describe(action, args)}?",
                 _OPTIONS,
@@ -150,7 +151,7 @@ class ActionPipeline:
         await run()
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks)
-        return self._finish(action, level, args, actor, Outcome.done)
+        return self._finish(action, level, args, actor, Outcome.done, note)
 
     def overturn(self, entry_index: int, answer: Answer) -> None:
         """Record that the researcher rejected an action that already ran. The action is never

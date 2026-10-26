@@ -2,7 +2,7 @@ import pytest
 from logos_contract import CONTRACT_VERSION, RunCreateRequest
 from logos_contract.actions import CATALOGUE, ActionType, Level, PermissionPolicy, Presence
 
-from logos_engine.harness import effective_level, policy_for
+from logos_engine.harness import effective_level, floor_note, policy_for
 
 
 def _request(mode: str, stage: str, policy: dict | None = None) -> RunCreateRequest:
@@ -72,3 +72,43 @@ def test_verdict_hint_raises_acceptance_of_not_fit():
 def test_unlisted_stage_uses_milestones():
     judgment = ActionType(name="x.judge", group="content_judgment")
     assert effective_level(judgment, PermissionPolicy(), "x") is Level.do_then_review
+
+
+# The table of action groups by preset, written out from the design; "auto under cap" and
+# "depends on verdict" are the levels before the cap and the verdict hint apply.
+_A, _R, _Q = "auto", "do_then_review", "must_ask"
+_TABLE = {
+    "read_compute": (_A, _A, _A),
+    "technical_fix": (_R, _A, _A),
+    "content_judgment": (_Q, _R, _A),
+    "object_drafting": (_Q, _R, _R),
+    "spending": (_Q, _Q, _A),
+    "acceptance": (_Q, _R, _R),
+    "pinned": (_Q, _Q, _Q),
+    "unseal": (_A, _A, _A),
+}
+
+
+@pytest.mark.parametrize("group", sorted(_TABLE))
+def test_each_preset_gives_the_level_of_the_table(group):
+    action = ActionType(name=f"x.{group}", group=group)
+    levels = tuple(
+        effective_level(action, PermissionPolicy(presets={"x": preset}), "x")
+        for preset in ("co_work", "milestones", "autopilot")
+    )
+    assert levels == _TABLE[group]
+
+
+def test_an_override_below_the_floor_is_refused_with_a_reason():
+    drafting = ActionType(name="x.draft", group="object_drafting")
+    low = PermissionPolicy(overrides={"x.draft": "auto"})
+    assert floor_note(drafting, low) == (
+        "the override auto for x.draft is below its floor do_then_review; do_then_review applies"
+    )
+    assert floor_note(drafting, PermissionPolicy(overrides={"x.draft": "must_ask"})) == ""
+
+
+def test_the_researcher_may_raise_unseal_to_must_ask():
+    unseal = ActionType(name="x.unseal", group="unseal")
+    policy = PermissionPolicy(overrides={"x.unseal": "must_ask"})
+    assert effective_level(unseal, policy, "x") is Level.must_ask

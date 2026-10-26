@@ -1,19 +1,29 @@
-import pytest
-from logos_contract.actions import PermissionPolicy, Presence, Preset
+from dataclasses import replace
 
+import pytest
+from logos_contract.actions import ActionType, PermissionPolicy, Presence, Preset
+from pydantic import BaseModel
+
+from logos_engine.agent import Tool
 from logos_engine.harness import (
     ActionPipeline,
     Actor,
+    CheckResult,
+    ContractItem,
     HarnessSettings,
+    HarnessTool,
     InboxKind,
     ItemState,
     Outcome,
     Workspace,
+    current_workspace,
     work,
 )
 from logos_engine.harness.journal import HarnessState, Journal
+from logos_engine.testing import tool_reply
 
 from .toy_engine import (
+    FINISH,
     GIVE_UP_REPLIES,
     GOOD_REPLIES,
     PINNED_REPLIES,
@@ -143,3 +153,47 @@ def test_reading_a_contract_object_not_yet_written_is_not_an_error(toy_ctx):
     read = next(t for t in _builtins(TOY, Workspace(toy_ctx), []) if t.name == "read_object")
     assert read.run(toy_ctx, _ReadArgs(name="greeting"))["value"] is None
     assert "error" in read.run(toy_ctx, _ReadArgs(name="nothing"))
+
+
+class _PutArgs(BaseModel):
+    name: str
+
+
+def _put(ctx, args: _PutArgs) -> dict:
+    current_workspace().put(args.name, {"done": True}, Actor.agent)
+    return {"ok": True}
+
+
+def _present(name: str):
+    def check(ws: Workspace) -> CheckResult:
+        return CheckResult(ws.get(name) is not None, f"{name} is missing")
+
+    return check
+
+
+async def test_three_red_items_turn_green_with_one_repair_task_each():
+    put = ActionType(name="toy.put", group="read_compute")
+    spec = replace(
+        TOY,
+        contract=[ContractItem(n, n, _present(n)) for n in ("a", "b", "c")],
+        tools=[HarnessTool(Tool("put", "Write an object.", _PutArgs, _put), put.name)],
+        actions={put.name: put},
+    )
+    replies = []
+    for name in ("a", "b", "c"):
+        replies += [tool_reply(("put", {"name": name})), tool_reply(FINISH)]
+    ctx = ToyCtx(replies, budget=10_000)
+    ws = Workspace(ctx)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    status = await work(ctx, spec, ws, _pipeline(ctx, ws), journal)
+    assert {k: s.state for k, s in status.items()} == dict.fromkeys("abc", ItemState.green)
+    assert journal.state.attempts == {"a": 1, "b": 1, "c": 1}
+    items = [(e["key"], e["state"]) for e in ctx.events if e["type"] == "toy.item"]
+    assert items == [
+        ("a", "red"),
+        ("b", "red"),
+        ("c", "red"),
+        ("a", "green"),
+        ("b", "green"),
+        ("c", "green"),
+    ]

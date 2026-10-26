@@ -34,5 +34,22 @@ def effective_level(
     action's floor and the floor of its group. An override can lower a level only to a floor."""
     preset = policy.presets.get(stage_key, Preset.milestones)
     base = policy.overrides.get(action.name) or PRESET_LEVELS[preset][action.group]
-    candidates = [base, hint, action.floor, FLOORS.get(action.group)]
+    candidates = [base, hint, *_floors(action)]
     return max((level for level in candidates if level is not None), key=LEVEL_ORDER.__getitem__)
+
+
+def _floors(action: ActionType) -> list[Level]:
+    return [level for level in (action.floor, FLOORS.get(action.group)) if level is not None]
+
+
+def floor_note(action: ActionType, policy: PermissionPolicy) -> str:
+    """Why the researcher's override of this action does not apply, when it is below a floor;
+    empty otherwise."""
+    override = policy.overrides.get(action.name)
+    floor = max(_floors(action), key=LEVEL_ORDER.__getitem__, default=None)
+    if override is None or floor is None or LEVEL_ORDER[override] >= LEVEL_ORDER[floor]:
+        return ""
+    return (
+        f"the override {override.value} for {action.name} is below its floor {floor.value}; "
+        f"{floor.value} applies"
+    )

@@ -90,3 +90,18 @@ async def test_every_path_logs_rechecks_and_emits_with_the_engine_prefix(pipelin
     entry = pipeline_milestones.entries()[0]
     assert entry.level == "do_then_review" and entry.actor is Actor.agent
     assert len(entry.args_digest) == 16 and entry.policy_version
+
+
+async def test_the_decision_log_says_why_an_override_below_the_floor_was_not_used(ctx, ws):
+    from logos_contract.actions import PermissionPolicy
+
+    from logos_engine.harness import ActionPipeline
+
+    policy = PermissionPolicy(
+        presets={"toy": "autopilot"}, overrides={"toy.object_drafting": "auto"}
+    )
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None)
+    await pipeline.submit(_action("object_drafting"), {}, Actor.agent, _noop)
+    entry = pipeline.entries()[0]
+    assert entry.level == "do_then_review" and entry.outcome is Outcome.done
+    assert "below its floor do_then_review" in entry.reason
