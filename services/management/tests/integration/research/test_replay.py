@@ -1,5 +1,7 @@
 """Replay of the finished analysis jobs of a run."""
 
+import hashlib
+
 import pytest
 from logos_contract import JobResult
 from sqlalchemy import select
@@ -339,3 +341,33 @@ async def test_removing_a_project_removes_its_replay_jobs(replay_env):
         await delete_project_rows(db, run.project_id)
         await db.commit()
         assert await db.scalar(select(RunnerJob.id).limit(1)) is None
+
+
+async def test_a_replay_carries_the_sealed_bundles_of_the_source(replay_env):
+    harness, client, session, run, stage, version = replay_env
+    code = "print('analysis')"
+    bundles = [
+        {
+            "experiment_id": "E1",
+            "code": code,
+            "sha256": hashlib.sha256(code.encode()).hexdigest(),
+        }
+    ]
+    async with harness.factory() as db:
+        db.add(
+            RunnerJob(
+                stage_run_id=stage.id,
+                engine_key=stage.engine_key,
+                dataset_version_id=version.id,
+                kind="execute",
+                request=REQUEST | {"bundles": bundles},
+                state="finished",
+                result=_result(_row()),
+            )
+        )
+        await db.commit()
+
+    await client.post(_url(run), headers=mutation_headers(session["csrf_token"]))
+
+    (job,) = await _replays(harness)
+    assert job.request["bundles"] == bundles

@@ -70,6 +70,7 @@ from management.projects.router.spending import router as project_spending_route
 from management.research.engines.registry import build_engine_registry
 from management.research.features import config_features
 from management.research.jobs.dataset_import import router as dataset_import_router
+from management.research.jobs.engine_routes import bundle_router as engine_bundle_router
 from management.research.jobs.engine_routes import router as engine_jobs_router
 from management.research.jobs.runner_routes import router as runner_jobs_router
 from management.research.pi.client import build_pi_client
@@ -124,6 +125,7 @@ v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(engine_jobs_router)
+v1_router.include_router(engine_bundle_router)
 v1_router.include_router(dataset_import_router)
 v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)

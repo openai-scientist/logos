@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from management.datasets.models import DatasetVersion
+from management.research.jobs.models import ResearchBundleSeal, ResearchSeal
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
@@ -269,3 +270,45 @@ async def test_a_file_id_is_percent_encoded_and_the_zip_member_is_plain(harness:
         assert "stages/02-dataset/a#1.json" in archive.namelist()
         ids = [item["@id"] for item in metadata["@graph"] if item.get("@type") == "File"]
         assert ids == ["stages/02-dataset/a%231.json"]
+
+
+@pytest.mark.asyncio
+async def test_the_export_lists_the_bundle_seals_of_the_run(harness: Harness) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        stage_id = await add_stage(harness, run["id"], "execution", "execution")
+        async with harness.factory() as db:
+            seal = ResearchSeal(
+                research_run_id=UUID(run["id"]),
+                stage_key="experiment_design",
+                plan_sha256="a" * 64,
+                spec_sha256="b" * 64,
+                case_version=1,
+                dataset_version_id=UUID(version["id"]),
+                snapshot_sha256="c" * 64,
+                card_sha256="d" * 64,
+                confirmatory=True,
+            )
+            db.add(seal)
+            await db.flush()
+            bundle = ResearchBundleSeal(
+                seal_id=seal.id,
+                stage_run_id=stage_id,
+                experiment_id="E1",
+                sha256="e" * 64,
+                calibration={"experiment_id": "E1", "passed": True, "checks": []},
+            )
+            db.add(bundle)
+            await db.commit()
+        await report(client, run["id"], status="completed")
+
+        response = await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}/artifacts/export")
+
+        assert response.status_code == 200, response.text
+        _, metadata = read_zip(response.content)
+        listed = entity(metadata, f"#bundle-seal-{bundle.id}")
+        assert listed["sha256"] == "e" * 64
+        assert listed["identifier"] == "E1"
+        assert listed["calibration"]["passed"] is True

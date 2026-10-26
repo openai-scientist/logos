@@ -72,11 +72,11 @@ async def dataset(
 ):
     """The stored file of the dataset version of a job that is running."""
     job = await service.get_job_of_runner(db, job_id, caller.runner_id)
-    if job.kind == "dry_run":
+    if job.kind in ("dry_run", "agent_trial"):
         raise APIError(
             409,
             "JOB_HAS_NO_DATASET",
-            "A dry run runs on a synthetic copy built from the data card. "
+            "A dry run or an agent trial runs on a synthetic copy built from the data card. "
             "Do not ask for the dataset file.",
         )
     version = await db.scalar(
