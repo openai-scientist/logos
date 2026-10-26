@@ -186,3 +186,33 @@ def test_a_major_dry_run_finding_routes_the_final_check_and_the_critics_to_a_rev
     clean = AgentOutput(markdown="ok", findings=[])
     critic_choices, _ = critic_options(run, clean, clean, False, deterministic)
     assert "REVISE" in critic_choices
+
+
+def test_agent_rows_skip_the_registry_and_leave_a_note(tmp_path):
+    agent = _experiment("E2", "## Experiment E2: Second") | {
+        "family": None,
+        "method": "A trajectory model",
+        "metric": "slope",
+    }
+    mixed = ExperimentIndex.model_validate(
+        index().model_dump(by_alias=True) | {"experiments": [index().experiments[0], agent]}
+    )
+    ctx, run = run_with(tmp_path, result(row("E1", "computed")))
+    (note,) = dry_run_findings(run, ctx, mixed)
+    (request,) = ctx.run_job_blocking.requests
+    assert [e.experiment_id for e in request.spec.experiments] == ["E1"]
+    assert note.id == "dry-run-agent-E2" and "calibration" in note.issue
+
+
+def test_an_index_of_agent_rows_sends_no_job(tmp_path):
+    agent = _experiment("E1", "## Experiment E1: Comparison") | {
+        "family": None,
+        "method": "A trajectory model",
+        "metric": "slope",
+    }
+    only = ExperimentIndex.model_validate(
+        index().model_dump(by_alias=True) | {"experiments": [agent]}
+    )
+    ctx, run = run_with(tmp_path, result())
+    (note,) = dry_run_findings(run, ctx, only)
+    assert ctx.run_job_blocking.requests == [] and note.id == "dry-run-agent-E1"

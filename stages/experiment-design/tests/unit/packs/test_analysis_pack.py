@@ -160,6 +160,47 @@ def test_an_analysis_without_a_family_is_a_major_finding():
     assert finding.severity == "MAJOR" and "family" in finding.issue
 
 
+AGENT = dict(family=None, method="A mixed trajectory model", metric="slope", outcome=["ghost"])
+
+
+def test_an_agent_row_with_method_and_metric_has_no_finding():
+    index, resources = scenario(**AGENT)
+    assert VALIDATORS["measure_fit"](index, resources) == []
+    assert VALIDATORS["signed_effect"](index, resources) == []
+    assert VALIDATORS["smallest_effect"](index, resources) == []
+
+
+def test_an_agent_row_without_a_metric_is_major():
+    index, resources = scenario(**AGENT | {"metric": None})
+    (finding,) = VALIDATORS["measure_fit"](index, resources)
+    assert finding.severity == "MAJOR" and "metric" in finding.issue
+
+
+def test_an_agent_row_needs_a_role():
+    index, resources = scenario(**AGENT | {"role": None})
+    (finding,) = VALIDATORS["measure_fit"](index, resources)
+    assert finding.severity == "MAJOR" and "role" in finding.issue
+
+
+def test_an_agent_row_is_major_when_a_registry_family_fits():
+    index, resources = scenario(**AGENT | {"outcome": ["satisfaction"]})
+    (finding,) = VALIDATORS["measure_fit"](index, resources)
+    assert finding.severity == "MAJOR" and "mean_difference" in finding.issue
+
+
+def test_an_agent_row_under_a_survey_design_is_major():
+    index, resources = survey_scenario(**AGENT)
+    (finding,) = survey_design(index, resources)
+    assert finding.severity == "MAJOR" and "design-based" in finding.issue
+
+
+def test_the_analysis_prompt_states_the_agent_row_rules():
+    from logos_experiment_design.agents.prompts import _ANALYSIS_INDEXER, _ANALYSIS_RULES
+
+    assert "set method" in _ANALYSIS_INDEXER and "metric" in _ANALYSIS_INDEXER
+    assert "stated in words" in _ANALYSIS_RULES and "survey design" in _ANALYSIS_RULES
+
+
 def levels(**changes):
     index, resources = scenario(**changes)
     return VALIDATORS["levels_named"](index, resources)

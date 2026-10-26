@@ -194,7 +194,10 @@ _ANALYSIS_DESIGN = (
     "analysis from this list of families: mean_difference, rank_difference, anova, kruskal, "
     "linear_regression, logistic_regression, ordinal_regression, multinomial_regression, "
     "chi_square, fisher_exact, two_proportion, mcnemar, pearson, spearman. The family must fit "
-    "the measurement level of the outcome. Missing data is handled by complete cases only. "
+    "the measurement level of the outcome. When no family in the list fits an analysis, state "
+    "its method in words and the metric it reports; a registry family that fits the outcome "
+    "and the exposure must be used instead, and a data card with a survey design allows no "
+    "analysis in words. Missing data is handled by complete cases only. "
     "Code adds an Analysis specification table to the plan; do not write one. "
     "End the plan with a section headed ## Threats to validity: one short paragraph per "
     "threat (confounding, selection and non-response, measurement validity, small cells, "
@@ -204,7 +207,7 @@ _ANALYSIS_DESIGN = (
     "including null and failed ones. "
 )
 _ANALYSIS_RULES = (
-    "Eight rules are checked by code: each hypothesis has exactly one primary analysis; a "
+    "Nine rules are checked by code: each hypothesis has exactly one primary analysis; a "
     "primary analysis runs on the confirmation rows when the data card records a split; the family "
     "fits the measurement level of "
     "the outcome; a primary analysis with a two-level categorical exposure, other than an "
@@ -218,7 +221,9 @@ _ANALYSIS_RULES = (
     "(for example two_proportion, logistic_regression or mean_difference), never anova, "
     "kruskal, chi_square or multinomial_regression, unless the prediction is stated as != 0; "
     "a mcnemar analysis lists its two paired variables in outcome, first the earlier measure, "
-    "and a positive effect means more events in the second. "
+    "and a positive effect means more events in the second; an analysis stated in words names "
+    "its metric and a role, is used only when no family fits its outcome and exposure, and is "
+    "not used with a survey design. "
 )
 _ANALYSIS_INDEXER = (
     " The plan is a statistical analysis plan: give each analysis its own entry with type "
@@ -239,7 +244,10 @@ _ANALYSIS_INDEXER = (
     "mcnemar (paired two-level outcome); "
     "pearson (two scale variables, linear association); "
     "spearman (two scale or ordinal variables, monotone association). "
-    "When no family in this list fits the analysis, leave family empty. "
+    "When no family in this list fits the analysis, leave family empty and set method to the "
+    "analysis in words, copied from the plan, and metric to the quantity it reports; give it "
+    "a role. Set method only when no family fits: a family that fits the outcome and the "
+    "exposure must be set instead. Leave method and metric empty when family is set. "
     "For a two-level categorical exposure set reference_level to the level the effect is "
     "measured against; for a two-level outcome set event_level to the level counted as the "
     "event. Copy level values exactly as the data card lists them. "

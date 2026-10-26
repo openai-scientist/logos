@@ -14,11 +14,12 @@ from logos_engine.publish import PlatformError
 
 from logos_experiment_design.contracts import Finding
 from logos_experiment_design.data_card import stored_card
-from logos_experiment_design.packs.validators import _anchor
+from logos_experiment_design.packs.validators import _anchor, is_agent_row
 from logos_experiment_design.publication.experiment_index import rebind_index
 from logos_experiment_design.workspace import Run
 
 UNAVAILABLE_ID = "dry-run-unavailable"
+AGENT_NOTE = "computed by sealed agent code in execution; checked by calibration there"
 # A row the plan cannot fix by luck: the spec asks for something the data or the runner lacks.
 MAJOR_REASONS = frozenset(
     {
@@ -35,6 +36,29 @@ MINOR_REASONS = frozenset({"too_few_rows", "not_converged", "separation", "discl
 _SYNTHETIC = (
     " on a synthetic copy that keeps no relation between variables; the real data may differ"
 )
+
+
+def _registry_rows(index: ExperimentIndex) -> ExperimentIndex:
+    """``index`` without the agent rows: the registry cannot run them."""
+    rows = [e for e in index.experiments if not is_agent_row(e)]
+    return index.model_copy(update={"experiments": rows})
+
+
+def _agent_notes(index: ExperimentIndex) -> list[Finding]:
+    return [
+        Finding(
+            id=f"dry-run-agent-{e.experiment_id}",
+            severity="MINOR",
+            category="reproducibility",
+            anchor=_anchor(e),
+            issue=f"Analysis {e.experiment_id} was not dry-run: {AGENT_NOTE}.",
+            consequence="The registry dry run does not try this analysis.",
+            suggestion="No change needed.",
+            kind="needs_evidence",
+        )
+        for e in index.experiments
+        if is_agent_row(e)
+    ]
 
 
 def _request(card, index: ExperimentIndex, max_seconds: int) -> JobRequest:
@@ -104,16 +128,20 @@ def dry_run_findings(run: Run, ctx: RunContext, index: ExperimentIndex) -> list[
     settings = ctx.settings
     if not settings.dry_run or run.store.state.role != "analysis":
         return []
-    request = _request(stored_card(run.store.path), index, settings.dry_run_timeout_seconds)
+    notes = _agent_notes(index)
+    registry = _registry_rows(index)
+    if not registry.experiments:
+        return notes
+    request = _request(stored_card(run.store.path), registry, settings.dry_run_timeout_seconds)
     try:
         result: JobResult = ctx.run_job_blocking(
             request, timeout_seconds=settings.dry_run_timeout_seconds
         )
     except PlatformError as exc:
-        return [_unavailable(str(exc))]
+        return [*notes, _unavailable(str(exc))]
     if result.status == "failed_technical":
-        return [_unavailable(result.error or "the runner failed")]
-    return [f for row in result.rows if (f := _row_finding(row, index)) is not None]
+        return [*notes, _unavailable(result.error or "the runner failed")]
+    return [*notes, *(f for row in result.rows if (f := _row_finding(row, index)) is not None)]
 
 
 def plan_dry_run(run: Run, stage: int, plan_name: str) -> list[Finding]:

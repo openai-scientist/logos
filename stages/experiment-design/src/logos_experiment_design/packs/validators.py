@@ -267,13 +267,91 @@ def _fit_key(variable: Variable) -> str:
     return "nominal, 2 levels" if len(listed) == 2 else "nominal"
 
 
+# The families that take a scale exposure; every other family compares groups.
+_SCALE_EXPOSURE_FAMILIES = frozenset(
+    AnalysisFamily(name)
+    for name in (
+        "pearson",
+        "spearman",
+        "linear_regression",
+        "logistic_regression",
+        "ordinal_regression",
+        "multinomial_regression",
+    )
+)
+
+
+def is_agent_row(e: IndexedExperiment) -> bool:
+    """An analysis with no registry family and a method stated in words: sealed agent code
+    computes it."""
+    return e.type == "analysis" and e.family is None and bool((e.method or "").strip())
+
+
+def _registry_fit(card: DataCard, e: IndexedExperiment) -> list[AnalysisFamily]:
+    """The registry families that fit the one outcome and the one exposure of ``e``; empty when
+    either is recoded, unknown or not single."""
+    recoded = {name for t in e.transforms for name in t.variables}
+    if len(e.outcome) != 1 or len(e.exposure) != 1 or recoded & {*e.outcome, *e.exposure}:
+        return []
+    outcome, exposure = card.variable(e.outcome[0]), card.variable(e.exposure[0])
+    if outcome is None or exposure is None:
+        return []
+    fits = _FITS[_fit_key(outcome)]
+    if exposure.measure == "scale":
+        return sorted(fits & _SCALE_EXPOSURE_FAMILIES, key=lambda f: f.value)
+    return sorted(fits - {AnalysisFamily.pearson, AnalysisFamily.spearman}, key=lambda f: f.value)
+
+
+def _agent_findings(e: IndexedExperiment, card: DataCard | None) -> list[Finding]:
+    findings = []
+    if not (e.metric or "").strip():
+        findings.append(
+            _finding(
+                "agent-metric",
+                e.experiment_id,
+                "measurement_level",
+                f"{e.experiment_id} states its method in words but names no metric.",
+                "Name the metric the analysis reports, for example a mean difference or an odds "
+                "ratio.",
+                anchor=_anchor(e),
+            )
+        )
+    if e.role is None:
+        findings.append(
+            _finding(
+                "agent-role",
+                e.experiment_id,
+                "measurement_level",
+                f"{e.experiment_id} states its method in words but has no role.",
+                "Set the role to primary, secondary or exploratory.",
+                anchor=_anchor(e),
+            )
+        )
+    fits = [] if card is None else _registry_fit(card, e)
+    if fits:
+        findings.append(
+            _finding(
+                "agent-fit",
+                e.experiment_id,
+                "measurement_level",
+                f"{e.experiment_id} states its method in words, but the registry has families "
+                "that fit its outcome and exposure: " + ", ".join(f.value for f in fits) + ".",
+                "Name one of these families; a method in words is only for an analysis no "
+                "family fits.",
+                anchor=_anchor(e),
+            )
+        )
+    return findings
+
+
 def measure_fit(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Finding]:
     card = _card(resources)
-    if card is None:
-        return []
     findings = []
     for e in index.experiments:
         if e.type != "analysis":
+            continue
+        if is_agent_row(e):
+            findings.extend(_agent_findings(e, card))
             continue
         if e.family is None:
             findings.append(
@@ -281,11 +359,14 @@ def measure_fit(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[Fi
                     "family",
                     e.experiment_id,
                     "measurement_level",
-                    f"{e.experiment_id} names no analysis family.",
-                    "Name one family from the list.",
+                    f"{e.experiment_id} names no analysis family and states no method.",
+                    "Name one family from the list, or state the method in words when no family "
+                    "fits.",
                     anchor=_anchor(e),
                 )
             )
+            continue
+        if card is None:
             continue
         # A transformed outcome is recoded before the analysis: its card level no longer applies.
         recoded = {name for t in e.transforms for name in t.variables}
@@ -738,6 +819,19 @@ def survey_design(index: ExperimentIndex, resources: Mapping[str, Any]) -> list[
         return []
     findings = []
     for e in index.experiments:
+        if is_agent_row(e):
+            findings.append(
+                _finding(
+                    "survey",
+                    e.experiment_id,
+                    "statistics",
+                    f"The data card records a survey design, but {e.experiment_id} is computed by "
+                    "agent code, which has no design-based estimator.",
+                    "Use a family with a design-based estimator for this analysis.",
+                    anchor=_anchor(e),
+                )
+            )
+            continue
         used = [e.family, *(f.use for f in e.fallbacks)]
         outside = sorted({f.value for f in used if f is not None and f not in SURVEY_FAMILIES})
         if outside:

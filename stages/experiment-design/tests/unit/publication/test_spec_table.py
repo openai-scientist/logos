@@ -119,3 +119,9 @@ def test_spec_table_has_sesoi_column_and_three_zones():
     assert "| 0.05 | 0.2 (pilot study) |" in with_sesoi and "| 0.05 | - |" in without
     for zone in ("Supported:", "Trivial:", "falsification zone is not supported"):
         assert zone in text
+
+
+def test_an_agent_row_shows_its_method_and_metric_where_the_family_goes():
+    agent = row(family=None, method="A trajectory model", metric="slope")
+    table = with_spec_table(PLAN, index_of(agent))
+    assert "| agent: A trajectory model (metric: slope) |" in table

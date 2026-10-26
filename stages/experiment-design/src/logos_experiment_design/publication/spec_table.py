@@ -54,12 +54,20 @@ def _transform(t: Transform) -> str:
     return text + (f" as {t.into}" if t.into else "")
 
 
+def _family(e: IndexedExperiment) -> str:
+    if e.family:
+        return e.family.value
+    if e.method:
+        return f"agent: {e.method} (metric: {e.metric or 'none'})"
+    return "-"
+
+
 def _row(e: IndexedExperiment) -> str:
     cells = (
         e.experiment_id,
         _list(e.hypothesis_ids),
         e.role or "-",
-        e.family.value if e.family else "-",
+        _family(e),
         _list(e.outcome),
         _list(e.exposure),
         e.reference_level or "-",
