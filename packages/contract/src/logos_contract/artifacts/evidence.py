@@ -1,0 +1,64 @@
+"""Evidence records: one immutable record per judged row, with its grade, and the job attempts."""
+
+from typing import Literal
+
+from pydantic import Field
+
+from logos_contract.base import EVIDENCE_RECORDS, ContractModel
+from logos_contract.jobs import DiagnosticResult, NegativeControl
+
+from .execution import Flag, Verdict
+from .experiment_design import AnalysisFamily
+
+__all__ = ["EVIDENCE_RECORDS", "Attempt", "EvidenceRecord", "EvidenceRecords", "Grade"]
+
+Grade = Literal["A", "B", "C", "D"]
+
+
+class EvidenceRecord(ContractModel):
+    record_id: str  # "<engine_run_id>/<experiment_id>"
+    kind: Literal["empirical", "literature"] = "empirical"
+    analysis_id: str  # IndexedExperiment.experiment_id
+    hypothesis_ids: list[str]
+    role: Literal["primary", "secondary", "exploratory"]
+    family: AnalysisFamily | None = None
+    metric: str | None = None
+    estimate: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    n: int | None = None
+    p: float | None = None
+    p_adj: float | None = None
+    sesoi: float | None = None
+    verdict: Verdict
+    reason: str
+    rule_id: Literal["verdict/2"] = "verdict/2"
+    flags: list[Flag] = []
+    negative_control: NegativeControl | None = None
+    diagnostics: list[DiagnosticResult] = []
+    confirmatory: bool
+    computed_by: Literal["registry", "sealed_agent_code"] = "registry"
+    deviations: list[str] = []
+    grade: Grade
+    grade_rule: Literal["grade/1"] = "grade/1"
+    grade_reasons: list[str] = []
+    seal_id: str
+    spec_sha256: str
+    snapshot_sha256: str
+    runner_version: str | None = None
+
+
+class Attempt(ContractModel):
+    attempt_id: str  # "<engine_run_id>/job-<number>"
+    number: int = Field(ge=1)
+    status: Literal["done", "failed", "abandoned", "superseded"]
+    reason: str | None = None
+    after_seeing_results: bool = False
+    record_ids: list[str] = []
+
+
+class EvidenceRecords(ContractModel):
+    schema_id: Literal["evidence.records/v1"] = Field(EVIDENCE_RECORDS, alias="schema")
+    engine_run_id: str
+    records: list[EvidenceRecord] = []
+    attempts: list[Attempt] = []

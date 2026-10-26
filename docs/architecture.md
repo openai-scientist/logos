@@ -621,7 +621,8 @@ too; their keys arrive with the request.
 
 **Add an output**: name it `<engine_key>.<artifact>/vN`, list it in `output_schemas`, and let a
 later stage read it through `input_schemas` and `ctx.input(schema_id)`. Only the contract's
-`review.findings/v1`, `revision.diff/v1` and `revision.response/v1` may use another prefix. A
+`review.findings/v1`, `revision.diff/v1`, `revision.response/v1` and `evidence.records/v1` may use another
+prefix. A
 change to a published schema is a new version.
 
 ## Configuration and deployment
