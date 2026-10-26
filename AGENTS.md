@@ -38,7 +38,8 @@ Run from the repository root.
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
 `logos-experiment-design`, `logos-contract`, `logos-engine`, `logos-discovery`, `logos-eval`. The machine has little
-memory: keep xdist at `N=2` (the default) and never run two suites at once.
+memory: keep xdist at `N=4` (the default; four management workers peak at about 2.5GB) and never
+run two suites at once.
 
 ## Hard rules
 

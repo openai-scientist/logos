@@ -730,10 +730,10 @@ def ci_jobs(plan: dict) -> list[dict]:
 
 
 def jobs(files: list[str], workers: str | None) -> str:
-    """xdist workers: as asked, else none for a handful of files, else $N (default 2)."""
+    """xdist workers: as asked, else none for a handful of files, else $N (default 4)."""
     if workers is not None:
         return workers
-    return "0" if 0 < len(files) <= SERIAL_UP_TO else os.environ.get("N", "2")
+    return "0" if 0 < len(files) <= SERIAL_UP_TO else os.environ.get("N", "4")
 
 
 def run(

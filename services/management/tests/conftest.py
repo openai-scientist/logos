@@ -1,9 +1,11 @@
 import asyncio
+import dataclasses
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import aiosqlite.core
+import fastapi.routing
 import pytest
 import pytest_asyncio
 
@@ -60,6 +62,49 @@ def _sqlite_on_the_loop():
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(aiosqlite.core.Connection, "_execute", _execute)
+        yield
+
+
+class _NoDependencyOverrides:
+    dependency_overrides: dict = {}
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _share_route_handlers():
+    """Build each route's request handler once per worker instead of once per app.
+
+    FastAPI builds the handler of every route of an included router (its dependencies and
+    response model) on the first request an app serves: about 9ms per route, and every test
+    builds a new app from the same module-level routers. That was about a third of the time of
+    an integration test. The shared handler sees no dependency overrides; `open_harness` fails a
+    test that sets them. Production builds one app, so only tests need this.
+    """
+    build = fastapi.routing._EffectiveRouteContext.from_api_route.__func__
+    built = {}
+
+    def from_api_route(cls, *, original_route, include_context):
+        key = (
+            id(original_route),
+            id(include_context.included_router),
+            include_context.path_for(original_route),
+            tuple(map(id, include_context.dependencies)),
+            tuple(include_context.tags),
+        )
+        if key not in built:
+            neutral = dataclasses.replace(
+                include_context, dependency_overrides_provider=_NoDependencyOverrides
+            )
+            # The route is kept with its handler, so its id is never reused for another route.
+            built[key] = (
+                original_route,
+                build(cls, original_route=original_route, include_context=neutral),
+            )
+        return built[key][1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            fastapi.routing._EffectiveRouteContext, "from_api_route", classmethod(from_api_route)
+        )
         yield
 
 
