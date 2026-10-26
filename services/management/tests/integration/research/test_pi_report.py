@@ -8,8 +8,8 @@ import pytest
 from logos_contract import PI_REPORT, PIReport
 from sqlalchemy import select
 
-from management.research.models import RunArtifact, StageRun
-from management.research.pi.report import render_report
+from management.research.models import ResearchRun, RunArtifact, StageRun
+from management.research.pi.report import render_report, store_report
 from tests.helpers.pi_env import decided, next_outcome, pi_env
 
 pytestmark = pytest.mark.slow
@@ -91,6 +91,23 @@ async def test_close_with_a_report_stores_both_artifacts_and_they_download(tmp_p
         assert markdown.status_code == 200
         assert hashlib.sha256(markdown.content).hexdigest() == md_artifact.sha256
         assert "A beats B on the held-out set." in markdown.text
+
+
+async def test_a_stage_run_closed_again_keeps_both_reports(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        close = await _reach_close(env)
+        report = _report(close.platform_run_id)
+        await env.pi.respond(close, decided(close, {"action": "report"}, report=report))
+        [first] = [a for a in await _artifacts(env) if a.schema_id == PI_REPORT]
+        async with env.harness.factory() as db:
+            run = await db.get(ResearchRun, first.run_id)
+            stage_run = await db.get(StageRun, first.stage_run_id)
+            await store_report(
+                db, env.harness.app.state, run, stage_run, PIReport.model_validate(report)
+            )
+            await db.commit()
+        versions = sorted(a.version for a in await _artifacts(env) if a.schema_id == PI_REPORT)
+        assert versions == [1, 2]
 
 
 async def test_close_without_a_report_stores_no_artifact(tmp_path):
