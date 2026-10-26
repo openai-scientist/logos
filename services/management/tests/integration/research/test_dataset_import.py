@@ -283,6 +283,50 @@ async def test_dataset_import_refuses_a_redirect_to_a_private_address(pipeline, 
     assert len(files.requests) == 1
 
 
+class _Peer:
+    """A network stream whose connection went to `address`."""
+
+    def __init__(self, address: str) -> None:
+        self.address = address
+
+    def get_extra_info(self, name: str):
+        return (self.address, 443) if name == "server_addr" else None
+
+
+async def test_dataset_import_skips_the_peer_check_behind_an_https_proxy(pipeline, monkeypatch):
+    """The peer is then the proxy's address; the check on every hop still runs."""
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {"https": "http://proxy.local:3128"})
+    harness, db, _, stage, _ = pipeline
+    files = _serve(
+        harness,
+        lambda request: httpx.Response(
+            200, content=CSV, extensions={"network_stream": _Peer("10.0.0.5")}
+        ),
+    )
+
+    response = await _post(harness, stage)  # dataset-import
+
+    assert response.status_code == 200
+    assert len(files.requests) == 1
+
+
+async def test_dataset_import_refuses_a_connection_to_a_private_address(pipeline):
+    harness, db, _, stage, _ = pipeline
+    files = _serve(
+        harness,
+        lambda request: httpx.Response(
+            200, content=CSV, extensions={"network_stream": _Peer("10.0.0.5")}
+        ),
+    )
+
+    response = await _post(harness, stage)  # dataset-import
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "IMPORT_HOST_NOT_ALLOWED"
+    assert len(files.requests) == 1
+    assert (await db.scalars(select(DatasetVersion))).all() == []
+
+
 async def test_dataset_import_follows_a_redirect_to_public_storage(pipeline, monkeypatch):
     harness, _, _, stage, _ = pipeline
     monkeypatch.setattr(dataset_import, "_addresses", _resolves_to("52.216.1.1"))
