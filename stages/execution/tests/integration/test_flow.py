@@ -6,9 +6,11 @@ from contextlib import asynccontextmanager
 
 import pytest
 from logos_contract import (
+    EVIDENCE_RECORDS,
     EXECUTION_RESULTS,
     EXECUTION_RUN,
     HYPOTHESIS_HYPOTHESES,
+    EvidenceRecords,
     JobResult,
 )
 from logos_contract.artifacts import (
@@ -93,6 +95,10 @@ async def finish(h, run_id):
 
 def run_of(h) -> ExecutionRun:
     return ExecutionRun.model_validate_json(published(h, EXECUTION_RUN))
+
+
+def records_of(h) -> EvidenceRecords:
+    return EvidenceRecords.model_validate_json(published(h, EVIDENCE_RECORDS))
 
 
 def sealed_params(index=None, **over):
@@ -300,3 +306,56 @@ async def test_a_row_with_an_unsupported_design_is_not_tested_with_its_reason(tm
     assert run.rows[1].result.reason == "design_unsupported"
     table = published(h, EXECUTION_RESULTS).decode()
     assert "| not_tested (not_computed: design_unsupported) |" in table
+
+
+async def test_a_sealed_run_publishes_one_graded_record_per_row(tmp_path):
+    async with engine(tmp_path, [done(b.row("E1"), b.row("E2"))]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params()))
+    out = records_of(h)
+    run = run_of(h)
+    assert json.loads(published(h, EVIDENCE_RECORDS))["schema"] == EVIDENCE_RECORDS
+    assert len(out.records) == len(run.rows) == 2
+    assert all(r.grade in "ABCD" for r in out.records)
+    first = out.records[0]
+    assert first.record_id == f"{out.engine_run_id}/E1" and first.seal_id == SEAL_ID
+    assert first.snapshot_sha256 == "s" * 64 and first.runner_version == "r-1"
+    [attempt] = out.attempts
+    assert attempt.status == "done" and attempt.record_ids == [r.record_id for r in out.records]
+
+
+async def test_a_run_without_a_seal_publishes_empty_records(tmp_path):
+    async with engine(tmp_path, []) as (h, jobs):
+        await finish(h, await start(h, params={}))
+    out = records_of(h)
+    assert out.records == [] and out.attempts == []
+
+
+async def test_every_failed_attempt_is_kept_with_its_error(tmp_path):
+    async with engine(tmp_path, [failed(), failed(), failed()]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params()))
+    out = records_of(h)
+    assert out.records and {r.verdict for r in out.records} == {"not_tested"}
+    assert all(a.record_ids == [] for a in out.attempts)
+    assert [a.status for a in out.attempts] == ["failed"] * 3
+    assert [a.reason for a in out.attempts] == ["timeout in poll"] * 3
+    assert [a.number for a in out.attempts] == [1, 2, 3]
+
+
+async def test_a_not_tested_row_is_still_a_record(tmp_path):
+    async with engine(tmp_path, [done(b.row("E1"), b.not_computed("E2", "disclosure"))]) as (h, _):
+        await finish(h, await start(h, params=sealed_params()))
+    out = records_of(h)
+    second = out.records[1]
+    assert second.verdict == "not_tested" and second.estimate is None
+    assert second.grade in "ABCD"
+
+
+async def test_the_results_table_shows_the_grade(tmp_path):
+    async with engine(tmp_path, [done(b.row("E1"), b.row("E2"))]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params()))
+    lines = published(h, EXECUTION_RESULTS).decode().splitlines()
+    header = next(line for line in lines if line.startswith("| Analysis"))
+    assert header.endswith("| Flags | Grade |")
+    grades = {r.analysis_id: r.grade for r in records_of(h).records}
+    row = next(line for line in lines if line.startswith("| E1 |"))
+    assert row.endswith(f"| {grades['E1']} |")

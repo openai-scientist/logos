@@ -415,7 +415,7 @@ Computes the sealed analysis plan on the real data and judges each row. It calls
 | `prepare` | needs `params.seal`; checks that the experiment index has the exact bytes the seal names, and builds the job request. Without a seal the run ends empty with a gap and queues no job |
 | `execute` | submits the job to the Platform and polls it; a technical failure is tried again as a new job (`job_attempts`), then the stage goes on with a gap |
 | `judge` | applies the verdict rules to the runner's rows (`judge_rules.py`) |
-| `publish` | writes `run.json` (`execution.run/v1`, primary) and `results.md` |
+| `publish` | writes `run.json` (`execution.run/v1`, primary), `records.json` (`evidence.records/v1`) and `results.md` |
 
 Judge rules are pure code over the runner's numbers. A row is `not_tested` when the runner
 returned nothing (`no_result`), did not compute it (`not_computed`), its negative control failed
@@ -428,6 +428,14 @@ reaches the SESOI; `trivial` when the interval lies inside the SESOI; `not_suppo
 falsify zone or on a significant opposite effect. Any other prediction is judged as non-zero.
 Otherwise the verdict is `insufficient`. Flags: `not_robust`, `bad_diagnostic`, `no_sesoi`,
 `fallback_used`. Every verdict carries a fixed reason code.
+
+`records.json` holds one record per judged row, a `not_tested` row too: the runner's numbers, the
+verdict, the seal and hashes it rests on, and an evidence grade by the rule `grade/1`
+(`grade_rules.py`). A row starts at four points and loses one for an exploratory test, two for a
+causal claim without adjustment for its confounders, one when not robust, one for a bad
+diagnostic and one for a proxy outcome; each loss adds a reason, and a missing SESOI adds a reason
+without a loss. Four points are A, three B, two C, fewer D. The file also lists every job attempt
+with its status and error.
 
 ## The runner (`services/runner`)
 

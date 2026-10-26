@@ -8,10 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from logos_contract.artifacts import Hypothesis
+from logos_contract.artifacts import Grade, Hypothesis
 from logos_contract.artifacts.execution import Flag
 from logos_contract.artifacts.experiment_design import IndexedExperiment
-from logos_contract.evidence import Grade
 
 _GRADES: dict[int, Grade] = {4: "A", 3: "B", 2: "C"}
 
