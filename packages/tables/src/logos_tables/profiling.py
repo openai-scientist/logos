@@ -7,11 +7,12 @@ which attributes came from the file and which from these rules (``*_source``).
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import Summary, ValueLabel, Variable
+
 from logos_tables.masks import (
     Cells,
     column_cells,
@@ -19,10 +20,8 @@ from logos_tables.masks import (
     settled_mask,
     valid_mask,
 )
-
-if TYPE_CHECKING:
-    from logos_dataset.reading import Loaded
-    from logos_dataset.settings import DatasetSettings
+from logos_tables.options import ProfileOptions
+from logos_tables.reading import Loaded
 
 # id, uuid or key as a whole token: "ID", "user_id", "ResponseId"; not "Paid", "valid", "Android".
 _ID_NAME = re.compile(r"(?i:(?:^|_)(?:id|uuid|key))$|[a-z](?:Id|ID)$")
@@ -118,7 +117,7 @@ def _summary(cells: Cells, n_rows: int, n_distinct: int | None) -> Summary:
     )
 
 
-def summarize(column: pd.Series, v: Variable, loaded: Loaded, settings: DatasetSettings) -> Summary:
+def summarize(column: pd.Series, v: Variable, loaded: Loaded, settings: ProfileOptions) -> Summary:
     """The variable's summary over the rows its card settles as valid, rounded as ``_summary``
     does; it follows a change of the card's missing values."""
     cells = column_cells(column, v.name, loaded, settings)
@@ -178,7 +177,7 @@ def _pii(name: str, cells: Cells) -> bool:
 
 
 def _value_labels(
-    counts: pd.Series, labels: dict[str, str], settings: DatasetSettings, numeric: bool
+    counts: pd.Series, labels: dict[str, str], settings: ProfileOptions, numeric: bool
 ) -> list[ValueLabel]:
     """The levels with at least ``min_cell`` rows, by text; the rarer ones as one merged entry."""
     values = []
@@ -192,7 +191,7 @@ def _value_labels(
 
 
 def _missing_values(
-    cells: Cells, labels: dict[str, str], settings: DatasetSettings
+    cells: Cells, labels: dict[str, str], settings: ProfileOptions
 ) -> list[ValueLabel]:
     return [
         ValueLabel(
@@ -206,7 +205,7 @@ def _missing_values(
 
 
 def _variable(
-    position: int, name: str, series: pd.Series, loaded: Loaded, settings: DatasetSettings
+    position: int, name: str, series: pd.Series, loaded: Loaded, settings: ProfileOptions
 ) -> Variable:
     n_rows = len(series)
     cells = column_cells(series, name, loaded, settings)
@@ -343,7 +342,7 @@ def _measure(
     kind: str,
     n_distinct: int | None,
     loaded: Loaded,
-    settings: DatasetSettings,
+    settings: ProfileOptions,
 ) -> tuple[str, str]:
     if kind != "single":
         return "nominal", "code"
@@ -360,7 +359,7 @@ def _measure(
     return "nominal", "code"
 
 
-def profile(frame: pd.DataFrame, loaded: Loaded, settings: DatasetSettings) -> list[Variable]:
+def profile(frame: pd.DataFrame, loaded: Loaded, settings: ProfileOptions) -> list[Variable]:
     """One ``Variable`` per column, computed over all rows."""
     return [
         _variable(position, str(name), frame.iloc[:, position], loaded, settings)

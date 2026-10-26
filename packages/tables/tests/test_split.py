@@ -3,7 +3,7 @@ import hashlib
 import numpy as np
 from logos_contract.artifacts import Split
 
-from logos_tables.split import exploration_mask, mask_sha256, split_seed
+from logos_tables.split import exploration_mask, make_split, mask_sha256, split_seed
 
 
 def _split(seed: int = 7, fraction: float = 0.3) -> Split:
@@ -32,3 +32,13 @@ def test_the_digest_changes_with_one_row():
     other[10] = not other[10]
     assert mask_sha256(mask) != mask_sha256(other)
     assert mask_sha256(mask) == mask_sha256(exploration_mask(500, _split()))
+
+
+def test_a_made_split_is_reproducible_and_matches_the_counts(options):
+    split = make_split("ab" * 32, 1000, options)
+    mask = exploration_mask(1000, split)
+    assert split.seed == int("abababab", 16)
+    assert mask.sum() == split.n_exploration and split.n_exploration + split.n_confirmation == 1000
+    assert np.array_equal(mask, exploration_mask(1000, split))
+    assert 200 < split.n_exploration < 400
+    assert split.mask_sha256 == mask_sha256(mask)

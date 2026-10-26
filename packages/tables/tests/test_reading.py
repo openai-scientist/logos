@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from logos_tables.reading import TableError, read_table
+from logos_tables.reading import TableError, read_dataset, read_table
 
 BIG_DATA = "a,b\n" + "1,2\n" * 6000  # larger than every companion below
 
@@ -235,3 +235,10 @@ def test_a_long_companion_that_names_a_column_is_read_whole(tmp_path):
     path = _zip(tmp_path, {"d.csv": BIG_DATA, "book.csv": book})
     found = read_table(path, "z.zip", companions=True).companions
     assert len(found["book.csv"]) == 1501
+
+
+def test_read_dataset_names_the_file_when_it_cannot_be_read(tmp_path):
+    path = tmp_path / "bad.sav"
+    path.write_bytes(b"not a sav file")
+    with pytest.raises(TableError, match=r"bad\.sav could not be read as sav"):
+        read_dataset(path, "bad.sav")

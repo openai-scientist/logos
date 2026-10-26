@@ -6,12 +6,12 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from logos_contract.artifacts import AccessRecord, DataCard, Split, Variable
-from logos_tables.split import exploration_mask, mask_sha256, split_seed
-
-from logos_dataset.profiling import is_merged
+from logos_tables.profiling import is_merged
+from logos_tables.split import make_split
 
 if TYPE_CHECKING:
-    from logos_dataset.reading import Loaded
+    from logos_tables.reading import Loaded
+
     from logos_dataset.settings import DatasetSettings
 
 SOURCE_MARKS = {"file": "ᶠ", "codebook": "ᶜᵇ", "code": "ᶜ", "llm": "ᵐ", "researcher": "ʳ"}
@@ -21,37 +21,22 @@ SCALE_EXTREMES_CAVEAT = "min and max of scale variables are single values of one
 _COLUMNS = "# | Name | Label | Type | Measure | Role | Values | Missing | Valid | Flags"
 
 
-def make_split(sha256: str, n_rows: int, settings: DatasetSettings) -> Split:
-    draft = Split(
-        seed=split_seed(sha256),
-        exploration_fraction=settings.exploration_fraction,
-        n_exploration=0,
-        n_confirmation=0,
-    )
-    mask = exploration_mask(n_rows, draft)
-    n_exploration = int(mask.sum())
-    return draft.model_copy(
-        update={
-            "n_exploration": n_exploration,
-            "n_confirmation": n_rows - n_exploration,
-            "mask_sha256": mask_sha256(mask),
-        }
-    )
-
-
 def build_card(
     loaded: Loaded,
     variables: list[Variable],
     settings: DatasetSettings,
     params: dict[str, Any],
     gaps: list[str],
+    n_rows: int,
+    split: Split | None = None,
 ) -> DataCard:
-    """Validate the card with the contract model; raises ``ValidationError`` when it is wrong."""
+    """Validate the card with the contract model; raises ``ValidationError`` when it is wrong.
+
+    ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows."""
     dataset = params.get("dataset") or {}
     source = loaded.source
     if dataset.get("dataset_version_id"):
         source = source.model_copy(update={"dataset_version_id": dataset["dataset_version_id"]})
-    n_rows = len(loaded.frame)
     return DataCard(
         title=dataset.get("name") or PurePosixPath(source.filename).stem,
         description=dataset.get("description") or None,
@@ -61,7 +46,7 @@ def build_card(
         source=source,
         variables=variables,
         access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
-        split=make_split(source.sha256, n_rows, settings),
+        split=split or make_split(source.sha256, n_rows, settings),
         caveats=[SCALE_EXTREMES_CAVEAT],
         gaps=gaps,
     )

@@ -3,8 +3,8 @@ import time
 import numpy as np
 import pandas as pd
 import pytest
+from logos_tables.profiling import profile
 
-from logos_dataset.profiling import profile
 from logos_dataset.reading import Loaded
 from tests.support import source_frame
 

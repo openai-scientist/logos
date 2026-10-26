@@ -1,10 +1,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from logos_tables.split import exploration_mask, mask_sha256
+from logos_tables.profiling import profile, repeat_gaps
 
-from logos_dataset.card import make_split
-from logos_dataset.profiling import profile, repeat_gaps
 from logos_dataset.reading import Loaded, read_dataset
 from tests.support import source_frame
 
@@ -124,17 +122,6 @@ def test_repeating_id_column_adds_a_gap(settings):
     ]
 
 
-def test_split_is_reproducible_and_matches_the_counts(settings):
-    sha = "ab" * 32
-    split = make_split(sha, 1000, settings)
-    mask = exploration_mask(1000, split)
-    assert split.seed == int("abababab", 16)
-    assert mask.sum() == split.n_exploration and split.n_exploration + split.n_confirmation == 1000
-    assert np.array_equal(mask, exploration_mask(1000, split))
-    assert 200 < split.n_exploration < 400
-    assert split.mask_sha256 == mask_sha256(mask)
-
-
 def test_ordinal_values_follow_the_scale_not_the_frequency(settings):
     # 3 is the most frequent level, 1 the least: the scale order is 1, 2, 3, then the missing code
     frame = pd.DataFrame({"q": ["3"] * 8 + ["2"] * 6 + ["1"] * 5 + ["NA"] * 6})
@@ -179,7 +166,7 @@ def test_a_numeric_pii_column_keeps_no_statistic_and_no_digit_in_the_card(settin
     assert (v.summary.min, v.summary.max, v.summary.mean, v.summary.median) == (None,) * 4
     assert (v.summary.p25, v.summary.p75, v.summary.sd) == (None,) * 3
     assert v.summary.n_valid == 40 and v.summary.n_missing == 0
-    card = build_card(loaded, variables, settings, {}, [])
+    card = build_card(loaded, variables, settings, {}, [], len(loaded.frame))
     for text in (card.model_dump_json(), render_markdown(card)):
         for phone in phones:
             assert str(phone)[:7] not in text  # no run of the source digits
@@ -226,7 +213,7 @@ def test_no_sentence_reaches_the_card_files_or_the_prompt(settings):
     sentences = [f"Distinct private sentence {i} about someone" for i in range(40)]
     frame = pd.DataFrame({"comment": sentences, "q": ["a", "b"] * 20})
     loaded = Loaded(frame=frame, source=source_frame())
-    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(loaded.frame))
     card = DataCard.model_validate_json(card.model_dump_json())
     from logos_dataset.steps import describe
 
@@ -284,7 +271,9 @@ def test_the_card_says_min_and_max_are_single_rows(so_csv, settings):
     from logos_dataset.card import SCALE_EXTREMES_CAVEAT, build_card, render_markdown
 
     loaded = read_dataset(so_csv, "so.csv")
-    card = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    card = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
     assert card.caveats == [SCALE_EXTREMES_CAVEAT]
     assert render_markdown(card).count(SCALE_EXTREMES_CAVEAT) == 1
 
@@ -359,7 +348,9 @@ def test_the_card_markdown_states_the_survey_design_or_its_absence(so_csv, setti
     from logos_dataset.card import build_card, render_markdown
 
     loaded = read_dataset(so_csv, "so.csv")
-    card = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    card = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
     assert (
         "Survey design: none recorded; analyses assume a simple random sample."
         in render_markdown(card)

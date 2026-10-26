@@ -4,8 +4,8 @@ import zipfile
 import pandas as pd
 import pytest
 from logos_engine import StepError
+from logos_tables.codebook import find_codebook
 
-from logos_dataset.codebook import find_codebook
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.reading import read_dataset
 from tests.fixtures import make
@@ -91,7 +91,7 @@ def test_a_codebook_that_fails_is_a_warning_not_a_failed_upload(tmp_path, monkey
     def boom(*_):
         raise RuntimeError("bad table")
 
-    monkeypatch.setattr("logos_dataset.reading.find_codebook", boom)
+    monkeypatch.setattr("logos_tables.reading.find_codebook", boom)
     path = _zip(tmp_path, {"data.csv": DATA, "book.csv": "variable,label\nage,Age\n"})
     loaded = read_dataset(path, "z.zip")
     assert loaded.source.codebook is None and not loaded.labels

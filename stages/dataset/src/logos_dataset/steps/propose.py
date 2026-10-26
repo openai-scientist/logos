@@ -13,12 +13,13 @@ import re
 from io import BytesIO
 from typing import Any
 
-import numpy as np
 import pandas as pd
 from logos_contract.artifacts import AccessRecord, DataCard, Question
 from logos_contract.case import IntentKind, ResearchCase
 from logos_engine import Finish, RunContext, StepError, StepResult, run_call_blocking
-from logos_tables.masks import settled_mask, valid_mask
+from logos_tables.counting import complete_cases as complete_cases_of
+from logos_tables.profiling import is_merged
+from logos_tables.reading import Loaded
 from pydantic import BaseModel, Field
 
 from logos_dataset.ask import (
@@ -33,9 +34,7 @@ from logos_dataset.ask import (
 )
 from logos_dataset.case import objective_of, read_case
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import is_merged
 from logos_dataset.prompts import load, render, with_lead_feedback
-from logos_dataset.reading import Loaded
 from logos_dataset.steps.describe import CARD
 from logos_dataset.steps.ingest import INGEST, TABLE
 
@@ -292,20 +291,7 @@ def complete_cases(ctx: RunContext, card: DataCard, questions: list[Question]) -
     """Rows valid on every variable of each question, over all rows."""
     frame = pd.read_parquet(BytesIO(ctx.read_bytes("ingest", TABLE)))
     loaded = Loaded.from_report(frame, ctx.read_json("ingest", INGEST))
-    index = {v.name: i for i, v in enumerate(card.variables)}
-    masks: dict[str, np.ndarray] = {}  # each column is parsed once per step
-    counts = []
-    for question in questions:
-        everyone = np.ones(len(frame), dtype=bool)
-        for name in question.variables:
-            if name not in masks:
-                column = frame.iloc[:, index[name]]
-                masks[name] = settled_mask(
-                    column, card.variable(name), valid_mask(column, name, loaded, ctx.settings)
-                ).to_numpy()
-            everyone &= masks[name]
-        counts.append(int(everyone.sum()))
-    return counts
+    return complete_cases_of(frame, loaded, card, ctx.settings, [q.variables for q in questions])
 
 
 def run(ctx: RunContext) -> StepResult:

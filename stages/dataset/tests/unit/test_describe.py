@@ -8,9 +8,9 @@ import pandas as pd
 import pytest
 from logos_contract.artifacts import DataCard, DataSource
 from logos_engine import Answer, DirectoryLogStore, ProviderUnavailable
+from logos_tables.profiling import profile
 
 from logos_dataset.card import build_card
-from logos_dataset.profiling import profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import describe
 from tests.fakes import Call, Host, ScriptedLLM, host
@@ -22,7 +22,9 @@ REMOTE = ["Flexible", "Hybrid", "In-person", "Remote"]
 def data(so_csv, settings):
     loaded = read_dataset(so_csv, "so.csv")
     variables = profile(loaded.frame, loaded, settings)
-    card = build_card(loaded, variables, settings, {"dataset": {"name": "SO"}}, [])
+    card = build_card(
+        loaded, variables, settings, {"dataset": {"name": "SO"}}, [], len(loaded.frame)
+    )
     return json.loads(card.model_dump_json())
 
 
@@ -255,7 +257,7 @@ def test_every_submit_tool_declares_its_keys(data, name):
 
 
 def test_the_merged_rare_levels_entry_is_not_a_level_to_order():
-    from logos_dataset.profiling import merged_value
+    from logos_tables.profiling import merged_value
 
     v = {
         "name": "Age",
@@ -569,7 +571,7 @@ def test_scale_missing_code_recomputes_the_summary(settings):
     ages = [str(20 + i % 40) + ".0" for i in range(300)] + ["-99.0"] * 90
     frame = pd.DataFrame({"age": ages})
     loaded = Loaded(frame=frame, source=DataSource(filename="t.csv", format="csv", sha256="0" * 64))
-    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(loaded.frame))
     data = json.loads(card.model_dump_json())
     before = var(data, "age")["summary"]
     assert var(data, "age")["measure"] == "scale" and before["min"] == -99
@@ -588,7 +590,7 @@ def test_a_scale_code_listed_without_a_count_is_still_recomputed(settings):
     ages = [str(20 + i % 40) + ".0" for i in range(300)] + ["-99.0"] * 3
     frame = pd.DataFrame({"age": ages})
     loaded = Loaded(frame=frame, source=DataSource(filename="t.csv", format="csv", sha256="0" * 64))
-    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(loaded.frame))
     data = json.loads(card.model_dump_json())
     # a level listed while the variable was categorical, its count hidden below min_cell
     var(data, "age")["values"] = [{"value": "-99", "count": None, "missing": False}]
@@ -604,7 +606,7 @@ def test_a_scale_code_absent_from_the_column_is_rejected(settings):
 
     frame = pd.DataFrame({"age": [f"{20 + i % 40}.0" for i in range(300)]})
     loaded = Loaded(frame=frame, source=DataSource(filename="t.csv", format="csv", sha256="0" * 64))
-    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(loaded.frame))
     data = json.loads(card.model_dump_json())
     log = describe._Log()
     edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]

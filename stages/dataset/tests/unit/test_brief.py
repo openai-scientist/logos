@@ -5,9 +5,9 @@ import json
 import pytest
 from logos_contract.artifacts import DataCard, DatasetBrief
 from logos_engine import StepError
+from logos_tables.profiling import profile
 
 from logos_dataset.card import build_card
-from logos_dataset.profiling import profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import brief, describe, propose
 from tests.fakes import case_params
@@ -41,7 +41,9 @@ class Ctx:
 @pytest.fixture
 def card(so_csv, settings):
     loaded = read_dataset(so_csv, "so.csv")
-    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    built = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
     return DataCard.model_validate(json.loads(built.model_dump_json()))
 
 

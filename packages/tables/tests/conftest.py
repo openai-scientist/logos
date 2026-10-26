@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pandas as pd
 import pyreadstat
 import pytest
@@ -45,3 +47,17 @@ def tagged_dta(tmp_path):
     frame = pd.DataFrame({"x": [1.0, 2.0, "a", "b", 5.0], "y": [1, 2, 3, 4, 5]})
     pyreadstat.write_dta(frame, str(path), missing_user_values={"x": ["a", "b"]})
     return path
+
+
+@pytest.fixture
+def options():
+    return SimpleNamespace(
+        min_cell=5,
+        high_missing=0.5,
+        max_levels=30,
+        text_codes_max=5,
+        numeric_share=0.98,
+        ordinal_max_levels=11,
+        exploration_fraction=0.3,
+        max_unpacked_bytes=1_500_000_000,
+    )

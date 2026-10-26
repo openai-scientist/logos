@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pandas as pd
+
 from logos_tables.masks import MISSING_TOKENS
 
 if TYPE_CHECKING:
-    from logos_dataset.reading import Loaded
+    from logos_tables.reading import Loaded
 
 MIN_SHARE = 0.3  # of the data's column names a codebook column must contain
 LABEL_COLUMNS = ("label", "question", "description", "text", "prompt", "variable_label")

@@ -4,11 +4,11 @@ from io import BytesIO
 
 import pandas as pd
 from logos_engine import RunContext, StepResult
+from logos_tables.profiling import profile, repeat_gaps
+from logos_tables.reading import Loaded
 
 from logos_dataset.card import build_card, render_markdown
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import profile, repeat_gaps
-from logos_dataset.reading import Loaded
 from logos_dataset.steps.ingest import INGEST, TABLE
 
 PROFILE = "profile.json"
@@ -21,7 +21,7 @@ def run(ctx: RunContext) -> StepResult:
     loaded = Loaded.from_report(frame, ctx.read_json("ingest", INGEST))
     variables = profile(frame, loaded, ctx.settings)
     gaps = [*loaded.gaps, *repeat_gaps(variables)]
-    card = build_card(loaded, variables, ctx.settings, ctx.params, gaps)
+    card = build_card(loaded, variables, ctx.settings, ctx.params, gaps, len(frame))
     return StepResult(
         outputs={
             PROFILE: to_jsonable(

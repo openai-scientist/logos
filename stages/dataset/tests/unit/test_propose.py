@@ -7,9 +7,9 @@ import pytest
 from logos_contract.artifacts import DataCard, Question
 from logos_contract.case import ResearchCase
 from logos_engine import DirectoryLogStore, ProviderUnavailable, StepError
+from logos_tables.profiling import profile
 
 from logos_dataset.card import build_card
-from logos_dataset.profiling import profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import propose
 from tests.fakes import Call, Host, ScriptedLLM, case_params, host
@@ -18,7 +18,9 @@ from tests.fakes import Call, Host, ScriptedLLM, case_params, host
 @pytest.fixture
 def card(so_csv, settings):
     loaded = read_dataset(so_csv, "so.csv")
-    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    built = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
     return DataCard.model_validate(json.loads(built.model_dump_json()))
 
 
@@ -216,7 +218,9 @@ class _RunContext(Host):
 
 def _run(so_csv, settings, objective):
     loaded = read_dataset(so_csv, "so.csv")
-    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    built = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
     card = DataCard.model_validate(json.loads(built.model_dump_json()))
     ctx = _RunContext(card, settings, ScriptedLLM(), loaded, objective)
     return propose.run(ctx).outputs[propose.QUESTIONS]
@@ -225,7 +229,9 @@ def _run(so_csv, settings, objective):
 @pytest.mark.parametrize("kind", ["test", "compare", "explain"])
 def test_a_run_that_is_not_exploring_proposes_nothing_and_calls_no_model(so_csv, settings, kind):
     loaded = read_dataset(so_csv, "so.csv")
-    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    built = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
     card = DataCard.model_validate(json.loads(built.model_dump_json()))
     llm = ScriptedLLM()
     ctx = _RunContext(card, settings, llm, loaded, "Does salary change satisfaction?", kind=kind)
@@ -352,7 +358,9 @@ def test_a_question_without_a_rationale_is_a_concern_not_a_rejection(card):
 
 def test_a_missing_or_invalid_case_fails_the_step(so_csv, settings):
     loaded = read_dataset(so_csv, "so.csv")
-    built = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    built = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
     card = DataCard.model_validate(json.loads(built.model_dump_json()))
     for params in ({}, {"case": {"intent": {"kind": "test", "text": "short"}}}):
         ctx = _RunContext(card, settings, ScriptedLLM(), loaded, None)
