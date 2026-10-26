@@ -6,7 +6,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
@@ -14,6 +14,9 @@ from pydantic import BaseModel, Field
 from ..context import Answer, AskOption, RunContext
 from .contract import Actor, Workspace
 from .permissions import effective_level
+
+if TYPE_CHECKING:
+    from .journal import Journal
 
 Guard = Callable[[ActionType, dict[str, Any]], str | None]  # a refusal reason, or None
 
@@ -65,6 +68,17 @@ class InboxItem(BaseModel):
 _OPTIONS = [AskOption(id=APPROVE, label="Approve"), AskOption(id=REJECT, label="Reject")]
 
 
+def describe(action: ActionType, args: dict[str, Any], limit: int = 300) -> str:
+    """The action and its arguments in one line, so the researcher sees what they approve."""
+    shown = {k: v for k, v in args.items() if k != "object_ref"}
+    if not shown:
+        return action.name
+    text = json.dumps(shown, ensure_ascii=False, default=str, separators=(", ", ": "))
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return f"{action.name} {text}"
+
+
 def _digest(args: dict[str, Any]) -> str:
     text = json.dumps(args, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -79,15 +93,22 @@ class ActionPipeline:
         stage_key: str,
         guards: Sequence[Guard],
         recheck: Callable[[], None],
+        journal: "Journal | None" = None,
     ):
+        """With a journal, the decision log and the inbox live in it and survive a rerun."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
         self._stage_key = stage_key
         self._guards = list(guards)
         self._recheck = recheck
-        self._entries: list[DecisionEntry] = []
-        self._inbox: list[InboxItem] = []
+        self._journal = journal
+        self._entries: list[DecisionEntry] = journal.state.entries if journal else []
+        self._inbox: list[InboxItem] = journal.state.inbox if journal else []
+
+    @property
+    def policy(self) -> PermissionPolicy:
+        return self._policy
 
     def entries(self) -> list[DecisionEntry]:
         return list(self._entries)
@@ -118,7 +139,7 @@ class ActionPipeline:
                 self._add_item(InboxKind.question, action, args, blocks)
                 return self._finish(action, level, args, actor, Outcome.queued)
             answer = await self._ctx.ask_async(
-                f"Allow {action.name}?",
+                f"Allow {describe(action, args)}?",
                 _OPTIONS,
                 APPROVE,
                 f"{action.name} needs your approval at this permission level.",
@@ -135,6 +156,7 @@ class ActionPipeline:
         run again; undoing its effect is the caller's step."""
         if answer.option_id != APPROVE:
             self._entries[entry_index].overturned = True
+            self._save()
 
     def _finish(
         self,
@@ -156,6 +178,7 @@ class ActionPipeline:
             reason=reason,
         )
         self._entries.append(entry)
+        self._save()
         self._recheck()
         self._ctx.emit(
             f"{self._ctx.engine_key}.action",
@@ -169,11 +192,13 @@ class ActionPipeline:
     ) -> None:
         asking = kind is InboxKind.question
         item = InboxItem(
-            id=f"inbox-{len(self._inbox) + 1}",
+            id=self._next_id(),
             kind=kind,
             action=action.name,
             object_ref=str(args.get("object_ref", "")),
-            question=f"Allow {action.name}?" if asking else f"Review {action.name}",
+            question=(
+                f"Allow {describe(action, args)}?" if asking else f"Review {describe(action, args)}"
+            ),
             options=list(_OPTIONS),
             recommended=APPROVE,
             why=(
@@ -191,7 +216,7 @@ class ActionPipeline:
         tools = ", ".join(tried) if tried else "none"
         self._publish(
             InboxItem(
-                id=f"inbox-{len(self._inbox) + 1}",
+                id=self._next_id(),
                 kind=InboxKind.needs_you,
                 action=f"{self._stage_key}.repair",
                 object_ref=item_key,
@@ -206,8 +231,16 @@ class ActionPipeline:
             )
         )
 
+    def _save(self) -> None:
+        if self._journal is not None:
+            self._journal.save()
+
+    def _next_id(self) -> str:
+        return f"{self._stage_key}-inbox-{len(self._inbox) + 1}"
+
     def _publish(self, item: InboxItem) -> None:
         self._inbox.append(item)
+        self._save()
         self._ctx.emit(
             f"{self._ctx.engine_key}.inbox_item",
             item.model_dump(mode="json"),

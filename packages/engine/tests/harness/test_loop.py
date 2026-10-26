@@ -1,9 +1,20 @@
 import pytest
 from logos_contract.actions import PermissionPolicy, Presence, Preset
 
-from logos_engine.harness import ActionPipeline, InboxKind, ItemState, Outcome, Workspace, work
+from logos_engine.harness import (
+    ActionPipeline,
+    Actor,
+    HarnessSettings,
+    InboxKind,
+    ItemState,
+    Outcome,
+    Workspace,
+    work,
+)
+from logos_engine.harness.journal import HarnessState, Journal
 
 from .toy_engine import (
+    GIVE_UP_REPLIES,
     GOOD_REPLIES,
     PINNED_REPLIES,
     STUBBORN_REPLIES,
@@ -40,17 +51,59 @@ async def test_red_item_is_repaired_and_trace_shows_it(toy_ctx):
     ]
 
 
-async def test_item_that_never_greens_becomes_needs_you():
+async def test_item_that_never_greens_goes_to_the_researcher_after_its_attempts():
     ctx = ToyCtx(STUBBORN_REPLIES)
     ws = Workspace(ctx)
     pipeline = _pipeline(ctx, ws)
-    status = await work(ctx, TOY, ws, pipeline)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    status = await work(ctx, TOY, ws, pipeline, journal)
     assert status["greeting"].state is ItemState.needs_you
-    assert status["greeting"].spent_tokens >= 200  # 0.2 of the 1000 tokens at the start
+    assert journal.state.attempts == {"greeting": 3}
+    assert 0 < status["greeting"].spent_tokens < 200  # stopped before its 0.2 share of 1000
     item = pipeline.inbox()[-1]
     assert item.kind is InboxKind.needs_you and "greeting is missing" in item.question
     assert [e["type"] for e in ctx.events[-2:]] == ["toy.item", "toy.inbox_item"]
     assert ctx.events[-2]["state"] == "needs_you"
+
+
+async def test_an_item_that_spends_its_share_goes_to_the_researcher():
+    ctx = ToyCtx(STUBBORN_REPLIES)
+    ctx.settings = HarnessSettings(item_max_attempts=100)
+    ws = Workspace(ctx)
+    status = await work(ctx, TOY, ws, _pipeline(ctx, ws))
+    assert status["greeting"].state is ItemState.needs_you
+    assert status["greeting"].spent_tokens >= 200
+
+
+async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    status = await work(ctx, TOY, ws, pipeline)
+    reason = "no tool can write a greeting in this language"
+    assert status["greeting"].state is ItemState.needs_you and status["greeting"].reason == reason
+    assert ctx.llm_calls == 2
+    assert reason in pipeline.inbox()[-1].question
+
+
+async def test_a_repair_task_shows_the_object_the_contract_and_the_builtin_tools(toy_ctx):
+    ws = Workspace(toy_ctx)
+    ws.put("greeting", {"text": "Hi"}, Actor.code)
+    await work(toy_ctx, TOY, ws, _pipeline(toy_ctx, ws))
+    messages, tools = toy_ctx.llm.sent[0]
+    task = messages[-1]["content"]
+    assert 'Current value of greeting: {"text": "Hi"}' in task
+    assert "- greeting: red (greeting must start with Hello)" in task
+    assert {"read_object", "contract_status", "cannot_repair", "set_greeting"} <= set(tools)
+
+
+async def test_the_prelude_runs_once_across_reruns():
+    ctx = ToyCtx(GOOD_REPLIES)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    for _ in range(2):
+        ws = Workspace(ctx, journal)
+        await work(ctx, TOY_SPEC_PRELUDE_ONLY, ws, _pipeline(ctx, ws), journal)
+    assert ws.history("greeting") == [1]
 
 
 async def test_prelude_alone_can_satisfy_the_contract(toy_ctx):

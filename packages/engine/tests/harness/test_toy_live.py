@@ -1,5 +1,6 @@
-"""The toy engine with a real model. Opt in with LOGOS_LIVE_LLM_BASE_URL, LOGOS_LIVE_LLM_MODEL and
-LOGOS_LIVE_LLM_API_KEY (an OpenAI-compatible endpoint). The key goes into the run request only."""
+"""The toy engine with a real model. Opt in with LOGOS_STAGE_BASE_URL, LOGOS_STAGE_MODEL and
+LOGOS_STAGE_API_KEY (LOGOS_STAGE_PROVIDER is optional), the names ``deploy/.env`` uses. The key
+goes into the run request only."""
 
 import os
 
@@ -12,23 +13,23 @@ from logos_engine.testing import EngineHarness
 
 from .toy_engine import TOY, TOY_WITH_PINNED, published
 
-_VARIABLES = ("LOGOS_LIVE_LLM_BASE_URL", "LOGOS_LIVE_LLM_MODEL", "LOGOS_LIVE_LLM_API_KEY")
+_VARIABLES = ("LOGOS_STAGE_BASE_URL", "LOGOS_STAGE_MODEL", "LOGOS_STAGE_API_KEY")
 
 pytestmark = [
     pytest.mark.live,
     pytest.mark.skipif(
         any(name not in os.environ for name in _VARIABLES),
-        reason="the LOGOS_LIVE_LLM_* variables are not set",
+        reason="the LOGOS_STAGE_* model variables are not set",
     ),
 ]
 
 
 def _models() -> dict:
     config = {
-        "provider": "openai_compatible",
-        "base_url": os.environ["LOGOS_LIVE_LLM_BASE_URL"],
-        "model": os.environ["LOGOS_LIVE_LLM_MODEL"],
-        "api_key": os.environ["LOGOS_LIVE_LLM_API_KEY"],
+        "provider": os.environ.get("LOGOS_STAGE_PROVIDER", "openai_compatible"),
+        "base_url": os.environ["LOGOS_STAGE_BASE_URL"],
+        "model": os.environ["LOGOS_STAGE_MODEL"],
+        "api_key": os.environ["LOGOS_STAGE_API_KEY"],
     }
     return {"stage": config, "review": config}
 

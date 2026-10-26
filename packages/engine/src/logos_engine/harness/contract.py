@@ -4,11 +4,14 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from ..context import RunContext
+
+if TYPE_CHECKING:
+    from .journal import Journal
 
 
 class Actor(StrEnum):
@@ -20,12 +23,17 @@ class Actor(StrEnum):
 
 class Workspace:
     """The objects of a stage run. Every ``put`` adds a version, saved as ``<name>.v<n>.json``;
-    older versions stay. ``get`` returns the latest one."""
+    older versions stay. ``get`` returns the latest one. With a journal the versions live in it
+    and survive a rerun of the step; values must then be JSON-able."""
 
-    def __init__(self, ctx: RunContext):
+    def __init__(self, ctx: RunContext, journal: "Journal | None" = None):
         self._ctx = ctx
-        self._versions: dict[str, list[Any]] = {}
-        self._user_puts: set[str] = set()
+        self._journal = journal
+        self._versions: dict[str, list[Any]] = journal.state.versions if journal else {}
+        self._user_puts: list[str] = journal.state.user_puts if journal else []
+
+    def names(self) -> list[str]:
+        return sorted(self._versions)
 
     def get(self, name: str) -> Any | None:
         versions = self._versions.get(name)
@@ -35,9 +43,10 @@ class Workspace:
         versions = self._versions.setdefault(name, [])
         versions.append(value)
         version = len(versions)
+        if actor is Actor.user and name not in self._user_puts:
+            self._user_puts.append(name)
+        self._save()
         self._ctx.write(f"{name}.v{version}.json", value)
-        if actor is Actor.user:
-            self._user_puts.add(name)
         return version
 
     def history(self, name: str) -> list[int]:
@@ -46,9 +55,14 @@ class Workspace:
     def take_user_put(self, name: str) -> bool:
         """True once after a user put on ``name``."""
         if name in self._user_puts:
-            self._user_puts.discard(name)
+            self._user_puts.remove(name)
+            self._save()
             return True
         return False
+
+    def _save(self) -> None:
+        if self._journal is not None:
+            self._journal.save()
 
 
 @dataclass(frozen=True)

@@ -160,6 +160,10 @@ PINNED_REPLIES: list[Reply] = [
     tool_reply(FINISH),
 ]
 STUBBORN_REPLIES: list[Reply] = [tool_reply(FINISH)]  # the last reply repeats
+GIVE_UP_REPLIES: list[Reply] = [
+    tool_reply(("cannot_repair", {"reason": "no tool can write a greeting in this language"})),
+    tool_reply(FINISH),
+]
 
 
 class ScriptedLLM:
@@ -170,8 +174,11 @@ class ScriptedLLM:
     def __init__(self, replies: list[Reply]):
         self.replies = replies
         self.calls = 0
+        self.sent: list[tuple[list[dict[str, Any]], list[str]]] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        names = [t.get("function", t).get("name", "") for t in tools]
+        self.sent.append((json.loads(json.dumps(messages, default=str)), names))
         reply = self.replies[min(self.calls, len(self.replies) - 1)]
         self.calls += 1
         return reply

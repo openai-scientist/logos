@@ -12,8 +12,9 @@ from pydantic import BaseModel, Field, create_model
 from ..context import RunContext
 from ..spec import EngineSpec, SpecError, Step, StepResult
 from .actions import ActionPipeline, Guard, Outcome
-from .contract import Actor, ContractItem, ItemState, ItemStatus, Workspace
-from .loop import HarnessTool, refresh, work
+from .contract import ContractItem, ItemState, Workspace
+from .journal import SNAPSHOT, HarnessState, Journal
+from .loop import BUILTIN_TOOLS, HarnessTool, refresh, work
 from .permissions import policy_for
 from .review import HarnessFinding, Reviewer, review_loop
 
@@ -27,6 +28,8 @@ class HarnessSettings(BaseModel):
     #: The share of the stage token budget one contract item may spend before it goes to the
     #: researcher.
     item_budget_share: float = Field(0.2, gt=0, le=1)
+    #: The most repair tasks one contract item gets before it goes to the researcher.
+    item_max_attempts: int = Field(3, ge=1)
     #: The most rounds of the independent review.
     review_max_rounds: int = Field(2, ge=1)
 
@@ -52,19 +55,14 @@ class HarnessSpec:
     fix: Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[set[str]]] | None = None
 
 
-@dataclass
-class _RunState:
-    ws: Workspace
-    pipeline: ActionPipeline
-    status: dict[str, ItemStatus]
-
-
 def _check(h: HarnessSpec) -> None:
     prefix = h.engine_key + "."
     for name, action in h.actions.items():
         if not name.startswith(prefix) or not action.name.startswith(prefix):
             raise SpecError(f"engine action {name!r} must start with {prefix!r}")
     for ht in h.tools:
+        if ht.tool.name in BUILTIN_TOOLS:
+            raise SpecError(f"tool name {ht.tool.name!r} is reserved for the harness")
         if ht.action not in h.actions and ht.action not in CATALOGUE:
             raise SpecError(
                 f"tool {ht.tool.name!r} uses action {ht.action!r}, which the engine does not "
@@ -74,7 +72,9 @@ def _check(h: HarnessSpec) -> None:
         raise SpecError("reviewers need review_object and fix")
 
 
-def _gaps(state: _RunState) -> list[str]:
+def _gaps(state: HarnessState) -> list[str]:
+    """What the hand-off still lacks: open items, actions waiting for the researcher, and the
+    blocking review findings the bounded review left open."""
     gaps = [
         f"{s.key}: {s.reason}"
         for s in state.status.values()
@@ -82,9 +82,11 @@ def _gaps(state: _RunState) -> list[str]:
     ]
     gaps += [
         f"ready_to_{entry.action.partition('.')[2]}"
-        for entry in state.pipeline.entries()
+        for entry in state.entries
         if entry.outcome is Outcome.queued
     ]
+    for risk in (state.review or {}).get("known_risks", []):
+        gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}")
     return list(dict.fromkeys(gaps))
 
 
@@ -96,52 +98,56 @@ def _settings_model(h: HarnessSpec) -> type[BaseModel]:
     )
 
 
+def _write_records(ctx: RunContext, state: HarnessState) -> None:
+    """The run's own record next to the hand-off: what was decided, asked and checked."""
+    ctx.write("decisions.json", [e.model_dump(mode="json") for e in state.entries])
+    ctx.write("inbox.json", [i.model_dump(mode="json") for i in state.inbox])
+    ctx.write("contract.json", [s.model_dump(mode="json") for s in state.status.values()])
+
+
 def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     _check(h)
-    states: dict[str, _RunState] = {}
-
-    async def do_work(ctx: RunContext) -> _RunState:
-        ws = Workspace(ctx)
-        # work() re-checks the contract after every repair, so the pipeline needs no callback.
-        pipeline = ActionPipeline(
-            ctx, ws, policy_for(ctx.request), h.engine_key, h.guards, lambda: None
-        )
-        return _RunState(ws, pipeline, await work(ctx, h, ws, pipeline))
 
     async def run_work(ctx: RunContext) -> StepResult:
-        states[ctx.run_id] = await do_work(ctx)
+        journal = Journal.open(ctx)
+        ws = Workspace(ctx, journal)
+        # work() re-checks the contract after every repair, so the pipeline needs no callback.
+        pipeline = ActionPipeline(
+            ctx, ws, policy_for(ctx.request), h.engine_key, h.guards, lambda: None, journal
+        )
+        journal.state.status = await work(ctx, h, ws, pipeline, journal)
+        journal.save()
+        ctx.write(SNAPSHOT, journal.state.model_dump(mode="json"))
         return StepResult()
 
     async def run_review(ctx: RunContext) -> StepResult:
-        # A restarted process skipped the finished work step and lost its workspace: redo it.
-        state = states.pop(ctx.run_id, None) or await do_work(ctx)
-        if h.reviewers:
+        # The work step's final state seeds this step; this step's own saved state wins on a rerun.
+        seed = HarnessState.model_validate(ctx.read_json(WORK, SNAPSHOT))
+        journal = Journal.open(ctx, seed)
+        state = journal.state
+        ws = Workspace(ctx, journal)
+        if h.reviewers and state.review is None:
             assert h.fix is not None  # checked by _check
             fix = h.fix
 
             async def repair(findings: list[HarnessFinding]) -> set[str]:
-                return await fix(ctx, state.ws, findings)
+                return await fix(ctx, ws, findings)
 
             outcome = await review_loop(
-                ctx,
-                h.review_object,
-                state.ws,
-                h.reviewers,
-                repair,
-                ctx.settings.review_max_rounds,
+                ctx, h.review_object, ws, h.reviewers, repair, ctx.settings.review_max_rounds
             )
-            state.ws.put(
-                "review",
-                {
-                    "rounds": outcome.rounds,
-                    "findings": [f.model_dump(mode="json") for f in outcome.findings],
-                    "known_risks": [f.model_dump(mode="json") for f in outcome.known_risks],
-                },
-                Actor.code,
-            )
-            state.status = refresh(ctx, h, state.ws, state.status)
+            state.review = {
+                "rounds": outcome.rounds,
+                "findings": [f.model_dump(mode="json") for f in outcome.findings],
+                "known_risks": [f.model_dump(mode="json") for f in outcome.known_risks],
+            }
+            state.status = refresh(ctx, h, ws, dict(state.status))
+            journal.save()
+        if state.review is not None:
+            ctx.write("review.json", state.review)
+        _write_records(ctx, state)
         name, _ = h.handoff
-        ctx.write(name, h.build_handoff(state.ws).model_dump(mode="json"))
+        ctx.write(name, h.build_handoff(ws).model_dump(mode="json"))
         return StepResult(gaps=_gaps(state))
 
     key = h.engine_key
