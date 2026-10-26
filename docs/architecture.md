@@ -339,6 +339,12 @@ only, never a data row, and no row is copied into a published artifact.
 | `brief` | republishes the card (primary); when exploring, also the brief (`dataset.brief/v2`) with the chosen question, which names the SHA-256 of the card |
 | `suggest` | last step, after `brief`, so an optional search never stops `propose` or `brief`. A run with a data card: one `discover()` search (`purpose="new_direction"`) for public datasets that measure determinants or outcomes of the problem that the card does not; the run's own dataset is left out (`logos_discovery.own`); writes `data_suggestions.json` (`dataset.data_suggestions/v1`) and `.md`; a failed search or a stage token cap reached during it leaves a gap, a transient provider outage or an exhausted budget pauses the run; setting `suggest`. **Egress:** a model writes the repository queries from the case problem and the card's title, unit of observation and variable names and labels (metadata, never a value); the queries leave the machine |
 
+A dataset version with `storage: local` stays on the researcher's machine. `ingest` then sends a
+`profile` job to the project's local runner (`logos_dataset/local.py`) in place of reading a file,
+`describe` reads the table through the runner, and `propose` sends `count` jobs for the
+complete-case counts. The stage gets aggregates back and never a row. See
+[Local runner](#local-runner).
+
 Gates (`light`): `data_card_review`, and `question_choice` only when exploring. Disclosure rules live in `card.py` and
 `DatasetSettings`: values are listed only up to `max_levels`, levels under `min_cell` are merged,
 near-unique text is `free_text`, and every attribute records its source.
@@ -354,6 +360,7 @@ Turns the research case into evidence-linked, falsifiable hypotheses from real l
 | `screen` | scores and shortlists papers; unscored papers are excluded with a reason |
 | `extract` | evidence cards from abstracts (`evidence_scope: "abstract"`) |
 | `synthesize` | research gaps |
+| `explore` | a dataset run whose card has a split: one `explore` job screens the variable pairs on the exploration rows (see [Discovery loop](#discovery-loop)); a failed job leaves a gap and no patterns |
 | `hypothesize` | three perspectives propose candidates; one merge builds the set from them |
 | `critique` | independent review; revises while blocking findings remain (bounded) |
 | `verify` | novelty (a heuristic, labelled as such) and the argument map |
@@ -373,6 +380,11 @@ also names `confounders` (variables of the data card, never the outcome or expos
 `unmeasured`). A causal claim with no confounder, or an association worded with a causal verb, is
 retried; if it is still accepted, a causal claim with no confounder is published as an association
 with a limitation line.
+A hypothesis has an `origin` (`literature` or `data`; a `data` hypothesis names the `pattern_ids`
+it rests on). Code, never the model, merges hypotheses that make the same claim and writes `rank`,
+`rank_keys` (the computed facts the rank rests on) and the novelty log
+(`science/hypothesis_set.py`). Verdicts of earlier rounds, read from the evidence records by claim
+key (`science/claims.py`), feed the order.
 The science modules are numbered by stage (`workspace.py` maps step outputs to `stage-NN/`
 folders). Contract checks over the science are in `pipeline/contracts.py`: `Findings.error` is
 only for traceability; content rules are soft, retried, and surface as review findings.
@@ -406,16 +418,19 @@ workspace is a filesystem store with checksummed manifests and an event journal
 legal. Statistics come only from calculators in `science/registry.py`, each tested against
 independent reference values. The run's case enters the plan inputs as a `## Research case`
 section; its constraints bind the plan and the critics turn breaches into findings.
-With a data card the plan carries a code-rendered `## Analysis specification` table: the indexer types each analysis row (hypothesis, role, one of 14 families, variables, rows, alpha, a smallest effect of interest (SESOI) with its source, transforms, fallbacks; the index is `experiment_design.experiment_index/v2`), code writes the table into the plan before review and the index hash names those stored bytes. A family that does not fit the outcome's measurement level, a hypothesis without exactly one primary row, or a primary row outside the confirmation rows is a MAJOR finding. A primary row without a SESOI is a MINOR finding; a SESOI without a source, absent from the plan text, or larger than the minimum detectable effect of the confirmation rows is MAJOR. The run store keeps the input hypotheses (`hypotheses.json`); a primary row of a causal hypothesis that leaves a measured confounder out of its covariates is a MAJOR finding.
+With a data card the plan carries a code-rendered `## Analysis specification` table: the indexer types each analysis row (hypothesis, role, one of 14 families, variables, rows, alpha, a smallest effect of interest (SESOI) with its source, transforms, fallbacks; the index is `experiment_design.experiment_index/v2`), code writes the table into the plan before review and the index hash names those stored bytes. An analysis row with no registry family (`family` null) states a `method` in words; the
+execution `code` step writes its analysis code. A family that does not fit the outcome's measurement level, a hypothesis without exactly one primary row, or a primary row outside the confirmation rows is a MAJOR finding. A primary row without a SESOI is a MINOR finding; a SESOI without a source, absent from the plan text, or larger than the minimum detectable effect of the confirmation rows is MAJOR. The run store keeps the input hypotheses (`hypotheses.json`); a primary row of a causal hypothesis that leaves a measured confounder out of its covariates is a MAJOR finding.
 
 ### execution
 
-Computes the sealed analysis plan on the real data and judges each row. It calls no model.
+Computes the sealed analysis plan on the real data and judges each row. Only the `code` step calls
+a model; every number is the runner's.
 
 | Step | Does |
 |---|---|
 | `prepare` | needs `params.seal`; checks that the experiment index has the exact bytes the seal names, and builds the job request. Without a seal the run ends empty with a gap and queues no job |
-| `execute` | submits the job to the Platform and polls it; a technical failure is tried again as a new job (`job_attempts`), then the stage goes on with a gap |
+| `code` | for each analysis row with no family (an agent row: `family` null, `method` set), a coding agent (`run_agent`; settings `code_max_turns`, `code_max_tokens`) writes the analysis code. It works on the synthetic copy only: `run_on_synthetic` queues an `agent_trial` job and gets the firewalled estimate or the error back. Code then calibrates the bundle (`calibration.py`) with three trials: a planted effect found in its predicted direction (`planted`), the reversed plant giving the opposite sign (`reversed`) and a null with no plant, where few permuted-exposure runs are significant (`null`). The Platform seals the bundles that pass (`CALLBACK_BUNDLE_SEAL`); a bundle that fails is not sealed and its row is `not_tested`. With no agent row the step writes nothing |
+| `execute` | submits the job, with the sealed bundles, to the Platform and polls it; a technical failure is tried again as a new job (`job_attempts`), then the stage goes on with a gap |
 | `judge` | applies the verdict rules to the runner's rows (`judge_rules.py`) |
 | `publish` | writes `run.json` (`execution.run/v1`, primary), `records.json` (`evidence.records/v1`) and `results.md` |
 
@@ -432,7 +447,9 @@ Otherwise the verdict is `insufficient`. Flags: `not_robust`, `bad_diagnostic`, 
 `fallback_used`. Every verdict carries a fixed reason code.
 
 `records.json` holds one record per judged row, a `not_tested` row too: the runner's numbers, the
-verdict, the seal and hashes it rests on, and an evidence grade by the rule `grade/1`
+verdict, the seal and hashes it rests on (`computed_by` is `registry`, or `sealed_agent_code` with the
+`bundle_sha256` of the bundle that computed the row), a `claim_key` (`exposure|outcome|direction`), an
+`e_value` (see [Discovery loop](#discovery-loop)), and an evidence grade by the rule `grade/1`
 (`grade_rules.py`). A row starts at four points and loses one for an exploratory test, two for a
 causal claim without adjustment for its confounders, one when not robust, one for a bad
 diagnostic and one for a proxy outcome; each loss adds a reason, and a missing SESOI adds a reason
@@ -448,9 +465,10 @@ depart from it only with a reason, and a loop-back must cite a `record_id`.
 
 The runner computes estimates next to the data. It is a worker with no port: it only calls the
 Platform, with its own service key (`RUNNER_SERVICE_KEY`; the Platform setting is
-`runner_service_key`; without one the runner routes refuse all calls). It reads
-`RUNNER_PLATFORM_URL`, `RUNNER_SERVICE_KEY` and `RUNNER_WORKDIR`; every limit of a job comes in
-the job itself.
+`runner_service_key`; without one the runner routes refuse all calls) or, on a researcher's machine,
+a project token (see [Local runner](#local-runner)). It reads `RUNNER_PLATFORM_URL`,
+`RUNNER_SERVICE_KEY` and `RUNNER_WORKDIR` (or `RUNNER_TOKEN` and `RUNNER_HOME`); every limit of a
+job comes in the job itself.
 
 **Job protocol** (models in `logos_contract.jobs`, routes in `logos_contract/paths.py`):
 
@@ -504,6 +522,72 @@ runs, with a reason. Experiment design submits a dry run from `critique` (draft 
 unsupported family or design, error), MINOR for a size or numeric failure that the synthetic copy
 may not share with the data. A failed, timed-out or refused dry run leaves one MINOR
 `dry-run-unavailable` finding; the step still finishes.
+
+### Local runner
+
+A runner can also run on the researcher's machine, next to a file that never leaves it.
+
+- **Storage.** A `DatasetVersion` has `storage` `platform` (the Platform holds the file) or `local`
+  (a `runner_id` names the runner that holds it). The Platform serves no file of a local version.
+- **Tokens.** A project member with the Project Manager or Researcher role registers a runner in a
+  project (`/projects/{project_id}/runners`; table `runners`). The token is shown once; the
+  Platform stores only its SHA-256 digest. The runner sends it as `Authorization: Bearer`. A
+  revoked runner is refused. A runner sets `RUNNER_SERVICE_KEY` (the cloud worker) or `RUNNER_TOKEN`
+  (a local runner), never both.
+- **CLI.** `RUNNER_TOKEN` and `RUNNER_HOME` (the folder of the runner's dataset list) put the runner
+  in local mode. `logos-runner add PATH --name NAME [--dataset-id ID] [--disclosure standard|strict]`
+  registers a file (a new dataset, or a new version of one) and prints the dataset version id.
+  `logos-runner run` (the default) claims and computes jobs.
+- **Job kinds** (`JobKind`): `execute`, `dry_run`, `profile` (reads the file and returns the
+  card's facts), `count` (complete-case counts of variable sets), `explore` (the screen below) and
+  `agent_trial` (sealed-code trials on the synthetic copy; no dataset file).
+- **Claim routing.** A local runner claims only the jobs of its own dataset versions; the cloud
+  worker claims only those of Platform-stored files. A result is taken only from the runner the job
+  belongs to; any other caller gets 404.
+- **Disclosure** (`logos_runner/disclosure.py`; set per dataset version at `add`, sent in the job as
+  `JobRequest.disclosure`) is applied to a result of a local file after the firewall. `standard`
+  shows the 1st and 99th percentile in place of the minimum and the maximum and adds the flag
+  `top_coded`. `strict` rounds every count to 10, rounds mean and sd to two significant figures and
+  shows no minimum, quantile or maximum; the profile report records each loss as a gap.
+- **Runner offline.** A queued job of a local dataset whose runner is revoked, or has not called
+  the Platform for `runner_offline_after_seconds`, answers `JobState.waiting = "runner_offline"`.
+  The engine (`logos_engine/jobs.py`) then pauses the run with `PauseReason.runner_offline`; the
+  saved job id survives. The Platform's sweep (`detect_lost_engine_runs`) resumes the stage once the
+  runner calls again.
+- **URL.** `RUNNER_PLATFORM_URL` must end in the API prefix, `/api/v1`; both Compose files set it.
+
+### Coding agent: sandbox and seal
+
+An agent row runs in `logos_runner/agent.py` through a `Sandbox` (`sandbox.py`). `DockerSandbox`
+starts one container per call: no network, a read-only root, a non-root user, all capabilities
+dropped, limits on processes, memory (`RUNNER_SANDBOX_MEMORY`) and cpus (`RUNNER_SANDBOX_CPUS`),
+a wall-clock limit, and optionally the gVisor runtime (`RUNNER_SANDBOX_RUNTIME`). The image is
+`RUNNER_SANDBOX_IMAGE` (built from `services/runner/sandbox/Dockerfile`). A host without Docker gives
+`sandbox_unavailable`; code never runs without isolation. The input holds only the columns the row
+declares (`undeclared_column` otherwise), and the firewall checks the estimate as for any row.
+
+The Platform keeps the seal of the bundles (`BundleSeal`: each bundle's digest and its passing
+calibration). It seals them only after the plan seal exists and before the first `execute` job of
+the stage run (`BUNDLE_NO_SEAL`, `BUNDLE_AFTER_EXECUTE`), and it refuses an `execute` job with an
+unsealed bundle (`BUNDLE_NOT_SEALED`). The runner returns `bundle_mismatch` when a bundle's code
+does not match its digest.
+
+### Discovery loop
+
+- **Screen.** An `explore` job (`logos_runner/explore.py`) tries each variable pair of the card on
+  the exploration rows only, with the first registry family that fits the outcome's measurement
+  level, and adjusts the p-values across the screen with Holm. The result is a list of `Pattern`.
+  The hypothesis stage stores them and shows a few to the model.
+- **Evidence.** An evidence record carries `claim_key` and `e_value`. The e-value is
+  `kappa * p^(kappa - 1)` with `kappa = 0.5`, written only for a row on confirmation rows not used
+  before (`confirmatory`).
+- **Ledger.** Oversight (`logos_oversight/ledger.py`) multiplies the e-values of a claim key across
+  rounds. A claim is `promoted` when the product reaches `1 / alpha` (alpha 0.05). Records without a
+  key or an e-value change nothing.
+- **Measured reviewers.** The flaw bench (`python -m logos_eval.flaws`) reports the precision of each
+  critic. An admin copies it into the settings `reviewer_precision` and `reviewer_min_precision` of
+  the hypothesis and experiment-design stages. A reviewer under its minimum has its blocking or
+  MAJOR findings written as minor, with a `[downgraded: ...]` prefix. An empty minimum turns it off.
 
 **Recovery bench** (`stages/execution/tests/bench`). A test, not a service: it runs the registry
 and `judge_all` on simulated analyses of three primary rows (one target and two true nulls), per
@@ -635,6 +719,8 @@ and posts a `ConsultationResult` to the callback.
   needs a claim. Code fills the grades, the evidence table and the counts.
   A violation returns to the agent as an observation. Capability is added as a tool or a guard,
   not as prompt text.
+- The closing report fills `e_product` and `promoted` of each claim from the records it cites
+  (`ledger.py`).
 - The PI never ends a run. With blocking findings and no send-back allowed it accepts with one
   hand-off line per open finding.
 - The service holds no run state; it keeps one redacted file per consultation so that
@@ -643,8 +729,8 @@ and posts a `ConsultationResult` to the callback.
 ## Eval
 
 `eval/` (`logos_eval`) holds scored benches that call real models: hypothesis cases and
-`python -m logos_eval.flaws`, the recall of the experiment-design critics on plans with seeded
-flaws (`eval/flaws/`). Never run a bench while a live run shares the same model gateway: the
+`python -m logos_eval.flaws`, the recall and precision of the experiment-design critics on plans
+with seeded flaws (`eval/flaws/`). Never run a bench while a live run shares the same model gateway: the
 extra load causes 503s that fail the run.
 
 ## Extending Logos
@@ -688,7 +774,8 @@ change to a published schema is a new version.
 - **Infrastructure** comes from the environment: each engine reads only `<PREFIX>SERVICE_KEY`,
   `<PREFIX>RUNS_ROOT` and `<PREFIX>PORT`; oversight reads `OVERSIGHT_SERVICE_KEY`,
   `OVERSIGHT_STORE_DIR`, `OVERSIGHT_HOST`, `OVERSIGHT_PORT`; the runner reads
-  `RUNNER_PLATFORM_URL`, `RUNNER_SERVICE_KEY`, `RUNNER_WORKDIR`. The Platform's settings are
+  `RUNNER_PLATFORM_URL` (ending in `/api/v1`) and either `RUNNER_SERVICE_KEY` with `RUNNER_WORKDIR`
+  or `RUNNER_TOKEN` with `RUNNER_HOME`, plus the `RUNNER_SANDBOX_*` variables. The Platform's settings are
   `management.core.config.Settings`, documented line by line in
   `services/management/.env.example` (production: `deploy/.env.example`).
 - **Behaviour** is not environment: run budgets, revision limits, engine
