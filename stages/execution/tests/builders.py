@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from logos_contract import EvidenceRecord
 from logos_contract.artifacts import DataCard, Hypothesis
 from logos_contract.artifacts.experiment_design import IndexedExperiment
 from logos_contract.jobs import (
@@ -110,3 +111,20 @@ def card(design: dict | None = None) -> DataCard:
             ],
         }
     )
+
+
+def record(record_id="R1", **over) -> EvidenceRecord:
+    fields = {
+        "record_id": record_id,
+        "analysis_id": record_id,
+        "hypothesis_ids": ["H1"],
+        "role": "primary",
+        "verdict": "supported",
+        "reason": "p_and_direction",
+        "confirmatory": True,
+        "grade": "A",
+        "seal_id": "seal-1",
+        "spec_sha256": "s" * 64,
+        "snapshot_sha256": "n" * 64,
+    }
+    return EvidenceRecord.model_validate({**fields, **over})

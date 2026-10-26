@@ -10,6 +10,7 @@ from logos_contract.artifacts.execution import ExecutionRun, JudgedRow
 from logos_contract.artifacts.experiment_design import IndexedExperiment
 
 from logos_execution import grade_rules, judge_rules
+from logos_execution.next_step import suggest
 
 _DONE_STATUSES = frozenset({"done", "not_computed"})
 
@@ -22,6 +23,7 @@ def _record(
     hypotheses: Sequence[Hypothesis],
     snapshot_sha256: str,
     runner_version: str | None,
+    round: int,
 ) -> EvidenceRecord:
     result = row.result
     estimate = result.estimate
@@ -34,6 +36,7 @@ def _record(
     return EvidenceRecord(
         record_id=f"{engine_run_id}/{row.experiment_id}",
         analysis_id=row.experiment_id,
+        round=round,
         hypothesis_ids=row.hypothesis_ids,
         role=row.role,
         family=result.family,
@@ -69,6 +72,7 @@ def build(
     history: Sequence[dict],
     snapshot_sha256: str,
     runner_version: str | None,
+    round: int,
 ) -> EvidenceRecords:
     """The records and attempts of a run: every judged row is a record, a row without numbers
     too (it is `not_tested` and must still be reported)."""
@@ -85,6 +89,7 @@ def build(
             hypotheses,
             snapshot_sha256,
             runner_version,
+            round,
         )
         for row in run.rows
     ]
@@ -101,4 +106,9 @@ def build(
                 record_ids=[r.record_id for r in records] if index == last_done else [],
             )
         )
-    return EvidenceRecords(engine_run_id=engine_run_id, records=records, attempts=attempts)
+    return EvidenceRecords(
+        engine_run_id=engine_run_id,
+        records=records,
+        attempts=attempts,
+        next_step=suggest(records, job_failed=last_done is None),
+    )
