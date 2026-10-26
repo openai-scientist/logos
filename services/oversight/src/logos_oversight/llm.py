@@ -69,7 +69,7 @@ class ChatLLM(Protocol):
 
     #: The most one reply may use; the agent loop projects the next call with it.
     max_tokens: int
-    #: The Meter role (lead or critic) the agent loop charges.
+    #: The Meter role (the lead) the agent loop charges.
     role: str
 
     async def complete(
@@ -83,7 +83,7 @@ class ChatLLM(Protocol):
 
 
 class SharedClientLLM:
-    """One role (lead or critic) of one consultation, on the shared engine client.
+    """One role (the lead) of one consultation, on the shared engine client.
 
     ``tool_choice`` is "auto" when tools are given, unless the caller forces one."""
 

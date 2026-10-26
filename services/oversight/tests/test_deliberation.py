@@ -49,8 +49,7 @@ async def _run(req, pi_replies, artifacts=None, web=None):
         transport=web.transport,
     )
     lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
-    critic = ScriptedLLM([], role="critic", meter=meter)
-    result = await deliberate(req, session, lead=lead, critic=critic)
+    result = await deliberate(req, session, lead=lead)
     return result, lead
 
 
@@ -92,7 +91,7 @@ def _directive(entry_id="12", text="Use only public data."):
     }
 
 
-async def test_pi_investigates_verifies_and_decides_without_a_critic_tool():
+async def test_pi_investigates_verifies_and_decides():
     req, artifacts = _hypothesis_request()
     web = FakeWeb()
     pi = [
@@ -100,7 +99,6 @@ async def test_pi_investigates_verifies_and_decides_without_a_critic_tool():
         call("read_artifact", artifact_id="a1"),
         call("read_artifact", artifact_id="a1", section="H2"),
         call("write_note", kind="risk", text="H2 needs a reranker baseline."),
-        call("consult_critic", proposal=ACCEPT_13),
         call("decide", **ACCEPT_13),
     ]
     result, lead = await _run(req, pi, artifacts, web)
@@ -108,11 +106,9 @@ async def test_pi_investigates_verifies_and_decides_without_a_critic_tool():
     assert result.status == "decided"
     assert result.decision.selection == {"hypothesis_ids": ["H1", "H3"]}
     assert result.handoff == ["Prioritise H1"]
-    assert result.critique is None
     assert set(result.usage) == {"lead"}
     seen = lead.observations()
     assert "3 hypotheses" in seen[1] and '"risk": "high"' in seen[2]
-    assert seen[4] == "error: unknown tool 'consult_critic'"
     assert "Retrieval of misleading" not in lead.calls[0][1]["content"]  # not pre-stuffed
     assert [(t.actor, t.tool) for t in result.trace if t.actor != "pi"] == []
     assert result.trace[2].summary == "read a1 section 'H2'"
@@ -260,97 +256,7 @@ async def test_a_whole_artifact_finding_that_needs_evidence_does_not_refuse_acce
     assert result.decision.action == "accept"
 
 
-# -- Critic guard ------------------------------------------------------------------------------
-
-CRITIQUE = {
-    "verdict": "serious",
-    "summary": "A success criterion was weakened.",
-    "points": [
-        {
-            "point_id": "C1",
-            "severity": "serious",
-            "lens": "charter",
-            "ref": "charter:success_criteria[0]",
-            "point": "Hypotheses name no baseline.",
-        },
-        {
-            "point_id": "C2",
-            "severity": "minor",
-            "lens": "integrity",
-            "ref": "integrity:spin",
-            "point": "Wording is optimistic.",
-        },
-    ],
-    "obligations": [],
-}
-
-
-async def test_every_serious_critic_point_needs_a_response():
-    req, artifacts = _hypothesis_request(critique=CRITIQUE)
-    answered = ACCEPT_13 | {
-        "critic_response": [{"point_id": "C1", "response": "rejected", "reason": "H1 names BM25."}]
-    }
-    result, lead = await _run(
-        req, [call("decide", **ACCEPT_13), call("decide", **answered)], artifacts
-    )
-    assert "serious points ['C1']" in lead.observations()[0]
-    (response,) = result.critic_response
-    assert (response.point_id, response.response) == ("C1", "rejected")
-    assert "Critic report (independent, own model): serious." in lead.calls[0][1]["content"]
-    assert "C1 [serious/charter charter:success_criteria[0]]" in lead.calls[0][1]["content"]
-
-
-async def test_a_response_without_a_reason_does_not_count():
-    req, artifacts = _hypothesis_request(critique=CRITIQUE)
-    empty = ACCEPT_13 | {
-        "critic_response": [{"point_id": "C1", "response": "accepted", "reason": " "}]
-    }
-    full = ACCEPT_13 | {
-        "critic_response": [{"point_id": "C1", "response": "accepted", "reason": "Verified."}]
-    }
-    result, lead = await _run(req, [call("decide", **empty), call("decide", **full)], artifacts)
-    assert "serious points ['C1']" in lead.observations()[0]
-    assert result.critic_response[0].reason == "Verified."
-
-
-async def test_a_minor_only_report_needs_no_response():
-    minor = CRITIQUE | {"verdict": "concerns", "points": CRITIQUE["points"][1:]}
-    req, artifacts = _hypothesis_request(critique=minor)
-    result, _ = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
-    assert result.status == "decided" and result.critic_response == []
-
-
-async def test_briefing_says_when_the_critic_report_is_unavailable():
-    req, _ = _hypothesis_request()
-    assert "Critic report unavailable" in briefing(req, "(no artifacts)")
-
-
 # -- Actionable guard ---------------------------------------------------------------------
-
-
-def _point(
-    point_id, fix_class, severity="serious", lens="charter", ref="charter:success_criteria[0]"
-):
-    return {
-        "point_id": point_id,
-        "severity": severity,
-        "lens": lens,
-        "ref": ref,
-        "point": "A problem.",
-        "fix_class": fix_class,
-    }
-
-
-def _critique(*points):
-    return CRITIQUE | {"points": list(points)}
-
-
-def _answer(base, *ids, response="accepted"):
-    return base | {
-        "critic_response": [
-            {"point_id": i, "response": response, "reason": "Checked."} for i in ids
-        ]
-    }
 
 
 SUBSET = {"options_considered": [{"action": "accept", "summary": "All", "why_not": "Not enough"}]}
@@ -361,51 +267,15 @@ NOT_FIXABLE = "cannot be fixed by revising this stage"
 
 @pytest.mark.parametrize("action", [STOP, SEND_BACK])
 async def test_leaving_the_stage_is_refused_when_no_open_problem_is_fixable(action):
-    critique = _critique(_point("C1", "needs_evidence"), _point("C2", "later"))
-    req, artifacts = _hypothesis_request(critique=critique)
-    final = ACCEPT_13 | {
-        "critic_response": [
-            {"point_id": i, "response": "accepted", "reason": "Verified."} for i in ("C1", "C2")
-        ]
+    findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": "needs_evidence"}]}
+    req, artifacts = _blocked_request(findings)
+    argued = action | {
+        "options_considered": [{"action": "accept", "summary": "H2", "why_not": "Too thin"}]
     }
-    result, lead = await _run(
-        req, [call("decide", **_answer(action, "C1", "C2")), call("decide", **final)], artifacts
-    )
+    final = decision("accept", selection={"hypothesis_ids": ["H2", "H3"]})
+    result, lead = await _run(req, [call("decide", **argued), call("decide", **final)], artifacts)
     assert NOT_FIXABLE in lead.observations()[0]
     assert result.decision.action == "accept"
-
-
-async def test_send_back_is_allowed_with_an_accepted_fix_point():
-    req, artifacts = _hypothesis_request(critique=_critique(_point("C1", "fix")))
-    result, _ = await _run(req, [call("decide", **_answer(SEND_BACK, "C1"))], artifacts)
-    assert result.decision.action == "send_back"
-
-
-async def test_a_rejected_fix_point_does_not_make_the_stage_fixable():
-    req, artifacts = _hypothesis_request(critique=_critique(_point("C1", "fix")))
-    rejected = _answer(STOP, "C1", response="rejected")
-    final = _answer(ACCEPT_13, "C1", response="rejected")
-    _, lead = await _run(req, [call("decide", **rejected), call("decide", **final)], artifacts)
-    assert NOT_FIXABLE in lead.observations()[0]
-
-
-async def test_a_serious_integrity_point_makes_the_stage_fixable():
-    point = _point("C1", "later", lens="integrity", ref="integrity:spin")
-    req, artifacts = _hypothesis_request(critique=_critique(point))
-    result, _ = await _run(
-        req, [call("decide", **_answer(STOP, "C1", response="rejected"))], artifacts
-    )
-    assert result.decision.action == "stop"
-
-
-async def test_an_integrity_point_that_needs_evidence_does_not_justify_a_send_back():
-    point = _point("C1", "needs_evidence", lens="integrity", ref="integrity:leakage")
-    req, artifacts = _hypothesis_request(critique=_critique(point))
-    final = _answer(ACCEPT_13, "C1")
-    _, lead = await _run(
-        req, [call("decide", **_answer(SEND_BACK, "C1")), call("decide", **final)], artifacts
-    )
-    assert NOT_FIXABLE in lead.observations()[0]
 
 
 async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable():
@@ -418,31 +288,14 @@ async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable():
     assert result.decision.action == "send_back"
 
 
-async def test_a_blocking_finding_of_kind_needs_evidence_does_not():
+async def test_escalation_always_allows_leaving_the_stage():
     findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": "needs_evidence"}]}
     req, artifacts = _blocked_request(findings)
-    argued = STOP | {
-        "options_considered": [{"action": "accept", "summary": "H2", "why_not": "Too thin"}]
-    }
-    final = decision("accept", selection={"hypothesis_ids": ["H2", "H3"]})
-    _, lead = await _run(req, [call("decide", **argued), call("decide", **final)], artifacts)
-    assert NOT_FIXABLE in lead.observations()[0]
-
-
-async def test_escalation_always_allows_leaving_the_stage():
-    req, artifacts = _hypothesis_request(critique=_critique(_point("C1", "needs_evidence")))
-    escalated = _answer(STOP, "C1") | {
+    escalated = STOP | {
         "escalate": {"reason_code": "cannot_decide", "message": "A license is unverified."}
     }
     result, _ = await _run(req, [call("decide", **escalated)], artifacts)
     assert result.decision.action == "stop" and result.escalate is not None
-
-
-async def test_the_briefing_shows_each_points_fix_class():
-    req, _ = _hypothesis_request(critique=_critique(_point("C1", "needs_evidence")))
-    assert "C1 [serious/charter charter:success_criteria[0]] (fix_class: needs_evidence)" in (
-        briefing(req, "(no artifacts)")
-    )
 
 
 # -- Subset guard ------------------------------------------------------------------------------

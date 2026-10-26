@@ -3,7 +3,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
-CONTRACT_VERSION = "5.4.0"
+CONTRACT_VERSION = "6.0.0"
 
 
 class ContractModel(BaseModel):

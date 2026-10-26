@@ -7,8 +7,6 @@ def test_the_prompts_say_where_checks_live_and_which_values_must_be_fixed():
     constitution = " ".join(prompt("constitution").split())
     assert "the hypothesis stage does not check datasets" in constitution
     assert "never send a stage back for a check that stage does not do" in constitution
-    critic = " ".join(prompt("critic").split())
-    assert "A rule that decides how results are analysed or read" in critic
 
 
 def test_a_selection_never_hands_the_next_stage_an_item_to_add():
@@ -20,11 +18,8 @@ def test_a_selection_never_hands_the_next_stage_an_item_to_add():
     assert "A rule that decides how results are analysed or read" in text
 
 
-def test_critic_and_stage_outcome_share_the_proposal_exception_and_the_selection_rule():
+def test_stage_outcome_states_the_proposal_exception():
     from logos_oversight.deliberation import prompt
 
-    critic = " ".join(prompt("critic").split())
-    outcome = " ".join(prompt("stage_outcome").split())
-    for text in (critic, outcome):
-        assert "a labelled proposal to change a decision rule the hypotheses state" in text
-    assert "A stage works only on the items selected for it and never adds one." in critic
+    text = " ".join(prompt("stage_outcome").split())
+    assert "a labelled proposal to change a decision rule the hypotheses state" in text

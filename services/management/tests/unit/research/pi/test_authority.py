@@ -22,7 +22,6 @@ def run(mode):
     ("kind", "expected"),
     [
         ("charter", ["pi", "researcher"]),
-        ("stage_review", ["pi"] * 2),
         ("stage_outcome", ["pi", "researcher"]),
         ("failure", ["pi", "researcher"]),
         ("close", ["pi"] * 2),

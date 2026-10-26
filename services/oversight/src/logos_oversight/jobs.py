@@ -80,10 +80,7 @@ class Jobs:
         try:
             timeout = req.settings.llm_timeout_seconds
             lead = self.llm_factory(req.models.lead, role="lead", meter=meter, timeout=timeout)
-            critic = self.llm_factory(
-                req.models.critic, role="critic", meter=meter, timeout=timeout
-            )
-            result = await deliberate(req, session, lead=lead, critic=critic)
+            result = await deliberate(req, session, lead=lead)
         except DeliberationError as exc:
             result = self._failed(req, exc.code, str(exc), session)
         except Exception as exc:  # noqa: BLE001 - every failure must reach the Platform

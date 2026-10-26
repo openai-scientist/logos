@@ -29,8 +29,8 @@ from management.research.stage_runs import append_run_event
 
 logger = logging.getLogger(__name__)
 
-#: A Critic that has not answered after this long is treated as unavailable.
-STAGE_REVIEW_TIMEOUT = timedelta(minutes=20)
+#: In auto mode a consultation that has not answered after this long counts as failed.
+PI_ANSWER_TIMEOUT = timedelta(minutes=20)
 #: Auto mode asks the PI for the charter this many times, then goes on without one.
 CHARTER_ATTEMPTS = 2
 #: Kinds that auto mode asks again after a failed consultation, then settles by the fallback.
@@ -148,8 +148,7 @@ async def emit_attention(db, run, stage_run, payload) -> None:
 def _strip_secrets(request: ConsultationRequest) -> dict:
     """`model_dump` masks SecretStr, but the stored copy must not even hold the mask."""
     data = request.model_dump(mode="json", by_alias=True)
-    for role in ("lead", "critic"):
-        data["models"][role]["api_key"] = None
+    data["models"]["lead"]["api_key"] = None
     return data
 
 
@@ -167,9 +166,8 @@ async def open_consultation(db, run, kind, stage_run):
 
 
 async def pi_models(db, app_state, kind, models) -> PIModels:
-    """The lead is the review model. The Critic of a `stage_review` uses the review model too."""
-    critic = models.review if kind == "stage_review" else models.stage
-    return PIModels(lead=models.review, critic=critic)
+    """The lead is the review model."""
+    return PIModels(lead=models.review)
 
 
 async def request_consultation(
@@ -239,27 +237,26 @@ async def flush_consultations(db, app_state, run_id) -> None:
     """Commit, then send what is queued. The PI may answer at once, so nothing stays locked."""
     await db.commit()
     # After the caller's commit: an error while expiring must not roll the caller's work back.
-    await expire_stage_reviews(db, app_state, run_id)
+    await expire_late_consultations(db, app_state, run_id)
     await dispatch_queued(app_state, run_id)
 
 
 def _late_filter(cutoff):
-    """Asked long ago, no result. A Critic in any mode; any other kind in auto, where no human
-    would retry it."""
+    """Asked long ago, no result, in auto, where no human would retry it."""
     return (
         PiConsultation.status.in_(("queued", "sent")),
         PiConsultation.created_at < cutoff,
-        (PiConsultation.kind == "stage_review") | (ResearchRun.interaction_mode == "auto"),
+        ResearchRun.interaction_mode == "auto",
     )
 
 
-async def expire_stage_reviews(db, app_state, run_id) -> None:
-    """A Critic that never answers must not hold the stage: go on without its report. In auto,
-    a PI that never answers a consultation counts as failed, so it is asked again or settled.
+async def expire_late_consultations(db, app_state, run_id) -> None:
+    """In auto, a PI that never answers a consultation counts as failed, so it is asked again or
+    settled.
 
     Each row commits on its own. A row that fails is logged and left for the next sweep.
     """
-    cutoff = datetime.now(UTC) - STAGE_REVIEW_TIMEOUT
+    cutoff = datetime.now(UTC) - PI_ANSWER_TIMEOUT
     ids = list(
         await db.scalars(
             select(PiConsultation.id)
@@ -276,15 +273,8 @@ async def expire_stage_reviews(db, app_state, run_id) -> None:
                 .execution_options(populate_existing=True)
             )
             if row.status in {"queued", "sent"} and row.result is None:
-                critic = row.kind == "stage_review"
                 await fail_consultation(
-                    db,
-                    row,
-                    "critic_timeout" if critic else "pi_timeout",
-                    "The Critic did not answer in time"
-                    if critic
-                    else "The PI did not answer in time",
-                    app_state=app_state,
+                    db, row, "pi_timeout", "The PI did not answer in time", app_state=app_state
                 )
             await db.commit()
         except Exception:  # noqa: BLE001 - one bad row must not block the others
@@ -315,7 +305,7 @@ async def sweep(app_state) -> None:
 
 
 async def _sweep_consultations(app_state) -> None:
-    cutoff = datetime.now(UTC) - STAGE_REVIEW_TIMEOUT
+    cutoff = datetime.now(UTC) - PI_ANSWER_TIMEOUT
     async with app_state.session_factory() as db:
         late = await db.scalars(
             select(PiConsultation.research_run_id)
@@ -353,7 +343,6 @@ async def dispatch_queued(app_state, run_id) -> None:
     async with app_state.session_factory() as db:
         app_state.notification_hub.bind(db)
         app_state.run_event_hub.bind(db)
-        # A Critic that cannot be reached queues the stage outcome question: send that too.
         while rows := list(
             await db.scalars(
                 select(PiConsultation)
@@ -413,8 +402,6 @@ async def _send(db, app_state, client, rows) -> None:
 async def fail_consultation(db, consultation, code, message, *, app_state=None) -> None:
     """The PI cannot decide: the researcher does, and may retry. In auto nobody waits: the
     consultation is asked again once, then the fallback decides.
-
-    A failed `stage_review` is no one's decision: the PI is asked about the outcome without it.
     """
     consultation.status = "failed"
     consultation.failure = {"code": code, "message": message}
@@ -428,9 +415,6 @@ async def fail_consultation(db, consultation, code, message, *, app_state=None) 
     stage_run = (
         await db.get(StageRun, consultation.stage_run_id) if consultation.stage_run_id else None
     )
-    if consultation.kind == "stage_review":
-        await critic_unavailable(db, app_state, run, stage_run, message)
-        return
     if _auto_charter_pending(run, consultation):
         # Nobody answers in auto: the first failure is retried by the sweep, the second is skipped.
         if await _failures(db, run.id, "charter", None) >= CHARTER_ATTEMPTS:
@@ -526,36 +510,20 @@ async def retry_failed_consultations(app_state) -> None:
             logger.exception("Consultation retry failed for run %s", run_id)
 
 
-async def critic_unavailable(db, app_state, run, stage_run, reason) -> None:
-    """Write why there is no Critic report and ask the PI about the outcome without it."""
-    if stage_run is None or stage_run.status != "COMPLETED" or not run_active(run):
-        return
-    add_note(
-        db,
-        run,
-        "observation",
-        f"Critic report unavailable: {reason}",
-        "pi",
-        stage_key=stage_run.stage_key,
-    )
-    await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
-
-
 def result_tokens(result) -> int:
-    """Tokens a PI result used: the lead and the Critic, input and output."""
+    """Tokens a PI result used: input and output."""
     return sum(usage.input_tokens + usage.output_tokens for usage in result.usage.values())
 
 
 async def result_usage_parts(db, result) -> list[Part]:
-    """What each model role of a PI result used: the lead ran the review model, the
-    Critic the stage model."""
+    """What each model role of a PI result used: the lead ran the review model."""
     profiles = {
         row.role: row
         for row in await db.scalars(select(ModelProfile).where(ModelProfile.scope == "global"))
     }
     parts = []
     for role, usage in result.usage.items():
-        profile = profiles.get("review" if role == "lead" else "stage")
+        profile = profiles.get("review")
         parts.append(
             Part(
                 str(role),
@@ -614,8 +582,6 @@ async def mark_overridden(
         recommended = decision.get("action")
         consultation.status = "overridden"
         consultation.resolved_at = datetime.now(UTC)
-        if consultation.kind == "stage_review":
-            continue  # the Critic had not reported: nothing the researcher overrode
         text = f"The researcher overrode the PI at {consultation.kind}: {what}"
         text += f", selecting {chosen}." if chosen else "."
         if recommended:
@@ -636,7 +602,6 @@ async def mark_overridden(
             stage_key=(consultation.request.get("situation") or {}).get("stage_key"),
         )
         noted = True
-    # Live v11: a send-back while only the Critic review was open lost the researcher's note.
     # What the researcher chose still binds later consultations when the PI had no say yet.
     if not noted and (note or chosen) and stage_run_id is not None:
         stage_run = await db.get(StageRun, stage_run_id)

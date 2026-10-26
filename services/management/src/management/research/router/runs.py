@@ -759,7 +759,6 @@ async def stop_run(
             "charter",
             "gate_question",
             "gate_review",
-            "stage_review",
             "stage_outcome",
             "failure",
         ),

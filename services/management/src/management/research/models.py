@@ -336,8 +336,7 @@ class PiConsultation(Base):
     __tablename__ = "pi_consultations"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('charter','gate_question','gate_review','stage_outcome','failure','close',"
-            "'stage_review')",
+            "kind IN ('charter','gate_question','gate_review','stage_outcome','failure','close')",
             name="ck_pi_consultations_kind",
         ),
         CheckConstraint("authority IN ('pi','researcher')", name="ck_pi_consultations_authority"),

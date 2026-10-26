@@ -7,8 +7,7 @@
         "gate_review",
         "stage_outcome",
         "failure",
-        "close",
-        "stage_review"
+        "close"
       ],
       "title": "ConsultationKind",
       "type": "string"

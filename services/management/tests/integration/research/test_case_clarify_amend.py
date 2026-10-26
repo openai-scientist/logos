@@ -517,7 +517,7 @@ async def test_an_amendment_changes_the_case_and_the_next_stage_gets_it(tmp_path
             ("dataset", 2),
             ("hypothesis", 3),
         ]
-        # The PI sees the same, so its Critic can tell a stage ran on an earlier case.
+        # The PI sees the same, so it can tell a stage ran on an earlier case.
         async with env.harness.factory() as db:
             run = await db.get(ResearchRun, env.run_id)
             views = await pipeline_view(db, env.harness.app.state, run)

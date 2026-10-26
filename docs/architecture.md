@@ -38,7 +38,7 @@ browser ──HTTP/SSE──> Platform (services/management) ──HTTP──> e
 - Each **engine** does the science of one stage. It has no user surface and no CLI. The
   Platform drives it over the engine contract; it answers with events and artifact uploads.
 - **Oversight** is the AI PI: the Platform consults it at pipeline decisions (charter, stage
-  outcome, failure, close) and a separate Critic reviews each finished stage.
+  outcome, failure, close).
 - `packages/contract` holds the wire models every service shares; `packages/engine` holds the
   run loop every engine shares. Services talk only over HTTP; no service imports another.
 
@@ -87,7 +87,7 @@ internal layers are in `services/management/pyproject.toml` (see [layers](#layer
 | Wire models, routes, schema ids, contract version | contract | `logos_contract` (`base.CONTRACT_VERSION`) |
 | Run loop, run store, outbox, gates, pause, recovery, LLM client, agent loop, `decide` | engine skeleton | `logos_engine` |
 | The science of a stage: steps, prompts, packs, its review loop | each stage | `stages/<name>/src/logos_<name>/` |
-| Pipeline decisions of the PI; the Critic's stage review | oversight | `logos_oversight` |
+| Pipeline decisions of the PI | oversight | `logos_oversight` |
 
 Share code only when two live copies exist: align their behaviour first, then move the code to
 `packages/*`.
@@ -111,7 +111,7 @@ Share code only when two live copies exist: align their behaviour first, then mo
    to the Platform through callbacks.
 5. **Gates.** In `light` mode a stage declares at most three gates and opens at most two in one run. In `auto`
    mode it opens none; the Platform answers review gates by rule and the PI decides the rest.
-6. **Stage end.** The Critic reviews the finished stage; the PI then accepts it, sends it back,
+6. **Stage end.** The PI accepts the finished stage, sends it back,
    or escalates to the researcher. On accept the Platform records open blocking findings as
    obligations (known risks) and passes them to the next stage as `guidance` lines.
 7. **Close.** After the last stage the PI writes the closing report; it must name every open
@@ -572,12 +572,9 @@ and posts a `ConsultationResult` to the callback.
 - The **PI agent** starts from a briefing and investigates with tools: read artifacts and the lab
   notebook, search literature (OpenAlex), check datasets (Hugging Face Hub), write notes. It ends
   with `decide`.
-- The **Critic agent** answers `stage_review` on another model, with read tools only. It checks
-  charter fit, accepted risks, researcher directives and integrity; it does not re-review the
-  science.
 - **Guards in code** (`guards.py`) check every decision: an allowed action, known ids, an allowed
-  send-back target, a blocked item accepted only as a named known risk, an answer to every
-  serious Critic point, every researcher directive cited, every open obligation named at close.
+  send-back target, a blocked item accepted only as a named known risk,
+  every researcher directive cited, every open obligation named at close.
   A violation returns to the agent as an observation. Capability is added as a tool or a guard,
   not as prompt text.
 - The PI never ends a run. With blocking findings and no send-back allowed it accepts with one
@@ -635,7 +632,7 @@ change to a published schema is a new version.
   `RUNNER_PLATFORM_URL`, `RUNNER_SERVICE_KEY`, `RUNNER_WORKDIR`. The Platform's settings are
   `management.core.config.Settings`, documented line by line in
   `services/management/.env.example` (production: `deploy/.env.example`).
-- **Behaviour** is not environment: run budgets, revision limits, the PI Critic switch, engine
+- **Behaviour** is not environment: run budgets, revision limits, engine
   settings and model keys are admin settings stored by the Platform (`/admin/settings`,
   `/admin/engines/{key}/settings`, `/admin/models`).
 - **Local stack**: copy `services/management/.env.example` to `.env.local` there, then

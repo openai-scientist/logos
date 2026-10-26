@@ -57,16 +57,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "critic": {
-      "$ref": "#/$defs/ModelConfig"
-    },
     "lead": {
       "$ref": "#/$defs/ModelConfig"
     }
   },
   "required": [
-    "lead",
-    "critic"
+    "lead"
   ],
   "title": "PIModels",
   "type": "object"

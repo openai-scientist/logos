@@ -1,4 +1,4 @@
-"""One consultation: the PI agent investigates and decides, or the Critic agent reviews a stage."""
+"""One consultation: the PI agent investigates and decides."""
 
 from datetime import UTC, date, datetime
 from importlib import resources
@@ -6,12 +6,10 @@ from importlib import resources
 from logos_contract import (
     ConsultationRequest,
     ConsultationResult,
-    CriticReport,
     Obligation,
 )
 
 from logos_oversight.agent import AgentLimit, run_consultation_agent
-from logos_oversight.critic import run_critic
 from logos_oversight.guards import Draft, directive_entries, selectable
 from logos_oversight.llm import ChatLLM, LLMError
 from logos_oversight.request_rules import allowed_for
@@ -19,7 +17,7 @@ from logos_oversight.tools import Session, decide_summary, pi_finish, pi_tools
 from logos_oversight.workspace import ArtifactError
 
 PI_MAX_STEPS = 24
-#: What the lead or the critic loop may use at most; the job budget may be smaller.
+#: What the PI loop may use at most; the job budget may be smaller.
 TOKEN_CAP = 600_000
 
 AUTHORITY_TEXT = {
@@ -108,11 +106,7 @@ def briefing(
         # "future-dated" (seen in a live run).
         f"Today is {today.isoformat()} (UTC). Work published up to today is not future-dated.",
         f"Interaction mode: {req.interaction_mode}."
-        + (
-            ""
-            if req.kind == "stage_review"
-            else f" Your authority here: {AUTHORITY_TEXT[req.authority]}"
-        ),
+        f" Your authority here: {AUTHORITY_TEXT[req.authority]}",
         "",
         "# Research case (the researcher's own part; you never restate or change it)",
         *_case_lines(req),
@@ -143,21 +137,11 @@ def briefing(
         out.append(f"The stage failed: {s.failure.code}: {s.failure.message}")
     if review:
         out.append(review)
-    if req.critique is not None:
-        out += _critic_lines(req.critique)
-    elif req.kind == "stage_outcome":
-        out.append("Critic report unavailable: decide without it.")
-    if req.kind == "stage_review" and req.prior_critique is not None:
-        out += _prior_lines(req.prior_critique)
     if req.obligations:
         out.append("Accepted risks (obligations):")
         out += [_obligation_line(o) for o in req.obligations]
     if directives := directive_entries(req):
-        out.append(
-            "Researcher directives (use `directive:<entry_id>` as a ref):"
-            if req.kind == "stage_review"
-            else "Researcher directives (cite each in `directives_applied`):"
-        )
+        out.append("Researcher directives (cite each in `directives_applied`):")
         out += [f"- entry {e.entry_id}: {e.text}" for e in directives]
     if req.allowed:
         out.append("Allowed actions:")
@@ -191,36 +175,6 @@ def _obligation_line(o: Obligation) -> str:
     )
 
 
-def _prior_lines(report: CriticReport) -> list[str]:
-    serious = [p for p in report.points if p.severity == "serious"]
-    out = ["This is a repeat review of this stage. Your earlier report had these serious points:"]
-    out += [f"- {p.point_id} [{p.lens} {p.ref}]: {p.point}" for p in serious] or ["- (none)"]
-    out.append(
-        "Give one entry in `resolutions` for each of them: `resolved` or `maintained`, with a "
-        "reason. Raise a new serious point only for an integrity or directive problem; report "
-        "any other new problem as minor."
-    )
-    return out
-
-
-def _critic_lines(report: CriticReport) -> list[str]:
-    out = [f"Critic report (independent, own model): {report.verdict}. {report.summary}"]
-    out += [
-        f"- {p.point_id} [{p.severity}/{p.lens} {p.ref}] (fix_class: {p.fix_class})"
-        + (f" @ {p.locator}" if p.locator else "")
-        + f": {p.point}"
-        + (f" Suggestion: {p.suggestion}" if p.suggestion else "")
-        for p in report.points
-    ]
-    out += [
-        f"- obligation {c.obligation_id}: {c.status}"
-        + (f" at {c.locator}" if c.locator else "")
-        + (f" ({c.note})" if c.note else "")
-        for c in report.obligations
-    ]
-    return out
-
-
 async def _stage_lines(req: ConsultationRequest, session: Session) -> str | None:
     """Review facts for the briefing: what the latest review blocks, and what may go on."""
     stage = req.situation.stage_key
@@ -242,14 +196,10 @@ async def _stage_lines(req: ConsultationRequest, session: Session) -> str | None
 
 
 async def deliberate(
-    req: ConsultationRequest, session: Session, *, lead: ChatLLM, critic: ChatLLM
+    req: ConsultationRequest, session: Session, *, lead: ChatLLM
 ) -> ConsultationResult:
-    review = (
-        await _stage_lines(req, session) if req.kind in ("stage_review", "stage_outcome") else None
-    )
+    review = await _stage_lines(req, session) if req.kind == "stage_outcome" else None
     start = briefing(req, session.ws.catalog(), review=review)
-    if req.kind == "stage_review":
-        return await _review(req, session, critic, start)
 
     try:
         draft: Draft = await run_consultation_agent(
@@ -282,40 +232,11 @@ async def deliberate(
         evidence=draft.evidence,
         assumptions=draft.assumptions,
         would_change_my_mind=draft.would_change_my_mind,
-        critic_response=draft.critic_response,
         directives_applied=draft.directives_applied,
         escalate=draft.escalate,
         handoff=draft.handoff,
         notebook=[*session.notes, *draft.notebook],
         brief=draft.brief,
-        usage=dict(session.meter.usage),
-        trace=session.trace,
-    )
-
-
-async def _review(
-    req: ConsultationRequest, session: Session, critic: ChatLLM, start: str
-) -> ConsultationResult:
-    try:
-        report = await run_critic(
-            req, session, critic, system=prompt("critic"), start=start, token_cap=TOKEN_CAP
-        )
-    except AgentLimit as exc:
-        raise DeliberationError(exc.code, str(exc)) from exc
-    except LLMError as exc:
-        raise DeliberationError("llm_failed", str(exc)) from exc
-    serious = sum(p.severity == "serious" for p in report.points)
-    return ConsultationResult(
-        consultation_id=req.consultation_id,
-        status="decided",
-        decision={"action": "report", "note": report.summary},
-        rationale=report.summary,
-        report=report,
-        brief=(
-            f"The Critic reviewed {req.situation.stage_key}: {report.verdict}. "
-            f"It raised {serious} serious and {len(report.points) - serious} minor points and "
-            f"checked {len(report.obligations)} accepted risks."
-        ),
         usage=dict(session.meter.usage),
         trace=session.trace,
     )
