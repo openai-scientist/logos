@@ -2,18 +2,24 @@
 
 from logos_contract.artifacts.discovery import Candidate, Candidates
 
-__all__ = ["MAX_COLUMNS_SHOWN", "render"]
+__all__ = ["MAX_COLUMNS_SHOWN", "render", "render_candidates"]
 
 MAX_COLUMNS_SHOWN = 30
 _UNKNOWN_LICENSE = "license unknown: check before you publish"
 
 
-def render(candidates: Candidates) -> str:
-    lines = ["# Dataset candidates", ""]
+def render_candidates(candidates: Candidates) -> list[str]:
+    """The lines of the candidates alone: one ``##`` section each, or a line that none was found."""
     if not candidates.candidates:
-        lines += ["No candidate was found.", ""]
+        return ["No candidate was found.", ""]
+    lines: list[str] = []
     for candidate in candidates.candidates:
         lines += _section(candidate, len(candidates.brief.concepts))
+    return lines
+
+
+def render(candidates: Candidates) -> str:
+    lines = ["# Dataset candidates", "", *render_candidates(candidates)]
     if candidates.gaps:
         lines += ["## Gaps", ""]
         lines += [f"- {gap}" for gap in candidates.gaps]
@@ -50,6 +56,10 @@ def _section(candidate: Candidate, concepts: int) -> list[str]:
     if candidate.file is not None:
         file = candidate.file
         lines.append(f"- File: {file.filename} ({file.format}, {_size(file.size_bytes)})")
+        if file.member is not None:
+            lines.append(
+                f"- Data file in the zip: {file.member} ({_size(file.member_size_bytes)} unpacked)"
+            )
         lines.append(f"- File URL: {file.url}")
     if candidate.n_rows is not None:
         lines.append(f"- Rows: {candidate.n_rows}")

@@ -12,6 +12,7 @@ from logos_contract.artifacts.discovery import Access, CandidateColumn, Candidat
 __all__ = [
     "OPEN_FORMATS",
     "TIMEOUT",
+    "ZIP",
     "Hit",
     "Source",
     "clean_text",
@@ -27,6 +28,8 @@ TIMEOUT = 20.0
 
 #: File formats the Platform takes on upload.
 OPEN_FORMATS = frozenset({"csv", "tsv", "xlsx", "sav", "zsav", "dta"})
+#: A zip the Platform also takes on upload; it is usable only once its listing shows a data file.
+ZIP = "zip"
 
 _DECLARED = {
     "csv": "csv",
@@ -92,13 +95,15 @@ class Source(Protocol):
 def file_format(filename: str | None = None, declared: str | None = None) -> str | None:
     """The upload format of a file, from its declared format or MIME type, then its extension.
 
-    Return None when it is not one of OPEN_FORMATS. An archive is never a table, whatever the
-    portal declares for it.
+    Return ``ZIP`` for a zip file, whatever the portal declares for it, and None for any other
+    archive or a format outside OPEN_FORMATS.
     """
     suffix = ""
     if filename:
         suffix = PurePosixPath(unquote(urlparse(filename).path or filename)).suffix.lower()
         suffix = suffix.lstrip(".")
+        if suffix == ZIP:
+            return ZIP
         if suffix in _ARCHIVES:
             return None
     if declared:

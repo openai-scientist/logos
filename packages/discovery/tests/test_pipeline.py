@@ -1,16 +1,72 @@
+import io
+import threading
+import zipfile
 from dataclasses import replace
 
+import httpx
 import pytest
+from logos_contract.artifacts.discovery import SearchBrief
+from logos_engine import Trace
 
-from logos_discovery.pipeline import WIDENED, DiscoveryError, discover
-from tests.support import FakeSource, ScriptedModel, columns, file, hit, make_host, screen_all
+from logos_discovery.pipeline import WIDENED, DiscoveryError, _public_client, discover
+from logos_discovery.prompts import BRIEF_SYSTEM, check_brief
+from tests.support import (
+    BRIEF,
+    FakeSource,
+    ScriptedModel,
+    columns,
+    file,
+    hit,
+    make_host,
+    screen_all,
+)
 
 LIMITS = {"per_source": 10, "max_shown": 10, "max_bytes": 5000}
 PROBLEM = {"text": "Does income affect health?"}
 
 
-def run(model, *sources, **overrides):
-    return discover(make_host(model), PROBLEM, sources=list(sources), **{**LIMITS, **overrides})
+#: Every file answers 404: the search reads no header unless a test serves one.
+OFFLINE = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(404)))
+
+
+def run(model, *sources, client=OFFLINE, **overrides):
+    return discover(
+        make_host(model),
+        PROBLEM,
+        sources=list(sources),
+        client=client,
+        **{**LIMITS, **overrides},
+    )
+
+
+def serving(files: dict[str, bytes]) -> httpx.Client:
+    """A client that serves ``files`` by URL and honours a Range header, like a repository."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = files.get(str(request.url))
+        if body is None:
+            return httpx.Response(404)
+        wanted = request.headers.get("range")
+        if not wanted:
+            return httpx.Response(200, content=body)
+        start, _, end = wanted.removeprefix("bytes=").partition("-")
+        first = int(start) if start else max(0, len(body) - int(end))
+        last = min(int(end), len(body) - 1) if start and end else len(body) - 1
+        return httpx.Response(
+            206,
+            content=body[first : last + 1],
+            headers={"content-range": f"bytes {first}-{last}/{len(body)}"},
+        )
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def zipped(members: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
 
 
 def titles(result):
@@ -282,3 +338,170 @@ def test_one_screen_reads_at_most_40_hits_and_the_rest_is_a_gap():
     result = run(model, FakeSource("fake", {"*": hits}), per_source=50)
     assert len(model.tasks[0]["hits"]) == 40
     assert "screened the first 40 of 45 hits" in result.gaps
+
+
+def test_fixed_concepts_are_stated_in_the_prompt_and_enforced_on_the_brief():
+    assert "exactly those names" in BRIEF_SYSTEM
+    brief = SearchBrief.model_validate(BRIEF)
+    assert check_brief(brief, Trace(), concepts=["health", "income"]) == []
+    for wrong in (["income", "wealth"], ["income"], ["income", "health", "age"]):
+        assert check_brief(brief, Trace(), concepts=wrong)
+    twice = SearchBrief.model_validate(BRIEF | {"concepts": [BRIEF["concepts"][0]] * 2})
+    assert check_brief(twice, Trace(), concepts=["income", "health"])
+
+
+def test_fixed_concepts_replace_the_two_to_six_count_rule():
+    one = SearchBrief.model_validate(BRIEF | {"concepts": BRIEF["concepts"][:1]})
+    assert check_brief(one, Trace()) != []
+    assert check_brief(one, Trace(), concepts=["income"]) == []
+
+
+def test_a_brief_that_renames_a_fixed_concept_stops_the_search():
+    source = FakeSource("fake", {"*": [hit("Wages")]})
+    with pytest.raises(DiscoveryError):
+        run(ScriptedModel(), source, concepts=["income", "wealth"])
+    assert source.queries == []
+
+
+def test_a_brief_with_the_fixed_concepts_is_searched_and_screened_by_those_names():
+    source = FakeSource("fake", {"*": [hit("Wages", columns=columns("income"))]})
+    model = ScriptedModel()
+    result = run(model, source, concepts=["health", "income"])
+    assert titles(result) == ["Wages"]
+    assert result.candidates[0].concept_columns == {"income": "income", "health": None}
+
+
+def test_without_widening_the_search_runs_one_pass():
+    source = FakeSource("fake", {"*": [hit("Only partial", columns=columns("income"))]})
+    result = run(ScriptedModel(screen_all("partial")), source, widen=False)
+    assert WIDENED not in result.gaps
+    assert source.queries == ["income health"]
+
+
+def test_a_csv_without_a_column_list_gets_its_header_names_and_can_be_screened_strong():
+    data = file("panel.csv", 1000)
+    found = hit("Panel", files=(data,))
+    client = serving({data.url: b"income,health,age\n1200,good,40\n"})
+    model = ScriptedModel(screen_all("strong"))
+    result = run(model, FakeSource("fake", {"*": [found]}), client=client)
+    candidate = result.candidates[0]
+    assert [c.name for c in candidate.columns] == ["income", "health", "age"]
+    assert candidate.n_columns == 3
+    assert candidate.fit == "strong"
+    sent = model.tasks[0]["hits"][0]["columns"]
+    assert [c["name"] for c in sent] == ["income", "health", "age"]
+    assert "1200" not in str(model.tasks)
+
+
+def test_a_zip_with_one_data_file_offers_that_file_and_its_header():
+    table = b"id;income;health\n1;2;3\n"
+    body = zipped({"README.txt": b"about", "data/survey.csv": table})
+    archive = file("survey.zip", len(body))
+    found = hit("Survey", files=(archive,))
+    client = serving({archive.url: body})
+    result = run(ScriptedModel(), FakeSource("fake", {"*": [found]}), client=client)
+    candidate = result.candidates[0]
+    assert candidate.access == "open"
+    assert candidate.file.format == "zip"
+    assert candidate.file.member == "survey.csv"
+    assert candidate.file.member_size_bytes == len(table)
+    assert [c.name for c in candidate.columns] == ["id", "income", "health"]
+
+
+def test_a_zip_the_platform_would_refuse_becomes_a_manual_candidate():
+    body = zipped({f"part{i}.csv": b"a,b\n1,2\n" for i in range(21)})
+    archive = file("parts.zip", len(body))
+    found = hit("Parts", files=(archive,))
+    client = serving({archive.url: body})
+    result = run(ScriptedModel(), FakeSource("fake", {"*": [found]}), client=client)
+    candidate = result.candidates[0]
+    assert candidate.access == "manual"
+    assert candidate.file is None
+    assert "zip" in candidate.access_note
+
+
+def test_a_table_file_is_chosen_over_a_zip_and_the_zip_is_never_read():
+    table = file("table.csv", 900)
+    archive = file("all.zip", 4000)
+    found = hit("Both", files=(archive, table))
+    client = serving({table.url: b"x,y\n"})
+    result = run(ScriptedModel(), FakeSource("fake", {"*": [found]}), client=client)
+    assert result.candidates[0].file.filename == "table.csv"
+
+
+def test_a_hit_that_lists_its_columns_gets_only_a_one_byte_probe():
+    data = file("listed.csv", 1000)
+    found = hit("Listed", files=(data,), columns=columns("a", "b"))
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(206, content=b"a")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    result = run(ScriptedModel(), FakeSource("fake", {"*": [found]}), client=client)
+    assert [r.headers["range"] for r in seen] == ["bytes=0-0"]
+    assert result.candidates[0].access == "open"
+
+
+@pytest.mark.parametrize(
+    ("name", "status"), [("form.csv", 400), ("login.dta", 401), ("closed.zip", 403)]
+)
+def test_a_file_refused_to_an_anonymous_reader_makes_the_hit_manual(name, status):
+    data = file(name, 1000)
+    found = hit("Guarded", files=(data,))
+    refused = httpx.MockTransport(lambda request: httpx.Response(status, json={"status": "ERROR"}))
+    client = httpx.Client(transport=refused)
+    result = run(ScriptedModel(), FakeSource("fake", {"*": [found]}), client=client)
+    candidate = result.candidates[0]
+    assert candidate.access == "manual"
+    assert candidate.file is None
+    assert "anonymous download" in candidate.access_note
+
+
+def test_the_sources_are_searched_at_the_same_time_and_merged_in_a_fixed_order():
+    meeting = threading.Barrier(2, timeout=5)
+
+    class Waiting(FakeSource):
+        def search(self, client, query, limit):
+            meeting.wait()  # passes only when the other source is searching too
+            return super().search(client, query, limit)
+
+    first = Waiting("first", {"*": [hit("From first", source_url="https://x/1")]})
+    second = Waiting("second", {"*": [hit("From second", source_url="https://x/2")]})
+    result = run(ScriptedModel(screen_all("strong")), first, second)
+    assert titles(result) == ["From first", "From second"]
+
+
+def test_a_file_without_a_header_row_gives_no_columns_and_no_row_reaches_the_model():
+    data = file("adult.csv", 1000)
+    found = hit("Adult", files=(data,))
+    client = serving({data.url: b"39, State-gov, 77516, Bachelors\n50, Private, 83311, HS-grad\n"})
+    model = ScriptedModel(screen_all("strong"))
+    result = run(model, FakeSource("fake", {"*": [found]}), client=client)
+    assert result.candidates[0].columns == []
+    assert "77516" not in str(model.tasks) and "State-gov" not in str(model.tasks)
+
+
+def test_a_zip_that_cannot_be_read_is_left_out_with_a_gap_not_called_manual():
+    archive = file("unsized.zip", None)
+    found = hit("Unsized", files=(archive,))
+    result = run(ScriptedModel(), FakeSource("fake", {"*": [found]}))
+    assert result.candidates == []
+    assert any("its zip could not be read" in gap for gap in result.gaps)
+
+
+def test_the_column_count_is_the_full_header_while_the_list_is_capped():
+    names = [f"v{i}" for i in range(250)]
+    data = file("wide.csv", 1000)
+    found = hit("Wide", files=(data,))
+    client = serving({data.url: (",".join(names) + "\n").encode()})
+    result = run(ScriptedModel(), FakeSource("fake", {"*": [found]}), client=client)
+    assert result.candidates[0].n_columns == 250
+    assert len(result.candidates[0].columns) == 200
+
+
+@pytest.mark.parametrize("url", ["http://files.example.org/a.csv", "https://127.0.0.1/a.csv"])
+def test_the_search_client_refuses_plain_http_and_private_addresses(url):
+    with _public_client() as client, pytest.raises(httpx.HTTPError):
+        client.get(url)

@@ -48,5 +48,9 @@ def test_clean_text_and_plain_query():
     )
 
 
-def test_archive_declared_as_csv_is_not_a_table():
-    assert file_format("https://www150.statcan.gc.ca/n1/tbl/csv/11100032-eng.zip", "CSV") is None
+def test_a_zip_declared_as_csv_is_a_zip():
+    assert file_format("https://www150.statcan.gc.ca/n1/tbl/csv/11100032-eng.zip", "CSV") == "zip"
+
+
+def test_an_archive_other_than_zip_is_not_a_table():
+    assert file_format("https://example.org/data/table.csv.gz", "CSV") is None
