@@ -291,3 +291,9 @@ def test_a_container_runs_the_harness_and_cannot_reach_the_network(tmp_path):
     )
     blocked = sandbox.run(online, path.read_bytes(), Limits(120))
     assert blocked["estimate"] is None and blocked["error"]["type"] != ""
+
+
+def test_a_trial_returns_the_negative_control_of_each_bundle(tmp_path):
+    request = trial_request(OLS, 0)
+    (row,) = agent_trial(request, HarnessSandbox(tmp_path)).rows
+    assert row.negative_control.k == request.limits.negative_control_k

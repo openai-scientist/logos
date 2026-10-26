@@ -56,6 +56,8 @@ def check(result: JobResult, request: JobRequest) -> JobResult:
     if request.kind == "count":
         _check_counts(result, request)
         return result
+    if request.kind == "explore":
+        return _check_patterns(result, request)
     rows = [_row(r, request) for r in result.rows]
     if request.kind == "dry_run":
         rows = [_status_only(r) for r in rows]
@@ -79,6 +81,25 @@ def _check_strings(result: JobResult, metrics: dict[str, str | None]) -> None:
         for estimate in (row.estimate, *(v.estimate for v in row.variants)):
             if estimate is not None and estimate.metric not in allowed:
                 raise FirewallError("an estimate names a metric that is not a registry metric")
+
+
+def _check_patterns(result: JobResult, request: JobRequest) -> JobResult:
+    """A pattern names card variables and a registry metric; one that rests on too few rows is
+    dropped, never sent."""
+    if result.patterns is None:
+        return result
+    names = {v.name for v in request.card.variables}
+    kept = []
+    for pattern in result.patterns:
+        if pattern.outcome not in names or pattern.exposure not in names:
+            raise FirewallError("a pattern names a variable that is not in the card")
+        if pattern.pattern_id != f"pat-{pattern.outcome}-{pattern.exposure}":
+            raise FirewallError("a pattern id is not built from its variables")
+        if pattern.estimate.metric not in METRICS:
+            raise FirewallError("an estimate names a metric that is not a registry metric")
+        if not _discloses(pattern.estimate, request):
+            kept.append(pattern)
+    return result.model_copy(update={"patterns": kept})
 
 
 def _check_profile(result: JobResult, request: JobRequest) -> None:

@@ -147,7 +147,14 @@ def agent_trial(request: JobRequest, sandbox: Sandbox | None) -> JobResult:
         if request.plant is not None:
             analysis = dataclasses.replace(analysis, frame=plant_effect(analysis, request.plant))
         result, error = run_row(
-            sandbox, row, bundle, analysis, request, k=0, seed=request.seed, deadline=deadline
+            sandbox,
+            row,
+            bundle,
+            analysis,
+            request,
+            k=request.limits.negative_control_k,
+            seed=request.seed,
+            deadline=deadline,
         )
         rows.append(result)
         failure = failure or error

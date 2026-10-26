@@ -19,6 +19,7 @@ from logos_runner import __version__
 from logos_runner.datasets import DatasetList
 from logos_runner.disclosure import disclose
 from logos_runner.execute import agent_trial, dry_run, execute
+from logos_runner.explore import explore
 from logos_runner.firewall import check
 from logos_runner.profile import Tails, count, profile
 from logos_runner.sandbox import Sandbox
@@ -109,7 +110,7 @@ class Worker:
             return self._on_synthetic(request, lambda: dry_run(request))
         if request.kind == "agent_trial":
             return self._on_synthetic(request, lambda: agent_trial(request, self.sandbox))
-        if request.kind not in ("execute", "profile", "count"):
+        if request.kind not in ("execute", "profile", "count", "explore"):
             return _failure("UnsupportedKind in claim")
         if self.datasets is not None:
             return self._compute_local(request)
@@ -149,6 +150,8 @@ class Worker:
                 result, tails = profile(request, path)
             elif request.kind == "count":
                 result = count(request, path)
+            elif request.kind == "explore":
+                result = explore(request, path)
             else:
                 result = execute(request, path, self.sandbox)
             phase = "firewall"

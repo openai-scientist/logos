@@ -129,4 +129,8 @@ def disclose(result: JobResult, request: JobRequest, tails: Tails) -> JobResult:
         update["counts"] = counts(result.counts, level)
     elif request.kind == "execute":
         update["rows"] = estimates(result.rows, level)
+    elif request.kind == "explore" and result.patterns is not None and level == "strict":
+        update["patterns"] = [
+            p.model_copy(update={"estimate": _estimate(p.estimate)}) for p in result.patterns
+        ]
     return result.model_copy(update=update)
