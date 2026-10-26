@@ -762,6 +762,25 @@ NUMBERS_PREFIX = "[numbers not in the evidence] "
 NOVELTY_PREFIX = "[novelty: a paper already tests this] "
 
 
+#: Name of the review model in ``reviewer_precision`` and ``reviewer_min_precision``.
+REVIEWER = "hypothesis_critique"
+
+
+def downgrade_unreliable(
+    findings: list[dict[str, Any]], minimum: dict[str, float], measured: dict[str, float]
+) -> None:
+    """Blocking and major findings of the review model are written as minor, with the reason,
+    when its measured precision is below its minimum. Code findings are never passed here."""
+    precision, floor = measured.get(REVIEWER), minimum.get(REVIEWER)
+    if precision is None or floor is None or precision >= floor:
+        return
+    reason = f"[downgraded: reviewer {REVIEWER} precision {precision:g} below {floor:g}] "
+    for finding in findings:
+        if finding["severity"] in ("blocking", "major"):
+            finding["severity"] = "minor"
+            finding["issue"] = reason + str(finding["issue"])
+
+
 def may_wait(finding: dict[str, Any]) -> bool:
     """Only protocol details wait for experiment design (``due="later"``): never a finding about
     the evidence, the falsification rule or novelty, and never a ``needs_evidence`` one."""
@@ -1059,6 +1078,11 @@ async def review(ctx: StageContext) -> dict[str, Any]:
                 {k: r[k] for k in ("finding_id", "status", "reason")} for r in data["resolutions"]
             ]
             result["findings"] += _earlier_findings(result["resolutions"], owed)
+        downgrade_unreliable(
+            result["findings"],
+            ctx.settings.reviewer_min_precision,
+            ctx.settings.reviewer_precision,
+        )
     except StageFailure as exc:
         if exc.code != "LLM_OUTPUT_INVALID":
             raise

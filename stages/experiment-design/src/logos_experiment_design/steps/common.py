@@ -19,7 +19,11 @@ from logos_experiment_design.publication.experiment_index import (
 )
 from logos_experiment_design.publication.spec_table import with_spec_table
 from logos_experiment_design.vocabulary import REVIEW_ROLES
-from logos_experiment_design.workflow.convergence import due_later, keep_in_fix_loop
+from logos_experiment_design.workflow.convergence import (
+    downgrade_unreliable,
+    due_later,
+    keep_in_fix_loop,
+)
 from logos_experiment_design.workflow.plan_rules import (
     changed_rules,
     unanswered_rule_changes,
@@ -121,6 +125,10 @@ def agent(
         ctx=run.ctx,
     )
     if role in REVIEW_ROLES:
+        settings = run.ctx.settings
+        downgrade_unreliable(
+            output, role, settings.reviewer_min_precision, settings.reviewer_precision
+        )
         due_later(output)
         keep_in_fix_loop(output)
     store.write(stage, name + ".md", output.markdown)

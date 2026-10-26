@@ -295,10 +295,37 @@ async def run_bench(
         "recall_remove": recall_of("remove"),
         "recall_major": recall_of(None, "major_hits"),
         "net_recall": _net_recall(rows),
+        "reviewers": _reviewer_scores(flaws, trials),
         "false_alarm_rate": alarms / possible if possible else None,
         "errors": errors,
         "conditions": audit,
     }
+
+
+def _reviewer_scores(
+    flaws: Sequence[Flaw], trials: dict[str, list[dict[str, list[Finding]]]]
+) -> dict[str, dict[str, Any]]:
+    """Per critic: precision = findings that match the planted flaw / every finding raised on
+    the flawed and the clean plans (a clean-plan finding has no flaw to match); recall = flawed
+    plans where the critic caught the flaw / flawed plans reviewed."""
+    scores: dict[str, dict[str, Any]] = {}
+    for critic in CRITICS:
+        raised = true = caught = runs = 0
+        for flaw in flaws:
+            for trial in trials[flaw.id]:
+                found = matching(trial[critic], flaw, flaw.text)
+                raised += len(trial[critic])
+                true += len(found)
+                caught += bool(found)
+                runs += 1
+        raised += sum(len(t[critic]) for t in trials[CLEAN])
+        scores[critic] = {
+            "findings": raised,
+            "true_findings": true,
+            "precision": true / raised if raised else None,
+            "recall": caught / runs if runs else None,
+        }
+    return scores
 
 
 def _net_recall(rows: Sequence[dict[str, Any]]) -> float | None:
@@ -372,6 +399,10 @@ def format_table(result: dict[str, Any]) -> str:
         lines.append(f"false-alarm rate on the clean plan {result['false_alarm_rate']:.3f}")
     if result.get("net_recall") is not None:
         lines.append(f"net recall (hit rate minus clean alarm rate) {result['net_recall']:.3f}")
+    for name, s in result.get("reviewers", {}).items():
+        precision = "n/a" if s["precision"] is None else f"{s['precision']:.2f}"
+        recall = "n/a" if s["recall"] is None else f"{s['recall']:.2f}"
+        lines.append(f"precision {name} {precision}, recall {recall}")
     lines += [f"! {e}" for e in result["errors"]]
     return "\n".join(lines)
 

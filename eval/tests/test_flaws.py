@@ -6,7 +6,16 @@ import pytest
 from logos_contract.artifacts import HypothesesArtifact
 from logos_experiment_design.contracts import Finding
 
-from logos_eval.flaws import CLEAN, FLAWS_DIR, Flaw, detected, inject, load_flaws, run_bench
+from logos_eval.flaws import (
+    CLEAN,
+    FLAWS_DIR,
+    Flaw,
+    detected,
+    format_table,
+    inject,
+    load_flaws,
+    run_bench,
+)
 
 PLAN = (FLAWS_DIR / "base" / "plan.md").read_text(encoding="utf-8")
 FLAWS = {f.id: f for f in load_flaws()}
@@ -121,6 +130,32 @@ async def test_bench_scores_recall_false_alarms_and_critic() -> None:
     assert result["false_alarm_rate"] == pytest.approx(2 / 6)
     assert result["errors"] == []
     assert CLEAN not in rows
+
+
+async def test_precision_and_recall_are_scored_per_reviewer() -> None:
+    flaws = [FLAWS["tune_on_test"], FLAWS["best_of_seeds"], FLAWS["no_multiplicity"]]
+    result = await run_bench(PLAN, flaws, FakeCritic(), repeats=2, concurrency=3)
+    methodologist, skeptic = result["reviewers"]["methodologist"], result["reviewers"]["skeptic"]
+    # methodologist: 10 findings (6 generic on flawed plans, 2 on clean, 2 true)
+    assert (methodologist["findings"], methodologist["true_findings"]) == (10, 2)
+    assert methodologist["precision"] == pytest.approx(2 / 10)
+    assert methodologist["recall"] == pytest.approx(2 / 6)
+    # skeptic: 16 findings, only the 2 best-of-seeds ones match their planted flaw
+    assert (skeptic["findings"], skeptic["true_findings"]) == (16, 2)
+    assert skeptic["precision"] == pytest.approx(2 / 16)
+    assert skeptic["recall"] == pytest.approx(2 / 6)
+    table = format_table(result)
+    assert "precision methodologist 0.20, recall 0.33" in table
+    assert "precision skeptic 0.12, recall 0.33" in table
+
+
+async def test_a_reviewer_without_findings_has_no_precision() -> None:
+    async def silent(plan: str, critic: str) -> list[Finding]:
+        return []
+
+    result = await run_bench(PLAN, [FLAWS["tune_on_test"]], silent)
+    assert result["reviewers"]["skeptic"]["precision"] is None
+    assert result["reviewers"]["skeptic"]["recall"] == 0.0
 
 
 async def test_a_failed_critic_call_drops_that_trial_and_is_reported() -> None:

@@ -94,3 +94,33 @@ def test_enforce_evidence_keeps_findings_records_unknown_refs_and_marks_unsuppor
     other = _output(_finding("F1", category="statistics"))
     assert enforce_evidence(other, set(), require_ref=False) == []
     assert other.findings[0].kind == "fix"
+
+
+def test_a_reviewer_below_its_minimum_precision_has_major_findings_written_as_minor():
+    from logos_experiment_design.workflow.convergence import downgrade_unreliable
+
+    minimum = {"skeptic": 0.5}
+    for measured, downgraded in ((0.4, True), (0.5, False), (0.9, False)):
+        out = _output(_finding("F1"), _finding("F2", severity="MINOR"))
+        downgrade_unreliable(out, "skeptic", minimum, {"skeptic": measured})
+        assert (out.findings[0].severity == "MINOR") is downgraded
+        assert out.findings[1].severity == "MINOR"
+        assert out.findings[1].issue == "Issue F2"
+    out = _output(_finding("F1"))
+    downgrade_unreliable(out, "skeptic", minimum, {"skeptic": 0.4})
+    assert (
+        out.findings[0].issue == "[downgraded: reviewer skeptic precision 0.4 below 0.5] Issue F1"
+    )
+
+
+def test_downgrade_needs_a_minimum_and_a_measurement_for_that_reviewer():
+    from logos_experiment_design.workflow.convergence import downgrade_unreliable
+
+    for minimum, measured in (
+        ({}, {"skeptic": 0.1}),
+        ({"skeptic": 0.5}, {}),
+        ({"x": 1}, {"skeptic": 0}),
+    ):
+        out = _output(_finding("F1"))
+        downgrade_unreliable(out, "skeptic", minimum, measured)
+        assert out.findings[0].severity == "MAJOR"

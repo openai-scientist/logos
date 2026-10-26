@@ -34,6 +34,12 @@ class HypothesisSettings(BaseModel):
     explore_timeout_seconds: float = Field(600.0, ge=1.0)
     explore_shown: int = Field(10, ge=1)
 
+    #: Measured reviewer: when the precision of ``hypothesis_critique`` (``reviewer_precision``,
+    #: copied from an eval report) is below its entry in ``reviewer_min_precision``, the review
+    #: model's blocking findings are written as minor. Empty minimum = off.
+    reviewer_min_precision: dict[str, float] = Field(default_factory=dict)
+    reviewer_precision: dict[str, float] = Field(default_factory=dict)
+
     # -- runtime
     #: Repair rounds after a model answer fails its contract.
     repair_rounds: int = Field(2, ge=0)

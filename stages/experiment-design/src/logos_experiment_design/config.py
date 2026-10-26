@@ -42,3 +42,8 @@ class ExperimentDesignSettings(BaseModel):
     suggest_max_shown: int = Field(default=5, ge=1)  # candidates kept in the search
     # largest public file a suggestion may offer
     suggest_max_bytes: int = Field(default=200_000_000, ge=1)
+    # Measured reviewers: a critic (methodologist, skeptic, final_check) whose precision on the
+    # seeded-flaw bench (``reviewer_precision``, copied from its report) is below its entry in
+    # ``reviewer_min_precision`` has its MAJOR findings written as MINOR. Empty minimum = off.
+    reviewer_min_precision: dict[str, float] = Field(default_factory=dict)
+    reviewer_precision: dict[str, float] = Field(default_factory=dict)

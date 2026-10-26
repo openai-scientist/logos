@@ -67,6 +67,21 @@ def due_later(output: AgentOutput) -> None:
                 finding.issue = "[for execution] " + finding.issue
 
 
+def downgrade_unreliable(
+    output: AgentOutput, role: str, minimum: dict[str, float], measured: dict[str, float]
+) -> None:
+    """A MAJOR finding of a reviewer whose measured precision is below its minimum is written
+    as MINOR, with the reason. Only model reviewers pass here, never a code check."""
+    precision, floor = measured.get(role), minimum.get(role)
+    if precision is None or floor is None or precision >= floor:
+        return
+    reason = f"[downgraded: reviewer {role} precision {precision:g} below {floor:g}] "
+    for finding in output.findings:
+        if finding.severity == "MAJOR":
+            finding.severity = "MINOR"
+            finding.issue = reason + finding.issue
+
+
 def keep_in_fix_loop(output: AgentOutput) -> None:
     """A MAJOR integrity finding stays a fix: ``needs_evidence`` cannot drop it from the loop."""
     for finding in output.findings:

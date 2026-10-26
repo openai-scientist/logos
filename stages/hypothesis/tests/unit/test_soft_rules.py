@@ -141,3 +141,27 @@ def test_unresolved_findings_are_major_and_name_the_hypothesis_when_they_can() -
     assert out[0]["issue"] == (
         "The generator left this unresolved: hypothesis H2: limitations are required"
     )
+
+
+def test_a_review_model_below_its_minimum_precision_has_blocking_and_major_written_as_minor():
+    from logos_hypothesis.science.hypothesis_gen import REVIEWER, downgrade_unreliable
+
+    def rows():
+        return [{"severity": s, "issue": f"i-{s}"} for s in ("blocking", "major", "minor")]
+
+    minimum = {REVIEWER: 0.5}
+    for measured, downgraded in ((0.4, True), (0.5, False), (0.9, False)):
+        found = rows()
+        downgrade_unreliable(found, minimum, {REVIEWER: measured})
+        assert [f["severity"] for f in found] == (
+            ["minor"] * 3 if downgraded else ["blocking", "major", "minor"]
+        )
+    found = rows()
+    downgrade_unreliable(found, minimum, {REVIEWER: 0.4})
+    reason = f"[downgraded: reviewer {REVIEWER} precision 0.4 below 0.5] "
+    assert found[0]["issue"] == reason + "i-blocking"
+    assert found[2]["issue"] == "i-minor"
+    for off in (({}, {REVIEWER: 0.1}), ({REVIEWER: 0.5}, {})):
+        found = rows()
+        downgrade_unreliable(found, *off)
+        assert found[0]["severity"] == "blocking"
