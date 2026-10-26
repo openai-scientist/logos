@@ -41,6 +41,8 @@ problem as the researcher wrote it and, sometimes, a note. Answer with the searc
 Rules:
 - Name 2 to 6 concepts: the outcome, the exposure, and the main covariates. A concept is one
   thing the data must measure.
+- When the task lists fixed concepts, use exactly those names: the same set, each name once, no
+  other concept. Then the 2 to 6 count does not apply.
 - Give each concept a short name, at least one synonym, and the variable names such data usually
   has (variable_hints), when you know them.
 - Write 1 to 5 queries for a dataset search engine. Each query has 1 to {MAX_QUERY_WORDS}
@@ -104,10 +106,21 @@ def trim_sentences(text: str, limit: int = 2) -> str:
     return " ".join(parts[:limit])
 
 
-def check_brief(brief: SearchBrief, trace: Trace) -> list[str]:
+def check_brief(
+    brief: SearchBrief, trace: Trace, *, concepts: Sequence[str] | None = None
+) -> list[str]:
+    """The problems of a brief. With fixed ``concepts`` it must name exactly those, each once."""
     problems = []
-    if not 2 <= len(brief.concepts) <= 6:
-        problems.append(f"give 2 to 6 concepts, not {len(brief.concepts)}")
+    if concepts is None:
+        if not 2 <= len(brief.concepts) <= 6:
+            problems.append(f"give 2 to 6 concepts, not {len(brief.concepts)}")
+    else:
+        given = [concept.name for concept in brief.concepts]
+        if sorted(given) != sorted(concepts):
+            problems.append(
+                f"use exactly these concept names, each once: {', '.join(concepts)}; "
+                f"you gave: {', '.join(given)}"
+            )
     for query in brief.queries:
         if not 1 <= len(query.split()) <= MAX_QUERY_WORDS:
             problems.append(f"query {query!r} must have 1 to {MAX_QUERY_WORDS} words")

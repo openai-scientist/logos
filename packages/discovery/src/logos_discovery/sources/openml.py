@@ -1,6 +1,7 @@
 """OpenML: machine-learning datasets, searched through the index that openml.org itself uses."""
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import httpx
@@ -14,6 +15,7 @@ _SEARCH = "https://www.openml.org/es/data/data/_search"
 _API = "https://www.openml.org/api/v1/json"
 _CSV = "https://www.openml.org/data/get_csv/{file_id}/{name}.csv"
 _FILE_ID = re.compile(r"/download/(\d+)/")
+_CHECKS = 4  # csv checks in flight at once, gentle on one host
 _UNREADABLE = (
     "OpenML publishes this dataset only as ARFF or Parquet, which the Platform does not take. "
     "Download it from OpenML and convert it to csv."
@@ -52,10 +54,10 @@ class OpenML:
         }
         response = client.post(_SEARCH, json=body, timeout=TIMEOUT)
         response.raise_for_status()
-        hits = []
-        for item in response.json()["hits"]["hits"]:
-            hits.append(self._hit(client, item["_source"]))
-        return hits
+        docs = [item["_source"] for item in response.json()["hits"]["hits"]]
+        # One csv check per hit; they run together, the hits keep the index's order.
+        with ThreadPoolExecutor(max_workers=_CHECKS) as pool:
+            return list(pool.map(lambda doc: self._hit(client, doc), docs))
 
     def _hit(self, client: httpx.Client, doc: dict) -> Hit:
         data_id = str(doc["data_id"])

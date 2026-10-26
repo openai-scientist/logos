@@ -5,14 +5,18 @@ the order and the ids. The model writes the search brief and judges, for each hi
 measures each concept and how well the dataset fits.
 """
 
+import ipaddress
 import re
-from collections.abc import Mapping, Sequence
+import socket
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx
 from logos_contract.artifacts.discovery import (
     Candidate,
+    CandidateColumn,
     Candidates,
     Purpose,
     SearchBrief,
@@ -32,12 +36,16 @@ from logos_discovery.prompts import (
 )
 from logos_discovery.rank import coverage, rank
 from logos_discovery.sources import OPEN_FORMATS, SEARCH_SOURCES, Hit, Source, resolve
-from logos_discovery.sources.base import host_of
+from logos_discovery.sources.base import ZIP, host_of
+from logos_discovery.sources.header import FileRefused, probe, read_header
+from logos_discovery.sources.zipdir import ZipUnreadable, read_member_header, read_zip
 
 __all__ = ["MAX_ENRICHED", "MAX_WIDE_QUERIES", "DiscoveryError", "discover"]
 
 MAX_ENRICHED = 40  # also the most hits one screen call reads
 MAX_WIDE_QUERIES = 5
+#: Requests in flight at once: one per query and source while searching, one per hit after.
+WORKERS = 8
 WIDENED = "widened: no strong match for the first queries"
 _WORDS = re.compile(r"[\W_]+")
 
@@ -58,6 +66,8 @@ def discover(
     *,
     purpose: Purpose = "primary",
     note: str | None = None,
+    concepts: Sequence[str] | None = None,
+    widen: bool = True,
     per_source: int,
     max_shown: int,
     max_bytes: int,
@@ -66,23 +76,27 @@ def discover(
 ) -> Candidates:
     """Find, screen and rank public datasets for ``problem``.
 
-    A source that fails adds a gap and is skipped for the rest of the pass. When the first pass
-    finds no strong match, a second pass searches the concepts' synonyms. Raises
-    ``DiscoveryError`` when the search brief fails, and re-raises a provider error.
+    A source that fails adds one gap; its other queries still run. When the first pass
+    finds no strong match and ``widen`` is true, a second pass searches the concepts' synonyms.
+    Fixed ``concepts`` are the names the brief must use, each once; the model still writes their
+    synonyms and queries. Raises ``DiscoveryError`` when the search brief fails, and re-raises a
+    provider error.
     """
-    http = client or httpx.Client()
+    http = client or _public_client()
     try:
-        brief = _brief(ctx, problem, note)
+        brief = _brief(ctx, problem, note, purpose, concepts)
         gaps: list[str] = []
         known: set[str] = set()
         pool = _pass(
-            ctx, 1, brief, brief.queries, sources, http, per_source, max_bytes, known, gaps
+            ctx, purpose, 1, brief, brief.queries, sources, http, per_source, max_bytes, known, gaps
         )
         kept = rank(pool, max_shown)
-        if not any(c.fit == "strong" for c in kept):
+        if widen and not any(c.fit == "strong" for c in kept):
             _gap(gaps, WIDENED)
             queries = _wide_queries(brief)
-            pool += _pass(ctx, 2, brief, queries, sources, http, per_source, max_bytes, known, gaps)
+            pool += _pass(
+                ctx, purpose, 2, brief, queries, sources, http, per_source, max_bytes, known, gaps
+            )
             kept = rank(pool, max_shown)
     finally:
         if client is None:
@@ -90,21 +104,50 @@ def discover(
     return Candidates(purpose=purpose, brief=brief, candidates=kept, gaps=gaps)
 
 
+def _public_client() -> httpx.Client:
+    """The client of a search: every request, each redirect included, goes over https to a host
+    whose every address is a public one. A repository's file link may redirect anywhere."""
+
+    def check(request: httpx.Request) -> None:
+        host = request.url.host
+        if request.url.scheme != "https" or not host:
+            raise httpx.UnsupportedProtocol(f"not an https URL: {request.url}", request=request)
+        try:
+            addresses = {info[4][0] for info in socket.getaddrinfo(host, 443)}
+        except OSError:
+            raise httpx.ConnectError(f"cannot resolve {host}", request=request) from None
+        if not addresses or not all(ipaddress.ip_address(a).is_global for a in addresses):
+            raise httpx.ConnectError(f"{host} is not a public address", request=request)
+
+    return httpx.Client(event_hooks={"request": [check]})
+
+
 def _gap(gaps: list[str], text: str) -> None:
     if text not in gaps:
         gaps.append(text)
 
 
-def _brief(ctx: RunContext, problem: Mapping[str, Any], note: str | None) -> SearchBrief:
+def _brief(
+    ctx: RunContext,
+    problem: Mapping[str, Any],
+    note: str | None,
+    purpose: Purpose,
+    concepts: Sequence[str] | None,
+) -> SearchBrief:
+    task: dict[str, Any] = {"problem": dict(problem), "note": note}
+    if concepts is not None:
+        task["concepts"] = list(concepts)
     result = run_call_blocking(
         ctx,
         "discover.brief",
         role="stage",
         system=BRIEF_SYSTEM,
-        task={"problem": dict(problem), "note": note},
-        finish=Finish(SearchBrief, check_brief),
+        task=task,
+        finish=Finish(
+            SearchBrief, lambda brief, trace: check_brief(brief, trace, concepts=concepts)
+        ),
         finish_name=SUBMIT,
-        key="discover.brief",
+        key=f"discover.{purpose}.brief",
     )
     if result.error is not None:
         raise result.error
@@ -125,6 +168,7 @@ def _wide_queries(brief: SearchBrief) -> list[str]:
 
 def _pass(
     ctx: RunContext,
+    purpose: Purpose,
     number: int,
     brief: SearchBrief,
     queries: Sequence[str],
@@ -141,8 +185,21 @@ def _pass(
     unique = _dedupe(usable, known)
     if len(unique) > MAX_ENRICHED:
         gaps.append(f"screened the first {MAX_ENRICHED} of {len(unique)} hits")
-    enriched = _enrich(unique[:MAX_ENRICHED], client, gaps)
-    return _screen(ctx, number, brief, [f.hit for f in enriched], gaps)
+    enriched = _enrich(unique[:MAX_ENRICHED], client, max_bytes, gaps)
+    return _screen(ctx, purpose, number, brief, [f.hit for f in enriched], gaps)
+
+
+def _each[T, R](items: Iterable[T], work: Callable[[T, list[str]], R], gaps: list[str]) -> list[R]:
+    """``work`` on every item at once (``WORKERS`` at a time), results and gaps in item order,
+    so the outcome does not depend on which request answers first."""
+    items = list(items)
+    noted: list[list[str]] = [[] for _ in items]
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        results = list(pool.map(work, items, noted))
+    for texts in noted:
+        for text in texts:
+            _gap(gaps, text)
+    return results
 
 
 def _search(
@@ -152,37 +209,36 @@ def _search(
     per_source: int,
     gaps: list[str],
 ) -> list[_Found]:
-    failed: set[str] = set()
-    found: list[_Found] = []
-    for query in queries:
-        for source in sources:
-            if source.key in failed:
-                continue
-            try:
-                hits = source.search(client, query, per_source)
-            except Exception as error:  # a source must never stop the pass
-                failed.add(source.key)
-                _gap(gaps, f"{source.key}: {type(error).__name__}")
-                continue
-            found += [_Found(hit, source) for hit in hits]
-    return found
+    """Every query on every source, all at once; the hits come query by query, source by source.
+    A source that fails adds one gap and its hits for that query are missing."""
+
+    def ask(pair: tuple[str, Source], noted: list[str]) -> list[_Found]:
+        query, source = pair
+        try:
+            hits = source.search(client, query, per_source)
+        except Exception as error:  # a source must never stop the pass
+            noted.append(f"{source.key}: {type(error).__name__}")
+            return []
+        return [_Found(hit, source) for hit in hits]
+
+    pairs = [(query, source) for query in queries for source in sources]
+    return [item for answer in _each(pairs, ask, gaps) for item in answer]
 
 
 def _resolved(
     found: list[_Found], sources: Sequence[Source], client: httpx.Client, gaps: list[str]
 ) -> list[_Found]:
-    out: list[_Found] = []
-    for item in found:
-        hit, origin = item.hit, item.origin
-        if hit.source == "datacite":
-            try:
-                hit = resolve(client, hit)
-            except Exception as error:  # the hit stays a manual one
-                _gap(gaps, f"resolve: {type(error).__name__}")
-            else:
-                origin = _installation(sources, hit)
-        out.append(_Found(hit, origin))
-    return out
+    def one(item: _Found, noted: list[str]) -> _Found:
+        if item.hit.source != "datacite":
+            return item
+        try:
+            hit = resolve(client, item.hit)
+        except Exception as error:  # the hit stays a manual one
+            noted.append(f"resolve: {type(error).__name__}")
+            return item
+        return _Found(hit, _installation(sources, hit))
+
+    return _each(found, one, gaps)
 
 
 def _installation(sources: Sequence[Source], hit: Hit) -> Source | None:
@@ -194,14 +250,16 @@ def _installation(sources: Sequence[Source], hit: Hit) -> Source | None:
 
 
 def _usable(item: _Found, max_bytes: int) -> _Found | None:
-    """A manual hit as it is; an open hit with its one best file, or none when no file is left."""
+    """A manual hit as it is; an open hit with its one best file, or none when no file is left.
+
+    A table file beats a zip. A zip stays only until its listing is read (``_look_inside``).
+    """
     hit = item.hit
     if hit.access == "manual":
         return item
-    files = [
-        f
-        for f in hit.files
-        if f.format in OPEN_FORMATS and (f.size_bytes is None or f.size_bytes <= max_bytes)
+    fitting = [f for f in hit.files if f.size_bytes is None or f.size_bytes <= max_bytes]
+    files = [f for f in fitting if f.format in OPEN_FORMATS] or [
+        f for f in fitting if f.format == ZIP
     ]
     if not files:
         return None
@@ -245,17 +303,87 @@ def _dedupe(items: list[_Found], known: set[str]) -> list[_Found]:
     return out
 
 
-def _enrich(items: list[_Found], client: httpx.Client, gaps: list[str]) -> list[_Found]:
-    out = []
-    for item in items:
+def _enrich(
+    items: list[_Found], client: httpx.Client, max_bytes: int, gaps: list[str]
+) -> list[_Found]:
+    def one(item: _Found, noted: list[str]) -> _Found | None:
         hit = item.hit
         if item.origin is not None:
             try:
                 hit = item.origin.enrich(client, hit)
             except Exception as error:  # the hit stays as it is
-                _gap(gaps, f"enrich {item.origin.key}: {type(error).__name__}")
-        out.append(_Found(hit, item.origin))
-    return out
+                noted.append(f"enrich {item.origin.key}: {type(error).__name__}")
+        try:
+            hit = _look_inside(client, hit, max_bytes)
+        except ZipUnreadable as error:  # nothing is known of what the zip holds
+            noted.append(f"left out {hit.title}: its zip could not be read ({error})")
+            return None
+        except Exception as error:  # the hit stays as it is
+            noted.append(f"read file: {type(error).__name__}")
+        return _Found(hit, item.origin)
+
+    return [found for found in _each(items, one, gaps) if found is not None]
+
+
+def _look_inside(client: httpx.Client, hit: Hit, max_bytes: int) -> Hit:
+    """Read what the file of an open hit holds, by ranged requests and never the whole file.
+
+    A zip gets the name of the data file the Platform will read from it, or becomes a manual hit
+    when the Platform would refuse it. A csv or tsv with no column list, or one inside a zip,
+    gets the names of its header line. No byte past the header line is kept. A file the
+    repository refuses to an anonymous reader makes the hit manual: the Platform could not
+    import it either.
+    """
+    if hit.access == "manual" or not hit.files:
+        return hit
+    try:
+        return _read_file(client, hit, max_bytes)
+    except FileRefused:
+        return replace(
+            hit,
+            access="manual",
+            access_note=(
+                f"{hit.repository} refuses an anonymous download of the file: it asks for a "
+                "login, a registration or a form (such as a guestbook) first. Open the record, "
+                "download the file and upload it."
+            ),
+            files=(),
+        )
+
+
+def _read_file(client: httpx.Client, hit: Hit, max_bytes: int) -> Hit:
+    chosen = hit.files[0]
+    names = None
+    if chosen.format == ZIP:
+        listing = read_zip(client, chosen.url, chosen.size_bytes, max_bytes)
+        if listing is None:
+            return replace(
+                hit,
+                access="manual",
+                access_note=(
+                    "The record's zip file holds no single data file the Platform can import "
+                    "(csv, tsv, sav, zsav or dta, at most 20 files in the zip). Open the record, "
+                    "take the table out of the zip and upload it."
+                ),
+                files=(),
+            )
+        member = listing.member.rsplit("/", 1)[-1]
+        chosen = chosen.model_copy(update={"member": member, "member_size_bytes": listing.size})
+        hit = replace(hit, files=(chosen,))
+        if not hit.columns:
+            fmt = member.rsplit(".", 1)[-1].lower()
+            names = read_member_header(client, chosen.url, listing, fmt)
+    elif chosen.format in ("csv", "tsv") and not hit.columns:
+        names = read_header(client, chosen.url, chosen.format)
+    else:
+        probe(client, chosen.url)
+    if not names:
+        return hit
+    return replace(
+        hit,
+        columns=tuple(CandidateColumn(name=name) for name in names[:MAX_COLUMNS_SENT]),
+        n_columns=hit.n_columns or len(names),
+    )
 
 
 def _view(hit_id: str, hit: Hit) -> dict[str, Any]:
@@ -273,7 +401,12 @@ def _view(hit_id: str, hit: Hit) -> dict[str, Any]:
 
 
 def _screen(
-    ctx: RunContext, number: int, brief: SearchBrief, hits: list[Hit], gaps: list[str]
+    ctx: RunContext,
+    purpose: Purpose,
+    number: int,
+    brief: SearchBrief,
+    hits: list[Hit],
+    gaps: list[str],
 ) -> list[Candidate]:
     if not hits:
         return []
@@ -296,7 +429,7 @@ def _screen(
             parameters=SCREEN_SCHEMA,
         ),
         finish_name=SUBMIT,
-        key=f"discover.screen.{number}",
+        key=f"discover.{purpose}.screen.{number}",
     )
     if result.error is not None:
         raise result.error

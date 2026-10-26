@@ -113,7 +113,7 @@ def test_dryad_doi_is_manual_because_downloads_need_an_account(make_client):
     assert "account" in (hit.access_note or "")
 
 
-def test_figshare_doi_without_a_table_is_manual(make_client):
+def test_figshare_doi_with_only_a_zip_offers_the_zip_for_a_look_inside(make_client):
     hits, _ = _search(make_client)
     figshare = replace(
         hits["10.5281/zenodo.23587547"], doi="10.6084/m9.figshare.30540464.v3", license=None
@@ -126,14 +126,9 @@ def test_figshare_doi_without_a_table_is_manual(make_client):
         }
     )
     hit = resolve(client, figshare)
-    assert (hit.source, hit.record_id, hit.access, hit.files) == (
-        "figshare",
-        "30540464",
-        "manual",
-        (),
-    )
+    assert (hit.source, hit.record_id, hit.access) == ("figshare", "30540464", "open")
+    assert [(f.filename, f.format) for f in hit.files] == [("data and code.zip", "zip")]
     assert hit.license == "CC BY 4.0"
-    assert "csv" in (hit.access_note or "")
     assert seen[0].url.path == "/v2/articles/30540464/versions/3"
 
 
