@@ -119,11 +119,16 @@ async def test_rapid_review_meets_the_hard_checks_of_the_stage(tmp_path):
         base = LiteratureBase.model_validate(files["literature_base.json"])
         protocol = base.protocol_versions[-1]
 
-        # PRISMA adds up at every step of the search.
+        # PRISMA adds up at every search round and every screening, each version against the
+        # records of a saved version.
         prismas, recordss = _versions(h, run_id, "prisma"), _versions(h, run_id, "records")
-        assert prismas and len(prismas) == len(recordss)
-        for flow, records in zip(prismas, recordss, strict=True):
-            assert check_prisma(Prisma.model_validate(flow), len(records)) == []
+        counts = {len(records) for records in recordss}
+        assert prismas
+        for raw in prismas:
+            flow = Prisma.model_validate(raw)
+            unique = flow.identified - flow.duplicates_removed
+            assert unique in counts and check_prisma(flow, unique) == []
+        assert check_prisma(Prisma.model_validate(prismas[-1]), len(recordss[-1])) == []
         assert check_prisma(Prisma.model_validate(base.prisma_flow), len(base.screening)) == []
 
         # Screening: enough records, fixed reasons, kappa when two screeners ran.
