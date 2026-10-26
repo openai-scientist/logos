@@ -23,6 +23,7 @@ from logos_hypothesis.science.hypothesis_gen import Candidate, check_merge, chec
 from logos_hypothesis.science.literature_collect import expand_queries
 from logos_hypothesis.science.search_strategy import sanitize_queries, shorten_query
 from logos_hypothesis.science.synthesis import card_view
+from tests.support import hypothesis
 
 
 def _problems(found) -> list[str]:
@@ -294,29 +295,6 @@ def test_unsupported_numbers_ignores_single_digits_and_numbers_in_sources() -> N
 )
 def test_prediction_normalisation(raw: str, canonical: str) -> None:
     assert normalise_prediction(raw) == canonical
-
-
-_MECHANISMS = {
-    1: "Prefrontal synaptic plasticity during slow-wave sleep restores attention",
-    2: "Circadian desynchrony weakens memory encoding after irregular schedules",
-    3: "Adenosine accumulation impairs neural transmission during late study hours",
-}
-_GAPS = {
-    1: "No within-subject design around exam weeks has been published",
-    2: "Objective actigraphy has not replaced self-report in these cohorts",
-    3: "The interaction of sleep debt and exam timing is untested",
-}
-
-
-def hypothesis(i: int, **overrides: object) -> dict:
-    base = {
-        "id": f"H{i}", "statement": f"claim {i}", "gap_id": "G1", "evidence_refs": ["card-p-1"],
-        "outcome": "score in SD units", "prediction": "> 0",
-        "falsification_criteria": "Wrong if the 95% confidence interval includes zero",
-        "limitations": ["observational"], "rationale": _MECHANISMS[i],
-        "novelty": _GAPS[i],
-    }  # fmt: skip
-    return {**base, **overrides}
 
 
 def test_hypothesis_contract_accepts_a_good_set_and_flags_missing_pieces() -> None:

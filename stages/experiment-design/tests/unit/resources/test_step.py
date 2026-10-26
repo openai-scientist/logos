@@ -11,7 +11,7 @@ from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Profile
 from logos_experiment_design.packs import load_pack
 from tests.support.providers import ToolProvider
-from tests.unit.resources.test_survey_select import _store
+from tests.support.stores import store as make_store
 
 PLAN = {"queries": [], "tasks": [], "mentions": []}
 
@@ -21,7 +21,7 @@ def _hub(request):
 
 
 def _run(tmp_path, selection, handler=_hub, comments=""):
-    store = _store(tmp_path)
+    store = make_store(tmp_path)
     store.write(2, "research_brief.md", "Brief\n")
     pack = load_pack(Profile(domain="ml"))
     client = HFClient(transport=httpx.MockTransport(handler))

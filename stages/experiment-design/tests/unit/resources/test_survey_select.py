@@ -1,7 +1,5 @@
 """Surveying and selecting never lose researcher data nor accept resources the pool lacks."""
 
-import json
-
 import httpx
 
 from logos_experiment_design.agents.resources.hf import HFClient
@@ -10,30 +8,8 @@ from logos_experiment_design.agents.resources.survey import researcher_resources
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import Profile
 from logos_experiment_design.packs import load_pack
-from logos_experiment_design.persistence.store import RunStore
 from tests.support.providers import ToolProvider
-
-DESCRIPTOR = {
-    "dataset_version_id": "v1",
-    "version_number": 3,
-    "original_filename": "my-data.csv",
-    "sha256": "a" * 64,
-    "row_count": 10,
-    "source_type": "upload",
-    "download_url": "https://signed.example/secret-token",
-}
-
-
-def _store(tmp_path, evidence="Prior work compares against BaselineX (https://ex.test/bx).\n"):
-    hypothesis = tmp_path / "hypothesis.md"
-    hypothesis.write_text("## H1: a claim\n", encoding="utf-8")
-    card = tmp_path / "evidence.md"
-    card.write_text(evidence, encoding="utf-8")
-    descriptor = tmp_path / "dataset-abc.json"
-    descriptor.write_text(json.dumps(DESCRIPTOR), encoding="utf-8")
-    return RunStore.create(
-        tmp_path / "runs", [hypothesis, card, descriptor], {"run": RunConfig().model_dump()}, {}
-    )
+from tests.support.stores import store as make_store
 
 
 def _hf(handler):
@@ -55,7 +31,7 @@ PLAN = {
 
 
 def test_researcher_descriptor_becomes_resource_without_download_url(tmp_path):
-    store = _store(tmp_path)
+    store = make_store(tmp_path)
     found = researcher_resources(store.sources())
     assert [r.name for r in found] == ["my-data.csv"]
     assert found[0].origin == "researcher"
@@ -65,7 +41,7 @@ def test_researcher_descriptor_becomes_resource_without_download_url(tmp_path):
 
 
 def test_survey_collects_every_origin_and_quotes_only_visible_urls(tmp_path):
-    store = _store(tmp_path)
+    store = make_store(tmp_path)
     pack = load_pack(Profile(domain="ml"))
     found = survey(
         store,
@@ -89,7 +65,7 @@ def test_survey_collects_every_origin_and_quotes_only_visible_urls(tmp_path):
 
 def test_a_named_registry_entry_wins_whatever_the_tasks(tmp_path):
     # Live: the tasks filter dropped Defects4J, so the paper URL won and it stayed unverified.
-    store = _store(tmp_path, evidence="Defects4J (https://arxiv.org/abs/2311.04532).\n")
+    store = make_store(tmp_path, evidence="Defects4J (https://arxiv.org/abs/2311.04532).\n")
     plan = {
         "queries": [],
         "tasks": ["bug-detection"],
@@ -120,7 +96,7 @@ def test_a_named_registry_entry_wins_whatever_the_tasks(tmp_path):
 
 
 def test_mention_without_url_is_kept_without_url(tmp_path):
-    store = _store(tmp_path)
+    store = make_store(tmp_path)
     plan = PLAN | {"mentions": [{"name": "NoLink", "kind": "baseline"}]}
     found = survey(
         store,
@@ -136,7 +112,7 @@ def test_mention_without_url_is_kept_without_url(tmp_path):
 
 
 def test_hub_failure_still_returns_registry_and_researcher(tmp_path):
-    store = _store(tmp_path)
+    store = make_store(tmp_path)
     found = survey(
         store,
         ToolProvider([("submit", PLAN)]),
@@ -154,7 +130,7 @@ def test_hub_failure_still_returns_registry_and_researcher(tmp_path):
 
 
 def _candidates(tmp_path):
-    store = _store(tmp_path)
+    store = make_store(tmp_path)
     pack = load_pack(Profile(domain="ml"))
     found = survey(
         store,
@@ -233,7 +209,7 @@ def test_additions_are_ignored_without_researcher_comment(tmp_path):
 
 
 def test_a_mention_carries_the_hub_id_the_model_proposes_for_acquire_to_check(tmp_path):
-    store = _store(tmp_path)
+    store = make_store(tmp_path)
     plan = {
         "queries": [],
         "tasks": [],
@@ -261,7 +237,7 @@ def test_a_mention_carries_the_hub_id_the_model_proposes_for_acquire_to_check(tm
 
 
 def test_a_requested_addition_with_a_hub_id_is_left_for_acquire_to_verify(tmp_path):
-    store = _store(tmp_path)
+    store = make_store(tmp_path)
     selection = {
         "choices": [],
         "additions": [
@@ -288,7 +264,7 @@ def test_a_requested_addition_with_a_hub_id_is_left_for_acquire_to_verify(tmp_pa
 def test_a_versioned_mention_keeps_its_registry_entry(tmp_path):
     # Live 2026-10-16: the evidence named "Defects4J v2.0", the exact-name match missed the
     # registry entry, and the plan had no verified benchmark.
-    store = _store(tmp_path, evidence="Defects4J v2.0 is the standard benchmark.\n")
+    store = make_store(tmp_path, evidence="Defects4J v2.0 is the standard benchmark.\n")
     plan = {
         "queries": [],
         "tasks": ["code-generation"],  # matches other entries, so only the name keeps Defects4J

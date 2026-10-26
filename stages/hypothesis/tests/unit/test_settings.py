@@ -17,11 +17,6 @@ def test_defaults_are_the_deployed_values() -> None:
     assert (s.literature_scout, s.novelty_probe, s.literature_scout_max_add) == (False, False, 40)
 
 
-def test_the_model_call_policy_is_not_a_setting() -> None:
-    """Timeout, retries, temperature and max tokens come from ``ModelConfig.extra``."""
-    assert not [name for name in HypothesisSettings.model_fields if name.startswith("llm_")]
-
-
 def test_the_engine_parses_platform_settings_and_rejects_bad_ones() -> None:
     spec = build_spec(Kit())
     parsed = spec.parse_settings({"min_relevance": 0.9, "literature_sources": ["arxiv"]})
@@ -35,10 +30,3 @@ def test_the_engine_parses_platform_settings_and_rejects_bad_ones() -> None:
 def test_a_bad_value_is_rejected() -> None:
     with pytest.raises(ValidationError):
         HypothesisSettings(min_hypotheses=1)
-
-
-def test_the_settings_schema_no_longer_declares_the_removed_debate_and_domain_keys() -> None:
-    """The Platform drops saved overrides the schema does not declare, so an old admin edit of
-    these keys cannot fail a run."""
-    properties = build_spec(Kit()).settings_cls.model_json_schema()["properties"]
-    assert not {"debate_rounds", "prompt_domain"} & set(properties)

@@ -14,8 +14,8 @@ from logos_experiment_design.workflow.plan_rules import (
     uncovered_validity_lenses,
     unmatched_numbers,
 )
+from tests.support.index import valid_index
 from tests.support.stores import store_for
-from tests.unit.publication.test_check_index import valid_index
 
 PLAN = """# Plan
 ## Experiment E1

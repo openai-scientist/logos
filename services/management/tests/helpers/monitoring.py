@@ -1,6 +1,8 @@
 from datetime import datetime
 from uuid import uuid4
 
+from starlette.requests import Request
+
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.monitoring.models import MonitoringEvent
 from tests.helpers.harness import Harness
@@ -31,4 +33,27 @@ def request_event(*, created_at: datetime, status_code: int, duration_ms: float)
         duration_ms=duration_ms,
         attributes={"request_body": "must not escape", "password": "secret"},
         created_at=created_at,
+    )
+
+
+def request_for(harness: Harness, cookie: str) -> Request:
+    return Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/v1/admin/log-monitoring/stream",
+            "raw_path": b"/api/v1/admin/log-monitoring/stream",
+            "query_string": b"",
+            "headers": [
+                (b"origin", b"http://localhost:3000"),
+                (b"cookie", f"{harness.settings.session_cookie_name}={cookie}".encode()),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("localhost", 3000),
+            "app": harness.app,
+            "state": {},
+        }
     )

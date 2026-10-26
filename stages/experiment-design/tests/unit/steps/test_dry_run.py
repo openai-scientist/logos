@@ -16,8 +16,7 @@ from logos_experiment_design.steps.common import major_fix, merge_deterministic
 from logos_experiment_design.steps.dry_run import dry_run_findings, plan_dry_run
 from logos_experiment_design.steps.routing import critic_options, final_options
 from tests.support.data_card import card_body
-from tests.unit.steps.test_analysis_role import WITH_CARD, open_run
-from tests.unit.steps.test_inputs import HYPOTHESES, _ctx  # noqa: F401 - fixtures of the module
+from tests.support.steps import WITH_CARD, open_run
 
 PLAN = "## Experiment E1: Comparison\nProtocol.\n## Experiment E2: Second\nMore.\n"
 

@@ -20,7 +20,7 @@ from logos_hypothesis.literature.tools import (
 from logos_hypothesis.science import literature_scout, novelty_probe
 from logos_hypothesis.science.agent_tools import SEEN
 from tests.fixtures import FixtureLiterature
-from tests.unit.test_literature_expand import openalex_handler, search_for, seed
+from tests.support import openalex_handler, search_for, seed
 
 
 def with_ids(papers: list[Paper]) -> list[Paper]:

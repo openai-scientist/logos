@@ -12,7 +12,7 @@ from logos_hypothesis.pipeline.contracts import (
     names_observable_and_direction,
 )
 from logos_hypothesis.science.hypothesis_gen import code_findings, may_wait
-from tests.unit.test_stage_helpers import hypothesis
+from tests.support import hypothesis
 
 SOURCE = "card-p-1 reports a 12% drop in error rate"
 

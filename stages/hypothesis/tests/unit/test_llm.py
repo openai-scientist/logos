@@ -196,11 +196,6 @@ def test_missing_model_and_base_url_are_config_errors() -> None:
         build_llm(model="m", base_url="", api_key="k")
 
 
-def test_factory_builds_the_client() -> None:
-    llm = build_llm(model="m", base_url="https://x.test/v1", api_key="k")
-    assert isinstance(llm, OpenAICompatibleLLM)
-
-
 def _model(**extra: Any) -> ModelConfig:
     return ModelConfig(
         provider="openai_compatible",

@@ -10,9 +10,9 @@ from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import CalculationRequest
 from logos_experiment_design.packs import load_pack
 from logos_experiment_design.science.registry import calculate
+from tests.support.calculations import request as legacy_request
 from tests.support.providers import ToolProvider
 from tests.support.stores import store_for
-from tests.unit.science.test_calculations import request as legacy_request
 
 
 def test_dispatches_enabled_calculator():

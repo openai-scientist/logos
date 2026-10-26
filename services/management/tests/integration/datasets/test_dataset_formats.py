@@ -6,11 +6,10 @@ import pandas as pd
 import pyreadstat
 import pytest
 
-from tests.helpers.datasets import stored_files, upload_dataset
+from tests.helpers.datasets import save, stored_files, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 from tests.helpers.projects import PROJECTS, code, create_project
-from tests.integration.datasets.test_dataset_policies import save
 
 FRAME = pd.DataFrame({"age": [21, 34, 29], "score": [1.5, 2.5, 3.5]})
 CSV3 = b"a,b\n1,2\n3,4\n5,6\n"

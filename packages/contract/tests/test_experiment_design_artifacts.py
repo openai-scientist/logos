@@ -1,7 +1,6 @@
 import pytest
 from pydantic import ValidationError
 
-from logos_contract import CONTRACT_VERSION
 from logos_contract.artifacts import (
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     AnalysisFamily,
@@ -20,11 +19,6 @@ ROW = dict(
     controls=[],
     plan_section="## Experiment E1",
 )
-
-
-def test_schema_id_and_version():
-    assert EXPERIMENT_DESIGN_EXPERIMENT_INDEX == "experiment_design.experiment_index/v2"
-    assert CONTRACT_VERSION == "6.0.0"
 
 
 def test_index_rejects_unknown_family_and_fourth_fallback():

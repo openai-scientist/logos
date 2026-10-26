@@ -24,6 +24,7 @@ from logos_dataset.steps import discover as discover_step
 from logos_dataset.steps import suggest as suggest_step
 from tests.fakes import BRIEF, ScriptedLLM, candidate, case_params, default_describe, manual
 from tests.fixtures import make
+from tests.support import dataset_params, published
 
 
 @pytest.fixture
@@ -40,26 +41,6 @@ async def harness(tmp_path, llm):
         settings={"suggest": False},
     ) as h:
         yield h
-
-
-def dataset_params(content: bytes, **extra) -> dict:
-    return {
-        **case_params(),
-        "dataset": {
-            "original_filename": "so.zip",
-            "name": "SO survey",
-            "description": "A survey of developers.",
-            "dataset_version_id": "dv-1",
-            "sha256": hashlib.sha256(content).hexdigest(),
-            "size_bytes": len(content),
-        },
-        **extra,
-    }
-
-
-def published(h, schema_id: str) -> bytes:
-    """The last upload of this schema: a gate uploads its drafts earlier."""
-    return [c for m, c in h.platform.artifacts.values() if m.schema_id == schema_id][-1]
 
 
 async def start(h, mode: str = "auto", **extra) -> tuple[str, bytes]:
@@ -134,9 +115,7 @@ async def test_a_run_with_a_card_publishes_data_suggestions_for_a_new_direction(
         )
 
     monkeypatch.setattr(suggest_step, "discover", fake_search)
-    async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={}
-    ) as h:
+    async with EngineHarness(build_spec(), tmp_path / "runs", client_factory=llm, settings={}) as h:
         await run_zip(h)
         document = DataSuggestions.model_validate_json(published(h, DATASET_DATA_SUGGESTIONS))
         markdown = published(h, "dataset.data_suggestions_markdown/v1").decode()

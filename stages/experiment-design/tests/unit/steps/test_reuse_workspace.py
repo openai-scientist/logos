@@ -5,8 +5,7 @@ from logos_contract import HYPOTHESIS_HYPOTHESES
 
 from logos_experiment_design.engine import build_spec
 from logos_experiment_design.workspace import Workspaces, reuse_workspace
-from tests.unit.steps.test_analysis_role import WITH_CARD, open_run, run_ctx
-from tests.unit.steps.test_inputs import HYPOTHESES
+from tests.support.steps import HYPOTHESES, WITH_CARD, open_run, run_ctx
 
 
 def test_the_copied_workspace_opens_under_the_new_run_id(tmp_path):
