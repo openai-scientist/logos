@@ -13,18 +13,24 @@ from logos_contract.base import ContractModel
 
 __all__ = [
     "DATASET_CANDIDATES",
+    "DATASET_DATA_SUGGESTIONS",
+    "EXPERIMENT_DESIGN_DATA_SUGGESTIONS",
     "Access",
     "Candidate",
     "CandidateColumn",
     "CandidateFile",
     "Candidates",
     "Concept",
+    "DataSuggestions",
     "Fit",
+    "NextRunDirection",
     "Purpose",
     "SearchBrief",
 ]
 
 DATASET_CANDIDATES = "dataset.candidates/v1"
+DATASET_DATA_SUGGESTIONS = "dataset.data_suggestions/v1"
+EXPERIMENT_DESIGN_DATA_SUGGESTIONS = "experiment_design.data_suggestions/v1"
 
 #: ``open``: downloadable without an account; ``manual``: needs an account, a registration or a
 #: signed data use agreement; ``token``: downloadable with the researcher's own API key.
@@ -61,8 +67,10 @@ class CandidateColumn(ContractModel):
 class CandidateFile(ContractModel):
     url: str
     filename: str
-    format: str  # a format the Platform takes on upload: csv, tsv, xlsx, sav, zsav, dta
+    format: str  # a format the Platform takes on upload: csv, tsv, xlsx, sav, zsav, dta, zip
     size_bytes: int | None = Field(default=None, ge=0)
+    member: str | None = None  # for a zip: the data file the Platform will read from it
+    member_size_bytes: int | None = Field(default=None, ge=0)  # its unpacked size
 
 
 class Candidate(ContractModel):
@@ -95,3 +103,28 @@ class Candidates(ContractModel):
     brief: SearchBrief
     candidates: list[Candidate]
     gaps: list[str] = Field(default_factory=list)
+
+
+class DataSuggestions(ContractModel):
+    """Reference datasets that a stage suggests beside its own output, one list per purpose.
+
+    The dataset stage suggests datasets for new hypothesis directions; experiment design suggests
+    datasets for replication, missing constructs and larger samples. They never gate, import or
+    change the run's dataset or plan.
+    """
+
+    schema_id: Literal["dataset.data_suggestions/v1", "experiment_design.data_suggestions/v1"] = (
+        Field(EXPERIMENT_DESIGN_DATA_SUGGESTIONS, alias="schema")
+    )
+    suggestions: list[Candidates]
+
+
+class NextRunDirection(ContractModel):
+    """A hypothesis direction that needs a public dataset outside the run, for a later run."""
+
+    origin: Literal["data_suggestion"]
+    statement: str
+    candidate_id: str
+    title: str
+    doi: str | None = None
+    source_url: str
