@@ -1,6 +1,8 @@
 """The closing report: claims are checked against stored records and cards."""
 
-from logos_oversight.deliberation import deliberate, prompt
+import pytest
+
+from logos_oversight.deliberation import DeliberationError, deliberate, prompt
 from logos_oversight.tools import Session
 from logos_oversight.workspace import Workspace
 from tests.helpers import (
@@ -270,12 +272,13 @@ async def test_an_assumption_source_does_not_make_a_claim_sourced():
     assert result.report.claims[0].status == "unsourced"
 
 
-async def test_an_unreadable_records_artifact_does_not_fail_the_close():
+async def test_an_unreadable_records_artifact_fails_the_close_instead_of_reporting_zero_attempts():
     req, blobs = _close(_doc("e1", [_row("e1/X1")]))
     del blobs["e1"]  # the Platform no longer serves it
     claim = {"claim_id": "I1", "text": "Nothing could be read.", "kind": "interpretation"}
-    result, _ = await _run(req, [call("decide", **_report([claim]))], blobs)
-    assert result.report.records == [] and result.report.claims[0].status == "unsourced"
+    with pytest.raises(DeliberationError) as error:
+        await _run(req, [call("decide", **_report([claim]))], blobs)
+    assert error.value.code == "report_failed"
 
 
 def test_the_close_prompt_states_every_claims_rule():

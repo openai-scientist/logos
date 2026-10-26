@@ -88,7 +88,8 @@ async def _split_digest(db, app_state, run, card_sha256: str) -> str | None:
 
 
 async def _consumed(db, dataset_id: UUID) -> bool:
-    """True when a confirmatory seal on this logical dataset has a finished, done execute job."""
+    """True when a confirmatory seal on this logical dataset has a finished, done execute job.
+    A replay job is not counted: it reads the data again but spends nothing."""
     confirmatory = {
         str(seal_id)
         for seal_id in await db.scalars(
@@ -106,6 +107,7 @@ async def _consumed(db, dataset_id: UUID) -> bool:
             DatasetVersion.dataset_id == dataset_id,
             RunnerJob.kind == "execute",
             RunnerJob.state == "finished",
+            RunnerJob.replay_of_job_id.is_(None),
         )
     )
     return any(

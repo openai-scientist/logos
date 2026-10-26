@@ -46,7 +46,45 @@ def test_a_drift_below_one_billionth_relative_is_reproduced():
 
 def test_a_changed_p_value_is_one_difference():
     changed = _row(p_value=0.04)
-    assert compare(_result(_row()), _result(changed)) == {"E1": ["p_value: 0.03 -> 0.04"]}
+    assert compare(_result(_row()), _result(changed)) == {"E1": ["estimate.p_value: 0.03 -> 0.04"]}
+
+
+def test_a_p_value_of_1e_12_against_5e_10_is_not_reproduced():
+    old, new = _row(p_value=1e-12), _row(p_value=5e-10)
+    assert compare(_result(old), _result(new)) == {"E1": ["estimate.p_value: 1e-12 -> 5e-10"]}
+
+
+def test_a_relative_drift_of_1e_12_on_three_is_reproduced():
+    drifted = _row(value=3.0 * (1 + 1e-12))
+    assert compare(_result(_row(value=3.0)), _result(drifted)) == {"E1": []}
+
+
+def test_a_changed_90_percent_interval_is_not_reproduced():
+    assert compare(_result(_row()), _result(_row(ci90_low=0.25))) == {
+        "E1": ["estimate.ci90_low: 0.2 -> 0.25"]
+    }
+
+
+def test_a_changed_diagnostic_flag_is_not_reproduced():
+    flag = {"check": "separation", "value": 0.4, "bad": False}
+    old = _row() | {"diagnostics": [flag]}
+    new = _row() | {"diagnostics": [flag | {"bad": True}]}
+    assert compare(_result(old), _result(new)) == {"E1": ["diagnostics.0.bad: False -> True"]}
+
+
+def test_a_diagnostic_list_of_another_length_is_not_reproduced():
+    new = _row() | {"diagnostics": [{"check": "separation", "value": 0.4, "bad": False}]}
+    assert compare(_result(_row()), _result(new)) == {"E1": ["diagnostics.length: 0 -> 1"]}
+
+
+def test_a_changed_fallback_is_not_reproduced():
+    new = _row() | {"fallback": "not_converged"}
+    assert compare(_result(_row()), _result(new)) == {"E1": ["fallback: None -> not_converged"]}
+
+
+def test_a_changed_job_status_is_a_difference_of_every_record():
+    result = compare(_result(_row()), _result(_row(), status="snapshot_changed"))
+    assert result == {"E1": ["job.status: done -> snapshot_changed"]}
 
 
 def test_a_row_missing_on_either_side_is_a_difference():

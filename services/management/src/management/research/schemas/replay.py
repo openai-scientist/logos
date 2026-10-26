@@ -17,4 +17,7 @@ class ReplayItem(BaseModel):
     source_job_id: UUID
     stage_run_id: UUID
     state: Literal["queued", "running", "finished"]
+    status: str | None = Field(
+        default=None, description="The status of the replay's result; null while it is pending."
+    )
     records: list[ReplayRecord]

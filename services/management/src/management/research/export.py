@@ -10,15 +10,18 @@ import tempfile
 import zipfile
 from pathlib import PurePosixPath
 from typing import IO, Any
+from urllib.parse import quote
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.infra.file_store import FileStore, safe_filename
 from management.research.models import ResearchRun, RunArtifact, StageRun
 
-EXPORTABLE_RUN_STATUSES = ("completed", "failed", "stopped", "budget_exceeded")
+ENDED_RUN_STATUSES = ("completed", "failed", "stopped")
+MAX_EXPORT_BYTES = 1_073_741_824
 RO_CRATE_CONTEXT = "https://w3id.org/ro/crate/1.1/context"
 RO_CRATE_SPEC = "https://w3id.org/ro/crate/1.1"
 WORKFLOW_RUN_PROFILE = "https://w3id.org/ro/wfrun/process/0.5"
@@ -36,6 +39,14 @@ ACTION_STATUS = {
     "FAILED": "FailedActionStatus",
     "STOPPED": "FailedActionStatus",
 }
+
+
+def run_has_ended(run: ResearchRun) -> bool:
+    """True when the run can no longer change. A `budget_exceeded` run that still has a pipeline
+    is resumable, so it has not ended."""
+    return run.status in ENDED_RUN_STATUSES or (
+        run.status == "budget_exceeded" and run.pipeline_key is None
+    )
 
 
 def _ref(entity_id: str) -> dict[str, str]:
@@ -80,7 +91,7 @@ def build_metadata(
     """The ``ro-crate-metadata.json`` document of a run."""
     files_by_stage: dict[Any, list[str]] = {}
     for artifact in artifacts:
-        files_by_stage.setdefault(artifact.stage_run_id, []).append(names[artifact.id])
+        files_by_stage.setdefault(artifact.stage_run_id, []).append(quote(names[artifact.id]))
 
     actions: list[dict[str, Any]] = []
     engines: dict[str, dict[str, Any]] = {}
@@ -111,7 +122,7 @@ def build_metadata(
     files: list[dict[str, Any]] = []
     for artifact in artifacts:
         entry: dict[str, Any] = {
-            "@id": names[artifact.id],
+            "@id": quote(names[artifact.id]),
             "@type": "File",
             "name": artifact.filename,
             "contentSize": artifact.size_bytes,
@@ -186,6 +197,12 @@ async def build_export(
     dataset = (
         await db.get(DatasetVersion, run.dataset_version_id) if run.dataset_version_id else None
     )
+    if sum(artifact.size_bytes for artifact in artifacts) > MAX_EXPORT_BYTES:
+        raise APIError(
+            409,
+            "EXPORT_TOO_LARGE",
+            "This run is too large to export in one file; download its artifacts one by one.",
+        )
     names = _zip_names(stages, artifacts)
     missing = {
         artifact.id for artifact in artifacts if not await store.exists(artifact.storage_key)

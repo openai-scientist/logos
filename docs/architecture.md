@@ -596,17 +596,22 @@ returns the JSON Schema and the defaults of the platform settings. Production de
 `ENGINES`, `PIPELINES` and `PI_SERVICE` to the full stack.
 
 **Replay.** `POST /projects/{id}/runs/{id}/replay` queues again the stored, sealed request of the
-latest finished `execute` job of each stage run (`RunnerJob.replay_of_job_id` names the source; a
-source with a replay waiting is not queued twice; none answers `409 NOTHING_TO_REPLAY`). `GET` on
-the same path compares each replay with its source when read: per record, `reproduced` when every
-status, reason and estimate number agrees within a relative 1e-9, else `not_reproduced` with the
-differences, or `pending`. No stored result or record is rewritten.
+latest finished `execute` job of each stage run whose result is `done` (superseded stage runs are
+skipped; `RunnerJob.replay_of_job_id` names the source; a source with a replay waiting is not
+queued twice; none answers `409 NOTHING_TO_REPLAY`; an active run answers `409 RUN_NOT_ENDED`). A
+replay never counts as use of the confirmation data: the seal ignores replay jobs. `GET` on the
+same path compares each replay with its source when read: per record, `reproduced` when the job
+status, the split mask and every value of the row agree (floats within a relative 1e-9), else
+`not_reproduced` with one `<path>: <old> -> <new>` line per difference, or `pending`; the item
+carries the replay's result `status`. No stored result or record is rewritten.
 
 **Export.** `GET /projects/{id}/runs/{id}/artifacts/export` streams a zip of an ended run
-(`completed`, `failed`, `stopped`, `budget_exceeded`; else `409 RUN_NOT_CLOSED`): every run
+(`completed`, `failed`, `stopped`, or `budget_exceeded` without a pipeline, which cannot resume;
+else `409 RUN_NOT_CLOSED`; more than 1 GiB of artifacts answers `409 EXPORT_TOO_LARGE`): every run
 artifact under `stages/<NN>-<stage_key>/` and an `ro-crate-metadata.json` (RO-Crate 1.1, Workflow
-Run Crate terms) with one `File` per artifact (sha256, size, schema) and one `CreateAction` per
-stage run. The input dataset appears by version id and sha256 only; its bytes are never copied.
+Run Crate terms) with one `File` per artifact (percent-encoded `@id`, sha256, size, schema) and
+one `CreateAction` per stage run. The input dataset appears by version id and sha256 only; its
+bytes are never copied.
 
 **Closing report.** The close consultation lists every artifact of the run. A result with a
 `report` (`pi.report/v1`) is stored on the closing stage run as `report.json` and as `report.md`,
