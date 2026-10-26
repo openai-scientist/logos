@@ -5,8 +5,11 @@ from logos_contract import JobResult
 from sqlalchemy import select
 
 from management.datasets.models import Dataset, DatasetVersion
+from management.projects.removal import delete_project_rows
 from management.research.jobs import service
-from management.research.jobs.models import RunnerJob
+from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.models import ResearchRun, StageRun
+from management.research.seal import _consumed
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS
 from tests.helpers.research import open_pipeline
@@ -40,6 +43,7 @@ def _result(*rows, status="done"):
 async def replay_env(tmp_path):
     async with open_pipeline(tmp_path) as (harness, db, run, stage, _):
         stage.engine_run_id = "engine-run-1"
+        run.status = "completed"
         dataset = Dataset(
             project_id=run.project_id, name="d", created_by_user_id=run.created_by_user_id
         )
@@ -169,14 +173,15 @@ async def test_a_changed_estimate_is_not_reproduced(replay_env):
         "engine-run-1/E1": "reproduced",
         "engine-run-1/E2": "not_reproduced",
     }
-    assert item["records"][1]["differences"] == ["p_value: 0.03 -> 0.04"]
+    assert item["records"][1]["differences"] == ["estimate.p_value: 0.03 -> 0.04"]
 
 
-async def test_only_finished_execute_jobs_that_did_not_fail_are_replayed(replay_env):
+async def test_only_finished_execute_jobs_with_a_done_result_are_replayed(replay_env):
     harness, client, session, run, stage, version = replay_env
     await _source(harness, stage, version, _result(_row()), kind="dry_run")
     await _source(harness, stage, version, None, state="running")
     await _source(harness, stage, version, _result(status="failed_technical"))
+    await _source(harness, stage, version, _result(status="not_computed"))
 
     response = await client.post(_url(run), headers=mutation_headers(session["csrf_token"]))
 
@@ -205,3 +210,132 @@ async def test_someone_outside_the_project_cannot_replay_or_read_a_replay(replay
 
     assert (posted.status_code, read.status_code) == (404, 404)
     assert await _replays(harness) == []
+
+
+async def test_an_active_run_cannot_be_replayed(replay_env):
+    harness, client, session, run, stage, version = replay_env
+    await _source(harness, stage, version, _result(_row()))
+    async with harness.factory() as db:
+        (await db.get(ResearchRun, run.id)).status = "running"
+        await db.commit()
+
+    response = await client.post(_url(run), headers=mutation_headers(session["csrf_token"]))
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "RUN_NOT_ENDED"
+    assert await _replays(harness) == []
+
+
+async def test_a_superseded_stage_run_is_not_replayed(replay_env):
+    harness, client, session, run, stage, version = replay_env
+    await _source(harness, stage, version, _result(_row()))
+    async with harness.factory() as db:
+        (await db.get(StageRun, stage.id)).status = "SUPERSEDED"
+        await db.commit()
+
+    response = await client.post(_url(run), headers=mutation_headers(session["csrf_token"]))
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "NOTHING_TO_REPLAY"
+
+
+async def test_a_replay_that_failed_shows_its_status_even_without_rows(replay_env):
+    harness, client, session, run, stage, version = replay_env
+    await _source(harness, stage, version, _result())
+    await client.post(_url(run), headers=mutation_headers(session["csrf_token"]))
+    (job,) = await _replays(harness)
+
+    pending = (await client.get(_url(run))).json()["data"][0]
+    await _answer(harness, job.id, _result(status="failed_technical"))
+    finished = (await client.get(_url(run))).json()["data"][0]
+
+    assert (pending["status"], pending["records"]) == (None, [])
+    assert (finished["state"], finished["status"], finished["records"]) == (
+        "finished",
+        "failed_technical",
+        [],
+    )
+
+
+async def test_a_record_id_falls_back_to_the_stage_run_id(replay_env):
+    harness, client, session, run, stage, version = replay_env
+    async with harness.factory() as db:
+        (await db.get(StageRun, stage.id)).engine_run_id = None
+        await db.commit()
+    await _source(harness, stage, version, _result(_row()))
+
+    response = await client.post(_url(run), headers=mutation_headers(session["csrf_token"]))
+
+    (item,) = response.json()["data"]
+    assert item["records"][0]["record_id"] == f"{stage.id}/E1"
+
+
+async def test_a_finished_replay_does_not_use_up_the_confirmation_data(replay_env):
+    harness, _, _, run, stage, version = replay_env
+    async with harness.factory() as db:
+        seal = ResearchSeal(
+            research_run_id=run.id,
+            stage_key="experiment_design",
+            plan_sha256="a" * 64,
+            spec_sha256="b" * 64,
+            case_version=1,
+            dataset_version_id=version.id,
+            snapshot_sha256="c" * 64,
+            card_sha256="d" * 64,
+            confirmatory=True,
+        )
+        db.add(seal)
+        await db.flush()
+        source = RunnerJob(
+            stage_run_id=stage.id,
+            engine_key=stage.engine_key,
+            dataset_version_id=version.id,
+            kind="execute",
+            request={"seal_id": str(seal.id)},
+            state="running",
+        )
+        db.add(source)
+        await db.flush()
+        db.add(
+            RunnerJob(
+                stage_run_id=stage.id,
+                engine_key=stage.engine_key,
+                dataset_version_id=version.id,
+                kind="execute",
+                request=source.request,
+                state="finished",
+                result=_result(_row()),
+                replay_of_job_id=source.id,
+            )
+        )
+        await db.flush()
+
+        assert await _consumed(db, version.dataset_id) is False
+
+        source.state = "finished"
+        source.result = _result(_row())
+        await db.flush()
+
+        assert await _consumed(db, version.dataset_id) is True
+
+
+async def test_removing_a_project_removes_its_replay_jobs(replay_env):
+    harness, _, _, run, stage, version = replay_env
+    source_id = await _source(harness, stage, version, _result(_row()))
+    async with harness.factory() as db:
+        db.add(
+            RunnerJob(
+                stage_run_id=stage.id,
+                engine_key=stage.engine_key,
+                dataset_version_id=version.id,
+                kind="execute",
+                request=REQUEST,
+                replay_of_job_id=source_id,
+            )
+        )
+        await db.commit()
+
+    async with harness.factory() as db:
+        await delete_project_rows(db, run.project_id)
+        await db.commit()
+        assert await db.scalar(select(RunnerJob.id).limit(1)) is None

@@ -66,6 +66,9 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(RunArtifact).where(RunArtifact.run_id.in_(runs)),
         delete(RunEvent).where(RunEvent.run_id.in_(runs)),
         delete(RunGate).where(RunGate.run_id.in_(runs)),
+        delete(RunnerJob).where(
+            RunnerJob.stage_run_id.in_(stages), RunnerJob.replay_of_job_id.is_not(None)
+        ),
         delete(RunnerJob).where(RunnerJob.stage_run_id.in_(stages)),
         delete(StageRun).where(StageRun.id.in_(stages)),
         delete(Notification).where(

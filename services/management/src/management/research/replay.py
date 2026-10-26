@@ -1,11 +1,11 @@
 """Replay of the analysis jobs of a run: queue the stored, sealed request again and compare the
 two results. The comparison runs when a replay is read; no stored result is rewritten."""
 
+import math
 from typing import Any
 from uuid import UUID
 
 from logos_contract import JobResult
-from logos_contract.jobs import RowResult
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,24 +13,30 @@ from management.research.jobs.models import RunnerJob
 from management.research.models import StageRun
 from management.research.schemas.replay import ReplayItem, ReplayRecord
 
-# Two floats are the same when they differ by at most this share of the larger magnitude (or of 1).
-RELATIVE_TOLERANCE = 1e-9
-ESTIMATE_FIELDS = ("value", "ci_low", "ci_high", "p_value", "n_used")
+REL_TOLERANCE = 1e-9
+ABS_TOLERANCE = 1e-12
 
 
-def _same(old: Any, new: Any) -> bool:
-    if isinstance(old, int | float) and isinstance(new, int | float):
-        return abs(old - new) <= RELATIVE_TOLERANCE * max(1.0, abs(old), abs(new))
-    return old == new
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
-def _row_differences(old: RowResult, new: RowResult) -> list[str]:
-    pairs = [("status", old.status, new.status), ("reason", old.reason, new.reason)]
-    for field in ESTIMATE_FIELDS:
-        pairs.append(
-            (field, getattr(old.estimate, field, None), getattr(new.estimate, field, None))
-        )
-    return [f"{field}: {a} -> {b}" for field, a, b in pairs if not _same(a, b)]
+def _differences(old: Any, new: Any, path: str, found: list[str]) -> None:
+    """Append one line per difference between two JSON values: dicts by key, lists by position
+    and length, floats within tolerance, everything else exactly."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        for key in sorted(old.keys() | new.keys()):
+            _differences(old.get(key), new.get(key), f"{path}.{key}" if path else key, found)
+    elif isinstance(old, list) and isinstance(new, list):
+        if len(old) != len(new):
+            found.append(f"{path}.length: {len(old)} -> {len(new)}")
+        for index, (a, b) in enumerate(zip(old, new, strict=False)):
+            _differences(a, b, f"{path}.{index}", found)
+    elif _is_number(old) and _is_number(new):
+        if not math.isclose(old, new, rel_tol=REL_TOLERANCE, abs_tol=ABS_TOLERANCE):
+            found.append(f"{path}: {old} -> {new}")
+    elif type(old) is not type(new) or old != new:
+        found.append(f"{path}: {old} -> {new}")
 
 
 def compare(source: JobResult, replay: JobResult) -> dict[str, list[str]]:
@@ -39,6 +45,9 @@ def compare(source: JobResult, replay: JobResult) -> dict[str, list[str]]:
     new = {row.experiment_id: row for row in replay.rows}
     if replay.status == "failed_technical":
         return {key: [f"error: {replay.error}"] for key in old}
+    shared: list[str] = []
+    _differences(source.status, replay.status, "job.status", shared)
+    _differences(source.split_mask_sha256, replay.split_mask_sha256, "split_mask_sha256", shared)
     result: dict[str, list[str]] = {}
     for key in sorted(old.keys() | new.keys()):
         if key not in new:
@@ -46,22 +55,24 @@ def compare(source: JobResult, replay: JobResult) -> dict[str, list[str]]:
         elif key not in old:
             result[key] = ["row: missing -> present"]
         else:
-            result[key] = _row_differences(old[key], new[key])
-    if not _same(source.split_mask_sha256, replay.split_mask_sha256):
-        mask = f"split_mask_sha256: {source.split_mask_sha256} -> {replay.split_mask_sha256}"
-        for differences in result.values():
-            differences.append(mask)
+            result[key] = []
+            _differences(
+                old[key].model_dump(mode="json"), new[key].model_dump(mode="json"), "", result[key]
+            )
+        result[key].extend(shared)
     return result
 
 
 async def replay_sources(db: AsyncSession, run_id: UUID) -> list[RunnerJob]:
-    """Per stage run of the run, its latest finished `execute` job that is not itself a replay and
-    did not fail technically."""
+    """Per stage run of the run (superseded attempts excluded), its latest finished `execute` job
+    that is not itself a replay and whose result is `done`: only a computed result is worth
+    comparing."""
     jobs = await db.scalars(
         select(RunnerJob)
         .join(StageRun, StageRun.id == RunnerJob.stage_run_id)
         .where(
             StageRun.research_run_id == run_id,
+            StageRun.status != "SUPERSEDED",
             RunnerJob.kind == "execute",
             RunnerJob.state == "finished",
             RunnerJob.replay_of_job_id.is_(None),
@@ -70,7 +81,7 @@ async def replay_sources(db: AsyncSession, run_id: UUID) -> list[RunnerJob]:
     )
     latest: dict[UUID, RunnerJob] = {}
     for job in jobs:
-        if (job.result or {}).get("status") != "failed_technical":
+        if (job.result or {}).get("status") == "done":
             latest.setdefault(job.stage_run_id, job)
     return list(latest.values())
 
@@ -117,7 +128,7 @@ async def replay_items(db: AsyncSession, run_id: UUID) -> list[ReplayItem]:
     for replay in replays:
         source = await db.get(RunnerJob, replay.replay_of_job_id)
         stage = await db.get(StageRun, replay.stage_run_id)
-        prefix = f"{stage.engine_run_id}/"
+        prefix = f"{stage.engine_run_id or stage.id}/"
         source_result = JobResult.model_validate(source.result)
         if replay.result is None:
             records = [
@@ -142,6 +153,7 @@ async def replay_items(db: AsyncSession, run_id: UUID) -> list[ReplayItem]:
                 source_job_id=source.id,
                 stage_run_id=replay.stage_run_id,
                 state=replay.state,
+                status=(replay.result or {}).get("status"),
                 records=records,
             )
         )

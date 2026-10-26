@@ -15,7 +15,7 @@ from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_principal
 from management.db.session import get_db
 from management.infra.file_store import FileStore, attachment_headers, get_file_store, iter_file
-from management.research.export import EXPORTABLE_RUN_STATUSES, build_export
+from management.research.export import build_export, run_has_ended
 from management.research.models import RunArtifact
 from management.research.service import get_run
 
@@ -96,7 +96,11 @@ async def list_run_artifacts(
     response_class=StreamingResponse,
     responses={
         200: {"content": {"application/zip": {}}},
-        409: {"model": ErrorResponse, "description": "The run has not ended"},
+        409: {
+            "model": ErrorResponse,
+            "description": "RUN_NOT_CLOSED: the run has not ended. EXPORT_TOO_LARGE: its files "
+            "add up to more than 1 GiB.",
+        },
         **NOT_FOUND,
     },
 )
@@ -109,7 +113,7 @@ async def export_run(
 ) -> StreamingResponse:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
-    if run.status not in EXPORTABLE_RUN_STATUSES:
+    if not run_has_ended(run):
         raise APIError(409, "RUN_NOT_CLOSED", "Export is available once the run has ended.")
     spool, size = await build_export(db, store, run)
 
