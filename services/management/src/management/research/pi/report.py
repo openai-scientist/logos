@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from uuid import uuid4
 
 from logos_contract import PI_REPORT, PIReport
+from sqlalchemy import func, select
 
 from management.research.models import RunArtifact
 
@@ -83,6 +84,15 @@ async def _put(store, key: str, payload: bytes):
 async def store_report(db, app_state, run, stage_run, report: PIReport) -> None:
     """Store `pi.report/v1` and `report.md` on the stage run of the close consultation."""
     store = app_state.file_store
+    # A stage run closed again (a reopened run) keeps every earlier report.
+    version = 1 + (
+        await db.scalar(
+            select(func.max(RunArtifact.version)).where(
+                RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == PI_REPORT
+            )
+        )
+        or 0
+    )
     files = (
         (
             PI_REPORT,
@@ -100,7 +110,7 @@ async def store_report(db, app_state, run, stage_run, report: PIReport) -> None:
                 run_id=run.id,
                 stage_run_id=stage_run.id,
                 schema_id=schema_id,
-                version=1 if schema_id else None,
+                version=version if schema_id else None,
                 is_primary=False,
                 kind="other",
                 filename=filename,
