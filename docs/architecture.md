@@ -436,8 +436,13 @@ verdict, the seal and hashes it rests on, and an evidence grade by the rule `gra
 (`grade_rules.py`). A row starts at four points and loses one for an exploratory test, two for a
 causal claim without adjustment for its confounders, one when not robust, one for a bad
 diagnostic and one for a proxy outcome; each loss adds a reason, and a missing SESOI adds a reason
-without a loss. Four points are A, three B, two C, fewer D. The file also lists every job attempt
-with its status and error.
+without a loss. Four points are A, three B, two C, fewer D; a `not_tested` row has no result to
+rest on and is D. The file also lists every job attempt with its status and error, and the next
+step code suggests (`next_step.py`), first match wins: every attempt failed for a technical reason
+→ `rerun`; a primary row is `not_tested` → `refine` (send back to `experiment_design`); a primary
+row is `not_supported` → `pivot` (send back to `hypothesis`); a primary `insufficient` row whose CI
+is wider than twice its SESOI → `underpowered` (accept); otherwise `proceed` (accept). The PI may
+depart from it only with a reason, and a loop-back must cite a `record_id`.
 
 ## The runner (`services/runner`)
 

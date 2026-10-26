@@ -265,36 +265,50 @@ async def _check_actionable(req: ConsultationRequest, ws: Workspace, action: str
     )
 
 
+def _target(action: Any, target: Any) -> Any:
+    """The target of a move: only a send-back has one."""
+    return target if action == "send_back" else None
+
+
 async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[str, Any]) -> bool:
     """Evidence guard: after an evidence stage, a loop-back cites a record and a departure from
-    the suggested next step is argued. True when a loop-back cites a record: the evidence is then
-    the problem it acts on, so it needs no fixable review finding."""
+    the suggested next step is argued. True when a cited loop-back follows the suggested step:
+    the evidence is then the problem it acts on, so it needs no fixable review finding."""
     if req.kind != "stage_outcome":
         return False
     try:
         doc = await ws.evidence_records(req.situation.stage_key)
     except ArtifactError:
         return False  # nothing can be verified; the agent already saw the read error
-    if doc is None:
-        return False
+    ids = [
+        str(r["record_id"])
+        for r in (doc or {}).get("records") or []
+        if isinstance(r, dict) and r.get("record_id")
+    ]
+    if not ids:
+        return False  # no records to cite (for example an unsealed run): the usual guards apply
     action, note = data["action"], (data["note"] or "").strip()
-    if action in ("send_back", "rerun"):
-        ids = [
-            str(r["record_id"])
-            for r in doc.get("records") or []
-            if isinstance(r, dict) and r.get("record_id")
-        ]
-        if not any(_token(i).search(note) for i in ids):
-            raise GuardError(
-                "send_back and rerun after an evidence stage must cite a record_id from the records"
-            )
-    step = doc.get("next_step")
-    # A loop-back always carries its cited note, so only an accept can depart without one.
-    if isinstance(step, dict) and action != step.get("action") and not note:
+    target = data.get("target_stage_key")
+    # A send-back to the stage itself is how a stage outcome runs the stage again.
+    if action == "send_back" and target == req.situation.stage_key:
+        action, target = "rerun", None
+    if action in ("send_back", "rerun") and not any(_token(i).search(note) for i in ids):
         raise GuardError(
-            f"the decision departs from the suggested next step ({step.get('suggestion')}); "
-            "say why in note"
+            "send_back and rerun after an evidence stage must cite a record_id from the records"
         )
+    step = doc.get("next_step")
+    if not isinstance(step, dict):
+        return action in ("send_back", "rerun")
+    if (action, _target(action, target)) != (
+        step.get("action"),
+        _target(step.get("action"), step.get("target_stage_key")),
+    ):
+        if not note:
+            raise GuardError(
+                f"the decision departs from the suggested next step ({step.get('suggestion')}); "
+                "say why in note"
+            )
+        return False  # a departing loop-back also needs a fixable review finding
     return action in ("send_back", "rerun")
 
 

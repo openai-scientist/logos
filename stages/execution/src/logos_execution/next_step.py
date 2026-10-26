@@ -6,8 +6,6 @@ from collections.abc import Sequence
 
 from logos_contract import EvidenceRecord, NextStep
 
-_NOT_RUN_REASONS = frozenset({"not_computed", "no_result"})
-
 
 def _ids(records: Sequence[EvidenceRecord]) -> list[str]:
     return [r.record_id for r in records]
@@ -15,7 +13,7 @@ def _ids(records: Sequence[EvidenceRecord]) -> list[str]:
 
 def _could_not_run(record: EvidenceRecord) -> bool:
     # A fallback the plan declared is not a departure from the plan, so deviations do not count.
-    return record.verdict == "not_tested" and record.reason in _NOT_RUN_REASONS
+    return record.verdict == "not_tested"
 
 
 def _too_imprecise(record: EvidenceRecord) -> bool:
@@ -30,7 +28,8 @@ def _too_imprecise(record: EvidenceRecord) -> bool:
 
 
 def suggest(records: Sequence[EvidenceRecord], job_failed: bool) -> NextStep:
-    """The next step from the records of a round; `job_failed` means no attempt finished."""
+    """The next step from the records of a round; `job_failed` means every attempt failed for a
+    technical reason, which running again can fix."""
     if job_failed:
         return NextStep(suggestion="rerun", action="rerun", rule="the job failed on every attempt")
     primary = [r for r in records if r.role == "primary"]

@@ -76,13 +76,23 @@ def test_a_snapshot_change_is_a_failed_attempt():
     assert [r.record_id for r in out.records] == ["run-1/E1"] and attempt.record_ids == []
 
 
+def test_a_snapshot_change_sends_the_plan_back_rather_than_running_again():
+    row = judged("E1", verdict="not_tested", reason="no_result")
+    out = build([row], [{"status": "snapshot_changed", "error": None}])
+    assert (out.next_step.suggestion, out.next_step.target_stage_key) == (
+        "refine",
+        "experiment_design",
+    )
+
+
 def test_a_row_that_was_not_computed_is_still_a_record():
     row = judged(
         "E1", b.not_computed("E1"), verdict="not_tested", reason="not_computed", role="primary"
     )
     out = build([row], [{"status": "not_computed", "error": None}])
     [rec] = out.records
-    assert rec.verdict == "not_tested" and rec.estimate is None and rec.grade in "ABCD"
+    assert rec.verdict == "not_tested" and rec.estimate is None
+    assert (rec.grade, rec.grade_reasons) == ("D", ["not tested: there is no result to grade"])
     assert out.attempts[0].status == "done" and out.attempts[0].record_ids == ["run-1/E1"]
 
 

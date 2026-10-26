@@ -51,8 +51,9 @@ engine finding of kind `fix`. Points that need evidence or belong to a later sta
 Evidence stages. When the stage published `evidence.records`, `send_back` and `rerun` must cite at
 least one `record_id` from those records in `note`. When your action or target differs from the
 `next step` line of the records, `note` must say why you depart from the suggested step. A
-`send_back` or `rerun` that cites a record acts on that evidence, so it needs no blocking review
-finding.
+`send_back` to this stage itself counts as `rerun`. A `send_back` or `rerun` that cites a record and
+follows the suggested step acts on that evidence, so it needs no blocking review finding; one that
+departs from the suggested step needs one.
 
 Researcher directives. Every directive listed in the context goes in `directives_applied` with
 `how` this decision follows it.

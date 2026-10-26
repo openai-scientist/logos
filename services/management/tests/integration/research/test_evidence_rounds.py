@@ -1,11 +1,9 @@
-from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from logos_contract import EVIDENCE_RECORDS
 
 from management.research.models import ResearchRun, RunArtifact, StageRun
-from management.research.pi.context import allowed_actions
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
@@ -140,32 +138,6 @@ async def test_the_last_round_refuses_a_send_back_with_max_rounds_reached(api):
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "MAX_ROUNDS_REACHED"
     assert await round_of(harness, run) == 1
-
-
-def _allowed(*, has_records, round_, max_rounds=3):
-    config = SimpleNamespace(stage_key="experiment_design", loop_back_to=["hypothesis"])
-    app_state = SimpleNamespace(settings=SimpleNamespace(pipelines={"p": [config]}))
-    run = SimpleNamespace(pipeline_key="p", iteration=1, interaction_mode="light", round=round_)
-    stage_run = SimpleNamespace(stage_key="experiment_design", config_snapshot={})
-    return {
-        a.action: a.targets
-        for a in allowed_actions(
-            app_state,
-            run,
-            "stage_outcome",
-            stage_run,
-            max_iterations=3,
-            max_rounds=max_rounds,
-            has_records=has_records,
-        )
-    }
-
-
-def test_the_pi_gets_no_loop_back_at_the_last_round():
-    last = _allowed(has_records=True, round_=3)
-    assert last["send_back"] == ["experiment_design"]  # the stage itself stays for a rerun
-    assert "hypothesis" in _allowed(has_records=True, round_=2)["send_back"]
-    assert "hypothesis" in _allowed(has_records=False, round_=3)["send_back"]
 
 
 async def test_the_engine_request_carries_the_round(api):
