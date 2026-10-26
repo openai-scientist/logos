@@ -10,7 +10,7 @@ from logos_engine.testing import EngineHarness
 from logos_dataset.engine import build_spec
 from tests.fakes import ScriptedLLM
 from tests.fixtures import make
-from tests.integration.test_flow import dataset_params, published
+from tests.support import dataset_params, published
 
 
 async def test_artifacts_validate_and_hold_no_comment_or_email_value(tmp_path):

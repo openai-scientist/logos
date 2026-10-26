@@ -15,7 +15,7 @@ from logos_experiment_design.steps import suggest
 from logos_experiment_design.steps.suggest import concepts_of
 from tests.support.data_card import card_body
 from tests.support.discovery import FakeSource, ScriptedModel, hit, make_host
-from tests.unit.steps.test_analysis_role import open_run
+from tests.support.steps import open_run
 
 TYPED = {"prediction": "> 0", "falsify": {"text": "No gain", "zone": [None, 0], "unit": "points"}}
 

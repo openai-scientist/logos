@@ -6,6 +6,7 @@ from logos_tables.split import exploration_mask, mask_sha256
 from logos_dataset.card import make_split
 from logos_dataset.profiling import profile, repeat_gaps
 from logos_dataset.reading import Loaded, read_dataset
+from tests.support import source_frame
 
 
 @pytest.fixture
@@ -74,7 +75,7 @@ def test_email_is_possible_pii_and_lists_nothing(so):
 
 def test_pii_is_found_in_values_even_when_the_name_is_innocent(settings):
     frame = pd.DataFrame({"contact": [f"p{i}@mail.org" for i in range(30)]})
-    loaded = Loaded(frame=frame, source=_source())
+    loaded = Loaded(frame=frame, source=source_frame())
     assert "possible_pii" in profile(frame, loaded, settings)[0].flags
 
 
@@ -103,20 +104,20 @@ def test_sav_metadata_wins_and_user_missing_comes_from_the_file(sav_file, settin
 
 def test_high_missing_flag(settings):
     frame = pd.DataFrame({"q": ["a"] * 4 + [""] * 6})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert "high_missing" in v.flags and v.summary.n_missing == 6
 
 
 def test_date_column(settings):
     frame = pd.DataFrame({"when": [f"2024-01-{d:02d}" for d in range(1, 29)]})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert v.type == "date" and "date" in v.flags and v.measure == "scale"
     assert v.summary.mean is None
 
 
 def test_repeating_id_column_adds_a_gap(settings):
     frame = pd.DataFrame({"user_id": ["a", "b"] * 10, "x": ["1", "2"] * 10})
-    variables = profile(frame, Loaded(frame=frame, source=_source()), settings)
+    variables = profile(frame, Loaded(frame=frame, source=source_frame()), settings)
     assert repeat_gaps(variables) == [
         "user_id repeats: rows may not be independent (long or panel format); "
         "this version treats rows as independent"
@@ -137,7 +138,7 @@ def test_split_is_reproducible_and_matches_the_counts(settings):
 def test_ordinal_values_follow_the_scale_not_the_frequency(settings):
     # 3 is the most frequent level, 1 the least: the scale order is 1, 2, 3, then the missing code
     frame = pd.DataFrame({"q": ["3"] * 8 + ["2"] * 6 + ["1"] * 5 + ["NA"] * 6})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert v.measure == "ordinal"
     assert [x.value for x in v.values] == ["1", "2", "3", "NA"]
     assert v.values[-1].missing
@@ -145,22 +146,22 @@ def test_ordinal_values_follow_the_scale_not_the_frequency(settings):
 
 def test_nominal_values_stay_most_frequent_first(settings):
     frame = pd.DataFrame({"q": ["b"] * 8 + ["a"] * 6 + ["c"] * 5})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert [x.value for x in v.values] == ["b", "a", "c"]
 
 
 def test_near_unique_is_for_text_only(settings):
     numbers = pd.DataFrame({"x": [f"{i}.5" for i in range(100)]})
-    v = profile(numbers, Loaded(frame=numbers, source=_source()), settings)[0]
+    v = profile(numbers, Loaded(frame=numbers, source=source_frame()), settings)[0]
     assert v.type == "numeric" and "near_unique" not in v.flags
     words = pd.DataFrame({"x": [f"word{i}" for i in range(100)]})
-    v = profile(words, Loaded(frame=words, source=_source()), settings)[0]
+    v = profile(words, Loaded(frame=words, source=source_frame()), settings)[0]
     assert v.type == "string" and "near_unique" in v.flags
 
 
 def test_pii_variable_lists_no_value_and_no_text_extreme(settings):
     frame = pd.DataFrame({"first_name": ["Ann", "Bob", "Cy", "Di"] * 10})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert "possible_pii" in v.flags and v.values == [] and v.values_source is None
     assert (v.summary.min, v.summary.max, v.summary.median) == (None, None, None)
     assert v.summary.n_valid == 40 and v.summary.n_distinct == 4
@@ -171,7 +172,7 @@ def test_a_numeric_pii_column_keeps_no_statistic_and_no_digit_in_the_card(settin
 
     phones = [5_551_230_000 + 37 * i for i in range(40)]
     frame = pd.DataFrame({"phone": phones, "age": list(range(20, 60))})
-    loaded = Loaded(frame=frame, source=_source())
+    loaded = Loaded(frame=frame, source=source_frame())
     variables = profile(frame, loaded, settings)
     v = variables[0]
     assert "possible_pii" in v.flags and v.values == []
@@ -203,14 +204,8 @@ def test_an_identifier_name_is_a_whole_token(settings, name, identifier):
     assert (v.kind == "identifier") is identifier
 
 
-def _source():
-    from logos_contract.artifacts import DataSource
-
-    return DataSource(filename="t.csv", format="csv", sha256="0" * 64)
-
-
 def _profile_one(frame, settings, **loaded_fields):
-    loaded = Loaded(frame=frame, source=_source(), **loaded_fields)
+    loaded = Loaded(frame=frame, source=source_frame(), **loaded_fields)
     return profile(frame, loaded, settings)[0]
 
 
@@ -230,7 +225,7 @@ def test_no_sentence_reaches_the_card_files_or_the_prompt(settings):
 
     sentences = [f"Distinct private sentence {i} about someone" for i in range(40)]
     frame = pd.DataFrame({"comment": sentences, "q": ["a", "b"] * 20})
-    loaded = Loaded(frame=frame, source=_source())
+    loaded = Loaded(frame=frame, source=source_frame())
     card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
     card = DataCard.model_validate_json(card.model_dump_json())
     from logos_dataset.steps import describe
@@ -310,7 +305,7 @@ def test_does_not_flag_a_plausible_ninety_nine(settings):
 
 
 def _flags(frame, settings, name):
-    loaded = Loaded(frame=frame, source=_source())
+    loaded = Loaded(frame=frame, source=source_frame())
     return next(v for v in profile(frame, loaded, settings) if v.name == name).flags
 
 

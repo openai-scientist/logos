@@ -5,17 +5,10 @@ import hashlib
 import pytest
 
 from logos_experiment_design.publication.experiment_index import (
-    ExperimentIndex,
     check_index,
     rebind_index,
 )
-from tests.unit.publication.test_experiment_index import INDEX, PLAN
-
-
-def valid_index():
-    return ExperimentIndex.model_validate(INDEX).model_copy(
-        update={"plan_sha256": hashlib.sha256(PLAN.encode()).hexdigest()}
-    )
+from tests.support.index import PLAN, valid_index
 
 
 def test_matching_index_has_no_findings():

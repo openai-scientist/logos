@@ -6,7 +6,7 @@ import pytest
 from logos_contract.artifacts import HypothesesArtifact
 
 from logos_hypothesis import documents
-from tests.unit.test_stage_helpers import hypothesis
+from tests.support import hypothesis
 
 
 def published(*items: dict) -> list[dict]:

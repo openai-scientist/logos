@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 from logos_engine.testing import EngineHarness
 
+from logos_hypothesis.literature.models import Author, Paper, SourceRecord
+from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
+from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
+from logos_hypothesis.literature.search import MultiSourceSearch
 from logos_hypothesis.steps import ORDER
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from logos_hypothesis.workspace import split_file_name
@@ -60,3 +66,97 @@ async def choose(h: EngineHarness, run_id: str, gate: dict[str, Any], option: st
     response = await h.answer(run_id, gate["gate_id"], action="answer", option_id=option, **fields)
     assert response.status_code == 200, response.text
     return response
+
+
+_MECHANISMS = {
+    1: "Prefrontal synaptic plasticity during slow-wave sleep restores attention",
+    2: "Circadian desynchrony weakens memory encoding after irregular schedules",
+    3: "Adenosine accumulation impairs neural transmission during late study hours",
+}
+_GAPS = {
+    1: "No within-subject design around exam weeks has been published",
+    2: "Objective actigraphy has not replaced self-report in these cohorts",
+    3: "The interaction of sleep debt and exam timing is untested",
+}
+
+
+def hypothesis(i: int, **overrides: object) -> dict:
+    base = {
+        "id": f"H{i}", "statement": f"claim {i}", "gap_id": "G1", "evidence_refs": ["card-p-1"],
+        "outcome": "score in SD units", "prediction": "> 0",
+        "falsification_criteria": "Wrong if the 95% confidence interval includes zero",
+        "limitations": ["observational"], "rationale": _MECHANISMS[i],
+        "novelty": _GAPS[i],
+    }  # fmt: skip
+    return {**base, **overrides}
+
+
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+async def no_sleep(_: float) -> None:
+    return None
+
+
+def work(n: int, *, date_: str = "2020-05-01", title: str | None = None) -> dict[str, Any]:
+    return {
+        "id": f"https://openalex.org/W{n}",
+        "title": title or f"Sleep and exam scores of students, part {n}",
+        "publication_year": int(date_[:4]),
+        "publication_date": date_,
+        "cited_by_count": n,
+        "doi": f"https://doi.org/10.5555/oa.{n}",
+        "ids": {"openalex": f"https://openalex.org/W{n}"},
+        "abstract_inverted_index": {"Sleep": [0], "and": [1], "exam": [2], "students": [3]},
+    }
+
+
+def seed(n: int, *, openalex: bool = True, doi: str = "", arxiv: str = "") -> Paper:
+    records = (SourceRecord("openalex", f"https://openalex.org/W{n}"),) if openalex else ()
+    return Paper(
+        paper_id=f"p-{n}",
+        title=f"Seed {n}",
+        authors=(Author("A B"),),
+        year=2021,
+        doi=doi,
+        arxiv_id=arxiv,
+        source_records=records,
+    )
+
+
+def openalex_handler(seen: list[httpx.Request] | None = None) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        path, params = request.url.path, dict(request.url.params)
+        if path.startswith("/works/"):  # one work: its references
+            return httpx.Response(
+                200,
+                json={
+                    "id": "https://openalex.org/W1",
+                    "referenced_works": ["https://openalex.org/W10", "https://openalex.org/W11"],
+                },
+            )
+        flt = params.get("filter", "")
+        if flt.startswith("openalex:"):
+            return httpx.Response(200, json={"results": [work(10), work(11)]})
+        if flt.startswith("cites:"):
+            return httpx.Response(200, json={"results": [work(11), work(12, date_="2031-01-01")]})
+        return httpx.Response(404)
+
+    return handler
+
+
+def search_for(
+    openalex: Handler | None = None, s2_handler: Handler | None = None, **kwargs: Any
+) -> MultiSourceSearch:
+    providers: list[Any] = []
+    if openalex:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(openalex))
+        providers.append(OpenAlexProvider(client, sleep=no_sleep, min_interval=0, max_retries=1))
+    if s2_handler:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(s2_handler))
+        providers.append(
+            SemanticScholarProvider(client, sleep=no_sleep, min_interval=0, max_retries=1)
+        )
+    return MultiSourceSearch(providers, inter_query_delay=0, sleep=no_sleep, **kwargs)

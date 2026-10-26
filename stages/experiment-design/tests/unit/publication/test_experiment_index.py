@@ -8,25 +8,9 @@ from logos_engine import StageCapReached, TokenBudget
 from logos_experiment_design.config import RunConfig
 from logos_experiment_design.contracts import WorkflowError
 from logos_experiment_design.publication.experiment_index import extract_index
+from tests.support.index import INDEX, PLAN
 from tests.support.providers import ToolProvider
 from tests.support.stores import store_for
-
-PLAN = "## Experiment E1: Comparison\nProtocol.\n"
-INDEX = {
-    "plan_sha256": "model-supplied-hash-must-be-overridden",
-    "experiments": [
-        {
-            "experiment_id": "E1",
-            "type": "base",
-            "hypothesis_ids": ["H1"],
-            "datasets": [],
-            "baselines": [],
-            "metrics": ["accuracy"],
-            "controls": [],
-            "plan_section": "## Experiment E1: Comparison",
-        }
-    ],
-}
 
 
 def test_extract_binds_exact_plan(tmp_path):

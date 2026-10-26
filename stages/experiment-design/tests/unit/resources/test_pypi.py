@@ -16,7 +16,7 @@ from logos_experiment_design.contracts import Profile
 from logos_experiment_design.packs import load_pack
 from logos_experiment_design.workflow.plan_rules import unapproved_resources
 from tests.support.providers import ToolProvider
-from tests.unit.resources.test_survey_select import _store
+from tests.support.stores import store
 
 NOW = datetime(2026, 10, 15, 1, 2, 3, tzinfo=UTC)
 BODY = {
@@ -134,7 +134,7 @@ def test_survey_carries_the_package_of_a_baseline_mention(tmp_path):
     }
     hf = HFClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])))
     found = survey(
-        _store(tmp_path),
+        store(tmp_path),
         ToolProvider([("submit", plan)]),
         RunConfig(),
         load_pack(Profile(domain="ml")),

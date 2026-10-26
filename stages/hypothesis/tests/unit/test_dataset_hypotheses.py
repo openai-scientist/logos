@@ -16,7 +16,7 @@ from logos_hypothesis.pipeline.contracts import (
 )
 from logos_hypothesis.pipeline.gates import review_hypotheses
 from tests.fixtures.dataset import DatasetFiles, run_with
-from tests.unit.test_stage_helpers import hypothesis
+from tests.support import hypothesis
 
 GAPS, REFS = {"G1"}, {"card-p-1"}
 

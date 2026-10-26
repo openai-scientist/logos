@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,6 @@ from logos_hypothesis.literature.models import (
 )
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
 from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
-from logos_hypothesis.literature.search import MultiSourceSearch
 from logos_hypothesis.pipeline.contracts import check_screen
 from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
@@ -33,25 +31,7 @@ from logos_hypothesis.storage.artifacts import ArtifactStore
 from tests.fixtures import FixtureLiterature, FixtureLLM
 from tests.fixtures.fixture_literature import make_fixture_papers
 from tests.fixtures.standalone import standalone_call
-
-Handler = Callable[[httpx.Request], httpx.Response]
-
-
-async def no_sleep(_: float) -> None:
-    return None
-
-
-def work(n: int, *, date_: str = "2020-05-01", title: str | None = None) -> dict[str, Any]:
-    return {
-        "id": f"https://openalex.org/W{n}",
-        "title": title or f"Sleep and exam scores of students, part {n}",
-        "publication_year": int(date_[:4]),
-        "publication_date": date_,
-        "cited_by_count": n,
-        "doi": f"https://doi.org/10.5555/oa.{n}",
-        "ids": {"openalex": f"https://openalex.org/W{n}"},
-        "abstract_inverted_index": {"Sleep": [0], "and": [1], "exam": [2], "students": [3]},
-    }
+from tests.support import no_sleep, openalex_handler, search_for, seed
 
 
 def s2(n: int, *, date_: str = "2020-05-01") -> dict[str, Any]:
@@ -66,57 +46,6 @@ def s2(n: int, *, date_: str = "2020-05-01") -> dict[str, Any]:
         "externalIds": {"DOI": f"10.5555/s2.{n}"},
         "url": f"https://s2/{n}",
     }
-
-
-def seed(n: int, *, openalex: bool = True, doi: str = "", arxiv: str = "") -> Paper:
-    records = (SourceRecord("openalex", f"https://openalex.org/W{n}"),) if openalex else ()
-    return Paper(
-        paper_id=f"p-{n}",
-        title=f"Seed {n}",
-        authors=(Author("A B"),),
-        year=2021,
-        doi=doi,
-        arxiv_id=arxiv,
-        source_records=records,
-    )
-
-
-def openalex_handler(seen: list[httpx.Request] | None = None) -> Handler:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if seen is not None:
-            seen.append(request)
-        path, params = request.url.path, dict(request.url.params)
-        if path.startswith("/works/"):  # one work: its references
-            return httpx.Response(
-                200,
-                json={
-                    "id": "https://openalex.org/W1",
-                    "referenced_works": ["https://openalex.org/W10", "https://openalex.org/W11"],
-                },
-            )
-        flt = params.get("filter", "")
-        if flt.startswith("openalex:"):
-            return httpx.Response(200, json={"results": [work(10), work(11)]})
-        if flt.startswith("cites:"):
-            return httpx.Response(200, json={"results": [work(11), work(12, date_="2031-01-01")]})
-        return httpx.Response(404)
-
-    return handler
-
-
-def search_for(
-    openalex: Handler | None = None, s2_handler: Handler | None = None, **kwargs: Any
-) -> MultiSourceSearch:
-    providers: list[Any] = []
-    if openalex:
-        client = httpx.AsyncClient(transport=httpx.MockTransport(openalex))
-        providers.append(OpenAlexProvider(client, sleep=no_sleep, min_interval=0, max_retries=1))
-    if s2_handler:
-        client = httpx.AsyncClient(transport=httpx.MockTransport(s2_handler))
-        providers.append(
-            SemanticScholarProvider(client, sleep=no_sleep, min_interval=0, max_retries=1)
-        )
-    return MultiSourceSearch(providers, inter_query_delay=0, sleep=no_sleep, **kwargs)
 
 
 # -- providers -------------------------------------------------------------------------

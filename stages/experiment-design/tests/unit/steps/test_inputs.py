@@ -1,67 +1,21 @@
-import json
-from types import SimpleNamespace
-
 import pytest
 from logos_contract import (
     EXPERIMENT_DESIGN_EXP_PLAN,
     HYPOTHESIS_HYPOTHESES,
     REVIEW_FINDINGS,
     SELECTION_HYPOTHESIS_IDS,
-    ArtifactRef,
     Decisions,
     PipelineFeedback,
 )
 from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
-from logos_engine import InputFile, StepError
+from logos_engine import StepError
 
 from logos_experiment_design.inputs import quantity_values, selected_hypotheses, write_hypotheses
 from logos_experiment_design.persistence.store import RunStore
 from logos_experiment_design.workflow.plan_rules import unmatched_numbers
 from tests.support.case import CASE, PARAMS
+from tests.support.steps import HYPOTHESES, TYPED, make_ctx
 
-
-def _ref(schema, artifact_id="a1"):
-    return ArtifactRef.model_validate(
-        {
-            "artifact_id": artifact_id,
-            "schema": schema,
-            "version": 1,
-            "sha256": "0" * 64,
-            "download_url": "http://x/" + artifact_id,
-        }
-    )
-
-
-def _ctx(tmp_path, documents, *, params=None, decisions=None, feedback=(), history=()):
-    inputs = []
-    for n, (schema, body) in enumerate(documents):
-        path = tmp_path / f"in{n}.json"
-        path.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
-        inputs.append(InputFile(_ref(schema, f"a{n}"), path))
-    old = []
-    for n, (schema, body) in enumerate(history):
-        path = tmp_path / f"old{n}.md"
-        path.write_text(body, encoding="utf-8")
-        old.append(InputFile(_ref(schema, f"h{n}"), path))
-    request = SimpleNamespace(inputs=SimpleNamespace(decisions=decisions, feedback=list(feedback)))
-    return SimpleNamespace(
-        inputs=inputs, history=old, params=PARAMS if params is None else params, request=request
-    )
-
-
-TYPED = {"prediction": "> 0", "falsify": {"text": "No gain", "zone": [None, 0], "unit": "points"}}
-HYPOTHESES = {
-    "hypotheses": [
-        {
-            "id": "H1",
-            "statement": "First",
-            "evidence_refs": ["c1"],
-            "predictions": ["p1", "p2"],
-            **TYPED,
-        },
-        {"id": "H2", "statement": "Second", **TYPED},
-    ]
-}
 EVIDENCE = {
     "cards": [
         {"card_id": "c1", "title": "A paper", "year": 2024, "data": "ImageNet", "findings": "up"}
@@ -70,7 +24,7 @@ EVIDENCE = {
 
 
 def test_renders_hypotheses_with_their_cited_evidence(tmp_path):
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (HYPOTHESIS_EVIDENCE, EVIDENCE)])
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (HYPOTHESIS_EVIDENCE, EVIDENCE)])
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     assert text.startswith("# Hypotheses\n\n## H1: First")
     assert "- **predictions:** \n  - p1\n  - p2" in text
@@ -80,28 +34,28 @@ def test_renders_hypotheses_with_their_cited_evidence(tmp_path):
 
 def test_selection_keeps_only_the_chosen_hypotheses(tmp_path):
     decisions = Decisions(actor="user", selection={SELECTION_HYPOTHESIS_IDS: ["H2"]})
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], decisions=decisions)
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], decisions=decisions)
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     assert "## H2: Second" in text and "H1" not in text
 
 
 def test_unknown_selection_and_malformed_document_are_validation_errors(tmp_path):
     decisions = Decisions(actor="user", selection={SELECTION_HYPOTHESIS_IDS: ["H9"]})
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], decisions=decisions)
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], decisions=decisions)
     with pytest.raises(StepError) as unknown:
         write_hypotheses(ctx, tmp_path / "out")
     assert unknown.value.code == "VALIDATION_ERROR"
     for body in ({"hypotheses": []}, {"hypotheses": [{"id": "H1"}]}, "not json"):
-        ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, body)])
+        ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, body)])
         with pytest.raises(StepError) as bad:
             write_hypotheses(ctx, tmp_path / "out")
         assert bad.value.code == "VALIDATION_ERROR"
     with pytest.raises(StepError):
-        write_hypotheses(_ctx(tmp_path, []), tmp_path / "out")
+        write_hypotheses(make_ctx(tmp_path, []), tmp_path / "out")
 
 
 def test_an_invalid_evidence_document_is_skipped_not_fatal(tmp_path):
-    ctx = _ctx(
+    ctx = make_ctx(
         tmp_path,
         [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (HYPOTHESIS_EVIDENCE, {"cards": [{"x": 1}]})],
     )
@@ -136,7 +90,7 @@ def test_guidance_and_known_issues_are_appended(tmp_path):
             },
         ],
     }
-    ctx = _ctx(
+    ctx = make_ctx(
         tmp_path,
         [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (REVIEW_FINDINGS, report)],
         params={**PARAMS, "guidance": ["Use two seeds"]},
@@ -145,7 +99,9 @@ def test_guidance_and_known_issues_are_appended(tmp_path):
     assert "## Known issues from hypothesis review" in text
     assert "[F1] (blocking) item:H1: Not falsifiable" in text and "F2" not in text
     assert text.endswith("## Research lead brief\n\n- Use two seeds\n")
-    bad = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={**PARAMS, "guidance": "no"})
+    bad = make_ctx(
+        tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={**PARAMS, "guidance": "no"}
+    )
     with pytest.raises(StepError):
         write_hypotheses(bad, tmp_path / "out2")
 
@@ -155,7 +111,7 @@ def _case(**changes):
 
 
 def _section(tmp_path, case):
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={"case": case})
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params={"case": case})
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     return text.split("\n## Research case\n\n", 1)[1]
 
@@ -277,7 +233,7 @@ def test_free_text_in_the_case_cannot_add_a_heading(tmp_path):
     ],
 )
 def test_a_missing_or_unusable_case_is_a_validation_error(tmp_path, params, message):
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params=params)
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], params=params)
     with pytest.raises(StepError, match=message) as error:
         write_hypotheses(ctx, tmp_path / "out")
     assert error.value.code == "VALIDATION_ERROR"
@@ -297,7 +253,9 @@ def test_a_sent_back_plan_and_its_note_are_appended(tmp_path):
         (HYPOTHESIS_HYPOTHESES, "not a plan"),
         (EXPERIMENT_DESIGN_EXP_PLAN, PLAN),
     ]
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], feedback=feedback, history=history)
+    ctx = make_ctx(
+        tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)], feedback=feedback, history=history
+    )
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     assert "## Research lead send-back\n\n- Keep the H3 rule\n" in text
     assert text.count("send-back\n") == 1  # empty notes are skipped, one section
@@ -307,7 +265,7 @@ def test_a_sent_back_plan_and_its_note_are_appended(tmp_path):
 
 
 def test_without_feedback_or_history_the_output_is_unchanged(tmp_path):
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)])
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)])
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     assert "send-back" not in text and "Previous plan" not in text
     assert "## H2: Second\n\n- **prediction:** > 0" in text
@@ -316,7 +274,7 @@ def test_without_feedback_or_history_the_output_is_unchanged(tmp_path):
 
 
 def test_an_unreadable_previous_plan_is_skipped_not_fatal(tmp_path):
-    ctx = _ctx(
+    ctx = make_ctx(
         tmp_path,
         [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)],
         history=[(EXPERIMENT_DESIGN_EXP_PLAN, "# Plan\n")],
@@ -351,7 +309,7 @@ QUANTIFIED = {
 
 
 def test_the_snapshot_lists_quantities_with_provenance(tmp_path):
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
     text = write_hypotheses(ctx, tmp_path / "out").read_text(encoding="utf-8")
     assert "### Quantities\n\n| Name | Value | Unit | Provenance | Source or reason |" in text
     assert "| statement figure | 60 |  | source | c1 |" in text
@@ -361,16 +319,16 @@ def test_the_snapshot_lists_quantities_with_provenance(tmp_path):
 
 
 def test_quantity_values_follow_the_selection(tmp_path):
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
     assert quantity_values(ctx) == ["60", "30,000"]
     decisions = Decisions(actor="user", selection={SELECTION_HYPOTHESIS_IDS: ["H2"]})
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)], decisions=decisions)
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)], decisions=decisions)
     assert quantity_values(ctx) == []
 
 
 def test_producer_quantities_reach_the_numbers_check(tmp_path):
     """Hypothesis output -> typed input -> run store -> the plan's numbers check."""
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
     source = write_hypotheses(ctx, tmp_path / "out")
     store = RunStore.create(tmp_path / "runs", [source], {}, {}, quantities=quantity_values(ctx))
     assert store.quantities() == ["60", "30,000"]
@@ -382,7 +340,7 @@ def test_producer_quantities_reach_the_numbers_check(tmp_path):
 
 
 def test_the_run_store_keeps_the_selected_hypotheses(tmp_path):
-    ctx = _ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, QUANTIFIED)])
     source = write_hypotheses(ctx, tmp_path / "out")
     store = RunStore.create(
         tmp_path / "runs", [source], {}, {}, hypotheses=selected_hypotheses(ctx)

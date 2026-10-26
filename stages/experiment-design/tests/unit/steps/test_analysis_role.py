@@ -2,15 +2,13 @@
 
 import hashlib
 import json
-from types import SimpleNamespace
 
 import pytest
 from logos_contract import HYPOTHESIS_HYPOTHESES
 from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
-from logos_engine import StepError, TokenBudget, UsageMeter
+from logos_engine import StepError
 
 from logos_experiment_design.agents.prompts import prompt
-from logos_experiment_design.config import ExperimentDesignSettings
 from logos_experiment_design.contracts import Profile
 from logos_experiment_design.data_card import DATA_CARD_SOURCE, brief_text, read_card, render_card
 from logos_experiment_design.engine import build_spec
@@ -19,7 +17,7 @@ from logos_experiment_design.steps import ground
 from logos_experiment_design.workflow.plan_rules import uncovered_validity_lenses
 from logos_experiment_design.workspace import Workspaces
 from tests.support.data_card import card_body, make_card
-from tests.unit.steps.test_inputs import HYPOTHESES, _ctx
+from tests.support.steps import HYPOTHESES, WITH_CARD, make_ctx, open_run, run_ctx
 
 BRIEF = {
     "data_card_sha256": "b" * 64,
@@ -37,24 +35,6 @@ BRIEF = {
         "source": "proposed",
     },
 }
-WITH_CARD = [(HYPOTHESIS_HYPOTHESES, HYPOTHESES), (DATASET_DATA_CARD, card_body())]
-
-
-def run_ctx(tmp_path, documents):
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    ctx = _ctx(tmp_path, documents)
-    ctx.run_id = "run-1"
-    ctx.settings = ExperimentDesignSettings()
-    ctx.limits = SimpleNamespace(max_auto_revisions=2)
-    ctx.budget = TokenBudget(100_000, name="stage")
-    ctx.usage = UsageMeter()
-    ctx.profile = Profile()
-    return ctx
-
-
-def open_run(tmp_path, documents):
-    ctx = run_ctx(tmp_path / "in", documents)
-    return ctx, Workspaces(tmp_path / "ws").open(ctx, create=True, listen=False)
 
 
 def test_a_data_card_makes_the_role_analysis_and_adds_the_card_as_a_source(tmp_path):
@@ -155,8 +135,8 @@ def test_the_resources_gate_opens_only_in_the_benchmark_role(tmp_path):
     gate = next(g for g in build_spec(tmp_path).gates if g.key == "resources_review")
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
-    plain = _ctx(tmp_path / "a", [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)])
-    card = _ctx(tmp_path / "b", WITH_CARD)
+    plain = make_ctx(tmp_path / "a", [(HYPOTHESIS_HYPOTHESES, HYPOTHESES)])
+    card = make_ctx(tmp_path / "b", WITH_CARD)
     plain.exists = card.exists = lambda step, name: True
     assert gate.when(plain) is True
     assert gate.when(card) is False

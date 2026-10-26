@@ -14,7 +14,7 @@ from logos_hypothesis.pipeline.contracts import MAX_DIRECTIONS, check_hypotheses
 from logos_hypothesis.prompts.loader import PromptLoader
 from logos_hypothesis.science.hypothesis_gen import render_hypotheses_markdown
 from tests.fixtures.dataset import DatasetFiles, run_with, suggestions_bytes
-from tests.unit.test_stage_helpers import hypothesis
+from tests.support import hypothesis
 
 GAPS, REFS = {"G1"}, {"card-p-1"}
 
