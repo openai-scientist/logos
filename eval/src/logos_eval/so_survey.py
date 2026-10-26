@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import httpx
 import pandas as pd
@@ -86,4 +86,133 @@ def facts(df: pd.DataFrame) -> dict[str, int]:
         "pay_over_1m": int((pay > 1_000_000).sum()),
         "countries": len(per_country),
         "countries_under_10": int((per_country < 10).sum()),
+    }
+
+
+# -- the DatasetSnapshot fixture the hypothesis stage is accepted on -----------------------------
+
+QUESTION = (
+    "How do work setting and yearly pay relate to job satisfaction among employed professional "
+    "developers?"
+)
+_LICENCE = "ODbL-1.0"
+_TIME_AXIS = "cross-sectional: one answer per respondent, survey of 2025"
+#: Column -> (meaning, type, unit, role). Meanings follow the survey questionnaire.
+_DICTIONARY: dict[str, tuple[str, str, str, str]] = {
+    "ResponseId": ("respondent number within the 2025 file", "integer", "", "key"),
+    "MainBranch": (
+        "how the respondent describes their relation to coding",
+        "category",
+        "",
+        "filter",
+    ),
+    "Employment": ("employment status", "category", "", "filter"),
+    "RemoteWork": ("current work setting: remote, hybrid or in-person", "category", "", "exposure"),
+    "JobSat": ("satisfaction with the current job", "ordinal", "0-10 scale", "outcome"),
+    "ConvertedCompYearly": (
+        "yearly pay converted to US dollars",
+        "number",
+        "USD per year",
+        "exposure",
+    ),
+    "YearsCode": ("years since the respondent learned to code", "number", "years", "covariate"),
+    "WorkExp": ("years of professional work experience", "number", "years", "covariate"),
+    "OrgSize": ("number of employees of the organisation", "category", "", "covariate"),
+    "EdLevel": ("highest level of formal education", "category", "", "covariate"),
+    "Age": ("age band", "category", "", "covariate"),
+    "DevType": ("main developer role", "category", "", "covariate"),
+    "ICorPM": ("individual contributor or people manager", "category", "", "covariate"),
+    "Country": ("country of residence", "category", "", "covariate"),
+}
+#: Requirement of the question -> (columns, coverage).
+_REQUIREMENTS: list[tuple[str, list[str], str]] = [
+    ("population: employed professional developers", ["MainBranch", "Employment"], "derived"),
+    ("work setting", ["RemoteWork"], "exact"),
+    ("job satisfaction", ["JobSat"], "exact"),
+    ("yearly pay", ["ConvertedCompYearly"], "exact"),
+    ("professional experience", ["WorkExp"], "exact"),
+    ("organisation size", ["OrgSize"], "exact"),
+    ("seniority", ["ICorPM", "DevType"], "proxy"),
+    ("working hours", [], "gap"),
+    ("commute time", [], "gap"),
+]
+
+
+def _completeness(df: pd.DataFrame, column: str) -> float:
+    return round(float(df[column].notna().mean()), 4)
+
+
+def snapshot(df: pd.DataFrame) -> dict[str, Any]:
+    """The 2025 file as a DatasetSnapshot for the hypothesis stage: aggregates only, no row."""
+    f = facts(df)
+    columns = list(_DICTIONARY)
+    profile = {
+        "rows": f["rows"],
+        "columns": {
+            c: {"completeness": _completeness(df, c), "distinct": int(df[c].nunique())}
+            for c in columns
+        },
+        "quality": {
+            "completeness": "RemoteWork is missing by design for respondents not employed",
+            "validity": (
+                f"ConvertedCompYearly has {f['pay_under_1000']} values under 1,000 and "
+                f"{f['pay_over_1m']} over 1,000,000"
+            ),
+            "consistency": f"{f['workexp_gt_yearscode']} rows have WorkExp greater than YearsCode",
+            "uniqueness": "ResponseId is unique within the file and not a key across years",
+            "timeliness": "fielded in 2025; one wave",
+        },
+        "disclosure": {"countries": f["countries"], "countries_under_10": f["countries_under_10"]},
+    }
+    population = f["h1_rows"]
+    question_map = [
+        {
+            "question": QUESTION,
+            "population_rows": population,
+            "limits": ["self-reported answers", "one cross-section", "self-selected sample"],
+            "requirements": [
+                {"requirement": need, "columns": cols, "coverage": coverage}
+                for need, cols, coverage in _REQUIREMENTS
+            ],
+        }
+    ]
+    return {
+        "id": "so2025-snapshot",
+        "version": 1,
+        "sources": [
+            {
+                "id": f"so{year}",
+                "url": src.url,
+                "sha256": src.sha256,
+                "rows": src.rows,
+                "licence": _LICENCE,
+                "location": "platform",
+            }
+            for year, src in SOURCES.items()
+        ],
+        "source_roles": {"so2025": "primary", "so2026": "validation"},
+        "table_model": {
+            "tables": [
+                {"name": "so2025", "unit": "respondent", "key": "ResponseId", "rows": f["rows"]}
+            ],
+            "joins": [],
+        },
+        "profile": profile,
+        "dictionary": [
+            {
+                "column": c,
+                "meaning": meaning,
+                "type": kind,
+                "unit": unit,
+                "role": role,
+                "time_axis": _TIME_AXIS,
+                "source_mark": "survey questionnaire",
+            }
+            for c, (meaning, kind, unit, role) in _DICTIONARY.items()
+        ],
+        "cleaning_recipe": {"steps": []},
+        "question_map": question_map,
+        "split": {"kind": "none"},  # the dataset stage decides the split; none is needed here
+        "fitness": "fit_with_limits",
+        "data_checks": [],
     }

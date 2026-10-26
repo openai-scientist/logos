@@ -1,0 +1,319 @@
+{
+  "id": "so2025-snapshot",
+  "version": 1,
+  "sources": [
+    {
+      "id": "so2025",
+      "url": "https://github.com/StackExchange/Survey/raw/refs/heads/main/packages/archive/2025/results.csv",
+      "sha256": "2d1f65308877282edfb4470520eabbc08cb499118432a3dcec6a66c086aa2baa",
+      "rows": 49191,
+      "licence": "ODbL-1.0",
+      "location": "platform"
+    },
+    {
+      "id": "so2026",
+      "url": "https://github.com/StackExchange/Survey/raw/refs/heads/main/packages/archive/2026/survey_results_public.csv",
+      "sha256": "ad520b4d5d71f240141e63f0d6f81a3b1898cbdc69efe9ea985496533b15fc2c",
+      "rows": 30903,
+      "licence": "ODbL-1.0",
+      "location": "platform"
+    }
+  ],
+  "source_roles": {
+    "so2025": "primary",
+    "so2026": "validation"
+  },
+  "table_model": {
+    "tables": [
+      {
+        "name": "so2025",
+        "unit": "respondent",
+        "key": "ResponseId",
+        "rows": 49191
+      }
+    ],
+    "joins": []
+  },
+  "profile": {
+    "rows": 49191,
+    "columns": {
+      "ResponseId": {
+        "completeness": 1.0,
+        "distinct": 49191
+      },
+      "MainBranch": {
+        "completeness": 1.0,
+        "distinct": 6
+      },
+      "Employment": {
+        "completeness": 0.9827,
+        "distinct": 6
+      },
+      "RemoteWork": {
+        "completeness": 0.6867,
+        "distinct": 5
+      },
+      "JobSat": {
+        "completeness": 0.5422,
+        "distinct": 11
+      },
+      "ConvertedCompYearly": {
+        "completeness": 0.4868,
+        "distinct": 6237
+      },
+      "YearsCode": {
+        "completeness": 0.875,
+        "distinct": 78
+      },
+      "WorkExp": {
+        "completeness": 0.872,
+        "distinct": 72
+      },
+      "OrgSize": {
+        "completeness": 0.6948,
+        "distinct": 9
+      },
+      "EdLevel": {
+        "completeness": 0.9788,
+        "distinct": 8
+      },
+      "Age": {
+        "completeness": 1.0,
+        "distinct": 7
+      },
+      "DevType": {
+        "completeness": 0.888,
+        "distinct": 32
+      },
+      "ICorPM": {
+        "completeness": 0.6758,
+        "distinct": 2
+      },
+      "Country": {
+        "completeness": 0.7204,
+        "distinct": 177
+      }
+    },
+    "quality": {
+      "completeness": "RemoteWork is missing by design for respondents not employed",
+      "validity": "ConvertedCompYearly has 724 values under 1,000 and 46 over 1,000,000",
+      "consistency": "3564 rows have WorkExp greater than YearsCode",
+      "uniqueness": "ResponseId is unique within the file and not a key across years",
+      "timeliness": "fielded in 2025; one wave"
+    },
+    "disclosure": {
+      "countries": 177,
+      "countries_under_10": 63
+    }
+  },
+  "dictionary": [
+    {
+      "column": "ResponseId",
+      "meaning": "respondent number within the 2025 file",
+      "type": "integer",
+      "unit": "",
+      "role": "key",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "MainBranch",
+      "meaning": "how the respondent describes their relation to coding",
+      "type": "category",
+      "unit": "",
+      "role": "filter",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "Employment",
+      "meaning": "employment status",
+      "type": "category",
+      "unit": "",
+      "role": "filter",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "RemoteWork",
+      "meaning": "current work setting: remote, hybrid or in-person",
+      "type": "category",
+      "unit": "",
+      "role": "exposure",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "JobSat",
+      "meaning": "satisfaction with the current job",
+      "type": "ordinal",
+      "unit": "0-10 scale",
+      "role": "outcome",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "ConvertedCompYearly",
+      "meaning": "yearly pay converted to US dollars",
+      "type": "number",
+      "unit": "USD per year",
+      "role": "exposure",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "YearsCode",
+      "meaning": "years since the respondent learned to code",
+      "type": "number",
+      "unit": "years",
+      "role": "covariate",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "WorkExp",
+      "meaning": "years of professional work experience",
+      "type": "number",
+      "unit": "years",
+      "role": "covariate",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "OrgSize",
+      "meaning": "number of employees of the organisation",
+      "type": "category",
+      "unit": "",
+      "role": "covariate",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "EdLevel",
+      "meaning": "highest level of formal education",
+      "type": "category",
+      "unit": "",
+      "role": "covariate",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "Age",
+      "meaning": "age band",
+      "type": "category",
+      "unit": "",
+      "role": "covariate",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "DevType",
+      "meaning": "main developer role",
+      "type": "category",
+      "unit": "",
+      "role": "covariate",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "ICorPM",
+      "meaning": "individual contributor or people manager",
+      "type": "category",
+      "unit": "",
+      "role": "covariate",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    },
+    {
+      "column": "Country",
+      "meaning": "country of residence",
+      "type": "category",
+      "unit": "",
+      "role": "covariate",
+      "time_axis": "cross-sectional: one answer per respondent, survey of 2025",
+      "source_mark": "survey questionnaire"
+    }
+  ],
+  "cleaning_recipe": {
+    "steps": []
+  },
+  "question_map": [
+    {
+      "question": "How do work setting and yearly pay relate to job satisfaction among employed professional developers?",
+      "population_rows": 10179,
+      "limits": [
+        "self-reported answers",
+        "one cross-section",
+        "self-selected sample"
+      ],
+      "requirements": [
+        {
+          "requirement": "population: employed professional developers",
+          "columns": [
+            "MainBranch",
+            "Employment"
+          ],
+          "coverage": "derived"
+        },
+        {
+          "requirement": "work setting",
+          "columns": [
+            "RemoteWork"
+          ],
+          "coverage": "exact"
+        },
+        {
+          "requirement": "job satisfaction",
+          "columns": [
+            "JobSat"
+          ],
+          "coverage": "exact"
+        },
+        {
+          "requirement": "yearly pay",
+          "columns": [
+            "ConvertedCompYearly"
+          ],
+          "coverage": "exact"
+        },
+        {
+          "requirement": "professional experience",
+          "columns": [
+            "WorkExp"
+          ],
+          "coverage": "exact"
+        },
+        {
+          "requirement": "organisation size",
+          "columns": [
+            "OrgSize"
+          ],
+          "coverage": "exact"
+        },
+        {
+          "requirement": "seniority",
+          "columns": [
+            "ICorPM",
+            "DevType"
+          ],
+          "coverage": "proxy"
+        },
+        {
+          "requirement": "working hours",
+          "columns": [],
+          "coverage": "gap"
+        },
+        {
+          "requirement": "commute time",
+          "columns": [],
+          "coverage": "gap"
+        }
+      ]
+    }
+  ],
+  "split": {
+    "kind": "none"
+  },
+  "fitness": "fit_with_limits",
+  "data_checks": []
+}
