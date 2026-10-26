@@ -1,6 +1,6 @@
-"""The toy engine with a real model. Opt in with LOGOS_STAGE_BASE_URL, LOGOS_STAGE_MODEL and
-LOGOS_STAGE_API_KEY (LOGOS_STAGE_PROVIDER is optional), the names ``deploy/.env`` uses. The key
-goes into the run request only."""
+"""The toy engine with real models. Opt in with ``LOGOS_STAGE_*`` and ``LOGOS_REVIEW_*`` (suffixes
+BASE_URL, MODEL and API_KEY; PROVIDER is optional), the names ``deploy/.env`` uses. The run
+request refuses a review model equal to the stage model. Keys go into the run request only."""
 
 import os
 
@@ -13,25 +13,29 @@ from logos_engine.testing import EngineHarness
 
 from .toy_engine import TOY, TOY_WITH_PINNED, published
 
-_VARIABLES = ("LOGOS_STAGE_BASE_URL", "LOGOS_STAGE_MODEL", "LOGOS_STAGE_API_KEY")
+_ROLES = ("STAGE", "REVIEW")
+_VARIABLES = [f"LOGOS_{r}_{s}" for r in _ROLES for s in ("BASE_URL", "MODEL", "API_KEY")]
 
 pytestmark = [
     pytest.mark.live,
     pytest.mark.skipif(
         any(name not in os.environ for name in _VARIABLES),
-        reason="the LOGOS_STAGE_* model variables are not set",
+        reason="the LOGOS_STAGE_* and LOGOS_REVIEW_* model variables are not set",
     ),
 ]
 
 
-def _models() -> dict:
-    config = {
-        "provider": os.environ.get("LOGOS_STAGE_PROVIDER", "openai_compatible"),
-        "base_url": os.environ["LOGOS_STAGE_BASE_URL"],
-        "model": os.environ["LOGOS_STAGE_MODEL"],
-        "api_key": os.environ["LOGOS_STAGE_API_KEY"],
+def _model(role: str) -> dict:
+    return {
+        "provider": os.environ.get(f"LOGOS_{role}_PROVIDER", "openai_compatible"),
+        "base_url": os.environ[f"LOGOS_{role}_BASE_URL"],
+        "model": os.environ[f"LOGOS_{role}_MODEL"],
+        "api_key": os.environ[f"LOGOS_{role}_API_KEY"],
     }
-    return {"stage": config, "review": config}
+
+
+def _models() -> dict:
+    return {"stage": _model("STAGE"), "review": _model("REVIEW")}
 
 
 def _real_client(role: ModelRole, config, usage: UsageMeter, settings=None):

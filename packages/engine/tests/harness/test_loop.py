@@ -94,6 +94,7 @@ async def test_a_repair_task_shows_the_object_the_contract_and_the_builtin_tools
     task = messages[-1]["content"]
     assert 'Current value of greeting: {"text": "Hi"}' in task
     assert "- greeting: red (greeting must start with Hello)" in task
+    assert "Objects in the workspace: greeting" in task
     assert {"read_object", "contract_status", "cannot_repair", "set_greeting"} <= set(tools)
 
 
@@ -128,3 +129,11 @@ async def test_an_exhausted_run_budget_stops_the_loop():
     ws = Workspace(ctx)
     status = await work(ctx, TOY, ws, _pipeline(ctx, ws))
     assert status["greeting"].state is ItemState.red and ctx.llm_calls == 0
+
+
+def test_reading_a_contract_object_not_yet_written_is_not_an_error(toy_ctx):
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    read = next(t for t in _builtins(TOY, Workspace(toy_ctx), []) if t.name == "read_object")
+    assert read.run(toy_ctx, _ReadArgs(name="greeting"))["value"] is None
+    assert "error" in read.run(toy_ctx, _ReadArgs(name="nothing"))

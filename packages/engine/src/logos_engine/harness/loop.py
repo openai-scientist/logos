@@ -131,8 +131,12 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
     """Read-only looks at the run, and the way to hand an item to the researcher. They change no
     research object, so they do not pass the action pipeline."""
 
+    contract_objects = {item.covers.partition(".")[0] for item in spec.contract}
+
     def read_object(ctx: Any, args: _ReadArgs) -> dict[str, Any]:
         value = ws.get(args.name)
+        if value is None and args.name in contract_objects:
+            return {"name": args.name, "version": 0, "value": None, "note": "not written yet"}
         if value is None:
             return {"error": f"no object named {args.name!r}", "objects": ws.names()}
         return {
@@ -187,6 +191,7 @@ def _task(spec: "HarnessSpec", item: ContractItem, status: ItemStatus, ws: Works
         f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
         f"Current value of {obj}: {shown}\n"
+        f"Objects in the workspace: {', '.join(ws.names()) or 'none yet'}\n"
         f"Contract status:\n{rows}\n"
         "Use read_object and contract_status to look before you change anything. The answer is "
         "accepted only when the item's check passes. If your tools cannot repair it, call "

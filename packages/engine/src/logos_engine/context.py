@@ -904,7 +904,7 @@ class RunContext:
             return Answer(option_id=recommended, label=labels[recommended], text="", by="agent")
         if self._asker is None:
             raise RuntimeError("ask is only available while a run is being driven")
-        prompt = f"{question}\n\nWhy the agent is unsure: {why}"
+        prompt = f"{question}\n\nWhy you are asked: {why}"
         given = await self._asker(prompt, [*options, OTHER_OPTION], recommended)
         option_id = given.option_id or recommended
         labels[OTHER_OPTION.id] = OTHER_OPTION.label

@@ -45,6 +45,7 @@ async def test_a_restart_while_asking_reopens_the_same_question_without_new_mode
         run_id = await h.create(mode="light")
         gate = await _gate(h, run_id)
         assert 'toy.select_set {"ids": ["a"]}' in gate["prompt"]  # what is approved is shown
+        assert "Why you are asked: your permission settings ask before every" in gate["prompt"]
         calls = model.calls
 
         await h.restart()  # the question stays open; the new process holds no model keys

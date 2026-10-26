@@ -142,7 +142,8 @@ class ActionPipeline:
                 f"Allow {describe(action, args)}?",
                 _OPTIONS,
                 APPROVE,
-                f"{action.name} needs your approval at this permission level.",
+                f"your permission settings ask before every {action.name} "
+                f"({action.group.value} action).",
             )
             if answer.option_id != APPROVE:
                 return self._finish(action, level, args, actor, Outcome.refused, "not approved")
