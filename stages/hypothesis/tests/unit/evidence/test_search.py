@@ -235,3 +235,15 @@ def test_stopping_is_red_while_no_record_is_eligible() -> None:
 
 def test_stopping_is_red_before_any_round() -> None:
     assert not check_stopping(Workspace(Ctx()), 2).ok  # type: ignore[arg-type]
+
+
+def test_stopping_is_red_below_the_floor_of_screened_records() -> None:
+    screening = [
+        _screen("a", True),
+        _screen("b", True),
+        _screen("c", False, ExclusionReason.language),
+        _screen("d", False, ExclusionReason.language),
+    ]
+    result = check_stopping(_stopping_ws(screening), 2, min_screened=5)
+    assert not result.ok and "4 records are screened" in result.reason
+    assert check_stopping(_stopping_ws(screening), 2, min_screened=4).ok

@@ -86,8 +86,9 @@ def check_search_log(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
-def check_stopping(ws: Workspace, k: int) -> CheckResult:
-    """Green when the last round added fewer than ``k`` records that were screened in."""
+def check_stopping(ws: Workspace, k: int, min_screened: int = 0) -> CheckResult:
+    """Green when at least ``min_screened`` records are screened and the last round added fewer
+    than ``k`` records that were screened in."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
@@ -101,6 +102,12 @@ def check_stopping(ws: Workspace, k: int) -> CheckResult:
             False,
             "no record is eligible yet, so the search has not found the evidence; amend the "
             "protocol (broader search strings or criteria), lock it, search and screen again",
+        )
+    if len(screened) < min_screened:
+        return CheckResult(
+            False,
+            f"{len(screened)} records are screened and the review needs at least {min_screened}; "
+            "amend the protocol with new search strings or sources, lock it, search and screen",
         )
     eligible = sum(1 for record_id in added if screened[record_id])
     if eligible < k:

@@ -76,6 +76,8 @@ class HypothesisSettings(BaseModel):
     # -- rapid review
     #: The search stops when its last round added fewer than this many eligible papers.
     saturation_k: int = Field(2, ge=1)
+    #: The search does not stop before this many records are screened.
+    min_screened: int = Field(20, ge=0)
     #: A first-screener score within this distance of 0.5 gets a second, independent screener.
     screening_band: float = Field(0.2, ge=0, le=0.5)
     #: Records per screening call.

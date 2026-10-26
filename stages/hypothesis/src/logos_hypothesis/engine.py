@@ -87,7 +87,8 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
   search strings when the stopping rule asks for another round.
 - Search: run_search takes only search strings of the protocol. The PRISMA counts come from code.
   After each round, screen the new records. Run another round while the last round added as many
-  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer.
+  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
+  at least min_screened records are screened.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
   quote is copied from the abstract and each number is in its quote.
 - Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
@@ -119,7 +120,11 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     # The stopping check reads the limit from the workspace: a check sees no settings.
-    ws.put("limits", {"saturation_k": ctx.settings.saturation_k}, Actor.code)
+    ws.put(
+        "limits",
+        {"saturation_k": ctx.settings.saturation_k, "min_screened": ctx.settings.min_screened},
+        Actor.code,
+    )
 
 
 def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
@@ -135,7 +140,12 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
 
 def _stopping(ws: Workspace) -> CheckResult:
     limits: dict[str, Any] = ws.get("limits") or {}
-    return check_stopping(ws, limits.get("saturation_k", HypothesisSettings().saturation_k))
+    defaults = HypothesisSettings()
+    return check_stopping(
+        ws,
+        limits.get("saturation_k", defaults.saturation_k),
+        limits.get("min_screened", defaults.min_screened),
+    )
 
 
 CONTRACT = [
