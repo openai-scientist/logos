@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, DATASET_DATA_SUGGESTIONS
 
 OBJECTIVE = "Does working remotely change job satisfaction among software employees?"
 
@@ -93,8 +93,38 @@ class FakeRun:
         return self._inputs.get(schema_id)
 
 
-def run_with(tmp: Path, files: DatasetFiles, *, brief: bool = True, **kw: Any) -> FakeRun:
+def suggestions_bytes(purpose: str = "new_direction") -> bytes:
+    """Data suggestions of the dataset stage: C1 has a column ("income_level") that the card of
+    this run does not have."""
+    candidate = {
+        "candidate_id": "C1",
+        "source": "dataverse",
+        "repository": "Harvard Dataverse",
+        "record_id": "rec-1",
+        "doi": "10.7910/DVN/1",
+        "title": "Household income panel",
+        "source_url": "https://dataverse.example.org/dataset.xhtml?id=1",
+        "access": "open",
+        "concept_columns": {"income": "income_level", "pay": None},
+        "fit": "strong",
+        "why": "Measures household income. It also has age.",
+    }
+    brief = {"concepts": [{"name": "income", "synonyms": ["earnings"]}], "queries": ["income"]}
+    view = {"purpose": purpose, "brief": brief, "candidates": [candidate]}
+    return json.dumps({"schema": DATASET_DATA_SUGGESTIONS, "suggestions": [view]}).encode()
+
+
+def run_with(
+    tmp: Path,
+    files: DatasetFiles,
+    *,
+    brief: bool = True,
+    suggestions: bytes | None = None,
+    **kw: Any,
+) -> FakeRun:
     inputs = {DATASET_DATA_CARD: files.card}
+    if suggestions is not None:
+        inputs[DATASET_DATA_SUGGESTIONS] = suggestions
     if brief:
         inputs[DATASET_BRIEF] = files.brief
     return FakeRun(tmp, inputs, **kw)

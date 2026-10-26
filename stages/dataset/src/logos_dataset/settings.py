@@ -25,3 +25,5 @@ class DatasetSettings(BaseModel):
     discover_max_shown: int = Field(8, ge=1)  # candidates the researcher sees
     discover_passes: int = Field(2, ge=1)  # searches the researcher may ask for, the first included
     discover_max_bytes: int = Field(200_000_000, ge=1)  # largest public file offered as open
+    # after the data card, search public repositories for datasets that open another direction
+    suggest: bool = True

@@ -7,7 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract import PLATFORM_DATASET
-from logos_contract.artifacts import DATASET_BRIEF, DataCard, DatasetBrief
+from logos_contract.artifacts import (
+    DATASET_BRIEF,
+    DATASET_DATA_SUGGESTIONS,
+    DataCard,
+    DatasetBrief,
+    DataSuggestions,
+)
 from logos_contract.artifacts.discovery import Candidates
 from logos_engine import RunContext
 from logos_engine.testing import EngineHarness
@@ -15,6 +21,7 @@ from logos_engine.testing import EngineHarness
 from logos_dataset.engine import build_spec
 from logos_dataset.steps import describe, explore
 from logos_dataset.steps import discover as discover_step
+from logos_dataset.steps import suggest as suggest_step
 from tests.fakes import BRIEF, ScriptedLLM, candidate, case_params, default_describe, manual
 from tests.fakes_df import fake_df, table_events
 from tests.fixtures import make
@@ -28,7 +35,10 @@ def llm():
 @pytest.fixture
 async def harness(tmp_path, llm):
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": False}
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=llm,
+        settings={"explore": False, "suggest": False},
     ) as h:
         yield h
 
@@ -110,6 +120,30 @@ async def test_run_publishes_a_valid_data_card_and_markdown(harness):
         in markdown
     )
     assert "How satisfied are you — with your job" in markdown
+
+
+async def test_a_run_with_a_card_publishes_data_suggestions_for_a_new_direction(
+    tmp_path, llm, monkeypatch
+):
+    asked = []
+
+    def fake_search(ctx, problem, **kwargs):
+        asked.append(kwargs["purpose"])
+        found = [candidate(1, title="SO survey"), candidate(2)]
+        return Candidates.model_validate(
+            {"purpose": kwargs["purpose"], "brief": BRIEF, "candidates": found}
+        )
+
+    monkeypatch.setattr(suggest_step, "discover", fake_search)
+    async with EngineHarness(
+        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": False}
+    ) as h:
+        await run_zip(h)
+        document = DataSuggestions.model_validate_json(published(h, DATASET_DATA_SUGGESTIONS))
+        markdown = published(h, "dataset.data_suggestions_markdown/v1").decode()
+    assert asked == ["new_direction"]
+    assert [c.candidate_id for c in document.suggestions[0].candidates] == ["C2"]  # not its own
+    assert "## C2. Survey 2" in markdown and "SO survey" not in markdown
 
 
 async def test_only_declared_files_are_published(harness):
@@ -243,7 +277,10 @@ async def test_a_light_run_that_is_not_exploring_opens_no_question_gate(harness)
 async def test_a_run_whose_questions_are_all_untraceable_fails_clearly(tmp_path):
     bad = ScriptedLLM(propose=lambda c: {"questions": [{"id": "Q1", "text": "x"}]})
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=bad, settings={"explore": False}
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=bad,
+        settings={"explore": False, "suggest": False},
     ) as h:
         run_id, _ = await start(h)
         state = await h.wait_phase(run_id, "failed")
@@ -266,7 +303,10 @@ async def test_a_fake_explore_reaches_propose_the_card_access_and_the_published_
     load, agent = fake_df(table_events([{"g": "a", "n": 9}]))
     monkeypatch.setattr(explore, "load_df", load)
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": True}
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=llm,
+        settings={"explore": True, "suggest": False},
     ) as h:
         await run_zip(h)
         report = published(h, "dataset.explore_report/v1").decode()
@@ -293,7 +333,10 @@ async def test_a_run_without_data_formulator_records_the_gap_and_goes_on(
 
     monkeypatch.setattr(explore, "load_df", missing)
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": True}
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=llm,
+        settings={"explore": True, "suggest": False},
     ) as h:
         await run_zip(h)
         card = DataCard.model_validate_json(published(h, "dataset.data_card/v1"))
@@ -344,7 +387,10 @@ def asking(call):
 async def test_a_describe_rerun_does_not_ask_settled_questions(tmp_path):
     llm = ScriptedLLM(describe=asking)
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": False}
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=llm,
+        settings={"explore": False, "suggest": False},
     ) as h:
         run_id, _ = await start(h, "light")
         ask = await next_gate(h, run_id)
@@ -370,7 +416,10 @@ async def test_a_describe_rerun_does_not_ask_settled_questions(tmp_path):
 async def test_auto_run_records_agent_decisions(tmp_path):
     llm = ScriptedLLM(describe=asking)
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": False}
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=llm,
+        settings={"explore": False, "suggest": False},
     ) as h:
         await run_zip(h)
         assert "run.gate_opened" not in h.platform.types()
@@ -383,7 +432,10 @@ async def test_auto_run_records_agent_decisions(tmp_path):
 async def test_a_pause_while_describe_asks_resumes_without_calling_the_model(tmp_path):
     llm = ScriptedLLM(describe=asking)
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": False}
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=llm,
+        settings={"explore": False, "suggest": False},
     ) as h:
         run_id, _ = await start(h, "light")
         ask = await next_gate(h, run_id)

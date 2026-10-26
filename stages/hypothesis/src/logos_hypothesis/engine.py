@@ -32,7 +32,7 @@ from logos_contract import (
     InteractionMode,
     Phase,
 )
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, DATASET_DATA_SUGGESTIONS
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -239,8 +239,8 @@ def build_spec(kit: Kit) -> EngineSpec:
                 _hypotheses_selection,
             ),  # fmt: skip
         ],
-        # Both are optional: only a dataset run sends them (read in ``dataset_inputs``).
-        input_schemas=[DATASET_BRIEF, DATASET_DATA_CARD],
+        # All are optional: only a dataset run sends them (read in ``dataset_inputs``).
+        input_schemas=[DATASET_BRIEF, DATASET_DATA_CARD, DATASET_DATA_SUGGESTIONS],
         primary_artifact=names.HYPOTHESES_FILE,
         output_schemas={
             names.HYPOTHESES_FILE: names.HYPOTHESES,

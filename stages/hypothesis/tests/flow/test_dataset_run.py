@@ -5,12 +5,18 @@ from __future__ import annotations
 import json
 
 import pytest
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, DATASET_DATA_SUGGESTIONS
 
 from tests.conftest import TOPIC, params
 from tests.fixtures import FixtureLLM
-from tests.fixtures.dataset import OBJECTIVE, DatasetFiles, brief_dict, card_dict
-from tests.support import primary, published
+from tests.fixtures.dataset import (
+    OBJECTIVE,
+    DatasetFiles,
+    brief_dict,
+    card_dict,
+    suggestions_bytes,
+)
+from tests.support import output_json, primary, published
 
 pytestmark = pytest.mark.slow
 
@@ -97,6 +103,48 @@ async def test_a_dataset_run_retries_a_set_with_an_unknown_variable(make):
     await published(h, run_id)
     assert llm.count("hypothesis_gen") >= 2
     assert all("made_up" not in str(x["variables"]) for x in primary(h)[1]["hypotheses"])
+
+
+async def _generated(make, directions: list | None) -> dict:
+    llm = FixtureLLM()
+    good = _with_variables(llm)
+
+    def gen(info):
+        data = good(info)
+        if directions is not None:
+            data["next_run_directions"] = directions
+        return data
+
+    llm.overrides["hypothesis_gen"] = gen
+    h = await make(llm=llm)
+    files = DatasetFiles.make()
+    run_inputs = _inputs(h, files)
+    run_inputs["artifacts"].append(
+        h.platform.add_input(DATASET_DATA_SUGGESTIONS, suggestions_bytes(), "in-suggestions")
+    )
+    run_id = await h.create("auto", inputs=run_inputs)
+    await published(h, run_id)
+    return output_json(h, run_id, "hypothesize", "s08.hypotheses.json")
+
+
+async def test_generate_keeps_a_valid_direction_with_its_statement_stripped(make):
+    direction = {"statement": "  Income shapes satisfaction.  ", "candidate_id": "C1"}
+    doc = await _generated(make, [direction])
+    assert doc["next_run_directions"] == [
+        {
+            "statement": "Income shapes satisfaction.",
+            "candidate_id": "C1",
+            "source_url": "https://dataverse.example.org/dataset.xhtml?id=1",
+        }
+    ]
+
+
+async def test_generate_leaves_the_key_out_without_directions(make):
+    assert "next_run_directions" not in await _generated(make, None)
+
+
+async def test_generate_leaves_the_key_out_for_an_empty_list(make):
+    assert "next_run_directions" not in await _generated(make, [])
 
 
 async def test_a_literature_run_has_no_dataset_text(make):

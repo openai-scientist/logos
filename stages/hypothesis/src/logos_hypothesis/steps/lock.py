@@ -55,7 +55,9 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
             gates.write_hypotheses(art, doc)
             _follow(ws, sctx, doc, gaps)
         hypotheses = doc["hypotheses"]
-        published = documents.hypotheses_document(doc, art.read_json(8, "review.json"), cards)
+        published = documents.hypotheses_document(
+            doc, art.read_json(8, "review.json"), cards, ws.job.dataset, gaps
+        )
         evidence = documents.evidence_document(hypotheses, cards)
         documents.validate_hypotheses(published)
         documents.validate_evidence(evidence)

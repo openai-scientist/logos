@@ -132,6 +132,17 @@ def render_hypotheses_markdown(doc: dict[str, Any]) -> str:
             lines.append(f"- **{u['candidate']}** ({why}): {u['hypothesis'].get('statement', '')}")
             lines.append(f"  - {u['text']}")
         lines.append("")
+    if doc.get("next_run_directions"):
+        lines += [
+            "## Directions for a later run",
+            "",
+            "These need a public dataset outside this run. This run does not test them.",
+            "",
+        ]
+        lines += [
+            f"- {d['statement']} (dataset {d['candidate_id']})" for d in doc["next_run_directions"]
+        ]
+        lines.append("")
     if doc.get("open_tensions"):
         lines += ["## Open tensions", "", "Not settled by any hypothesis: "
                   + ", ".join(doc["open_tensions"]), ""]  # fmt: skip
@@ -602,7 +613,9 @@ async def generate(ctx: StageContext) -> list[str]:
         judge_assessment=debate.assessment,
         min_hypotheses=str(settings.min_hypotheses),
         max_hypotheses=str(settings.max_hypotheses),
-        **dataset_vars,
+        **ctx.prompts.with_suggestions(
+            dataset_vars, ctx.dataset.suggestions_block if ctx.dataset else ""
+        ),
     )
 
     owed = (
@@ -718,6 +731,18 @@ async def generate(ctx: StageContext) -> list[str]:
             f"hypotheses {', '.join(contested)} are contested: a fatal objection to what they "
             "are built from still stands"
         )
+    suggestions = ctx.dataset.suggestions if ctx.dataset else {}
+    directions = [
+        {
+            "statement": d["statement"].strip(),
+            "candidate_id": d["candidate_id"],
+            # The lock keeps a direction only while this very dataset is still suggested.
+            "source_url": suggestions[str(d["candidate_id"])].source_url,
+        }
+        for d in data.get("next_run_directions") or []
+    ]
+    if directions:  # a run without suggested datasets keeps its set as before
+        doc["next_run_directions"] = directions
     ctx.artifacts.write_json(STAGE, "hypotheses.json", doc)
     ctx.artifacts.write_text(STAGE, "hypotheses.md", render_hypotheses_markdown(doc))
     if owed:
