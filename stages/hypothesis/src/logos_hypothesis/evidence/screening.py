@@ -29,6 +29,7 @@ from .models import (
     Screening,
     ScreeningDecision,
 )
+from .search import build_prisma
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
 
@@ -207,7 +208,8 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
         return {"error": "The protocol is not locked. Lock it before screening."}
     records = [Record.model_validate(r) for r in ws.get("records") or []]
     screened = [Screening.model_validate(s) for s in ws.get("screening") or []]
-    done = {s.record_id for s in screened}
+    # A record screened against an older protocol version is screened again.
+    done = {s.record_id for s in screened if s.protocol_version == protocol.version}
     known = {r.record_id for r in records}
 
     if args.record_ids:
@@ -291,6 +293,7 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
         last = ds[-1]
         added.append(
             Screening(
+                protocol_version=protocol.version,
                 record_id=record.record_id,
                 decisions=ds,
                 near_threshold=record.record_id in near,
@@ -298,10 +301,16 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
                 reason=last.reason,
             )
         )
-    everything = [*screened, *added]
+    # A new screening of a record replaces the one made against an older protocol version; the
+    # older one stays in the workspace history.
+    renewed = {s.record_id for s in added}
+    everything = [*(s for s in screened if s.record_id not in renewed), *added]
     kappa = _kappa_of(everything)
-    ws.put("screening", [s.model_dump(mode="json") for s in everything], Actor.agent)
+    stored = [s.model_dump(mode="json") for s in everything]
+    ws.put("screening", stored, Actor.agent)
     ws.put("kappa", kappa, Actor.agent)
+    log, records_raw = ws.get("search_log") or [], ws.get("records") or []
+    ws.put("prisma", build_prisma(log, records_raw, stored).model_dump(mode="json"), Actor.agent)
     return {
         "screened": len(added),
         "included": sum(s.include for s in added),
@@ -316,7 +325,8 @@ def screening_tools() -> list[HarnessTool]:
     screen = Tool(
         "screen",
         "Screen records against the locked protocol's eligibility criteria. record_ids lists "
-        "the records to screen; empty means every record without a screening.",
+        "the records to screen; empty means every record not yet screened against the current "
+        "protocol version (after an amendment, all of them).",
         ScreenArgs,
         _screen,
     )
@@ -330,6 +340,18 @@ def check_screening(ws: Workspace) -> CheckResult:
     missing = [r.record_id for r in records if r.record_id not in by_id]
     if missing:
         return CheckResult(False, f"these records have no screening: {', '.join(missing)}")
+    raw = ws.get("protocol")
+    if raw is not None:
+        protocol = Protocol.model_validate(raw)
+        if not protocol.locked:
+            return CheckResult(False, "the protocol was amended; lock it and screen again")
+        old = [s.record_id for s in screenings if s.protocol_version != protocol.version]
+        if old:
+            return CheckResult(
+                False,
+                f"{len(old)} records were screened against an older protocol version; screen "
+                f"them again against version {protocol.version}",
+            )
     unreasoned = [s.record_id for s in screenings if not s.include and s.reason is None]
     if unreasoned:
         return CheckResult(False, f"these excluded records have no reason: {', '.join(unreasoned)}")

@@ -96,6 +96,12 @@ def check_stopping(ws: Workspace, k: int) -> CheckResult:
     added = [r["record_id"] for r in ws.get("records") or [] if r["found_in_round"] == last]
     if any(record_id not in screened for record_id in added):
         return CheckResult(False, f"screen the records of round {last} first")
+    if not any(screened.values()):
+        return CheckResult(
+            False,
+            "no record is eligible yet, so the search has not found the evidence; amend the "
+            "protocol (broader search strings or criteria), lock it, search and screen again",
+        )
     eligible = sum(1 for record_id in added if screened[record_id])
     if eligible < k:
         return CheckResult(True)

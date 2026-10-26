@@ -139,6 +139,8 @@ class Screening(_Record):
     independent decisions; a disagreement adds a third screener or the user."""
 
     record_id: str
+    #: The protocol version the record was screened against; an amendment screens it again.
+    protocol_version: int = Field(1, ge=1)
     decisions: list[ScreeningDecision] = Field(min_length=1)
     near_threshold: bool
     include: bool

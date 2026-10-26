@@ -1,7 +1,8 @@
-"""The review protocol: the question, the criteria and the search strings, fixed before screening.
+"""The review protocol: the question, the criteria and the search strings.
 
 Each edit is a new version. Locking is the acceptance of the protocol; search and screening read
-only a locked version."""
+only a locked version. An edit after screening is an amendment: the records are screened again
+against the new version, and every version stays in the record."""
 
 from __future__ import annotations
 
@@ -46,8 +47,6 @@ def _snapshot_columns(snapshot: dict[str, Any]) -> set[str]:
 
 
 def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | None:
-    if ws.get("screening"):
-        return "the protocol is locked once screening starts; it can no longer change"
     concepts = [*args.exposures, *args.outcomes]
     keys = [c.key for c in concepts]
     repeated = sorted({k for k in keys if keys.count(k) > 1})
@@ -84,7 +83,10 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     version = (previous["version"] if previous else 0) + 1
     protocol = Protocol(**dict(args), version=version, locked=False)
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)
-    return {"ok": True, "version": version, "locked": False}
+    result: dict[str, Any] = {"ok": True, "version": version, "locked": False}
+    if ws.get("screening"):
+        result["note"] = "an amendment: lock it, then screen the records again against it"
+    return result
 
 
 def _lock_protocol(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
@@ -110,7 +112,8 @@ def protocol_tools() -> list[HarnessTool]:
         "write_protocol",
         "Write the review protocol as a new version: question, PECO, exposure and outcome "
         "concepts (with dataset columns when a dataset is given), inclusion and exclusion "
-        "criteria, sources and search strings. Refused once screening has started.",
+        "criteria, sources and search strings. After screening it is an amendment: the records are "
+        "screened again against the new version once it is locked.",
         WriteProtocolArgs,
         _write_protocol,
         mutates=True,

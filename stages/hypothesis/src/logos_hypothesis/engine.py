@@ -75,9 +75,14 @@ protocol, search, screening, evidence cards, appraisal, evidence map, hypotheses
 Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
 "snapshot" (its dictionary lists the columns) with read_object before you write the protocol.
 
-- Protocol: write it, then lock it. Search and screening use only a locked protocol, and the
-  protocol cannot change once screening has started. A concept lists dataset columns only when a
-  snapshot is given, and only columns of its dictionary.
+- Protocol: write it, then lock it. Search and screening use only a locked protocol. A concept
+  lists dataset columns only when a snapshot is given, and only columns of its dictionary.
+  Rapid reviews draw on indirect evidence: the population criterion admits the target population
+  and comparable ones (for example other occupations or a general workforce when the target is
+  one profession); how well each study's population matches is judged in the appraisal and shown
+  as a gap of the evidence map, so do not exclude for population what can inform the question.
+  An edit after screening is an amendment: lock it and screen the records again; every version
+  stays in the record. Amend when screening keeps nothing.
 - Search: run_search takes only search strings of the protocol. The PRISMA counts come from code.
   After each round, screen the new records. Run another round while the last round added as many
   eligible papers as saturation_k (an object "limits") or more; stop when it added fewer.

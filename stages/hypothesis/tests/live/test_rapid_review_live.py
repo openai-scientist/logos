@@ -1,7 +1,8 @@
 """The rapid review with real models and real literature sources, on the Stack Overflow 2025
 snapshot. Opt in with ``LOGOS_STAGE_*`` and ``LOGOS_REVIEW_*`` (suffixes BASE_URL, MODEL and
 API_KEY; PROVIDER is optional), the names ``deploy/.env`` uses. The run request refuses a review
-model equal to the stage model. Keys go into the run request only."""
+model equal to the stage model. ``OPENALEX_API_KEY`` and ``SEMANTIC_SCHOLAR_API_KEY``, when set,
+travel as the run's literature integrations. Keys go into the run request only."""
 
 from __future__ import annotations
 
@@ -61,6 +62,11 @@ def _model(role: str) -> dict:
     }
 
 
+def _integrations() -> dict[str, str]:
+    names = {"openalex": "OPENALEX_API_KEY", "semantic_scholar": "SEMANTIC_SCHOLAR_API_KEY"}
+    return {name: os.environ[var] for name, var in names.items() if os.environ.get(var)}
+
+
 def _real_client(role: ModelRole, config, usage: UsageMeter, settings=None):
     return model_client(role, config, usage)
 
@@ -72,6 +78,8 @@ async def _run_to_the_end(h: EngineHarness, run_id: str) -> None:
             state = await h.state(run_id)
             if state["phase"] == "published":
                 break
+            if state["phase"] in ("failed", "cancelled"):
+                pytest.fail(f"the run ended {state['phase']}: {state.get('failure')}")
             gate = state.get("open_gate")
             if gate:
                 answered = await h.answer(
@@ -101,6 +109,7 @@ async def test_rapid_review_meets_the_hard_checks_of_the_stage(tmp_path):
             models={"stage": _model("STAGE"), "review": _model("REVIEW")},
             inputs={"params": {"case": CASE}, "artifacts": [ref]},
             permission_policy=POLICY,
+            integrations=_integrations(),
         )
         await _run_to_the_end(h, run_id)
 

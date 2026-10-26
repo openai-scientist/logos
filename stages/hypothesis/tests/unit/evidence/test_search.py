@@ -227,5 +227,11 @@ def test_stopping_is_green_when_the_last_round_added_fewer_than_k() -> None:
     assert not check_stopping(_stopping_ws(screening), 1).ok
 
 
+def test_stopping_is_red_while_no_record_is_eligible() -> None:
+    screening = [_screen(r, False, ExclusionReason.wrong_population) for r in "abcd"]
+    result = check_stopping(_stopping_ws(screening), 2)
+    assert not result.ok and "no record is eligible yet" in result.reason
+
+
 def test_stopping_is_red_before_any_round() -> None:
     assert not check_stopping(Workspace(Ctx()), 2).ok  # type: ignore[arg-type]

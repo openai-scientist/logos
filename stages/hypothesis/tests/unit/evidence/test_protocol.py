@@ -111,10 +111,10 @@ def test_source_outside_the_enabled_literature_sources_is_refused() -> None:
     assert "scopus" in result["error"]
 
 
-def test_protocol_cannot_change_once_screening_started() -> None:
+def test_an_edit_after_screening_is_an_amendment_that_keeps_every_version() -> None:
     run = Run()
     run.call("write_protocol", **_args())
     run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
     result = run.call("write_protocol", **_args(year_min=2020))
-    assert "screening" in result["error"]
-    assert run.ws.get("protocol")["version"] == 1
+    assert result["version"] == 2 and "screen the records again" in result["note"]
+    assert [p["version"] for p in run.ws.versions("protocol")] == [1, 2]
