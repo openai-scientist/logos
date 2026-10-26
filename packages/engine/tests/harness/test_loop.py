@@ -62,6 +62,7 @@ async def test_item_that_never_greens_goes_to_the_researcher_after_its_attempts(
     assert 0 < status["greeting"].spent_tokens < 200  # stopped before its 0.2 share of 1000
     item = pipeline.inbox()[-1]
     assert item.kind is InboxKind.needs_you and "greeting is missing" in item.question
+    assert item.why.startswith("It stayed unmet after 3 repair tasks.")
     assert [e["type"] for e in ctx.events[-2:]] == ["toy.item", "toy.inbox_item"]
     assert ctx.events[-2]["state"] == "needs_you"
 
@@ -70,9 +71,11 @@ async def test_an_item_that_spends_its_share_goes_to_the_researcher():
     ctx = ToyCtx(STUBBORN_REPLIES)
     ctx.settings = HarnessSettings(item_max_attempts=100)
     ws = Workspace(ctx)
-    status = await work(ctx, TOY, ws, _pipeline(ctx, ws))
+    pipeline = _pipeline(ctx, ws)
+    status = await work(ctx, TOY, ws, pipeline)
     assert status["greeting"].state is ItemState.needs_you
     assert status["greeting"].spent_tokens >= 200
+    assert pipeline.inbox()[-1].why.startswith("It spent its share of the run budget.")
 
 
 async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
@@ -84,6 +87,9 @@ async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
     assert status["greeting"].state is ItemState.needs_you and status["greeting"].reason == reason
     assert ctx.llm_calls == 2
     assert reason in pipeline.inbox()[-1].question
+    assert pipeline.inbox()[-1].why == (
+        "The agent said its tools cannot repair it. Tools tried: none."
+    )
 
 
 async def test_a_repair_task_shows_the_object_the_contract_and_the_builtin_tools(toy_ctx):

@@ -291,24 +291,39 @@ async def work(
                 limits=AgentLimits(max_tokens=pending["max_tokens"]),
             )
             spent = max(0, ctx.budget.used - pending["used_before"])
-            called = {c.tool for c in result.trace.calls} - set(BUILTIN_TOOLS)
+            called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
             state.tried[item.key] = sorted(set(state.tried.get(item.key, [])) | called)
             state.attempts[item.key] = pending["attempt"]
             state.pending = None
             status[item.key] = red.model_copy(update={"spent_tokens": red.spent_tokens + spent})
             status = refresh(ctx, spec, ws, status)
             now = status[item.key]
-            if now.state is ItemState.red and (
-                gave_up or now.spent_tokens >= allowance or pending["attempt"] >= max_attempts
-            ):
+            cause = _stuck_cause(gave_up, now, allowance, pending["attempt"], max_attempts)
+            if cause:
                 reason = gave_up[-1] if gave_up else now.reason
                 stuck = now.model_copy(update={"state": ItemState.needs_you, "reason": reason})
                 _emit_change(ctx, now, stuck)
                 status[item.key] = stuck
-                pipeline.add_needs_you(item.key, reason, state.tried[item.key])
+                pipeline.add_needs_you(item.key, reason, cause, state.tried[item.key])
             state.status = status
             journal.save()
     return status
+
+
+def _stuck_cause(
+    gave_up: list[str], now: ItemStatus, allowance: int, attempt: int, max_attempts: int
+) -> str:
+    """Why a red item goes to the researcher now, in plain words; empty while it gets another
+    task."""
+    if now.state is not ItemState.red:
+        return ""
+    if gave_up:
+        return "The agent said its tools cannot repair it."
+    if now.spent_tokens >= allowance:
+        return "It spent its share of the run budget."
+    if attempt >= max_attempts:
+        return f"It stayed unmet after {attempt} repair tasks."
+    return ""
 
 
 def _accepted(item: ContractItem, ws: Workspace, gave_up: list[str]):

@@ -211,9 +211,10 @@ class ActionPipeline:
         )
         self._publish(item)
 
-    def add_needs_you(self, item_key: str, reason: str, tried: Sequence[str]) -> None:
-        """Ask the researcher about a contract item the run could not repair. Such an item is
-        ``must_ask`` at every preset: the run never settles it alone."""
+    def add_needs_you(self, item_key: str, reason: str, cause: str, tried: Sequence[str]) -> None:
+        """Ask the researcher about a contract item the run could not repair; ``cause`` says why
+        the run stopped trying. Such an item is ``must_ask`` at every preset: the run never
+        settles it alone."""
         tools = ", ".join(tried) if tried else "none"
         self._publish(
             InboxItem(
@@ -227,7 +228,7 @@ class ActionPipeline:
                     AskOption(id="leave", label="Leave it as a gap"),
                 ],
                 recommended="fix",
-                why=f"The run spent the budget of this item. Tools tried: {tools}.",
+                why=f"{cause} Tools tried: {tools}.",
                 blocks=[item_key],
             )
         )

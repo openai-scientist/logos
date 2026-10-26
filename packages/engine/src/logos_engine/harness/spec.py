@@ -56,6 +56,9 @@ class HarnessSpec:
 
 
 def _check(h: HarnessSpec) -> None:
+    keys = [item.key for item in h.contract]
+    if repeated := sorted({k for k in keys if keys.count(k) > 1}):
+        raise SpecError(f"contract item keys must be distinct: {', '.join(repeated)}")
     prefix = h.engine_key + "."
     for name, action in h.actions.items():
         if not name.startswith(prefix) or not action.name.startswith(prefix):

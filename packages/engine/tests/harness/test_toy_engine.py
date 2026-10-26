@@ -90,3 +90,8 @@ def test_engine_action_outside_the_engine_prefix_is_refused():
 def test_reviewers_without_a_fixer_are_refused():
     with pytest.raises(SpecError):
         to_engine_spec(replace(TOY_WITH_REVIEW, fix=None))
+
+
+def test_two_contract_items_with_one_key_are_refused():
+    with pytest.raises(SpecError, match="greeting"):
+        to_engine_spec(replace(TOY, contract=[*TOY.contract, *TOY.contract]))
