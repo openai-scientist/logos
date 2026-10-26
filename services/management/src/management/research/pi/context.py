@@ -126,8 +126,8 @@ def _role(artifact, stage, current_id) -> str:
     return "input" if stage.status == "ACCEPTED" else "other"
 
 
-async def artifact_catalogue(db, app_state, run, stage_run) -> list[ConsultArtifact]:
-    """Every artifact the PI may need. The PI reads what it chooses."""
+async def artifact_catalogue(db, app_state, run, stage_run, kind=None) -> list[ConsultArtifact]:
+    """Every artifact the PI may need. The PI reads what it chooses. The close sees all."""
     current_id = stage_run.id if stage_run else None
     rows = await db.execute(
         select(RunArtifact, StageRun)
@@ -137,8 +137,10 @@ async def artifact_catalogue(db, app_state, run, stage_run) -> list[ConsultArtif
     )
     catalogue = []
     for artifact, stage in rows:
-        if stage.id != current_id and not (
-            artifact.is_primary or artifact.schema_id == REVIEW_FINDINGS
+        if (
+            kind != "close"
+            and stage.id != current_id
+            and not (artifact.is_primary or artifact.schema_id == REVIEW_FINDINGS)
         ):
             continue
         catalogue.append(
@@ -280,7 +282,7 @@ async def build_request(
             max_rounds=platform.max_rounds,
             has_records=await has_evidence_records(db, stage_run) if stage_run else False,
         ),
-        artifacts=await artifact_catalogue(db, app_state, run, stage_run),
+        artifacts=await artifact_catalogue(db, app_state, run, stage_run, kind),
         notebook=await notebook_entries(db, run),
         obligations=run_obligations(run, kind, stage_run),
         models=models,

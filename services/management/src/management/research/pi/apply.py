@@ -46,6 +46,7 @@ from management.research.orchestrator import (
 )
 from management.research.pi.authority import escalation_stops, run_mode
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
+from management.research.pi.report import store_report
 from management.research.pi.service import (
     AUTO_FAILURE_RERUNS,
     add_note,
@@ -691,6 +692,8 @@ async def handle_result(db, app_state, consultation_id: UUID, result: Consultati
             stage_key=stage_run.stage_key if stage_run else None,
         )
     if consultation.kind == "close":
+        if result.report is not None and stage_run is not None:
+            await store_report(db, app_state, run, stage_run, result.report)
         consultation.status, consultation.resolved_at = "applied", datetime.now(UTC)
         return True
     auto = run_mode(run) == "auto"
