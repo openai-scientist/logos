@@ -5,6 +5,7 @@ from uuid import UUID
 
 from logos_contract import (
     CONTRACT_VERSION,
+    EVIDENCE_RECORDS,
     FAILURE_ENGINE_RUN_LOST,
     PLATFORM_DATASET,
     REVISION_RESPONSE,
@@ -461,6 +462,7 @@ async def start_stage(
         stage_run_id=str(row.id),
         stage_key=row.stage_key,
         iteration=run.iteration,
+        round=run.round,
         interaction_mode=engine_mode(run) if pi else run.interaction_mode,
         models=models,
         integrations=integrations,
@@ -1380,6 +1382,25 @@ async def send_back(
         raise APIError(422, "LOOP_BACK_NOT_DECLARED", "Stage cannot loop back to that stage")
     if run.iteration >= (await load_platform_settings(db)).max_iterations:
         raise APIError(409, "MAX_ITERATIONS_REACHED", "The run reached its maximum iterations")
+    # A send-back out of a stage that published evidence records starts a new evidence round.
+    # A refine of that stage itself does not.
+    starts_round = target_stage_key != stage_run.stage_key and bool(
+        await db.scalar(
+            select(RunArtifact.id)
+            .where(
+                RunArtifact.stage_run_id == stage_run.id,
+                RunArtifact.schema_id == EVIDENCE_RECORDS,
+            )
+            .limit(1)
+        )
+    )
+    if starts_round and run.round >= (await load_platform_settings(db)).max_rounds:
+        raise APIError(
+            409,
+            "MAX_ROUNDS_REACHED",
+            "The run has used all its evidence rounds. Accept the stage, or raise max_rounds "
+            "in the platform settings.",
+        )
     reopen = run.status in {"completed", "failed", "stopped"}
     if reopen:
         await _require_no_other_active_run(db, run)
@@ -1478,6 +1499,8 @@ async def send_back(
         }
     )
     run.iteration += 1
+    if starts_round:
+        run.round += 1
     if reopen:
         run.status, run.finished_at, run.failure_message = "running", None, None
     _decision_event(

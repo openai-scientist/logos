@@ -102,6 +102,8 @@ class ResearchRun(Base):
     current_stage_key: Mapped[str | None] = mapped_column(String(100))
     interaction_mode: Mapped[str | None] = mapped_column(String(20))
     iteration: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # Evidence rounds used: a send-back from a stage that published `evidence.records/v1` adds one.
+    round: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     # Whether the AI PI's charter (stored in `research_case`) still awaits a decision.
     charter_status: Mapped[str] = mapped_column(
         String(10), nullable=False, default="none", server_default="none"

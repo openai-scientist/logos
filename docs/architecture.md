@@ -102,7 +102,9 @@ Share code only when two live copies exist: align their behaviour first, then mo
 2. **The pipeline.** A case with a dataset runs `dataset_first`: `dataset` → `hypothesis` →
    `experiment_design` (the plan is a statistical analysis plan). A case without one runs
    `default`: `hypothesis` → `experiment_design`. Pipelines are routing, not different inputs;
-   they are the `PIPELINES` setting (`management.core.config`).
+   they are the `PIPELINES` setting (`management.core.config`). In `dataset_first`,
+   `experiment_design` may loop back to `hypothesis`, and `execution` to `hypothesis` or
+   `experiment_design`.
 3. **A stage run.** The Platform starts the engine with the case, the input artifacts of the
    earlier stages (the schemas in the engine's `input_schemas`), the models (`stage` and
    `review`, with keys), integration keys, settings and the tokens the run has left.
@@ -570,6 +572,13 @@ code per engine: a new stage is configuration. The research flow lives in
 `management/research/`: `orchestrator.py` (stage transitions), `stage_runs.py`, `healing.py`
 (infra failures are healed so a run reaches its last stage), `pi/` (consultations and applying
 decisions), `engines/` (the engine client and callbacks).
+
+**Evidence rounds.** A send-back out of a stage that published `evidence.records/v1` to another
+stage starts a new round (`ResearchRun.round`, sent to engines as `RunCreateRequest.round`). The
+Platform keys on the schema, never on an engine name. At `max_rounds` (a platform setting,
+default 3) the PI is offered no loop-back target from such a stage, and a researcher send-back
+answers `409 MAX_ROUNDS_REACHED`. A send-back to the same stage, and a rerun, keep the round;
+`iteration` counts every send-back as before.
 
 ## Oversight: the AI PI
 

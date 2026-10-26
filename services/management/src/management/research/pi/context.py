@@ -2,6 +2,7 @@
 
 from logos_contract import (
     CONTRACT_VERSION,
+    EVIDENCE_RECORDS,
     PIPELINE_RECOMMENDATION,
     REVIEW_FINDINGS,
     AllowedAction,
@@ -55,7 +56,15 @@ def artifact_url(app_state, artifact_id) -> str:
 
 
 def allowed_actions(
-    app_state, run, kind, stage_run, *, max_iterations, same_stage_send_backs=0
+    app_state,
+    run,
+    kind,
+    stage_run,
+    *,
+    max_iterations,
+    same_stage_send_backs=0,
+    max_rounds=None,
+    has_records=False,
 ) -> list[AllowedAction]:
     if kind == "charter":
         return [AllowedAction(action="charter")]
@@ -74,12 +83,27 @@ def allowed_actions(
     offered = stage_run.config_snapshot.get("selection")
     actions = [AllowedAction(action="accept", selection_key=offered["key"] if offered else None)]
     if run.iteration < max_iterations:
-        targets = list(config.loop_back_to)
+        # A stage with evidence records, at the last round, offers no loop-back to another stage.
+        out_of_rounds = has_records and max_rounds is not None and run.round >= max_rounds
+        targets = [] if out_of_rounds else list(config.loop_back_to)
         if same_stage_send_backs < MAX_PI_SAME_STAGE_SEND_BACKS:
             targets.append(stage_run.stage_key)
         if targets:
             actions.append(AllowedAction(action="send_back", targets=targets))
     return actions
+
+
+async def _has_records(db, stage_run) -> bool:
+    return bool(
+        await db.scalar(
+            select(RunArtifact.id)
+            .where(
+                RunArtifact.stage_run_id == stage_run.id,
+                RunArtifact.schema_id == EVIDENCE_RECORDS,
+            )
+            .limit(1)
+        )
+    )
 
 
 async def pipeline_view(db, app_state, run) -> list[PipelineStageView]:
@@ -266,6 +290,8 @@ async def build_request(
             same_stage_send_backs=await same_stage_send_backs(db, run, stage_run)
             if kind == "stage_outcome" and stage_run
             else 0,
+            max_rounds=platform.max_rounds,
+            has_records=await _has_records(db, stage_run) if stage_run else False,
         ),
         artifacts=await artifact_catalogue(db, app_state, run, stage_run),
         notebook=await notebook_entries(db, run),
