@@ -2378,6 +2378,7 @@ source = { editable = "stages/experiment-design" }
 dependencies = [
     { name = "httpx" },
     { name = "logos-contract" },
+    { name = "logos-discovery" },
     { name = "logos-engine", extra = ["typesafe"] },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -2396,6 +2397,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "logos-contract", editable = "packages/contract" },
+    { name = "logos-discovery", editable = "packages/discovery" },
     { name = "logos-engine", extras = ["typesafe"], editable = "packages/engine" },
     { name = "pydantic", specifier = ">=2.6" },
     { name = "pyyaml", specifier = ">=6" },

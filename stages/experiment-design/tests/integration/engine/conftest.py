@@ -92,6 +92,8 @@ async def make(tmp_path, monkeypatch):
 
     async def build(tweak=None, *, max_refinements=2, factory=None, **kwargs) -> EngineHarness:
         factory = factory or (Factory(tweak) if tweak else Factory())
+        # The data suggestions search public repositories; only their own test turns them on.
+        kwargs.setdefault("settings", {"suggest": False})
         spec = build_spec(tmp_path / "runs", max_refinements=max_refinements)
         harness = EngineHarness(spec, tmp_path / "runs", client_factory=factory, **kwargs)
         harness.factory_roles = factory.roles

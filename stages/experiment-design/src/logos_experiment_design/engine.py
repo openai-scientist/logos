@@ -1,6 +1,9 @@
-"""The experiment-design engine: six steps, their loops and gates, and the artifacts they make.
+"""The experiment-design engine: seven steps, their loops and gates, and the artifacts they make.
 
-    understand -> ground -> design -> critique -> verify -> lock
+    understand -> ground -> design -> critique -> verify -> lock -> suggest
+
+``suggest`` runs after the plan is locked and only for a run with a data card: it suggests public
+datasets beside the plan and never changes it.
 
 Read this file to know what the engine does; the science of each step is in ``steps/``.
 """
@@ -23,7 +26,12 @@ from logos_contract import (
     Phase,
     ResearchProfile,
 )
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, HYPOTHESIS_EVIDENCE
+from logos_contract.artifacts import (
+    DATASET_BRIEF,
+    DATASET_DATA_CARD,
+    EXPERIMENT_DESIGN_DATA_SUGGESTIONS,
+    HYPOTHESIS_EVIDENCE,
+)
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -40,7 +48,15 @@ from logos_experiment_design.publication.findings import (
     PLAN_DRAFT,
 )
 from logos_experiment_design.publication.plan import open_findings_summary
-from logos_experiment_design.steps import critique, design, ground, lock, understand, verify
+from logos_experiment_design.steps import (
+    critique,
+    design,
+    ground,
+    lock,
+    suggest,
+    understand,
+    verify,
+)
 from logos_experiment_design.steps.common import record_reply, refine_reserve
 from logos_experiment_design.vocabulary import (
     ACTIVITY_TYPES,
@@ -54,6 +70,7 @@ ENGINE_KEY = "experiment_design"
 PLAN = "exp_plan.md"
 RESOURCES = "resources.json"
 INDEX = "experiment_index.json"
+DATA_SUGGESTIONS_MARKDOWN = "experiment_design.data_suggestions_markdown/v1"
 REVIEW_MODES = frozenset({InteractionMode.light})
 
 
@@ -163,6 +180,7 @@ def build_spec(
             Step("critique", "Critique & Refine", Phase.reviewing, partial(critique.run, spaces)),
             Step("verify", "Verify", Phase.reviewing, partial(verify.run, spaces)),
             Step("lock", "Lock", Phase.reviewing, partial(lock.run, spaces)),
+            Step("suggest", "Suggest data", Phase.reviewing, partial(suggest.run, spaces)),
         ],
         edges={
             "ground": ["ground"],
@@ -203,6 +221,8 @@ def build_spec(
             PLAN_DRAFT: EXPERIMENT_DESIGN_EXP_PLAN,
             RESOURCES: EXPERIMENT_DESIGN_RESOURCES,
             INDEX: EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
+            suggest.DATA_SUGGESTIONS: EXPERIMENT_DESIGN_DATA_SUGGESTIONS,
+            suggest.DATA_SUGGESTIONS_MD: DATA_SUGGESTIONS_MARKDOWN,
             REVIEW_FINDINGS_FILE: REVIEW_FINDINGS,
             REVISION_DIFF_FILE: REVISION_DIFF,
             REVISION_RESPONSE_FILE: REVISION_RESPONSE,

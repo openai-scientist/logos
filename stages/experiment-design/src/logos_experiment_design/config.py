@@ -35,3 +35,10 @@ class ExperimentDesignSettings(BaseModel):
     # runner gets this many seconds.
     dry_run: bool = True
     dry_run_timeout_seconds: int = Field(default=600, gt=0)
+    # A run with a data card ends with suggestions of public datasets (replication, a missing
+    # construct, a larger sample); they never change the plan.
+    suggest: bool = True
+    suggest_per_source: int = Field(default=5, ge=1)  # hits asked of each repository
+    suggest_max_shown: int = Field(default=5, ge=1)  # candidates kept in the search
+    # largest public file a suggestion may offer
+    suggest_max_bytes: int = Field(default=200_000_000, ge=1)

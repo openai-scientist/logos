@@ -9,6 +9,7 @@ dependencies = [
     "pyyaml>=6",
     "scipy>=1.18.1",
     "logos-contract",
+    "logos-discovery",
     "logos-engine[typesafe]",
 ]
 
@@ -56,4 +57,5 @@ xfail_strict = true
 
 [tool.uv.sources]
 logos-contract = { workspace = true }
+logos-discovery = { workspace = true }
 logos-engine = { workspace = true }
