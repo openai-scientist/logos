@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
+from logos_contract.artifacts.discovery import NextRunDirection
 from logos_contract.base import HYPOTHESIS_HYPOTHESES, ContractModel
 
 HYPOTHESIS_EVIDENCE = "hypothesis.evidence/v1"
@@ -99,6 +100,8 @@ class Hypothesis(_Open):
 
 class HypothesesArtifact(_Open):
     hypotheses: list[Hypothesis] = Field(min_length=1)
+    # directions that need a public dataset outside the run, for a later run
+    next_run_directions: list[NextRunDirection] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _ids_are_unique(self) -> "HypothesesArtifact":
