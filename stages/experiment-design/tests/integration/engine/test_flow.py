@@ -28,7 +28,7 @@ FINDING = {
     "issue": "Describe the control arm",
     "author": "researcher",
 }
-STEPS = ["understand", "ground", "design", "critique", "verify", "lock"]
+STEPS = ["understand", "ground", "design", "critique", "verify", "lock", "suggest"]
 
 
 async def _published(h, run_id):
@@ -69,7 +69,7 @@ def _final_check_always_has_a_major(role, body):
     return body
 
 
-def test_spec_declares_the_six_steps_their_loops_and_gates(tmp_path):
+def test_spec_declares_the_seven_steps_their_loops_and_gates(tmp_path):
     spec = build_spec(tmp_path)
     assert [s.key for s in spec.steps] == STEPS
     assert dict(spec.edges) == {

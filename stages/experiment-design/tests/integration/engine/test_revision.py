@@ -85,7 +85,7 @@ async def test_a_revision_reopens_the_locked_plan_and_answers_each_researcher_fi
     second = await _revise(h, first, ref)
     await h.wait_delivered(second)
     events = await h.events(second)
-    assert _steps(events) == ["critique", "verify", "lock"]
+    assert _steps(events) == ["critique", "verify", "lock", "suggest"]
     revising = [e for e in events if e["type"] == "experiment_design.run_revising"]
     assert revising[0]["payload"]["steps"] == ["understand", "ground", "design"]
     ws = workspace(h, second)
