@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 import ipaddress
+import urllib.request
 from datetime import UTC, datetime
 from tempfile import SpooledTemporaryFile
 from typing import IO
@@ -95,6 +96,27 @@ def _hop_guard(source: str):
     return check
 
 
+async def _peer_guard(response: httpx.Response) -> None:
+    """Runs on every response, redirects included, before any body byte is read. The connection
+    may have resolved the name again after `_hop_guard`, so the address actually connected to must
+    be a public one. The real network stream always reports it; a transport without a network
+    stream (a test double) reports none, and then the pre-request check is the only guard.
+    Behind an https proxy the peer is the proxy, not the host: the check is skipped and the
+    pre-request check (which still runs on every hop) is the only guard."""
+    if urllib.request.getproxies().get("https"):
+        return
+    stream = response.extensions.get("network_stream")
+    peer = stream.get_extra_info("server_addr") if stream is not None else None
+    if not peer:
+        return
+    try:
+        is_public = ipaddress.ip_address(peer[0]).is_global
+    except (ValueError, TypeError, IndexError):
+        is_public = False
+    if not is_public:
+        raise _not_allowed(f"The host {response.request.url.host!r} is not a public address.")
+
+
 def _download_failed(detail: str) -> APIError:
     return APIError(
         502,
@@ -124,7 +146,7 @@ async def _download(
                 follow_redirects=True,
                 max_redirects=MAX_REDIRECTS,
                 timeout=DOWNLOAD_TIMEOUT_SECONDS,
-                event_hooks={"request": [_hop_guard(source)]},
+                event_hooks={"request": [_hop_guard(source)], "response": [_peer_guard]},
             ) as client,
             client.stream("GET", file_url) as response,
         ):
