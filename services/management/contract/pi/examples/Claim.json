@@ -1,0 +1,14 @@
+{
+  "claim_id": "C1",
+  "grade": "B",
+  "kind": "empirical",
+  "sources": [
+    {
+      "id": "e1/E1",
+      "kind": "result",
+      "quote": null
+    }
+  ],
+  "status": "sourced",
+  "text": "Misleading passages raise the error rate"
+}
