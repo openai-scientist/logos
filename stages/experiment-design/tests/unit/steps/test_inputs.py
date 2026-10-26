@@ -45,13 +45,20 @@ def test_unknown_selection_and_malformed_document_are_validation_errors(tmp_path
     with pytest.raises(StepError) as unknown:
         write_hypotheses(ctx, tmp_path / "out")
     assert unknown.value.code == "VALIDATION_ERROR"
-    for body in ({"hypotheses": []}, {"hypotheses": [{"id": "H1"}]}, "not json"):
+    for body in ({"hypotheses": [{"id": "H1"}]}, "not json"):
         ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, body)])
         with pytest.raises(StepError) as bad:
             write_hypotheses(ctx, tmp_path / "out")
         assert bad.value.code == "VALIDATION_ERROR"
     with pytest.raises(StepError):
         write_hypotheses(make_ctx(tmp_path, []), tmp_path / "out")
+
+
+def test_an_empty_hypothesis_set_is_refused_with_its_own_code(tmp_path):
+    ctx = make_ctx(tmp_path, [(HYPOTHESIS_HYPOTHESES, {"hypotheses": []})])
+    with pytest.raises(StepError) as empty:
+        write_hypotheses(ctx, tmp_path / "out")
+    assert empty.value.code == "NO_HYPOTHESIS" and "gaps" in str(empty.value)
 
 
 def test_an_invalid_evidence_document_is_skipped_not_fatal(tmp_path):

@@ -10,7 +10,6 @@ from logos_contract.handoff import (
     LiteratureBase,
     content_hash,
 )
-from logos_engine import StepError
 from logos_engine.harness import Actor, Workspace
 
 from logos_hypothesis.evidence.evidence_map import build_map
@@ -224,10 +223,9 @@ def test_every_proposed_hypothesis_is_published_before_a_selection():
     ]
 
 
-def test_a_run_without_hypotheses_fails_instead_of_publishing_an_empty_set():
-    with pytest.raises(StepError) as caught:
-        build_hypotheses(workspace())
-    assert caught.value.code == "NO_HYPOTHESIS"
+def test_a_run_without_hypotheses_publishes_an_empty_valid_set():
+    artifact = build_hypotheses(workspace())
+    assert HypothesesArtifact.model_validate(artifact.model_dump(mode="json")).hypotheses == []
 
 
 def test_a_run_without_a_dataset_publishes_no_variables():

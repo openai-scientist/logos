@@ -118,7 +118,8 @@ class Hypothesis(_Open):
 
 
 class HypothesesArtifact(_Open):
-    hypotheses: list[Hypothesis] = Field(min_length=1)
+    #: Empty when the stage ended without a hypothesis; the artifact's gaps then say why.
+    hypotheses: list[Hypothesis]
     # directions that need a public dataset outside the run, for a later run
     next_run_directions: list[NextRunDirection] = Field(default_factory=list)
 

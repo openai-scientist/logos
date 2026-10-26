@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from logos_experiment_design.data_card import brief_text
 
 VALIDATION_ERROR = "VALIDATION_ERROR"
+NO_HYPOTHESIS = "NO_HYPOTHESIS"
 _SKIPPED_FIELDS = {"id", "statement", "quantities"}
 _LOGGER = logging.getLogger(__name__)
 _TRIM = 300
@@ -249,6 +250,12 @@ def _selected(ctx: RunContext) -> tuple[list[Hypothesis], str]:
         document = HypothesesArtifact.model_validate_json(item.path.read_bytes())
     except (OSError, ValidationError) as exc:
         raise StepError(VALIDATION_ERROR, f"malformed {HYPOTHESIS_HYPOTHESES} input") from exc
+    if not document.hypotheses:
+        raise StepError(
+            NO_HYPOTHESIS,
+            "the hypothesis stage published no hypothesis; read its gaps, then run it again "
+            "with a wider question or search",
+        )
     ids = [h.id for h in document.hypotheses]
     decisions = ctx.request.inputs.decisions
     chosen = (decisions.selection.get(SELECTION_HYPOTHESIS_IDS) if decisions else None) or ids

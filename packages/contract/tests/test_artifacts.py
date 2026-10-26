@@ -50,13 +50,14 @@ def test_minimal_payloads_validate():
         is None
     )
     assert EvidenceArtifact.model_validate({"cards": []}).cards == []
+    # A stage that ended without a hypothesis publishes an empty set with its gaps.
+    assert HypothesesArtifact.model_validate({"hypotheses": []}).hypotheses == []
 
 
 @pytest.mark.parametrize(
     "model, body",
     [
         (HypothesesArtifact, {}),
-        (HypothesesArtifact, {"hypotheses": []}),
         (HypothesesArtifact, {"hypotheses": [{"statement": "s"}]}),
         (HypothesesArtifact, {"hypotheses": [{"id": "H1"}]}),
         (HypothesesArtifact, {"hypotheses": [{"id": "H1", "statement": "s"}]}),

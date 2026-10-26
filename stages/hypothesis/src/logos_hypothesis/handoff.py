@@ -25,7 +25,6 @@ from logos_contract.handoff import (
     Origin,
     content_hash,
 )
-from logos_engine import StepError
 from logos_engine.harness import Workspace
 
 from logos_hypothesis.evidence.models import Card, Protocol, Record
@@ -35,7 +34,6 @@ from logos_hypothesis.hypotheses import check_selected_set
 LITERATURE_BASE_ID = "literature-base"
 HYPOTHESIS_SET_ID = "hypothesis-set"
 RESEARCHER_REASON = "proposed by the researcher"
-NO_HYPOTHESIS = "NO_HYPOTHESIS"
 _QUOTED = ("population", "setting", "design", "sample_size")
 
 
@@ -108,17 +106,11 @@ def _hypothesis(h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
 
 
 def build_hypotheses(ws: Workspace) -> HypothesesArtifact:
-    """The primary artifact; a run without any hypothesis has nothing valid to publish, so it
-    fails with the contract status instead of publishing an empty set."""
+    """The primary artifact. A review that ends without a hypothesis still publishes it, empty,
+    so the review it did (literature base, evidence) is kept; the open contract items are the
+    run's gaps."""
     protocol = _protocol(ws)
-    mapped = [_hypothesis(h, protocol) for h in _selected(ws)]
-    if not mapped:
-        raise StepError(
-            NO_HYPOTHESIS,
-            "the review ended without a hypothesis that meets the contract; the stage needs at "
-            "least one to publish. Widen the question or the search and run the stage again.",
-        )
-    return HypothesesArtifact(hypotheses=mapped)
+    return HypothesesArtifact(hypotheses=[_hypothesis(h, protocol) for h in _selected(ws)])
 
 
 # -- evidence.json ----------------------------------------------------------------------------
