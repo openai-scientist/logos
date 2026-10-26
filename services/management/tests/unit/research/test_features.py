@@ -1,8 +1,11 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 
 from management.core.config import Settings
+from management.core.errors import APIError
+from management.research import features
 from management.research.features import config_features
 
 KEY = "k" * 40
@@ -39,6 +42,7 @@ def test_a_fully_configured_settings_object_has_every_config_feature_on():
     [
         ({"pi_service": None}, "ai_pi", "PI_SERVICE"),
         ({"runner_service_key": None}, "analysis_runner", "RUNNER_SERVICE_KEY"),
+        ({"runner_service_key": ""}, "analysis_runner", "RUNNER_SERVICE_KEY"),
         ({"connection_secret_key": None}, "data_connections", "CONNECTION_SECRET_KEY"),
         ({"engines": {}, "pipelines": {}}, "research_engines", "ENGINES and PIPELINES"),
     ],
@@ -64,3 +68,28 @@ def test_config_features_reads_only_the_settings_object():
         engines={}, pi_service=None, runner_service_key=None, connection_secret_key=None
     )
     assert [f.state for f in config_features(bare)] == ["off"] * 4
+
+
+async def test_an_engine_on_another_contract_version_is_named_as_such(monkeypatch):
+    async def mismatch(app_state, key):
+        raise APIError(
+            409, "ENGINE_CONTRACT_MISMATCH", "Engine contract major version does not match"
+        )
+
+    monkeypatch.setattr(features, "engine_capabilities", mismatch)
+    report = await features.system_features(SimpleNamespace(settings=settings()))
+    engines = report.features[0]
+    assert (engines.key, engines.state) == ("research_engines", "degraded")
+    assert "another contract version" in engines.reason
+    assert "same release" in engines.fix
+
+
+async def test_a_slow_engine_is_reported_unreachable_without_waiting_for_it(monkeypatch):
+    async def slow(app_state, key):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(features, "engine_capabilities", slow)
+    monkeypatch.setattr(features, "PROBE_SECONDS", 0.01)
+    report = await features.system_features(SimpleNamespace(settings=settings()))
+    assert report.features[0].state == "degraded"
+    assert "could not be reached" in report.features[0].reason

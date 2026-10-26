@@ -137,6 +137,8 @@ async def artifact_catalogue(db, app_state, run, stage_run, kind=None) -> list[C
     )
     catalogue = []
     for artifact, stage in rows:
+        if artifact.schema_id is None:
+            continue  # a file the Platform rendered for people (the report's Markdown)
         if (
             kind != "close"
             and stage.id != current_id

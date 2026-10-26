@@ -227,7 +227,11 @@ async def deliberate(
     if req.kind == "close":
         try:
             report = await build_report(
-                req.platform_run_id, draft.decision.note or "", draft.claims, session.ws
+                req.platform_run_id,
+                draft.decision.note or "",
+                draft.claims,
+                session.ws,
+                req.situation.stage_key,
             )
         except ArtifactError as exc:
             raise DeliberationError(

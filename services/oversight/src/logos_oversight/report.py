@@ -3,13 +3,16 @@
 from logos_contract import AttemptCount, Claim, PIReport, ReportRecord
 from pydantic import ValidationError
 
+from logos_oversight.guards import latest_records
 from logos_oversight.workspace import Workspace
 
 #: Worst last: the weakest grade of a claim's records is the one furthest along.
 GRADES = "ABCD"
 
 
-async def build_report(platform_run_id: str, text: str, claims: list[Claim], ws: Workspace):
+async def build_report(
+    platform_run_id: str, text: str, claims: list[Claim], ws: Workspace, stage_key: str | None
+):
     """Fill grade and status of each claim, and the evidence table and counts of the latest
     records, from the stored records. Nothing here comes from model text but the claims' words."""
     docs = await ws.all_evidence_records()
@@ -20,7 +23,7 @@ async def build_report(platform_run_id: str, text: str, claims: list[Claim], ws:
         if isinstance(r, dict) and r.get("record_id")
     }
     filled = [_fill(claim, stored) for claim in claims]
-    latest = docs[-1] if docs else {}
+    latest = await latest_records(ws, stage_key)
     records = _rows(latest.get("records"))
     attempts = [a for a in latest.get("attempts") or [] if isinstance(a, dict)]
     return PIReport(
@@ -43,7 +46,10 @@ def _fill(claim: Claim, stored: dict[str, dict]) -> Claim:
     return claim.model_copy(
         update={
             "grade": max(grades, key=GRADES.index) if grades else None,
-            "status": "sourced" if claim.sources else "unsourced",
+            # An assumption names what the claim rests on; it does not source it.
+            "status": "sourced"
+            if any(s.kind in ("result", "ref") for s in claim.sources)
+            else "unsourced",
         }
     )
 

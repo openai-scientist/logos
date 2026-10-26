@@ -18,6 +18,7 @@ from logos_contract import (
     PIDecision,
 )
 from logos_contract.case import ITEM_MAX, MAX_OPEN_QUESTIONS
+from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import ValidationError
 
 from logos_oversight.request_rules import allowed_for
@@ -197,7 +198,7 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
     claims: list[Claim] = []
     if req.kind == "close":
         _check_close(req, data["note"] or "")
-        claims = await _check_claims(decision_raw.get("claims"), ws)
+        claims = await _check_claims(decision_raw.get("claims"), ws, req.situation.stage_key)
 
     return Draft(
         decision=decision,
@@ -409,12 +410,16 @@ def _check_close(req: ConsultationRequest, note: str) -> None:
         )
 
 
-def _squash(text: str) -> str:
-    """Whitespace collapsed and lower-cased, so a quote matches across line breaks and case."""
-    return " ".join(text.lower().split())
+async def latest_records(ws: Workspace, stage_key: str | None) -> dict:
+    """The records of the closing stage's latest attempt; empty when it has none or they cannot
+    be read."""
+    try:
+        return await ws.evidence_records(stage_key) or {}
+    except ArtifactError:
+        return {}
 
 
-async def _check_claims(raw: Any, ws: Workspace) -> list[Claim]:
+async def _check_claims(raw: Any, ws: Workspace, stage_key: str | None) -> list[Claim]:
     """Claims guard: every source of a claim names a stored record or card, a quote is the
     abstract's own words, and every primary result of the latest records is claimed.
     Grade and status are set by code later, so the model's values are ignored."""
@@ -448,14 +453,20 @@ async def _check_claims(raw: Any, ws: Workspace) -> list[Claim]:
         if claim.claim_id in {c.claim_id for c in claims}:
             raise GuardError(f"claim ids must be unique; {claim.claim_id} is used twice")
         for source in claim.sources:
+            if source.quote is not None and source.kind != "ref":
+                raise GuardError(f"claim {claim.claim_id}: only a ref source carries a quote")
             if source.kind == "result" and source.id not in known:
                 raise GuardError(f"claim {claim.claim_id} cites an unknown record {source.id}")
             if source.kind == "ref":
                 card = cards.get(source.id)
                 if card is None:
                     raise GuardError(f"claim {claim.claim_id} cites an unknown card {source.id}")
-                quote = _squash(source.quote or "")
-                if not quote or quote not in _squash(str(card.get("abstract") or "")):
+                quote = normalise_quote(source.quote or "")
+                if len(quote.split()) < MIN_QUOTE_WORDS:
+                    raise GuardError(
+                        f"claim {claim.claim_id}: a quote needs at least {MIN_QUOTE_WORDS} words"
+                    )
+                if quote not in normalise_quote(str(card.get("abstract") or "")):
                     raise GuardError(
                         f"claim {claim.claim_id}: the quote is not in the abstract of {source.id}"
                     )
@@ -468,7 +479,7 @@ async def _check_claims(raw: Any, ws: Workspace) -> list[Claim]:
     cited = {s.id for c in claims for s in c.sources if s.kind == "result"}
     primary = [
         str(r["record_id"])
-        for r in (docs[-1].get("records") or [] if docs else [])
+        for r in (await latest_records(ws, stage_key)).get("records") or []
         if isinstance(r, dict) and r.get("role") == "primary" and r.get("record_id")
     ]
     if missing := [i for i in primary if i not in cited]:

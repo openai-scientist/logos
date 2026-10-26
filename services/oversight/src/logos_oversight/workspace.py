@@ -148,21 +148,19 @@ class Workspace:
         return doc if isinstance(doc, dict) else None
 
     async def all_evidence_records(self) -> list[dict]:
-        """Every `evidence.records` artifact of the catalogue, oldest first: ordered by the
-        highest evidence round it holds, then by version. The last one is the latest."""
+        """Every readable `evidence.records` artifact of the catalogue, in catalogue order. An
+        unreadable one is skipped: a record it holds is then unknown, never a failed close."""
         found = []
         for r in self.refs.values():
             if not r.schema_id.startswith("evidence.records/"):
                 continue
-            doc = await self.json(r.artifact_id)
+            try:
+                doc = await self.json(r.artifact_id)
+            except ArtifactError:
+                continue
             if isinstance(doc, dict):
-                rounds = [
-                    x.get("round") if isinstance(x.get("round"), int) else 1
-                    for x in doc.get("records") or []
-                    if isinstance(x, dict)
-                ]
-                found.append(((max(rounds, default=1), r.version), doc))
-        return [doc for _, doc in sorted(found, key=lambda f: f[0])]
+                found.append(doc)
+        return found
 
     async def cards(self) -> dict[str, dict]:
         """Every evidence card of the catalogue, by card_id. A card is found by structure: an

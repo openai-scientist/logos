@@ -71,7 +71,9 @@ def _close(*docs, cards=False):
         content = blob(CARDS)
         artifacts.append(ref("h1", content, schema="hypothesis.evidence/v1", role="other"))
         blobs["h1"] = content
-    return request(kind="close", allowed=[{"action": "report"}], artifacts=artifacts), blobs
+    req = request(kind="close", allowed=[{"action": "report"}], artifacts=artifacts)
+    situation = req.situation.model_copy(update={"stage_key": "execution"})
+    return req.model_copy(update={"situation": situation}), blobs
 
 
 def _report(claims, note="The run is closed."):
@@ -181,7 +183,9 @@ async def test_an_empirical_claim_without_a_result_is_refused():
 async def test_a_literature_claim_without_a_ref_is_refused():
     req, blobs = _close(cards=True)
     bare = {"claim_id": "L1", "text": "Prior work agrees.", "kind": "literature", "sources": []}
-    _, seen = await _refused(req, blobs, _report([bare]), _report([_literature("small models")]))
+    _, seen = await _refused(
+        req, blobs, _report([bare]), _report([_literature("error of small models")])
+    )
     assert "literature claim L1 must cite a ref:<card_id>" in seen
 
 
@@ -228,12 +232,60 @@ async def test_the_counts_come_from_the_latest_records():
     assert [r.record_id for r in report.records] == ["e1/X1", "e1/X2", "e1/X3"]
 
 
+async def test_a_quote_shorter_than_four_words_is_refused():
+    req, blobs = _close(cards=True)
+    _, seen = await _refused(
+        req,
+        blobs,
+        _report([_literature("small models")]),
+        _report([_literature("error of small models")]),
+    )
+    assert "a quote needs at least 4 words" in seen
+
+
+async def test_a_quote_with_curly_marks_and_dashes_matches_the_plain_abstract():
+    req, blobs = _close(cards=True)
+    curly = "“Misleading passages raise the error”"
+    result, _ = await _run(req, [call("decide", **_report([_literature(curly)]))], blobs)
+    assert result.report.claims[0].status == "sourced"
+
+
+async def test_a_quote_on_a_result_source_is_refused():
+    req, blobs = _close(_doc("e1", [_row("e1/X1")]))
+    quoted = _result("C1", "e1/X1")
+    quoted["sources"][0]["quote"] = "invented words in the report"
+    _, seen = await _refused(req, blobs, _report([quoted]), _report([_result("C1", "e1/X1")]))
+    assert "claim C1: only a ref source carries a quote" in seen
+
+
+async def test_an_assumption_source_does_not_make_a_claim_sourced():
+    req, blobs = _close()
+    claim = {
+        "claim_id": "I1",
+        "text": "The sample is representative.",
+        "kind": "interpretation",
+        "sources": [{"kind": "assumption", "id": "A1"}],
+    }
+    result, _ = await _run(req, [call("decide", **_report([claim]))], blobs)
+    assert result.report.claims[0].status == "unsourced"
+
+
+async def test_an_unreadable_records_artifact_does_not_fail_the_close():
+    req, blobs = _close(_doc("e1", [_row("e1/X1")]))
+    del blobs["e1"]  # the Platform no longer serves it
+    claim = {"claim_id": "I1", "text": "Nothing could be read.", "kind": "interpretation"}
+    result, _ = await _run(req, [call("decide", **_report([claim]))], blobs)
+    assert result.report.records == [] and result.report.claims[0].status == "unsourced"
+
+
 def test_the_close_prompt_states_every_claims_rule():
     text = " ".join(prompt("close").split())
     for rule in (
         "must exist in an `evidence.records` artifact",
         "a record of an earlier round is allowed",
-        "the quote must be the card's abstract's own words (case and spacing do not matter)",
+        "The quote must be at least 4 words of that abstract, word for word",
+        "Only a `ref` source carries a `quote`",
+        "it does not make the claim sourced",
         "A quote that is not in the abstract is rejected",
         "An `empirical` claim must cite at least one `result`",
         "A `literature` claim must cite at least one `ref`",
