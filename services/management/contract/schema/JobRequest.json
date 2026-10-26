@@ -68,6 +68,30 @@
       "title": "AnalysisFamily",
       "type": "string"
     },
+    "Bundle": {
+      "description": "The code a coding agent wrote for one experiment, with the digest that seals it.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "experiment_id": {
+          "title": "Experiment Id",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "experiment_id",
+        "code",
+        "sha256"
+      ],
+      "title": "Bundle",
+      "type": "object"
+    },
     "DataCard": {
       "additionalProperties": true,
       "properties": {
@@ -571,6 +595,30 @@
           "title": "Hypothesis Ids",
           "type": "array"
         },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Method"
+        },
+        "metric": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric"
+        },
         "metrics": {
           "items": {
             "type": "string"
@@ -732,6 +780,30 @@
         }
       },
       "title": "JobLimits",
+      "type": "object"
+    },
+    "Plant": {
+      "description": "The effect a calibration trial plants in the synthetic copy: up, down or none.",
+      "properties": {
+        "direction": {
+          "enum": [
+            1,
+            -1,
+            0
+          ],
+          "title": "Direction",
+          "type": "integer"
+        },
+        "seed": {
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "direction",
+        "seed"
+      ],
+      "title": "Plant",
       "type": "object"
     },
     "ProfileAsk": {
@@ -1347,6 +1419,14 @@
   "$id": "urn:research-contract:JobRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "bundles": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Bundle"
+      },
+      "title": "Bundles",
+      "type": "array"
+    },
     "card": {
       "anyOf": [
         {
@@ -1394,7 +1474,8 @@
         "execute",
         "dry_run",
         "profile",
-        "count"
+        "count",
+        "agent_trial"
       ],
       "title": "Kind",
       "type": "string"
@@ -1406,6 +1487,17 @@
         "min_residual_df": 10,
         "negative_control_k": 20
       }
+    },
+    "plant": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Plant"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "profile": {
       "anyOf": [

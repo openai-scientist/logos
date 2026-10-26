@@ -102,7 +102,11 @@
             "unsupported",
             "error",
             "design_unsupported",
-            "design_invalid"
+            "design_invalid",
+            "undeclared_column",
+            "sandbox_unavailable",
+            "calibration_failed",
+            "bundle_mismatch"
           ],
           "type": "string"
         },

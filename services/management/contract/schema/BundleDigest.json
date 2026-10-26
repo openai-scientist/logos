@@ -1,0 +1,20 @@
+{
+  "$id": "urn:research-contract:BundleDigest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "experiment_id": {
+      "title": "Experiment Id",
+      "type": "string"
+    },
+    "sha256": {
+      "title": "Sha256",
+      "type": "string"
+    }
+  },
+  "required": [
+    "experiment_id",
+    "sha256"
+  ],
+  "title": "BundleDigest",
+  "type": "object"
+}

@@ -97,6 +97,9 @@ class IndexedExperiment(_Strict):
     missing_data: Literal["complete_case"] = "complete_case"
     transforms: list[Transform] = Field(default_factory=list)
     fallbacks: list[Fallback] = Field(default_factory=list, max_length=3)
+    # For a row no registry family fits: the analysis in words and what its estimate measures.
+    method: str | None = None
+    metric: str | None = None
 
 
 class ExperimentIndex(_Strict):

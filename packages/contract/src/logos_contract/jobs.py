@@ -3,6 +3,7 @@
 A job result holds aggregates only. No data row appears in a request or a result.
 """
 
+import hashlib
 from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, model_validator
@@ -19,7 +20,7 @@ from .artifacts.dataset import (
 from .artifacts.experiment_design import AnalysisFamily, ExperimentIndex
 from .base import ContractModel
 
-JobKind = Literal["execute", "dry_run", "profile", "count"]
+JobKind = Literal["execute", "dry_run", "profile", "count", "agent_trial"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 RowStatus = Literal["computed", "not_computed"]
 NotComputed = Literal[
@@ -35,6 +36,10 @@ NotComputed = Literal[
     "error",
     "design_unsupported",
     "design_invalid",
+    "undeclared_column",
+    "sandbox_unavailable",
+    "calibration_failed",
+    "bundle_mismatch",
 ]
 Diagnostic = Literal[
     "expected_cell_below_5", "separation", "not_converged", "vif_above_10", "heteroscedasticity"
@@ -42,6 +47,12 @@ Diagnostic = Literal[
 Variant = Literal["no_covariates", "winsorized", "rank_family"]
 
 __all__ = [
+    "Bundle",
+    "BundleDigest",
+    "BundleSeal",
+    "BundleSealed",
+    "Calibration",
+    "CalibrationCheck",
     "Diagnostic",
     "DiagnosticResult",
     "Disclosure",
@@ -55,6 +66,7 @@ __all__ = [
     "JobStatus",
     "NegativeControl",
     "NotComputed",
+    "Plant",
     "ProfileAsk",
     "ProfileOptions",
     "ProfileResult",
@@ -91,6 +103,27 @@ class ProfileAsk(ContractModel):
     variables: list[Variable] = []
 
 
+class Bundle(ContractModel):
+    """The code a coding agent wrote for one experiment, with the digest that seals it."""
+
+    experiment_id: str
+    code: str
+    sha256: str
+
+    @model_validator(mode="after")
+    def _digest_matches_code(self) -> "Bundle":
+        if self.sha256 != hashlib.sha256(self.code.encode("utf-8")).hexdigest():
+            raise ValueError("a bundle's sha256 is the sha256 of its code encoded as UTF-8")
+        return self
+
+
+class Plant(ContractModel):
+    """The effect a calibration trial plants in the synthetic copy: up, down or none."""
+
+    direction: Literal[1, -1, 0]
+    seed: int
+
+
 class JobRequest(ContractModel):
     kind: JobKind
     dataset_version_id: str
@@ -102,6 +135,8 @@ class JobRequest(ContractModel):
     seed: int = 0  # permutation seed, from the seal
     profile: ProfileAsk | None = None  # "profile"
     count: list[list[str]] | None = None  # "count": sets of variable names
+    bundles: list[Bundle] = []  # "agent_trial": the code to run on the synthetic copy
+    plant: Plant | None = None  # "agent_trial": the effect planted in the synthetic copy
     disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
     limits: JobLimits = JobLimits()
 
@@ -111,6 +146,12 @@ class JobRequest(ContractModel):
             raise ValueError("an execute or dry-run job carries its spec and card")
         if self.kind == "execute" and (self.seal_id is None or self.spec_sha256 is None):
             raise ValueError("an execute job names its seal and the sealed spec's sha256")
+        if self.kind == "agent_trial" and (
+            self.spec is None or self.card is None or not self.bundles
+        ):
+            raise ValueError("an agent-trial job carries its spec, card and at least one bundle")
+        if self.plant is not None and self.kind != "agent_trial":
+            raise ValueError("only an agent-trial job plants an effect")
         if self.kind == "profile" and self.profile is None:
             raise ValueError("a profile job carries its profile ask")
         if self.kind == "count" and (self.card is None or not self.count):
@@ -192,6 +233,7 @@ class RowResult(ContractModel):
     diagnostics: list[DiagnosticResult] = []
     variants: list[VariantResult] = []
     negative_control: NegativeControl | None = None
+    computed_by: Literal["registry", "sealed_agent_code"] = "registry"
 
 
 class JobResult(ContractModel):
@@ -212,3 +254,37 @@ class JobState(ContractModel):
     state: Literal["queued", "running", "finished"]
     result: JobResult | None = None
     waiting: Literal["runner_offline"] | None = None  # why a queued job does not start
+
+
+class CalibrationCheck(ContractModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    name: Literal["planted", "reversed", "null"]
+    passed: bool
+    estimate: float | None = None
+    p_value: float | None = None
+    detail: str | None = None
+
+
+class Calibration(ContractModel):
+    """Whether one bundle recovers a planted effect, its reverse and a null in synthetic data."""
+
+    experiment_id: str
+    passed: bool
+    checks: list[CalibrationCheck]
+
+
+class BundleDigest(ContractModel):
+    experiment_id: str
+    sha256: str
+
+
+class BundleSeal(ContractModel):
+    """The engine asks the Platform to seal bundles; the code itself never travels here."""
+
+    bundles: list[BundleDigest]
+    calibrations: list[Calibration]
+
+
+class BundleSealed(ContractModel):
+    bundle_seal_ids: list[str]

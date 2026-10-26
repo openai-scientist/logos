@@ -449,6 +449,15 @@
     },
     "RowResult": {
       "properties": {
+        "computed_by": {
+          "default": "registry",
+          "enum": [
+            "registry",
+            "sealed_agent_code"
+          ],
+          "title": "Computed By",
+          "type": "string"
+        },
         "diagnostics": {
           "default": [],
           "items": {
@@ -518,7 +527,11 @@
                 "unsupported",
                 "error",
                 "design_unsupported",
-                "design_invalid"
+                "design_invalid",
+                "undeclared_column",
+                "sandbox_unavailable",
+                "calibration_failed",
+                "bundle_mismatch"
               ],
               "type": "string"
             },
@@ -1014,7 +1027,11 @@
                 "unsupported",
                 "error",
                 "design_unsupported",
-                "design_invalid"
+                "design_invalid",
+                "undeclared_column",
+                "sandbox_unavailable",
+                "calibration_failed",
+                "bundle_mismatch"
               ],
               "type": "string"
             },

@@ -1,3 +1,4 @@
+import hashlib
 import math
 from datetime import UTC, datetime
 
@@ -7,6 +8,10 @@ from pydantic import ValidationError
 from logos_contract import (
     CONTRACT_VERSION,
     Attempt,
+    Bundle,
+    BundleSeal,
+    BundleSealed,
+    Calibration,
     CaseDataset,
     Estimate,
     EvidenceRecord,
@@ -21,6 +26,7 @@ from logos_contract import (
     LocalDatasetRegistration,
     NextStep,
     PauseReason,
+    Plant,
     ProfileResult,
     ResearchCase,
     RowResult,
@@ -30,6 +36,7 @@ from logos_contract import (
 from logos_contract.artifacts import SURVEY_FAMILIES, AnalysisFamily, DataCard, Split, SurveyDesign
 from logos_contract.base import EXECUTION_RESULTS, EXECUTION_RUN
 from logos_contract.paths import (
+    CALLBACK_BUNDLE_SEAL,
     CALLBACK_JOB,
     CALLBACK_JOBS,
     RUNNER_CLAIM,
@@ -333,8 +340,8 @@ def test_a_record_rejects_an_unknown_grade():
         EvidenceRecord(**_record(grade="E"))
 
 
-def test_the_contract_version_is_6_4_0():
-    assert CONTRACT_VERSION == "6.4.0"
+def test_the_contract_version_is_6_5_0():
+    assert CONTRACT_VERSION == "6.5.0"
 
 
 def test_a_record_defaults_to_round_one():
@@ -463,3 +470,69 @@ def test_a_run_may_pause_for_an_offline_runner():
 def test_a_card_discloses_only_for_a_local_file():
     assert DataCard.model_validate(CARD).disclosure is None
     assert DataCard.model_validate(CARD | dict(disclosure="strict")).disclosure == "strict"
+
+
+CODE = "print('hello')"
+BUNDLE = dict(experiment_id="E1", code=CODE, sha256=hashlib.sha256(CODE.encode()).hexdigest())
+TRIAL = REQUEST | dict(kind="agent_trial", bundles=[BUNDLE])
+
+
+def test_a_bundle_digest_must_match_its_code():
+    assert _roundtrip(Bundle, BUNDLE).code == CODE
+    with pytest.raises(ValidationError, match="sha256"):
+        Bundle.model_validate(BUNDLE | dict(sha256=SHA))
+
+
+def test_a_bundle_digest_is_over_the_utf8_bytes():
+    code = "label = 'café'"
+    digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    Bundle.model_validate(dict(experiment_id="E1", code=code, sha256=digest))
+
+
+def test_an_agent_trial_needs_spec_card_and_a_bundle():
+    request = _roundtrip(JobRequest, TRIAL | dict(plant=dict(direction=-1, seed=3)))
+    assert request.plant == Plant(direction=-1, seed=3)
+    for bad in (dict(spec=None), dict(card=None), dict(bundles=[])):
+        with pytest.raises(ValidationError):
+            JobRequest.model_validate(TRIAL | bad)
+
+
+def test_a_plant_belongs_to_an_agent_trial_and_has_a_known_direction():
+    with pytest.raises(ValidationError, match="plants"):
+        JobRequest.model_validate(REQUEST | dict(plant=dict(direction=1, seed=0)))
+    with pytest.raises(ValidationError):
+        Plant.model_validate(dict(direction=2, seed=0))
+
+
+def test_other_jobs_carry_no_bundles_by_default():
+    request = JobRequest.model_validate(REQUEST)
+    assert request.bundles == []
+    assert request.plant is None
+
+
+def test_a_row_is_computed_by_the_registry_unless_sealed_code_ran():
+    assert RowResult.model_validate(ROW).computed_by == "registry"
+    assert RowResult.model_validate(ROW | dict(computed_by="sealed_agent_code"))
+    with pytest.raises(ValidationError):
+        RowResult.model_validate(ROW | dict(computed_by="model"))
+
+
+@pytest.mark.parametrize(
+    "reason", ["undeclared_column", "sandbox_unavailable", "calibration_failed", "bundle_mismatch"]
+)
+def test_a_row_may_be_not_computed_for_a_sandbox_reason(reason):
+    row = dict(experiment_id="E1", status="not_computed", family="mean_difference", reason=reason)
+    assert RowResult.model_validate(row).reason == reason
+
+
+def test_a_bundle_seal_round_trips_and_checks_calibration_names():
+    check = dict(name="planted", passed=True, estimate=0.4, p_value=0.01)
+    calibration = dict(experiment_id="E1", passed=True, checks=[check])
+    seal = _roundtrip(
+        BundleSeal, dict(bundles=[dict(experiment_id="E1", sha256=SHA)], calibrations=[calibration])
+    )
+    assert seal.calibrations[0].checks[0].detail is None
+    assert _roundtrip(BundleSealed, dict(bundle_seal_ids=["b1"])).bundle_seal_ids == ["b1"]
+    with pytest.raises(ValidationError):
+        Calibration.model_validate(calibration | dict(checks=[check | dict(name="other")]))
+    assert CALLBACK_BUNDLE_SEAL == "/bundle-seal"

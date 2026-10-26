@@ -1,0 +1,26 @@
+{
+  "$id": "urn:research-contract:Plant",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The effect a calibration trial plants in the synthetic copy: up, down or none.",
+  "properties": {
+    "direction": {
+      "enum": [
+        1,
+        -1,
+        0
+      ],
+      "title": "Direction",
+      "type": "integer"
+    },
+    "seed": {
+      "title": "Seed",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "direction",
+    "seed"
+  ],
+  "title": "Plant",
+  "type": "object"
+}

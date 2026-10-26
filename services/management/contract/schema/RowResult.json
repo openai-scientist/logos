@@ -175,7 +175,11 @@
                 "unsupported",
                 "error",
                 "design_unsupported",
-                "design_invalid"
+                "design_invalid",
+                "undeclared_column",
+                "sandbox_unavailable",
+                "calibration_failed",
+                "bundle_mismatch"
               ],
               "type": "string"
             },
@@ -215,6 +219,15 @@
   "$id": "urn:research-contract:RowResult",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "computed_by": {
+      "default": "registry",
+      "enum": [
+        "registry",
+        "sealed_agent_code"
+      ],
+      "title": "Computed By",
+      "type": "string"
+    },
     "diagnostics": {
       "default": [],
       "items": {
@@ -284,7 +297,11 @@
             "unsupported",
             "error",
             "design_unsupported",
-            "design_invalid"
+            "design_invalid",
+            "undeclared_column",
+            "sandbox_unavailable",
+            "calibration_failed",
+            "bundle_mismatch"
           ],
           "type": "string"
         },

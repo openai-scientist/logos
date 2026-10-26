@@ -62,6 +62,12 @@ from .events import (
 )
 from .imports import IMPORT_HOSTS, DatasetImport
 from .jobs import (
+    Bundle,
+    BundleDigest,
+    BundleSeal,
+    BundleSealed,
+    Calibration,
+    CalibrationCheck,
     DiagnosticResult,
     Estimate,
     IngestReport,
@@ -70,6 +76,7 @@ from .jobs import (
     JobResult,
     JobState,
     NegativeControl,
+    Plant,
     ProfileAsk,
     ProfileOptions,
     ProfileResult,
@@ -154,6 +161,13 @@ from .service import (
 )
 
 __all__ = [
+    "Bundle",
+    "BundleDigest",
+    "BundleSeal",
+    "BundleSealed",
+    "Calibration",
+    "CalibrationCheck",
+    "Plant",
     "AllowedAction",
     "Authority",
     "BudgetView",

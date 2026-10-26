@@ -159,6 +159,16 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "disclosure": "standard",
     }
+    bundle_digest = {
+        "experiment_id": "E1",
+        "sha256": "d287bb7f9d15abdc5b6e98536263815744b6ef21c8f3c839fc434ca70d8efe99",
+    }
+    bundle = bundle_digest | {"code": "print(1)"}
+    calibration = {
+        "experiment_id": "E1",
+        "passed": True,
+        "checks": [{"name": "planted", "passed": True, "estimate": 0.4, "p_value": 0.01}],
+    }
     job_request = {
         "kind": "execute",
         "dataset_version_id": "d1",
@@ -359,6 +369,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "version_number": 1,
         },
         "JobRequest": job_request,
+        "Bundle": bundle,
+        "Plant": {"direction": 1, "seed": 7},
+        "CalibrationCheck": calibration["checks"][0],
+        "Calibration": calibration,
+        "BundleDigest": bundle_digest,
+        "BundleSeal": {"bundles": [bundle_digest], "calibrations": [calibration]},
+        "BundleSealed": {"bundle_seal_ids": ["bs1"]},
         "DatasetImport": {
             "source": "zenodo",
             "record_id": "1234567",

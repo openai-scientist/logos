@@ -7,6 +7,7 @@
     "recomputed": null,
     "rows": [
       {
+        "computed_by": "registry",
         "diagnostics": [
           {
             "bad": false,

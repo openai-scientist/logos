@@ -1,4 +1,5 @@
 {
+  "bundles": [],
   "card": {
     "access": [],
     "caveats": [],
@@ -73,6 +74,7 @@
     "min_residual_df": 10,
     "negative_control_k": 20
   },
+  "plant": null,
   "profile": null,
   "seal_id": "seal1",
   "seed": 7,
@@ -98,6 +100,8 @@
         "hypothesis_ids": [
           "H1"
         ],
+        "method": null,
+        "metric": null,
         "metrics": [],
         "missing_data": "complete_case",
         "outcome": [
