@@ -71,7 +71,7 @@
     "version": 2
   },
   "consultation_id": "c1",
-  "contract_version": "6.1.0",
+  "contract_version": "6.2.0",
   "gate": null,
   "interaction_mode": "light",
   "kind": "stage_outcome",

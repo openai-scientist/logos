@@ -85,6 +85,8 @@ class RunCreateRequest(ContractModel):
     stage_run_id: str
     stage_key: str
     iteration: int = Field(1, ge=1)
+    #: The evidence round; a send-back from a stage that published evidence starts a new one.
+    round: int = Field(1, ge=1)
     interaction_mode: InteractionMode
     profile: ResearchProfile = Field(default_factory=ResearchProfile)
     review_policy: ReviewPolicy = Field(default_factory=ReviewPolicy)
