@@ -14,8 +14,7 @@ depends_on = None
 
 CONSTRAINT = "ck_pi_consultations_kind"
 FAILURE = (
-    '{"code":"stage_review_removed",'
-    '"message":"The review step was removed; ask the PI again"}'
+    '{"code":"stage_review_removed","message":"The review step was removed; ask the PI again"}'
 )
 KINDS = "'charter','gate_question','gate_review','stage_outcome','failure','close'"
 
