@@ -1,0 +1,208 @@
+"""The records of a rapid review: protocol, search log, PRISMA flow, screening, cards, appraisals
+and the evidence map. Code fills every count; a model fills only the judged fields."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ExclusionReason(StrEnum):
+    """The fixed reasons a record may be excluded for."""
+
+    wrong_population = "wrong_population"
+    wrong_exposure = "wrong_exposure"
+    wrong_outcome = "wrong_outcome"
+    wrong_design = "wrong_design"
+    not_empirical = "not_empirical"
+    no_abstract = "no_abstract"
+    out_of_date_range = "out_of_date_range"
+    language = "language"
+
+
+class GapType(StrEnum):
+    no_studies = "no_studies"
+    conflicting = "conflicting"
+    only_cross_sectional = "only_cross_sectional"
+    not_in_this_population = "not_in_this_population"
+    abstract_only = "abstract_only"
+
+
+class Design(StrEnum):
+    """Study designs, strongest first."""
+
+    rct = "rct"
+    quasi_experimental = "quasi_experimental"
+    cohort = "cohort"
+    case_control = "case_control"
+    cross_sectional = "cross_sectional"
+    qualitative = "qualitative"
+    other = "other"
+
+
+DESIGN_ORDER: tuple[Design, ...] = tuple(Design)
+
+Direction = Literal["positive", "negative", "null", "mixed"]
+Screener = Literal["first", "second", "third", "user"]
+
+
+# -- protocol -------------------------------------------------------------------------------------
+
+
+class Concept(_Record):
+    """One exposure or outcome of the question: the axis label of the evidence map. ``columns``
+    are the DatasetSnapshot dictionary columns that measure it (empty when the data has none)."""
+
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    label: str
+    columns: list[str] = Field(default_factory=list)
+
+
+class Peco(_Record):
+    population: str
+    exposure: str
+    comparator: str
+    outcome: str
+
+
+class Protocol(_Record):
+    """Each edit is a new version; screening starts only on a locked version."""
+
+    version: int = Field(ge=1)
+    question: str
+    peco: Peco
+    exposures: list[Concept] = Field(min_length=1)
+    outcomes: list[Concept] = Field(min_length=1)
+    inclusion: list[str] = Field(min_length=1)
+    exclusion: list[str] = Field(min_length=1)
+    sources: list[str] = Field(min_length=1)
+    search_strings: list[str] = Field(min_length=1)
+    year_min: int = 0
+    locked: bool = False
+
+
+# -- search ---------------------------------------------------------------------------------------
+
+
+class SearchEntry(_Record):
+    """One query sent to one source, as PRISMA-S reports it."""
+
+    round: int = Field(ge=1)
+    query: str
+    source: str
+    date: str  # ISO date the query ran
+    hits: int = Field(ge=0)
+
+
+class Record(_Record):
+    """One unique paper found by the search."""
+
+    record_id: str
+    title: str
+    abstract: str = ""
+    year: int = 0
+    doi: str = ""
+    found_in_round: int = Field(ge=1)
+
+
+class Prisma(_Record):
+    """The PRISMA 2020 flow; ``check_prisma`` proves the counts add up."""
+
+    identified: int = Field(ge=0)
+    duplicates_removed: int = Field(ge=0)
+    screened: int = Field(ge=0)
+    excluded: int = Field(ge=0)
+    included: int = Field(ge=0)
+    excluded_by_reason: dict[ExclusionReason, int] = Field(default_factory=dict)
+
+
+# -- screening ------------------------------------------------------------------------------------
+
+
+class ScreeningDecision(_Record):
+    record_id: str
+    screener: Screener
+    include: bool
+    #: The screener's confidence that the record meets the inclusion criteria, 0 to 1.
+    score: float = Field(ge=0, le=1)
+    reason: ExclusionReason | None = None  # required when ``include`` is false
+
+
+class Screening(_Record):
+    """Every decision on one record and the final one. A record near the threshold has two
+    independent decisions; a disagreement adds a third screener or the user."""
+
+    record_id: str
+    decisions: list[ScreeningDecision] = Field(min_length=1)
+    near_threshold: bool
+    include: bool
+    reason: ExclusionReason | None = None
+
+
+# -- cards and appraisal --------------------------------------------------------------------------
+
+
+class Quoted(_Record):
+    """A filled field and the source's own words behind it; both empty when not reported."""
+
+    value: str | None = None
+    quote: str | None = None
+
+
+class Effect(_Record):
+    exposure: str  # a Concept key of the protocol
+    outcome: str  # a Concept key of the protocol
+    measure: str  # for example "odds ratio", "mean difference", "correlation"
+    value: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    direction: Direction
+    quote: str  # every number above appears in it
+
+
+class Card(_Record):
+    card_id: str
+    record_id: str
+    scope: Literal["abstract", "full_text"] = "abstract"
+    population: Quoted = Field(default_factory=Quoted)
+    setting: Quoted = Field(default_factory=Quoted)
+    design: Quoted = Field(default_factory=Quoted)
+    sample_size: Quoted = Field(default_factory=Quoted)
+    effects: list[Effect] = Field(default_factory=list)
+
+
+class Appraisal(_Record):
+    card_id: str
+    design: Design
+    risk_of_bias: Literal["low", "some_concerns", "high"]
+    #: Whether the study's population is the protocol's population.
+    population_match: bool
+    reason: str
+    label: Literal["rapid appraisal"] = "rapid appraisal"
+
+
+# -- evidence map ---------------------------------------------------------------------------------
+
+
+class MapCell(_Record):
+    """One exposure x outcome cell, built by code from the cards, appraisals and protocol."""
+
+    exposure: str
+    outcome: str
+    card_ids: list[str] = Field(default_factory=list)
+    study_count: int = Field(ge=0)
+    directions: dict[str, int] = Field(default_factory=dict)
+    strongest_design: Design | None = None
+    #: True when the snapshot measures both concepts, None when no snapshot was given.
+    testable: bool | None = None
+    gaps: list[GapType] = Field(default_factory=list)
+
+
+class EvidenceMap(_Record):
+    cells: list[MapCell]

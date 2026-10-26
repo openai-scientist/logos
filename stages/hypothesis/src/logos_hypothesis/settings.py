@@ -72,3 +72,11 @@ class HypothesisSettings(BaseModel):
     novelty_probe: bool = False
     #: Contact address for the OpenAlex polite pool.
     openalex_email: str = ""
+
+    # -- rapid review
+    #: The search stops when its last round added fewer than this many eligible papers.
+    saturation_k: int = Field(2, ge=1)
+    #: A first-screener score within this distance of 0.5 gets a second, independent screener.
+    screening_band: float = Field(0.2, ge=0, le=0.5)
+    #: Records per screening call.
+    screening_batch: int = Field(10, ge=1)
