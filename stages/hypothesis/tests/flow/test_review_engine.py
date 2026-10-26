@@ -311,7 +311,8 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
         build_spec(kit),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
-        settings={"literature_inter_query_delay_sec": 0},
+        # The fixture search finds a handful of papers, fewer than the deployed floor.
+        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1},
     )
     return await h.start(), model
 
