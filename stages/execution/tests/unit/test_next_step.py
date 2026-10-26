@@ -20,10 +20,10 @@ def test_a_primary_that_was_not_computed_sends_back_to_the_plan():
         assert step.rule == "the plan could not run as written" and step.record_ids == ["R2"]
 
 
-def test_a_primary_with_a_deviation_sends_back_to_the_plan():
+def test_a_declared_fallback_is_not_a_reason_to_refine_the_plan():
     rec = b.record("R1", deviations=["fallback: not_converged"])
     step = suggest([rec], job_failed=False)
-    assert step.suggestion == "refine" and step.record_ids == ["R1"]
+    assert step.suggestion == "proceed" and step.record_ids == ["R1"]
 
 
 def test_a_not_supported_primary_suggests_a_pivot():
