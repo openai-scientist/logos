@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from logos_contract import ModelRole
 from logos_contract.artifacts.hypothesis import EvidenceArtifact
+from logos_contract.events import LIFECYCLE_TYPES
 from logos_contract.handoff import HypothesisSet, LiteratureBase
 from logos_engine import UsageMeter, model_client
 from logos_engine.testing import EngineHarness
@@ -169,5 +170,5 @@ async def test_rapid_review_meets_the_hard_checks_of_the_stage(tmp_path):
             assert any(c.get("card_ids") for c in entry.confounders)
             assert entry.variables and set(entry.variables) <= dictionary
 
-        # The stage talked to the Platform only.
-        assert all(t.startswith(("hypothesis.", "run.")) for t in h.platform.types())
+        # The stage emitted only its own activity and the lifecycle events of the contract.
+        assert all(t in LIFECYCLE_TYPES or t.startswith("hypothesis.") for t in h.platform.types())
