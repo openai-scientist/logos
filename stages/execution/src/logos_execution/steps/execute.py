@@ -1,7 +1,8 @@
 """``execute``: run the job on the runner, trying again after a technical failure.
 
-Each attempt is a new job. The attempts and the last result are kept in ``execute.json``. After
-the last failed attempt the stage goes on without a result and records the gap.
+Each attempt is a new job. Every attempt (status and error) and the last result are kept in
+``execute.json``. After the last failed attempt the stage goes on without a result and records the
+gap.
 """
 
 from __future__ import annotations
@@ -17,15 +18,18 @@ EXECUTE = "execute.json"
 
 async def run(ctx: RunContext) -> StepResult:
     if not ctx.read_json(prepare.STEP, prepare.PREPARE)["sealed"]:
-        return StepResult(outputs={EXECUTE: {"attempts": 0, "result": None, "gaps": []}})
+        empty = {"attempts": 0, "history": [], "result": None, "gaps": []}
+        return StepResult(outputs={EXECUTE: empty})
     request = JobRequest.model_validate(ctx.read_json(prepare.STEP, prepare.REQUEST))
     settings = ctx.settings
     wait_seconds = settings.job_timeout_seconds + settings.job_wait_margin_seconds
     result: JobResult | None = None
     attempts = 0
+    history: list[dict] = []
     while attempts < settings.job_attempts:
         result = await ctx.run_job(request, timeout_seconds=wait_seconds, fresh=attempts > 0)
         attempts += 1
+        history.append({"status": result.status, "error": result.error})
         ctx.emit(
             "execution.job_attempt",
             {"attempt": attempts, "status": result.status, "error": result.error},
@@ -46,5 +50,13 @@ async def run(ctx: RunContext) -> StepResult:
         if result.status == "snapshot_changed":
             gaps.append("execute: the data file differs from the sealed snapshot")
     return StepResult(
-        outputs={EXECUTE: {"attempts": attempts, "result": result_json, "gaps": gaps}}, gaps=gaps
+        outputs={
+            EXECUTE: {
+                "attempts": attempts,
+                "history": history,
+                "result": result_json,
+                "gaps": gaps,
+            }
+        },
+        gaps=gaps,
     )

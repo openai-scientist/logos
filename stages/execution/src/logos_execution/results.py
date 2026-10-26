@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from logos_contract import Grade
 from logos_contract.artifacts.dataset import SurveyDesign
 from logos_contract.artifacts.execution import ExecutionRun, JudgedRow
 
@@ -44,8 +45,12 @@ def _sampling(run: ExecutionRun, design: SurveyDesign | None) -> str:
     )
 
 
-def render(run: ExecutionRun, design: SurveyDesign | None = None) -> str:
-    """The results table; ``design`` is the survey design of the data card, if it records one."""
+def render(
+    run: ExecutionRun, design: SurveyDesign | None = None, grades: dict[str, Grade] | None = None
+) -> str:
+    """The results table; ``design`` is the survey design of the data card, if it records one and
+    ``grades`` maps an experiment id to the grade of its evidence record."""
+    grades = grades or {}
     lines = [
         "# Results",
         "",
@@ -55,8 +60,8 @@ def render(run: ExecutionRun, design: SurveyDesign | None = None) -> str:
         "",
         _sampling(run, design),
         "",
-        "| Analysis | Role | Family | Estimate [CI] | p | p adjusted | Verdict | Flags |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Analysis | Role | Family | Estimate [CI] | p | p adjusted | Verdict | Flags | Grade |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in run.rows:
         estimate = row.result.estimate
@@ -72,6 +77,7 @@ def render(run: ExecutionRun, design: SurveyDesign | None = None) -> str:
                     _number(row.p_adjusted),
                     _verdict(row),
                     ", ".join(row.flags),
+                    grades.get(row.experiment_id, ""),
                 ]
             )
             + " |"
