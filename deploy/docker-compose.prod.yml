@@ -223,7 +223,7 @@ services:
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-runner:${IMAGE_TAG:-latest}
     mem_limit: ${RUNNER_MEMORY_LIMIT:-2g}
     environment:
-      RUNNER_PLATFORM_URL: ${RUNNER_PLATFORM_URL:-http://api:8080}
+      RUNNER_PLATFORM_URL: ${RUNNER_PLATFORM_URL:-http://api:8080/api/v1}
       RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:?Set RUNNER_SERVICE_KEY}
       RUNNER_WORKDIR: /app/project/work
     volumes:
