@@ -211,7 +211,8 @@ async def build_export(
     # End the transaction now so a slow export does not hold a database connection.
     await db.commit()
 
-    spool = tempfile.SpooledTemporaryFile(max_size=SPOOL_MAX_BYTES)  # noqa: SIM115 - the caller closes it
+    # The caller closes it.
+    spool = await asyncio.to_thread(tempfile.SpooledTemporaryFile, max_size=SPOOL_MAX_BYTES)
     try:
         with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(METADATA_NAME, json.dumps(metadata, ensure_ascii=False, indent=2))
