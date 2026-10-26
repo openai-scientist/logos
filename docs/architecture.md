@@ -595,6 +595,23 @@ whether their engines answer. It never returns an address or a key. `GET /admin/
 returns the JSON Schema and the defaults of the platform settings. Production defaults
 `ENGINES`, `PIPELINES` and `PI_SERVICE` to the full stack.
 
+**Replay.** `POST /projects/{id}/runs/{id}/replay` queues again the stored, sealed request of the
+latest finished `execute` job of each stage run (`RunnerJob.replay_of_job_id` names the source; a
+source with a replay waiting is not queued twice; none answers `409 NOTHING_TO_REPLAY`). `GET` on
+the same path compares each replay with its source when read: per record, `reproduced` when every
+status, reason and estimate number agrees within a relative 1e-9, else `not_reproduced` with the
+differences, or `pending`. No stored result or record is rewritten.
+
+**Export.** `GET /projects/{id}/runs/{id}/artifacts/export` streams a zip of an ended run
+(`completed`, `failed`, `stopped`, `budget_exceeded`; else `409 RUN_NOT_CLOSED`): every run
+artifact under `stages/<NN>-<stage_key>/` and an `ro-crate-metadata.json` (RO-Crate 1.1, Workflow
+Run Crate terms) with one `File` per artifact (sha256, size, schema) and one `CreateAction` per
+stage run. The input dataset appears by version id and sha256 only; its bytes are never copied.
+
+**Closing report.** The close consultation lists every artifact of the run. A result with a
+`report` (`pi.report/v1`) is stored on the closing stage run as `report.json` and as `report.md`,
+rendered by code (claims, unsourced claims, the evidence table, attempt counts).
+
 ## Oversight: the AI PI
 
 The Platform asks the PI (`services/oversight`) for the charter, the stage outcome, the failure
@@ -607,6 +624,10 @@ and posts a `ConsultationResult` to the callback.
 - **Guards in code** (`guards.py`) check every decision: an allowed action, known ids, an allowed
   send-back target, a blocked item accepted only as a named known risk,
   every researcher directive cited, every open obligation named at close.
+  At close every claim is checked against its source: a `result` must be a stored record id, a
+  `ref` quote must be at least four words of the card's abstract (`logos_engine.quotes`), an
+  empirical claim needs a result, and every primary record of the closing stage's latest records
+  needs a claim. Code fills the grades, the evidence table and the counts.
   A violation returns to the agent as an observation. Capability is added as a tool or a guard,
   not as prompt text.
 - The PI never ends a run. With blocking findings and no send-back allowed it accepts with one
