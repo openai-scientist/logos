@@ -101,7 +101,7 @@ def _text_cells(
         numbers = _finite(pd.to_numeric(valid, errors="coerce"))
     parsed = numbers.notna()
     share = float(parsed.mean())
-    if share == 1.0:
+    if parsed.all():
         return Cells(
             "numeric", len(valid), numbers=numbers, user_codes=user_codes, missing_source=source
         )
