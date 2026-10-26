@@ -187,8 +187,7 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
     options = _models(raw.get("options_considered"), ConsideredOption, 6)
     directives_applied = _models(raw.get("directives_applied"), DirectiveApplied, 60)
 
-    await _check_evidence(req, ws, data)
-    if escalate is None:
+    if escalate is None and not await _check_evidence(req, ws, data):
         await _check_actionable(req, ws, action)
     if escalate is None:
         _check_directives(req, directives_applied)
@@ -266,17 +265,18 @@ async def _check_actionable(req: ConsultationRequest, ws: Workspace, action: str
     )
 
 
-async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[str, Any]) -> None:
+async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[str, Any]) -> bool:
     """Evidence guard: after an evidence stage, a loop-back cites a record and a departure from
-    the suggested next step is argued."""
+    the suggested next step is argued. True when a loop-back cites a record: the evidence is then
+    the problem it acts on, so it needs no fixable review finding."""
     if req.kind != "stage_outcome":
-        return
+        return False
     try:
         doc = await ws.evidence_records(req.situation.stage_key)
     except ArtifactError:
-        return  # nothing can be verified; the agent already saw the read error
+        return False  # nothing can be verified; the agent already saw the read error
     if doc is None:
-        return
+        return False
     action, note = data["action"], (data["note"] or "").strip()
     if action in ("send_back", "rerun"):
         ids = [
@@ -289,16 +289,13 @@ async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[st
                 "send_back and rerun after an evidence stage must cite a record_id from the records"
             )
     step = doc.get("next_step")
-    if not isinstance(step, dict):
-        return
-    departs = action != step.get("action") or (
-        action == "send_back" and data.get("target_stage_key") != step.get("target_stage_key")
-    )
-    if departs and not note:
+    # A loop-back always carries its cited note, so only an accept can depart without one.
+    if isinstance(step, dict) and action != step.get("action") and not note:
         raise GuardError(
             f"the decision departs from the suggested next step ({step.get('suggestion')}); "
             "say why in note"
         )
+    return action in ("send_back", "rerun")
 
 
 RESEARCHER_NOTE = "Researcher's note:"

@@ -914,6 +914,13 @@ async def test_a_send_back_that_cites_no_record_of_the_artifact_is_refused(note)
     assert result.decision.action == "send_back"
 
 
+async def test_a_cited_send_back_needs_no_fixable_review_finding():
+    req, artifacts = _evidence_request(reviewed=False)
+    result, lead = await _run(req, [call("decide", **_back("e1/X1 is not supported."))], artifacts)
+    assert lead.observations() == []
+    assert result.decision.action == "send_back"
+
+
 async def test_a_rerun_must_cite_a_record_too():
     req, artifacts = _evidence_request()
     replies = [
@@ -936,13 +943,21 @@ async def test_a_departure_from_the_suggested_step_needs_a_note():
 async def test_a_different_target_is_a_departure():
     doc = _records_doc("refine", "send_back", "experiment_design")
     req, artifacts = _evidence_request(doc)
-    replies = [
-        call("decide", **_back("")),
-        call("decide", **_back("e1/X1: the hypothesis is the problem.")),
-    ]
-    result, lead = await _run(req, replies, artifacts)
-    assert "send_back needs a note" in lead.observations()[0]
+    argued = _back("e1/X1: the hypothesis is the problem.")
+    result, lead = await _run(req, [call("decide", **argued)], artifacts)
+    assert lead.observations() == []
     assert result.decision.target_stage_key == "hypothesis"
+
+
+async def test_an_escalation_after_an_evidence_stage_needs_no_citation_or_departure_note():
+    req, artifacts = _evidence_request(reviewed=False)
+    ask = decision("accept") | {
+        "escalate": {"reason_code": "cannot_decide", "message": "The researcher must choose."}
+    }
+    result, lead = await _run(req, [call("decide", **ask)], artifacts)
+    assert lead.observations() == []
+    assert result.decision.action == "accept"
+    assert result.escalate is not None
 
 
 async def test_an_accept_that_matches_the_suggestion_needs_no_note():
@@ -964,3 +979,4 @@ def test_the_stage_outcome_prompt_states_the_evidence_rules():
     text = " ".join(prompt("stage_outcome").split())
     assert "must cite at least one `record_id`" in text
     assert "must say why you depart from the suggested step" in text
+    assert "needs no blocking review finding" in text
