@@ -559,3 +559,10 @@ def test_a_bundle_seal_round_trips_and_checks_calibration_names():
     with pytest.raises(ValidationError):
         Calibration.model_validate(calibration | dict(checks=[check | dict(name="other")]))
     assert CALLBACK_BUNDLE_SEAL == "/bundle-seal"
+
+
+def test_claim_key_sorts_lowercases_and_normalises_the_direction():
+    from logos_contract.artifacts import claim_key
+
+    assert claim_key(["B  x", "a"], ["Y"], "≠ 0") == "a+b x|y|!=0"
+    assert claim_key(["a"], ["y"], "> 0") == "a|y|>0"

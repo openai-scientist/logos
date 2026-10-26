@@ -18,10 +18,24 @@ __all__ = [
     "Grade",
     "NextStep",
     "Suggestion",
+    "claim_key",
 ]
 
 Grade = Literal["A", "B", "C", "D"]
 Suggestion = Literal["rerun", "refine", "pivot", "underpowered", "proceed"]
+
+
+def claim_key(exposure: list[str], outcome: list[str], direction: str) -> str:
+    """The key of what a hypothesis claims: ``exposure|outcome|direction``.
+
+    Names are lower-cased with single spaces, sorted and joined by ``+``; the direction has no
+    spaces and ``≠`` reads ``!=``. Code builds every key with this function, so two claims match
+    when their keys are equal."""
+
+    def side(names: list[str]) -> str:
+        return "+".join(sorted({" ".join(n.lower().split()) for n in names if n.strip()}))
+
+    return f"{side(exposure)}|{side(outcome)}|{''.join(direction.split()).replace('≠', '!=')}"
 
 
 class EvidenceRecord(ContractModel):

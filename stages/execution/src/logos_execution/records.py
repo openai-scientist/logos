@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from logos_contract import Attempt, EvidenceRecord, EvidenceRecords
-from logos_contract.artifacts import Hypothesis
+from logos_contract.artifacts import Hypothesis, claim_key
 from logos_contract.artifacts.execution import ExecutionRun, JudgedRow
 from logos_contract.artifacts.experiment_design import IndexedExperiment
 
@@ -13,6 +13,25 @@ from logos_execution import grade_rules, judge_rules
 from logos_execution.next_step import suggest
 
 _DONE_STATUSES = frozenset({"done", "not_computed"})
+_KAPPA = 0.5
+
+
+def _claim_key(hypothesis: Hypothesis | None) -> str | None:
+    """The key of the claim the row tests; ``None`` without a hypothesis or a named side."""
+    if hypothesis is None:
+        return None
+    named = hypothesis.variables
+    exposure = named.exposure if named else [hypothesis.exposure]
+    outcome = named.outcome if named else [hypothesis.outcome]
+    if not any(n.strip() for n in exposure) or not any(n.strip() for n in outcome):
+        return None
+    return claim_key(exposure, outcome, hypothesis.prediction)
+
+
+def _e_value(p: float | None, confirmatory: bool) -> float | None:
+    """The calibrator ``kappa * p^(kappa - 1)``; only a confirmatory row on rows not used before
+    carries one, and the run says so in ``confirmatory``."""
+    return _KAPPA * p ** (_KAPPA - 1) if confirmatory and p is not None and p > 0 else None
 
 
 def _record(
@@ -29,12 +48,13 @@ def _record(
     result = row.result
     estimate = result.estimate
     agent_code = result.computed_by == "sealed_agent_code"
+    hypothesis = judge_rules.hypothesis_for(experiment, hypotheses)
     if row.verdict == "not_tested":
         grade, reasons = grade_rules.NOT_TESTED
     else:
         grade, reasons = grade_rules.grade(
             experiment,
-            judge_rules.hypothesis_for(experiment, hypotheses),
+            hypothesis,
             row.flags,
             run.confirmatory,
             agent_code,
@@ -53,6 +73,8 @@ def _record(
         n=estimate.n_used if estimate else None,
         p=estimate.p_value if estimate else None,
         p_adj=row.p_adjusted,
+        claim_key=_claim_key(hypothesis),
+        e_value=_e_value(estimate.p_value if estimate else None, run.confirmatory),
         sesoi=experiment.sesoi,
         verdict=row.verdict,
         reason=row.reason,

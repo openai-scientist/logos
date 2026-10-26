@@ -16,18 +16,22 @@ def judged(experiment_id="E1", result=None, **over) -> JudgedRow:
     return JudgedRow.model_validate({**fields, **over})
 
 
-def run_of(*rows: JudgedRow) -> ExecutionRun:
+def run_of(*rows: JudgedRow, confirmatory=True) -> ExecutionRun:
     return ExecutionRun(
-        seal_id="seal-1", spec_sha256="s" * 64, confirmatory=True, rows=list(rows), attempts=1
+        seal_id="seal-1",
+        spec_sha256="s" * 64,
+        confirmatory=confirmatory,
+        rows=list(rows),
+        attempts=1,
     )
 
 
-def build(rows, history, experiments=None, round=1):
+def build(rows, history, experiments=None, round=1, confirmatory=True, hypothesis=None):
     return records.build(
         "run-1",
-        run_of(*rows),
+        run_of(*rows, confirmatory=confirmatory),
         experiments or [b.experiment("E1"), b.experiment("E2")],
-        [b.hypothesis("H1")],
+        [hypothesis or b.hypothesis("H1")],
         history,
         "n" * 64,
         "r-1",
@@ -106,3 +110,38 @@ def test_every_record_carries_the_round_and_the_output_a_next_step():
 def test_a_history_without_a_finished_attempt_suggests_a_rerun():
     out = build([judged("E1")], [{"status": "failed_technical", "error": "boom"}])
     assert out.next_step.suggestion == "rerun"
+
+
+def _with_p(p):
+    return judged("E1", b.row("E1", b.estimate(p=p)))
+
+
+def test_a_confirmatory_record_on_new_rows_carries_the_e_value_of_its_p():
+    [rec] = build([_with_p(0.04)], [DONE]).records
+    assert rec.e_value == 0.5 * 0.04**-0.5
+
+
+def test_a_record_on_rows_used_before_has_no_e_value():
+    [rec] = build([_with_p(0.04)], [DONE], confirmatory=False).records
+    assert rec.e_value is None
+
+
+def test_a_record_with_p_zero_has_no_e_value():
+    [zero] = build([_with_p(0.0)], [DONE]).records
+    assert zero.e_value is None
+
+
+def test_the_claim_key_names_exposure_outcome_and_direction():
+    h = b.hypothesis("H1", "!= 0", exposure="Sleep Hours", outcome="Grade")
+    [rec] = build([judged("E1")], [DONE], hypothesis=h).records
+    assert rec.claim_key == "sleep hours|grade|!=0"
+    h = b.hypothesis(
+        "H1", "> 0", variables={"exposure": ["b", "a"], "outcome": ["y"]}, exposure="ignored"
+    )
+    [rec] = build([judged("E1")], [DONE], hypothesis=h).records
+    assert rec.claim_key == "a+b|y|>0"
+
+
+def test_a_hypothesis_without_a_named_side_gives_no_claim_key():
+    [rec] = build([judged("E1")], [DONE]).records
+    assert rec.claim_key is None

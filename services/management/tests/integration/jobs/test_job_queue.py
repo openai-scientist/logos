@@ -645,3 +645,28 @@ async def test_jobs_agent_trial_needs_no_seal_and_never_gets_the_dataset(queue):
     assert stored.snapshot_sha256 == DRY_SNAPSHOT and stored.seal_id is None
     assert refused.status_code == 409 and refused.json()["code"] == "JOB_HAS_NO_DATASET"
     assert CONTENT not in refused.content
+
+
+async def test_an_explore_job_needs_the_runs_dataset_and_no_seal_and_a_runner_claims_it(queue):
+    harness, db, stage, version = queue
+    body = {
+        "kind": "explore",
+        "dataset_version_id": str(version.id),
+        "snapshot_sha256": SHA,
+        "card": REQUEST["card"],
+        "explore": {"max_pairs": 5},
+    }
+    async with harness.client() as client:
+        other = await client.post(
+            jobs_path(stage),
+            json=body | {"dataset_version_id": str(uuid4())},
+            headers=ENGINE_KEY,
+        )
+        sent = await client.post(jobs_path(stage), json=body, headers=ENGINE_KEY)
+        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
+    assert other.status_code == 409 and other.json()["code"] == "JOB_DATASET_MISMATCH"
+    assert sent.status_code == 201, sent.text
+    assert claimed.status_code == 200 and claimed.json()["job_id"] == sent.json()["job_id"]
+    stored = JobRequest.model_validate(claimed.json()["request"])
+    assert stored.kind == "explore" and stored.seal_id is None
+    assert stored.disclosure == version.disclosure

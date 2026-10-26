@@ -137,7 +137,7 @@ async def submit(
             )
         sealed = (
             body
-            if body.kind in ("profile", "count")
+            if body.kind in ("profile", "count", "explore")
             else await _execute_request(db, request, run, body)
         )
     # The level of disclosure comes from the dataset version, never from the engine's body.

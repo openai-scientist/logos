@@ -39,6 +39,7 @@ from .evidence import (
     Grade,
     NextStep,
     Suggestion,
+    claim_key,
 )
 from .execution import (
     EXECUTION_RESULTS,
@@ -109,6 +110,7 @@ __all__ = [
     "EvidenceRecords",
     "Grade",
     "NextStep",
+    "claim_key",
     "Suggestion",
     "ExecutionRun",
     "Flag",

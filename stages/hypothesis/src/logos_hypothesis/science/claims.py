@@ -12,49 +12,41 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
-from logos_contract.artifacts import EvidenceRecord
+from logos_contract.artifacts import EvidenceRecord, claim_key
 
-#: Exposure variables, outcome variables, direction.
-Claim = tuple[frozenset[str], frozenset[str], str]
+#: The shared ``exposure|outcome|direction`` key.
+Claim = str
 
 _SPLIT = re.compile(r"[+,]")
 
 
-def _words(text: str) -> str:
-    return " ".join(text.lower().split())
-
-
-def _direction(value: Any) -> str:
-    return re.sub(r"\s+", "", str(value or "")).replace("≠", "!=")
-
-
-def _side(h: dict[str, Any], role: str) -> frozenset[str]:
+def _side(h: dict[str, Any], role: str) -> list[str]:
     variables = h.get("variables")
     named = variables.get(role) if isinstance(variables, dict) else None
     if isinstance(named, list) and named and all(isinstance(n, str) for n in named):
-        return frozenset(_words(n) for n in named)
+        return named
     text = h.get(role)
-    return frozenset([_words(text)]) if isinstance(text, str) and text.strip() else frozenset()
+    return [text] if isinstance(text, str) else []
 
 
 def claim_of(h: dict[str, Any]) -> Claim | None:
     """The claim of a hypothesis; ``None`` when it names no exposure, no outcome or no direction."""
-    exposure, outcome, direction = (
-        _side(h, "exposure"),
-        _side(h, "outcome"),
-        _direction(h.get("prediction")),
-    )
-    return (exposure, outcome, direction) if exposure and outcome and direction else None
+    direction = str(h.get("prediction") or "")
+    exposure, outcome = _side(h, "exposure"), _side(h, "outcome")
+    if not (any(n.strip() for n in exposure) and any(n.strip() for n in outcome)):
+        return None
+    return claim_key(exposure, outcome, direction) if direction.strip() else None
 
 
 def record_claim(record: EvidenceRecord) -> Claim | None:
     """The claim a record tested, from its ``claim_key``; ``None`` when it has none."""
     parts = (record.claim_key or "").split("|")
-    if len(parts) != 3:
+    if len(parts) != 3 or not parts[2].strip():
         return None
-    sides = [frozenset(_words(n) for n in _SPLIT.split(p) if n.strip()) for p in parts[:2]]
-    direction = _direction(parts[2])
-    return (sides[0], sides[1], direction) if sides[0] and sides[1] and direction else None
+    exposure, outcome = (_SPLIT.split(p) for p in parts[:2])
+    if not (any(n.strip() for n in exposure) and any(n.strip() for n in outcome)):
+        return None
+    return claim_key(exposure, outcome, parts[2])
 
 
 def verdicts_by_claim(records: Iterable[EvidenceRecord]) -> dict[Claim, set[str]]:
