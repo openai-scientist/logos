@@ -14,9 +14,8 @@ def _ids(records: Sequence[EvidenceRecord]) -> list[str]:
 
 
 def _could_not_run(record: EvidenceRecord) -> bool:
-    return (record.verdict == "not_tested" and record.reason in _NOT_RUN_REASONS) or bool(
-        record.deviations
-    )
+    # A fallback the plan declared is not a departure from the plan, so deviations do not count.
+    return record.verdict == "not_tested" and record.reason in _NOT_RUN_REASONS
 
 
 def _too_imprecise(record: EvidenceRecord) -> bool:
