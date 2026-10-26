@@ -1,0 +1,130 @@
+"""Contract items: the checks a stage output must pass, and the versioned workspace they read."""
+
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel
+
+from ..context import RunContext
+
+
+class Actor(StrEnum):
+    user = "user"
+    agent = "agent"
+    pi = "pi"
+    code = "code"
+
+
+class Workspace:
+    """The objects of a stage run. Every ``put`` adds a version, saved as ``<name>.v<n>.json``;
+    older versions stay. ``get`` returns the latest one."""
+
+    def __init__(self, ctx: RunContext):
+        self._ctx = ctx
+        self._versions: dict[str, list[Any]] = {}
+        self._user_puts: set[str] = set()
+
+    def get(self, name: str) -> Any | None:
+        versions = self._versions.get(name)
+        return versions[-1] if versions else None
+
+    def put(self, name: str, value: Any, actor: Actor) -> int:
+        versions = self._versions.setdefault(name, [])
+        versions.append(value)
+        version = len(versions)
+        self._ctx.write(f"{name}.v{version}.json", value)
+        if actor is Actor.user:
+            self._user_puts.add(name)
+        return version
+
+    def history(self, name: str) -> list[int]:
+        return list(range(1, len(self._versions.get(name, [])) + 1))
+
+    def take_user_put(self, name: str) -> bool:
+        """True once after a user put on ``name``."""
+        if name in self._user_puts:
+            self._user_puts.discard(name)
+            return True
+        return False
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    ok: bool
+    reason: str = ""
+    not_applicable: bool = False
+
+
+class ItemState(StrEnum):
+    red = "red"
+    green = "green"
+    not_applicable = "not_applicable"
+    needs_you = "needs_you"
+
+
+@dataclass(frozen=True)
+class ContractItem:
+    key: str
+    covers: str  # the object field the item checks
+    check: Callable[[Workspace], CheckResult]
+
+
+class ItemStatus(BaseModel):
+    key: str
+    state: ItemState
+    reason: str = ""
+    spent_tokens: int = 0
+
+
+def evaluate(
+    items: Sequence[ContractItem], ws: Workspace, previous: Mapping[str, ItemStatus]
+) -> dict[str, ItemStatus]:
+    """Run every check. An item that needs the researcher stays so until the researcher puts a new
+    value in the field it covers. A check that raises turns its item red and the run goes on."""
+    result: dict[str, ItemStatus] = {}
+    for item in items:
+        before = previous.get(item.key)
+        spent = before.spent_tokens if before else 0
+        if before and before.state is ItemState.needs_you and not ws.take_user_put(item.covers):
+            result[item.key] = before
+            continue
+        try:
+            checked = item.check(ws)
+        except Exception as exc:
+            result[item.key] = ItemStatus(
+                key=item.key,
+                state=ItemState.red,
+                reason=f"check raised {type(exc).__name__}",
+                spent_tokens=spent,
+            )
+            continue
+        if checked.not_applicable:
+            state = ItemState.not_applicable
+        else:
+            state = ItemState.green if checked.ok else ItemState.red
+        result[item.key] = ItemStatus(
+            key=item.key, state=state, reason=checked.reason, spent_tokens=spent
+        )
+    return result
+
+
+_REF = re.compile(r"\{\{ref:[^}]*\}\}")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def no_unreferenced_digits(text: str, allowed: Callable[[str], bool]) -> CheckResult:
+    """Fail on a number in ``text`` that is outside a ``{{ref:...}}`` and ``allowed`` rejects."""
+    for number in _NUMBER.findall(_REF.sub(" ", text)):
+        if not allowed(number):
+            return CheckResult(False, f"number {number} is not taken from a computed value")
+    return CheckResult(True)
+
+
+def references_resolve(refs: Iterable[str], known: set[str]) -> CheckResult:
+    missing = sorted(set(refs) - known)
+    if missing:
+        return CheckResult(False, "unresolved references: " + ", ".join(missing))
+    return CheckResult(True)
