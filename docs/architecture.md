@@ -336,6 +336,7 @@ only, never a data row, and no row is copied into a published artifact.
 | `explore` | experimental and off by default (see below) |
 | `propose` | `explore_dataset` only: candidate questions (id, text, variables, rationale), concerns and complete-case counts, ordered by code |
 | `brief` | republishes the card (primary); when exploring, also the brief (`dataset.brief/v2`) with the chosen question, which names the SHA-256 of the card |
+| `suggest` | last step, after `brief`, so an optional search never stops `propose` or `brief`. A run with a data card: one `discover()` search (`purpose="new_direction"`) for public datasets that measure determinants or outcomes of the problem that the card does not; the run's own dataset is left out (`logos_discovery.own`); writes `data_suggestions.json` (`dataset.data_suggestions/v1`) and `.md`; a failed search or a stage token cap reached during it leaves a gap, a transient provider outage or an exhausted budget pauses the run; setting `suggest`. **Egress:** a model writes the repository queries from the case problem and the card's title, unit of observation and variable names and labels (metadata, never a value); the queries leave the machine |
 
 Gates (`light`): `data_card_review`, and `question_choice` only when exploring. Disclosure rules live in `card.py` and
 `DatasetSettings`: values are listed only up to `max_levels`, levels under `min_cell` are merged,
@@ -362,6 +363,11 @@ Turns the research case into evidence-linked, falsifiable hypotheses from real l
 Gates (`light`): `shortlist` after `screen`, `hypotheses` after `verify`. Outputs:
 `hypothesis.hypotheses/v2` (primary), `hypothesis.evidence/v1`, `hypothesis.argument_map/v1`.
 A missing model, credential or literature result ends in a clear error, never in template output.
+When the dataset stage suggested public datasets (`dataset.data_suggestions/v1`, an optional
+input), the final set may hold `next_run_directions`: at most 3 `{statement, candidate_id}` entries
+for a later run. Code rejects an unknown id; the lock adds `origin = "data_suggestion"`, the title,
+the DOI and the URL from the candidate. A hypothesis of the set uses only variables of the data
+card; a suggested dataset's column is never one.
 Each hypothesis has a `claim_type` (`association`, `causal` or `prediction`). In a dataset run it
 also names `confounders` (variables of the data card, never the outcome or exposure) and
 `constructs` (a concept, the variable that measures it, and a fit of `direct`, `proxy` or

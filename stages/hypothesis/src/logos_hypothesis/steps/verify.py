@@ -23,6 +23,6 @@ async def run(ctx: RunContext, kit: Kit) -> StepResult:
         doc = ws.art.read_json(8, "hypotheses.json")
         review = ws.art.read_json(8, "review.json")
         # The set as the researcher sees it at the gate (a draft; ``lock`` publishes it).
-        published = documents.hypotheses_document(doc, review, load_cards(sctx))
+        published = documents.hypotheses_document(doc, review, load_cards(sctx), ws.job.dataset)
         documents.validate_hypotheses(published)
         return ws.finish({names.HYPOTHESES_FILE: published})

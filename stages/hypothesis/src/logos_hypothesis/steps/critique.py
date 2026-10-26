@@ -222,6 +222,7 @@ def _draft(ws: Workspace) -> tuple[str, str, bytes]:
             ws.art.read_json(8, "hypotheses.json"),
             None,
             load_cards(ws.stage_context(Step.HYPOTHESIS_GEN)),
+            ws.job.dataset,
         ),
     )
 

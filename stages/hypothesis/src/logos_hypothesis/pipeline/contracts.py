@@ -53,6 +53,7 @@ MIN_SUB_QUESTIONS = 3
 MIN_STRATEGIES = 2
 MIN_GAPS = 2
 MIN_HYPOTHESES = 2
+MAX_DIRECTIONS = 3  # next-run directions in one set
 #: Words in a novelty search query (fewest, most).
 NOVELTY_QUERY_WORDS = (2, 7)
 NOVELTY_VERDICTS = ("tested", "related", "new")
@@ -805,10 +806,36 @@ def check_hypotheses(
         )
     if dataset is not None:
         _check_question_outcome(f, items, dataset)
+    _check_directions(f, data.get("next_run_directions"), dataset)
     _check_distinct(f, items, "novelty")
     _check_distinct(f, items, "rationale")
     # The predicted directions follow the evidence; a set that all points one way is not a fault.
     return f
+
+
+def _check_directions(f: Findings, directions: Any, dataset: DatasetContext | None) -> None:
+    """``next_run_directions``: at most ``MAX_DIRECTIONS`` objects with a statement and the id of a
+    public dataset the dataset stage suggested. Hard: a direction names a record or it is rejected,
+    so without suggested datasets the field is empty or absent."""
+    if directions in (None, []):
+        return
+    if not f.require(isinstance(directions, list), "next_run_directions must be a list"):
+        return
+    f.require(
+        len(directions) <= MAX_DIRECTIONS,
+        f"next_run_directions has {len(directions)} entries; at most {MAX_DIRECTIONS}",
+    )
+    known = sorted(dataset.suggestions) if dataset is not None else []
+    allowed = known or "none: no public dataset was suggested"
+    for i, d in enumerate(directions):
+        tag = f"next_run_directions[{i}]"
+        if not f.require(isinstance(d, dict), f"{tag} must be an object"):
+            continue
+        f.require(_text(d.get("statement")), f"{tag}: statement is required")
+        f.require(
+            d.get("candidate_id") in known,
+            f"{tag}: candidate_id must be one of {allowed}",
+        )
 
 
 def _variable_names(h: dict[str, Any], key: str) -> list[str]:

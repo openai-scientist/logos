@@ -4,20 +4,28 @@ Both are inputs of the engine, never required: a run without them is the literat
 With a card, every hypothesis names variables of the card. The brief is optional: it adds the
 chosen question, whose variables then focus the block and the literature screen. The topic is
 always the problem of the research case.
+
+The dataset stage may also suggest public datasets outside the run (an optional third input). They
+reach the prompt of the final set only, as directions for a later run.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from logos_contract.artifacts import (
     DATASET_BRIEF,
     DATASET_DATA_CARD,
+    DATASET_DATA_SUGGESTIONS,
+    Candidate,
     DataCard,
     DatasetBrief,
+    DataSuggestions,
     ValueLabel,
 )
 from logos_contract.case import ResearchCase
@@ -39,6 +47,10 @@ class DatasetContext:
     allowed: frozenset[str]
     #: The text shown to the model.
     block: str
+    #: Public datasets outside this run, by candidate id; empty when the dataset stage found none.
+    suggestions: Mapping[str, Candidate] = field(default_factory=dict)
+    #: The text of the suggestions shown to the model; empty without suggestions.
+    suggestions_block: str = ""
 
 
 def _usable(card: DataCard) -> list[str]:
@@ -172,6 +184,41 @@ def build_block(
     return text
 
 
+def _first_sentence(text: str) -> str:
+    return re.split(r"(?<=[.!?])\s", " ".join(text.split()), maxsplit=1)[0]
+
+
+def suggestions_block(candidates: Mapping[str, Candidate]) -> str:
+    """One entry per suggested dataset: id, title, repository, the first sentence of why and the
+    column that measures each concept. Metadata only; no value."""
+    lines = []
+    for cid, c in candidates.items():
+        pairs = "; ".join(f"{k} -> {v}" for k, v in c.concept_columns.items() if v)
+        lines.append(
+            f"{cid}: {c.title} ({c.repository}). {_first_sentence(c.why)}"
+            + (f" Columns: {pairs}." if pairs else "")
+        )
+    return "\n".join(lines)
+
+
+def read_suggestions(ctx: RunContext) -> dict[str, Candidate]:
+    """The datasets the dataset stage suggested for a new direction, by candidate id; empty when
+    the run has no such input."""
+    file = ctx.input(DATASET_DATA_SUGGESTIONS)
+    if file is None:
+        return {}
+    try:
+        document = DataSuggestions.model_validate(json.loads(file.path.read_bytes()))
+    except ValueError as exc:
+        raise StepError(INVALID_PARAMS, f"the data suggestions are not valid: {exc}") from exc
+    return {
+        c.candidate_id: c
+        for view in document.suggestions
+        if view.purpose == "new_direction"
+        for c in view.candidates
+    }
+
+
 def read_dataset(ctx: RunContext, case: ResearchCase | None = None) -> DatasetContext | None:
     """The card of this run, and its brief when there is one, checked; ``None`` when the run has
     neither. A brief without a card is refused."""
@@ -199,4 +246,7 @@ def read_dataset(ctx: RunContext, case: ResearchCase | None = None) -> DatasetCo
         )
     allowed = _usable(card)
     block = build_block(card, brief, allowed, ctx.settings.dataset_block_chars, case)
-    return DatasetContext(card, brief, frozenset(allowed), block)
+    suggestions = read_suggestions(ctx)
+    return DatasetContext(
+        card, brief, frozenset(allowed), block, suggestions, suggestions_block(suggestions)
+    )

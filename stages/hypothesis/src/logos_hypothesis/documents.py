@@ -10,6 +10,7 @@ from logos_engine import StepError
 from pydantic import BaseModel, ValidationError
 
 from logos_hypothesis import names
+from logos_hypothesis.dataset_inputs import DatasetContext
 from logos_hypothesis.pipeline.contracts import hypothesis_quantities, settle_claim
 
 #: Where each prediction is wrong; a negligible effect ("≈ 0") is wrong outside its margin.
@@ -63,16 +64,51 @@ def _published(h: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str, Any]
     }
 
 
+def _direction(d: dict[str, Any], dataset: DatasetContext | None) -> dict[str, Any] | None:
+    """A next-run direction with the record of its public dataset, taken from the candidate.
+
+    The direction is bound by identity: the current suggestions must hold the same id with the
+    same ``source_url``. When the dataset stage was rerun with other ranks, or suggests nothing
+    now, the direction is dropped (``None``), never paired with another dataset.
+    """
+    candidate = (dataset.suggestions if dataset is not None else {}).get(str(d["candidate_id"]))
+    if candidate is None or candidate.source_url != d.get("source_url"):
+        return None
+    return {
+        "origin": "data_suggestion",
+        "statement": d["statement"],
+        "candidate_id": candidate.candidate_id,
+        "title": candidate.title,
+        "doi": candidate.doi,
+        "source_url": candidate.source_url,
+    }
+
+
 def hypotheses_document(
-    doc: dict[str, Any], review: dict[str, Any] | None, cards: list[dict[str, Any]]
+    doc: dict[str, Any],
+    review: dict[str, Any] | None,
+    cards: list[dict[str, Any]],
+    dataset: DatasetContext | None = None,
+    gaps: list[str] | None = None,
 ) -> dict[str, Any]:
     """The set as published: its own fields, the numbers each hypothesis relies on (with
-    provenance, from its ``chosen_values`` and the cards) and the independent review of it."""
+    provenance, from its ``chosen_values`` and the cards), the next-run directions with the
+    record of each public dataset, and the independent review of it. A direction whose dataset
+    is no longer suggested is dropped and a gap is added to ``gaps``."""
     published = {
         "schema": names.HYPOTHESES,
         **doc,
         "hypotheses": [_published(h, cards) for h in doc["hypotheses"]],
     }
+    published.pop("next_run_directions", None)
+    directions = [_direction(d, dataset) for d in doc.get("next_run_directions") or []]
+    kept = [d for d in directions if d is not None]
+    if kept:
+        published["next_run_directions"] = kept
+    if len(kept) < len(directions) and gaps is not None:
+        gaps.append(
+            "a next-run direction was dropped: its suggested dataset is no longer in the input"
+        )
     if review is not None:
         published["review"] = review
     return published

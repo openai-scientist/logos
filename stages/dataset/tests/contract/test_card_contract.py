@@ -18,7 +18,10 @@ async def test_artifacts_validate_and_hold_no_comment_or_email_value(tmp_path):
     frame = make.so_frame()
     llm = ScriptedLLM()
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": False}
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=llm,
+        settings={"explore": False, "suggest": False},
     ) as h:
         ref = h.platform.add_input(PLATFORM_DATASET, content)
         run_id = await h.create(

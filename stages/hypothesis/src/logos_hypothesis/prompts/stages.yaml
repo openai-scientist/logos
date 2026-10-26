@@ -84,6 +84,23 @@ blocks:
     caused by, leads to, results in, reduces, increases, improves, drives, affects, impact of,
     effect of. Write "is associated with" for an association.
 
+  # Dataset runs with suggested public datasets only: shown to the final set (see
+  # PromptLoader.with_suggestions).
+  suggestions_intro: |
+    PUBLIC DATASETS OUTSIDE THIS RUN (metadata only; none is analysed in this run):
+
+  suggestions_fields: |
+    Public datasets are listed above. They are outside this run. A hypothesis of the set is tested
+    in this run, so it uses only variables of the dataset block: never put a column that only a
+    public dataset has in "variables", "confounders" or "constructs". A direction that needs one
+    of these public datasets is not a hypothesis of the set: put it in the optional field
+    "next_run_directions" of the answer, a list of at most 3 objects
+    {"statement": "the direction in one sentence", "candidate_id": "C1"}, each naming one
+    candidate id listed above. Leave the field out when no direction needs one.
+    Hard rules (an answer that breaks one is rejected): "next_run_directions" is a list of at
+    most 3 objects, every "statement" is not empty and every "candidate_id" is one of the ids
+    listed above.
+
   # Dataset runs only: the literature screen's relevance scale (see PromptLoader.dataset_rubric).
   dataset_rubric: |
     This is a dataset run: the topic is a question to answer from the survey data below, and

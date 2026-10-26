@@ -154,6 +154,17 @@ class PromptLoader:
             "dataset_schema": f"{self._blocks['dataset_fields']}\n",
         }
 
+    def with_suggestions(self, shown: dict[str, str], block: str) -> dict[str, str]:
+        """``shown`` (from ``dataset_variables``) plus the suggested public datasets and the rules
+        for ``next_run_directions``; unchanged when there is nothing to suggest."""
+        if not block:
+            return shown
+        return {
+            "dataset_block": f"{shown['dataset_block']}{self._blocks['suggestions_intro']}"
+            f"{block}\n\n",
+            "dataset_schema": f"{shown['dataset_schema']}{self._blocks['suggestions_fields']}\n",
+        }
+
     def dataset_rubric(self, scope: str | None) -> str:
         """The literature screen's relevance scale for a dataset run; empty without a dataset."""
         if scope is None:
