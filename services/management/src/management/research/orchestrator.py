@@ -668,14 +668,10 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         if opened_gate is not None:
             await _attention(db, run, stage_run)  # the researcher owns every gate
         elif changed and stage_run.status == "COMPLETED":
-            critic = (await load_platform_settings(db)).pi_critic_enabled
-            if critic:
-                await request_consultation(db, app_state, run, "stage_review", stage_run=stage_run)
-            else:
-                await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
+            await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
             config = stage_config(app_state, run, stage_run.stage_key)
             if authority_for(run, "stage_outcome", config) == "researcher":
-                # The decision is the researcher's: say so now, the Critic report follows.
+                # The decision is the researcher's: say so now.
                 await emit_attention(
                     db,
                     run,
@@ -683,9 +679,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                     {
                         "kind": "stage_outcome",
                         "reason": "stage_completed",
-                        "text": "The stage is complete. The Critic report will follow."
-                        if critic
-                        else "The stage is complete.",
+                        "text": "The stage is complete.",
                     },
                 )
         elif changed and stage_run.status == "FAILED":

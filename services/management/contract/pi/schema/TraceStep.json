@@ -4,10 +4,7 @@
   "description": "One step of the PI agent loop: what it looked at or did, never full content.",
   "properties": {
     "actor": {
-      "enum": [
-        "pi",
-        "critic"
-      ],
+      "const": "pi",
       "title": "Actor",
       "type": "string"
     },

@@ -17,7 +17,7 @@ from management.research.models import (
 )
 from management.research.pi import service as pi_service
 from management.research.pi.apply import _risk_stated, check_decision
-from management.research.pi.context import allowed_actions
+from management.research.pi.context import allowed_actions, same_stage_send_backs
 from management.research.pi.guidance import build_guidance
 from management.research.pi.service import add_note, flush_consultations, request_consultation
 from tests.helpers.identity import login
@@ -59,7 +59,7 @@ async def test_charter_auto_starts_first_stage(tmp_path):
         assert run.charter_status == "settled"
         assert run.research_case == case
         assert run.research_case["version"] == 2  # the draft was v1; the charter settled it
-        review = env.pi.of_kind("stage_review")[0]
+        review = env.pi.of_kind("stage_outcome")[0]
         assert review.charter.objectives == CHARTER["objectives"]
         assert review.case.status == "settled" and review.case.problem.text == (
             "Compare two retrieval methods"
@@ -124,19 +124,17 @@ async def test_researcher_writes_charter_instead(tmp_path):
         assert "author" not in case["charter"] and "reason" not in case["charter"]
 
 
-async def test_an_auto_stage_opens_no_gate_and_goes_to_the_critic(tmp_path):
+async def test_an_auto_stage_opens_no_gate_and_goes_to_the_stage_outcome(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         assert env.fakes["hypothesis"].requests[0].interaction_mode == "auto"
         assert (await env.current())["status"] == "COMPLETED"
-        assert [c.kind for c in await env.consultations()] == ["charter", "stage_review"]
+        assert [c.kind for c in await env.consultations()] == ["charter", "stage_outcome"]
         assert env.fakes["hypothesis"]._answers == {}  # nobody answered a gate: none was opened
         assert await env.rows(StageDecision, StageDecision.action == "approve") == []
-        review = env.pi.of_kind("stage_review")[0]
-        assert review.authority == "advise" and review.allowed == []
-        assert review.models.critic.model == "review"
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         assert outcome.authority == "decide"
+        assert outcome.models.lead.model == "review"
 
 
 async def test_light_gate_goes_to_the_researcher_without_a_consultation(tmp_path):
@@ -152,7 +150,7 @@ async def test_light_gate_goes_to_the_researcher_without_a_consultation(tmp_path
         assert (await env.current())["status"] == "COMPLETED"
         (decision,) = await env.rows(StageDecision, StageDecision.action == "approve")
         assert decision.actor == "user" and decision.decided_by_user_id is not None
-        assert env.pi.of_kind("stage_review")[0].authority == "advise"
+        assert env.pi.of_kind("stage_outcome")[0].authority == "advise"
 
 
 async def test_question_gate_in_light_goes_to_the_researcher(tmp_path):
@@ -189,7 +187,7 @@ async def test_light_pi_action_that_is_not_allowed_at_the_outcome_hands_over(tmp
     async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         await env.pi.respond(outcome, decided(outcome, {"action": "rerun"}))
         row = await env.consultation(outcome)
         assert row.status == "awaiting_researcher"
@@ -199,7 +197,7 @@ async def test_light_pi_action_that_is_not_allowed_at_the_outcome_hands_over(tmp
 async def test_auto_pi_action_that_is_not_allowed_at_the_outcome_takes_the_fallback(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         await env.pi.respond(outcome, decided(outcome, {"action": "rerun"}))
         row = await env.consultation(outcome)
         assert row.status == "applied"
@@ -215,7 +213,7 @@ async def test_auto_pi_action_that_is_not_allowed_at_the_outcome_takes_the_fallb
 async def test_stage_outcome_accept_by_pi_passes_handoff_note(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         assert outcome.authority == "decide"
         accept = next(a for a in outcome.allowed if a.action == "accept")
         assert accept.selection_key == "hypothesis_ids"
@@ -250,7 +248,7 @@ async def test_stage_outcome_accept_by_pi_passes_handoff_note(tmp_path):
 async def test_stage_outcome_send_back_by_pi(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         send_back = next(a for a in outcome.allowed if a.action == "send_back")
         assert send_back.targets == ["hypothesis"]
         response = await env.pi.respond(
@@ -273,7 +271,7 @@ async def test_stage_outcome_send_back_by_pi(tmp_path):
 async def test_guidance_is_replaced_on_every_stage_start(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        first = await next_outcome(env)
+        first = next_outcome(env)
         await env.pi.respond(
             first,
             decided(
@@ -282,7 +280,7 @@ async def test_guidance_is_replaced_on_every_stage_start(tmp_path):
                 handoff=["First lesson"],
             ),
         )
-        second = await next_outcome(env)
+        second = next_outcome(env)
         await env.pi.respond(
             second,
             decided(
@@ -299,7 +297,7 @@ async def test_guidance_is_replaced_on_every_stage_start(tmp_path):
 async def test_stale_result_ignored(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        request = await next_outcome(env)
+        request = next_outcome(env)
         # The run moved on while the PI was thinking.
         async with env.harness.factory() as db:
             stage = (await db.scalars(select(StageRun))).one()
@@ -320,7 +318,7 @@ async def test_stale_result_ignored(tmp_path):
 async def test_escalation_stops_in_auto_only_for_hard_reasons(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        first = await next_outcome(env)
+        first = next_outcome(env)
         await env.pi.respond(
             first,
             decided(
@@ -332,7 +330,7 @@ async def test_escalation_stops_in_auto_only_for_hard_reasons(tmp_path):
         assert (await env.consultation(first)).status == "applied"
         notes = await env.rows(PiNote, PiNote.kind == "observation")
         assert "low_confidence" in notes[0].text
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         await env.pi.respond(
             outcome,
             decided(
@@ -452,7 +450,7 @@ async def test_override_recorded_in_notebook(tmp_path):
     async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         accept = {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}}
         await env.pi.respond(outcome, decided(outcome, accept))
         stage = await env.current()
@@ -474,7 +472,7 @@ async def test_override_keeps_the_researchers_selection_and_note(tmp_path):
     async with pi_env(tmp_path, "light") as env:
         await env.settle_charter()
         assert (await env.gate(await env.current(), action="approve")).status_code == 200
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         accept = {"action": "accept", "selection": {"hypothesis_ids": ["H1", "H2"]}}
         await env.pi.respond(outcome, decided(outcome, accept))
         stage = await env.current()
@@ -499,7 +497,13 @@ async def test_directive_in_next_request(tmp_path):
         await env.settle_charter()
         response = await env.post("/pi/directives", text="Prefer small models")
         assert response.status_code == 201, response.text
-        outcome = await next_outcome(env)
+        # The first question was asked before the directive: send the stage back for the next one.
+        first = next_outcome(env)
+        await env.pi.respond(
+            first, decided(first, {"action": "send_back", "target_stage_key": "hypothesis"})
+        )
+        outcome = next_outcome(env)
+        assert outcome.consultation_id != first.consultation_id
         entry = next(n for n in outcome.notebook if n.kind == "directive")
         assert entry.actor == "user" and entry.text == "Prefer small models"
         assert entry.entry_id == response.json()["data"]["id"]
@@ -515,7 +519,7 @@ async def test_directive_in_next_request(tmp_path):
 async def test_result_idempotent(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         result = decided(
             outcome,
             {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}},
@@ -558,7 +562,7 @@ async def test_secret_not_stored_in_consultation_request(tmp_path):
     async with pi_env(tmp_path, "light") as env:
         request = env.pi.of_kind("charter")[0]
         assert request.models.lead.api_key.get_secret_value() == "model-test-secret"
-        assert env.pi.wire[0]["models"]["critic"]["api_key"] == "model-test-secret"
+        assert env.pi.wire[0]["models"]["lead"]["api_key"] == "model-test-secret"
         (row,) = await env.consultations()
         assert "model-test-secret" not in str(row.request)
         assert row.request["models"]["lead"]["api_key"] is None
@@ -576,17 +580,14 @@ async def test_consultation_tokens_count_against_the_run(tmp_path):
             decided(
                 request,
                 {"action": "charter", "charter": CHARTER},
-                usage={
-                    "lead": TokenUsage(input_tokens=1_000, output_tokens=500),
-                    "critic": TokenUsage(input_tokens=2_000, output_tokens=0),
-                },
+                usage={"lead": TokenUsage(input_tokens=1_000, output_tokens=500)},
             ),
         )
         (row,) = await env.consultations()
-        assert row.tokens_used == 3_500
+        assert row.tokens_used == 1_500
         async with env.harness.factory() as db:
             run = await db.get(ResearchRun, env.run_id)
-            assert run.tokens_used == 3_500  # beside whatever the stage runs used (none here)
+            assert run.tokens_used == 1_500  # beside whatever the stage runs used (none here)
 
 
 async def test_consultation_tokens_add_to_the_stage_tokens_and_shrink_the_next_budget(tmp_path):
@@ -598,7 +599,13 @@ async def test_consultation_tokens_add_to_the_stage_tokens_and_shrink_the_next_b
             run = await db.get(ResearchRun, env.run_id)
             run.tokens_used = 10_000
             await db.commit()
-        outcome = await next_outcome(env)
+        # The first question was asked before the tokens were spent: send the stage back.
+        first = next_outcome(env)
+        await env.pi.respond(
+            first, decided(first, {"action": "send_back", "target_stage_key": "hypothesis"})
+        )
+        outcome = next_outcome(env)
+        assert outcome.consultation_id != first.consultation_id
         # The PI is asked with what the run has left after the stage's tokens.
         assert outcome.token_budget == 4_000_000 - 10_000
         assert outcome.situation.budget.spent_tokens == 10_000
@@ -624,7 +631,7 @@ async def test_consultation_list_exposes_trace_and_one_decision_event(tmp_path):
                 {"action": "charter", "charter": CHARTER},
                 trace=[
                     {"actor": "pi", "tool": "read_artifact", "summary": "Read H1"},
-                    {"actor": "critic", "tool": "search_literature", "summary": "Checked novelty"},
+                    {"actor": "pi", "tool": "search_literature", "summary": "Checked novelty"},
                 ],
             ),
         )
@@ -681,11 +688,11 @@ async def test_endorsing_stop_on_an_already_failed_run_is_recorded(tmp_path):
 async def test_close_report_is_only_a_note(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         await env.pi.respond(
             outcome, decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}})
         )
-        last = await next_outcome(env)
+        last = next_outcome(env)
         await env.pi.respond(last, decided(last, {"action": "accept"}))
         close = env.pi.of_kind("close")[0]
         assert [a.action for a in close.allowed] == ["report"]
@@ -702,11 +709,11 @@ async def test_close_report_is_only_a_note(tmp_path):
 async def test_artifact_catalogue_lists_history_and_inputs(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        outcome = await next_outcome(env)
+        outcome = next_outcome(env)
         await env.pi.respond(
             outcome, decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}})
         )
-        second = await next_outcome(env)
+        second = next_outcome(env)
         roles = {(a.stage_key, a.role) for a in second.artifacts}
         assert ("experiment_design", "primary") in roles
         assert ("hypothesis", "input") in roles
@@ -715,7 +722,7 @@ async def test_artifact_catalogue_lists_history_and_inputs(tmp_path):
             second,
             decided(second, {"action": "send_back", "target_stage_key": "hypothesis"}),
         )
-        third = await next_outcome(env)
+        third = next_outcome(env)
         assert ("hypothesis", "history") in {(a.stage_key, a.role) for a in third.artifacts}
 
 
@@ -730,7 +737,7 @@ async def test_pi_reads_need_project_access(tmp_path, path):
 async def _light_outcome(env, **fields):
     await env.settle_charter()
     assert (await env.gate(await env.current(), action="approve")).status_code == 200
-    outcome = await next_outcome(env)
+    outcome = next_outcome(env)
     accept = {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}}
     response = await env.pi.respond(outcome, decided(outcome, accept, **fields))
     assert response.status_code == 200, response.text
@@ -762,7 +769,7 @@ async def test_failed_endorse_leaves_the_recommendation_open(tmp_path, monkeypat
 async def test_apply_error_hands_the_decision_to_the_researcher(tmp_path, monkeypatch):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        request = await next_outcome(env)
+        request = next_outcome(env)
 
         async def boom(*args, **kwargs):
             raise ValueError("engine said no")
@@ -783,7 +790,7 @@ async def test_researcher_override_in_the_apply_window_is_kept(tmp_path, monkeyp
 
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        request = await next_outcome(env)
+        request = next_outcome(env)
         real = pi_apply._relock
         seen = []
 
@@ -810,7 +817,7 @@ async def test_failed_to_apply_does_not_resurrect_an_overridden_row(tmp_path):
 
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        request = await next_outcome(env)
+        request = next_outcome(env)
         accept = {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}}
         await env.pi.respond(request, decided(request, accept))
         async with env.harness.factory() as db:
@@ -834,7 +841,7 @@ async def test_failed_to_apply_does_not_resurrect_an_overridden_row(tmp_path):
 async def test_stale_result_writes_no_decision_note_or_event(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        request = await next_outcome(env)
+        request = next_outcome(env)
         async with env.harness.factory() as db:
             stage = (await db.scalars(select(StageRun))).one()
             stage.status = "STOPPED"
@@ -854,7 +861,7 @@ async def test_stale_result_writes_no_decision_note_or_event(tmp_path):
 async def test_result_for_a_finished_run_is_stale(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        request = await next_outcome(env)
+        request = next_outcome(env)
         async with env.harness.factory() as db:
             (await db.get(ResearchRun, env.run_id)).status = "stopped"
             await db.commit()
@@ -1059,14 +1066,30 @@ async def test_pi_accept_over_a_whole_artifact_needs_evidence_block_is_allowed(t
 async def test_a_second_send_back_to_the_same_stage_is_not_offered(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
-        first = await next_outcome(env)
+        first = next_outcome(env)
         send_back = next(a for a in first.allowed if a.action == "send_back")
         assert send_back.targets == ["hypothesis"]
         await env.pi.respond(
             first, decided(first, {"action": "send_back", "target_stage_key": "hypothesis"})
         )
-        second = await next_outcome(env)
-        assert [a.action for a in second.allowed] == ["accept"]
+        async with env.harness.factory() as db:
+            run = await db.get(ResearchRun, env.run_id)
+            stage = await db.scalar(
+                select(StageRun)
+                .where(StageRun.research_run_id == env.run_id)
+                .order_by(StageRun.created_at.desc())
+            )
+            sent_back = await same_stage_send_backs(db, run, stage)
+            allowed = allowed_actions(
+                env.harness.app.state,
+                run,
+                "stage_outcome",
+                stage,
+                max_iterations=3,
+                same_stage_send_backs=sent_back,
+            )
+        assert sent_back == 1
+        assert [a.action for a in allowed] == ["accept"]
 
 
 async def test_the_guidance_has_no_lines_from_the_case_or_the_charter(tmp_path):
@@ -1093,7 +1116,7 @@ async def test_the_pi_request_carries_the_case_and_the_domain_from_it(tmp_path):
         assert request.profile.domain == "ml"
         assert request.charter is None and "topic" not in request.model_dump()
         await env.settle_charter()
-        later = env.pi.of_kind("stage_review") or env.pi.of_kind("stage_outcome")
+        later = env.pi.of_kind("stage_outcome")
         assert all(item.case.status == "settled" and item.charter for item in later)
 
 

@@ -87,18 +87,26 @@ def test_minimal_payloads_validate():
         ),
         (
             HypothesesArtifact,
-            {"hypotheses": [{"id": "H1", "statement": "a", "prediction": "> 0", "falsify": FALSIFY},
-                {"id": "H1", "statement": "b", "prediction": "> 0", "falsify": FALSIFY}]},
+            {
+                "hypotheses": [
+                    {"id": "H1", "statement": "a", "prediction": "> 0", "falsify": FALSIFY},
+                    {"id": "H1", "statement": "b", "prediction": "> 0", "falsify": FALSIFY},
+                ]
+            },
         ),
         (
             HypothesesArtifact,
-            {"hypotheses": [{
-                    "id": "H1",
-                    "statement": "s",
-                    "prediction": "> 0",
-                    "falsify": FALSIFY,
-                    "evidence_refs": "c",
-                }]},
+            {
+                "hypotheses": [
+                    {
+                        "id": "H1",
+                        "statement": "s",
+                        "prediction": "> 0",
+                        "falsify": FALSIFY,
+                        "evidence_refs": "c",
+                    }
+                ]
+            },
         ),
         (EvidenceArtifact, {}),
         (EvidenceArtifact, {"cards": [{"title": "t"}]}),
@@ -198,11 +206,7 @@ def test_construct_accepts_the_consistent_pairs():
 
 def test_hypothesis_defaults_to_association():
     doc = HypothesesArtifact.model_validate(
-        {
-            "hypotheses": [
-                {"id": "H1", "statement": "s", "prediction": "> 0", "falsify": FALSIFY}
-            ]
-        }
+        {"hypotheses": [{"id": "H1", "statement": "s", "prediction": "> 0", "falsify": FALSIFY}]}
     )
     h = doc.hypotheses[0]
     assert h.claim_type == "association"

@@ -42,17 +42,11 @@ Subset first. When some items are not blocked, a partial `accept` of those items
 than a send-back. If you choose another action, list an `accept` option (the subset)
 in `options_considered` and say in `why_not` why the subset is not enough.
 
-The Critic's report. An independent Critic reviewed this stage and its report is in the context
-(or says it is unavailable). Read its points yourself in the artifacts. Answer every `serious`
-point in `critic_response` with its `point_id`, `accepted` or `rejected`, and a reason. If you
-reject a serious point, the researcher decides instead of you, so reject only with evidence. Minor
-points need no answer. Accepted risks (obligations) targeted at this stage are in the context; the
-Critic checked each.
+Accepted risks (obligations) targeted at this stage are in the context.
 
-Only a problem that revising this stage can fix justifies `send_back` or `rerun`: a serious
-Critic point with fix_class `fix` that you accept, a blocking engine finding of kind `fix`, or an
-integrity point with fix_class `fix`. Points that need evidence or belong to a later stage travel in `handoff` as known
-risks, or you set `escalate`.
+Only a problem that revising this stage can fix justifies `send_back` or `rerun`: a blocking
+engine finding of kind `fix`. Points that need evidence or belong to a later stage travel in
+`handoff` as known risks, or you set `escalate`.
 
 Researcher directives. Every directive listed in the context goes in `directives_applied` with
 `how` this decision follows it.

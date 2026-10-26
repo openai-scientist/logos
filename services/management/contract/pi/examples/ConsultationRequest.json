@@ -71,45 +71,11 @@
     "version": 2
   },
   "consultation_id": "c1",
-  "contract_version": "5.4.0",
-  "critique": {
-    "model": "openai_compatible/critic-example",
-    "model_shared_with": null,
-    "obligations": [
-      {
-        "locator": null,
-        "note": "No baseline in the plan",
-        "obligation_id": "R1",
-        "status": "unresolved"
-      }
-    ],
-    "points": [
-      {
-        "fix_class": "fix",
-        "lens": "risk",
-        "locator": "plan:baselines",
-        "point": "The plan does not control the known risk R1",
-        "point_id": "C1",
-        "ref": "risk:R1",
-        "severity": "serious",
-        "suggestion": "Name the baseline in the plan"
-      }
-    ],
-    "resolutions": [],
-    "summary": "One accepted risk is not controlled.",
-    "verdict": "serious"
-  },
+  "contract_version": "6.0.0",
   "gate": null,
   "interaction_mode": "light",
   "kind": "stage_outcome",
   "models": {
-    "critic": {
-      "api_key": "**********",
-      "base_url": null,
-      "extra": {},
-      "model": "critic-example",
-      "provider": "openai_compatible"
-    },
     "lead": {
       "api_key": "**********",
       "base_url": null,
@@ -143,7 +109,6 @@
     }
   ],
   "platform_run_id": "r1",
-  "prior_critique": null,
   "profile": {
     "domain": "information retrieval",
     "research_type": null

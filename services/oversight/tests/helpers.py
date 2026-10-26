@@ -164,7 +164,7 @@ def request(kind: str = "stage_outcome", **overrides) -> ConsultationRequest:
         ],
         "artifacts": [],
         "notebook": [],
-        "models": {"lead": model, "critic": model | {"model": "c"}},
+        "models": {"lead": model},
         "token_budget": 3_000_000,
         "callback_url": f"{PLATFORM}/callback/c-0001",
     }

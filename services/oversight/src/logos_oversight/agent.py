@@ -1,4 +1,4 @@
-"""The PI and its Critic run on the engine's one agent loop, ``logos_engine.run_agent``.
+"""The PI runs on the engine's one agent loop, ``logos_engine.run_agent``.
 
 This module adapts the oversight service to it: the engine's ``StandaloneHost`` in place of its
 ``RunContext``, tools that report errors as observations, a journal that fills the consultation

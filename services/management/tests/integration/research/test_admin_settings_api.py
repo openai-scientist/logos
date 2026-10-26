@@ -136,14 +136,13 @@ async def test_platform_settings_round_trip(admin):
     assert defaults == PlatformSettings().model_dump(mode="json")
     changed = {
         **defaults,
-        "pi_critic_enabled": True,
         "max_iterations": 5,
         "run_max_token_budget": 50_000_000,
     }
     put = await client.put(PLATFORM, json=changed, headers=headers)
     assert put.status_code == 200, put.text
     again = (await client.get(PLATFORM)).json()["data"]
-    assert again["pi_critic_enabled"] is True and again["max_iterations"] == 5
+    assert again["max_iterations"] == 5
     async with harness.factory() as db:
         loaded = await load_platform_settings(db)
         assert loaded.run_max_token_budget == 50_000_000 and loaded.max_iterations == 5
