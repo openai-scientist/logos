@@ -6,6 +6,7 @@ from typing import Any, Literal, Self
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from .artifacts.evidence import Grade
 from .base import ContractModel, InteractionMode, is_compatible
 from .case import Charter, ResearchCase
 from .events import TokenUsage
@@ -13,6 +14,7 @@ from .review import Finding, ResearchProfile
 from .runs import ArtifactRef, FailureInfo, Gate, ModelConfig
 
 PI_CHARTER = "pi.charter/v1"
+PI_REPORT = "pi.report/v1"
 
 
 class ConsultationKind(StrEnum):
@@ -265,6 +267,55 @@ class TraceStep(ContractModel):
     summary: str
 
 
+class ClaimSource(ContractModel):
+    kind: Literal["result", "ref", "assumption"]
+    id: str  # a record_id, a card_id, or an assumption id
+    quote: str | None = None  # ref only: the abstract's own words
+
+
+class Claim(ContractModel):
+    claim_id: str
+    text: str
+    kind: Literal["empirical", "literature", "assumption", "interpretation"]
+    sources: list[ClaimSource] = Field(default_factory=list)
+    grade: Grade | None = None  # set by code: the weakest grade of the cited records
+    status: Literal["sourced", "unsourced"]  # set by code
+
+
+class ReportRecord(ContractModel):
+    """One evidence record of the latest round, as the report lists it (copied by code)."""
+
+    record_id: str
+    analysis_id: str
+    hypothesis_ids: list[str]
+    role: str
+    verdict: str
+    grade: Grade
+    confirmatory: bool
+    deviations: list[str] = Field(default_factory=list)
+
+
+class AttemptCount(ContractModel):
+    """How many analyses of one hypothesis were tried, and how many were not tested."""
+
+    hypothesis_id: str
+    analyses: int = Field(ge=0)
+    not_tested: int = Field(ge=0)
+
+
+class PIReport(ContractModel):
+    """The closing report: the PI's text and claims; every number in it is filled by code."""
+
+    schema_id: Literal["pi.report/v1"] = Field(PI_REPORT, alias="schema")
+    platform_run_id: str
+    text: str
+    claims: list[Claim] = Field(default_factory=list)
+    records: list[ReportRecord] = Field(default_factory=list)
+    attempts: list[AttemptCount] = Field(default_factory=list)
+    job_attempts: int = Field(0, ge=0)
+    failed_job_attempts: int = Field(0, ge=0)
+
+
 class ConsultationResult(ContractModel):
     consultation_id: str
     status: Literal["decided", "failed"]
@@ -284,6 +335,7 @@ class ConsultationResult(ContractModel):
     directives_applied: list[DirectiveApplied] = Field(default_factory=list)
     usage: dict[Literal["lead"], TokenUsage] = Field(default_factory=dict)
     trace: list[TraceStep] = Field(default_factory=list)
+    report: PIReport | None = None  # a close consultation's report
 
     @model_validator(mode="after")
     def validate_result(self) -> Self:

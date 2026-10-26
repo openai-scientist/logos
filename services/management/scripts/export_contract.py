@@ -216,6 +216,34 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "directives_applied": [{"entry_id": "n1", "how": "Small models only"}],
         "trace": [{"actor": "pi", "tool": "read_artifact", "summary": "Read hypothesis H1"}],
     }
+    claim_source = {"kind": "result", "id": "e1/E1"}
+    claim = {
+        "claim_id": "C1",
+        "text": "Misleading passages raise the error rate",
+        "kind": "empirical",
+        "sources": [claim_source],
+        "grade": "B",
+        "status": "sourced",
+    }
+    report_record = {
+        "record_id": "e1/E1",
+        "analysis_id": "E1",
+        "hypothesis_ids": ["H1"],
+        "role": "primary",
+        "verdict": "supported",
+        "grade": "B",
+        "confirmatory": True,
+    }
+    attempt_count = {"hypothesis_id": "H1", "analyses": 1, "not_tested": 0}
+    pi_report = {
+        "schema": c.PI_REPORT,
+        "platform_run_id": "run-1",
+        "text": "H1 is supported by one confirmatory analysis.",
+        "claims": [claim],
+        "records": [report_record],
+        "attempts": [attempt_count],
+        "job_attempts": 1,
+    }
     consult_request = {
         "contract_version": c.CONTRACT_VERSION,
         "consultation_id": "c1",
@@ -338,6 +366,11 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "NoteDraft": {"kind": "lesson", "text": "Name baselines early"},
         "TraceStep": pi_result["trace"][0],
         "ConsultationResult": pi_result,
+        "ClaimSource": claim_source,
+        "Claim": claim,
+        "ReportRecord": report_record,
+        "AttemptCount": attempt_count,
+        "PIReport": pi_report,
         "ConsultationState": {"consultation_id": "c1", "status": "decided", "result": pi_result},
         "PIHealth": {
             "status": "ok",

@@ -123,6 +123,8 @@ class EvidenceCard(_Open):
     metrics: str | None = None
     findings: str | None = None
     limitations: str | None = None
+    abstract: str | None = None  # the paper's abstract, the source every quote is checked against
+    quotes: dict[str, list[str]] = Field(default_factory=dict)  # the abstract's words per field
     hypothesis_ids: list[str] = Field(default_factory=list)  # Hypothesis.id values citing it
 
 
