@@ -80,5 +80,7 @@ class HypothesisSettings(BaseModel):
     min_screened: int = Field(20, ge=0)
     #: A first-screener score within this distance of 0.5 gets a second, independent screener.
     screening_band: float = Field(0.2, ge=0, le=0.5)
+    #: Share of the other screened records that also gets a second screener, for the agreement.
+    screening_sample: float = Field(0.2, ge=0, le=1)
     #: Records per screening call.
     screening_batch: int = Field(10, ge=1)

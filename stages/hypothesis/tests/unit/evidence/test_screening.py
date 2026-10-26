@@ -29,6 +29,7 @@ from logos_hypothesis.evidence.screening import (
     _problems,
     check_screening,
     cohen_kappa,
+    sampled,
     screening_tools,
 )
 from logos_hypothesis.settings import HypothesisSettings
@@ -60,7 +61,8 @@ class Ctx:
         self.llms = {"stage": ScriptedLLM(stage), "review": ScriptedLLM(review or [])}
         self.budget = TokenBudget(1_000_000, name="stage")
         self.usage = UsageMeter(budget=self.budget)
-        self.settings = HypothesisSettings(**settings)
+        # No dual-screened sample unless a test asks for one, so each test scripts every call.
+        self.settings = HypothesisSettings(**{"screening_sample": 0.0, **settings})
         self.writes: dict[str, Any] = {}
         self._keys: dict[str, int] = {}
         self._lock = threading.Lock()
@@ -466,4 +468,27 @@ async def test_new_search_strings_keep_the_screening_and_only_new_records_are_sc
     assert got["screened"] == 1 and ctx.llms["stage"].calls == 2
     stored = ws.get("screening")
     assert [(s["record_id"], s["protocol_version"]) for s in stored] == [("r1", 1), ("r2", 2)]
+    assert check_screening(ws).ok
+
+
+def test_the_sample_is_fixed_by_record_id_and_its_share() -> None:
+    ids = [f"p-{n}" for n in range(1000)]
+    picked = [i for i in ids if sampled(i, 0.2)]
+    assert 150 < len(picked) < 250
+    assert picked == [i for i in ids if sampled(i, 0.2)]
+    assert not any(sampled(i, 0.0) for i in ids) and all(sampled(i, 1.0) for i in ids)
+
+
+async def test_a_sampled_record_gets_a_second_screener_even_when_the_first_is_sure():
+    ctx = Ctx(
+        [answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design"))],
+        [answer(("r1", True, 0.9, None), ("r2", False, 0.1, "wrong_design"))],
+        screening_sample=1.0,
+    )
+    ws = workspace(ctx, [record("r1"), record("r2")])
+    got = await run(ctx, ws)
+    assert got["near_threshold"] == 0 and got["kappa"] == 1.0
+    stored = ws.get("screening")
+    assert [len(s["decisions"]) for s in stored] == [2, 2]
+    assert not any(s["near_threshold"] for s in stored)
     assert check_screening(ws).ok

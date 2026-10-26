@@ -1,12 +1,14 @@
 """Screening of the records against the protocol's eligibility criteria.
 
 The first screener decides every record that has an abstract. A record whose score lies near the
-threshold gets a second, independent decision from a different model; when the two disagree a
-third screener settles it. Code computes Cohen's kappa over the pairs of first and second
-decisions."""
+threshold, and a fixed share of the others picked by record id, gets a second, independent
+decision from a different model; when the two disagree a third screener settles it. Code computes
+Cohen's kappa over the pairs of first and second decisions, so the agreement is measured even
+when the first screener is sure of every record."""
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
@@ -208,6 +210,13 @@ def valid_versions(ws: Workspace, protocol: Protocol) -> set[int]:
     return same | {protocol.version}
 
 
+def sampled(record_id: str, share: float) -> bool:
+    """Whether a record is in the dual-screened sample; the same id always gives the same
+    answer."""
+    digest = hashlib.sha256(record_id.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") / 2**64 < share
+
+
 def _kappa_of(screenings: list[Screening]) -> float | None:
     pairs = []
     for s in screenings:
@@ -279,7 +288,9 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
                 near.add(d.record_id)
 
     by_id = {r.record_id: r for r in judged}
-    second_records = [r for r in judged if r.record_id in near]
+    share = ctx.settings.screening_sample
+    checked = near | {r.record_id for r in judged if sampled(r.record_id, share)}
+    second_records = [r for r in judged if r.record_id in checked]
     for n, batch in enumerate(_batches(second_records, size), start=1):
         got = await _decide(
             ctx, f"screen-second-{n}", "review", SECOND_SYSTEM, protocol, batch, "second"
@@ -289,7 +300,7 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
         for d in got:
             decisions[d.record_id].append(d)
 
-    for record_id in sorted(near, key=list(by_id).index):
+    for record_id in sorted(checked, key=list(by_id).index):
         first, second = decisions[record_id][:2]
         if first.include == second.include:
             continue
