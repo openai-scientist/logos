@@ -85,7 +85,7 @@ class StageContext:
     checkpoint: Callable[[], Awaitable[None]] | None = None
     sleep: Sleep = asyncio.sleep
     report: Report | None = None
-    #: The debate judge must be the independent review model (always true for Platform runs).
+    #: Review findings listed in the feedback are owed an answer (true for Platform runs).
     review_phase: bool = False
     #: Announces a lifecycle phase to the run's observers (the engine sets phases by step).
     on_phase: Callable[[str], Awaitable[None]] | None = None

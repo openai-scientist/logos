@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from logos_contract import TokenUsage
@@ -912,6 +912,33 @@ async def test_dispatch_error_after_the_pi_answered_keeps_the_answer(tmp_path):
         env.run = response.json()["data"]
         (row,) = await env.consultations()
         assert row.status == "awaiting_researcher" and row.failure is None
+
+
+async def test_a_queued_request_that_no_longer_validates_fails_its_row(tmp_path):
+    from management.research.pi.service import dispatch_queued
+
+    async with pi_env(tmp_path, "light") as env:
+        (charter,) = await env.consultations()
+        stale_id, valid_id = uuid4(), uuid4()
+        async with env.harness.factory() as db:
+            for id_, extra in ((stale_id, {"critique": {}}), (valid_id, {})):
+                db.add(
+                    PiConsultation(
+                        id=id_,
+                        research_run_id=env.run_id,
+                        kind="close",
+                        authority="pi",
+                        status="queued",
+                        request={**charter.request, "consultation_id": str(id_), **extra},
+                    )
+                )
+            await db.commit()
+        await dispatch_queued(env.harness.app.state, env.run_id)
+        async with env.harness.factory() as db:
+            stale = await db.get(PiConsultation, stale_id)
+            valid = await db.get(PiConsultation, valid_id)
+        assert stale.status == "failed" and stale.failure["code"] == "pi_request_invalid"
+        assert valid.status != "queued" and valid.failure is None
 
 
 async def test_retry_a_consultation_stuck_in_sent(tmp_path):

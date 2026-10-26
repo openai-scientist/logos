@@ -130,11 +130,6 @@ class Workspace:
         latest = self._latest([r for r in self.refs.values() if r.role == "primary"], stage_key)
         return list(dict.fromkeys(await self.ids_of(latest.artifact_id))) if latest else []
 
-    async def primary_text(self, stage_key: str | None) -> str | None:
-        """Text of the latest primary artifact of the current attempt; None without one."""
-        latest = self._latest([r for r in self.refs.values() if r.role == "primary"], stage_key)
-        return await self.text(latest.artifact_id) if latest else None
-
     async def review_findings(self, stage_key: str | None) -> list[dict]:
         """Findings of the latest review of the current attempt; empty without a review."""
         doc = await self._latest_review(stage_key)
@@ -244,7 +239,7 @@ def _hypotheses(doc: dict[str, Any], section: str | None) -> str:
         for h in items:
             if str(h.get("id")) == section:
                 return json.dumps(h, indent=1, ensure_ascii=False)
-        for key in ("held_back", "not_used", "open_tensions", "disagreements"):
+        for key in ("open_tensions", "disagreements"):
             if section == key:
                 return _page(json.dumps(doc.get(key), indent=1, ensure_ascii=False), 0)
         return f"No hypothesis {section!r}. Ids: {', '.join(str(h.get('id')) for h in items)}"
@@ -256,7 +251,7 @@ def _hypotheses(doc: dict[str, Any], section: str | None) -> str:
         )
         if h.get("falsification_criteria"):
             lines.append(f"  falsified if: {h['falsification_criteria']}")
-    extra = [k for k in ("held_back", "not_used", "open_tensions", "disagreements") if doc.get(k)]
+    extra = [k for k in ("open_tensions", "disagreements") if doc.get(k)]
     if extra:
         lines.append(f"Other sections (read with section=<name>): {', '.join(extra)}")
     return "\n".join(lines)
