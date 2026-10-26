@@ -1,7 +1,10 @@
 {
   "job_id": "j1",
   "result": {
+    "counts": null,
     "error": null,
+    "profile": null,
+    "recomputed": null,
     "rows": [
       {
         "diagnostics": [
@@ -57,5 +60,6 @@
     "split_mask_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
     "status": "done"
   },
-  "state": "finished"
+  "state": "finished",
+  "waiting": null
 }

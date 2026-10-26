@@ -1,5 +1,6 @@
 from .artifacts import (
     Attempt,
+    Disclosure,
     EvidenceRecord,
     EvidenceRecords,
     ExecutionRun,
@@ -63,11 +64,16 @@ from .imports import IMPORT_HOSTS, DatasetImport
 from .jobs import (
     DiagnosticResult,
     Estimate,
+    IngestReport,
     JobLimits,
     JobRequest,
     JobResult,
     JobState,
     NegativeControl,
+    ProfileAsk,
+    ProfileOptions,
+    ProfileResult,
+    Recomputed,
     RowResult,
     VariantResult,
 )
@@ -121,6 +127,7 @@ from .review import (
     RevisionItem,
     RevisionResponse,
 )
+from .runners import LocalDatasetRegistered, LocalDatasetRegistration
 from .runs import (
     ArtifactRef,
     Decisions,
@@ -236,6 +243,7 @@ __all__ = [
     "EXECUTION_RESULTS",
     "EXECUTION_RUN",
     "DiagnosticResult",
+    "Disclosure",
     "Estimate",
     "Attempt",
     "EvidenceRecord",
@@ -243,7 +251,14 @@ __all__ = [
     "ExecutionRun",
     "Grade",
     "NextStep",
+    "IngestReport",
     "JobLimits",
+    "LocalDatasetRegistered",
+    "LocalDatasetRegistration",
+    "ProfileAsk",
+    "ProfileOptions",
+    "ProfileResult",
+    "Recomputed",
     "JobRequest",
     "IMPORT_HOSTS",
     "DatasetImport",

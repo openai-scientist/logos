@@ -121,6 +121,22 @@
           ],
           "default": null
         },
+        "disclosure": {
+          "anyOf": [
+            {
+              "enum": [
+                "standard",
+                "strict"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Disclosure"
+        },
         "gaps": {
           "items": {
             "type": "string"
@@ -718,6 +734,88 @@
       "title": "JobLimits",
       "type": "object"
     },
+    "ProfileAsk": {
+      "properties": {
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "options": {
+          "$ref": "#/$defs/ProfileOptions"
+        },
+        "variables": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Variable"
+          },
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "options",
+        "filename"
+      ],
+      "title": "ProfileAsk",
+      "type": "object"
+    },
+    "ProfileOptions": {
+      "properties": {
+        "exploration_fraction": {
+          "default": 0.3,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Exploration Fraction",
+          "type": "number"
+        },
+        "high_missing": {
+          "default": 0.5,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "High Missing",
+          "type": "number"
+        },
+        "max_levels": {
+          "default": 30,
+          "minimum": 2,
+          "title": "Max Levels",
+          "type": "integer"
+        },
+        "max_unpacked_bytes": {
+          "default": 1500000000,
+          "minimum": 1,
+          "title": "Max Unpacked Bytes",
+          "type": "integer"
+        },
+        "min_cell": {
+          "default": 5,
+          "minimum": 1,
+          "title": "Min Cell",
+          "type": "integer"
+        },
+        "numeric_share": {
+          "default": 0.98,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Numeric Share",
+          "type": "number"
+        },
+        "ordinal_max_levels": {
+          "default": 11,
+          "minimum": 2,
+          "title": "Ordinal Max Levels",
+          "type": "integer"
+        },
+        "text_codes_max": {
+          "default": 5,
+          "minimum": 0,
+          "title": "Text Codes Max",
+          "type": "integer"
+        }
+      },
+      "title": "ProfileOptions",
+      "type": "object"
+    },
     "Split": {
       "description": "Rows split once, before anyone looks at relations between variables.",
       "properties": {
@@ -1250,16 +1348,53 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "card": {
-      "$ref": "#/$defs/DataCard"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DataCard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "count": {
+      "anyOf": [
+        {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Count"
     },
     "dataset_version_id": {
       "title": "Dataset Version Id",
       "type": "string"
     },
+    "disclosure": {
+      "default": "standard",
+      "enum": [
+        "standard",
+        "strict"
+      ],
+      "title": "Disclosure",
+      "type": "string"
+    },
     "kind": {
       "enum": [
         "execute",
-        "dry_run"
+        "dry_run",
+        "profile",
+        "count"
       ],
       "title": "Kind",
       "type": "string"
@@ -1271,6 +1406,17 @@
         "min_residual_df": 10,
         "negative_control_k": 20
       }
+    },
+    "profile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileAsk"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "seal_id": {
       "anyOf": [
@@ -1285,6 +1431,7 @@
       "title": "Seal Id"
     },
     "seed": {
+      "default": 0,
       "title": "Seed",
       "type": "integer"
     },
@@ -1293,7 +1440,15 @@
       "type": "string"
     },
     "spec": {
-      "$ref": "#/$defs/ExperimentIndex"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExperimentIndex"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "spec_sha256": {
       "anyOf": [
@@ -1311,10 +1466,7 @@
   "required": [
     "kind",
     "dataset_version_id",
-    "snapshot_sha256",
-    "spec",
-    "card",
-    "seed"
+    "snapshot_sha256"
   ],
   "title": "JobRequest",
   "type": "object"

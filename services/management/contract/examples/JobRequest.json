@@ -6,6 +6,7 @@
     "decisions": [],
     "description": null,
     "design": null,
+    "disclosure": null,
     "gaps": [],
     "min_cell": 5,
     "n_columns": 1,
@@ -63,13 +64,16 @@
       }
     ]
   },
+  "count": null,
   "dataset_version_id": "d1",
+  "disclosure": "standard",
   "kind": "execute",
   "limits": {
     "max_seconds": 1800,
     "min_residual_df": 10,
     "negative_control_k": 20
   },
+  "profile": null,
   "seal_id": "seal1",
   "seed": 7,
   "snapshot_sha256": "1111111111111111111111111111111111111111111111111111111111111111",

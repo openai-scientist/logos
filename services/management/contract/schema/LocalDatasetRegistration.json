@@ -1,0 +1,64 @@
+{
+  "$id": "urn:research-contract:LocalDatasetRegistration",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "column_names": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Column Names",
+      "type": "array"
+    },
+    "dataset_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dataset Id"
+    },
+    "disclosure": {
+      "enum": [
+        "standard",
+        "strict"
+      ],
+      "title": "Disclosure",
+      "type": "string"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "original_filename": {
+      "title": "Original Filename",
+      "type": "string"
+    },
+    "row_count": {
+      "title": "Row Count",
+      "type": "integer"
+    },
+    "sha256": {
+      "title": "Sha256",
+      "type": "string"
+    },
+    "size_bytes": {
+      "title": "Size Bytes",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "original_filename",
+    "sha256",
+    "size_bytes",
+    "row_count",
+    "column_names",
+    "disclosure"
+  ],
+  "title": "LocalDatasetRegistration",
+  "type": "object"
+}

@@ -134,6 +134,31 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "runner_version": "example",
         "split_mask_sha256": "3" * 64,
     }
+    ingest_report = {
+        "source": {"filename": "data.csv", "format": "csv", "sha256": "1" * 64},
+        "measures": {"score": "scale"},
+    }
+    profile_result = {
+        "report": ingest_report,
+        "variables": [
+            {
+                "name": "score",
+                "position": 0,
+                "type": "numeric",
+                "measure": "scale",
+                "measure_source": "code",
+                "summary": {"n_valid": 120, "n_missing": 0},
+            }
+        ],
+        "n_rows": 120,
+        "split": {
+            "seed": 1,
+            "exploration_fraction": 0.3,
+            "n_exploration": 36,
+            "n_confirmation": 84,
+        },
+        "disclosure": "standard",
+    }
     job_request = {
         "kind": "execute",
         "dataset_version_id": "d1",
@@ -310,6 +335,29 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "RowResult": row_result,
         "JobResult": job_result,
         "JobLimits": {},
+        "ProfileOptions": {},
+        "ProfileAsk": {"options": {}, "filename": "data.csv"},
+        "IngestReport": ingest_report,
+        "ProfileResult": profile_result,
+        "Recomputed": {
+            "name": "score",
+            "summary": {"n_valid": 120, "n_missing": 0},
+            "absent_codes": ["-9"],
+        },
+        "LocalDatasetRegistration": {
+            "name": "Workplace survey",
+            "original_filename": "data.csv",
+            "sha256": "1" * 64,
+            "size_bytes": 4096,
+            "row_count": 120,
+            "column_names": ["score"],
+            "disclosure": "strict",
+        },
+        "LocalDatasetRegistered": {
+            "dataset_id": "ds1",
+            "dataset_version_id": "d1",
+            "version_number": 1,
+        },
         "JobRequest": job_request,
         "DatasetImport": {
             "source": "zenodo",

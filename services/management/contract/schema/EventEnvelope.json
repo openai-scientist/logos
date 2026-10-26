@@ -242,7 +242,8 @@
       "enum": [
         "researcher",
         "interrupted",
-        "budget"
+        "budget",
+        "runner_offline"
       ],
       "title": "PauseReason",
       "type": "string"

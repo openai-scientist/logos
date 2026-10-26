@@ -17,7 +17,11 @@ from logos_contract import (
     JobResult,
     JobState,
     JudgedRow,
+    LocalDatasetRegistered,
+    LocalDatasetRegistration,
     NextStep,
+    PauseReason,
+    ProfileResult,
     ResearchCase,
     RowResult,
     RunCreateRequest,
@@ -30,6 +34,7 @@ from logos_contract.paths import (
     CALLBACK_JOBS,
     RUNNER_CLAIM,
     RUNNER_DATASET,
+    RUNNER_DATASETS,
     RUNNER_RESULT,
 )
 
@@ -106,7 +111,7 @@ def test_job_request_round_trips_with_default_limits():
 
 def test_job_request_rejects_unknown_kind():
     with pytest.raises(ValidationError):
-        JobRequest.model_validate(REQUEST | dict(kind="profile"))
+        JobRequest.model_validate(REQUEST | dict(kind="reindex"))
 
 
 def test_job_result_and_state_round_trip():
@@ -233,6 +238,11 @@ def test_case_dataset_block_is_optional_and_platform_only():
         CaseDataset.model_validate(block | dict(storage="s3"))
 
 
+def test_case_dataset_may_be_local():
+    block = dict(dataset_version_id="d1", snapshot_sha256=SHA, card_sha256=SHA, storage="local")
+    assert CaseDataset.model_validate(block).storage == "local"
+
+
 def test_split_mask_digest_is_optional():
     split = dict(seed=1, exploration_fraction=0.5, n_exploration=6, n_confirmation=6)
     assert Split.model_validate(split).mask_sha256 is None
@@ -323,8 +333,8 @@ def test_a_record_rejects_an_unknown_grade():
         EvidenceRecord(**_record(grade="E"))
 
 
-def test_the_contract_version_is_6_2_0():
-    assert CONTRACT_VERSION == "6.3.0"
+def test_the_contract_version_is_6_4_0():
+    assert CONTRACT_VERSION == "6.4.0"
 
 
 def test_a_record_defaults_to_round_one():
@@ -351,3 +361,105 @@ def test_a_run_request_carries_its_round():
     fields = RunCreateRequest.model_fields
     assert fields["round"].default == 1
     assert any(getattr(m, "ge", None) == 1 for m in fields["round"].metadata)
+
+
+_NO_EXECUTE_INPUTS = {k: v for k, v in REQUEST.items() if k not in ("spec", "card", "seed")}
+PROFILE_ASK = dict(options={}, filename="survey.csv")
+
+
+@pytest.mark.parametrize("kind", ["execute", "dry_run"])
+@pytest.mark.parametrize("missing", ["spec", "card"])
+def test_execute_and_dry_run_need_spec_and_card(kind, missing):
+    with pytest.raises(ValidationError):
+        JobRequest.model_validate(
+            {k: v for k, v in REQUEST.items() if k != missing} | dict(kind=kind)
+        )
+
+
+def test_a_profile_job_needs_its_ask_and_no_spec():
+    request = _roundtrip(JobRequest, _NO_EXECUTE_INPUTS | dict(kind="profile", profile=PROFILE_ASK))
+    assert request.spec is None and request.card is None and request.seed == 0
+    assert request.disclosure == "standard"
+    assert request.profile.options.min_cell == 5 and request.profile.variables == []
+    with pytest.raises(ValidationError):
+        JobRequest.model_validate(_NO_EXECUTE_INPUTS | dict(kind="profile"))
+
+
+def test_a_count_job_needs_a_card_and_a_non_empty_count():
+    base = _NO_EXECUTE_INPUTS | dict(kind="count", disclosure="strict")
+    request = _roundtrip(JobRequest, base | dict(card=CARD, count=[["a"], ["a", "b"]]))
+    assert request.count == [["a"], ["a", "b"]] and request.disclosure == "strict"
+    for bad in (dict(count=[["a"]]), dict(card=CARD), dict(card=CARD, count=[])):
+        with pytest.raises(ValidationError):
+            JobRequest.model_validate(base | bad)
+
+
+def test_profile_options_keep_the_bounds_of_the_dataset_settings():
+    from logos_contract import ProfileOptions
+
+    for field, value in dict(
+        min_cell=0, high_missing=0, max_levels=1, exploration_fraction=1
+    ).items():
+        with pytest.raises(ValidationError):
+            ProfileOptions.model_validate({field: value})
+
+
+def test_a_profile_result_round_trips_in_a_job_result_and_a_disclosure_is_checked():
+    source = dict(filename="survey.csv", format="csv", sha256=SHA)
+    result = _roundtrip(
+        JobResult,
+        dict(
+            status="done",
+            runner_version="1",
+            profile=dict(
+                report=dict(source=source, measures={"a": "scale"}, codebook_match={"matched": 1}),
+                variables=[CARD["variables"][0]],
+                n_rows=12,
+                split=dict(seed=1, exploration_fraction=0.5, n_exploration=6, n_confirmation=6),
+                disclosure="strict",
+            ),
+            recomputed=[dict(name="a", summary=dict(n_valid=3, n_missing=0), absent_codes=["-9"])],
+            counts=[10, 8],
+        ),
+    )
+    assert isinstance(result.profile, ProfileResult) and result.counts == [10, 8]
+    with pytest.raises(ValidationError):
+        ProfileResult.model_validate(result.profile.model_dump() | dict(disclosure="loose"))
+
+
+def test_a_job_state_may_wait_for_a_runner():
+    state = JobState.model_validate(dict(job_id="j1", state="queued", waiting="runner_offline"))
+    assert state.waiting == "runner_offline"
+    with pytest.raises(ValidationError):
+        JobState.model_validate(dict(job_id="j1", state="queued", waiting="elsewhere"))
+
+
+def test_runner_registration_models_and_path():
+    assert RUNNER_DATASETS == "/internal/runner/datasets"
+    registration = dict(
+        name="Survey",
+        original_filename="survey.csv",
+        sha256=SHA,
+        size_bytes=10,
+        row_count=3,
+        column_names=["a"],
+        disclosure="strict",
+    )
+    assert LocalDatasetRegistration.model_validate(registration).dataset_id is None
+    with pytest.raises(ValidationError):
+        LocalDatasetRegistration.model_validate(registration | dict(disclosure="loose"))
+    assert (
+        LocalDatasetRegistered(
+            dataset_id="d", dataset_version_id="v", version_number=2
+        ).version_number
+        == 2
+    )
+
+
+def test_a_run_may_pause_for_an_offline_runner():
+    assert PauseReason.runner_offline == "runner_offline"
+
+
+def test_a_card_discloses_only_for_a_local_file():
+    assert DataCard.model_validate(CARD).disclosure is None
+    assert DataCard.model_validate(CARD | dict(disclosure="strict")).disclosure == "strict"

@@ -1,5 +1,8 @@
 {
+  "counts": null,
   "error": null,
+  "profile": null,
+  "recomputed": null,
   "rows": [
     {
       "diagnostics": [

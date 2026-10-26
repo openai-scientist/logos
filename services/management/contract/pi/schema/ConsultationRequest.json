@@ -121,7 +121,10 @@
           "type": "string"
         },
         "storage": {
-          "const": "platform",
+          "enum": [
+            "platform",
+            "local"
+          ],
           "title": "Storage",
           "type": "string"
         }

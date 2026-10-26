@@ -3,15 +3,23 @@
 A job result holds aggregates only. No data row appears in a request or a result.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
-from .artifacts.dataset import DataCard
+from .artifacts.dataset import (
+    DataCard,
+    DataSource,
+    Disclosure,
+    Measure,
+    Split,
+    Summary,
+    Variable,
+)
 from .artifacts.experiment_design import AnalysisFamily, ExperimentIndex
 from .base import ContractModel
 
-JobKind = Literal["execute", "dry_run"]
+JobKind = Literal["execute", "dry_run", "profile", "count"]
 JobStatus = Literal["done", "not_computed", "snapshot_changed", "failed_technical"]
 RowStatus = Literal["computed", "not_computed"]
 NotComputed = Literal[
@@ -36,7 +44,9 @@ Variant = Literal["no_covariates", "winsorized", "rank_family"]
 __all__ = [
     "Diagnostic",
     "DiagnosticResult",
+    "Disclosure",
     "Estimate",
+    "IngestReport",
     "JobKind",
     "JobLimits",
     "JobRequest",
@@ -45,6 +55,10 @@ __all__ = [
     "JobStatus",
     "NegativeControl",
     "NotComputed",
+    "ProfileAsk",
+    "ProfileOptions",
+    "ProfileResult",
+    "Recomputed",
     "RowResult",
     "RowStatus",
     "Variant",
@@ -58,22 +72,79 @@ class JobLimits(ContractModel):
     max_seconds: int = Field(1800, gt=0)
 
 
+class ProfileOptions(ContractModel):
+    min_cell: int = Field(5, ge=1)
+    high_missing: float = Field(0.5, gt=0, le=1)
+    max_levels: int = Field(30, ge=2)
+    text_codes_max: int = Field(5, ge=0)
+    numeric_share: float = Field(0.98, gt=0, le=1)
+    ordinal_max_levels: int = Field(11, ge=2)
+    exploration_fraction: float = Field(0.3, gt=0, lt=1)
+    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+
+
+class ProfileAsk(ContractModel):
+    options: ProfileOptions
+    filename: str  # the original file name; the format is detected from it
+    # non-empty: recompute these variables' summaries as given and report which of their
+    # missing_values codes occur in the column; empty: profile the whole file
+    variables: list[Variable] = []
+
+
 class JobRequest(ContractModel):
     kind: JobKind
     dataset_version_id: str
     snapshot_sha256: str  # the file the seal names
     seal_id: str | None = None  # required for "execute"; a dry run comes before the seal
     spec_sha256: str | None = None  # sha256 of the sealed index bytes; required for "execute"
-    spec: ExperimentIndex
-    card: DataCard
-    seed: int  # permutation seed, from the seal
+    spec: ExperimentIndex | None = None  # "execute" and "dry_run"
+    card: DataCard | None = None  # "execute", "dry_run" and "count"
+    seed: int = 0  # permutation seed, from the seal
+    profile: ProfileAsk | None = None  # "profile"
+    count: list[list[str]] | None = None  # "count": sets of variable names
+    disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
     limits: JobLimits = JobLimits()
 
     @model_validator(mode="after")
-    def _execute_is_sealed(self) -> "JobRequest":
+    def _kind_has_its_inputs(self) -> "JobRequest":
+        if self.kind in ("execute", "dry_run") and (self.spec is None or self.card is None):
+            raise ValueError("an execute or dry-run job carries its spec and card")
         if self.kind == "execute" and (self.seal_id is None or self.spec_sha256 is None):
             raise ValueError("an execute job names its seal and the sealed spec's sha256")
+        if self.kind == "profile" and self.profile is None:
+            raise ValueError("a profile job carries its profile ask")
+        if self.kind == "count" and (self.card is None or not self.count):
+            raise ValueError("a count job carries a card and at least one variable set")
         return self
+
+
+class IngestReport(ContractModel):
+    """Everything a file says about itself but its cells."""
+
+    source: DataSource
+    labels: dict[str, str] = {}
+    label_sources: dict[str, str] = {}
+    value_labels: dict[str, dict[str, str]] = {}
+    user_missing: dict[str, list[str]] = {}
+    measures: dict[str, Measure] = {}
+    gaps: list[str] = []
+    warnings: list[str] = []
+    # member, matched, unmatched and unmatched_total of the codebook a zip held; None without one
+    codebook_match: dict[str, Any] | None = None
+
+
+class ProfileResult(ContractModel):
+    report: IngestReport
+    variables: list[Variable]
+    n_rows: int = Field(ge=0)
+    split: Split  # built by the runner from the true row count
+    disclosure: Disclosure
+
+
+class Recomputed(ContractModel):
+    name: str
+    summary: Summary
+    absent_codes: list[str] = []  # missing_values codes that do not occur in the column
 
 
 class Estimate(ContractModel):
@@ -129,6 +200,9 @@ class JobResult(ContractModel):
     error: str | None = None  # exception type and phase only, e.g. "ValueError in prepare"
     runner_version: str
     split_mask_sha256: str | None = None  # the digest the runner rebuilt
+    profile: ProfileResult | None = None  # "profile"
+    recomputed: list[Recomputed] | None = None  # "profile" with variables
+    counts: list[int] | None = None  # "count": complete cases per variable set
 
 
 class JobState(ContractModel):
@@ -137,3 +211,4 @@ class JobState(ContractModel):
     job_id: str
     state: Literal["queued", "running", "finished"]
     result: JobResult | None = None
+    waiting: Literal["runner_offline"] | None = None  # why a queued job does not start

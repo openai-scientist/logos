@@ -3,7 +3,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
-CONTRACT_VERSION = "6.3.0"
+CONTRACT_VERSION = "6.4.0"
 
 
 class ContractModel(BaseModel):
@@ -28,6 +28,7 @@ class PauseReason(StrEnum):
     researcher = "researcher"
     interrupted = "interrupted"
     budget = "budget"
+    runner_offline = "runner_offline"
 
 
 class InteractionMode(StrEnum):

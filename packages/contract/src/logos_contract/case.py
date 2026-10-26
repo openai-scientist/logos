@@ -107,7 +107,7 @@ class CaseDataset(ContractModel):
     dataset_version_id: str
     snapshot_sha256: str
     card_sha256: str
-    storage: Literal["platform"]
+    storage: Literal["platform", "local"]
 
 
 class ResearchCase(ContractModel):
