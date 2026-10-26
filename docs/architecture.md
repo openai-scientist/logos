@@ -585,6 +585,16 @@ default 3) the PI is offered no loop-back target from such a stage, and a resear
 answers `409 MAX_ROUNDS_REACHED`. A send-back to the same stage, and a rerun, keep the round;
 `iteration` counts every send-back as before.
 
+**Feature report.** Nothing is switched off silently. At startup the Platform logs one warning
+for each feature that configuration leaves off (`feature <key> is <state>: <reason> Fix: <fix>`):
+research engines, the AI PI, the analysis runner and data connections. `GET /system/features`
+(any signed-in user) returns the same list with live checks added: an unreachable engine makes
+`research_engines` degraded, and `evidence_loop` is on only when a stage that outputs
+`evidence.records/v1` has a `loop_back_to`. It also lists each pipeline with its stages and
+whether their engines answer. It never returns an address or a key. `GET /admin/settings/schema`
+returns the JSON Schema and the defaults of the platform settings. Production defaults
+`ENGINES`, `PIPELINES` and `PI_SERVICE` to the full stack.
+
 ## Oversight: the AI PI
 
 The Platform asks the PI (`services/oversight`) for the charter, the stage outcome, the failure

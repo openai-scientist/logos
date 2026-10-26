@@ -176,6 +176,7 @@ class Settings(BaseSettings):
             self.engines,
             self.pipelines,
             self.default_pipeline,
+            self.dataset_pipeline,
             self.engine_callback_base_url or self.public_base_url,
         )
         alert_settings = (
