@@ -52,7 +52,9 @@ def current_workspace() -> Workspace:
 
 
 @contextmanager
-def _bound(ws: Workspace) -> Iterator[None]:
+def bound_workspace(ws: Workspace) -> Iterator[None]:
+    """Make ``ws`` the workspace ``current_workspace`` returns, for code that runs harness tools
+    outside the loop."""
     token = _workspace.set(ws)
     try:
         yield
@@ -242,7 +244,7 @@ async def work(
     prelude does not run again, and an interrupted repair task resumes from its log."""
     journal = journal or Journal(ctx, HarnessState(), persist=False)
     state = journal.state
-    with _bound(ws):
+    with bound_workspace(ws):
         if not state.prelude_done:
             for prelude in spec.prelude:
                 prelude(ctx, ws)

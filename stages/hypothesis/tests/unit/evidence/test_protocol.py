@@ -1,0 +1,120 @@
+from typing import Any
+
+from logos_engine.harness import Actor, Workspace, bound_workspace
+
+from logos_hypothesis.evidence.protocol import check_protocol, protocol_tools
+from logos_hypothesis.settings import HypothesisSettings
+
+SNAPSHOT = {"dictionary": [{"column": "AIUsage"}, {"column": "JobSat"}]}
+
+
+class Ctx:
+    def __init__(self) -> None:
+        self.settings = HypothesisSettings()
+        self.writes: dict[str, Any] = {}
+
+    def write(self, name: str, value: Any) -> None:
+        self.writes[name] = value
+
+
+def _args(**changes: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "question": "Does AI use change job satisfaction?",
+        "peco": {
+            "population": "developers",
+            "exposure": "AI tool use",
+            "comparator": "no use",
+            "outcome": "job satisfaction",
+        },
+        "exposures": [{"key": "ai_use", "label": "AI use", "columns": ["AIUsage"]}],
+        "outcomes": [{"key": "job_sat", "label": "Job satisfaction", "columns": ["JobSat"]}],
+        "inclusion": ["empirical study"],
+        "exclusion": ["opinion piece"],
+        "sources": ["openalex"],
+        "search_strings": ["ai tools developer satisfaction"],
+    }
+    return base | changes
+
+
+class Run:
+    def __init__(self, snapshot: dict[str, Any] | None = SNAPSHOT):
+        self.ctx = Ctx()
+        self.ws = Workspace(self.ctx)  # type: ignore[arg-type]
+        if snapshot is not None:
+            self.ws.put("snapshot", snapshot, Actor.agent)
+        self.tools = {t.tool.name: t.tool for t in protocol_tools()}
+
+    def call(self, name: str, **args: Any) -> dict[str, Any]:
+        tool = self.tools[name]
+        with bound_workspace(self.ws):
+            return tool.run(self.ctx, tool.args(**args))
+
+
+def test_versions_increase_and_lock_keeps_the_version() -> None:
+    run = Run()
+    assert run.call("write_protocol", **_args())["version"] == 1
+    assert run.call("write_protocol", **_args(year_min=2015))["version"] == 2
+    assert run.ws.get("protocol")["locked"] is False
+    assert check_protocol(run.ws).ok is False
+
+    assert run.call("lock_protocol")["version"] == 2
+    protocol = run.ws.get("protocol")
+    assert protocol["locked"] is True
+    assert protocol["version"] == 2
+    assert protocol["year_min"] == 2015
+    assert check_protocol(run.ws).ok is True
+
+
+def test_a_new_version_after_lock_is_unlocked() -> None:
+    run = Run()
+    run.call("write_protocol", **_args())
+    run.call("lock_protocol")
+    assert run.call("write_protocol", **_args())["version"] == 2
+    assert check_protocol(run.ws).ok is False
+
+
+def test_check_protocol_is_red_without_a_protocol() -> None:
+    assert check_protocol(Run().ws).ok is False
+
+
+def test_lock_without_a_protocol_is_refused() -> None:
+    assert "error" in Run().call("lock_protocol")
+
+
+def test_unknown_dataset_column_is_refused() -> None:
+    run = Run()
+    bad = _args(exposures=[{"key": "ai_use", "label": "AI use", "columns": ["Nope"]}])
+    result = run.call("write_protocol", **bad)
+    assert "Nope" in result["error"]
+    assert run.ws.get("protocol") is None
+
+
+def test_columns_without_a_dataset_are_refused() -> None:
+    run = Run(snapshot=None)
+    assert "no dataset" in run.call("write_protocol", **_args())["error"]
+    plain = _args(
+        exposures=[{"key": "ai_use", "label": "AI use"}],
+        outcomes=[{"key": "job_sat", "label": "Job satisfaction"}],
+    )
+    assert run.call("write_protocol", **plain)["version"] == 1
+
+
+def test_repeated_concept_key_across_exposures_and_outcomes_is_refused() -> None:
+    run = Run()
+    bad = _args(outcomes=[{"key": "ai_use", "label": "Same key"}])
+    assert "ai_use" in run.call("write_protocol", **bad)["error"]
+
+
+def test_source_outside_the_enabled_literature_sources_is_refused() -> None:
+    run = Run()
+    result = run.call("write_protocol", **_args(sources=["scopus"]))
+    assert "scopus" in result["error"]
+
+
+def test_protocol_cannot_change_once_screening_started() -> None:
+    run = Run()
+    run.call("write_protocol", **_args())
+    run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
+    result = run.call("write_protocol", **_args(year_min=2020))
+    assert "screening" in result["error"]
+    assert run.ws.get("protocol")["version"] == 1

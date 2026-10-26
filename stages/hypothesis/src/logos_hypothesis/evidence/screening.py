@@ -1,0 +1,345 @@
+"""Screening of the records against the protocol's eligibility criteria.
+
+The first screener decides every record that has an abstract. A record whose score lies near the
+threshold gets a second, independent decision from a different model; when the two disagree a
+third screener settles it. Code computes Cohen's kappa over the pairs of first and second
+decisions."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_contract.actions import ActionGroup, ActionType
+from logos_engine import Finish, Tool, run_call
+from logos_engine.agent import Trace
+from logos_engine.harness import (
+    Actor,
+    CheckResult,
+    HarnessTool,
+    Workspace,
+    current_workspace,
+)
+from pydantic import BaseModel, Field
+
+from .models import (
+    ExclusionReason,
+    Protocol,
+    Record,
+    Screener,
+    Screening,
+    ScreeningDecision,
+)
+
+SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
+
+REASONS = [reason.value for reason in ExclusionReason]
+
+_RULES = (
+    "Answer with one decision for every record shown, and no other record: record_id, include "
+    "(true or false), score (0 to 1, your confidence that the record meets the inclusion "
+    "criteria and none of the exclusion criteria) and reason. When include is false, reason is "
+    "required and is exactly one of: " + ", ".join(REASONS) + ". When include is true, reason "
+    "must be null. Judge from the title, year and abstract only."
+)
+FIRST_SYSTEM = (
+    "You are the first screener of a rapid review. You decide, record by record, whether a paper "
+    "meets the protocol's eligibility criteria. " + _RULES
+)
+SECOND_SYSTEM = (
+    "You are an independent second screener of a rapid review. You decide, record by record, "
+    "whether a paper meets the protocol's eligibility criteria. You have not seen any other "
+    "screener's decision. " + _RULES
+)
+THIRD_SYSTEM = (
+    "You settle a disagreement in a rapid review. Two screeners decided differently on whether "
+    "one paper meets the protocol's eligibility criteria. You see both decisions. Weigh them "
+    "against the criteria and the abstract, then decide; your decision is final. " + _RULES
+)
+
+
+class _Decision(BaseModel):
+    record_id: str
+    include: bool
+    score: float = Field(ge=0, le=1)
+    reason: str | None = None
+
+
+class _Answer(BaseModel):
+    decisions: list[_Decision]
+
+
+class ScreenArgs(BaseModel):
+    record_ids: list[str] = []
+
+
+def cohen_kappa(pairs: list[tuple[bool, bool]]) -> float | None:
+    """Agreement of two screeners beyond chance; None for fewer than two pairs or when chance
+    agreement is complete."""
+    n = len(pairs)
+    if n < 2:
+        return None
+    observed = sum(1 for a, b in pairs if a == b) / n
+    first_yes = sum(1 for a, _ in pairs if a) / n
+    second_yes = sum(1 for _, b in pairs if b) / n
+    expected = first_yes * second_yes + (1 - first_yes) * (1 - second_yes)
+    if expected == 1:
+        return None
+    return (observed - expected) / (1 - expected)
+
+
+def _problems(answer: _Answer, expected: list[str]) -> list[str]:
+    problems: list[str] = []
+    seen = [d.record_id for d in answer.decisions]
+    missing = [i for i in expected if i not in seen]
+    extra = sorted({i for i in seen if i not in expected})
+    repeated = sorted({i for i in seen if seen.count(i) > 1})
+    if missing:
+        problems.append(f"no decision for record(s): {', '.join(missing)}")
+    if extra:
+        problems.append(f"decision for record(s) that were not shown: {', '.join(extra)}")
+    if repeated:
+        problems.append(f"more than one decision for record(s): {', '.join(repeated)}")
+    for d in answer.decisions:
+        if d.include and d.reason is not None:
+            problems.append(f"record {d.record_id} is included, so its reason must be null")
+        elif not d.include and d.reason is None:
+            problems.append(f"record {d.record_id} is excluded, so it needs a reason")
+        elif d.reason is not None and d.reason not in REASONS:
+            problems.append(
+                f"record {d.record_id}: reason {d.reason!r} is not one of {', '.join(REASONS)}"
+            )
+    return problems
+
+
+def _finish(expected: list[str]) -> Finish[_Answer]:
+    def check(answer: _Answer, trace: Trace) -> list[str]:
+        return _problems(answer, expected)
+
+    return Finish(_Answer, check)
+
+
+def _task(protocol: Protocol, records: list[Record], earlier: dict[str, list[dict]] | None = None):
+    items = []
+    for record in records:
+        item: dict[str, Any] = {
+            "record_id": record.record_id,
+            "title": record.title,
+            "year": record.year,
+            "abstract": record.abstract,
+        }
+        if earlier is not None:
+            item["earlier_decisions"] = earlier[record.record_id]
+        items.append(item)
+    return {
+        "question": protocol.question,
+        "peco": protocol.peco.model_dump(mode="json"),
+        "inclusion": protocol.inclusion,
+        "exclusion": protocol.exclusion,
+        "exclusion_reasons": REASONS,
+        "records": items,
+    }
+
+
+async def _decide(
+    ctx: Any,
+    name: str,
+    role: str,
+    system: str,
+    protocol: Protocol,
+    records: list[Record],
+    screener: Screener,
+    earlier: dict[str, list[dict]] | None = None,
+) -> list[ScreeningDecision] | str:
+    """The decisions of one screener on ``records``, or the plain reason the call gave none."""
+    ids = [r.record_id for r in records]
+    result = await run_call(
+        ctx,
+        name,
+        role=role,
+        system=system,
+        task=_task(protocol, records, earlier),
+        finish=_finish(ids),
+    )
+    if result.output is None:
+        return f"the {screener} screener gave no valid answer: {'; '.join(result.problems)}"
+    by_id = {d.record_id: d for d in result.output.decisions}
+    return [
+        ScreeningDecision(
+            record_id=i,
+            screener=screener,
+            include=by_id[i].include,
+            score=by_id[i].score,
+            reason=ExclusionReason(by_id[i].reason) if by_id[i].reason else None,
+        )
+        for i in ids
+    ]
+
+
+def _batches(items: list[Record], size: int) -> list[list[Record]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+def _shown(decision: ScreeningDecision) -> dict[str, Any]:
+    return {
+        "include": decision.include,
+        "score": decision.score,
+        "reason": decision.reason.value if decision.reason else None,
+    }
+
+
+def _kappa_of(screenings: list[Screening]) -> float | None:
+    pairs = []
+    for s in screenings:
+        first = next((d for d in s.decisions if d.screener == "first"), None)
+        second = next((d for d in s.decisions if d.screener == "second"), None)
+        if first and second:
+            pairs.append((first.include, second.include))
+    return cohen_kappa(pairs)
+
+
+async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    raw = ws.get("protocol")
+    if raw is None:
+        return {"error": "There is no protocol yet. Write and lock the protocol first."}
+    protocol = Protocol.model_validate(raw)
+    if not protocol.locked:
+        return {"error": "The protocol is not locked. Lock it before screening."}
+    records = [Record.model_validate(r) for r in ws.get("records") or []]
+    screened = [Screening.model_validate(s) for s in ws.get("screening") or []]
+    done = {s.record_id for s in screened}
+    known = {r.record_id for r in records}
+
+    if args.record_ids:
+        unknown = [i for i in args.record_ids if i not in known]
+        if unknown:
+            return {"error": f"Unknown record id(s): {', '.join(unknown)}."}
+        again = [i for i in args.record_ids if i in done]
+        if again:
+            return {"error": f"Record(s) already screened: {', '.join(again)}."}
+        wanted = set(args.record_ids)
+        todo = [r for r in records if r.record_id in wanted]
+    else:
+        todo = [r for r in records if r.record_id not in done]
+    if not todo:
+        return {"error": "Every record already has a screening."}
+
+    band = ctx.settings.screening_band
+    size = ctx.settings.screening_batch
+    decisions: dict[str, list[ScreeningDecision]] = {}
+    near: set[str] = set()
+
+    judged: list[Record] = []
+    for record in todo:
+        if record.abstract.strip():
+            judged.append(record)
+        else:
+            decisions[record.record_id] = [
+                ScreeningDecision(
+                    record_id=record.record_id,
+                    screener="first",
+                    include=False,
+                    score=0,
+                    reason=ExclusionReason.no_abstract,
+                )
+            ]
+
+    for n, batch in enumerate(_batches(judged, size), start=1):
+        got = await _decide(
+            ctx, f"screen-first-{n}", "stage", FIRST_SYSTEM, protocol, batch, "first"
+        )
+        if isinstance(got, str):
+            return {"error": got}
+        for d in got:
+            decisions[d.record_id] = [d]
+            if abs(d.score - 0.5) <= band:
+                near.add(d.record_id)
+
+    by_id = {r.record_id: r for r in judged}
+    second_records = [r for r in judged if r.record_id in near]
+    for n, batch in enumerate(_batches(second_records, size), start=1):
+        got = await _decide(
+            ctx, f"screen-second-{n}", "review", SECOND_SYSTEM, protocol, batch, "second"
+        )
+        if isinstance(got, str):
+            return {"error": got}
+        for d in got:
+            decisions[d.record_id].append(d)
+
+    for record_id in sorted(near, key=list(by_id).index):
+        first, second = decisions[record_id][:2]
+        if first.include == second.include:
+            continue
+        earlier = {record_id: [_shown(first), _shown(second)]}
+        got = await _decide(
+            ctx,
+            f"screen-third-{record_id}",
+            "review",
+            THIRD_SYSTEM,
+            protocol,
+            [by_id[record_id]],
+            "third",
+            earlier,
+        )
+        if isinstance(got, str):
+            return {"error": got}
+        decisions[record_id].append(got[0])
+
+    added = []
+    for record in todo:
+        ds = decisions[record.record_id]
+        last = ds[-1]
+        added.append(
+            Screening(
+                record_id=record.record_id,
+                decisions=ds,
+                near_threshold=record.record_id in near,
+                include=last.include,
+                reason=last.reason,
+            )
+        )
+    everything = [*screened, *added]
+    kappa = _kappa_of(everything)
+    ws.put("screening", [s.model_dump(mode="json") for s in everything], Actor.agent)
+    ws.put("kappa", kappa, Actor.agent)
+    return {
+        "screened": len(added),
+        "included": sum(s.include for s in added),
+        "excluded": sum(not s.include for s in added),
+        "near_threshold": len(near),
+        "third_screener": sum(1 for s in added if len(s.decisions) == 3),
+        "kappa": kappa,
+    }
+
+
+def screening_tools() -> list[HarnessTool]:
+    screen = Tool(
+        "screen",
+        "Screen records against the locked protocol's eligibility criteria. record_ids lists "
+        "the records to screen; empty means every record without a screening.",
+        ScreenArgs,
+        _screen,
+    )
+    return [HarnessTool(screen, SCREEN.name)]
+
+
+def check_screening(ws: Workspace) -> CheckResult:
+    records = [Record.model_validate(r) for r in ws.get("records") or []]
+    screenings = [Screening.model_validate(s) for s in ws.get("screening") or []]
+    by_id = {s.record_id: s for s in screenings}
+    missing = [r.record_id for r in records if r.record_id not in by_id]
+    if missing:
+        return CheckResult(False, f"these records have no screening: {', '.join(missing)}")
+    unreasoned = [s.record_id for s in screenings if not s.include and s.reason is None]
+    if unreasoned:
+        return CheckResult(False, f"these excluded records have no reason: {', '.join(unreasoned)}")
+    thin = [s.record_id for s in screenings if s.near_threshold and len(s.decisions) < 2]
+    if thin:
+        return CheckResult(
+            False, f"these records near the threshold need a second decision: {', '.join(thin)}"
+        )
+    if "kappa" not in ws.names():
+        return CheckResult(False, "the agreement between the screeners (kappa) is not computed")
+    if ws.get("kappa") is None and _kappa_of(screenings) is not None:
+        return CheckResult(False, "kappa is empty although at least two records have two decisions")
+    return CheckResult(True)
