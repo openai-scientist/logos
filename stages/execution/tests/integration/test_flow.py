@@ -70,7 +70,7 @@ def failed(error="timeout in poll") -> JobResult:
     return JobResult(status="failed_technical", error=error, runner_version="r-1")
 
 
-async def start(h, *, params, index=None, design=None):
+async def start(h, *, params, index=None, design=None, **extra):
     index = index_bytes() if index is None else index
     card = b.card(design).model_dump_json().encode()
     refs = [
@@ -81,7 +81,7 @@ async def start(h, *, params, index=None, design=None):
             "primary": False,
         },
     ]
-    return await h.create("auto", inputs={"artifacts": refs, "params": params})
+    return await h.create("auto", inputs={"artifacts": refs, "params": params}, **extra)
 
 
 def published(h, schema_id):
@@ -359,3 +359,24 @@ async def test_the_results_table_shows_the_grade(tmp_path):
     grades = {r.analysis_id: r.grade for r in records_of(h).records}
     row = next(line for line in lines if line.startswith("| E1 |"))
     assert row.endswith(f"| {grades['E1']} |")
+
+
+async def test_the_records_carry_the_round_of_the_request(tmp_path):
+    async with engine(tmp_path, [done(b.row("E1"), b.row("E2"))]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params(), round=2))
+    out = records_of(h)
+    assert out.records and all(r.round == 2 for r in out.records)
+
+
+async def test_a_failed_job_suggests_a_rerun(tmp_path):
+    async with engine(tmp_path, [failed(), failed(), failed()]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params()))
+    step = records_of(h).next_step
+    assert (step.suggestion, step.action) == ("rerun", "rerun")
+
+
+async def test_a_clean_run_suggests_to_proceed(tmp_path):
+    async with engine(tmp_path, [done(b.row("E1"), b.row("E2"))]) as (h, jobs):
+        await finish(h, await start(h, params=sealed_params()))
+    step = records_of(h).next_step
+    assert (step.suggestion, step.action) == ("proceed", "accept")

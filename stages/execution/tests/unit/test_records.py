@@ -22,7 +22,7 @@ def run_of(*rows: JudgedRow) -> ExecutionRun:
     )
 
 
-def build(rows, history, experiments=None):
+def build(rows, history, experiments=None, round=1):
     return records.build(
         "run-1",
         run_of(*rows),
@@ -31,6 +31,7 @@ def build(rows, history, experiments=None):
         history,
         "n" * 64,
         "r-1",
+        round,
     )
 
 
@@ -83,3 +84,15 @@ def test_a_row_that_was_not_computed_is_still_a_record():
     [rec] = out.records
     assert rec.verdict == "not_tested" and rec.estimate is None and rec.grade in "ABCD"
     assert out.attempts[0].status == "done" and out.attempts[0].record_ids == ["run-1/E1"]
+
+
+def test_every_record_carries_the_round_and_the_output_a_next_step():
+    out = build([judged("E1"), judged("E2")], [DONE], round=3)
+    assert [r.round for r in out.records] == [3, 3]
+    assert out.next_step.suggestion == "proceed"
+    assert out.next_step.record_ids == ["run-1/E1", "run-1/E2"]
+
+
+def test_a_history_without_a_finished_attempt_suggests_a_rerun():
+    out = build([judged("E1")], [{"status": "failed_technical", "error": "boom"}])
+    assert out.next_step.suggestion == "rerun"

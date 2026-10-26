@@ -54,4 +54,5 @@ def _records(ctx: RunContext, prepared: dict, executed: dict, execution: Executi
         executed["history"],
         request.snapshot_sha256,
         saved["runner_version"] if saved else None,
+        ctx.request.round,
     )
