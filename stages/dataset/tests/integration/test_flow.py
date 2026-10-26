@@ -19,11 +19,10 @@ from logos_engine import RunContext
 from logos_engine.testing import EngineHarness
 
 from logos_dataset.engine import build_spec
-from logos_dataset.steps import describe, explore
+from logos_dataset.steps import describe
 from logos_dataset.steps import discover as discover_step
 from logos_dataset.steps import suggest as suggest_step
 from tests.fakes import BRIEF, ScriptedLLM, candidate, case_params, default_describe, manual
-from tests.fakes_df import fake_df, table_events
 from tests.fixtures import make
 
 
@@ -38,7 +37,7 @@ async def harness(tmp_path, llm):
         build_spec(),
         tmp_path / "runs",
         client_factory=llm,
-        settings={"explore": False, "suggest": False},
+        settings={"suggest": False},
     ) as h:
         yield h
 
@@ -136,7 +135,7 @@ async def test_a_run_with_a_card_publishes_data_suggestions_for_a_new_direction(
 
     monkeypatch.setattr(suggest_step, "discover", fake_search)
     async with EngineHarness(
-        build_spec(), tmp_path / "runs", client_factory=llm, settings={"explore": False}
+        build_spec(), tmp_path / "runs", client_factory=llm, settings={}
     ) as h:
         await run_zip(h)
         document = DataSuggestions.model_validate_json(published(h, DATASET_DATA_SUGGESTIONS))
@@ -149,7 +148,7 @@ async def test_a_run_with_a_card_publishes_data_suggestions_for_a_new_direction(
 async def test_only_declared_files_are_published(harness):
     await run_zip(harness)
     names = sorted(m.filename for m, _ in harness.platform.artifacts.values())
-    assert names == ["brief.json", "brief.md", "data_card.json", "data_card.md", "explore.md"]
+    assert names == ["brief.json", "brief.md", "data_card.json", "data_card.md"]
     json.loads(published(harness, "dataset.data_card/v1"))  # strict JSON: no NaN literal
     json.loads(published(harness, DATASET_BRIEF))
 
@@ -257,7 +256,7 @@ async def test_question_send_back_reruns_propose_once(harness, llm):
 async def test_a_run_that_is_not_exploring_publishes_the_card_and_no_brief(harness, llm, kind):
     await run_zip(harness, **case_params("Does salary change satisfaction?", kind=kind))
     names = sorted(m.filename for m, _ in harness.platform.artifacts.values())
-    assert names == ["data_card.json", "data_card.md", "explore.md"]
+    assert names == ["data_card.json", "data_card.md"]
     assert llm.of("propose") == []
     assert [m.primary for m, _ in harness.platform.artifacts.values() if m.primary] == [True]
     DataCard.model_validate_json(published(harness, "dataset.data_card/v1"))
@@ -280,7 +279,7 @@ async def test_a_run_whose_questions_are_all_untraceable_fails_clearly(tmp_path)
         build_spec(),
         tmp_path / "runs",
         client_factory=bad,
-        settings={"explore": False, "suggest": False},
+        settings={"suggest": False},
     ) as h:
         run_id, _ = await start(h)
         state = await h.wait_phase(run_id, "failed")
@@ -295,55 +294,6 @@ async def test_run_without_the_dataset_fails_with_a_clear_message(harness):
     assert ("This stage needs a dataset: start the run with a dataset version") in state["failure"][
         "message"
     ]
-
-
-async def test_a_fake_explore_reaches_propose_the_card_access_and_the_published_report(
-    tmp_path, llm, monkeypatch
-):
-    load, agent = fake_df(table_events([{"g": "a", "n": 9}]))
-    monkeypatch.setattr(explore, "load_df", load)
-    async with EngineHarness(
-        build_spec(),
-        tmp_path / "runs",
-        client_factory=llm,
-        settings={"explore": True, "suggest": False},
-    ) as h:
-        await run_zip(h)
-        report = published(h, "dataset.explore_report/v1").decode()
-        card = DataCard.model_validate_json(published(h, "dataset.data_card/v1"))
-        brief_md = published(h, "dataset.brief_markdown/v1").decode()
-    assert len(agent.runs) == 3
-    assert (
-        "Analyst notes (model text)" in report
-        and "Table: Group sizes (1 rows x 2 columns)" in report
-    )
-    assert "| a | 9 |" not in report and "print(1)" in report
-    assert [a.actor for a in card.access if a.rows == "exploration"] == ["data_formulator"]
-    assert "data_formulator saw exploration rows" in brief_md
-    prompt = llm.of("propose")[0].user
-    assert "Exploration (exploratory, on the exploration rows only; not evidence)" in prompt
-    assert "Groups differ." in prompt and "Variables:\n" in prompt
-
-
-async def test_a_run_without_data_formulator_records_the_gap_and_goes_on(
-    tmp_path, llm, monkeypatch
-):
-    def missing():
-        raise ImportError("no data_formulator")
-
-    monkeypatch.setattr(explore, "load_df", missing)
-    async with EngineHarness(
-        build_spec(),
-        tmp_path / "runs",
-        client_factory=llm,
-        settings={"explore": True, "suggest": False},
-    ) as h:
-        await run_zip(h)
-        card = DataCard.model_validate_json(published(h, "dataset.data_card/v1"))
-        brief = DatasetBrief.model_validate_json(published(h, DATASET_BRIEF))
-    assert any(g.startswith("explore: skipped") for g in card.gaps)
-    assert {a.actor for a in card.access} == {"code", "llm"} and brief.question is not None
-    assert "Exploration (exploratory" in llm.of("propose")[0].user
 
 
 async def test_rewrite_is_offered_only_while_a_pass_is_left(harness, llm):
@@ -390,7 +340,7 @@ async def test_a_describe_rerun_does_not_ask_settled_questions(tmp_path):
         build_spec(),
         tmp_path / "runs",
         client_factory=llm,
-        settings={"explore": False, "suggest": False},
+        settings={"suggest": False},
     ) as h:
         run_id, _ = await start(h, "light")
         ask = await next_gate(h, run_id)
@@ -419,7 +369,7 @@ async def test_auto_run_records_agent_decisions(tmp_path):
         build_spec(),
         tmp_path / "runs",
         client_factory=llm,
-        settings={"explore": False, "suggest": False},
+        settings={"suggest": False},
     ) as h:
         await run_zip(h)
         assert "run.gate_opened" not in h.platform.types()
@@ -435,7 +385,7 @@ async def test_a_pause_while_describe_asks_resumes_without_calling_the_model(tmp
         build_spec(),
         tmp_path / "runs",
         client_factory=llm,
-        settings={"explore": False, "suggest": False},
+        settings={"suggest": False},
     ) as h:
         run_id, _ = await start(h, "light")
         ask = await next_gate(h, run_id)

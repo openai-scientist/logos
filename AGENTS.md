@@ -92,8 +92,7 @@ memory: keep xdist at `N=2` (the default) and never run two suites at once.
   come from code. A `manual` candidate is never imported; the Platform downloads only from
   `IMPORT_HOSTS`.
 - **dataset**: a model never sees a data row and no row reaches a published artifact. Every JSON
-  goes through `jsonsafe.to_jsonable`. `explore` stays off until Data Formulator runs in its
-  docker sandbox.
+  goes through `jsonsafe.to_jsonable`.
 - **hypothesis**: every card, gap and hypothesis references stored records (checked in
   `pipeline/contracts.py`). Cards are abstract-level. Literature support is a label, never a
   gate. `Findings.error` is for traceability only; content rules use `soft_error`/`expect`. A new

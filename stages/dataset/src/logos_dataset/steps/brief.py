@@ -19,7 +19,7 @@ from logos_engine import RunContext, StepResult
 from logos_dataset.card import render_markdown
 from logos_dataset.case import read_case
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.steps import describe, explore, propose
+from logos_dataset.steps import describe, propose
 
 BRIEF = "brief.json"
 BRIEF_MD = "brief.md"
@@ -106,15 +106,10 @@ def run(ctx: RunContext) -> StepResult:
     exploring = case.intent.kind == IntentKind.explore_dataset
     card = DataCard.model_validate(ctx.read_json(describe.STEP, describe.CARD))
     doc = ctx.read_json(propose.STEP, propose.QUESTIONS) if exploring else {}
-    report = (
-        ctx.read_json(explore.STEP, explore.EXPLORE)
-        if ctx.exists(explore.STEP, explore.EXPLORE)
-        else {}
-    )
     question, typed = choose(ctx, doc["questions"]) if exploring else ({}, "")
     typed, typed_gap = clean_typed(typed)
-    card.gaps.extend(g for g in [*report.get("gaps", []), typed_gap] if g and g not in card.gaps)
-    for record in [*report.get("access", []), *doc.get("access", [])]:
+    card.gaps.extend(g for g in [typed_gap] if g and g not in card.gaps)
+    for record in doc.get("access", []):
         access = AccessRecord.model_validate(record)
         if access not in card.access:
             card.access.append(access)

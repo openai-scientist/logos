@@ -15,10 +15,6 @@ class DatasetSettings(BaseModel):
     describe_batch: int = Field(40, ge=1)  # variables described per model call
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
     max_questions: int = Field(3, ge=1, le=3)
-    explore: bool = False  # experimental: a Data Formulator analyst explores the exploration rows
-    explore_questions: int = Field(3, ge=1, le=3)  # fixed questions put to it (see steps/explore)
-    explore_max_tokens: int = Field(200_000, ge=1)  # model tokens all explore calls may use
-    explore_max_iterations: int = Field(4, ge=1)  # tool rounds of one analyst run
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip
     discover: bool = True  # a run with no dataset searches public repositories for one
     discover_per_source: int = Field(10, ge=1)  # hits asked of each repository per search
