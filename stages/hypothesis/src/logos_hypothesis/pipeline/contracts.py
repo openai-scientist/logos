@@ -11,13 +11,13 @@ Validators come in two forms that share the same rules:
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
 import yaml
+from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 
 from logos_hypothesis.literature.models import title_key
 from logos_hypothesis.pipeline.models import Step
@@ -48,7 +48,6 @@ CARD_FIELDS = ("problem", "method", "data", "metrics", "findings", "limitations"
 QUOTED_CARD_SCHEMA = 2
 #: An abstract may name each dataset or metric in its own sentence; joining them is not verbatim.
 MAX_QUOTES_PER_FIELD = 6
-MIN_QUOTE_WORDS = 4
 MIN_SUB_QUESTIONS = 3
 MIN_STRATEGIES = 2
 MIN_GAPS = 2
@@ -156,30 +155,6 @@ def _normalise_text(value: str) -> str:
 
 def card_id_for(paper_id: str) -> str:
     return f"card-{paper_id}"
-
-
-_QUOTE_FOLD = str.maketrans(
-    {
-        "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
-        "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2033": '"',
-        "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-",
-        "\u2212": "-", "\u00a0": " ",
-    }
-)  # fmt: skip
-
-
-def normalise_quote(text: str) -> str:
-    """The form a quote and its abstract are compared in.
-
-    Only differences that carry no meaning are removed: Unicode width and ligature forms, curly
-    quotes and dash variants, HTML/JATS tags some sources leave in abstracts, letter case, runs of
-    white space, and quote marks or ellipses wrapped around the passage. Words, numbers and their
-    order must match exactly.
-    """
-    text = unicodedata.normalize("NFKC", text).translate(_QUOTE_FOLD)
-    text = re.sub(r"<[^>]{1,40}>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip().casefold()
-    return text.strip(" \"'.…").strip()
 
 
 def quote_problems(field_name: str, quotes: Any, abstract: str) -> list[str]:

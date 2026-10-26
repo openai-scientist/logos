@@ -2,6 +2,7 @@ import asyncio
 
 from logos_contract import EVIDENCE_RECORDS
 
+from management.core.errors import APIError
 from management.research.orchestrator import engine_capabilities
 from management.research.schemas.system import (
     Feature,
@@ -17,6 +18,14 @@ def _on(key: str) -> Feature:
 
 def _not_on(key: str, reason: str, fix: str, state="off") -> Feature:
     return Feature(key=key, state=state, reason=reason, fix=fix)
+
+
+#: How long the feature report waits for one engine; a slow engine is reported unreachable.
+PROBE_SECONDS = 5
+
+
+def _set(secret) -> bool:
+    return bool(secret is not None and secret.get_secret_value())
 
 
 def config_features(settings) -> list[Feature]:
@@ -35,14 +44,14 @@ def config_features(settings) -> list[Feature]:
             "Set PI_SERVICE.",
         ),
         _on("analysis_runner")
-        if settings.runner_service_key is not None
+        if _set(settings.runner_service_key)
         else _not_on(
             "analysis_runner",
             "The analysis runner has no service key: analysis jobs cannot run.",
             "Set RUNNER_SERVICE_KEY, the same value as the runner's own.",
         ),
         _on("data_connections")
-        if settings.connection_secret_key is not None
+        if _set(settings.connection_secret_key)
         else _not_on(
             "data_connections",
             "No connection secret key is set: database and file connections cannot be stored.",
@@ -91,20 +100,36 @@ def _evidence_loop(settings, capabilities) -> Feature:
     return _not_on("evidence_loop", "No stage turns the plan into evidence.", fix)
 
 
+async def _probe(app_state, key):
+    """The engine's capabilities, or the code of why there are none."""
+    try:
+        return await asyncio.wait_for(engine_capabilities(app_state, key), PROBE_SECONDS)
+    except APIError as exc:
+        return exc.code
+    except Exception:  # noqa: BLE001 - any other failure means the engine did not answer
+        return "ENGINE_UNAVAILABLE"
+
+
 async def system_features(app_state) -> SystemFeatures:
     settings = app_state.settings
     keys = list(settings.engines)
-    results = await asyncio.gather(
-        *(engine_capabilities(app_state, key) for key in keys), return_exceptions=True
-    )
+    results = await asyncio.gather(*(_probe(app_state, key) for key in keys))
     capabilities = {
-        key: None if isinstance(result, BaseException) else result
+        key: None if isinstance(result, str) else result
         for key, result in zip(keys, results, strict=True)
     }
     config = {feature.key: feature for feature in config_features(settings)}
     engines = config["research_engines"]
-    down = [key for key in keys if capabilities[key] is None]
-    if engines.state == "on" and down:
+    mismatched = [k for k, r in zip(keys, results, strict=True) if r == "ENGINE_CONTRACT_MISMATCH"]
+    down = [key for key in keys if capabilities[key] is None and key not in mismatched]
+    if engines.state == "on" and mismatched:
+        engines = _not_on(
+            "research_engines",
+            f"Engine {', '.join(mismatched)} speaks another contract version than the Platform.",
+            "Deploy the engine and the Platform from the same release.",
+            state="degraded",
+        )
+    elif engines.state == "on" and down:
         engines = _not_on(
             "research_engines",
             f"Engine {', '.join(down)} could not be reached.",

@@ -28,15 +28,17 @@ The kind is `empirical` (a result of this run), `literature` (a statement from a
 `assumption` or `interpretation`. A source is one of:
 - `{"kind": "result", "id": "<record_id>"}`: an evidence record. The record_id must exist in an
   `evidence.records` artifact of the run (a record of an earlier round is allowed).
-- `{"kind": "ref", "id": "<card_id>", "quote": "<words>"}`: an evidence card. The card_id must
-  exist in the run's artifacts, and the quote must be the card's abstract's own words (case and
-  spacing do not matter). A quote that is not in the abstract is rejected.
-- `{"kind": "assumption", "id": "<assumption id>"}`.
+- `{"kind": "ref", "id": "<card_id>", "quote": "<words>"}`: an evidence card published with its
+  abstract. The quote must be at least 4 words of that abstract, word for word (case, spacing,
+  curly quotes and dashes do not matter). A quote that is not in the abstract is rejected. Only a
+  `ref` source carries a `quote`.
+- `{"kind": "assumption", "id": "<assumption id>"}`: names what the claim rests on; it does not
+  make the claim sourced.
 An `empirical` claim must cite at least one `result`. A `literature` claim must cite at least one
-`ref`. An `assumption` or `interpretation` claim may have no source; the report then marks it as
-unsourced. Make a claim about every primary result of the latest `evidence.records` artifact:
-every primary record_id must be cited by some claim, or code rejects the report and lists the
-missing ids. When the run has no evidence records, `claims` may be empty. Do not write grades,
+`ref`. An `assumption` or `interpretation` claim may cite no result or ref; the report then
+marks it as unsourced. Make a claim about every primary result of the last stage's latest
+`evidence.records` artifact: every primary record_id must be cited by some claim, or code rejects
+the report and lists the missing ids. When the run has no evidence records, `claims` may be empty. Do not write grades,
 status or counts; code fills them from the records.
 
 Decision format (the `decision` argument of `decide`):
