@@ -24,9 +24,7 @@ async def run(ctx: RunContext) -> StepResult:
     result: JobResult | None = None
     attempts = 0
     while attempts < settings.job_attempts:
-        result = await ctx.run_job(
-            request, timeout_seconds=wait_seconds, fresh=attempts > 0
-        )
+        result = await ctx.run_job(request, timeout_seconds=wait_seconds, fresh=attempts > 0)
         attempts += 1
         ctx.emit(
             "execution.job_attempt",
