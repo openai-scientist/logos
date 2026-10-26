@@ -9,6 +9,8 @@ import httpx
 from logos_contract import ConsultArtifact
 from logos_contract.paths import SERVICE_KEY_HEADER
 
+from logos_oversight.ledger import ledger_lines
+
 PAGE = 8_000
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*$", re.MULTILINE)
 
@@ -108,7 +110,13 @@ class Workspace:
         if name == "review.findings" and isinstance(doc, dict):
             return _findings(doc)
         if name == "evidence.records" and isinstance(doc, dict) and not section:
-            return _records(doc)
+            every = [
+                r
+                for d in await self.all_evidence_records()
+                for r in d.get("records") or []
+                if isinstance(r, dict)
+            ]
+            return _records(doc, ledger_lines(every))
         if isinstance(doc, dict) and section:
             if section not in doc:
                 return f"No key {section!r}. Keys: {', '.join(doc)}"
@@ -309,7 +317,7 @@ def _findings(doc: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _records(doc: dict[str, Any]) -> str:
+def _records(doc: dict[str, Any], ledger: list[str]) -> str:
     lines = ["record_id | analysis_id | verdict | grade | p_adj"]
     for r in doc.get("records") or []:
         if isinstance(r, dict):
@@ -317,6 +325,7 @@ def _records(doc: dict[str, Any]) -> str:
                 f"{r.get('record_id')} | {r.get('analysis_id')} | {r.get('verdict')} | "
                 f"{r.get('grade')} | {r.get('p_adj')}"
             )
+    lines += ledger
     step = doc.get("next_step")
     if isinstance(step, dict):
         move = " ".join(p for p in (step.get("action"), step.get("target_stage_key")) if p)

@@ -22,7 +22,12 @@ def _claim_line(claim) -> str:
     sources = ", ".join(_source(s) for s in claim.sources)
     grade = f" Grade {claim.grade}." if claim.grade else ""
     cited = f" Sources: {sources}." if sources else ""
-    return f"- [{claim.claim_id}] ({claim.kind}) {claim.text}{cited}{grade}"
+    ledger = ""
+    if claim.e_product is not None:
+        ledger = f" E-value product {claim.e_product:.3g}" + (
+            ", promoted." if claim.promoted else ", not promoted."
+        )
+    return f"- [{claim.claim_id}] ({claim.kind}) {claim.text}{cited}{grade}{ledger}"
 
 
 def _cell(value) -> str:
