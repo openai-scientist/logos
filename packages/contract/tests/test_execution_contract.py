@@ -5,8 +5,12 @@ import pytest
 from pydantic import ValidationError
 
 from logos_contract import (
+    CONTRACT_VERSION,
+    Attempt,
     CaseDataset,
     Estimate,
+    EvidenceRecord,
+    EvidenceRecords,
     ExecutionRun,
     JobLimits,
     JobRequest,
@@ -280,3 +284,42 @@ def test_a_card_design_names_card_variables():
 def test_an_execution_run_assumes_simple_random_sampling_by_default():
     run = ExecutionRun(seal_id="s1", spec_sha256=SHA, confirmatory=True, rows=[], attempts=1)
     assert run.sampling == "simple_random"
+
+
+def _record(**over):
+    data = dict(
+        record_id="run1/E1",
+        analysis_id="E1",
+        hypothesis_ids=["H1"],
+        role="primary",
+        verdict="supported",
+        reason="p_and_direction",
+        confirmatory=True,
+        grade="A",
+        seal_id="seal1",
+        spec_sha256=SHA,
+        snapshot_sha256=SHA,
+    )
+    data.update(over)
+    return data
+
+
+def test_an_evidence_records_artifact_round_trips():
+    records = EvidenceRecords(
+        engine_run_id="run1",
+        records=[EvidenceRecord(**_record())],
+        attempts=[
+            Attempt(attempt_id="run1/job-1", number=1, status="done", record_ids=["run1/E1"])
+        ],
+    )
+    assert EvidenceRecords.model_validate_json(records.model_dump_json(by_alias=True)) == records
+    assert records.model_dump(by_alias=True)["schema"] == "evidence.records/v1"
+
+
+def test_a_record_rejects_an_unknown_grade():
+    with pytest.raises(ValidationError):
+        EvidenceRecord(**_record(grade="E"))
+
+
+def test_the_contract_version_is_6_1_0():
+    assert CONTRACT_VERSION == "6.1.0"
