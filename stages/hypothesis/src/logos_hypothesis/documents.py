@@ -24,7 +24,7 @@ _ZONES: dict[str, list[int | None]] = {
 
 EVIDENCE_CARD_FIELDS = (
     "card_id", "paper_id", "title", "year", "venue", "doi", "url",
-    "data", "metrics", "findings", "limitations",
+    "data", "metrics", "findings", "limitations", "abstract", "quotes",
 )  # fmt: skip
 
 
@@ -128,7 +128,12 @@ def evidence_document(
     return {
         "schema_version": names.EVIDENCE,
         "cards": [
-            {**{k: by_id[ref].get(k) for k in EVIDENCE_CARD_FIELDS}, "hypothesis_ids": ids}
+            {
+                **{k: by_id[ref].get(k) for k in EVIDENCE_CARD_FIELDS},
+                # A card from an attempt before quotes were kept has none.
+                "quotes": by_id[ref].get("quotes") or {},
+                "hypothesis_ids": ids,
+            }
             for ref, ids in cited.items()
             if ref in by_id
         ],

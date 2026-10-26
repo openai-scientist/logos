@@ -151,6 +151,7 @@ async def _extract(ctx: StageContext, paper: dict[str, Any]) -> dict[str, Any]:
         "arxiv_id": paper.get("arxiv_id") or None,
         "url": paper.get("url") or None,
         "evidence_scope": EVIDENCE_SCOPE,
+        "abstract": abstract or None,
         **{k: (data[k].strip() or None) if isinstance(data[k], str) else None for k in CARD_FIELDS},
         "quotes": _quotes(data),
         "generated_at": utc_now(),
