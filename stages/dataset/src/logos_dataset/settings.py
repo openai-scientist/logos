@@ -16,6 +16,8 @@ class DatasetSettings(BaseModel):
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
     max_questions: int = Field(3, ge=1, le=3)
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip
+    # a local runner may take this long to answer a profile or count job; a run ends the step then
+    local_job_timeout_seconds: int = Field(1800, ge=1)
     discover: bool = True  # a run with no dataset searches public repositories for one
     discover_per_source: int = Field(10, ge=1)  # hits asked of each repository per search
     discover_max_shown: int = Field(8, ge=1)  # candidates the researcher sees

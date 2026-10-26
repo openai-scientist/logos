@@ -6,12 +6,14 @@ from pathlib import Path
 from logos_contract import PLATFORM_DATASET
 from logos_engine import RunContext, StepError, StepResult
 
+from logos_dataset import local
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.reading import Loaded, read_dataset
 from logos_dataset.steps import discover, fetch
 
 TABLE = "table.parquet"
 INGEST = "ingest.json"
+LOCAL_PROFILE = "profile.json"  # a local dataset: the runner's profile of the file
 
 
 def _read(ctx: RunContext) -> Loaded:
@@ -42,7 +44,32 @@ def _read(ctx: RunContext) -> Loaded:
     return loaded
 
 
+def _run_local(ctx: RunContext) -> StepResult:
+    """A file on the researcher's machine: a runner reads it; no table is stored."""
+    result = local.profile(ctx)
+    profile = result.profile
+    assert profile is not None  # local.profile raises when the runner sent none
+    report = profile.report.model_dump(mode="json")
+    if version := local.dataset_info(ctx).get("dataset_version_id"):
+        report["source"]["dataset_version_id"] = version
+    return StepResult(
+        outputs={
+            INGEST: to_jsonable(report),
+            LOCAL_PROFILE: to_jsonable(
+                {
+                    "n_rows": profile.n_rows,
+                    "variables": [v.model_dump(mode="json") for v in profile.variables],
+                    "split": profile.split.model_dump(mode="json"),
+                    "disclosure": profile.disclosure,
+                }
+            ),
+        }
+    )
+
+
 def run(ctx: RunContext) -> StepResult:
+    if local.is_local(ctx):
+        return _run_local(ctx)
     loaded = _read(ctx)
     try:
         table = loaded.frame.to_parquet()  # bytes: one copy of the parquet, no buffer around it

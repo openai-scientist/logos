@@ -536,6 +536,7 @@ class RunContext:
             poll_seconds=poll_seconds,
             timeout_seconds=timeout_seconds,
             checkpoint=self.checkpoint,
+            request_pause=self._control.request_pause,
             fresh=fresh,
         )
 

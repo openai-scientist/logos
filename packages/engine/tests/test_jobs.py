@@ -11,7 +11,7 @@ from logos_engine import EngineSpec, Step, StepResult
 from logos_engine.jobs import run_job
 from logos_engine.publish import PlatformClient, PlatformError
 from logos_engine.testing import EngineHarness, FakeLLMFactory, FakePlatform
-from logos_engine.testing.harness import SERVICE_KEY
+from logos_engine.testing.harness import SERVICE_KEY, keys
 
 SHA = "a" * 64
 REQUEST = dict(
@@ -228,5 +228,50 @@ async def test_a_sync_step_runs_a_job_through_run_job_blocking(tmp_path):
     harness.platform = platform
     async with harness as h:
         run_id = await h.create("auto")
+        await h.wait_phase(run_id, "published")
+    assert seen == ["done"] and len(platform.jobs.submitted) == 1
+
+
+class OfflineJobs(FakeJobs):
+    """A job that reports its runner offline until ``online`` is set, then finishes."""
+
+    def __init__(self, key: str = "k"):
+        super().__init__(key=key)
+        self.online = False
+
+    def __call__(self, request):
+        if request.method == "GET" and not self.online:
+            self.urls.append((request.method, request.url.path))
+            job_id = request.url.path.rsplit("/", 1)[1]
+            state = {"job_id": job_id, "state": "queued", "waiting": "runner_offline"}
+            return httpx.Response(200, json=state)
+        return super().__call__(request)
+
+
+async def test_a_job_of_an_offline_runner_pauses_the_run_and_a_resume_reuses_the_job(tmp_path):
+    seen = []
+
+    async def step(ctx):
+        result = await ctx.run_job(_request(), poll_seconds=0.001, timeout_seconds=5)
+        seen.append(result.status)
+        return StepResult(outputs={"out.md": "ok"})
+
+    spec = EngineSpec(
+        engine_key="jb",
+        version="1",
+        steps=[Step("s0", "S0", Phase.drafting, step)],
+        primary_artifact="out.md",
+        output_schemas={"out.md": "jb.out/v1"},
+    )
+    platform = JobPlatform()
+    platform.jobs = OfflineJobs(key=SERVICE_KEY)
+    harness = EngineHarness(spec, tmp_path / "runs", client_factory=FakeLLMFactory({}))
+    harness.platform = platform
+    async with harness as h:
+        run_id = await h.create("auto")
+        state = await h.wait_phase(run_id, "paused")
+        assert state["pause_reason"] == "runner_offline" and seen == []
+        platform.jobs.online = True
+        assert (await h.resume(run_id, keys())).status_code == 200
         await h.wait_phase(run_id, "published")
     assert seen == ["done"] and len(platform.jobs.submitted) == 1

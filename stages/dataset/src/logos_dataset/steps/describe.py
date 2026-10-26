@@ -14,7 +14,7 @@ from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
-from logos_contract.artifacts import AccessRecord, DataCard, Variable
+from logos_contract.artifacts import AccessRecord, DataCard, Summary, Variable
 from logos_engine import (
     AskLimitReached,
     AskOption,
@@ -27,6 +27,7 @@ from logos_tables.masks import occurs
 from logos_tables.profiling import is_merged, summarize
 from pydantic import BaseModel, Field
 
+from logos_dataset import local
 from logos_dataset.ask import (
     REPAIRS,
     SUBMIT,
@@ -39,6 +40,7 @@ from logos_dataset.ask import (
 )
 from logos_dataset.card import render_markdown
 from logos_dataset.jsonsafe import to_jsonable
+from logos_dataset.local import LocalTable
 from logos_dataset.prompts import load, render, with_lead_feedback
 from logos_dataset.reading import Loaded
 from logos_dataset.steps.fetch import DATASET as FETCH_DATASET
@@ -344,7 +346,7 @@ def apply_model(v: dict[str, Any], item: dict[str, Any]) -> None:
 
 
 def check_edit(
-    v: dict[str, Any] | None, field: str, value: Any, table: Table | None = None
+    v: dict[str, Any] | None, field: str, value: Any, table: Tables | None = None
 ) -> list[str]:
     """Why a researcher edit is not valid: the same name, length and permutation checks."""
     if v is None:
@@ -426,18 +428,29 @@ class Table:
     def column(self, v: dict[str, Any]) -> pd.Series:
         return self.loaded.frame.iloc[:, v["position"]]
 
+    def absent(self, v: dict[str, Any], codes: list[str]) -> list[str]:
+        """The codes that occur in no cell of the column."""
+        column = self.column(v)
+        return [c for c in codes if not occurs(column, c)]
 
-def _check_missing_values(v: dict[str, Any], codes: Any, table: Table | None = None) -> list[str]:
+    def summary(self, v: dict[str, Any]) -> Summary:
+        return summarize(self.column(v), Variable.model_validate(v), self.loaded, self.settings)
+
+
+Tables = Table | LocalTable
+
+
+def _check_missing_values(v: dict[str, Any], codes: Any, table: Tables | None = None) -> list[str]:
     if not isinstance(codes, list) or not all(isinstance(x, str) for x in codes):
         return ["missing_values must be a list of listed values, as text"]
     known = {x["value"]: x for x in v["values"]}
     # a scale with its column at hand recomputes its counts from the column, not the listed ones
     recompute = v["measure"] == "scale" and table is not None
     if recompute:
-        column = table.column(v)
+        absent = table.absent(v, codes)
         # a scale lists no values: any code that is a number found in the column is allowed
         if unknown := [
-            c for c in codes if c not in known and not (_is_number(c) and occurs(column, c))
+            c for c in codes if c not in known and not (_is_number(c) and c not in absent)
         ]:
             return [f"{unknown} are neither listed values nor numbers found in the column"]
     elif unknown := [c for c in codes if c not in known]:
@@ -456,7 +469,9 @@ def _is_number(code: str) -> bool:
     return True
 
 
-def apply_edit(v: dict[str, Any], field: str, value: Any, table: Table | None = None) -> str | None:
+def apply_edit(
+    v: dict[str, Any], field: str, value: Any, table: Tables | None = None
+) -> str | None:
     """Apply a valid researcher edit. Returns a gap text when the card stays less complete."""
     if field == "label":
         v["label"], v["label_source"] = value.strip(), "researcher"
@@ -475,7 +490,7 @@ def apply_edit(v: dict[str, Any], field: str, value: Any, table: Table | None = 
     return None
 
 
-def _set_missing(v: dict[str, Any], codes: list[str], table: Table | None = None) -> str:
+def _set_missing(v: dict[str, Any], codes: list[str], table: Tables | None = None) -> str:
     recompute = table is not None and v["measure"] == "scale"
     moved = 0
     for x in v["values"]:
@@ -489,10 +504,7 @@ def _set_missing(v: dict[str, Any], codes: list[str], table: Table | None = None
     ]
     v["missing_values"], v["missing_source"] = codes, "researcher"
     if recompute:
-        variable = Variable.model_validate(v)
-        v["summary"] = summarize(
-            table.column(v), variable, table.loaded, table.settings
-        ).model_dump(mode="json")
+        v["summary"] = table.summary(v).model_dump(mode="json")
         return (
             f"describe: {v['name']}: missing values changed by the researcher; "
             "the counts and statistics are recomputed"
@@ -870,12 +882,14 @@ def _named(text: str, names: list[str]) -> list[str]:
     return [n for n in names if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text)]
 
 
-def _table(ctx: RunContext) -> Table:
+def _table(ctx: RunContext) -> Tables:
+    if local.is_local(ctx):
+        return LocalTable(ctx)
     frame = pd.read_parquet(BytesIO(ctx.read_bytes("ingest", TABLE)))
     return Table(Loaded.from_report(frame, ctx.read_json("ingest", INGEST)), ctx.settings)
 
 
-def _apply_edits(data: dict[str, Any], edits: Any, log: _Log, table: Table | None = None) -> None:
+def _apply_edits(data: dict[str, Any], edits: Any, log: _Log, table: Tables | None = None) -> None:
     by_name = {v["name"]: v for v in data["variables"]}
     designed = False
     for edit in edits if isinstance(edits, list) else []:

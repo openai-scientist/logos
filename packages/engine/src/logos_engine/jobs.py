@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from logos_contract import JobRequest, JobResult
+from logos_contract import JobRequest, JobResult, PauseReason
 
 from .publish import PlatformClient
 from .store import encode, sha256, write_atomic
@@ -38,11 +38,13 @@ async def run_job(
     poll_seconds: float,
     timeout_seconds: float,
     checkpoint: Callable[[], None],
+    request_pause: Callable[[PauseReason], None] | None = None,
     fresh: bool = False,
 ) -> JobResult:
     """Submit ``request`` (or reuse the job id saved in the step directory for the same request),
     then poll until it finishes. ``fresh`` submits a new job even when one is saved: a retry
-    after a failed job. A wait past ``timeout_seconds`` returns a failed_technical result."""
+    after a failed job. A job whose runner is offline asks ``request_pause`` for a pause with
+    reason ``runner_offline``; the next ``checkpoint`` raises it and the saved job id survives. A wait past ``timeout_seconds`` returns a failed_technical result."""
     path = step_dir / JOB_FILE
     digest = sha256(encode(request.model_dump(mode="json", by_alias=True)))
     job_id = None if fresh else _saved_id(path, digest)
@@ -56,6 +58,9 @@ async def run_job(
                 state = await platform.get_job(job_id)
                 if state.state == "finished":
                     return state.result or _failed("missing result in poll")
+                if state.waiting == "runner_offline" and request_pause is not None:
+                    request_pause(PauseReason.runner_offline)
+                    checkpoint()
                 await asyncio.sleep(poll_seconds)
     except TimeoutError:
         return _failed("timeout in poll")

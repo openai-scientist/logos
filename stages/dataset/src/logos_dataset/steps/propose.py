@@ -22,6 +22,7 @@ from logos_tables.profiling import is_merged
 from logos_tables.reading import Loaded
 from pydantic import BaseModel, Field
 
+from logos_dataset import local
 from logos_dataset.ask import (
     REPAIRS,
     SUBMIT,
@@ -289,9 +290,12 @@ def ask_questions(
 
 def complete_cases(ctx: RunContext, card: DataCard, questions: list[Question]) -> list[int]:
     """Rows valid on every variable of each question, over all rows."""
+    groups = [q.variables for q in questions]
+    if local.is_local(ctx):
+        return local.counts(ctx, card, groups)
     frame = pd.read_parquet(BytesIO(ctx.read_bytes("ingest", TABLE)))
     loaded = Loaded.from_report(frame, ctx.read_json("ingest", INGEST))
-    return complete_cases_of(frame, loaded, card, ctx.settings, [q.variables for q in questions])
+    return complete_cases_of(frame, loaded, card, ctx.settings, groups)
 
 
 def run(ctx: RunContext) -> StepResult:

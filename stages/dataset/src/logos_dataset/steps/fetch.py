@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import re
 
-from logos_contract import PLATFORM_DATASET, DatasetImport
+from logos_contract import DatasetImport
 from logos_contract.artifacts.discovery import Candidate
 from logos_engine import RunContext, StepError, StepResult
 from logos_engine.publish import PlatformClosed, PlatformError
 
 from logos_dataset.jsonsafe import to_jsonable
+from logos_dataset.local import has_dataset
 from logos_dataset.steps import discover
 
 STEP = "fetch"
@@ -78,7 +79,7 @@ def _refusal(exc: PlatformError) -> StepError | None:
 
 
 def run(ctx: RunContext) -> StepResult:
-    if ctx.input(PLATFORM_DATASET) is not None:
+    if has_dataset(ctx):
         return StepResult()
     candidate = _chosen(ctx)
     assert candidate.file is not None  # an open candidate always has a file

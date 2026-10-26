@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract import PLATFORM_DATASET
 from logos_contract.artifacts.discovery import Candidate, Candidates
 from logos_discovery.pipeline import DiscoveryError, discover
 from logos_discovery.render import render
@@ -17,6 +16,7 @@ from logos_engine import RunContext, StepError, StepResult
 
 from logos_dataset.case import read_case
 from logos_dataset.jsonsafe import to_jsonable
+from logos_dataset.local import has_dataset
 
 STEP = "discover"
 CANDIDATES = "candidates.json"
@@ -77,7 +77,7 @@ def _note(ctx: RunContext) -> str | None:
 
 
 def run(ctx: RunContext) -> StepResult:
-    if ctx.input(PLATFORM_DATASET) is not None:
+    if has_dataset(ctx):
         return StepResult()
     if not ctx.settings.discover:
         raise no_dataset()

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from logos_contract.artifacts import AccessRecord, DataCard, Split, Variable
+from logos_contract.artifacts import AccessRecord, DataCard, Disclosure, Split, Variable
 from logos_tables.profiling import is_merged
 from logos_tables.split import make_split
 
@@ -29,10 +29,12 @@ def build_card(
     gaps: list[str],
     n_rows: int,
     split: Split | None = None,
+    disclosure: Disclosure | None = None,
 ) -> DataCard:
     """Validate the card with the contract model; raises ``ValidationError`` when it is wrong.
 
-    ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows."""
+    ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows.
+    ``disclosure`` is the level a local runner applied; a Platform file has none."""
     dataset = params.get("dataset") or {}
     source = loaded.source
     if dataset.get("dataset_version_id"):
@@ -49,6 +51,7 @@ def build_card(
         split=split or make_split(source.sha256, n_rows, settings),
         caveats=[SCALE_EXTREMES_CAVEAT],
         gaps=gaps,
+        disclosure=disclosure,
     )
 
 
