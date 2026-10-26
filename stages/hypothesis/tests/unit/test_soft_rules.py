@@ -13,8 +13,7 @@ from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
 from logos_hypothesis.prompts.loader import RenderedPrompt
 from logos_hypothesis.science.base import StageFailure, request_json
-from logos_hypothesis.science.hypothesis_debate import Candidate, Objection
-from logos_hypothesis.science.hypothesis_gen import check_merge, unresolved_findings
+from logos_hypothesis.science.hypothesis_gen import Candidate, check_merge, unresolved_findings
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from tests.fixtures import FixtureLiterature
@@ -40,7 +39,7 @@ def ctx_for(tmp_path: Path, llm: Scripted, retries: int = 2) -> StageContext:
     return StageContext(
         run_id="r", attempt=1, stage=Step.HYPOTHESIS_GEN, topic="t", domains=(), constraints=(),
         settings=HypothesisSettings(repair_rounds=retries), llm=llm,
-        literature=FixtureLiterature(), prompts=PromptLoader("ml"),
+        literature=FixtureLiterature(), prompts=PromptLoader(),
         artifacts=ArtifactStore(tmp_path / "run"), call=standalone_call(llm),
     )  # fmt: skip
 
@@ -95,17 +94,16 @@ def test_a_soft_problem_is_not_ok_and_extend_keeps_it():
 
 
 def _candidates() -> dict[str, Candidate]:
-    blocked = Objection("innovator", 1, "contrarian", 1, "fatal", "no card", flaw="unsupported")
     return {
         "a-1": Candidate("a-1", "a", 1, {"prediction": "> 0"}),
         "a-2": Candidate("a-2", "a", 2, {"prediction": "< 0"}),
-        "b-1": Candidate("b-1", "b", 1, {"prediction": "> 0"}, fatal=[blocked]),
+        "b-1": Candidate("b-1", "b", 1, {"prediction": "> 0"}),
         "b-2": Candidate("b-2", "b", 2, {"prediction": "> 0"}),
     }
 
 
 def _set(*items: dict) -> dict:
-    return {"hypotheses": list(items), "not_used": []}
+    return {"hypotheses": list(items)}
 
 
 def _h(n: int, *sources: str, **extra: Any) -> dict:
@@ -119,8 +117,6 @@ def _h(n: int, *sources: str, **extra: Any) -> dict:
         (_set(), "at least one hypothesis", True),
         (_set(_h(1, "a-1", "a-2", merge_note="n"), _h(2, "b-2")), "different effects", False),
         (_set(_h(1, "a-1", "b-2", merge_note=" "), _h(2, "a-2")), "say in merge_note", False),
-        (_set(_h(1, "a-1"), _h(2, "b-1"), _h(3, "a-2")), "fatal objection stands", False),
-        (_set(_h(1, "a-1"), _h(2, "a-2")), "are not used", False),
         (_set(_h(1, "ghost-1"), _h(2, "a-2")), "are not candidates", True),
         (_set(_h(1), _h(2, "a-2")), "must list the candidate ids", True),
     ],

@@ -9,7 +9,7 @@ from logos_hypothesis.settings import HypothesisSettings
 def test_defaults_are_the_deployed_values() -> None:
     s = HypothesisSettings()
     assert (s.min_relevance, s.min_quality, s.min_topic_score) == (0.7, 0.5, 5.0)
-    assert (s.max_shortlist, s.min_hypotheses, s.max_hypotheses, s.debate_rounds) == (20, 3, 6, 1)
+    assert (s.max_shortlist, s.min_hypotheses, s.max_hypotheses) == (20, 3, 6)
     assert (s.repair_rounds, s.concurrency) == (2, 4)
     assert s.literature_sources == ["openalex", "semantic_scholar", "arxiv"]
     assert s.literature_cache is True
@@ -34,4 +34,11 @@ def test_the_engine_parses_platform_settings_and_rejects_bad_ones() -> None:
 
 def test_a_bad_value_is_rejected() -> None:
     with pytest.raises(ValidationError):
-        HypothesisSettings(prompt_domain="chemistry")
+        HypothesisSettings(min_hypotheses=1)
+
+
+def test_the_settings_schema_no_longer_declares_the_removed_debate_and_domain_keys() -> None:
+    """The Platform drops saved overrides the schema does not declare, so an old admin edit of
+    these keys cannot fail a run."""
+    properties = build_spec(Kit()).settings_cls.model_json_schema()["properties"]
+    assert not {"debate_rounds", "prompt_domain"} & set(properties)

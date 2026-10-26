@@ -19,15 +19,7 @@ from logos_hypothesis.pipeline.contracts import (
 from logos_hypothesis.science import literature_screen as screen
 from logos_hypothesis.science.argument_map import build_canvas
 from logos_hypothesis.science.base import gather_limited
-from logos_hypothesis.science.hypothesis_debate import (
-    Candidate,
-    Objection,
-    check_answers,
-    check_critique,
-    check_perspective,
-    check_review,
-)
-from logos_hypothesis.science.hypothesis_gen import check_merge
+from logos_hypothesis.science.hypothesis_gen import Candidate, check_merge, check_perspective
 from logos_hypothesis.science.literature_collect import expand_queries
 from logos_hypothesis.science.search_strategy import sanitize_queries, shorten_query
 from logos_hypothesis.science.synthesis import card_view
@@ -473,106 +465,8 @@ def test_when_the_cards_disagree_a_hypothesis_must_settle_a_tension() -> None:
     assert not result.errors
 
 
-def test_every_challenge_gets_an_answer_that_does_what_it_says() -> None:
-    before = [{"statement": "retrieval cuts errors"}, {"statement": "abstention rises"}]
-    challenges = [
-        {"from": "pragmatist", "response": 1, "hypothesis": 1, "text": "confounded"},
-        {"from": "contrarian", "response": 2, "hypothesis": 2, "text": "cannot fail"},
-    ]
-    revised = [{"statement": "retrieval cuts unsupported answers"}, before[1]]
-
-    def answers(*items: tuple[int, str]) -> list[dict]:
-        return [{"challenge": n, "action": a, "text": "because"} for n, a in items]
-
-    good = {"answers": answers((1, "revise"), (2, "withdraw")), "hypotheses": revised,
-            "withdrawn": [2]}  # fmt: skip
-    assert check_answers(good, before, challenges).ok
-    # a revision may change only the field the challenge is about
-    retested = [{**before[0], "falsification_criteria": "wrong if the CI includes 0"}, before[1]]
-    assert check_answers({**good, "hypotheses": retested}, before, challenges).ok
-    cases = {
-        "challenges [2] have no answer": {"answers": answers((1, "revise")),
-                                          "hypotheses": revised},
-        "you revise hypothesis 1 but it is unchanged": {
-            "answers": answers((1, "revise"), (2, "defend")), "hypotheses": before},
-        "answered more than once": {"answers": answers((1, "defend"), (1, "defend"), (2, "defend")),
-                                    "hypotheses": before},
-        "keep all 2 hypotheses": {"answers": answers((1, "defend"), (2, "defend")),
-                                  "hypotheses": before[:1]},
-        "action must be": {"answers": answers((1, "ignore"), (2, "defend")), "hypotheses": before},
-    }  # fmt: skip
-    for needle, bad in cases.items():
-        assert any(needle in e for e in check_answers(bad, before, challenges).errors), needle
-
-
-def test_a_withdrawal_missing_from_the_list_is_added_with_a_warning() -> None:
-    before = [{"statement": "a"}, {"statement": "b"}]
-    challenges = [{"from": "x", "response": 1, "hypothesis": 2, "text": "t"}]
-    data = {"answers": [{"challenge": 1, "action": "withdraw", "text": "because"}],
-            "hypotheses": before}  # fmt: skip
-    result = check_answers(data, before, challenges)
-    assert result.ok and data["withdrawn"] == [2]
-    assert len(result.warnings) == 1 and "withdrawn but not listed" in result.warnings[0]
-    kept = {**data, "answers": [{"challenge": 1, "action": "defend", "text": "because"}]}
-    assert check_answers(kept, before, challenges).warnings == []
-
-
-def test_a_fatal_challenge_names_its_flaw_and_where_it_is() -> None:
-    previous = {"innovator": [{"statement": "a"}], "pragmatist": [{"statement": "b"}]}
-    refs = {"card-p-1"}
-
-    def critique(**challenge: object) -> list[str]:
-        item = {
-            "to": "pragmatist",
-            "hypothesis": 1,
-            "stance": "challenge",
-            "text": "why",
-            **challenge,
-        }
-        data = {"responses": [item]}
-        return check_critique(data, previous, "innovator", {}, refs).errors
-
-    assert not critique(severity="caveat")
-    assert not critique(severity="fatal", flaw="unfalsifiable", field="falsification_criteria")
-    assert any("severity must be one of" in e for e in critique())
-    assert any("names its flaw" in e for e in critique(severity="fatal", field="statement"))
-    assert any(
-        "names the hypothesis field" in e for e in critique(severity="fatal", flaw="unsupported")
-    )
-    made_up = critique(severity="fatal", flaw="already_established", field="statement", card_id="x")
-    assert any("already_established needs card_id" in e for e in made_up)
-    assert not critique(
-        severity="fatal", flaw="already_established", field="statement", card_id="card-p-1"
-    )
-
-
-def test_a_review_judges_every_answer_and_never_raises_a_caveat() -> None:
-    caveat = Objection("innovator", 1, "contrarian", 1, "caveat", "small sample")
-    fatal = Objection("innovator", 2, "contrarian", 1, "fatal", "no card", flaw="unsupported")
-    items, refs = [caveat, fatal], {"card-p-1"}
-
-    def review(*reviews: dict, added: list | None = None, new: list | None = None) -> list[str]:
-        data = {"reviews": list(reviews), "added": added or []}
-        return check_review(data, items, new or [], refs).errors
-
-    ok = {"item": 1, "verdict": "resolved"}
-    assert not review(ok, {"item": 2, "verdict": "stands", "text": "still no card"})
-    assert not review(ok, {"item": 2, "verdict": "stands", "severity": "caveat", "text": "lower"})
-    assert any("items [2] have no review" in e for e in review(ok))
-    raised = review(
-        {"item": 1, "verdict": "stands", "severity": "fatal", "text": "x"}, ok | {"item": 2}
-    )
-    assert any("cannot be raised to fatal" in e for e in raised)
-    assert any("leaves unaddressed" in e for e in review(ok, {"item": 2, "verdict": "stands"}))
-    added = [{"item": 1, "stance": "challenge", "severity": "fatal", "text": "no card"}]
-    both = review(ok, ok | {"item": 2}, added=added, new=[("pragmatist", 4)])
-    assert any("added item 1: a fatal challenge names its flaw" in e for e in both)
-
-
-def test_the_final_set_uses_a_fatal_candidate_only_to_reach_the_minimum() -> None:
-    blocked = Objection("innovator", 1, "contrarian", 1, "fatal", "no card", flaw="unsupported")
+def test_the_final_set_names_known_candidates_within_the_size_limits() -> None:
     candidates = {
-        "innovator-1": Candidate("innovator-1", "innovator", 1, {}, fatal=[blocked]),
         "innovator-2": Candidate("innovator-2", "innovator", 2, {}),
         "pragmatist-1": Candidate("pragmatist-1", "pragmatist", 1, {}),
     }
@@ -582,25 +476,14 @@ def test_the_final_set_uses_a_fatal_candidate_only_to_reach_the_minimum() -> Non
         return _problems(check_merge(data, candidates, minimum, 6))
 
     assert not merge(["innovator-2"], ["pragmatist-1"])
-    leaked = merge(["innovator-2"], ["pragmatist-1"], ["innovator-1"])
-    assert any("build on candidates whose fatal objection stands" in e for e in leaked)
-    # with a minimum of 3 only 2 cleared candidates exist, so the fatal one may fill the set
-    assert not merge(["innovator-2"], ["pragmatist-1"], ["innovator-1"], minimum=3)
     assert any(
         "from ['nobody-1'] are not candidates" in e for e in merge(["nobody-1"], ["innovator-2"])
     )
     assert any("write between 2 and 6" in e for e in merge(["innovator-2"]))
     assert any("must list the candidate ids" in e for e in merge([], ["innovator-2"]))
-    # a held-back candidate listed in not_used is dropped: held_back already records it
-    from logos_hypothesis.science.hypothesis_gen import drop_redundant_not_used
-
-    held = {"candidate": "innovator-1", "reason": "over_limit", "text": "fatal objection"}
-    data = {"hypotheses": [{"id": "H1", "from": ["innovator-2"]}], "not_used": [held]}
-    drop_redundant_not_used(data, candidates)
-    assert data["not_used"] == []
 
 
-def test_a_merge_keeps_each_claim_and_every_cleared_candidate_left_out_says_why() -> None:
+def test_a_merge_keeps_each_claim_and_says_what_it_takes_from_each() -> None:
     def candidate(cid: str, prediction: str) -> Candidate:
         role, _, n = cid.partition("-")
         return Candidate(cid, role, int(n), {"prediction": prediction})
@@ -615,14 +498,9 @@ def test_a_merge_keeps_each_claim_and_every_cleared_candidate_left_out_says_why(
         )
     }
 
-    def errors(
-        hyps: list[dict],
-        not_used: list[dict] | None = None,
-        maximum: int = 6,
-        lead_directed: bool = False,
-    ) -> str:
-        data = {"hypotheses": hyps, "not_used": not_used or []}
-        return " | ".join(_problems(check_merge(data, candidates, 2, maximum, lead_directed)))
+    def errors(hyps: list[dict], maximum: int = 6) -> str:
+        data = {"hypotheses": hyps}
+        return " | ".join(_problems(check_merge(data, candidates, 2, maximum)))
 
     note = "pragmatist-1 gives the claim; innovator-1 gives the test"
     one = {
@@ -642,20 +520,15 @@ def test_a_merge_keeps_each_claim_and_every_cleared_candidate_left_out_says_why(
     assert "predict different effects" in merge_clash
     assert "canonical orientation (exposure minus comparator)" in merge_clash
     assert "keep them separate" in merge_clash
-    # innovator-2 is cleared and unused: it needs a reason
-    assert "candidates ['innovator-2'] are not used" in errors([one, rest[0]])
-    dup = {"candidate": "innovator-2", "reason": "duplicate", "of": "H1", "text": "same claim"}
-    assert not errors([one, rest[0]], [dup])
-    assert "names in 'of' the final hypothesis" in errors([one, rest[0]], [{**dup, "of": "H9"}])
-    full = {**dup, "reason": "over_limit", "of": None}
-    assert "there is room for innovator-2" in errors([one, rest[0]], [full])
-    assert not errors([one, rest[0]], [full], maximum=2)
-    # the research lead's direction can leave a candidate out below the maximum, only when given
-    lead = {**dup, "reason": "lead_direction", "of": None, "text": "Research lead: narrow scope"}
-    assert not errors([one, rest[0]], [lead], lead_directed=True)
-    assert "no research-lead direction" in errors([one, rest[0]], [lead])
-    assert "say why in text" in errors([one, rest[0]], [{**lead, "text": ""}], lead_directed=True)
-    # only a handoff or send-back feedback is direction; the lead's framing lines are not
+    # a candidate with the subtraction reversed merges when the set says so
+    flipped = {**one, "from": ["pragmatist-1", "contrarian-1"], "reoriented": ["contrarian-1"]}
+    assert "different effects" not in errors([flipped, rest[1]])
+    assert "must be candidates listed in from" in errors(
+        [{**flipped, "reoriented": ["innovator-2"]}, rest[1]]
+    )
+
+
+def test_only_a_handoff_or_send_back_feedback_is_the_research_leads_direction() -> None:
     from logos_hypothesis.science.hypothesis_gen import LEAD_DIRECTION_PREFIXES
 
     def directed(constraint: str) -> bool:
@@ -663,33 +536,8 @@ def test_a_merge_keeps_each_claim_and_every_cleared_candidate_left_out_says_why(
 
     assert directed("Research lead: Handoff: drop the observational designs")
     assert directed("Feedback from a later stage: add a falsifier")
-    framing = "Research lead: Research question: does sleep raise scores?"
-    assert not directed(framing)
+    assert not directed("Research lead: Research question: does sleep raise scores?")
     assert not directed("Research lead: Objective: map the evidence")
-    assert "no research-lead direction" in errors(
-        [one, rest[0]], [lead], lead_directed=directed(framing)
-    )
-    assert "is used by the set" in errors([one, *rest], [{**dup, "candidate": "pragmatist-1"}])
-    # the merge drops such entries before the check instead of asking for a repair
-    from logos_hypothesis.science.hypothesis_gen import drop_redundant_not_used
-
-    redundant = {"hypotheses": [one, *rest], "not_used": [{**dup, "candidate": "pragmatist-1"}]}
-    drop_redundant_not_used(redundant, candidates)
-    assert redundant["not_used"] == []
-    assert check_merge(redundant, candidates, 2, 6).ok
-    unknown = {"hypotheses": [one, *rest], "not_used": [{**dup, "candidate": "ghost-1"}]}
-    drop_redundant_not_used(unknown, candidates)
-    assert "is used by the set" in " | ".join(_problems(check_merge(unknown, candidates, 2, 6)))
-    malformed = {"hypotheses": [one, *rest], "not_used": [{**dup, "candidate": ["innovator-2"]}]}
-    drop_redundant_not_used(malformed, candidates)  # no TypeError: the check reports it
-    assert malformed["not_used"] == [{**dup, "candidate": ["innovator-2"]}]
-    assert "say why in text" in errors([one, rest[0]], [{**dup, "text": ""}])
-    # a duplicate repeats the claim of the hypothesis it names
-    sign_clash = errors([one, rest[0]], [{**dup, "of": "H2"}])
-    assert "only the subtraction order differs" in sign_clash
-    assert "canonical orientation (exposure minus comparator)" in sign_clash
-    assert "list the reversed candidate in 'reoriented'" in sign_clash
-    assert "use it, or give over_limit" in sign_clash
 
 
 def test_a_benefit_and_a_negligible_effect_are_never_merged() -> None:
@@ -703,17 +551,10 @@ def test_a_benefit_and_a_negligible_effect_are_never_merged() -> None:
     assert any("predict different effects" in e for e in errors)
 
 
-def test_a_negligible_effect_keeps_its_margin_through_the_debate() -> None:
-    before = [{"statement": "no lasting gain", "prediction": "≈ 0", "equivalence_margin": 0.1}]
-    challenges = [{"hypothesis": 1, "text": "the cards do not fix 0.1"}]
-    answer = {"answers": [{"challenge": 1, "action": "revise", "text": "removed the margin"}]}
-    dropped = [{**before[0], "equivalence_margin": None}]
-    errors = check_answers({**answer, "hypotheses": dropped}, before, challenges).errors
-    assert any("without one it cannot be tested" in e for e in errors)
-    widened = [{**before[0], "equivalence_margin": "0.2 SD"}]
-    assert check_answers({**answer, "hypotheses": widened}, before, challenges).ok
+def test_a_negligible_effect_keeps_its_margin_in_a_perspective() -> None:
     assert check_perspective({"hypotheses": [{"statement": "x", "prediction": "≈0"}]}).errors
-    assert check_perspective({"hypotheses": [{"statement": "WITHDRAWN", "prediction": "≈ 0"}]}).ok
+    kept = {"statement": "x", "prediction": "≈ 0", "equivalence_margin": "0.2 SD"}
+    assert check_perspective({"hypotheses": [kept]}).ok
 
 
 def test_negligible_effects_with_different_margins_are_never_merged() -> None:
@@ -733,7 +574,7 @@ def test_negligible_effects_with_different_margins_are_never_merged() -> None:
     assert not any("equivalence margins" in e for e in errors(0.1, "0.10 SD"))
 
 
-def test_a_negligible_effect_with_another_margin_is_left_out_as_a_duplicate() -> None:
+def test_a_negligible_effect_with_another_margin_may_be_left_out() -> None:
     candidates = {
         "innovator-2": Candidate("innovator-2", "innovator", 2, {"prediction": "≈ 0",
                                                                 "equivalence_margin": 0.1}),
@@ -745,9 +586,7 @@ def test_a_negligible_effect_with_another_margin_is_left_out_as_a_duplicate() ->
         {"id": "H1", "from": ["innovator-2"], "prediction": "≈ 0", "equivalence_margin": 0.1},
         {"id": "H2", "from": ["pragmatist-1"], "prediction": "> 0"},
     ]
-    dup = {"candidate": "pragmatist-2", "reason": "duplicate", "of": "H1",
-           "text": "H1 tests the same null within ±0.1 rather than ±0.2"}  # fmt: skip
-    assert check_merge({"hypotheses": final, "not_used": [dup]}, candidates, 2, 6).ok
+    assert check_merge({"hypotheses": final}, candidates, 2, 6).ok
 
 
 def test_a_negligible_effect_prediction_needs_its_equivalence_margin() -> None:
@@ -1009,27 +848,6 @@ def test_canvas_names_each_record_once() -> None:
         for item in piece["items"]:
             refs = item.get("refs", [])
             assert len(refs) == len(set(refs)), (piece["id"], refs)
-
-
-def test_an_unaccounted_candidate_warns_on_the_last_attempt_and_bad_entries_are_dropped() -> None:
-    # Live run 10: three attempts each left a different candidate out of not_used; the run failed.
-    from logos_hypothesis.science.hypothesis_gen import _not_used
-
-    candidates = {
-        "innovator-2": Candidate("innovator-2", "innovator", 2, {"prediction": "< 0"}),
-        "pragmatist-1": Candidate("pragmatist-1", "pragmatist", 1, {"prediction": "> 0"}),
-        "contrarian-2": Candidate("contrarian-2", "contrarian", 2, {"prediction": "> 0"}),
-    }
-    final = [
-        {"id": "H1", "from": ["pragmatist-1"], "prediction": "> 0"},
-        {"id": "H2", "from": ["contrarian-2"], "prediction": "> 0"},
-    ]
-    wrong = {"candidate": "innovator-2", "reason": "duplicate", "of": "H9", "text": "same"}
-    data = {"hypotheses": final, "not_used": [wrong]}
-    found = check_merge(data, candidates, 2, 6)
-    assert not found.errors and any("'of' the final hypothesis" in p for p in found.soft)
-    assert _not_used(data, candidates) == []
-    assert check_merge({"hypotheses": final}, candidates, 2, 6).soft
 
 
 async def test_collect_with_every_search_rate_limited_is_an_outage(tmp_path) -> None:

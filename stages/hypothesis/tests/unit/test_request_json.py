@@ -39,7 +39,7 @@ def ctx_for(tmp_path: Path, llm: Model, logs: MemoryLogStore | None = None) -> S
     return StageContext(
         run_id="r", attempt=1, stage=Step.TOPIC_INIT, topic="t", domains=(), constraints=(),
         settings=HypothesisSettings(repair_rounds=1), llm=llm,
-        literature=FixtureLiterature(), prompts=PromptLoader("ml"),
+        literature=FixtureLiterature(), prompts=PromptLoader(),
         artifacts=ArtifactStore(tmp_path / "run"), call=standalone_call(llm, logs),
     )  # fmt: skip
 

@@ -157,11 +157,9 @@ async def test_soft_problems_in_every_attempt_publish_the_set_with_findings(make
         data = llm._default_hypothesis_gen(info)
         first, second = data["hypotheses"][0], data["hypotheses"][1]
         first.pop("limitations", None)
-        # merge the second hypothesis's source with a left-out candidate, and give no merge_note
-        extra = next((u["candidate"] for u in data["not_used"]), None)
-        if extra:
-            second["from"].append(extra)
-            data["not_used"] = [u for u in data["not_used"] if u["candidate"] != extra]
+        # merge the second hypothesis's source with a candidate of the same sign, and give no
+        # merge_note
+        second["from"].append("pragmatist-2")
         second.pop("merge_note", None)
         return data
 

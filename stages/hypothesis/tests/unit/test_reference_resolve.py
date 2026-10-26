@@ -62,7 +62,7 @@ def _ctx(tmp_path: Path, literature: Any, *citations: str, **case: Any) -> Stage
         settings=HypothesisSettings(repair_rounds=0, literature_inter_query_delay_sec=0),
         llm=FixtureLLM(),
         literature=literature,
-        prompts=PromptLoader("ml"),
+        prompts=PromptLoader(),
         artifacts=art,
         case=CaseContext(references=tuple(Reference(citation=c) for c in citations), **case),
     )

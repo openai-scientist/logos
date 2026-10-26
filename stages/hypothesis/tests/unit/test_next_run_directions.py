@@ -170,11 +170,11 @@ def test_a_current_direction_adds_no_gap(suggested: DatasetContext) -> None:
 def test_the_prompt_shows_the_block_and_the_rules_only_with_suggestions(
     suggested: DatasetContext,
 ) -> None:
-    loader = PromptLoader("ml")
+    loader = PromptLoader()
     shown = loader.dataset_variables("Dataset: Survey (10 rows)")
     variables = {
         "topic": "t", "case_block": "", "constraints": "c", "valid_refs": "r", "valid_gaps": "g",
-        "synthesis_json": "{}", "perspectives": "p", "judge_assessment": "", "feedback": "",
+        "synthesis_json": "{}", "perspectives": "p", "feedback": "",
         "min_hypotheses": "3", "max_hypotheses": "6",
     }  # fmt: skip
     plain = loader.render("hypothesis_gen", **variables, **loader.with_suggestions(shown, ""))

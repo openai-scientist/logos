@@ -5,7 +5,7 @@ reads stage files: it never writes one, calls a model or decides anything. ``Wor
 :class:`Timeline` at three points:
 
 * ``progress``: a science function announced part of its result (a card, a screened batch, a
-  debate turn); the item goes out at once.
+  perspective); the item goes out at once.
 * ``done``: a stage's files passed their contract (or a step finished with them); everything the
   stage holds goes out. Items already sent with the same payload are dropped by
   ``RunContext.content``, so this only fills what progress did not send.
@@ -27,7 +27,6 @@ from logos_contract.activity import hypothesis as kinds
 from logos_engine import RunContext
 
 from logos_hypothesis.documents import falsifier
-from logos_hypothesis.pipeline.contracts import normalise_margin
 from logos_hypothesis.storage.artifacts import ArtifactStore
 
 logger = logging.getLogger(__name__)
@@ -485,28 +484,15 @@ def _synthesis(t: Timeline, stage: int) -> Items:
     )
 
 
-# -- stage 8 (hypothesize, critique, verify): the debate and the set ---------------------------
+# -- stage 8 (hypothesize, critique, verify): the perspectives and the set ----------------------
 
-#: The perspective roles of each prompt domain and the agent that speaks for them: the one who
-#: proposes, the one who asks how it is measured, the one who looks for how it fails.
-_ML_ROLES = {"innovator": "theorist", "pragmatist": "methodologist", "contrarian": "skeptic"}
-_ROLE_ACTORS = {
-    **_ML_ROLES,
-    "theorist": "theorist",  # hep
-    "phenomenologist": "methodologist",
-    "experimentalist": "skeptic",
-    "model_builder": "theorist",  # biology
-    "fba_analyst": "methodologist",
-}
-#: Letter of a perspective's own hypotheses in the debate: T1 is the Theorist's first.
+#: The perspective roles and the agent that speaks for them: the one who proposes, the one who
+#: asks how it is measured, the one who looks for how it fails.
+_ROLE_ACTORS = {"innovator": "theorist", "pragmatist": "methodologist", "contrarian": "skeptic"}
+#: Letter of a perspective's own hypotheses: T1 is the Theorist's first.
 _ACTOR_LETTERS = {"theorist": "T", "methodologist": "M", "skeptic": "S"}
-# Only the ML role names are engine jargon; "theorist" in a sentence is a plain word.
-_ROLE_WORDS = re.compile(r"\b(" + "|".join(_ML_ROLES) + r")\b", re.IGNORECASE)
+_ROLE_WORDS = re.compile(r"\b(" + "|".join(_ROLE_ACTORS) + r")\b", re.IGNORECASE)
 _CANDIDATE_IDS = re.compile(r"\b(" + "|".join(_ROLE_ACTORS) + r")-(\d+)\b", re.IGNORECASE)
-#: Thread of the judge's ranking, which is about the positions, not one hypothesis.
-_VERDICT = "Verdict"
-#: Order of a round's documents: the critiques come before the answers to them.
-_PHASES = {"critique": 1, "answer": 2, "review": 3}
 
 
 def _role_name(role: str) -> str:
@@ -524,7 +510,7 @@ def _idea(role: str, number: int) -> str:
 
 
 def _thread(candidate: str) -> str:
-    """``innovator-2`` (a debate candidate) as its thread, ``T2``."""
+    """``innovator-2`` (a candidate) as its thread, ``T2``."""
     role, _, number = candidate.rpartition("-")
     return _idea(role, int(number)) if number.isdigit() else candidate
 
@@ -533,234 +519,43 @@ def _threaded(text: str) -> str:
     return _named(_CANDIDATE_IDS.sub(lambda m: _idea(m.group(1).lower(), int(m.group(2))), text))
 
 
-def _turn(
-    turn_id: str,
-    role: str,
-    rnd: int,
-    stance: str,
-    text: str,
-    *,
-    about: str,
-    reply_to: str | None = None,
-    actor: str | None = None,
-    phase: str | None = None,
-    answers: list[str] | None = None,
-    note: str | None = None,
-    objection: dict[str, Any] | None = None,
-) -> Item:
+def _turn(turn_id: str, role: str, text: str, *, about: str) -> Item:
     turn: dict[str, Any] = {
         "id": turn_id,
-        "actor": actor or _ROLE_ACTORS.get(role, "theorist"),
-        "stance": stance,
+        "actor": _ROLE_ACTORS.get(role, "theorist"),
+        "stance": "propose",
         "text": _named(text),
         "about": about,
         "role": role,
-        "round": rnd,
+        "round": 0,
     }
-    if reply_to:
-        turn["reply_to"] = reply_to
-    if phase:
-        turn["phase"] = phase
-    if answers:
-        turn["answers"] = answers
-    if note:
-        turn["note"] = _named(note)
-    if objection and objection.get("severity"):
-        turn["severity"] = objection["severity"]
-        for key in ("flaw", "field", "card_id"):
-            if objection.get(key):
-                turn[key] = objection[key]
     return kinds.DebateTurn, f"turn:{turn_id}", {"turn": turn}
 
 
-def _challenge_id(rnd: int, answer: dict[str, Any]) -> str:
-    """The challenge an answer is about: its critic's ``response``-th critique."""
-    return f"{answer['from']}-r{rnd}-{int(answer['response'])}"
+def _perspective_turns(doc: dict[str, Any]) -> Items:
+    """One perspective's proposals: each hypothesis starts a thread."""
+    role = str(doc["role"])
+    for i, h in enumerate(doc.get("hypotheses") or [], 1):
+        yield _turn(f"{role}-h{i}", role, str(h.get("statement", "")), about=_idea(role, i))
 
 
-def _answer_id(rnd: int, objection: dict[str, Any]) -> str | None:
-    """The author's turn that answered a challenge: its rewrite, or its defence or withdrawal."""
-    answer = objection.get("answer") or {}
-    if objection.get("response") is None or not answer:
-        return None
-    if answer.get("action") == "revise":
-        return f"{objection['to']}-r{rnd}-h{int(objection['hypothesis'])}"
-    return f"{objection['critic']}-r{rnd}-{int(objection['response'])}-answer"
-
-
-def _review_turns(doc: dict[str, Any]) -> Items:
-    """A critic's review: each answered challenge resolved or standing; then its critique of
-    the hypotheses added that round."""
-    rnd, critic = int(doc.get("round", 0)), str(doc["role"])
-    for r in doc.get("reviews") or []:
-        review = r.get("review") or {}
-        stands = review.get("verdict") == "stands"
-        cid = f"{critic}-r{rnd}-{int(r['response'])}" if r.get("response") is not None else None
-        yield _turn(
-            f"{critic}-r{rnd}-v{int(r['item'])}",
-            critic,
-            rnd,
-            "challenge" if stands else "concede",
-            review.get("text")
-            or ("The objection stands." if stands else "The answer resolves it."),
-            about=_idea(str(r["to"]), int(r["hypothesis"])),
-            reply_to=_answer_id(rnd, r) or cid,
-            phase="review",
-            answers=[cid] if cid else None,
-            objection=r if stands else None,
-        )
-    for a in doc.get("added") or []:
-        yield _turn(
-            f"{critic}-r{rnd}-x{int(a['item'])}",
-            critic,
-            rnd,
-            str(a["stance"]),
-            str(a.get("text") or ""),
-            about=_idea(str(a["to"]), int(a["hypothesis"])),
-            reply_to=f"{a['to']}-r{rnd}-h{int(a['hypothesis'])}",
-            phase="review",
-            objection=a if a["stance"] == "challenge" else None,
-        )
-
-
-def _turns_of(doc: dict[str, Any]) -> Items:
-    """One perspective's turns. Each hypothesis is a thread: a proposal starts it, the others'
-    challenges and concessions reply to it, and its author answers each challenge by rewriting
-    the claim, defending it or withdrawing it."""
-    if doc.get("phase") == "review":
-        yield from _review_turns(doc)
-        return
-    rnd, role, phase = int(doc.get("round", 0)), str(doc["role"]), doc.get("phase")
-    hyps = doc.get("hypotheses") or []
-
-    def own(i: int, turn_id: str, stance: str, **extra: Any) -> Item:
-        statement = str(hyps[i - 1].get("statement", ""))
-        return _turn(
-            turn_id, role, rnd, stance, statement, about=_idea(role, i), phase=phase, **extra
-        )
-
-    if rnd == 0:
-        for i in range(1, len(hyps) + 1):
-            yield own(i, f"{role}-h{i}", "propose")
-        return
-    for k, r in enumerate(doc.get("responses") or [], 1):
-        yield _turn(
-            f"{role}-r{rnd}-{k}",
-            role,
-            rnd,
-            str(r["stance"]),
-            str(r["text"]),
-            about=_idea(str(r["to"]), int(r["hypothesis"])),
-            reply_to=f"{r['to']}-h{int(r['hypothesis'])}",
-            phase=phase,
-            objection=r,
-        )
-    numbers = range(1, len(hyps) + 1)
-    answers = [a for a in doc.get("answers") or [] if isinstance(a, dict)]
-    revised, withdrawn = set(doc.get("revised") or []), set(doc.get("withdrawn") or [])
-    for i in numbers:
-        mine = [a for a in answers if a.get("hypothesis") == i]
-        for a in mine:
-            if a["action"] in ("defend", "withdraw"):
-                cid = _challenge_id(rnd, a)
-                yield _turn(
-                    f"{cid}-answer",
-                    role,
-                    rnd,
-                    "defend" if a["action"] == "defend" else "concede",
-                    str(a["text"]),
-                    about=_idea(role, i),
-                    reply_to=cid,
-                    phase=phase,
-                    answers=[cid],
-                )
-        if i in withdrawn and not any(a["action"] == "withdraw" for a in mine):
-            yield _turn(
-                f"{role}-r{rnd}-w{i}",
-                role,
-                rnd,
-                "concede",
-                "Withdrew this hypothesis.",
-                about=_idea(role, i),
-                phase=phase,
-            )
-        if i in revised:
-            rewrites = [a for a in mine if a["action"] == "revise"]
-            ids = [_challenge_id(rnd, a) for a in rewrites]
-            yield own(
-                i,
-                f"{role}-r{rnd}-h{i}",
-                "refine",
-                reply_to=ids[0] if ids else None,
-                answers=ids,
-                note=" ".join(str(a["text"]) for a in rewrites) or None,
-            )
-    for i in doc.get("added") or []:
-        if i in numbers:
-            yield own(i, f"{role}-r{rnd}-h{i}", "propose")
-
-
-def _judge_turn(record: dict[str, Any]) -> Items:
-    """The independent judge's ranking of the positions, said by the PI."""
-    rankings = [r for r in record.get("rankings") or [] if isinstance(r, dict)]
-    if not rankings:
-        return
-    lines = []
-    for i, r in enumerate(rankings, 1):
-        score = f" ({r['score']}/10)" if r.get("score") is not None else ""
-        lines.append(f"{i}. {_role_name(str(r.get('role', '')))}{score}: {r.get('reason', '')}")
-    yield _turn(
-        "judge",
-        "judge",
-        int(record.get("rounds", 0)),
-        "test",
-        "\n".join(line.rstrip(": ") for line in lines),
-        about=_VERDICT,
-        actor="pi",
-    )
-
-
-def _debate_doc(t: Timeline, name: str) -> Items:
+def _perspective_doc(t: Timeline, name: str) -> Items:
     if not (name.startswith("perspectives/") and t.art.exists(8, name)):
         return
     doc = t.art.read_json(8, name)
-    if name.endswith("debate_record.json"):
-        yield from _judge_turn(doc)
-    elif "role" in doc and ("hypotheses" in doc or "responses" in doc or "reviews" in doc):
-        yield from _turns_of(doc)
+    if "role" in doc and "hypotheses" in doc:
+        yield from _perspective_turns(doc)
 
 
-def _debate_progress(t: Timeline, stage: int, data: dict[str, Any]) -> Items:
-    yield from _debate_doc(t, str(data.get("file", "")))
+def _perspective_progress(t: Timeline, stage: int, data: dict[str, Any]) -> Items:
+    yield from _perspective_doc(t, str(data.get("file", "")))
 
 
-def _debate(t: Timeline) -> Items:
-    """Every turn of the debate, in order: by round, then phase, then perspective."""
-    rows = []
-    for name in t.art.list_files(8):
-        if not (name.startswith("perspectives/") and name.endswith(".json")):
-            continue
-        if name.endswith("debate_record.json"):
-            continue
-        doc = t.art.read_json(8, name)
-        if "role" not in doc:
-            continue
-        rows.append((int(doc.get("round", 0)), _PHASES.get(str(doc.get("phase")), 2), name))
-    for *_, name in sorted(rows):
-        yield from _debate_doc(t, name)
-    yield from _debate_doc(t, "perspectives/debate_record.json")
-
-
-def _objection(o: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "by": _ROLE_ACTORS.get(str(o.get("from")), "skeptic"),
-        "about": _thread(str(o.get("candidate", ""))),
-        "severity": o.get("severity"),
-        "flaw": o.get("flaw"),
-        "field": o.get("field"),
-        "card_id": o.get("card_id"),
-        "text": _named(str(o.get("text") or "")),
-    }
+def _perspectives(t: Timeline) -> Items:
+    """Every perspective's proposals, in the order of the files."""
+    for name in sorted(t.art.list_files(8)):
+        if name.startswith("perspectives/") and name.endswith(".json"):
+            yield from _perspective_doc(t, name)
 
 
 def _hypothesis(h: dict[str, Any]) -> dict[str, Any]:
@@ -785,63 +580,11 @@ def _hypothesis(h: dict[str, Any]) -> dict[str, Any]:
         "risk": h.get("risk"),
         "tension_ids": h.get("tension_ids") or [],
         "from": [_thread(str(c)) for c in h.get("from") or []],
-        "contested": [_objection(o) for o in h.get("contested") or []],
-        "caveats": [_objection(o) for o in h.get("caveats") or []],
         "quantities": h.get("quantities") or [],
     }
     if h.get("merge_note"):
         out["merge_note"] = _threaded(str(h["merge_note"]))
-    if h.get("kept_by_reviewer"):
-        out["kept_by_reviewer"] = h["kept_by_reviewer"]
     return out
-
-
-def _not_used_reason(u: dict[str, Any], of: dict[str, Any]) -> str:
-    if u["reason"] != "duplicate":
-        return "Not used: the set was already full."
-    mine = normalise_margin(u["hypothesis"].get("equivalence_margin"))
-    theirs = of.get("equivalence_margin")
-    numbers = all(isinstance(m, int | float) and not isinstance(m, bool) for m in (mine, theirs))
-    if numbers and mine != theirs:
-        return (
-            f"Not used: {u['of']} tests the same negligible effect within ±{theirs:g} "
-            f"rather than ±{mine:g}."
-        )
-    return f"Not used: {u['of']} already makes this claim."
-
-
-def _set_aside(doc: dict[str, Any]) -> Items:
-    """Each candidate the set leaves out: held back by a standing objection, or not used."""
-    for b in doc.get("held_back") or []:
-        first = (b.get("objections") or [{}])[0]
-        who = _role_name(str(first.get("from", "")))
-        flaw = str(first.get("flaw") or "fatal").replace("_", " ")
-        idea = _thread(str(b["candidate"]))
-        yield (
-            kinds.IdeaSetAside,
-            f"idea:{idea}",
-            {
-                "idea_id": idea,
-                "kind": "held_back",
-                "statement": _named(str(b["hypothesis"].get("statement", ""))),
-                "reason": f"Held back: the {who}'s objection stands ({flaw}). "
-                + _named(str(first.get("text") or "")),
-            },
-        )
-    final = {str(h.get("id")): h for h in doc.get("hypotheses") or []}
-    for u in doc.get("not_used") or []:
-        idea = _thread(str(u["candidate"]))
-        why = _not_used_reason(u, final.get(str(u.get("of"))) or {})
-        yield (
-            kinds.IdeaSetAside,
-            f"idea:{idea}",
-            {
-                "idea_id": idea,
-                "kind": "not_used",
-                "statement": _named(str(u["hypothesis"].get("statement", ""))),
-                "reason": f"{why} {_threaded(str(u.get('text') or ''))}".strip(),
-            },
-        )
 
 
 def _novelty(t: Timeline) -> Items:
@@ -887,14 +630,13 @@ def _novelty(t: Timeline) -> Items:
 
 
 def _hypotheses(t: Timeline, stage: int) -> Items:
-    yield from _debate(t)
+    yield from _perspectives(t)
     if not t.art.exists(8, "hypotheses.json"):
         return
     doc = t.art.read_json(8, "hypotheses.json")
     hypotheses = doc["hypotheses"]
     for h in hypotheses:
         yield kinds.HypothesisDrafted, f"hypothesis:{h['id']}", {"hypothesis": _hypothesis(h)}
-    yield from _set_aside(doc)
     yield (
         kinds.RuleChecked,
         "rule:5",
@@ -929,10 +671,7 @@ _PROGRESS: dict[str, Callable[[Timeline, int, dict[str, Any]], Items]] = {
     "screen_plan": _screen_plan,
     "screen_batch": _screen_batch,
     "card": _card_progress,
-    "perspective": _debate_progress,
-    "critique": _debate_progress,
-    "review": _debate_progress,
-    "judged": _debate_progress,
+    "perspective": _perspective_progress,
 }
 
 _DONE: dict[int, Callable[[Timeline, int], Items]] = {

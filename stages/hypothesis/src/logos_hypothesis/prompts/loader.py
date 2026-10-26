@@ -1,4 +1,4 @@
-"""Prompt loading, domain overrides, strict rendering.
+"""Prompt loading and strict rendering.
 
 Prompt assets ship inside the package and are read through :mod:`importlib.resources`, so
 they work from an installed wheel as well as from a source checkout.
@@ -7,18 +7,13 @@ they work from an installed wheel as well as from a source checkout.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import resources
 from typing import Any
 
 import yaml
 
-DOMAINS = ("ml", "hep", "biology", "se")
-#: Domains that also override stage prompts (``prompts/domains/<name>.yaml``); the others of
-#: ``DOMAINS`` change only the hypothesis roles.
-OVERRIDE_DOMAINS = ("hep", "biology")
-_ENTRY_FIELDS = {"system", "user", "json_mode", "max_tokens", "temperature", "guidance"}
+_ENTRY_FIELDS = {"system", "user", "json_mode", "max_tokens", "temperature"}
 _VAR_RE = re.compile(r"\{\{(\w+)\}\}")
 _INCLUDE_RE = re.compile(r"\{\{>\s*(\w+)\s*\}\}")
 _MAX_INCLUDE_DEPTH = 5
@@ -67,30 +62,10 @@ def _validate_entry(key: str, entry: Any, origin: str) -> dict[str, Any]:
     return dict(entry)
 
 
-def run_domain(names: Sequence[str], default: str) -> str:
-    """The first of ``names`` that has a role set (ignoring case), else ``default``."""
-    return next((n for n in (x.strip().lower() for x in names) if n in DOMAINS), default)
-
-
 class PromptLoader:
-    """Resolves prompts for one domain.
+    """Resolves the stage prompts and the hypothesis role prompts."""
 
-    ``roles_domain`` (default ``domain``) picks only the hypothesis role set; stage prompt
-    overrides follow ``domain`` alone.
-    """
-
-    def __init__(
-        self,
-        domain: str = "ml",
-        roles_domain: str | None = None,
-    ) -> None:
-        roles_domain = roles_domain or domain
-        for name in (domain, roles_domain):
-            if name not in DOMAINS:
-                raise PromptError(
-                    f"unknown prompt domain {name!r}; expected one of {list(DOMAINS)}"
-                )
-
+    def __init__(self) -> None:
         base = _read_package_yaml("stages.yaml")
         self._prompts: dict[str, dict[str, Any]] = {}
         for section in ("stages", "sub_prompts"):
@@ -101,34 +76,13 @@ class PromptLoader:
         }
 
         roles_file = _read_package_yaml("hypothesis_roles.yaml")
-        roles = (roles_file.get("roles") or {}).get(roles_domain)
+        roles = (roles_file.get("roles") or {}).get("ml")
         if not roles:
-            raise PromptError(f"hypothesis_roles.yaml has no roles for domain {roles_domain!r}")
+            raise PromptError("hypothesis_roles.yaml has no roles")
         self._roles: dict[str, dict[str, Any]] = {
             name: _validate_entry(name, entry, "hypothesis_roles.yaml")
             for name, entry in roles.items()
         }
-
-        if domain in OVERRIDE_DOMAINS:
-            self._apply(_read_package_yaml("domains", f"{domain}.yaml"), f"domains/{domain}.yaml")
-
-    def _apply(self, data: dict[str, Any], origin: str) -> None:
-        allowed = {"version", "stages", "sub_prompts", "blocks", "roles"}
-        unknown = set(data) - allowed
-        if unknown:
-            raise PromptError(f"{origin}: unknown top-level keys {sorted(unknown)}")
-        for section in ("stages", "sub_prompts"):
-            for key, entry in (data.get(section) or {}).items():
-                if key not in self._prompts:
-                    raise PromptError(f"{origin}: unknown prompt key {key!r}")
-                self._prompts[key].update(_validate_entry(key, entry, origin))
-        for name, text in (data.get("blocks") or {}).items():
-            if not isinstance(text, str):
-                raise PromptError(f"{origin}: block {name!r} must be a string")
-            self._blocks[str(name)] = text
-        for name, entry in (data.get("roles") or {}).items():
-            entry = _validate_entry(name, entry, origin)
-            self._roles.setdefault(name, {}).update(entry)
 
     # -- introspection ----------------------------------------------------
 
@@ -196,12 +150,6 @@ class PromptLoader:
         self, entry: dict[str, Any], variables: dict[str, Any], where: str
     ) -> RenderedPrompt:
         values = {k: str(v) for k, v in variables.items()}
-        guidance = str(entry.get("guidance", "")).strip()
-        values["domain_guidance"] = (
-            self._substitute(guidance, {**values, "domain_guidance": ""}, f"{where}.guidance")
-            if guidance
-            else ""
-        )
         return RenderedPrompt(
             system=self._substitute(
                 str(entry.get("system", "")), values, f"{where}.system"

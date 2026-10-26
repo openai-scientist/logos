@@ -7,22 +7,13 @@ advisory checks every run reports.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from logos_engine import StepError
 
-from logos_hypothesis.dataset_inputs import DatasetContext
-from logos_hypothesis.pipeline.contracts import (
-    check_hypotheses,
-    hypothesis_reference_sets,
-    tension_ids,
-)
+from logos_hypothesis.pipeline.contracts import tension_ids
 from logos_hypothesis.pipeline.models import Step
-from logos_hypothesis.science.hypothesis_gen import (
-    normalise_hypotheses,
-    render_hypotheses_markdown,
-)
+from logos_hypothesis.science.hypothesis_gen import render_hypotheses_markdown
 from logos_hypothesis.storage.artifacts import ArtifactStore
 
 # Option ids of the question gates.
@@ -36,8 +27,8 @@ SCREEN_PROMPT = (
 )
 HYPOTHESES_PROMPT = (
     "Review the hypotheses and the independent review in the document. Approve to publish them"
-    " (params.dropped lists hypothesis ids to leave out, params.kept lists held-back or unused"
-    " candidates to add), or comment with findings to have them revised."
+    " (params.dropped lists hypothesis ids to leave out), or comment with findings to have them"
+    " revised."
 )
 
 
@@ -114,20 +105,17 @@ def apply_screen_drops(art: ArtifactStore, *, dropped: tuple[str, ...], note: st
 def review_hypotheses(
     doc: dict[str, Any],
     synthesis: dict[str, Any],
-    cards: list[dict[str, Any]],
     *,
     dropped: tuple[str, ...],
     kept: tuple[str, ...],
     note: str,
-    dataset: DatasetContext | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Apply the reviewer's changes to the final set; returns ``(doc, problems)``.
 
-    Dropped hypotheses leave the set. A kept candidate (held back or not used) joins it under a
-    new id, a held-back one still marked contested with its objection, and must pass the
-    hypothesis contract on its own. A request the set cannot take (an unknown id, a candidate
-    that fails the contract, a drop that would empty the set) is left out and named in
-    ``problems``; the engine cannot refuse a gate answer, so the run goes on without it.
+    Dropped hypotheses leave the set. The set holds no candidate outside it, so a kept id is
+    named in ``problems``. A request the set cannot take (an unknown id, a drop that would empty
+    the set) is left out and named in ``problems``; the engine cannot refuse a gate answer, so
+    the run goes on without it.
     """
     problems: list[str] = []
     ids = {str(h["id"]) for h in doc["hypotheses"]}
@@ -135,58 +123,17 @@ def review_hypotheses(
     if unknown:
         problems.append(f"dropped hypotheses are not in the set: {unknown}")
     dropped = tuple(d for d in dropped if d in ids)
-    held = {str(b["candidate"]): b for b in doc.get("held_back") or []}
-    unused = {str(u["candidate"]): u for u in doc.get("not_used") or []}
-    unknown = sorted(set(kept) - set(held) - set(unused))
-    if unknown:
-        problems.append(f"kept candidates are not held back or set aside: {unknown}")
-    kept = tuple(k for k in kept if k in held or k in unused)
+    if kept:
+        problems.append(f"kept candidates are not held back or set aside: {sorted(kept)}")
     remaining = [h for h in doc["hypotheses"] if str(h["id"]) not in set(dropped)]
-    gaps, refs = hypothesis_reference_sets(synthesis, cards)
-    tensions = tension_ids(synthesis)
-    numbers = [int(str(h["id"])[1:]) for h in doc["hypotheses"] if str(h["id"])[1:].isdigit()]
-    next_number = max(numbers, default=0) + 1
-    restored = []
-    for cid in kept:
-        entry = held[cid] if cid in held else unused[cid]
-        h = {**entry["hypothesis"], "id": f"H{next_number}"}
-        h["from"] = [cid]
-        h["contested"] = entry.get("objections") or []
-        h["caveats"] = entry.get("caveats") or []
-        limits = h.get("limitations")
-        limits = list(limits) if isinstance(limits, list) else [limits] if limits else []
-        h["limitations"] = limits + [
-            f"Debate caveat from the {c['from']} perspective: {c['text']}" for c in h["caveats"]
-        ]
-        h["tension_ids"] = [t for t in h.get("tension_ids") or [] if t in tensions]
-        normalise_hypotheses({"hypotheses": [h]})
-        h["kept_by_reviewer"] = note.strip() or (
-            "Kept by the reviewer despite the objection."
-            if h["contested"]
-            else "Kept by the reviewer although the set had left it out."
-        )
-        found = check_hypotheses(
-            {"hypotheses": [h, *remaining]}, gaps, refs, tensions, dataset
-        ).errors
-        # Only what is wrong with the kept hypothesis itself (or that it repeats another).
-        mine = [p for p in found if re.search(rf"\b{h['id']}\b", p)]
-        if mine:
-            problems.append(f"{cid} cannot join the set as written: {'; '.join(mine[:3])}")
-            continue
-        next_number += 1
-        restored.append((cid, h))
-    remaining += [h for _, h in restored]
     if not remaining:
         problems.append("a set needs at least one hypothesis; the drops were ignored")
         return doc, problems
-    joined = {cid for cid, _ in restored}
     settled = {t for h in remaining for t in h.get("tension_ids") or []}
     final = {**doc, "hypotheses": remaining}
-    final["held_back"] = [b for c, b in held.items() if c not in joined]
-    final["not_used"] = [u for c, u in unused.items() if c not in joined]
-    final["open_tensions"] = sorted(tensions - settled)
+    final["open_tensions"] = sorted(tension_ids(synthesis) - settled)
     final["human_review"] = {
-        "decision": APPROVE, "dropped": list(dropped), "kept": sorted(joined), "note": note,
+        "decision": APPROVE, "dropped": list(dropped), "kept": [], "note": note,
     }  # fmt: skip
     return final, problems
 

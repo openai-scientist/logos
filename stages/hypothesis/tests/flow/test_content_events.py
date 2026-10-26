@@ -100,7 +100,7 @@ async def test_cards_and_turns_arrive_as_they_are_made_not_at_the_end(make):
     assert order.index("card.extracted") < order.index("synthesis.cluster")
     last_turn = len(order) - 1 - order[::-1].index("debate.turn")
     assert last_turn < order.index("hypothesis.drafted")
-    # the debate streams: the first turn is sent before the debate is merged
+    # the perspectives stream: the first turn is sent before the merge
     merge = next(
         i
         for i, e in enumerate(events)
