@@ -86,9 +86,12 @@ def check_search_log(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
-def check_stopping(ws: Workspace, k: int, min_screened: int = 0) -> CheckResult:
+def check_stopping(
+    ws: Workspace, k: int, min_screened: int = 0, max_rounds: int | None = None
+) -> CheckResult:
     """Green when at least ``min_screened`` records are screened and the last round added fewer
-    than ``k`` records that were screened in."""
+    than ``k`` records that were screened in. After ``max_rounds`` rounds no round can run, and
+    an unmet rule says so: it is a gap of the review."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
@@ -103,15 +106,27 @@ def check_stopping(ws: Workspace, k: int, min_screened: int = 0) -> CheckResult:
             "no record is eligible yet, so the search has not found the evidence; amend the "
             "protocol (broader search strings or criteria), lock it, search and screen again",
         )
+    capped = max_rounds is not None and last >= max_rounds
+    limit = f"; the search ran its limit of {max_rounds} rounds" if capped else ""
     if len(screened) < min_screened:
         return CheckResult(
             False,
-            f"{len(screened)} records are screened and the review needs at least {min_screened}; "
-            "amend the protocol with new search strings or sources, lock it, search and screen",
+            f"{len(screened)} records are screened and the review needs at least {min_screened}"
+            + (
+                limit
+                if capped
+                else "; amend the protocol with new search strings or sources, lock it, search "
+                "and screen"
+            ),
         )
     eligible = sum(1 for record_id in added if screened[record_id])
     if eligible < k:
         return CheckResult(True)
+    if capped:
+        return CheckResult(
+            False,
+            f"the search is not saturated: the last round added {eligible} eligible papers{limit}",
+        )
     return CheckResult(
         False,
         f"the last round added {eligible} eligible papers; run another round with new search "
@@ -170,6 +185,12 @@ def _run_search(
         log = ws.get("search_log") or []
         records = ws.get("records") or []
         round_number = max((entry["round"] for entry in log), default=0) + 1
+        cap = ctx.settings.max_search_rounds
+        if round_number > cap:
+            return {
+                "error": f"the search has run its limit of {cap} rounds; the stopping item stays "
+                "a gap of the review, so call cannot_repair on it"
+            }
         report = await literature(ctx).search(
             list(args.queries),
             limit=ctx.settings.literature_max_results_per_query,

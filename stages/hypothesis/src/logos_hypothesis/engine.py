@@ -88,7 +88,8 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
 - Search: run_search takes only search strings of the protocol. The PRISMA counts come from code.
   After each round, screen the new records. Run another round while the last round added as many
   eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
-  at least min_screened records are screened.
+  at least min_screened records are screened. After max_search_rounds rounds no round runs; if
+  the rule is still unmet, call cannot_repair on it.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
   quote is copied from the abstract and each number is in its quote.
 - Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
@@ -122,7 +123,11 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
     # The stopping check reads the limit from the workspace: a check sees no settings.
     ws.put(
         "limits",
-        {"saturation_k": ctx.settings.saturation_k, "min_screened": ctx.settings.min_screened},
+        {
+            "saturation_k": ctx.settings.saturation_k,
+            "min_screened": ctx.settings.min_screened,
+            "max_search_rounds": ctx.settings.max_search_rounds,
+        },
         Actor.code,
     )
 
@@ -145,6 +150,7 @@ def _stopping(ws: Workspace) -> CheckResult:
         ws,
         limits.get("saturation_k", defaults.saturation_k),
         limits.get("min_screened", defaults.min_screened),
+        limits.get("max_search_rounds", defaults.max_search_rounds),
     )
 
 

@@ -247,3 +247,25 @@ def test_stopping_is_red_below_the_floor_of_screened_records() -> None:
     result = check_stopping(_stopping_ws(screening), 2, min_screened=5)
     assert not result.ok and "4 records are screened" in result.reason
     assert check_stopping(_stopping_ws(screening), 2, min_screened=4).ok
+
+
+def test_stopping_at_the_round_limit_names_the_gap_instead_of_asking_for_a_round() -> None:
+    screening = [_screen(r, True) for r in "abcd"]
+    result = check_stopping(_stopping_ws(screening), 2, max_rounds=2)
+    assert not result.ok
+    assert result.reason == (
+        "the search is not saturated: the last round added 3 eligible papers; the search ran "
+        "its limit of 2 rounds"
+    )
+    assert "run another round" in check_stopping(_stopping_ws(screening), 2, max_rounds=3).reason
+
+
+def test_a_round_past_the_limit_is_refused_without_a_search() -> None:
+    empty = SearchReport(papers=[], per_query={"q one": {"openalex": 0}})
+    ws, literature, call = _setup([empty] * 4)
+    limit = HypothesisSettings().max_search_rounds
+    for _ in range(limit):
+        assert "error" not in call(queries=["q one"])
+    refused = call(queries=["q one"])
+    assert f"limit of {limit} rounds" in refused["error"]
+    assert len(literature.calls) == limit

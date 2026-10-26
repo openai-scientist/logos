@@ -78,6 +78,8 @@ class HypothesisSettings(BaseModel):
     saturation_k: int = Field(2, ge=1)
     #: The search does not stop before this many records are screened.
     min_screened: int = Field(20, ge=0)
+    #: Most search rounds of one review; an unmet stopping rule after them is a gap.
+    max_search_rounds: int = Field(3, ge=1)
     #: A first-screener score within this distance of 0.5 gets a second, independent screener.
     screening_band: float = Field(0.2, ge=0, le=0.5)
     #: Share of the other screened records that also gets a second screener, for the agreement.
