@@ -846,3 +846,121 @@ def test_briefing_shows_the_case_version_each_stage_ran_on():
     assert f"Case version {req.case.version} (" in text
     assert "hypothesis (engine hypothesis): status=ACCEPTED, ran on case version 2" in text
     assert "experiment_design (engine experiment_design): status=not started\n" in text
+
+
+# -- Evidence guard ----------------------------------------------------------------------------
+
+
+def _record(record_id, verdict="not_supported"):
+    return {
+        "record_id": record_id,
+        "analysis_id": record_id.split("/")[1],
+        "verdict": verdict,
+        "grade": "B",
+        "p_adj": 0.2,
+    }
+
+
+def _records_doc(suggestion="pivot", action="send_back", target="hypothesis"):
+    return {
+        "schema": "evidence.records/v1",
+        "engine_run_id": "e1",
+        "records": [_record("e1/X1"), _record("e1/X2", "supported")],
+        "next_step": {
+            "suggestion": suggestion,
+            "action": action,
+            "target_stage_key": target,
+            "rule": "a primary hypothesis is not supported",
+            "record_ids": ["e1/X1"],
+        },
+    }
+
+
+def _evidence_request(doc=None, *, reviewed=True):
+    records, review = blob(doc or _records_doc()), blob(FINDINGS_BLOCKED)
+    refs = [ref("e1", records, schema="evidence.records/v1", role="primary")]
+    if reviewed:  # a blocking fix finding lets the stage be sent back
+        refs.append(ref("r1", review, schema="review.findings/v1", role="review"))
+    req = request(
+        artifacts=refs,
+        allowed=[
+            {"action": "accept"},
+            {"action": "send_back", "targets": ["hypothesis"]},
+            {"action": "rerun"},
+        ],
+    )
+    return req, {"e1": records, "r1": review}
+
+
+def _back(note, **fields):
+    return decision("send_back", target_stage_key="hypothesis", note=note, **fields)
+
+
+CITE = "must cite a record_id from the records"
+
+
+async def test_a_send_back_after_an_evidence_stage_that_cites_a_record_passes():
+    req, artifacts = _evidence_request()
+    result, _ = await _run(req, [call("decide", **_back("e1/X1 is not supported."))], artifacts)
+    assert result.decision.action == "send_back"
+
+
+@pytest.mark.parametrize("note", ["The result is weak.", "e1/X9 is weak.", "e1/X10 is weak."])
+async def test_a_send_back_that_cites_no_record_of_the_artifact_is_refused(note):
+    req, artifacts = _evidence_request()
+    replies = [call("decide", **_back(note)), call("decide", **_back("e1/X2 is thin."))]
+    result, lead = await _run(req, replies, artifacts)
+    assert CITE in lead.observations()[0]
+    assert result.decision.action == "send_back"
+
+
+async def test_a_rerun_must_cite_a_record_too():
+    req, artifacts = _evidence_request()
+    replies = [
+        call("decide", **decision("rerun", note="Run it again.")),
+        call("decide", **decision("rerun", note="Run e1/X1 again; why: the job was cut short.")),
+    ]
+    result, lead = await _run(req, replies, artifacts)
+    assert CITE in lead.observations()[0]
+    assert result.decision.action == "rerun"
+
+
+async def test_a_departure_from_the_suggested_step_needs_a_note():
+    req, artifacts = _evidence_request(reviewed=False)
+    replies = [call("decide", **decision("accept")), call("decide", **decision("accept", note="x"))]
+    result, lead = await _run(req, replies, artifacts)
+    assert "departs from the suggested next step (pivot); say why in note" in lead.observations()[0]
+    assert result.decision.action == "accept"
+
+
+async def test_a_different_target_is_a_departure():
+    doc = _records_doc("refine", "send_back", "experiment_design")
+    req, artifacts = _evidence_request(doc)
+    replies = [
+        call("decide", **_back("")),
+        call("decide", **_back("e1/X1: the hypothesis is the problem.")),
+    ]
+    result, lead = await _run(req, replies, artifacts)
+    assert "send_back needs a note" in lead.observations()[0]
+    assert result.decision.target_stage_key == "hypothesis"
+
+
+async def test_an_accept_that_matches_the_suggestion_needs_no_note():
+    doc = _records_doc("proceed", "accept", None)
+    req, artifacts = _evidence_request(doc, reviewed=False)
+    result, _ = await _run(req, [call("decide", **decision("accept"))], artifacts)
+    assert result.decision.action == "accept"
+
+
+async def test_a_stage_without_records_needs_no_citation():
+    req, artifacts = _blocked_request()
+    result, _ = await _run(req, [call("decide", **SEND_BACK)], artifacts)
+    assert result.decision.action == "send_back"
+
+
+def test_the_stage_outcome_prompt_states_the_evidence_rules():
+    from logos_oversight.deliberation import prompt
+
+    text = " ".join(prompt("stage_outcome").split())
+    assert "must cite at least one `record_id`" in text
+    assert "must say why you depart from the suggested step" in text

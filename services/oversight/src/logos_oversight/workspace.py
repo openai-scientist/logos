@@ -107,6 +107,8 @@ class Workspace:
             return _hypotheses(doc, section)
         if name == "review.findings" and isinstance(doc, dict):
             return _findings(doc)
+        if name == "evidence.records" and isinstance(doc, dict) and not section:
+            return _records(doc)
         if isinstance(doc, dict) and section:
             if section not in doc:
                 return f"No key {section!r}. Keys: {', '.join(doc)}"
@@ -135,6 +137,15 @@ class Workspace:
         doc = await self._latest_review(stage_key)
         findings = doc.get("findings") if isinstance(doc, dict) else None
         return [f for f in findings or [] if isinstance(f, dict) and f.get("finding_id")]
+
+    async def evidence_records(self, stage_key: str | None) -> dict | None:
+        """The latest `evidence.records` artifact of the current attempt; None without one."""
+        latest = self._latest(
+            [r for r in self.refs.values() if r.schema_id.startswith("evidence.records/")],
+            stage_key,
+        )
+        doc = await self.json(latest.artifact_id) if latest else None
+        return doc if isinstance(doc, dict) else None
 
     async def blocking(self, stage_key: str | None) -> tuple[bool, dict[str, set[str]]] | None:
         """Blocking findings of the latest review: (whole artifact blocked, id -> finding ids).
@@ -266,6 +277,23 @@ def _findings(doc: dict[str, Any]) -> str:
             f"@ {anchor.get('locator')}: {f.get('issue')}"
             + (f" | suggestion: {f.get('suggestion')}" if f.get("suggestion") else "")
         )
+    return "\n".join(lines)
+
+
+def _records(doc: dict[str, Any]) -> str:
+    lines = ["record_id | analysis_id | verdict | grade | p_adj"]
+    for r in doc.get("records") or []:
+        if isinstance(r, dict):
+            lines.append(
+                f"{r.get('record_id')} | {r.get('analysis_id')} | {r.get('verdict')} | "
+                f"{r.get('grade')} | {r.get('p_adj')}"
+            )
+    step = doc.get("next_step")
+    if isinstance(step, dict):
+        move = " ".join(p for p in (step.get("action"), step.get("target_stage_key")) if p)
+        lines.append(f"next step: {step.get('suggestion')} -> {move}: {step.get('rule')}")
+    else:
+        lines.append("next step: none suggested")
     return "\n".join(lines)
 
 
