@@ -100,7 +100,6 @@ def gate_answer_summary(
     selection: dict | None,
     option_id: str,
     dropped: list[str],
-    kept: list[str] | None = None,
 ) -> str:
     """The run studio's one-line record of a gate answer; the nouns are the gate's own."""
     one, many = (
@@ -111,8 +110,6 @@ def gate_answer_summary(
     parts = []
     if dropped:
         parts.append(f"without {len(dropped)} {one if len(dropped) == 1 else many}")
-    if kept:
-        parts.append(f"keeping {', '.join(kept)}, set aside by the debate")
     target = f" the {many}" if selection else ""
     return f"Approved{target}{' ' + ' and '.join(parts) if parts else ''}."
 
