@@ -48,8 +48,8 @@ def check(result: JobResult, request: JobRequest) -> JobResult:
         result = JobResult.model_validate(result.model_dump(mode="json", by_alias=True))
     except ValidationError as error:
         raise FirewallError("the result does not match the contract") from error
-    ids = {e.experiment_id for e in request.spec.experiments} if request.spec else set()
-    _check_strings(result, ids)
+    metrics = {e.experiment_id: e.metric for e in request.spec.experiments} if request.spec else {}
+    _check_strings(result, metrics)
     if request.kind == "profile":
         _check_profile(result, request)
         return result
@@ -62,7 +62,7 @@ def check(result: JobResult, request: JobRequest) -> JobResult:
     return result.model_copy(update={"rows": rows})
 
 
-def _check_strings(result: JobResult, ids: set[str]) -> None:
+def _check_strings(result: JobResult, metrics: dict[str, str | None]) -> None:
     if result.error is not None and not _ERROR.match(result.error):
         raise FirewallError("the error text is not '<ExceptionType> in <phase>'")
     if result.runner_version != __version__:
@@ -70,10 +70,14 @@ def _check_strings(result: JobResult, ids: set[str]) -> None:
     if result.split_mask_sha256 is not None and not _DIGEST.match(result.split_mask_sha256):
         raise FirewallError("the split digest is not a sha256")
     for row in result.rows:
-        if row.experiment_id not in ids:
+        if row.experiment_id not in metrics:
             raise FirewallError("a row names an experiment that is not in the request")
+        # an agent row's metric is the one its sealed spec row names
+        allowed = (
+            {metrics[row.experiment_id]} if row.computed_by == "sealed_agent_code" else METRICS
+        )
         for estimate in (row.estimate, *(v.estimate for v in row.variants)):
-            if estimate is not None and estimate.metric not in METRICS:
+            if estimate is not None and estimate.metric not in allowed:
                 raise FirewallError("an estimate names a metric that is not a registry metric")
 
 

@@ -18,9 +18,10 @@ from pydantic import ValidationError
 from logos_runner import __version__
 from logos_runner.datasets import DatasetList
 from logos_runner.disclosure import disclose
-from logos_runner.execute import dry_run, execute
+from logos_runner.execute import agent_trial, dry_run, execute
 from logos_runner.firewall import check
 from logos_runner.profile import Tails, count, profile
+from logos_runner.sandbox import Sandbox
 from logos_runner.settings import Settings
 
 log = logging.getLogger("logos_runner")
@@ -54,17 +55,20 @@ def _phase_error(error: Exception, phase: str) -> JobResult:
 
 class Worker:
     """A cloud worker downloads each file into ``workdir``. A local runner, given the list of its
-    ``datasets``, opens each file where it is and applies the dataset's disclosure level."""
+    ``datasets``, opens each file where it is and applies the dataset's disclosure level. An
+    analysis an agent wrote runs in ``sandbox``; without one it is not computed."""
 
     def __init__(
         self,
         client: httpx.Client,
         workdir: Path | None = None,
         datasets: DatasetList | None = None,
+        sandbox: Sandbox | None = None,
     ) -> None:
         self.client = client
         self.workdir = workdir
         self.datasets = datasets
+        self.sandbox = sandbox
 
     def run_once(self) -> bool:
         """Claim and finish one job; False when the Platform had none."""
@@ -102,7 +106,9 @@ class Worker:
 
     def _compute(self, job_id: str, request: JobRequest) -> JobResult:
         if request.kind == "dry_run":
-            return self._dry_run(request)
+            return self._on_synthetic(request, lambda: dry_run(request))
+        if request.kind == "agent_trial":
+            return self._on_synthetic(request, lambda: agent_trial(request, self.sandbox))
         if request.kind not in ("execute", "profile", "count"):
             return _failure("UnsupportedKind in claim")
         if self.datasets is not None:
@@ -144,7 +150,7 @@ class Worker:
             elif request.kind == "count":
                 result = count(request, path)
             else:
-                result = execute(request, path)
+                result = execute(request, path, self.sandbox)
             phase = "firewall"
             result = check(result, request)
             if self.datasets is not None:
@@ -154,11 +160,11 @@ class Worker:
         except Exception as error:  # the job ends with a technical failure, the loop goes on
             return _phase_error(error, phase)
 
-    def _dry_run(self, request: JobRequest) -> JobResult:
+    def _on_synthetic(self, request: JobRequest, compute: Callable[[], JobResult]) -> JobResult:
         """Run the spec on a synthetic copy of the card; no data file is requested."""
         phase = "execute"
         try:
-            result = dry_run(request)
+            result = compute()
             phase = "firewall"
             return check(result, request)
         except Exception as error:  # the job ends with a technical failure, the loop goes on

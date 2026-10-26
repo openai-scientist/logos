@@ -23,6 +23,7 @@ from logos_contract.jobs import (
 from logos_tables.reading import read_table
 
 from logos_runner import __version__
+from logos_runner.agent import bundle_matches, is_agent_row, plant_effect, run_row
 from logos_runner.frame import (
     SplitMismatch,
     build_analysis,
@@ -30,6 +31,7 @@ from logos_runner.frame import (
     rebuild_split,
 )
 from logos_runner.registry import Analysis, NotComputedError, diagnose, estimate
+from logos_runner.sandbox import Sandbox
 from logos_runner.synthetic import synthesize
 
 _HASH_CHUNK = 1024 * 1024
@@ -62,15 +64,21 @@ def _all_not_computed(request: JobRequest, reason: NotComputed) -> list[RowResul
     ]
 
 
-def _analysis_rows(request: JobRequest) -> list[IndexedExperiment]:
-    """The rows the runner computes: the analyses that name a family."""
-    return [e for e in request.spec.experiments if e.type == "analysis" and e.family is not None]
+def _analysis_rows(request: JobRequest, *, agents: bool = True) -> list[IndexedExperiment]:
+    """The rows the runner computes: the analyses that name a family and, with ``agents``, the
+    ones an agent wrote code for."""
+    return [
+        e
+        for e in request.spec.experiments
+        if e.type == "analysis" and (e.family is not None or (agents and is_agent_row(e)))
+    ]
 
 
-def execute(request: JobRequest, path: Path) -> JobResult:
+def execute(request: JobRequest, path: Path, sandbox: Sandbox | None = None) -> JobResult:
     """The result of ``request`` on the file at ``path``.
 
-    A failure of one row never ends the job. An unreadable file raises ``TableError``."""
+    A failure of one row never ends the job. An unreadable file raises ``TableError``. An agent
+    row runs in ``sandbox``; without one it is not computed."""
     if file_sha256(path) != request.snapshot_sha256:
         return JobResult(
             status="snapshot_changed",
@@ -86,7 +94,7 @@ def execute(request: JobRequest, path: Path) -> JobResult:
             rows=_all_not_computed(request, "split_mismatch"),
             runner_version=__version__,
         )
-    return _run_rows(table.frame, split, request, dry=False)
+    return _run_rows(table.frame, split, request, dry=False, sandbox=sandbox)
 
 
 def dry_run(request: JobRequest) -> JobResult:
@@ -106,21 +114,73 @@ def dry_run(request: JobRequest) -> JobResult:
     return _run_rows(table, split, request, dry=True)
 
 
-def _run_rows(table, split, request: JobRequest, *, dry: bool) -> JobResult:
+def agent_trial(request: JobRequest, sandbox: Sandbox | None) -> JobResult:
+    """Run each bundle of ``request`` on a synthetic copy of the card's data, with the effect
+    ``request.plant`` names planted in it. Every number comes from synthetic data.
+
+    ``error`` holds the first bundle failure as ``'<ExceptionType> in <phase>'``."""
+    table = synthesize(request.card, request.seed)
+    try:
+        split = rebuild_split(len(table), request.card)
+    except SplitMismatch:
+        return JobResult(
+            status="not_computed",
+            rows=_all_not_computed(request, "split_mismatch"),
+            runner_version=__version__,
+        )
+    deadline = time.monotonic() + request.limits.max_seconds
+    rows: list[RowResult] = []
+    failure = None
+    rows_by_id = {e.experiment_id: e for e in _analysis_rows(request)}
+    for bundle in request.bundles:
+        row = rows_by_id.get(bundle.experiment_id)
+        if row is None or not is_agent_row(row):
+            raise ValueError(f"bundle names {bundle.experiment_id}, which is not an agent row")
+        if not bundle_matches(bundle):
+            rows.append(_failed(row, "bundle_mismatch"))
+            continue
+        try:
+            analysis = build_analysis(table, request.card, row, split.keep(row.rows), request.seed)
+        except NotComputedError as error:
+            rows.append(_failed(row, error.reason))
+            continue
+        if request.plant is not None:
+            analysis = dataclasses.replace(analysis, frame=plant_effect(analysis, request.plant))
+        result, error = run_row(
+            sandbox, row, bundle, analysis, request, k=0, seed=request.seed, deadline=deadline
+        )
+        rows.append(result)
+        failure = failure or error
+    return JobResult(
+        status=_status(rows),
+        rows=rows,
+        error=failure,
+        runner_version=__version__,
+        split_mask_sha256=split.digest,
+    )
+
+
+def _status(rows: list[RowResult]):
+    computed = any(r.status == "computed" for r in rows)
+    return "done" if computed or not rows else "not_computed"
+
+
+def _run_rows(
+    table, split, request: JobRequest, *, dry: bool, sandbox: Sandbox | None = None
+) -> JobResult:
     deadline = time.monotonic() + request.limits.max_seconds
     rows = []
-    for index, row in enumerate(_analysis_rows(request)):
+    for index, row in enumerate(_analysis_rows(request, agents=not dry)):
         if time.monotonic() > deadline:
             rows.append(_failed(row, "error"))
             continue
         keep = split.keep(row.rows)
         try:
-            rows.append(_run_row(table, keep, row, index, request, deadline, dry))
+            rows.append(_run_row(table, keep, row, index, request, deadline, dry, sandbox))
         except Exception as error:  # one row never ends the job
             rows.append(_failed(row, not_computed_reason(error)))
-    computed = any(r.status == "computed" for r in rows)
     return JobResult(
-        status="done" if computed or not rows else "not_computed",
+        status=_status(rows),
         rows=rows,
         runner_version=__version__,
         split_mask_sha256=split.digest,
@@ -133,7 +193,31 @@ def _failed(row: IndexedExperiment, reason: NotComputed) -> RowResult:
     )
 
 
-def _run_row(table, keep, row, index, request, deadline, dry) -> RowResult:
+def _run_agent_row(table, keep, row, index, request, deadline, sandbox) -> RowResult:
+    """Run the sealed bundle of an agent row on the declared columns of the kept rows."""
+    bundle = next((b for b in request.bundles if b.experiment_id == row.experiment_id), None)
+    if bundle is None or not bundle_matches(bundle):
+        return _failed(row, "bundle_mismatch")
+    try:
+        analysis = build_analysis(table, request.card, row, keep, request.seed)
+    except NotComputedError as error:
+        return _failed(row, error.reason)
+    result, _ = run_row(
+        sandbox,
+        row,
+        bundle,
+        analysis,
+        request,
+        k=request.limits.negative_control_k,
+        seed=request.seed + index,
+        deadline=deadline,
+    )
+    return result
+
+
+def _run_row(table, keep, row, index, request, deadline, dry, sandbox=None) -> RowResult:
+    if row.family is None:
+        return _run_agent_row(table, keep, row, index, request, deadline, sandbox)
     try:
         analysis = build_analysis(table, request.card, row, keep, request.seed)
     except NotComputedError as error:

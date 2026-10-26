@@ -13,6 +13,7 @@ from logos_tables.reading import TableError
 
 from logos_runner.datasets import DatasetList
 from logos_runner.register import register
+from logos_runner.sandbox import DockerSandbox
 from logos_runner.settings import Settings, SettingsError
 from logos_runner.worker import Worker, make_client
 
@@ -31,9 +32,15 @@ def _parser() -> argparse.ArgumentParser:
 
 def _run(settings: Settings) -> int:
     datasets = DatasetList(settings.home) if settings.local else None
+    sandbox = DockerSandbox(
+        settings.sandbox_image,
+        settings.sandbox_runtime,
+        settings.sandbox_memory,
+        settings.sandbox_cpus,
+    )
     with make_client(settings) as client:
         try:
-            Worker(client, settings.workdir, datasets).run_forever()
+            Worker(client, settings.workdir, datasets, sandbox).run_forever()
         except KeyboardInterrupt:
             return 0
     return 0

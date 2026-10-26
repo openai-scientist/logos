@@ -648,7 +648,15 @@
           "title": "Fallback"
         },
         "family": {
-          "$ref": "#/$defs/AnalysisFamily"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalysisFamily"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "negative_control": {
           "anyOf": [
@@ -710,8 +718,7 @@
       },
       "required": [
         "experiment_id",
-        "status",
-        "family"
+        "status"
       ],
       "title": "RowResult",
       "type": "object"

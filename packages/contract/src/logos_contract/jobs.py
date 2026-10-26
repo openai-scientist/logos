@@ -237,7 +237,8 @@ class RowResult(ContractModel):
     experiment_id: str
     status: RowStatus
     reason: NotComputed | None = None
-    family: AnalysisFamily  # the family that ran (the fallback when one was used)
+    # the family that ran (the fallback when one was used); None for an agent row
+    family: AnalysisFamily | None = None
     fallback: Literal["not_converged", "expected_cell_below_5", "separation"] | None = None
     estimate: Estimate | None = None
     diagnostics: list[DiagnosticResult] = []
