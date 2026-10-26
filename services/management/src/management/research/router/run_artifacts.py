@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -13,7 +14,8 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_principal
 from management.db.session import get_db
-from management.infra.file_store import FileStore, attachment_headers, get_file_store
+from management.infra.file_store import FileStore, attachment_headers, get_file_store, iter_file
+from management.research.export import EXPORTABLE_RUN_STATUSES, build_export
 from management.research.models import RunArtifact
 from management.research.service import get_run
 
@@ -84,6 +86,44 @@ async def list_run_artifacts(
             )
             for artifact in artifacts
         ]
+    )
+
+
+@router.get(
+    "/export",
+    summary="Download a closed run as an RO-Crate",
+    description="A zip with ro-crate-metadata.json and every result file of the run.",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"application/zip": {}}},
+        409: {"model": ErrorResponse, "description": "The run has not ended"},
+        **NOT_FOUND,
+    },
+)
+async def export_run(
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db),
+    store: FileStore = Depends(get_file_store),
+) -> StreamingResponse:
+    await require_project_access(db, principal, project_id)
+    run = await get_run(db, project_id, run_id)
+    if run.status not in EXPORTABLE_RUN_STATUSES:
+        raise APIError(409, "RUN_NOT_CLOSED", "Export is available once the run has ended.")
+    spool, size = await build_export(db, store, run)
+
+    async def body() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in iter_file(spool):
+                yield chunk
+        finally:
+            spool.close()
+
+    return StreamingResponse(
+        body(),
+        media_type="application/zip",
+        headers={**attachment_headers(f"run-{run_id}.zip"), "Content-Length": str(size)},
     )
 
 
