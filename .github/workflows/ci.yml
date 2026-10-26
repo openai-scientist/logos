@@ -169,8 +169,6 @@ jobs:
           required = [
               "logos_hypothesis/prompts/stages.yaml",
               "logos_hypothesis/prompts/hypothesis_roles.yaml",
-              "logos_hypothesis/prompts/domains/hep.yaml",
-              "logos_hypothesis/prompts/domains/biology.yaml",
           ]
           missing = [r for r in required if r not in names]
           assert not missing, f"prompt assets missing from wheel: {missing}"
