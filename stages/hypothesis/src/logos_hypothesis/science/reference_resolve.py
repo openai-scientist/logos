@@ -129,7 +129,7 @@ async def _by_title(ctx: StageContext, citation: str) -> tuple[dict[str, Any], P
         )
         return _record(citation, "not_found", "title", reason=reason), None
     second = scored[1][0] if len(scored) > 1 else 0.0
-    sole_full_match = best_score == 1.0 and second < 1.0
+    sole_full_match = best_score >= 1.0 and second < 1.0
     if round(best_score - second, 6) < TITLE_MARGIN and not sole_full_match:
         close = [repr(p.title) for s, p in scored[:3] if best_score - s < TITLE_MARGIN]
         reason = f"several papers match the citation about equally: {'; '.join(close)}"

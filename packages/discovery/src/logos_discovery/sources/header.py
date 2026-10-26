@@ -27,7 +27,7 @@ HEADER_BYTES = 65536
 _BOM = b"\xef\xbb\xbf"
 #: A number (sign, digits, separators, decimal point, exponent, percent) or a date or time.
 _VALUE = re.compile(
-    r"[-+]?[\d.,]*\d[\d.,]*(?:[eE][-+]?\d+)?%?|\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[ T][\d:.]+)?"
+    r"[-+]?[.,]*\d[\d.,]*(?:[eE][-+]?\d+)?%?|\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[ T][\d:.]+)?"
 )
 
 #: Statuses with which a repository refuses an anonymous download: a login, a registration or a
