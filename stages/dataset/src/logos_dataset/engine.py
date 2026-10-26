@@ -1,8 +1,8 @@
 """The dataset engine: read the researcher's table, publish an SPSS-style data card and a brief.
 
-    discover -> fetch -> ingest -> profile -> describe -> explore -> propose -> brief -> suggest
-       |                                         |                                  |
-   (discover)                                (describe)                          (propose)
+    discover -> fetch -> ingest -> profile -> describe -> propose -> brief -> suggest
+       |                                         |           |
+   (discover)                                (describe)  (propose)
                                   back edges, at most 2 passes each
 
 ``discover`` and ``fetch`` work only when the run has no dataset: ``discover`` searches public
@@ -10,7 +10,6 @@ repositories for candidates and ``fetch`` imports the chosen one through the Pla
 dataset both write nothing. ``ingest`` reads the file and its labels; ``profile`` computes every
 number with code; ``describe`` lets a model fill what code could not settle (it sees the card,
 never a data row);
-``explore`` lets a Data Formulator analyst explore the exploration rows only (optional);
 ``propose`` writes research questions in exact variable names; ``brief`` records the chosen
 question. Both do their work only when the intent is ``explore_dataset``; any other run publishes
 the data card alone. ``suggest`` runs last, so an optional search can never stop ``propose`` or
@@ -43,7 +42,6 @@ from logos_dataset.steps import (
     brief,
     describe,
     discover,
-    explore,
     fetch,
     ingest,
     profile,
@@ -54,7 +52,6 @@ from logos_dataset.steps import (
 ENGINE_KEY = "dataset"
 DATA_CARD_MARKDOWN = "dataset.data_card_markdown/v1"
 BRIEF_MARKDOWN = "dataset.brief_markdown/v1"
-EXPLORE_REPORT = "dataset.explore_report/v1"
 CANDIDATES_MARKDOWN = "dataset.candidates_markdown/v1"
 DATA_SUGGESTIONS_MARKDOWN = "dataset.data_suggestions_markdown/v1"
 MAX_REVISIONS = 2  # passes through each back edge
@@ -79,7 +76,6 @@ def build_spec() -> EngineSpec:
             Step("ingest", "Ingest", Phase.drafting, ingest.run),
             Step("profile", "Profile", Phase.drafting, profile.run),
             Step(describe.STEP, "Describe", Phase.drafting, describe.run),
-            Step(explore.STEP, "Explore", Phase.drafting, explore.run),
             Step(propose.STEP, "Propose questions", Phase.drafting, propose.run),
             Step("brief", "Brief", Phase.drafting, brief.run),
             Step(suggest.STEP, "Suggest datasets", Phase.drafting, suggest.run),
@@ -124,8 +120,8 @@ def build_spec() -> EngineSpec:
         ],
         primary_artifact=profile.CARD,
         # Only the files below are published; table.parquet, the fetched file and dataset.json,
-        # ingest.json, profile.json, describe.json, explore.json and questions.json are step
-        # outputs the runner keeps but never uploads (explore.md holds the same report as text).
+        # ingest.json, profile.json, describe.json and questions.json are step outputs the runner
+        # keeps but never uploads.
         # The last step publishes data_card.json again: the brief names its exact bytes. The brief
         # exists only when the intent is explore_dataset, so the card is the primary artifact.
         output_schemas={
@@ -133,7 +129,6 @@ def build_spec() -> EngineSpec:
             profile.CARD_MD: DATA_CARD_MARKDOWN,
             brief.BRIEF: DATASET_BRIEF,
             brief.BRIEF_MD: BRIEF_MARKDOWN,
-            explore.EXPLORE_MD: EXPLORE_REPORT,
             discover.CANDIDATES: DATASET_CANDIDATES,
             discover.CANDIDATES_MD: CANDIDATES_MARKDOWN,
             suggest.DATA_SUGGESTIONS: DATASET_DATA_SUGGESTIONS,

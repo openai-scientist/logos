@@ -37,8 +37,6 @@ from logos_dataset.profiling import is_merged
 from logos_dataset.prompts import load, render, with_lead_feedback
 from logos_dataset.reading import Loaded
 from logos_dataset.steps.describe import CARD
-from logos_dataset.steps.explore import EXPLORE, propose_text
-from logos_dataset.steps.explore import STEP as EXPLORE_STEP
 from logos_dataset.steps.ingest import INGEST, TABLE
 
 STEP = "propose"
@@ -238,7 +236,6 @@ def ask_questions(
     card: DataCard,
     case: ResearchCase,
     notes: str,
-    exploration: str = "none",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Valid questions (still in the model's order) and a log."""
     template = load("propose")
@@ -252,7 +249,6 @@ def ask_questions(
         intent_text=case.intent.text,
         context=_context_text(case),
         notes=notes or "none",
-        exploration=exploration,
         variables=_json([variable_view(v) for v in card.variables]),
     )
     result = run_call_blocking(
@@ -322,10 +318,7 @@ def run(ctx: RunContext) -> StepResult:
     if ctx.exists(STEP, FEEDBACK):
         doc = ctx.read_json(STEP, FEEDBACK)
         notes = str(doc.get("text") or "") if doc.get("attempt") == ctx.attempt - 1 else ""
-    exploration = "none"
-    if ctx.exists(EXPLORE_STEP, EXPLORE):
-        exploration = propose_text(ctx.read_json(EXPLORE_STEP, EXPLORE))
-    accepted, log = ask_questions(ctx, card, case, with_lead_feedback(notes, ctx), exploration)
+    accepted, log = ask_questions(ctx, card, case, with_lead_feedback(notes, ctx))
     if not accepted:
         raise StepError(
             "VALIDATION_ERROR", "No research question could be written in variables of this dataset"

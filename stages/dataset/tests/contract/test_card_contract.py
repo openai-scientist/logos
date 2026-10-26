@@ -21,7 +21,7 @@ async def test_artifacts_validate_and_hold_no_comment_or_email_value(tmp_path):
         build_spec(),
         tmp_path / "runs",
         client_factory=llm,
-        settings={"explore": False, "suggest": False},
+        settings={"suggest": False},
     ) as h:
         ref = h.platform.add_input(PLATFORM_DATASET, content)
         run_id = await h.create(

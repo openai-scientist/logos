@@ -333,7 +333,6 @@ only, never a data row, and no row is copied into a published artifact.
 | `ingest` | reads CSV, TSV, XLSX, SAV, ZSAV, DTA, Parquet or a zip (with a codebook); writes `table.parquet` |
 | `profile` | profiles every column; builds the card and the exploration split |
 | `describe` | the model fills labels, concepts, ordinal order and roles; researcher edits win |
-| `explore` | experimental and off by default (see below) |
 | `propose` | `explore_dataset` only: candidate questions (id, text, variables, rationale), concerns and complete-case counts, ordered by code |
 | `brief` | republishes the card (primary); when exploring, also the brief (`dataset.brief/v2`) with the chosen question, which names the SHA-256 of the card |
 | `suggest` | last step, after `brief`, so an optional search never stops `propose` or `brief`. A run with a data card: one `discover()` search (`purpose="new_direction"`) for public datasets that measure determinants or outcomes of the problem that the card does not; the run's own dataset is left out (`logos_discovery.own`); writes `data_suggestions.json` (`dataset.data_suggestions/v1`) and `.md`; a failed search or a stage token cap reached during it leaves a gap, a transient provider outage or an exhausted budget pauses the run; setting `suggest`. **Egress:** a model writes the repository queries from the case problem and the card's title, unit of observation and variable names and labels (metadata, never a value); the queries leave the machine |
@@ -341,8 +340,6 @@ only, never a data row, and no row is copied into a published artifact.
 Gates (`light`): `data_card_review`, and `question_choice` only when exploring. Disclosure rules live in `card.py` and
 `DatasetSettings`: values are listed only up to `max_levels`, levels under `min_cell` are merged,
 near-unique text is `free_text`, and every attribute records its source.
-`explore` runs a Data Formulator analyst on the exploration rows. It is off because Data
-Formulator shows sample rows to its model and its local sandbox is not a security boundary.
 
 ### hypothesis
 

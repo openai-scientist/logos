@@ -6,10 +6,6 @@ from logos_dataset.settings import DatasetSettings
 from tests.fixtures import make
 
 
-def pytest_configure(config: pytest.Config) -> None:
-    config.addinivalue_line("markers", "df: runs the real Data Formulator (extra df); opt-in")
-
-
 @pytest.fixture(scope="session", autouse=True)
 def _no_fsync() -> Iterator[None]:
     """Every engine file is fsynced; a test run does not need to survive a crash."""

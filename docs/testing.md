@@ -72,7 +72,6 @@ open and fails when a change to one of them would not select the test.
 | `slow` | runs the whole engine, waits on real deadlines, or repeats a scenario | light, impact |
 | `second_loop` | management: the asyncio run of a test that runs on asyncio and uvloop | light, impact |
 | `db` | needs `PLATFORM_POSTGRES_TEST_URL` or `PLATFORM_MYSQL_TEST_URL` | light, impact |
-| `df` | dataset: runs the real Data Formulator analyst (also `slow`) | light, impact |
 | `live` | calls a real model or service; needs keys or a variable | every tier |
 | `bench` | the full recovery bench (`stages/execution/tests/bench`); `task bench:recovery` | every tier |
 
