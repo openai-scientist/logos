@@ -29,6 +29,7 @@ class RunnerJob(Base):
         CheckConstraint("state IN ('queued', 'running', 'finished')", name="ck_runner_jobs_state"),
         Index("ix_runner_jobs_state_created", "state", "created_at"),
         Index("ix_runner_jobs_stage_run", "stage_run_id"),
+        Index("ix_runner_jobs_replay_of", "replay_of_job_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -44,6 +45,9 @@ class RunnerJob(Base):
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    replay_of_job_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("runner_jobs.id", ondelete="RESTRICT")
+    )
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
