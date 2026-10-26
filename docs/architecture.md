@@ -351,43 +351,28 @@ near-unique text is `free_text`, and every attribute records its source.
 
 ### hypothesis
 
-Turns the research case into evidence-linked, falsifiable hypotheses from real literature.
+Runs a rapid review of real literature and ends in evidence-linked, falsifiable hypotheses. The
+engine is a harness engine (`logos_engine.harness`): a model works toward a contract of items
+with tools, code checks every item and tells the model what is missing (`engine.py` holds the
+contract, the tools and the system prompt).
 
-| Step | Does |
-|---|---|
-| `understand` | frames the topic and decomposes the problem |
-| `search` | plans queries, collects literature (Semantic Scholar, OpenAlex); researcher references join as given papers |
-| `screen` | scores and shortlists papers; unscored papers are excluded with a reason |
-| `extract` | evidence cards from abstracts (`evidence_scope: "abstract"`) |
-| `synthesize` | research gaps |
-| `explore` | a dataset run whose card has a split: one `explore` job screens the variable pairs on the exploration rows (see [Discovery loop](#discovery-loop)); a failed job leaves a gap and no patterns |
-| `hypothesize` | three perspectives propose candidates; one merge builds the set from them |
-| `critique` | independent review; revises while blocking findings remain (bounded) |
-| `verify` | novelty (a heuristic, labelled as such) and the argument map |
-| `lock` | applies the researcher's decision and publishes |
+| Contract item | Module | Does |
+|---|---|---|
+| `protocol` | `evidence/protocol.py` | PECO question, eligibility criteria and search strings; locked before any search, amended in versions |
+| `search_log`, `stopping` | `evidence/search.py` | search rounds over Semantic Scholar, OpenAlex and arXiv; the PRISMA counts come from code; the search stops when a round adds fewer than `saturation_k` eligible papers and `min_screened` records are screened, or after `max_search_rounds` rounds (an unmet rule is a gap) |
+| `screening` | `evidence/screening.py` | a first screener per record, a second one near the threshold and on a sample, Cohen's kappa from code, a fixed set of exclusion reasons |
+| `cards`, `appraisal` | `evidence/cards.py`, `evidence/appraisal.py` | abstract-level evidence cards (quotes and effect numbers checked against the abstract) and an appraisal of each card |
+| `evidence_map` | `evidence/evidence_map.py` | exposure by outcome cells with study counts, gaps and testability, built by code |
+| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range; `check_prior_art` marks a hypothesis a replication and removes nothing; `select_set` picks at least two with distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
 
-Gates (`light`): `shortlist` after `screen`, `hypotheses` after `verify`. Outputs:
-`hypothesis.hypotheses/v2` (primary), `hypothesis.evidence/v1`, `hypothesis.argument_map/v1`.
-A missing model, credential or literature result ends in a clear error, never in template output.
-When the dataset stage suggested public datasets (`dataset.data_suggestions/v1`, an optional
-input), the final set may hold `next_run_directions`: at most 3 `{statement, candidate_id}` entries
-for a later run. Code rejects an unknown id; the lock adds `origin = "data_suggestion"`, the title,
-the DOI and the URL from the candidate. A hypothesis of the set uses only variables of the data
-card; a suggested dataset's column is never one.
-Each hypothesis has a `claim_type` (`association`, `causal` or `prediction`). In a dataset run it
-also names `confounders` (variables of the data card, never the outcome or exposure) and
-`constructs` (a concept, the variable that measures it, and a fit of `direct`, `proxy` or
-`unmeasured`). A causal claim with no confounder, or an association worded with a causal verb, is
-retried; if it is still accepted, a causal claim with no confounder is published as an association
-with a limitation line.
-A hypothesis has an `origin` (`literature` or `data`; a `data` hypothesis names the `pattern_ids`
-it rests on). Code, never the model, merges hypotheses that make the same claim and writes `rank`,
-`rank_keys` (the computed facts the rank rests on) and the novelty log
-(`science/hypothesis_set.py`). Verdicts of earlier rounds, read from the evidence records by claim
-key (`science/claims.py`), feed the order.
-The science modules are numbered by stage (`workspace.py` maps step outputs to `stage-NN/`
-folders). Contract checks over the science are in `pipeline/contracts.py`: `Findings.error` is
-only for traceability; content rules are soft, retried, and surface as review findings.
+A dataset snapshot (`dataset.snapshot/v1`, optional) lets the protocol and the hypotheses name
+columns of its dictionary. `dataset.brief/v2` and the data card are read for the domains and the
+dataset rule of the question. Outputs: `hypothesis.hypotheses/v2` (primary, `hypotheses.json`),
+`hypothesis.evidence/v1` (`evidence.json`), `hypothesis.literature_base/v1`
+(`literature_base.json`: protocol versions, search log, screening, cards, evidence map) and
+`hypothesis.set/v1` (`hypothesis_set.json`: the selected set). `handoff.py` builds them from the
+workspace. A missing model, credential or literature result ends in a clear error, never in
+template output.
 
 ### experiment_design
 
@@ -577,7 +562,7 @@ does not match its digest.
 - **Screen.** An `explore` job (`logos_runner/explore.py`) tries each variable pair of the card on
   the exploration rows only, with the first registry family that fits the outcome's measurement
   level, and adjusts the p-values across the screen with Holm. The result is a list of `Pattern`.
-  The hypothesis stage stores them and shows a few to the model.
+  The hypothesis stage does not read them.
 - **Evidence.** An evidence record carries `claim_key` and `e_value`. The e-value is
   `kappa * p^(kappa - 1)` with `kappa = 0.5`, written only for a row on confirmation rows not used
   before (`confirmatory`).
@@ -586,7 +571,7 @@ does not match its digest.
   key or an e-value change nothing.
 - **Measured reviewers.** The flaw bench (`python -m logos_eval.flaws`) reports the precision of each
   critic. An admin copies it into the settings `reviewer_precision` and `reviewer_min_precision` of
-  the hypothesis and experiment-design stages. A reviewer under its minimum has its blocking or
+  the experiment-design stage. A reviewer under its minimum has its blocking or
   MAJOR findings written as minor, with a `[downgraded: ...]` prefix. An empty minimum turns it off.
 
 **Recovery bench** (`stages/execution/tests/bench`). A test, not a service: it runs the registry

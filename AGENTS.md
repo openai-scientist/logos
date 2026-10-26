@@ -94,11 +94,13 @@ run two suites at once.
   `IMPORT_HOSTS`.
 - **dataset**: a model never sees a data row and no row reaches a published artifact. Every JSON
   goes through `jsonsafe.to_jsonable`.
-- **hypothesis**: every card, gap and hypothesis references stored records (checked in
-  `pipeline/contracts.py`). Cards are abstract-level. Literature support is a label, never a
-  gate. `Findings.error` is for traceability only; content rules use `soft_error`/`expect`. A new
-  science output field needs a check in `pipeline/contracts.py` and a line in
-  `prompts/stages.yaml`. No `utils/` package and no catch-all helpers module.
+- **hypothesis**: every card, evidence-map cell and hypothesis references stored records
+  (checked in `evidence/` and `hypotheses.py`). Cards are abstract-level: code checks that each
+  quote is in the abstract and each effect number is in its quote. PRISMA counts, the evidence
+  map, gaps and the contribution type come from code, never from model text. Prior art is a
+  label, never a reason to drop a hypothesis. The selection is the pinned `hypothesis.select_set`
+  question. A new science output field needs a check in `evidence/` or `hypotheses.py` and a line
+  in the system prompt of `engine.py`. No `utils/` package and no catch-all helpers module.
 - **experiment_design**: never invent evidence, computations, answers, acceptance or
   superiority. Statistics come only from `science/registry.py` calculators, each tested against
   independent reference values; no mixed-model power. Publication copies the exact reviewed
