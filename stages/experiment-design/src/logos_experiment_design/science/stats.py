@@ -12,7 +12,7 @@ import json
 import math
 from collections.abc import Callable
 
-from logos_experiment_design.contracts import CalculationRequest, CalculationResult, Quantity
+from logos_experiment_design.science.models import CalculationRequest, CalculationResult, Quantity
 from logos_experiment_design.science.power import normalize
 
 

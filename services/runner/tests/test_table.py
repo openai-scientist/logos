@@ -1,3 +1,5 @@
+import json
+
 import pandas as pd
 import pytest
 from logos_contract import JobRequest, JobResult
@@ -259,3 +261,84 @@ def test_a_firewall_failure_posts_a_technical_failure(dataset, tmp_path, monkeyp
     platform = FakePlatform(request, path)
     worker(platform, tmp_path / "work").run_once()
     assert platform.results[0]["error"] == "FirewallError in firewall"
+
+
+# -- relations ---------------------------------------------------------------------------------
+
+
+def relations_frame() -> pd.DataFrame:
+    n = 120
+    drop = [-float(i) for i in range(n)]
+    return pd.DataFrame(
+        {
+            "up": range(n),
+            "down": drop,
+            "g": ["a"] * 60 + ["b"] * 54 + ["rare"] * 3 + ["rarer"] * 3,
+        }
+    )
+
+
+def relations_ask() -> TableAsk:
+    args = {
+        "columns": [
+            {"name": "up", "kind": "numeric"},
+            {"name": "down", "kind": "numeric"},
+            {"name": "g", "kind": "categorical", "levels": ["a", "b"]},
+        ],
+        "related": ["up", "down"],
+        "population": [{"variable": "up", "min": 0, "max": 1000}],
+        "min_cell": 5,
+        "max_levels": 5,
+    }
+    return TableAsk(filename=FILENAME, calls=[TableCall(op="relations", args=args)])
+
+
+def test_a_relations_answer_with_negative_numbers_passes_the_firewall(tmp_path):
+    path, sha256 = write_csv(relations_frame(), tmp_path)
+    request = make_request(sha256, relations_ask())
+    result, names = table(request, path)
+    answer_ = result.table[0]
+    assert answer_["correlation"]["matrix"] == [[1.0, -1.0], [-1.0, 1.0]]
+    assert answer_["columns"]["down"]["mean"] < 0
+    assert check(result, request, names) == result
+
+
+def test_a_rare_level_is_never_a_string_of_the_checked_relations_answer(tmp_path):
+    path, sha256 = write_csv(relations_frame(), tmp_path)
+    request = make_request(sha256, relations_ask())
+    result, names = table(request, path)
+    checked = check(result, request, names)
+    assert "rare" not in json.dumps(checked.table)
+    assert checked.table[0]["columns"]["g"]["merged"] == {"levels": 2, "count": 6}
+    assert {"a", "b"} <= names.levels and "rare" not in names.levels
+
+
+def test_a_negative_number_outside_the_allowed_places_of_a_relations_answer_is_refused(tmp_path):
+    path, sha256 = write_csv(relations_frame(), tmp_path)
+    request = make_request(sha256, relations_ask())
+    result, names = table(request, path)
+    result.table[0]["columns"]["g"]["merged"]["count"] = -1
+    with pytest.raises(FirewallError):
+        check(result, request, names)
+
+
+def test_a_relations_answer_with_an_injected_string_is_refused(tmp_path):
+    path, sha256 = write_csv(relations_frame(), tmp_path)
+    request = make_request(sha256, relations_ask())
+    result, names = table(request, path)
+    result.table[0]["columns"]["g"]["levels"][0]["label"] = SECRET
+    with pytest.raises(FirewallError):
+        check(result, request, names)
+
+
+def test_the_fixed_relations_errors_pass_and_any_other_error_text_is_refused(tmp_path):
+    path, sha256 = write_csv(relations_frame(), tmp_path)
+    ask = relations_ask()
+    ask.calls[0].args["related"] = ["absent"]
+    request = make_request(sha256, ask)
+    result, names = table(request, path)
+    assert result.table == [{"error": "a column of the request is not in the table"}]
+    assert check(result, request, names) == result
+    result.table[0]["error"] = f"column {SECRET} is not in the table"
+    with pytest.raises(FirewallError):
+        check(result, request, names)

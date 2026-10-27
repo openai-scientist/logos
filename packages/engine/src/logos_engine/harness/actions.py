@@ -124,11 +124,13 @@ class ActionPipeline:
         run: Callable[[], Awaitable[Any]],
         hint: Level | None = None,
         blocks: Sequence[str] = (),
+        text: str | None = None,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
         researcher (only ``approve`` runs it) or queues a question while the researcher is away.
-        A user actor is the one asking, so ``must_ask`` does not stop it."""
+        A user actor is the one asking, so ``must_ask`` does not stop it. ``text`` is the call in
+        plain words for the researcher; without it they see the action and its arguments."""
         level = effective_level(action, self._policy, self._stage_key, hint)
         note = floor_note(action, self._policy)
         for guard in self._guards:
@@ -137,10 +139,10 @@ class ActionPipeline:
                 return self._finish(action, level, args, actor, Outcome.refused, reason)
         if level is Level.must_ask and actor is not Actor.user:
             if self._policy.presence is Presence.away:
-                self._add_item(InboxKind.question, action, args, blocks)
+                self._add_item(InboxKind.question, action, args, blocks, text)
                 return self._finish(action, level, args, actor, Outcome.queued, note)
             answer = await self._ctx.ask_async(
-                f"Allow {describe(action, args)}?",
+                f"Allow {text or describe(action, args)}?",
                 _OPTIONS,
                 APPROVE,
                 f"your permission settings ask before every {action.name} "
@@ -150,7 +152,7 @@ class ActionPipeline:
                 return self._finish(action, level, args, actor, Outcome.refused, "not approved")
         await run()
         if level is Level.do_then_review:
-            self._add_item(InboxKind.review_batch, action, args, blocks)
+            self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(action, level, args, actor, Outcome.done, note)
 
     def overturn(self, entry_index: int, answer: Answer) -> None:
@@ -190,17 +192,21 @@ class ActionPipeline:
         return outcome
 
     def _add_item(
-        self, kind: InboxKind, action: ActionType, args: dict[str, Any], blocks: Sequence[str]
+        self,
+        kind: InboxKind,
+        action: ActionType,
+        args: dict[str, Any],
+        blocks: Sequence[str],
+        text: str | None = None,
     ) -> None:
         asking = kind is InboxKind.question
+        shown = text or describe(action, args)
         item = InboxItem(
             id=self._next_id(),
             kind=kind,
             action=action.name,
             object_ref=str(args.get("object_ref", "")),
-            question=(
-                f"Allow {describe(action, args)}?" if asking else f"Review {describe(action, args)}"
-            ),
+            question=(f"Allow {shown}?" if asking else f"Review {shown}"),
             options=list(_OPTIONS),
             recommended=APPROVE,
             why=(

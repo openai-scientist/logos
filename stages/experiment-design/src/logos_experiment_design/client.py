@@ -3,7 +3,7 @@
 from logos_contract import ModelConfig, ModelRole
 from logos_engine import OpenAIClient, UsageMeter, model_client
 
-from logos_experiment_design.config import ExperimentDesignSettings
+from logos_experiment_design.settings import ExperimentDesignSettings
 
 
 def make_client_factory():

@@ -322,6 +322,12 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "two_way" and len(snapshot.split["mask_digest"]) == 64
+    validation = next(s for s in snapshot.sources if s["role"] == "validation")
+    pairs = validation["harmonisation"]["pairs"]
+    paired = {p["primary_column"]: p["validation_column"] for p in pairs}
+    assert paired["RemoteWork"] == "WorkSetting"
+    assert [a["column"] for a in validation["harmonisation"]["absent"]] == ["Employment"]
+    assert "harmonisation" not in next(s for s in snapshot.sources if s["role"] == "primary")
     assert (model.structured["describe"], model.structured["dataset"]) == (1, 1)
     assert asked == 2  # the key meaning and the outcome; the refused join asked nothing
 

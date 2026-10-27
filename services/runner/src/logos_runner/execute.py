@@ -9,6 +9,13 @@ import time
 from pathlib import Path
 
 import numpy as np
+from logos_analysis.frame import (
+    SplitMismatch,
+    build_analysis,
+    not_computed_reason,
+    rebuild_split,
+)
+from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_contract.jobs import (
@@ -24,13 +31,6 @@ from logos_tables.reading import read_table
 
 from logos_runner import __version__
 from logos_runner.agent import bundle_matches, is_agent_row, plant_effect, run_row
-from logos_runner.frame import (
-    SplitMismatch,
-    build_analysis,
-    not_computed_reason,
-    rebuild_split,
-)
-from logos_runner.registry import Analysis, NotComputedError, diagnose, estimate
 from logos_runner.sandbox import Sandbox
 from logos_runner.synthetic import synthesize
 

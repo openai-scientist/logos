@@ -29,6 +29,9 @@ class HarnessState(BaseModel):
     attempts: dict[str, int] = Field(default_factory=dict)
     #: The repair task that started and has not ended: a rerun resumes it with the same inputs.
     pending: dict[str, Any] | None = None
+    #: Red items whose last repair task queued an action for the away researcher, with the
+    #: actions: they get no new task in this run, since only the researcher's answer can help.
+    waiting: dict[str, list[str]] = Field(default_factory=dict)
     review: dict[str, Any] | None = None
 
 

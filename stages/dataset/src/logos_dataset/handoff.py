@@ -147,8 +147,19 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     kind, reasons, rules = _fitness(ws)
     outcome = outcome_column(ws)
     attributes = ws.get("source_attributes")
+    # The later stages map the validation source's columns through its harmonisation pairs.
+    harmonisation = ws.get("harmonisation")
+    pairs_of = (
+        {harmonisation["source_id"]: {k: harmonisation[k] for k in ("pairs", "absent")}}
+        if harmonisation
+        else {}
+    )
     sources = [
-        {**s, **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {})}
+        {
+            **s,
+            **({"attributes": attributes} if attributes and s["id"] == PRIMARY else {}),
+            **({"harmonisation": pairs_of[s["id"]]} if s["id"] in pairs_of else {}),
+        }
         for s in sources_of(ws)
     ]
     rows = [

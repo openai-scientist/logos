@@ -122,6 +122,7 @@ TableOp = Literal[
     "complete",
     "leakage",
     "overlap",
+    "relations",
 ]
 
 

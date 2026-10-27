@@ -1,1 +1,1 @@
-"""Seven-stage scientific experiment plans from researcher Markdown."""
+"""Experiment design engine: selected hypotheses in, a locked analysis plan out."""

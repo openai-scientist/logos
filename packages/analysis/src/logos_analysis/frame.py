@@ -1,0 +1,424 @@
+"""Prepare the complete-case frame of one analysis row from the table and the data card.
+
+Numeric (scale) columns become float with the card's missing codes set to NaN by number, so
+``-99`` also matches the cell ``-99.0``. Categorical columns stay text, named as the card names
+their levels. The row's population filters select among the rows the analysis keeps, its closed
+transforms run on the rows that remain, then the rows with a missing cell in any of the row's
+variables are dropped."""
+
+from __future__ import annotations
+
+import contextlib
+import re
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from logos_contract.artifacts import DataCard, IndexedExperiment, RowFilter, Transform, Variable
+from logos_contract.jobs import NotComputed
+from logos_tables.masks import number_text
+from logos_tables.split import exploration_mask, mask_sha256
+
+from logos_analysis.counts import round_count
+from logos_analysis.registry import Analysis, Design, NotComputedError
+
+_MERGED_LEVELS = re.compile(r"^<\d+ levels below min_cell>$")
+#: The levels a binarized variable has. The event and the non-reference level default to these.
+BINARY_LEVELS = ["0", "1"]
+
+
+class SplitMismatch(Exception):
+    """The rows of the file do not give the split the card recorded."""
+
+
+@dataclass(frozen=True)
+class Split:
+    """The exploration mask rebuilt from the card, and its digest."""
+
+    exploration: np.ndarray
+    digest: str
+
+    def keep(self, rows: str | None) -> np.ndarray:
+        """The rows an analysis uses; a row that names none uses the confirmation rows."""
+        if rows == "exploration":
+            return self.exploration
+        if rows == "all":
+            return np.ones(len(self.exploration), dtype=bool)
+        return ~self.exploration
+
+
+def rebuild_split(n_rows: int, card: DataCard) -> Split:
+    """The split of a table of ``n_rows``; ``SplitMismatch`` when it differs from the card's."""
+    if card.split is None:
+        raise SplitMismatch("the card has no split")
+    # a strict card shows its row count rounded; the digest below checks the true split
+    rounded = card.disclosure == "strict" and round_count(n_rows) == card.n_rows
+    if n_rows != card.n_rows and not rounded:
+        raise SplitMismatch("the file has a different number of rows than the card")
+    mask = exploration_mask(n_rows, card.split)
+    digest = mask_sha256(mask)
+    if card.split.mask_sha256 is not None and card.split.mask_sha256 != digest:
+        raise SplitMismatch("the rebuilt split differs from the card's split")
+    return Split(mask, digest)
+
+
+# -- one column ---------------------------------------------------------------------------------
+
+
+def _is_numeric(series: pd.Series) -> bool:
+    return pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
+
+
+def _code_numbers(codes: list[str]) -> list[float]:
+    numbers = []
+    for code in codes:
+        try:
+            numbers.append(float(code))
+        except ValueError:
+            continue
+    return numbers
+
+
+def _missing_codes(variable: Variable) -> list[str]:
+    return [*variable.missing_values, *(v.value for v in variable.values if v.missing)]
+
+
+def _texts(series: pd.Series) -> pd.Series:
+    """The cells as stripped text (a stored number ``7.0`` is ``7``); a missing cell is NaN."""
+    if _is_numeric(series):
+        mapping = {u: number_text(float(u)) for u in series.dropna().unique()}
+        return series.map(mapping).astype(object)
+
+    def cell(x: object) -> object:
+        return np.nan if pd.isna(x) else str(x).strip()
+
+    return series.map(cell).astype(object)
+
+
+def card_levels(variable: Variable) -> list[str]:
+    """The levels in the card's order, without the missing codes and the merged entry."""
+    return [v.value for v in variable.values if not v.missing and not _MERGED_LEVELS.match(v.value)]
+
+
+def merged_label(variable: Variable) -> str | None:
+    """The card's entry that stands for the levels it merged, or None when it lists none."""
+    for entry in variable.values:
+        if _MERGED_LEVELS.match(entry.value):
+            return entry.value
+    return None
+
+
+def _numeric_column(series: pd.Series, variable: Variable) -> pd.Series:
+    if _is_numeric(series):
+        numbers = series.astype(float)
+        blank = series.isna()
+    else:
+        text = _texts(series)
+        blank = text.isna() | (text == "")
+        numbers = pd.to_numeric(text, errors="coerce").astype(float)
+    wanted = _code_numbers(_missing_codes(variable))
+    if wanted:
+        numbers = numbers.mask(numbers.isin(wanted))
+    numbers = numbers.mask(~np.isfinite(numbers))
+    if variable.blank_means is not None:
+        with contextlib.suppress(ValueError):  # a blank that means text leaves a number blank
+            numbers = numbers.mask(blank, float(variable.blank_means))
+    return numbers
+
+
+def _categorical_column(series: pd.Series, variable: Variable) -> pd.Series:
+    text = _texts(series)
+    blank = text.isna() | (text == "")
+    text = text.mask(blank)
+    codes = _missing_codes(variable)
+    if codes:
+        coded = text.isin(codes)
+        numbers = _code_numbers(codes)
+        if numbers:
+            coded = coded | pd.to_numeric(text, errors="coerce").isin(numbers)
+        text = text.mask(coded)
+    if variable.blank_means is not None:
+        text = text.mask(blank, variable.blank_means)
+    levels = set(card_levels(variable))
+    if levels:
+        mapping = {}
+        for value in text.dropna().unique():
+            if value in levels:
+                continue
+            try:
+                alias = number_text(float(value))
+            except ValueError:
+                continue
+            if alias in levels:
+                mapping[value] = alias
+        if mapping:
+            text = text.replace(mapping)
+        # A level the card does not list was merged into the card's rare-levels entry (when it
+        # has one); without that entry the row cannot be placed and is dropped.
+        unlisted = text.notna() & ~text.isin(levels)
+        text = text.mask(unlisted, merged_label(variable))
+    return text
+
+
+@dataclass
+class _Columns:
+    """The prepared columns of a row: numbers or text, and the level order of each text column."""
+
+    series: dict[str, pd.Series]
+    levels: dict[str, list[str]]
+
+    def numeric(self, name: str) -> pd.Series:
+        column = self.series[name]
+        if pd.api.types.is_numeric_dtype(column):
+            return column.astype(float)
+        # a rated column keeps its labels as text; when every label is a number (a 0-10 rating)
+        # those numbers are its scores; the merged rare-levels label stands for numeric levels
+        # that the release hid, so its rows have no score
+        column = column.mask(column.astype("string").str.match(_MERGED_LEVELS).fillna(False))
+        parsed = pd.to_numeric(column, errors="coerce")
+        if parsed[column.notna()].isna().any():
+            raise NotComputedError("levels")
+        return parsed.astype(float)
+
+    def text(self, name: str) -> pd.Series:
+        column = self.series[name]
+        return _texts(column) if _is_numeric(column) else column
+
+    def levels_of(self, name: str) -> list[str]:
+        if name in self.levels:
+            return self.levels[name]
+        return sorted(self.text(name).dropna().unique())
+
+
+# -- transforms ---------------------------------------------------------------------------------
+
+
+def _target(transform: Transform, name: str) -> str:
+    """The name a single-variable transform writes: ``into``, or the variable itself."""
+    return transform.into or name
+
+
+def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variable]) -> str | None:
+    """Run one transform on ``columns``; returns the name of a binarized output."""
+    names = transform.variables
+    kind = transform.kind
+    if kind == "reverse":
+        single = len(names) == 1
+        for name in names:
+            target = _target(transform, name) if single else name
+            if _is_numeric(columns.series[name]):
+                variable = variables[name]
+                summary = variable.summary
+                observed = columns.numeric(name)
+                # a top-coded or hidden extreme is not the column's own: use the cells
+                shown = summary.min is not None and "top_coded" not in variable.flags
+                low = summary.min if shown else observed.min()
+                high = summary.max if shown else observed.max()
+                columns.series[target] = low + high - observed
+                columns.levels.pop(target, None)
+            else:
+                order = columns.levels_of(name)
+                mapping = dict(zip(order, reversed(order), strict=True))
+                columns.series[target] = columns.text(name).map(mapping)
+                columns.levels[target] = order
+    elif kind == "collapse":
+        name = names[0]
+        merged = "+".join(transform.levels)
+        order = columns.levels_of(name)
+        text = columns.text(name)
+        out = text.where(~text.isin(transform.levels), merged)
+        collapsed: list[str] = []
+        for level in order:
+            label = merged if level in transform.levels else level
+            if label not in collapsed:
+                collapsed.append(label)
+        target = _target(transform, name)
+        columns.series[target] = out
+        columns.levels[target] = collapsed
+    elif kind == "binarize":
+        name = names[0]
+        text = columns.text(name)
+        out = text.where(text.isna(), np.where(text.isin(transform.levels), "1", "0"))
+        target = _target(transform, name)
+        columns.series[target] = out
+        columns.levels[target] = list(BINARY_LEVELS)
+        return target
+    elif kind in ("scale_sum", "scale_mean"):
+        if transform.into is None:
+            raise NotComputedError("unsupported")
+        parts = pd.concat([columns.numeric(n) for n in names], axis=1)
+        total = parts.sum(axis=1, skipna=False)
+        columns.series[transform.into] = total / len(names) if kind == "scale_mean" else total
+        columns.levels.pop(transform.into, None)
+    elif kind == "log":
+        single = len(names) == 1
+        for name in names:
+            target = _target(transform, name) if single else name
+            values = columns.numeric(name)
+            columns.series[target] = np.log(values.where(values > 0))
+            columns.levels.pop(target, None)
+    elif kind == "zscore":
+        single = len(names) == 1
+        for name in names:
+            target = _target(transform, name) if single else name
+            values = columns.numeric(name)
+            spread = values.std(ddof=1)
+            columns.series[target] = (
+                (values - values.mean()) / spread
+                if spread and np.isfinite(spread)
+                else values * np.nan
+            )
+            columns.levels.pop(target, None)
+    return None
+
+
+# -- the analysis -------------------------------------------------------------------------------
+
+
+def row_variables(row: IndexedExperiment) -> list[str]:
+    return list(dict.fromkeys([*row.outcome, *row.exposure, *row.covariates]))
+
+
+def build_analysis(
+    table: pd.DataFrame, card: DataCard, row: IndexedExperiment, keep: np.ndarray, seed: int
+) -> Analysis:
+    """The complete-case frame of ``row`` on the rows ``keep`` selects.
+
+    Raises ``NotComputedError``: ``missing_variable`` when the card or the file lacks a variable
+    the row names, ``unsupported`` for a date variable."""
+    variables = {v.name: v for v in card.variables}
+    produced = {t.into for t in row.transforms if t.into} - set(variables)
+    needed = {
+        *(n for n in row_variables(row) if n not in produced),
+        *(n for t in row.transforms for n in t.variables if n not in produced),
+    }
+    kept = table.loc[keep]
+    for condition in row.population:
+        kept = kept.loc[_holds(condition, kept, variables).to_numpy()]
+    columns = _Columns({}, {})
+    for name in sorted(needed):
+        if name not in variables or name not in kept.columns:
+            raise NotComputedError("missing_variable")
+        variable = variables[name]
+        if variable.type == "date":
+            raise NotComputedError("unsupported")
+        if variable.measure == "scale":
+            columns.series[name] = _numeric_column(kept[name], variable)
+        else:
+            columns.series[name] = _categorical_column(kept[name], variable)
+            columns.levels[name] = card_levels(variable)
+    binarized: set[str] = set()
+    for transform in row.transforms:
+        if any(n not in columns.series for n in transform.variables):
+            raise NotComputedError("missing_variable")
+        made = _apply(transform, columns, variables)
+        if made:
+            binarized.add(made)
+    names = row_variables(row)
+    if any(n not in columns.series for n in names):
+        raise NotComputedError("missing_variable")
+    frame = pd.DataFrame({n: columns.series[n] for n in names}).dropna(how="any")
+    design = None
+    if card.design is not None and any(
+        (card.design.weight, card.design.cluster, card.design.strata)
+    ):
+        design_columns = _design_columns(card, variables, kept)
+        complete = pd.DataFrame(design_columns).notna().all(axis=1)
+        frame = frame.loc[complete.loc[frame.index].to_numpy()]
+        design = _design_arrays(design_columns, frame.index)
+    for name in names:
+        if not pd.api.types.is_numeric_dtype(frame[name]):
+            frame[name] = frame[name].astype(str).astype(object)
+    levels = {n: columns.levels_of(n) for n in names if not _is_numeric(frame[n])}
+    return Analysis(
+        row=_with_binary_defaults(row, binarized),
+        frame=frame,
+        levels=levels,
+        seed=seed,
+        design=design,
+    )
+
+
+def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variable]) -> pd.Series:
+    """Which of the rows satisfy one population filter; a missing cell fails it.
+
+    Raises ``NotComputedError``: ``missing_variable`` when the card or the file lacks the
+    variable, ``unsupported`` for a date variable."""
+    name = condition.variable
+    if name not in variables or name not in kept.columns:
+        raise NotComputedError("missing_variable")
+    variable = variables[name]
+    if variable.type == "date":
+        raise NotComputedError("unsupported")
+    if condition.levels:
+        if variable.measure == "scale":
+            text = _texts(_numeric_column(kept[name], variable))
+        else:
+            text = _categorical_column(kept[name], variable)
+        return text.isin(condition.levels)
+    numbers = _numeric_column(kept[name], variable)
+    inside = numbers.notna()
+    if condition.min is not None:
+        inside &= numbers >= condition.min
+    if condition.max is not None:
+        inside &= numbers <= condition.max
+    return inside
+
+
+def _design_columns(
+    card: DataCard, variables: dict[str, Variable], kept: pd.DataFrame
+) -> dict[str, pd.Series]:
+    """The card's design variables on the kept rows: the weight as numbers, the cluster and the
+    strata as text. An empty cell or a missing code is NaN. ``missing_variable`` when the card or
+    the file lacks one; ``design_invalid`` for a weight that is not a scale variable."""
+    columns: dict[str, pd.Series] = {}
+    for slot, name in (
+        ("weight", card.design.weight),
+        ("cluster", card.design.cluster),
+        ("strata", card.design.strata),
+    ):
+        if name is None:
+            continue
+        if name not in variables or name not in kept.columns:
+            raise NotComputedError("missing_variable")
+        variable = variables[name]
+        if slot == "weight":
+            if variable.measure != "scale":
+                raise NotComputedError("design_invalid")
+            columns[slot] = _numeric_column(kept[name], variable)
+            continue
+        text = _texts(kept[name])
+        text = text.mask(text == "")
+        codes = _missing_codes(variable)
+        if codes:
+            text = text.mask(text.isin(codes))
+        columns[slot] = text
+    return columns
+
+
+def _design_arrays(columns: dict[str, pd.Series], index: pd.Index) -> Design:
+    """The design of the kept rows; a part the card does not name is a weight of 1, one cluster
+    per row, or one stratum."""
+    n = len(index)
+    weight = columns["weight"].loc[index].to_numpy(dtype=float) if "weight" in columns else None
+    cluster = columns["cluster"].loc[index].to_numpy() if "cluster" in columns else None
+    strata = columns["strata"].loc[index].to_numpy() if "strata" in columns else None
+    return Design(
+        weight=np.ones(n) if weight is None else weight,
+        cluster=np.arange(n).astype(str) if cluster is None else cluster,
+        strata=np.full(n, "") if strata is None else strata,
+    )
+
+
+def _with_binary_defaults(row: IndexedExperiment, binarized: set[str]) -> IndexedExperiment:
+    """A binarized exposure is measured against level 0 and a binarized outcome counts level 1."""
+    update: dict[str, str] = {}
+    if row.reference_level is None and row.exposure and row.exposure[0] in binarized:
+        update["reference_level"] = BINARY_LEVELS[0]
+    if row.event_level is None and row.outcome and row.outcome[0] in binarized:
+        update["event_level"] = BINARY_LEVELS[1]
+    return row.model_copy(update=update) if update else row
+
+
+def not_computed_reason(error: Exception) -> NotComputed:
+    return error.reason if isinstance(error, NotComputedError) else "error"

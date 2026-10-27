@@ -56,6 +56,7 @@ from .experiment_design import (
     ExperimentIndex,
     Fallback,
     IndexedExperiment,
+    RowFilter,
     Transform,
 )
 from .hypothesis import (
@@ -130,6 +131,7 @@ __all__ = [
     "ExperimentIndex",
     "Fallback",
     "IndexedExperiment",
+    "RowFilter",
     "Transform",
     "Quantity",
     "EvidenceArtifact",

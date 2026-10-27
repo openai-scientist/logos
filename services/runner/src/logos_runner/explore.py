@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from logos_analysis.frame import SplitMismatch, build_analysis, card_levels, rebuild_split
+from logos_analysis.registry import NotComputedError
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment, Variable
 from logos_contract.jobs import Estimate, Pattern
@@ -12,12 +14,10 @@ from logos_tables.reading import read_table
 
 from logos_runner import __version__
 from logos_runner.execute import _try_estimate, file_sha256
-from logos_runner.frame import SplitMismatch, build_analysis, card_levels, rebuild_split
-from logos_runner.registry import NotComputedError
 
-# The fit table of the experiment-design validator (`_FITS` in
-# `logos_experiment_design/packs/validators.py`), as data: the families that fit an outcome of
-# each measurement level, in the order the screen tries them. The runner does not import a stage.
+# The fit table of the experiment design families (`families.py` of that stage), as data: the
+# families that fit an outcome of each measurement level, in the order the screen tries them. The
+# runner does not import a stage.
 _FITS: dict[str, tuple[str, ...]] = {
     "scale": (
         "mean_difference",

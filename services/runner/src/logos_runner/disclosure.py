@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from logos_analysis.counts import round_count
 from logos_contract import Disclosure, JobRequest, JobResult
 from logos_contract.artifacts import Summary, Variable
 from logos_contract.jobs import Estimate, ProfileResult, Recomputed, RowResult
@@ -21,7 +22,6 @@ if TYPE_CHECKING:
     from logos_runner.profile import Tails
 
 TOP_CODED = "top_coded"
-_ROUND_TO = 10
 STRICT_GAPS = (
     "Strict disclosure: counts are rounded to 10, so minimum detectable effects and group sizes "
     "are approximate.",
@@ -29,11 +29,6 @@ STRICT_GAPS = (
     "draws from a normal distribution with the mean and sd.",
     "Strict disclosure: quantile thresholds are not available to hypotheses.",
 )
-
-
-def round_count(n: int) -> int:
-    """The nearest multiple of 10, halves up, so a count of 5 or more never shows as 0."""
-    return (n + _ROUND_TO // 2) // _ROUND_TO * _ROUND_TO
 
 
 def _two_figures(value: float | None) -> float | None:

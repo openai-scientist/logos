@@ -307,6 +307,8 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert (first.primary, other.primary) == (False, True)
     assert first.claim_key == "remote|satisfaction|>0"
     assert first.variables == ["RemoteWork", "JobSat", "Age"]
+    assert first.exposure == ["RemoteWork"] and first.outcome == ["JobSat"]
+    assert first.covariates == ["Age"] and first.prediction == "> 0"
     assert first.constructs == ["work setting"] and first.falsification == "a difference below zero"
     assert (
         first.contribution_type.value == "conflict_resolution"

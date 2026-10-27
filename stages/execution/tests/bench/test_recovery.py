@@ -10,8 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from logos_analysis.registry import estimate
 from logos_contract.artifacts import AnalysisFamily
-from logos_runner.registry import estimate
 
 from tests.bench import gates
 from tests.bench.report import format_gate_table, write_report

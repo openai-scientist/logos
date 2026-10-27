@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from logos_contract.handoff import DatasetSnapshot
+from logos_contract.handoff import DatasetSnapshot, HypothesisSet
 
-from logos_eval.so_survey import SOURCES, Source, facts, fetch, snapshot
+from logos_eval.so_survey import SOURCES, Source, facts, fetch, hypothesis_set
 
 PRO = "I am a developer by profession"
 
@@ -77,25 +77,29 @@ def test_2026_file_has_the_pinned_hash_and_row_count():
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "so2025" / "dataset_snapshot.json"
 
 
-def test_the_snapshot_of_a_tiny_frame_is_a_valid_dataset_snapshot():
-    frame = _tiny()
-    for column in ("ResponseId", "OrgSize", "EdLevel", "Age", "DevType", "ICorPM"):
-        frame[column] = range(len(frame))
-    snap = DatasetSnapshot.model_validate(snapshot(frame))
-    assert snap.fitness == "fit_with_limits" and snap.question_map[0]["population_rows"] == 2
-    coverage = {r["requirement"]: r["coverage"] for r in snap.question_map[0]["requirements"]}
-    assert coverage["work setting"] == "exact" and coverage["working hours"] == "gap"
-
-
-def test_the_committed_fixture_is_a_valid_dataset_snapshot_without_rows():
+def test_the_committed_snapshot_is_the_dataset_engine_output_without_rows():
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    DatasetSnapshot.model_validate(data)
-    assert data["question_map"][0]["population_rows"] == 10179
-    assert "respondent" in data["table_model"]["tables"][0]["unit"]
+    snap = DatasetSnapshot.model_validate(data)
+    roles = {s["role"]: s for s in snap.sources}
+    assert roles["primary"]["rows"] == SOURCES["2025"].rows
+    assert roles["primary"]["sha256"] == SOURCES["2025"].sha256
+    assert roles["validation"]["sha256"] == SOURCES["2026"].sha256
+    pairs = {
+        p["primary_column"]: p["validation_column"]
+        for p in roles["validation"]["harmonisation"]["pairs"]
+    }
+    assert pairs["RemoteWork"] == "WorkSetting"
+    assert snap.split["kind"] in ("two_way", "three_way") and len(snap.split["mask_digest"]) == 64
+    columns = {row["column"] for row in snap.dictionary}
+    assert {"RemoteWork", "JobSat", "ConvertedCompYearly", "AISelect"} <= columns
 
 
-@pytest.mark.live
-@pytest.mark.skipif("LOGOS_SO_CACHE" not in os.environ, reason="LOGOS_SO_CACHE is not set")
-def test_the_committed_fixture_is_what_the_builder_makes_from_the_2025_file():
-    frame = pd.read_csv(fetch(_cache(), "2025"), encoding="utf-8", low_memory=False)
-    assert snapshot(frame) == json.loads(FIXTURE.read_text(encoding="utf-8"))
+def test_the_committed_hypothesis_set_is_what_the_builder_makes_and_names_snapshot_columns():
+    data = json.loads((FIXTURE.parent / "hypothesis_set.json").read_text(encoding="utf-8"))
+    built = HypothesisSet.model_validate(hypothesis_set())
+    assert HypothesisSet.model_validate(data) == built
+    snapshot = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    columns = {row["column"] for row in snapshot["dictionary"]}
+    for h in built.hypotheses:
+        assert set(h.variables) <= columns, h.claim_key
+    assert [h.primary for h in built.hypotheses] == [True, False, False]

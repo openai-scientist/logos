@@ -6,7 +6,7 @@ import pytest
 from scipy import stats
 from scipy.optimize import brentq
 
-from logos_experiment_design.contracts import CalculationRequest
+from logos_experiment_design.science.models import CalculationRequest
 from logos_experiment_design.science.registry import CALCULATORS, calculate
 
 
@@ -63,6 +63,22 @@ def test_mde_two_groups_matches_the_noncentral_t_reference(groups, alpha, power,
     assert result.mde == pytest.approx(expected, abs=1e-6)
     assert result.df == sum(groups) - 2
     assert result.normalized_inputs["n1"] == groups[0]
+
+
+def test_power_two_groups_refuses_an_effect_or_sd_that_is_not_positive():
+    base = dict(
+        calculator_id="power_two_groups",
+        n_groups=[30, 40],
+        alpha=0.05,
+        sidedness="two_sided",
+    )
+    good = {"provenance": "assumption"}
+    ok = CalculationRequest(**base, effect={"value": 1.0, **good}, sd={"value": 2.0, **good})
+    assert CALCULATORS["power_two_groups"](ok).status == "computed"
+    for effect, sd, word in ((0.0, 2.0, "effect"), (1.0, -1.0, "sd")):
+        bad = CalculationRequest(**base, effect={"value": effect, **good}, sd={"value": sd, **good})
+        result = CALCULATORS["power_two_groups"](bad)
+        assert result.status == "not_computed" and word in " ".join(result.reasons)
 
 
 def test_mde_two_groups_reproduces_the_textbook_value():

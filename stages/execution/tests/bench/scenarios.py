@@ -10,8 +10,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from logos_analysis.registry import Analysis, Design
 from logos_contract.artifacts import AnalysisFamily, Hypothesis, IndexedExperiment
-from logos_runner.registry import Analysis, Design
 
 F = AnalysisFamily
 ALPHA = 0.05

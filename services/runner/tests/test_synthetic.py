@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from logos_analysis.frame import build_analysis
 from logos_contract.artifacts import (
     DataCard,
     DataSource,
@@ -10,7 +11,6 @@ from logos_contract.artifacts import (
     Variable,
 )
 
-from logos_runner.frame import build_analysis
 from logos_runner.synthetic import synthesize
 from tests.helpers import experiment
 

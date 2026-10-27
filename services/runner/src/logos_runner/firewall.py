@@ -16,6 +16,7 @@ from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import Variable
 from logos_contract.jobs import Estimate, RowResult, VariantResult
 from logos_tables.blind import FLAG
+from logos_tables.relations import TOO_FEW_ROWS, UNKNOWN_COLUMN
 from pydantic import ValidationError
 
 from logos_runner import __version__
@@ -43,7 +44,8 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 #: The keys and words that the operations of ``logos_tables.ops`` write into an answer on their
 #: own: the keys of ``ops.py``, ``quality.py`` (``profile_quality``, ``missingness_patterns``,
 #: ``text_variants``), ``keys.py``, ``checks.py`` (``CheckRun``, ``order_candidates``) and
-#: ``blind.py``, and their fixed values (the ``pass`` and ``fail`` status, a kind, a reason).
+#: ``blind.py`` and ``relations.py``, and their fixed values (the ``pass`` and ``fail`` status, a
+#: kind, a reason, the ``numeric`` and ``categorical`` kinds, the ``spearman`` method).
 TABLE_WORDS = frozenset(
     {
         "quality", "rows", "duplicate_rows", "timeliness", "columns", "completeness",
@@ -55,6 +57,8 @@ TABLE_WORDS = frozenset(
         "flag", "overlap", "error",
         "structured_missingness", "text_variants", "code", "pass", "fail", "no check yet",
         "not measured from the rows", FLAG,
+        "n", "quantiles", "values", "mean", "sd", "integer", "label", "count", "merged",
+        "correlation", "matrix", "n_min", "method", "spearman", "numeric", "categorical",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.
@@ -72,6 +76,45 @@ _RECIPE_REPR = (
     re.compile(r"^step needs a range or levels check, got (.+)$", re.S),
 )
 _RECIPE_PLAIN = re.compile(r"^check (.+) is not on column (.+)$", re.S)
+# The two fixed error texts of ``relations.py``.
+_RELATIONS_ERRORS = frozenset({UNKNOWN_COLUMN, TOO_FEW_ROWS})
+
+
+def _unsigned(answer: dict[str, Any]) -> dict[str, Any]:
+    """``answer`` with the numbers that may be negative made positive, so that the one rule
+    "not negative" still holds everywhere else. Only a ``relations`` answer has such numbers: a
+    rank correlation (``correlation.matrix``) is between -1 and 1, and the quantile ``values``
+    and the ``mean`` of a numeric column are in the unit of the column (a log or a difference
+    can be below zero). Anything not shaped as ``relations.py`` writes it is left as it is, so
+    the "not negative" rule refuses it."""
+    if "correlation" not in answer:
+        return answer
+
+    def positive(x: Any) -> Any:
+        if isinstance(x, list):
+            return [positive(v) for v in x]
+        if isinstance(x, int | float) and not isinstance(x, bool):
+            return abs(x)
+        return x
+
+    out = dict(answer)
+    correlation = answer["correlation"]
+    if isinstance(correlation, dict) and "matrix" in correlation:
+        out["correlation"] = {**correlation, "matrix": positive(correlation["matrix"])}
+    columns = answer.get("columns")
+    if isinstance(columns, dict):
+        signed = {}
+        for name, stats in columns.items():
+            if isinstance(stats, dict) and stats.get("kind") == "numeric":
+                stats = dict(stats)
+                if "mean" in stats:
+                    stats["mean"] = positive(stats["mean"])
+                quantiles = stats.get("quantiles")
+                if isinstance(quantiles, dict) and "values" in quantiles:
+                    stats["quantiles"] = {**quantiles, "values": positive(quantiles["values"])}
+            signed[name] = stats
+        out["columns"] = signed
+    return out
 
 
 class FirewallError(Exception):
@@ -196,8 +239,9 @@ def _request_strings(node: Any) -> set[str]:
 
 
 def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> None:
-    """One answer per call; every number finite and not negative; every string and key a column,
-    a level label, a digest, a word of the operations or a string of the request."""
+    """One answer per call; every number finite and not negative (``_unsigned`` names the
+    exceptions); every string and key a column, a level label, a digest, a word of the operations
+    or a string of the request."""
     calls = request.table.calls
     if result.status == "done" and (result.table is None or len(result.table) != len(calls)):
         raise FirewallError("the table answers do not match the calls of the request")
@@ -233,6 +277,8 @@ def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> N
             raise FirewallError("a table answer holds a value that is not JSON")
 
     def error_allowed(text: str) -> bool:
+        if text in _RELATIONS_ERRORS:
+            return True
         outer = _TABLE_ERROR.match(text)
         if outer is None:
             return False
@@ -255,7 +301,7 @@ def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> N
             if not isinstance(answer["error"], str) or not error_allowed(answer["error"]):
                 raise FirewallError("a table answer holds an error text that is not allowed")
         else:
-            walk(answer)
+            walk(_unsigned(answer))
 
 
 def _discloses(estimate: Estimate, request: JobRequest) -> bool:

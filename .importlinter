@@ -10,6 +10,7 @@ root_packages =
     logos_contract
     logos_engine
     logos_tables
+    logos_analysis
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -50,6 +51,19 @@ name = The tables package imports no service, stage or engine skeleton
 type = forbidden
 source_modules =
     logos_tables
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_oversight
+    logos_engine
+
+[importlinter:contract:analysis-is-a-leaf]
+name = The analysis package imports no service, stage or engine skeleton
+type = forbidden
+source_modules =
+    logos_analysis
 forbidden_modules =
     management
     logos_hypothesis

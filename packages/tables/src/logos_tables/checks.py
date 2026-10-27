@@ -120,9 +120,7 @@ def compile_dictionary(dictionary_rows: Iterable[Mapping[str, Any]]) -> list[Dat
             )
         if row.get("unique"):
             checks.append(
-                DataCheck(
-                    id=f"unique:{column}", kind="unique", columns=[column], source_mark=mark
-                )
+                DataCheck(id=f"unique:{column}", kind="unique", columns=[column], source_mark=mark)
             )
     return checks
 

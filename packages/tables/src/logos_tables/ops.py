@@ -24,6 +24,7 @@ from logos_tables.keys import key_report
 from logos_tables.masks import as_missing
 from logos_tables.quality import missingness_patterns, profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
+from logos_tables.relations import relations
 
 Answer = dict[str, Any]
 
@@ -195,6 +196,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "complete": _complete,
     "leakage": _leakage,
     "overlap": _overlap,
+    "relations": relations,
 }
 
 

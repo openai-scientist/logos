@@ -411,7 +411,8 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         gaps = files["hypotheses.json"][0].metadata["gaps"]
         assert "ready_to_select_set" in gaps
         assert any(g.startswith("selected_set:") for g in gaps)
-        assert last_states(h)["selected_set"] == "needs_you"
+        # it waits for the away researcher: one repair task, then no more
+        assert last_states(h)["selected_set"] == "red"
         assert {k: v for k, v in last_states(h).items() if k != "selected_set"} == {
             k: "green" for k in last_states(h) if k != "selected_set"
         }

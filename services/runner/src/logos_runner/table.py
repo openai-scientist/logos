@@ -66,8 +66,8 @@ def table(request: JobRequest, path: Path) -> tuple[JobResult, TableNames]:
     answers = answer_calls(frame, ask.calls, ask.recipe)
     min_cell = _min_cell(ask)
     columns = {str(c) for c in frame.columns}
-    # only ``missingness`` names levels; the other operations need no label
-    labelled = any(call.op == "missingness" for call in ask.calls)
+    # only ``missingness`` and ``relations`` name levels; the other operations need no label
+    labelled = any(call.op in ("missingness", "relations") for call in ask.calls)
     levels = _levels(frame, min_cell) if labelled else set()
     if labelled and ask.recipe is not None:
         # a recipe that cannot apply answers every call with its error; no label is shown

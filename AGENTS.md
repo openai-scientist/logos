@@ -10,9 +10,9 @@ rewrite history. Logos v1 (observational statistics) is parked on tag `logos-v1-
 rebuild it here.
 
 ```text
-packages/   contract (logos_contract), engine (logos_engine), discovery (logos_discovery): shared libraries, no service
-stages/     dataset, hypothesis, experiment-design: one HTTP engine per stage
-services/   management (the Platform), oversight (the AI PI)
+packages/   contract, engine, tables, discovery, analysis (logos_<name>): shared libraries, no service
+stages/     dataset, hypothesis, experiment-design, execution: one HTTP engine per stage
+services/   management (the Platform), oversight (the AI PI), runner (computes next to the data)
 eval/       scored benches with real models (logos_eval)
 scripts/    workspace tooling (lanes.py: the test selector)
 deploy/     Compose files of the whole stack
@@ -37,7 +37,8 @@ Run from the repository root.
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
-`logos-experiment-design`, `logos-contract`, `logos-engine`, `logos-discovery`, `logos-eval`. The machine has little
+`logos-experiment-design`, `logos-execution`, `logos-runner`, `logos-contract`, `logos-engine`,
+`logos-tables`, `logos-discovery`, `logos-analysis`, `logos-eval`. The machine has little
 memory: keep xdist at `N=4` (the default; four management workers peak at about 2.5GB) and never
 run two suites at once.
 
@@ -70,6 +71,9 @@ run two suites at once.
 - **Tests assert behaviour.** Never skip or weaken a test to make it pass. A test that needs a
   real service carries the `live` marker and skips itself without its variable. Seeded users use
   `@example.com` addresses; remove what you seeded.
+- **Compare before building.** Before you write a mechanism the repository does not have yet (a
+  parser, a protocol client, a statistical method, a sandbox), look for an open-source
+  implementation on GitHub and compare its approach with yours.
 
 ## Contract (`packages/contract`)
 
@@ -103,12 +107,29 @@ run two suites at once.
   in the system prompt of `engine.py`. No `utils/` package and no catch-all helpers module.
 - **experiment_design**: never invent evidence, computations, answers, acceptance or
   superiority. Statistics come only from `science/registry.py` calculators, each tested against
-  independent reference values; no mixed-model power. Publication copies the exact reviewed
-  Markdown bytes; status, approval and gaps travel in metadata. Agent proposals are not
-  researcher intent; only recorded researcher replies are. Regenerate the statistics fixture with
+  independent reference values; power for a model without a closed form comes only from the
+  simulation diagnosis on the twin. The twin is built only from released aggregates, never from a
+  relation with an outcome. The SAP and the preregistration are rendered from the plan and never
+  parsed back; status, approval and gaps travel in metadata. The estimand and the lock are the
+  researcher's pinned actions; agent proposals are not researcher intent, only recorded
+  researcher replies are. Regenerate the statistics fixture with
   `uv run --with statsmodels tests/fixtures/stats_reference.py` and commit generator and fixture
-  together. A new finding category goes into `contracts.py` `FINDING_CATEGORIES` and the contract
-  `FindingCategory`.
+  together.
+- **execution**: only the `code` step calls a model. Every number is the runner's and every
+  verdict, grade and next step comes from code (`judge_rules.py`, `grade_rules.py`,
+  `next_step.py`). Agent-written analysis code runs only on the synthetic copy and only in the
+  runner's sandbox.
+
+## Runner and tables (`services/runner`, `packages/tables`, `packages/analysis`)
+
+- Every computation over a table is a call of `logos_tables.ops`; a local file is reached only
+  through a runner `table` job. An op that writes new keys or words into its answer adds them to
+  `TABLE_WORDS` in `logos_runner/firewall.py`.
+- The firewall is the last check before a result leaves the runner: a result that breaks a rule
+  is not sent. Code never runs without isolation; a host without Docker answers
+  `sandbox_unavailable`.
+- Every registry family (`logos_analysis/registry`) is tested against R reference values;
+  regenerate a fixture as `docs/testing.md` says.
 
 ## Platform (`services/management`)
 
@@ -141,5 +162,6 @@ run two suites at once.
 
 ## Eval (`eval`)
 
-Benches call real models and spend quota. Run one only when asked, and never while a live run
-shares the same model gateway.
+The benches in `eval/` call real models and spend quota. Run one only when asked, and never while
+a live run shares the same model gateway. `task bench:recovery` is not one of them: it uses
+simulated data and no model.

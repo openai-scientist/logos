@@ -1,0 +1,45 @@
+"""The agent tools of the experiment design engine and the action types it declares."""
+
+from logos_engine.harness import HarnessTool
+
+from logos_experiment_design.tools.dag import SET_DAG, dag_tools
+from logos_experiment_design.tools.decision import SET_DECISION_RULE, decision_tools
+from logos_experiment_design.tools.diagnosis import RUN_DIAGNOSIS, diagnosis_tools
+from logos_experiment_design.tools.estimands import estimand_tools
+from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
+from logos_experiment_design.tools.lock import lock_tools
+from logos_experiment_design.tools.program import SET_PROGRAM, program_tools
+from logos_experiment_design.tools.protocol import SET_PROTOCOL, protocol_tools
+from logos_experiment_design.tools.robustness import SET_ROBUSTNESS, robustness_tools
+from logos_experiment_design.tools.validation import SET_EXTERNAL_VALIDATION, validation_tools
+
+#: The actions the engine declares; define_estimand and lock_plan are pinned in the catalogue.
+ACTIONS = {
+    a.name: a
+    for a in (
+        SET_PROTOCOL,
+        SET_DAG,
+        SET_PROGRAM,
+        SHOW_LEVELS,
+        VARIABLE_ROWS,
+        SET_DECISION_RULE,
+        SET_ROBUSTNESS,
+        SET_EXTERNAL_VALIDATION,
+        RUN_DIAGNOSIS,
+    )
+}
+
+
+def design_tools() -> list[HarnessTool]:
+    return [
+        *estimand_tools(),
+        *protocol_tools(),
+        *dag_tools(),
+        *levels_tools(),
+        *program_tools(),
+        *decision_tools(),
+        *robustness_tools(),
+        *validation_tools(),
+        *diagnosis_tools(),
+        *lock_tools(),
+    ]

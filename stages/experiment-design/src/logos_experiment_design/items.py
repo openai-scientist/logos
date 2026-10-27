@@ -1,0 +1,352 @@
+"""The nine contract items: one check per item, each over the workspace only.
+
+A check never reads a table or a setting. It compares what the tools stored with what the rest of
+the workspace implies, so a value that went stale after another change reads as red. A reason names
+the hypothesis and the field. An item that does not apply to the run passes on its own."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from typing import Any
+
+from logos_engine.harness import CheckResult, ContractItem, Workspace
+
+from logos_experiment_design import programs, releases
+from logos_experiment_design.families import ADJUSTING
+from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
+from logos_experiment_design.report.figures import figure_problems
+from logos_experiment_design.report.interpretation import interpretation_problems
+from logos_experiment_design.report.rehearsal import rehearsal, rehearsal_problems
+from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
+from logos_experiment_design.report.structure import structure_problems
+from logos_experiment_design.tools.dag import dag_issues
+from logos_experiment_design.tools.decision import rule_problems
+from logos_experiment_design.tools.estimands import estimand_problems
+from logos_experiment_design.tools.protocol import protocol_problems
+from logos_experiment_design.tools.robustness import entry_problems
+from logos_experiment_design.tools.validation import validation_problems
+from logos_experiment_design.workspace import (
+    digest,
+    hypotheses_of,
+    limits_of,
+    mapping,
+    validation_sources_of,
+)
+
+_SHOWN = 3
+#: Theta may miss the SESOI by this share before the planted effect is not the SESOI.
+PLANTED_TOLERANCE = 0.05
+#: The share of 95 % intervals that lie inside the SESOI band when the effect is at the SESOI.
+EQUIVALENCE_RATE = 0.025
+
+
+def _red(problems: list[str]) -> CheckResult:
+    if not problems:
+        return CheckResult(True)
+    more = f"; and {len(problems) - _SHOWN} more" if len(problems) > _SHOWN else ""
+    return CheckResult(False, "; ".join(problems[:_SHOWN]) + more)
+
+
+def _each(ws: Workspace, name: str, problems: Callable[[str, Any], list[str]]) -> list[str]:
+    stored = mapping(ws, name)
+    return [p for h in hypotheses_of(ws) for p in problems(h["id"], stored.get(h["id"]))]
+
+
+def check_estimands(ws: Workspace) -> CheckResult:
+    found = _each(ws, "estimands", lambda hid, e: estimand_problems(ws, hid, e))
+    if not found and ws.get("estimand_approval") != digest(mapping(ws, "estimands")):
+        found.append(
+            "the researcher has not approved the estimands; define_estimands needs approval"
+        )
+    return _red(found)
+
+
+def check_protocols(ws: Workspace) -> CheckResult:
+    return _red(_each(ws, "protocols", lambda hid, p: protocol_problems(ws, hid, p)))
+
+
+def _causal(ws: Workspace) -> list[dict[str, Any]]:
+    return [h for h in hypotheses_of(ws) if h["claim_type"] == "causal"]
+
+
+def check_adjustment(ws: Workspace) -> CheckResult:
+    causal = _causal(ws)
+    if not causal:
+        return CheckResult(True, "no causal claim", not_applicable=True)
+    found: list[str] = []
+    for h in causal:
+        dag = mapping(ws, "dags").get(h["id"])
+        problems = dag_issues(ws, h["id"], dag)
+        program = mapping(ws, "programs").get(h["id"])
+        if not problems and dag is not None and program is not None:
+            chosen = set(dag["adjustment_set"])
+            if chosen and program["family"] not in {f.value for f in ADJUSTING}:
+                problems.append(
+                    f"{h['id']}: the adjustment set is not empty but family {program['family']} "
+                    "ignores covariates; use a family that adjusts "
+                    f"({', '.join(sorted(f.value for f in ADJUSTING))})"
+                )
+            elif set(program["covariates"]) != chosen:
+                problems.append(
+                    f"{h['id']}: the program's covariates ({', '.join(program['covariates'])}) "
+                    f"must equal the adjustment set ({', '.join(sorted(chosen))})"
+                )
+        found += problems
+    return _red(found)
+
+
+def check_programs(ws: Workspace) -> CheckResult:
+    found: list[str] = []
+    status = mapping(ws, "compile_status")
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        program = mapping(ws, "programs").get(hid)
+        if program is None:
+            found.append(f"{hid}: it has no program")
+            continue
+        found += programs.problems(ws, hid, program) + programs.measure_problems(ws, hid, program)
+        found += releases.exposure_level_problems(ws, hid, program)
+        current = programs.current(ws, hid)
+        seen = status.get(hid)
+        stale = not (current and seen and seen["program_sha256"] == programs.sha(current))
+        if not stale and seen["main"] != "ok":
+            found.append(f"{hid}: the program does not compute on the twin ({seen['main']})")
+    return _red(found)
+
+
+def check_decision_rules(ws: Workspace) -> CheckResult:
+    found = _each(ws, "decision_rules", lambda hid, r: rule_problems(ws, hid, r))
+    plan = assemble(ws)
+    found += structure_problems(plan.family_structure, plan.hypotheses)
+    for item in plan.hypotheses:
+        if item["interpretation"]:
+            found += interpretation_problems(item["interpretation"], item["id"])
+    return _red(found)
+
+
+def check_robustness(ws: Workspace) -> CheckResult:
+    found = _each(ws, "robustness", lambda hid, e: entry_problems(ws, hid, e))
+    status = mapping(ws, "compile_status")
+    for h in hypotheses_of(ws):
+        hid, seen = h["id"], status.get(h["id"])
+        main = programs.current(ws, hid)
+        if main is None or not seen or seen["program_sha256"] != programs.sha(main):
+            continue
+        forks = dict(programs.fork_programs(ws, hid))
+        results = [
+            seen["forks"][name]["result"]
+            for name, fork in forks.items()
+            if name in seen["forks"] and seen["forks"][name]["sha"] == programs.sha(fork)
+        ]
+        if forks and len(results) == len(forks) and "ok" not in results:
+            found.append(f"{hid}: no robustness fork computes on the twin ({results[0]})")
+    return _red(found)
+
+
+def null_count(entry: dict[str, Any]) -> int:
+    """The replicates the false-positive rate of a diagnosis entry was counted over."""
+    if entry["direction"] == "≈ 0":
+        return int(entry["planted"]["reps"])
+    return int(entry["null"]["permutations"])
+
+
+def _diagnosis_problems(ws: Workspace, hid: str) -> list[str]:
+    limits = limits_of(ws)
+    program, rule = programs.current(ws, hid), mapping(ws, "decision_rules").get(hid)
+    if program is None or rule is None:
+        return [f"{hid}: set the program and the decision rule, then run run_diagnosis"]
+    entry = current_diagnosis(ws, hid)
+    if entry is None:
+        seen = mapping(ws, "compile_status").get(hid)
+        if seen and seen["program_sha256"] == programs.sha(program) and seen["main"] != "ok":
+            return [f"{hid}: the program does not compute on the twin ({seen['main']})"]
+        stale = hid in mapping(ws, "diagnosis")
+        why = (
+            "was made for an earlier program or SESOI; run run_diagnosis again"
+            if stale
+            else ("is missing; run run_diagnosis")
+        )
+        return [f"{hid}: the design diagnosis {why}"]
+    found: list[str] = []
+    cap = (
+        " (the diagnosis stopped at its time cap; make the program cheaper: fewer covariates or "
+        "levels, or a cheaper family)"
+        if entry.get("stopped_by_time_cap")
+        else ""
+    )
+    known = {r["id"] for r in ws.get("releases") or []}
+    twin = entry.get("twin") or {}
+    if not twin.get("releases") or not set(twin["releases"]) <= known:
+        found.append(f"{hid}: the twin names releases that are not in the release log")
+    fidelity = twin.get("fidelity") or {}
+    if fidelity.get("marginal_max_tv", 1) > limits.twin_tv_max:
+        found.append(
+            f"{hid}: twin marginals differ from the release by {fidelity.get('marginal_max_tv')}, "
+            f"above {limits.twin_tv_max}"
+        )
+    if fidelity.get("correlation_max_abs_diff", 1) > limits.twin_corr_max:
+        found.append(
+            f"{hid}: twin correlations differ from the release by "
+            f"{fidelity.get('correlation_max_abs_diff')}, above {limits.twin_corr_max}"
+        )
+    null = entry["null"]
+    equivalence = rule["direction"] == "≈ 0"
+    # the permutation false-positive rate is about alpha, so its window moves with the level; the
+    # share of 95 % intervals inside the band with the effect at the SESOI is about 0.025 whatever
+    # the level. Neither window is narrower than three Monte Carlo standard errors of the rate on
+    # either side, or a correct test would fail by chance alone
+    level = EQUIVALENCE_RATE if equivalence else entry["alpha"]
+    scale = 1.0 if equivalence else level / limits.alpha
+    spread = 3 * math.sqrt(level * (1 - level) / max(1, null_count(entry)))
+    fpr_low = max(0.0, min(limits.fpr_low * scale, level - spread))
+    fpr_high = max(limits.fpr_high * scale, level + spread)
+    if equivalence:  # no permutations run: the rate is the share of intervals inside the band
+        if null["false_positive_rate"] > fpr_high:
+            found.append(
+                f"{hid}: the share of intervals inside the SESOI band when the effect is at the "
+                f"SESOI is {null['false_positive_rate']:.3f}, above {fpr_high:.4g}"
+            )
+    elif null["permutations"] < limits.min_permutations:
+        found.append(
+            f"{hid}: {null['permutations']} permutations ran, {limits.min_permutations} are "
+            f"needed{cap}"
+        )
+    elif not fpr_low <= null["false_positive_rate"] <= fpr_high:
+        found.append(
+            f"{hid}: the permutation false-positive rate {null['false_positive_rate']:.3f} is "
+            f"outside [{fpr_low:.4g}, {fpr_high:.4g}]"
+        )
+    planted = entry["planted"]
+    if planted["reps"] < 1 or entry["power"]["reps"] < limits.power_reps:
+        found.append(
+            f"{hid}: {entry['power']['reps']} repetitions ran ({planted['reps']} computed), "
+            f"{limits.power_reps} are needed{cap}"
+        )
+    elif planted["interval"]:
+        # the planted effect has the sign of the rule: negative for "< 0"
+        wanted = -rule["sesoi"] if rule["direction"] == "< 0" else rule["sesoi"]
+        if abs(planted["theta"] - wanted) > PLANTED_TOLERANCE * rule["sesoi"]:
+            found.append(
+                f"{hid}: the planted effect {planted['theta']:.4g} does not reach the SESOI "
+                f"{wanted:.4g}"
+            )
+        if planted["coverage"] < limits.coverage_min:
+            found.append(
+                f"{hid}: interval coverage {planted['coverage']:.3f} is below {limits.coverage_min}"
+            )
+        if abs(planted["bias"]) > limits.bias_tolerance * abs(planted["theta"]):
+            found.append(
+                f"{hid}: the bias {planted['bias']:.4g} exceeds {limits.bias_tolerance} of the "
+                "planted effect"
+            )
+    if entry["power"].get("value") is None:
+        found.append(f"{hid}: power was not computed")
+    if "agrees" not in (entry.get("split") or {}):
+        found.append(f"{hid}: the split agreement is not recorded")
+    return found
+
+
+def check_design_diagnosis(ws: Workspace) -> CheckResult:
+    return _red([p for h in hypotheses_of(ws) for p in _diagnosis_problems(ws, h["id"])])
+
+
+def check_external_validation(ws: Workspace) -> CheckResult:
+    if not validation_sources_of(ws):
+        return CheckResult(True, "no validation source", not_applicable=True)
+    return _red(_each(ws, "external_validation", lambda hid, e: validation_problems(ws, hid, e)))
+
+
+# -- the lock -----------------------------------------------------------------------------------
+
+
+def build_problems(ws: Workspace) -> list[str]:
+    """What code finds wrong with what it builds from the plan: figure slots, renders, rehearsal."""
+    plan = assemble(ws)
+    min_main_figures = limits_of(ws).min_main_figures
+    found = figure_problems(plan.figure_slots, plan.hypotheses, min_main_figures)
+    if render_hash(render_sap(plan)) != render_hash(render_sap(plan)):
+        found.append("the statistical analysis plan does not render the same twice")
+    if render_hash(render_preregistration(plan)) != render_hash(render_preregistration(plan)):
+        found.append("the preregistration does not render the same twice")
+    return found + rehearsal_problems(rehearsal(plan), min_main_figures)
+
+
+def render_hashes(ws: Workspace) -> dict[str, str]:
+    plan = assemble(ws)
+    return {
+        "sap_sha256": render_hash(render_sap(plan)),
+        "preregistration_sha256": render_hash(render_preregistration(plan)),
+    }
+
+
+def check_lock(ws: Workspace) -> CheckResult:
+    stored = ws.get("lock")
+    if stored is None:
+        if others := unmet(ws):
+            return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
+        if found := build_problems(ws):
+            return _red(found)
+        return CheckResult(
+            False, "the plan is ready; lock_plan locks it with the researcher's approval"
+        )
+    plan = assemble(ws)
+    expected = lock_for(ws, plan, stored["locked_by"], stored["locked_at"])
+    for field in (
+        "spec_hash",
+        "program_hash",
+        "golden_outputs_hash",
+        "snapshot_version",
+        "split_digest",
+    ):
+        if getattr(expected, field) != stored[field]:
+            return CheckResult(False, f"the lock does not match the plan: {field} differs")
+    if mapping(ws, "lock_renders") != render_hashes(ws):
+        return CheckResult(False, "the lock does not match the plan: a render differs")
+    return CheckResult(True)
+
+
+CONTRACT = [
+    ContractItem("estimands", "estimands", check_estimands),
+    ContractItem("protocols", "protocols", check_protocols, ("estimands",)),
+    ContractItem("adjustment", "dags", check_adjustment, ("estimands",)),
+    ContractItem("programs", "programs", check_programs, ("estimands",)),
+    ContractItem("decision_rules", "decision_rules", check_decision_rules, ("programs",)),
+    ContractItem("robustness", "robustness", check_robustness, ("programs",)),
+    ContractItem(
+        "design_diagnosis",
+        "diagnosis",
+        check_design_diagnosis,
+        ("programs", "decision_rules", "robustness"),
+    ),
+    ContractItem(
+        "external_validation", "external_validation", check_external_validation, ("programs",)
+    ),
+    ContractItem(
+        "lock",
+        "lock",
+        check_lock,
+        (
+            "estimands",
+            "protocols",
+            "adjustment",
+            "programs",
+            "decision_rules",
+            "robustness",
+            "design_diagnosis",
+            "external_validation",
+        ),
+    ),
+]
+
+
+def unmet(ws: Workspace) -> list[str]:
+    """The reasons of every item but the lock that is not met."""
+    reasons = []
+    for item in CONTRACT:
+        if item.key == "lock":
+            continue
+        checked = item.check(ws)
+        if not checked.ok and not checked.not_applicable:
+            reasons.append(f"{item.key}: {checked.reason}")
+    return reasons

@@ -69,6 +69,16 @@ def _calls() -> list[TableCall]:
             "numeric": False,
             "value_map": {"Office": "In person"},
         },
+        "relations": {
+            "columns": [
+                {"name": "sat", "kind": "categorical"},
+                {"name": "setting", "kind": "categorical", "levels": ["Remote", "Office"]},
+            ],
+            "related": ["sat", "setting"],
+            "population": [{"variable": "years", "min": 0, "max": 5}],
+            "min_cell": 5,
+            "max_levels": 5,
+        },
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]
@@ -88,6 +98,7 @@ def test_every_answer_is_json_aggregates_of_the_table(raw):
     assert [f["column"] for f in by_op["leakage"]["flags"]] == ["copy"]
     # Remote and In person (Office mapped) of Remote, In person, Hybrid
     assert by_op["overlap"]["overlap"] == pytest.approx(0.6667)
+    assert by_op["relations"]["n"] == 35 and by_op["relations"]["correlation"]["n_min"] > 0
     recipe = by_op["recipe"]
     assert recipe["hash"] == recipe["replayed_hash"] != by_op["hash"]["hash"]
 

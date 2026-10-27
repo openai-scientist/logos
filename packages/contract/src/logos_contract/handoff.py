@@ -1,7 +1,7 @@
 import hashlib
 import json
 from enum import StrEnum
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -113,6 +113,10 @@ class HypothesisEntry(ContractModel):
     primary: bool = False
     draft_estimand: dict[str, Any] = Field(default_factory=dict)
     variables: list[str] = Field(default_factory=list)
+    exposure: list[str] = Field(default_factory=list)
+    outcome: list[str] = Field(default_factory=list)
+    covariates: list[str] = Field(default_factory=list)
+    prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"] | None = None
     constructs: list[str] = Field(default_factory=list)
     confounders: list[dict[str, Any]] = Field(default_factory=list)
     prior_effect_range: dict[str, Any] | None = None

@@ -105,3 +105,15 @@ async def test_the_decision_log_says_why_an_override_below_the_floor_was_not_use
     entry = pipeline.entries()[0]
     assert entry.level == "do_then_review" and entry.outcome is Outcome.done
     assert "below its floor do_then_review" in entry.reason
+
+
+async def test_the_question_shows_the_call_in_the_words_the_tool_gives(
+    pipeline, pipeline_away, ctx
+):
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["approve"]
+    words = "these three hypotheses, the first one primary"
+    await pipeline.submit(action, {"ids": [1, 2, 3]}, Actor.agent, _noop, text=words)
+    await pipeline_away.submit(action, {"ids": [1, 2, 3]}, Actor.agent, _noop, text=words)
+    assert words in str(ctx.asked[-1]) and "ids" not in str(ctx.asked[-1])
+    assert pipeline_away.inbox()[0].question == f"Allow {words}?"

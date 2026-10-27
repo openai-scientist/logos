@@ -89,130 +89,125 @@ def facts(df: pd.DataFrame) -> dict[str, int]:
     }
 
 
-# -- the DatasetSnapshot fixture the hypothesis stage is accepted on -----------------------------
+# -- the fixtures -------------------------------------------------------------------------------
+#
+# ``fixtures/so2025/dataset_snapshot.json`` is the snapshot a live run of the dataset engine made
+# from the 2025 file (local path, 2026 file as the validation source); it is copied as published,
+# never written by hand. ``fixtures/so2025/hypothesis_set.json`` is ``hypothesis_set()`` below.
 
-QUESTION = (
-    "How do work setting and yearly pay relate to job satisfaction among employed professional "
-    "developers?"
-)
-_LICENCE = "ODbL-1.0"
-_TIME_AXIS = "cross-sectional: one answer per respondent, survey of 2025"
-#: Column -> (meaning, type, unit, role). Meanings follow the survey questionnaire.
-_DICTIONARY: dict[str, tuple[str, str, str, str]] = {
-    "ResponseId": ("respondent number within the 2025 file", "integer", "", "key"),
-    "MainBranch": (
-        "how the respondent describes their relation to coding",
-        "category",
-        "",
-        "filter",
-    ),
-    "Employment": ("employment status", "category", "", "filter"),
-    "RemoteWork": ("current work setting: remote, hybrid or in-person", "category", "", "exposure"),
-    "JobSat": ("satisfaction with the current job", "ordinal", "0-10 scale", "outcome"),
-    "ConvertedCompYearly": (
-        "yearly pay converted to US dollars",
-        "number",
-        "USD per year",
-        "exposure",
-    ),
-    "YearsCode": ("years since the respondent learned to code", "number", "years", "covariate"),
-    "WorkExp": ("years of professional work experience", "number", "years", "covariate"),
-    "OrgSize": ("number of employees of the organisation", "category", "", "covariate"),
-    "EdLevel": ("highest level of formal education", "category", "", "covariate"),
-    "Age": ("age band", "category", "", "covariate"),
-    "DevType": ("main developer role", "category", "", "covariate"),
-    "ICorPM": ("individual contributor or people manager", "category", "", "covariate"),
-    "Country": ("country of residence", "category", "", "covariate"),
-}
-#: Requirement of the question -> (columns, coverage).
-_REQUIREMENTS: list[tuple[str, list[str], str]] = [
-    ("population: employed professional developers", ["MainBranch", "Employment"], "derived"),
-    ("work setting", ["RemoteWork"], "exact"),
-    ("job satisfaction", ["JobSat"], "exact"),
-    ("yearly pay", ["ConvertedCompYearly"], "exact"),
-    ("professional experience", ["WorkExp"], "exact"),
-    ("organisation size", ["OrgSize"], "exact"),
-    ("seniority", ["ICorPM", "DevType"], "proxy"),
-    ("working hours", [], "gap"),
-    ("commute time", [], "gap"),
+
+# -- the HypothesisSet fixture the experiment design stage is accepted on -------------------------
+
+_POPULATION = "employed professional developers who answered the 2025 survey"
+_REMOTE_CONTRAST = "fully remote versus fully in-person work"
+_CONFOUNDER_SOURCE = "background knowledge of the survey: set by the fixture author, not a card"
+
+
+def _confounders(*names: str) -> list[dict[str, Any]]:
+    return [{"variable": name, "source": _CONFOUNDER_SOURCE} for name in names]
+
+
+#: id -> the hypothesis. The SESOI values were chosen before any relation in the data was looked
+#: at: half a point on the 0-10 satisfaction scale, and a 5 % pay difference (log scale).
+_HYPOTHESES: list[dict[str, Any]] = [
+    {
+        "statement": (
+            "Among employed professional developers, working fully remote rather than fully "
+            "in-person raises job satisfaction."
+        ),
+        "claim_key": "remote_work->job_satisfaction",
+        "claim_type": "causal",
+        "primary": True,
+        "exposure": ["RemoteWork"],
+        "outcome": ["JobSat"],
+        "covariates": ["WorkExp", "OrgSize", "Age", "EdLevel", "Country"],
+        "prediction": "> 0",
+        "draft_estimand": {
+            "population": _POPULATION,
+            "exposure_contrast": _REMOTE_CONTRAST,
+            "outcome": "job satisfaction on the 0-10 scale (JobSat)",
+            "summary_measure": "difference in mean job satisfaction, adjusted for confounders",
+        },
+        "confounders": _confounders("WorkExp", "OrgSize", "Age", "EdLevel", "Country"),
+        "constructs": ["work setting", "job satisfaction"],
+        "sesoi_suggestion": {
+            "value": 0.5,
+            "metric": "difference in mean job satisfaction (0-10 points)",
+            "source": "half a point on an 11-point satisfaction scale, set before the data",
+        },
+        "falsification": (
+            "The adjusted difference is below half a point or favours in-person work."
+        ),
+        "contribution_type": "extension",
+        "origin": "literature",
+    },
+    {
+        "statement": (
+            "Among employed professional developers, fully remote workers earn more per year "
+            "than fully in-person workers."
+        ),
+        "claim_key": "remote_work->yearly_pay",
+        "claim_type": "association",
+        "primary": False,
+        "exposure": ["RemoteWork"],
+        "outcome": ["ConvertedCompYearly"],
+        "covariates": ["WorkExp", "OrgSize", "Age", "EdLevel", "Country"],
+        "prediction": "> 0",
+        "draft_estimand": {
+            "population": _POPULATION + ", with a yearly pay between 1,000 and 1,000,000 USD",
+            "exposure_contrast": _REMOTE_CONTRAST,
+            "outcome": "yearly pay in USD (ConvertedCompYearly), on the log scale",
+            "summary_measure": "difference in mean log pay, adjusted for covariates",
+        },
+        "confounders": _confounders("WorkExp", "Country", "OrgSize"),
+        "constructs": ["work setting", "pay"],
+        "sesoi_suggestion": {
+            "value": 0.05,
+            "metric": "difference in mean log yearly pay",
+            "source": "a 5 % pay difference, set before the data",
+        },
+        "falsification": "The adjusted log pay difference is below 0.05 or negative.",
+        "contribution_type": "replication",
+        "origin": "literature",
+    },
+    {
+        "statement": (
+            "Among employed professional developers, daily use of AI tools goes with a "
+            "different job satisfaction than less frequent or no use."
+        ),
+        "claim_key": "daily_ai_use->job_satisfaction",
+        "claim_type": "association",
+        "primary": False,
+        "exposure": ["AISelect"],
+        "outcome": ["JobSat"],
+        "covariates": ["WorkExp", "Age", "OrgSize"],
+        "prediction": "!= 0",
+        "draft_estimand": {
+            "population": _POPULATION + " who answered the AI use question",
+            "exposure_contrast": "daily AI tool use versus any other answer",
+            "outcome": "job satisfaction on the 0-10 scale (JobSat)",
+            "summary_measure": "difference in mean job satisfaction, adjusted for covariates",
+        },
+        "confounders": _confounders("WorkExp", "Age"),
+        "constructs": ["AI tool use", "job satisfaction"],
+        "sesoi_suggestion": {
+            "value": 0.5,
+            "metric": "difference in mean job satisfaction (0-10 points)",
+            "source": "half a point on an 11-point satisfaction scale, set before the data",
+        },
+        "falsification": "The adjusted difference lies within half a point of zero.",
+        "contribution_type": "true_gap",
+        "origin": "data",
+    },
 ]
 
 
-def _completeness(df: pd.DataFrame, column: str) -> float:
-    return round(float(df[column].notna().mean()), 4)
-
-
-def snapshot(df: pd.DataFrame) -> dict[str, Any]:
-    """The 2025 file as a DatasetSnapshot for the hypothesis stage: aggregates only, no row."""
-    f = facts(df)
-    columns = list(_DICTIONARY)
-    profile = {
-        "rows": f["rows"],
-        "columns": {
-            c: {"completeness": _completeness(df, c), "distinct": int(df[c].nunique())}
-            for c in columns
-        },
-        "quality": {
-            "completeness": "RemoteWork is missing by design for respondents not employed",
-            "validity": (
-                f"ConvertedCompYearly has {f['pay_under_1000']} values under 1,000 and "
-                f"{f['pay_over_1m']} over 1,000,000"
-            ),
-            "consistency": f"{f['workexp_gt_yearscode']} rows have WorkExp greater than YearsCode",
-            "uniqueness": "ResponseId is unique within the file and not a key across years",
-            "timeliness": "fielded in 2025; one wave",
-        },
-        "disclosure": {"countries": f["countries"], "countries_under_10": f["countries_under_10"]},
-    }
-    population = f["h1_rows"]
-    question_map = [
-        {
-            "question": QUESTION,
-            "population_rows": population,
-            "limits": ["self-reported answers", "one cross-section", "self-selected sample"],
-            "requirements": [
-                {"requirement": need, "columns": cols, "coverage": coverage}
-                for need, cols, coverage in _REQUIREMENTS
-            ],
-        }
-    ]
-    return {
-        "id": "so2025-snapshot",
-        "version": 1,
-        "sources": [
-            {
-                "id": f"so{year}",
-                "url": src.url,
-                "sha256": src.sha256,
-                "rows": src.rows,
-                "licence": _LICENCE,
-                "location": "platform",
-            }
-            for year, src in SOURCES.items()
-        ],
-        "source_roles": {"so2025": "primary", "so2026": "validation"},
-        "table_model": {
-            "tables": [
-                {"name": "so2025", "unit": "respondent", "key": "ResponseId", "rows": f["rows"]}
-            ],
-            "joins": [],
-        },
-        "profile": profile,
-        "dictionary": [
-            {
-                "column": c,
-                "meaning": meaning,
-                "type": kind,
-                "unit": unit,
-                "role": role,
-                "time_axis": _TIME_AXIS,
-                "source_mark": "survey questionnaire",
-            }
-            for c, (meaning, kind, unit, role) in _DICTIONARY.items()
-        ],
-        "cleaning_recipe": {"steps": []},
-        "question_map": question_map,
-        "split": {"kind": "none"},  # the dataset stage decides the split; none is needed here
-        "fitness": "fit_with_limits",
-        "data_checks": [],
-    }
+def hypothesis_set() -> dict[str, Any]:
+    """The three hypotheses of the experiment design acceptance as a HypothesisSet: H1 (primary,
+    causal) remote work and job satisfaction, H2 remote work and log pay, H3 daily AI use and job
+    satisfaction. Every variable is a column of the 2025 file."""
+    hypotheses = []
+    for h in _HYPOTHESES:
+        columns = [*h["exposure"], *h["outcome"], *h["covariates"]]
+        hypotheses.append({**h, "variables": list(dict.fromkeys(columns)), "evidence_trail": []})
+    return {"id": "so2025-hypothesis-set", "version": 1, "hypotheses": hypotheses}

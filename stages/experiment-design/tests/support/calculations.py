@@ -1,4 +1,4 @@
-from logos_experiment_design.contracts import CalculationRequest, ClusterInputs, Quantity
+from logos_experiment_design.science.models import CalculationRequest, ClusterInputs, Quantity
 
 
 def q(value, unit="points", provenance="assumption"):

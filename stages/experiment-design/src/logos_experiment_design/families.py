@@ -1,0 +1,171 @@
+"""Which registry families fit the measurement level of a hypothesis's outcome and exposure.
+
+A family fits an outcome by its measurement level (scale, ordinal or nominal) and an exposure by
+whether it is a scale or a set of groups. The dictionary does not count the levels of a nominal
+column, so a nominal outcome keeps the two-level and the many-level families; the program is then
+compiled on the twin, which refuses a family that does not fit the levels."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_analysis.registry import REGISTRY
+from logos_contract.artifacts import AnalysisFamily
+
+_F = AnalysisFamily
+_SCALE = frozenset({_F.mean_difference, _F.rank_difference, _F.anova, _F.kruskal})
+_BY_OUTCOME: dict[str, frozenset[AnalysisFamily]] = {
+    "scale": _SCALE | {_F.linear_regression, _F.pearson, _F.spearman},
+    "ordinal": frozenset(
+        {_F.rank_difference, _F.kruskal, _F.spearman, _F.ordinal_regression, _F.chi_square}
+    ),
+    "nominal": frozenset(
+        {
+            _F.chi_square,
+            _F.fisher_exact,
+            _F.logistic_regression,
+            _F.two_proportion,
+            _F.mcnemar,
+            _F.multinomial_regression,
+        }
+    ),
+}
+#: The families that take a scale exposure; every other family compares groups.
+_SCALE_EXPOSURE = frozenset(
+    {
+        _F.pearson,
+        _F.spearman,
+        _F.linear_regression,
+        _F.logistic_regression,
+        _F.ordinal_regression,
+        _F.multinomial_regression,
+    }
+)
+#: Families that can fail to converge or to separate: a program using one declares a fallback.
+CONVERGENCE_FAMILIES = frozenset(
+    {_F.logistic_regression, _F.ordinal_regression, _F.multinomial_regression}
+)
+#: The families that adjust for the program's covariates; every other family ignores them.
+ADJUSTING = frozenset(
+    {_F.linear_regression, _F.logistic_regression, _F.ordinal_regression, _F.multinomial_regression}
+)
+#: The families that compare exactly two exposure levels (or a number); with more levels they do
+#: not compute.
+TWO_LEVEL_EXPOSURE = frozenset(
+    {
+        _F.mean_difference,
+        _F.rank_difference,
+        _F.linear_regression,
+        _F.logistic_regression,
+        _F.ordinal_regression,
+        _F.two_proportion,
+        _F.fisher_exact,
+    }
+)
+#: The families that compare three or more exposure levels.
+MANY_LEVEL_EXPOSURE = frozenset({_F.anova, _F.kruskal})
+#: The metric of each family's estimate and what it measures. The SESOI of a hypothesis is read on
+#: this scale; a metric that is not in the outcome's own units needs a SESOI in its own units.
+METRIC: dict[AnalysisFamily, tuple[str, str]] = {
+    _F.mean_difference: ("mean_difference", "the difference of group means, in outcome units"),
+    _F.rank_difference: (
+        "a12_minus_half",
+        "the chance that a comparison row ranks above a reference row, minus one half",
+    ),
+    _F.anova: ("eta_squared", "the share of outcome variance the groups explain"),
+    _F.kruskal: ("epsilon_squared", "the rank-based share of outcome variance the groups explain"),
+    _F.linear_regression: ("linear_coefficient", "the adjusted difference in outcome units"),
+    _F.logistic_regression: ("log_odds_ratio", "the log odds ratio of the event"),
+    _F.ordinal_regression: (
+        "log_odds_ratio",
+        "the log odds ratio of a higher outcome level (not outcome points)",
+    ),
+    _F.multinomial_regression: (
+        "likelihood_ratio",
+        "the likelihood-ratio statistic, which grows with the sample size",
+    ),
+    _F.chi_square: ("cramers_v", "Cramer's V"),
+    _F.fisher_exact: ("log_odds_ratio", "the log odds ratio of the event"),
+    _F.two_proportion: ("difference_of_proportions", "the difference of event proportions"),
+    _F.mcnemar: ("log_discordant_ratio", "the log ratio of discordant pairs"),
+    _F.pearson: ("pearson_r", "the Pearson correlation"),
+    _F.spearman: ("spearman_rho", "the Spearman correlation"),
+}
+
+
+#: The metrics whose estimate cannot leave an interval, as (lower, upper) bounds that no data
+#: reaches: a SESOI must lie strictly between them. A metric not listed is unbounded.
+BOUNDS: dict[str, tuple[float, float]] = {
+    "a12_minus_half": (-0.5, 0.5),
+    "pearson_r": (-1.0, 1.0),
+    "spearman_rho": (-1.0, 1.0),
+    "cramers_v": (0.0, 1.0),
+    "difference_of_proportions": (-1.0, 1.0),
+    "eta_squared": (0.0, 1.0),
+    "epsilon_squared": (0.0, 1.0),
+}
+#: The values an estimand's effect measure can take: the metric names above.
+EFFECT_MEASURES: tuple[str, ...] = tuple(sorted({metric for metric, _ in METRIC.values()}))
+
+
+def metric_of(family: str) -> str:
+    return METRIC[AnalysisFamily(family)][0]
+
+
+def producing(measure: str) -> list[str]:
+    """The families whose estimate is ``measure``, sorted by name."""
+    return sorted(f.value for f, (metric, _) in METRIC.items() if metric == measure)
+
+
+def measure_words(measure: str) -> str:
+    """What ``measure`` means, in the words of every family that produces it."""
+    meanings = dict.fromkeys(m for metric, m in METRIC.values() if metric == measure)
+    return "; or ".join(meanings)
+
+
+def metric_words(family: str) -> str:
+    """The sentence that tells the scale a SESOI of ``family`` is read on."""
+    metric, meaning = METRIC[AnalysisFamily(family)]
+    return f"the SESOI is read on {metric} of {family}: {meaning}"
+
+
+#: Transforms that change the measurement level of the variable they touch.
+RECODING = ("binarize", "collapse", "scale_sum", "scale_mean")
+
+
+def registered() -> set[AnalysisFamily]:
+    return set(REGISTRY)
+
+
+def fitting(outcome: dict[str, Any] | None, exposure: dict[str, Any] | None) -> list[str]:
+    """The registry families that fit the outcome and exposure dictionary rows, sorted by name.
+    A variable with no known measurement level fits every family."""
+    fits = set(AnalysisFamily)
+    if outcome is not None and outcome.get("measure") in _BY_OUTCOME:
+        fits = set(_BY_OUTCOME[outcome["measure"]])
+    if exposure is not None and exposure.get("measure"):
+        if exposure["measure"] == "scale":
+            fits &= _SCALE_EXPOSURE
+        else:
+            fits -= {_F.pearson, _F.spearman}
+    return sorted(f.value for f in fits & registered())
+
+
+def measures(outcome: dict[str, Any] | None, exposure: dict[str, Any] | None) -> dict[str, Any]:
+    """Each effect measure a program can estimate for this outcome and exposure, with the families
+    that estimate it: whether the family adjusts for covariates, and the outcome transform it
+    needs (``scale_mean`` makes a rated outcome a score that the families of a score fit)."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    direct = fitting(outcome, exposure)
+    scored: list[str] = []
+    if outcome is not None and outcome.get("measure") == "ordinal":
+        scored = [f for f in fitting({**outcome, "measure": "scale"}, exposure) if f not in direct]
+    for family, transform in [*((f, None) for f in direct), *((f, "scale_mean") for f in scored)]:
+        found.setdefault(metric_of(family), []).append(
+            {
+                "family": family,
+                "adjusts_for_covariates": AnalysisFamily(family) in ADJUSTING,
+                "outcome_transform": transform,
+            }
+        )
+    return dict(sorted(found.items()))

@@ -5,9 +5,9 @@ uses these models as a strict schema.
 """
 
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logos_contract.base import EXPERIMENT_DESIGN_EXPERIMENT_INDEX
 
@@ -18,6 +18,7 @@ __all__ = [
     "ExperimentIndex",
     "Fallback",
     "IndexedExperiment",
+    "RowFilter",
     "Transform",
 ]
 
@@ -70,6 +71,24 @@ class Fallback(_Strict):
     use: AnalysisFamily
 
 
+class RowFilter(_Strict):
+    """One condition on the rows of the table: a set of levels, or a numeric range."""
+
+    variable: str = Field(min_length=1)
+    levels: list[str] = Field(default_factory=list)
+    min: float | None = None
+    max: float | None = None
+
+    @model_validator(mode="after")
+    def exactly_one_kind(self) -> Self:
+        bounded = self.min is not None or self.max is not None
+        if bool(self.levels) == bounded:
+            raise ValueError("a row filter gives either levels or a bound, not both and not none")
+        if self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError("a row filter needs min <= max")
+        return self
+
+
 class IndexedExperiment(_Strict):
     experiment_id: str
     type: Literal["base", "comparative_benchmark", "controlled_experiment", "ablation", "analysis"]
@@ -95,6 +114,8 @@ class IndexedExperiment(_Strict):
     sesoi: float | None = Field(default=None, gt=0)
     sesoi_source: str | None = None
     missing_data: Literal["complete_case"] = "complete_case"
+    # Rows kept when every filter holds; levels: the cell is one of them; bounds are inclusive.
+    population: list[RowFilter] = Field(default_factory=list)
     transforms: list[Transform] = Field(default_factory=list)
     fallbacks: list[Fallback] = Field(default_factory=list, max_length=3)
     # For a row no registry family fits: the analysis in words and what its estimate measures.

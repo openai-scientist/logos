@@ -90,14 +90,15 @@ per selected project from that saved plan (`lanes.py run --plan plan.json --proj
 `gate` job is the one required check: a test job skipped because nothing was selected passes,
 a failed or cancelled job does not.
 
-## Runner, execution and tables
+## Analysis, runner, execution and tables
 
-`logos-tables`, `logos-runner` and `logos-execution` have quick tests only; `lanes.toml` maps them
-like the other projects. The runner's registry tests compare every family with R reference values
-in `services/runner/tests/fixtures/<name>_reference.json` (`means`, `regression`, `tables`).
+`logos-analysis`, `logos-tables`, `logos-runner` and `logos-execution` have quick tests only;
+`lanes.toml` maps them like the other projects. The registry tests of `logos-analysis` compare every
+family with R reference values in `packages/analysis/tests/fixtures/<name>_reference.json`
+(`means`, `regression`, `tables`).
 
 R is a regeneration tool, never a CI dependency: CI reads the committed JSON and never runs R.
-Regenerate a fixture only when a family changes. From `services/runner`:
+Regenerate a fixture only when a family changes. From `packages/analysis`:
 
 ```text
 "%LOCALAPPDATA%/Programs/R/bin/Rscript.exe" tests/fixtures/<name>_reference.R
@@ -123,7 +124,7 @@ task bench:recovery
 Env: `LOGOS_BENCH_NULL_SEEDS` (default 1000, the `null` scenario) and `LOGOS_BENCH_SEEDS` (default
 200, every other scenario). The test writes `.cache/bench/recovery.json` (per family and scenario:
 counts, rates, each gate's p-value) and prints the gate table. Run it after a change to
-`services/runner/src/logos_runner/registry/` or to `judge_rules.py`; `.github/workflows/bench.yml`
+`packages/analysis/src/logos_analysis/registry/` or to `judge_rules.py`; `.github/workflows/bench.yml`
 runs it on a pull request or push that touches those paths or the bench.
 
 | Gate | Data | Passes when |

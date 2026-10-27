@@ -1,2 +1,0 @@
-# Shared by every data role; role-specific content lives in its own pack.
-calculators: [independent_pooled_t, cluster_equal_size_t]

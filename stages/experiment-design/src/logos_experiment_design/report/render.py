@@ -1,0 +1,539 @@
+"""Markdown renders of the plan. They read only the plan object and never parse text back."""
+
+import hashlib
+from typing import Any
+
+from logos_contract.handoff import AnalysisPlan
+
+from logos_experiment_design.families import EFFECT_MEASURES, measure_words
+
+NOT_DIAGNOSED = "not diagnosed"
+PREREGISTRATION_TEMPLATE = (
+    "Van den Akker et al., Preregistration of secondary data analysis: "
+    "A template and tutorial, Meta-Psychology 2021"
+)
+_SIGNIFICANT_DIGITS = 4
+
+
+def render_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def fmt(value: Any) -> str:
+    """Fixed formatting of a value: floats with four significant digits."""
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        if abs(value) >= 10**_SIGNIFICANT_DIGITS:
+            return str(round(value))  # a bound like 1000000.0 reads in full, not as 1e+06
+        return format(value, f".{_SIGNIFICANT_DIGITS}g")
+    if isinstance(value, list):
+        return ", ".join(fmt(item) for item in value) if value else "none"
+    return str(value)
+
+
+def _cell(value: Any) -> str:
+    return fmt(value).replace("|", "\\|").replace("\n", " ")
+
+
+def _table(header: list[str], rows: list[list[Any]]) -> list[str]:
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "| " + " | ".join("---" for _ in header) + " |",
+    ]
+    lines += ["| " + " | ".join(_cell(item) for item in row) + " |" for row in rows]
+    return lines
+
+
+def _hypotheses(plan: AnalysisPlan) -> list[dict[str, Any]]:
+    return list(plan.hypotheses)
+
+
+def _diagnosis(plan: AnalysisPlan, hid: str) -> dict[str, Any] | None:
+    found = (plan.design_diagnosis.get("hypotheses") or {}).get(hid)
+    return found or None
+
+
+def _contrast(exposure: dict[str, Any]) -> str:
+    contrast = exposure.get("contrast")
+    if isinstance(contrast, list) and len(contrast) == 2:
+        return f"{contrast[1]} compared with {contrast[0]}"
+    return "per unit of the exposure"
+
+
+def _filter_words(item: dict[str, Any]) -> str:
+    if item.get("levels"):
+        return f"{item.get('variable')} is one of {', '.join(item['levels'])}"
+    low, high = item.get("min"), item.get("max")
+    if low is not None and high is not None:
+        return f"{item.get('variable')} from {fmt(low)} to {fmt(high)}"
+    if low is not None:
+        return f"{item.get('variable')} at least {fmt(low)}"
+    return f"{item.get('variable')} at most {fmt(high)}"
+
+
+def _transform_words(item: dict[str, Any]) -> str:
+    text = f"{item.get('kind')} of {', '.join(item.get('variables') or [])}"
+    if item.get("levels"):
+        text += f" (levels {', '.join(item['levels'])})"
+    if item.get("into"):
+        text += f" into {item['into']}"
+    return text
+
+
+def _condition_words(condition: dict[str, Any]) -> str:
+    if condition.get("never"):
+        return "never"
+    if condition.get("otherwise"):
+        return "none of the other conditions holds"
+    if condition.get("estimate_available") is False:
+        return "no estimate from the program or its fallbacks"
+    parts: list[str] = []
+    if "p_below_adjusted_alpha" in condition:
+        parts.append(
+            "p value below the adjusted alpha"
+            if condition["p_below_adjusted_alpha"]
+            else "p value not below the adjusted alpha"
+        )
+    if condition.get("sign") == "predicted":
+        parts.append("sign as predicted")
+    elif condition.get("sign") == "opposite":
+        parts.append("sign opposite to the prediction")
+    if "interval_within_sesoi" in condition:
+        parts.append(
+            "interval inside the SESOI margin"
+            if condition["interval_within_sesoi"]
+            else "interval not inside the SESOI margin"
+        )
+    if condition.get("interval_outside_sesoi"):
+        parts.append("interval entirely outside the SESOI margin")
+    if condition.get("equivalence_interval_within_sesoi"):
+        parts.append("equivalence interval inside the SESOI margin")
+    return "; ".join(parts) if parts else fmt(condition)
+
+
+def _program_lines(program: dict[str, Any]) -> list[str]:
+    lines = [
+        f"- Family: {fmt(program.get('family'))}",
+        f"- Outcome: {fmt(program.get('outcome'))}",
+        f"- Exposure: {fmt(program.get('exposure'))}",
+        f"- Reference level: {fmt(program.get('reference_level'))}",
+        f"- Covariates: {fmt(program.get('covariates'))}",
+    ]
+    filters = [_filter_words(item) for item in program.get("population") or []]
+    lines.append(f"- Population filters: {'; '.join(filters) if filters else 'none'}")
+    transforms = [_transform_words(item) for item in program.get("transforms") or []]
+    lines.append(f"- Transforms: {'; '.join(transforms) if transforms else 'none'}")
+    fallbacks = [
+        f"{item.get('use')} when {item.get('when')}" for item in program.get("fallbacks") or []
+    ]
+    lines.append(f"- Fallbacks: {'; '.join(fallbacks) if fallbacks else 'none'}")
+    lines.append(f"- Alpha: {fmt(program.get('alpha'))}")
+    lines.append(f"- SESOI: {fmt(program.get('sesoi'))}")
+    lines.append(f"- Rows: {fmt(program.get('rows'))}")
+    return lines
+
+
+def _dag_lines(dag: dict[str, Any] | None) -> list[str]:
+    if not dag:
+        return ["No causal diagram: the claim is not causal."]
+    nodes = sorted(
+        f"{node['name']} ({'measured' if node.get('measured') else 'unmeasured'})"
+        for node in dag.get("nodes") or []
+    )
+    edges = sorted(f"{source} -> {target}" for source, target in dag.get("edges") or [])
+    return [
+        f"- Nodes: {', '.join(nodes) if nodes else 'none'}",
+        f"- Edges: {', '.join(edges) if edges else 'none'}",
+        f"- Adjustment set: {fmt(sorted(dag.get('adjustment_set') or []))}",
+    ]
+
+
+def _protocol_lines(item: dict[str, Any]) -> list[str]:
+    protocol = item.get("protocol") or {}
+    if not protocol:
+        return ["No protocol fields."]
+    if item.get("claim_type") == "causal":
+        return _table(["Target trial element", "Specification"], sorted(protocol.items()))
+    return [f"- {key}: {_cell(value)}" for key, value in sorted(protocol.items())]
+
+
+def _effect_measure(measure: Any) -> str:
+    if measure in EFFECT_MEASURES:
+        return f"{measure} ({measure_words(measure)})"
+    return fmt(measure)
+
+
+def _estimand_lines(estimand: dict[str, Any]) -> list[str]:
+    exposure = estimand.get("exposure") or {}
+    outcome = estimand.get("outcome") or {}
+    intercurrent = estimand.get("intercurrent") or {}
+    return [
+        f"- Population: {fmt(estimand.get('population'))}",
+        f"- Exposure: {fmt(exposure.get('variable'))}, contrast {_contrast(exposure)}",
+        f"- Outcome: {fmt(outcome.get('variable'))}, transform {fmt(outcome.get('transform'))}",
+        f"- Intercurrent events: {fmt(intercurrent.get('strategy'))}. "
+        f"{fmt(intercurrent.get('note'))}",
+        f"- Effect measure: {_effect_measure(estimand.get('effect_measure'))}",
+        f"- Summary measure: {fmt(estimand.get('summary_measure'))}",
+    ]
+
+
+def _interpretation_lines(item: dict[str, Any]) -> list[str]:
+    rows = [
+        [
+            row.get("verdict"),
+            _condition_words(row.get("condition") or {}),
+            row.get("statement"),
+            row.get("next_step"),
+        ]
+        for row in item.get("interpretation") or []
+    ]
+    if not rows:
+        return ["No interpretation table."]
+    return _table(["Verdict", "Condition", "Statement", "Next step"], rows)
+
+
+def _decision_lines(item: dict[str, Any]) -> list[str]:
+    rule = item.get("decision_rule") or {}
+    return [
+        f"- Alpha: {fmt(rule.get('alpha'))}",
+        f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",
+        f"- Direction: {fmt(rule.get('direction'))}",
+        f"- Metric: {fmt(rule.get('metric'))}",
+    ]
+
+
+def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
+    entry = plan.robustness.get(hid) or {}
+    if not entry:
+        return ["No robustness checks."]
+    lines: list[str] = []
+    forks = entry.get("forks") or []
+    if forks:
+        lines += _table(
+            ["Fork", "Change", "Family"],
+            [
+                [fork.get("name"), fork.get("change"), (fork.get("program") or {}).get("family")]
+                for fork in forks
+            ],
+        )
+    else:
+        lines.append("No forks.")
+    control = entry.get("negative_control") or {}
+    if control.get("variable"):
+        lines.append(f"- Negative control: {control['variable']}. {fmt(control.get('reason'))}")
+    else:
+        lines.append(f"- Negative control: none. {fmt(control.get('none_reason'))}")
+    sensitivity = entry.get("sensitivity")
+    lines.append(f"- Sensitivity analysis: {fmt((sensitivity or {}).get('method'))}")
+    missing = entry.get("missing_data") or {}
+    lines.append(
+        f"- Missing data: {fmt(missing.get('strategy'))}. {fmt(missing.get('mechanism_note'))}"
+        f" Anomalies: {fmt(missing.get('anomaly_ids'))}"
+    )
+    return lines
+
+
+def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
+    if not diagnosis:
+        return [NOT_DIAGNOSED]
+    twin = diagnosis.get("twin") or {}
+    fidelity = twin.get("fidelity") or {}
+    planted = diagnosis.get("planted") or {}
+    power = diagnosis.get("power") or {}
+    null = diagnosis.get("null") or {}
+    closed = diagnosis.get("closed_form")
+    golden = diagnosis.get("golden") or {}
+    lines = [
+        f"- Twin: built from releases {fmt(twin.get('releases'))}, {fmt(twin.get('n'))} rows, "
+        f"seed {fmt(twin.get('seed'))}",
+        f"- Fidelity: largest marginal total variation {fmt(fidelity.get('marginal_max_tv'))}, "
+        f"largest correlation difference {fmt(fidelity.get('correlation_max_abs_diff'))}",
+        f"- Planted effect recovery: planted {fmt(planted.get('theta'))} "
+        f"(strength {fmt(planted.get('gamma'))}), "
+        f"mean estimate {fmt(planted.get('mean_estimate'))}, bias {fmt(planted.get('bias'))} "
+        f"(Monte Carlo error {fmt(planted.get('mcse_bias'))}), "
+        f"coverage {fmt(planted.get('coverage'))}, "
+        f"{fmt(planted.get('reps'))} repetitions",
+        f"- Permutation false-positive rate: {fmt(null.get('false_positive_rate'))} "
+        f"over {fmt(null.get('permutations'))} permutations",
+        f"- Power at the SESOI {fmt(diagnosis.get('sesoi'))}: {fmt(power.get('value'))} "
+        f"(Monte Carlo error {fmt(power.get('mcse'))}, {fmt(power.get('reps'))} repetitions, "
+        f"{fmt(power.get('n'))} rows)",
+    ]
+    if closed:
+        lines.append(
+            f"- Closed-form cross-check: {fmt(closed.get('calculator'))} gives power "
+            f"{fmt(closed.get('power'))}"
+        )
+    lines.append(f"- Golden output hash: {fmt(golden.get('sha256'))}")
+    split = diagnosis.get("split") or {}
+    if split:
+        lines.append(
+            f"- Split: {fmt(split.get('kind'))}, "
+            f"{fmt(split.get('n_confirmation'))} confirmation rows, "
+            f"agrees with the twin: {fmt(split.get('agrees'))}. {fmt(split.get('reason'))}"
+        )
+    if diagnosis.get("stopped_by_time_cap"):
+        lines.append("- The diagnosis stopped at its time cap.")
+    return lines
+
+
+def _external_lines(plan: AnalysisPlan) -> list[str]:
+    external = plan.external_validation
+    if not external:
+        return ["No external validation source."]
+    lines: list[str] = []
+    for hid in sorted(external):
+        entry = external[hid]
+        mapping = ", ".join(
+            f"{key} -> {value}" for key, value in sorted((entry.get("column_map") or {}).items())
+        )
+        lines.append(
+            f"- {hid}: source {fmt(entry.get('source_id'))}, columns {mapping or 'none'}, "
+            f"applied {fmt(entry.get('when'))}"
+            + (
+                f", without the covariates {fmt(entry['unadjusted_for'])} (no counterpart)"
+                if entry.get("unadjusted_for")
+                else ""
+            )
+        )
+    return lines
+
+
+def _figure_lines(plan: AnalysisPlan) -> list[str]:
+    if not plan.figure_slots:
+        return ["No figure slots."]
+    return _table(
+        ["Id", "Placement", "Chart", "Question", "Standard", "Data source"],
+        [
+            [
+                slot.get("id"),
+                slot.get("placement"),
+                slot.get("chart_key"),
+                slot.get("question"),
+                slot.get("standard"),
+                slot.get("data_source"),
+            ]
+            for slot in plan.figure_slots
+        ],
+    )
+
+
+def _family_lines(plan: AnalysisPlan) -> list[str]:
+    structure = plan.family_structure
+    if not structure:
+        return ["No family structure."]
+    return [
+        f"- Alpha: {fmt(structure.get('alpha'))}",
+        f"- Alpha of the power diagnosis of a secondary hypothesis: "
+        f"{fmt(structure.get('secondary_power_alpha'))}",
+        f"- Primary hypothesis: {fmt(structure.get('primary'))}",
+        f"- Order: {fmt(structure.get('order'))}",
+        f"- Gatekeeping: {fmt(structure.get('gatekeeping'))}",
+        f"- Secondary correction: {fmt(structure.get('secondary_correction'))}",
+        f"- Rule: {fmt(structure.get('rule'))}",
+    ]
+
+
+def _release_lines(plan: AnalysisPlan) -> list[str]:
+    releases = plan.design_diagnosis.get("releases") or []
+    if not releases:
+        return ["No aggregate was released before the lock."]
+    lines: list[str] = []
+    for release in releases:
+        population = [_filter_words(item) for item in release.get("population") or []]
+        lines.append(
+            f"- {release.get('id')}: operation {fmt(release.get('op'))}, "
+            f"columns {fmt(release.get('columns'))}, "
+            f"population {'; '.join(population) if population else 'all rows'}"
+        )
+    return lines
+
+
+def _pins(plan: AnalysisPlan) -> list[str]:
+    return [f"- {key}: {value}" for key, value in sorted(plan.pinned.items())] or ["- none"]
+
+
+def _finish(lines: list[str]) -> str:
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def render_sap(plan: AnalysisPlan) -> str:
+    out: list[str] = [
+        "# Statistical analysis plan",
+        "",
+        f"Plan {plan.id}, version {plan.version}.",
+        "",
+        "## Pinned inputs",
+        "",
+        *_pins(plan),
+        "",
+        "## Data and split",
+        "",
+    ]
+    rows: list[list[Any]] = []
+    for item in _hypotheses(plan):
+        diagnosis = _diagnosis(plan, item["id"]) or {}
+        split = diagnosis.get("split") or {}
+        rows.append(
+            [
+                item["id"],
+                (item.get("program") or {}).get("rows"),
+                split.get("kind", NOT_DIAGNOSED),
+                split.get("n_confirmation"),
+            ]
+        )
+    out += _table(["Hypothesis", "Rows used", "Split kind", "Confirmation rows"], rows)
+    out += ["", "## Hypotheses", ""]
+    for item in _hypotheses(plan):
+        hid = item["id"]
+        program = item.get("program") or {}
+        out += [
+            f"### {hid}: {item.get('statement', '')}",
+            "",
+            f"- Claim type: {fmt(item.get('claim_type'))}",
+            f"- Role: {fmt(item.get('role'))}",
+            f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))}",
+            *[
+                f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "
+                "A filter on an outcome selects rows by the outcome, so the plan applies no "
+                "filter for it."
+                for r in item.get("outcome_requirements") or []
+            ],
+            "",
+            "#### Estimand",
+            "",
+            *_estimand_lines(item.get("estimand") or {}),
+            "",
+            "#### Protocol",
+            "",
+            *_protocol_lines(item),
+            "",
+            "#### Causal diagram",
+            "",
+            *_dag_lines(item.get("dag")),
+            "",
+            "#### Program",
+            "",
+            *_program_lines(program),
+            "",
+            "#### Decision rule",
+            "",
+            *_decision_lines(item),
+            "",
+            "#### Interpretation",
+            "",
+            *_interpretation_lines(item),
+            "",
+        ]
+    out += ["## Family structure", "", *_family_lines(plan), "", "## Robustness", ""]
+    for item in _hypotheses(plan):
+        out += [f"### {item['id']}", "", *_robustness_lines(plan, item["id"]), ""]
+    out += ["## Design diagnosis", ""]
+    for item in _hypotheses(plan):
+        out += [f"### {item['id']}", "", *_diagnosis_lines(_diagnosis(plan, item["id"])), ""]
+    out += [
+        "## External validation",
+        "",
+        *_external_lines(plan),
+        "",
+        "## Figure slots",
+        "",
+        *_figure_lines(plan),
+        "",
+        "## Deviations",
+        "",
+        "A change after the lock is a deviation recorded by the execution stage. "
+        "Declared fallbacks switch automatically and are logged.",
+    ]
+    return _finish(out)
+
+
+def render_preregistration(plan: AnalysisPlan) -> str:
+    out: list[str] = [
+        "# Preregistration of a secondary data analysis",
+        "",
+        f"Plan {plan.id}, version {plan.version}. Sections follow {PREREGISTRATION_TEMPLATE}.",
+        "",
+        "## Pinned inputs",
+        "",
+        *_pins(plan),
+        "",
+        "## Hypotheses",
+        "",
+    ]
+    for item in _hypotheses(plan):
+        out.append(
+            f"- {item['id']} ({fmt(item.get('role'))}, {fmt(item.get('label'))}, "
+            f"{fmt(item.get('claim_type'))}): {item.get('statement', '')}"
+        )
+    out += ["", "## Data", ""]
+    for item in _hypotheses(plan):
+        program = item.get("program") or {}
+        diagnosis = _diagnosis(plan, item["id"]) or {}
+        split = diagnosis.get("split") or {}
+        out.append(
+            f"- {item['id']}: datasets {fmt(program.get('datasets'))}, "
+            f"rows used {fmt(program.get('rows'))}, "
+            f"confirmation rows {fmt(split.get('n_confirmation', NOT_DIAGNOSED))}"
+        )
+    out += [
+        "",
+        "## Prior knowledge of the data",
+        "",
+        "No aggregate relating a variable to an outcome was released before the lock. "
+        "These releases were made:",
+        "",
+        *_release_lines(plan),
+        "",
+        "## Variables",
+        "",
+    ]
+    for item in _hypotheses(plan):
+        program = item.get("program") or {}
+        filters = [_filter_words(f) for f in program.get("population") or []]
+        transforms = [_transform_words(t) for t in program.get("transforms") or []]
+        out += [
+            f"### {item['id']}",
+            "",
+            f"- Outcome: {fmt(program.get('outcome'))}",
+            f"- Exposure: {fmt(program.get('exposure'))}",
+            f"- Covariates: {fmt(program.get('covariates'))}",
+            f"- Population filters: {'; '.join(filters) if filters else 'none'}",
+            f"- Transforms: {'; '.join(transforms) if transforms else 'none'}",
+            "",
+        ]
+    out += ["## Analyses", ""]
+    for item in _hypotheses(plan):
+        out += [f"### {item['id']}", "", *_program_lines(item.get("program") or {}), ""]
+    out += ["## Inference criteria", "", *_family_lines(plan), ""]
+    for item in _hypotheses(plan):
+        out += [
+            f"### {item['id']}",
+            "",
+            *_decision_lines(item),
+            "",
+            *_interpretation_lines(item),
+            "",
+        ]
+    out += ["## Robustness", ""]
+    for item in _hypotheses(plan):
+        out += [f"### {item['id']}", "", *_robustness_lines(plan, item["id"]), ""]
+    out += ["## Design diagnosis summary", ""]
+    for item in _hypotheses(plan):
+        diagnosis = _diagnosis(plan, item["id"])
+        if not diagnosis:
+            out.append(f"- {item['id']}: {NOT_DIAGNOSED}")
+            continue
+        power = diagnosis.get("power") or {}
+        null = diagnosis.get("null") or {}
+        out.append(
+            f"- {item['id']}: power at the SESOI {fmt(power.get('value'))}, "
+            f"permutation false-positive rate {fmt(null.get('false_positive_rate'))}, "
+            f"golden output hash {fmt((diagnosis.get('golden') or {}).get('sha256'))}"
+        )
+    return _finish(out)

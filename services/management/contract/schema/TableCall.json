@@ -20,7 +20,8 @@
         "recipe",
         "complete",
         "leakage",
-        "overlap"
+        "overlap",
+        "relations"
       ],
       "title": "Op",
       "type": "string"

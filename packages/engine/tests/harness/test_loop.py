@@ -29,6 +29,7 @@ from .toy_engine import (
     GIVE_UP_REPLIES,
     GOOD_REPLIES,
     PINNED_REPLIES,
+    SELECT_SET,
     SET_GREETING,
     STUBBORN_REPLIES,
     TOY,
@@ -181,6 +182,97 @@ async def test_a_queued_pinned_action_returns_its_outcome_to_the_agent():
     assert ws.get("selection") is None  # queued: the tool body did not run
     assert [e.outcome for e in pipeline.entries()] == [Outcome.done, Outcome.queued]
     assert pipeline.inbox()[0].kind is InboxKind.question
+    replies = [m["content"] for sent, _ in ctx.llm.sent for m in sent if m.get("role") == "tool"]
+    assert any('"outcome": "queued"' in r and "do not call it again" in r for r in replies)
+
+
+def _check_selection(ws: Workspace) -> CheckResult:
+    return CheckResult(ws.get("selection") is not None, "nothing is selected")
+
+
+async def test_an_item_waiting_on_a_queued_pinned_action_gets_no_further_task():
+    spec = replace(
+        TOY_WITH_PINNED,
+        contract=[*TOY.contract, ContractItem("selection", "selection", _check_selection)],
+    )
+    replies = [tool_reply(("select_set", {"ids": ["a"]})), tool_reply(FINISH)]
+    ctx = ToyCtx([*GOOD_REPLIES, *replies])
+    ws = Workspace(ctx)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    pipeline = _pipeline(ctx, ws, Preset.milestones, Presence.away)
+    status = await work(ctx, spec, ws, pipeline, journal)
+    assert status["selection"].state is ItemState.red  # only the researcher can settle it
+    assert journal.state.attempts["selection"] == 1
+    assert journal.state.waiting == {"selection": [SELECT_SET.name]}
+    assert [i.kind for i in pipeline.inbox()] == [InboxKind.question]  # no needs-you item
+
+
+async def test_finish_is_accepted_when_the_task_queued_an_action_for_the_researcher():
+    replies = [tool_reply(("select_set", {"ids": ["a"]})), tool_reply(FINISH)]
+    ctx = ToyCtx([*GOOD_REPLIES, *replies])
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws, Preset.milestones, Presence.away)
+    status = await work(ctx, _selection_spec(), ws, pipeline)
+    assert status["selection"].state is ItemState.red
+    # the finish call ended the task: no rejection came back and no model call was left over
+    assert ctx.llm_calls == len(GOOD_REPLIES) + len(replies)
+    answers = [m["content"] for sent, _ in ctx.llm.sent for m in sent if m.get("role") == "tool"]
+    assert not any("nothing is selected" in a for a in answers)
+    assert [i.kind for i in pipeline.inbox()] == [InboxKind.question]
+    assert [e.outcome for e in pipeline.entries() if e.outcome is Outcome.queued] == [
+        Outcome.queued
+    ]
+
+
+def _selection_spec():
+    return replace(
+        TOY_WITH_PINNED,
+        contract=[*TOY.contract, ContractItem("selection", "selection", _check_selection)],
+    )
+
+
+async def test_an_item_gets_a_task_again_once_its_queued_action_is_answered():
+    select = tool_reply(("select_set", {"ids": ["a"]}))
+    ctx = ToyCtx([*GOOD_REPLIES, select, tool_reply(FINISH)])
+    ws = Workspace(ctx)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    away = PermissionPolicy(presets={"toy": Preset.milestones}, presence=Presence.away)
+    pipeline = ActionPipeline(ctx, ws, away, "toy", [], lambda: None, journal)
+    spec = _selection_spec()
+    await work(ctx, spec, ws, pipeline, journal)
+    assert journal.state.waiting == {"selection": [SELECT_SET.name]}
+    # still unanswered: a rerun gives it no task
+    await work(ctx, spec, ws, pipeline, journal)
+    assert journal.state.attempts["selection"] == 1
+    # the researcher answers the question; the rerun repairs the item and drops the wait
+    journal.state.inbox.clear()
+    ctx.llm = type(ctx.llm)([select, tool_reply(FINISH)])
+    here = PermissionPolicy(presets={"toy": Preset.milestones}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, here, "toy", [], lambda: None, journal)
+    status = await work(ctx, spec, ws, pipeline, journal)
+    assert journal.state.attempts["selection"] == 2
+    assert status["selection"].state is ItemState.green and journal.state.waiting == {}
+
+
+async def test_an_old_journal_without_entries_before_waits_on_no_action():
+    ctx = ToyCtx(PINNED_REPLIES)
+    ws = Workspace(ctx)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    pipeline = _pipeline(ctx, ws, Preset.milestones, Presence.away)
+    await work(ctx, TOY_WITH_PINNED, ws, pipeline, journal)  # queues one action in the log
+    assert any(e.outcome is Outcome.queued for e in pipeline.entries())
+    # a task cut before the field existed: the log holds other tasks' queued actions
+    spec = _selection_spec()
+    ctx.llm = type(ctx.llm)([tool_reply(FINISH)])
+    journal.state.pending = {
+        "item": "selection",
+        "attempt": 1,
+        "task": "repair",
+        "max_tokens": 500,
+        "used_before": ctx.budget.used,
+    }
+    await work(ctx, spec, ws, pipeline, journal)
+    assert journal.state.waiting == {}
 
 
 async def test_an_exhausted_run_budget_stops_the_loop():
@@ -264,3 +356,13 @@ async def test_a_call_without_a_hint_keeps_the_level_of_the_preset():
 
 def test_the_workspace_exposes_the_context_of_its_run(toy_ctx):
     assert Workspace(toy_ctx).ctx is toy_ctx
+
+
+async def test_the_repair_turn_limit_of_the_spec_reaches_the_agent():
+    from dataclasses import replace as with_fields
+
+    ctx = ToyCtx([tool_reply(("set_greeting", {"text": "nope"}))])  # never finishes
+    ctx.settings = HarnessSettings(item_max_attempts=1)
+    ws = Workspace(ctx)
+    await work(ctx, with_fields(TOY, repair_turns=3), ws, _pipeline(ctx, ws))
+    assert ctx.llm.calls == 3

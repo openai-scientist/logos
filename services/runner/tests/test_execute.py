@@ -3,14 +3,14 @@ import time
 import numpy as np
 import pytest
 import scipy.stats as st
+from logos_analysis.frame import build_analysis
+from logos_analysis.registry import REGISTRY, Analysis
+from logos_analysis.registry.core import Entry
 from logos_contract.artifacts import AnalysisFamily, Fallback, ValueLabel
 from logos_contract.jobs import DiagnosticResult, Estimate
 
 from logos_runner.execute import _negative_control, dry_run, execute
 from logos_runner.firewall import check
-from logos_runner.frame import build_analysis
-from logos_runner.registry import REGISTRY, Analysis
-from logos_runner.registry.core import Entry
 from logos_runner.synthetic import synthesize
 from tests.helpers import (
     SEED,

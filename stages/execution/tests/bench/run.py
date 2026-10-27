@@ -5,9 +5,9 @@ from __future__ import annotations
 import time
 from collections import Counter
 
+from logos_analysis.registry import Analysis, NotComputedError, estimate
 from logos_contract.artifacts import AnalysisFamily
 from logos_contract.jobs import RowResult
-from logos_runner.registry import Analysis, NotComputedError, estimate
 
 from logos_execution.judge_rules import judge_all
 from tests.bench import gates

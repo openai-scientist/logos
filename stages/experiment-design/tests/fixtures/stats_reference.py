@@ -16,7 +16,7 @@ import scipy
 import statsmodels
 from scipy import stats
 from statsmodels.stats.multitest import multipletests
-from statsmodels.stats.power import TTestPower
+from statsmodels.stats.power import TTestIndPower, TTestPower
 
 
 def quantity(value):
@@ -93,6 +93,37 @@ def generate():
                 "tolerance": 0.02,
                 "simulations": 20000,
                 "seed": seed,
+            }
+        )
+    independent = TTestIndPower()
+    for first, second, effect, sd, alpha, sidedness in (
+        (64, 64, 0.5, 1.0, 0.05, "two_sided"),
+        (30, 90, 1.5, 4.0, 0.05, "two_sided"),
+        (120, 45, 0.3, 1.0, 0.01, "two_sided"),
+        (50, 70, 0.4, 2.0, 0.05, "one_sided"),
+    ):
+        cases.append(
+            {
+                "name": f"power-two-groups-{first}-{second}-{sidedness}",
+                "request": {
+                    "calculator_id": "power_two_groups",
+                    "effect": quantity(effect),
+                    "sd": quantity(sd),
+                    "n_groups": [first, second],
+                    "alpha": alpha,
+                    "sidedness": sidedness,
+                },
+                "expected": {
+                    "power": float(
+                        independent.power(
+                            effect_size=effect / sd,
+                            nobs1=first,
+                            alpha=alpha,
+                            ratio=second / first,
+                            alternative="two-sided" if sidedness == "two_sided" else "larger",
+                        )
+                    )
+                },
             }
         )
     for p_values in ([0.01, 0.04, 0.03], [0.2, 0.001, 0.08, 0.049]):

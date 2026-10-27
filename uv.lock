@@ -15,6 +15,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "logos-analysis",
     "logos-contract",
     "logos-dataset",
     "logos-discovery",
@@ -1105,6 +1106,45 @@ wheels = [
 ]
 
 [[package]]
+name = "logos-analysis"
+version = "0.1.0"
+source = { editable = "packages/analysis" }
+dependencies = [
+    { name = "logos-contract" },
+    { name = "logos-tables" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pydantic" },
+    { name = "scipy" },
+    { name = "statsmodels" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "logos-contract", editable = "packages/contract" },
+    { name = "logos-tables", editable = "packages/tables" },
+    { name = "numpy", specifier = ">=2" },
+    { name = "pandas", specifier = ">=2.2" },
+    { name = "pydantic", specifier = ">=2.6" },
+    { name = "scipy", specifier = "==1.18.1" },
+    { name = "statsmodels", specifier = "==0.15.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
+    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
+    { name = "ruff", specifier = ">=0.5" },
+]
+
+[[package]]
 name = "logos-contract"
 version = "4.0.0"
 source = { editable = "packages/contract" }
@@ -1290,12 +1330,13 @@ name = "logos-experiment-design"
 version = "0.1.0"
 source = { editable = "stages/experiment-design" }
 dependencies = [
-    { name = "httpx" },
+    { name = "logos-analysis" },
     { name = "logos-contract" },
-    { name = "logos-discovery" },
-    { name = "logos-engine", extra = ["typesafe"] },
+    { name = "logos-engine" },
+    { name = "logos-tables" },
+    { name = "numpy" },
+    { name = "pandas" },
     { name = "pydantic" },
-    { name = "pyyaml" },
     { name = "scipy" },
 ]
 
@@ -1309,12 +1350,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-analysis", editable = "packages/analysis" },
     { name = "logos-contract", editable = "packages/contract" },
-    { name = "logos-discovery", editable = "packages/discovery" },
-    { name = "logos-engine", extras = ["typesafe"], editable = "packages/engine" },
+    { name = "logos-engine", editable = "packages/engine" },
+    { name = "logos-tables", editable = "packages/tables" },
+    { name = "numpy", specifier = ">=2" },
+    { name = "pandas", specifier = ">=2.2" },
     { name = "pydantic", specifier = ">=2.6" },
-    { name = "pyyaml", specifier = ">=6" },
     { name = "scipy", specifier = ">=1.18.1" },
 ]
 
@@ -1405,6 +1447,7 @@ version = "0.1.0"
 source = { editable = "services/runner" }
 dependencies = [
     { name = "httpx" },
+    { name = "logos-analysis" },
     { name = "logos-contract" },
     { name = "logos-tables" },
     { name = "numpy" },
@@ -1424,6 +1467,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-analysis", editable = "packages/analysis" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-tables", editable = "packages/tables" },
     { name = "numpy", specifier = ">=2" },

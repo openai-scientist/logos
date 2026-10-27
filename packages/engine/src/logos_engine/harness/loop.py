@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from ..agent import AgentLimits, Finish, Tool, run_agent
 from ..context import RunContext
 from ..spec import SpecError
-from .actions import ActionPipeline, Outcome
+from .actions import ActionPipeline, InboxKind, Outcome
 from .contract import Actor, ContractItem, ItemState, ItemStatus, Workspace, evaluate
 from .journal import HarnessState, Journal
 
@@ -31,6 +31,9 @@ class HarnessTool:
     #: The level this call needs at least, from its arguments and the workspace; ``None`` adds
     #: none. It runs before the call, inside the loop, so ``current_workspace`` works.
     hint: Callable[[Any], Level | None] | None = None
+    #: The call in plain words for the researcher who approves or reviews it; ``None`` shows the
+    #: action and its arguments as JSON.
+    describe: Callable[[Any], str] | None = None
 
 
 class Repaired(BaseModel):
@@ -92,10 +95,19 @@ def _wrapped(ht: HarnessTool, action: ActionType, pipeline: ActionPipeline) -> T
 
         plain = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
         hint = ht.hint(args) if ht.hint is not None else None
-        outcome = await pipeline.submit(action, plain, Actor.agent, do, hint)
+        text = ht.describe(args) if ht.describe is not None else None
+        outcome = await pipeline.submit(action, plain, Actor.agent, do, hint, text=text)
         if outcome is Outcome.done:
             return box[0]
         reason = pipeline.entries()[-1].reason
+        if outcome is Outcome.queued:
+            # a second call would put a second question to the researcher for the same action
+            return {
+                "outcome": outcome.value,
+                "reason": reason or "waiting for the researcher",
+                "next": "the researcher answers this question later; do not call it again; "
+                "call finish",
+            }
         return {"outcome": outcome.value, "reason": reason or "waiting for the researcher"}
 
     return replace(ht.tool, run=run)
@@ -242,7 +254,8 @@ async def work(
 ) -> dict[str, ItemStatus]:
     """Run the prelude once, then repair red items one at a time until none is red or the run
     budget is spent. An item goes to the researcher when the agent says its tools cannot repair
-    it, when it has spent its share of the budget, or after ``item_max_attempts`` tasks.
+    it, when it has spent its share of the budget, or after ``item_max_attempts`` tasks. An item
+    whose task queued an action for the away researcher waits: it gets no further task.
 
     With a journal every step is saved, so a rerun after a pause or a restart continues: the
     prelude does not run again, and an interrupted repair task resumes from its log."""
@@ -265,6 +278,7 @@ async def work(
         state.status = status
         journal.save()
         while not ctx.budget.exhausted:
+            _release_answered(state, pipeline, status)
             pending = state.pending
             if pending is not None:
                 # A task cut by a pause or a restart resumes first, whatever its item's state now:
@@ -275,7 +289,9 @@ async def work(
                     (
                         s
                         for s in status.values()
-                        if s.state is ItemState.red and _ready(items[s.key], status)
+                        if s.state is ItemState.red
+                        and s.key not in state.waiting
+                        and _ready(items[s.key], status)
                     ),
                     None,
                 )
@@ -289,6 +305,7 @@ async def work(
                     "task": _task(spec, item, red, ws),
                     "max_tokens": max(1, allowance - red.spent_tokens),
                     "used_before": ctx.budget.used,
+                    "entries_before": len(pipeline.entries()),
                 }
                 state.pending = pending
                 journal.save()
@@ -301,8 +318,17 @@ async def work(
                 system=spec.system_prompt,
                 task=pending["task"],
                 tools=[*wrapped, *_builtins(spec, ws, gave_up)],
-                finish=Finish(Repaired, _accepted(item, ws, gave_up)),
-                limits=AgentLimits(max_tokens=pending["max_tokens"]),
+                finish=Finish(
+                    Repaired,
+                    _accepted(
+                        item,
+                        ws,
+                        gave_up,
+                        pipeline,
+                        pending.get("entries_before", len(pipeline.entries())),
+                    ),
+                ),
+                limits=AgentLimits(max_turns=spec.repair_turns, max_tokens=pending["max_tokens"]),
             )
             spent = max(0, ctx.budget.used - pending["used_before"])
             called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
@@ -312,8 +338,19 @@ async def work(
             status[item.key] = red.model_copy(update={"spent_tokens": red.spent_tokens + spent})
             status = refresh(ctx, spec, ws, status)
             now = status[item.key]
+            queued = sorted(
+                {
+                    e.action
+                    for e in pipeline.entries()[
+                        pending.get("entries_before", len(pipeline.entries())) :
+                    ]
+                    if e.outcome is Outcome.queued
+                }
+            )
             cause = _stuck_cause(gave_up, now, allowance, pending["attempt"], max_attempts)
-            if cause:
+            if queued and now.state is ItemState.red:
+                state.waiting[item.key] = queued
+            elif cause:
                 reason = gave_up[-1] if gave_up else now.reason
                 stuck = now.model_copy(update={"state": ItemState.needs_you, "reason": reason})
                 _emit_change(ctx, now, stuck)
@@ -322,6 +359,17 @@ async def work(
             state.status = status
             journal.save()
     return status
+
+
+def _release_answered(
+    state: HarnessState, pipeline: ActionPipeline, status: dict[str, ItemStatus]
+) -> None:
+    """Drop the wait of an item that is no longer red, or whose queued actions have no open
+    question left in the inbox (the researcher answered them): it gets a task again."""
+    asked = {i.action for i in pipeline.inbox() if i.kind is InboxKind.question}
+    for key in list(state.waiting):
+        if status[key].state is not ItemState.red or not asked.intersection(state.waiting[key]):
+            del state.waiting[key]
 
 
 def _ready(item: ContractItem, status: dict[str, ItemStatus]) -> bool:
@@ -346,11 +394,18 @@ def _stuck_cause(
     return ""
 
 
-def _accepted(item: ContractItem, ws: Workspace, gave_up: list[str]):
-    """The finish check: accepted when the item's own check passes, or after ``cannot_repair``."""
+def _accepted(
+    item: ContractItem,
+    ws: Workspace,
+    gave_up: list[str],
+    pipeline: ActionPipeline,
+    entries_before: int,
+):
+    """The finish check: accepted when the item's own check passes, after ``cannot_repair``, or
+    when this task queued an action for the away researcher (the item waits for the answer)."""
 
     def check(_: Repaired, __: Any) -> list[str]:
-        if gave_up:
+        if gave_up or any(e.outcome is Outcome.queued for e in pipeline.entries()[entries_before:]):
             return []
         (row,) = peek([item], ws)
         return [] if row["state"] != "red" else [row["reason"] or f"{item.key} is red"]

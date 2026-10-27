@@ -50,6 +50,8 @@ class HarnessSpec:
     build_handoff: Callable[[Workspace], ContractModel | OutputValue]
     input_schemas: Sequence[str] = ()
     settings_model: type[BaseModel] | None = None
+    #: The most turns of one repair task of a contract item.
+    repair_turns: int = 12
     #: The workspace object the reviewers judge, and how a blocking finding is repaired (it
     #: returns the fields it changed). Both are needed when ``reviewers`` is not empty.
     review_object: str = ""
