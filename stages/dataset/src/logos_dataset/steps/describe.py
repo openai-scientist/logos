@@ -67,6 +67,7 @@ DESIGN_SLOTS = ("weight", "cluster", "strata")
 _DESIGN_GAP = re.compile(r"^describe: .+: rows with no (weight|cluster|strata) are left out of ")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
 MAX_UNIT, MAX_DATASET_DESCRIPTION = 120, 500
+MAX_VARIABLE_UNIT = 40
 MAX_QUESTIONS = 3  # open questions per pass: the engine allows 3 asks per step
 EFFECTS = ("missing", "blank_is_zero", "keep", "note")
 _ONE_VARIABLE = ("missing", "blank_is_zero")
@@ -171,6 +172,7 @@ def field_errors(v: dict[str, Any] | None, item: dict[str, Any]) -> dict[str, st
         ("description", MAX_DESCRIPTION),
         ("concept", MAX_CONCEPT),
         ("label", MAX_LABEL),
+        ("unit", MAX_VARIABLE_UNIT),
     ):
         if item.get(key) is not None and (message := _text_error(key, item[key], limit)):
             errors[key] = message
@@ -557,6 +559,7 @@ VARIABLES_SCHEMA = obj(
                     "description": _TEXT,
                     "concept": _TEXT,
                     "label": _TEXT,
+                    "unit": _TEXT,
                     "measure": {"type": "string", "enum": ["nominal", "ordinal", "scale"]},
                     "order": strings(
                         "only with measure ordinal for a nominal variable: every listed "
@@ -583,6 +586,7 @@ class Log:
         self.edits: list[Any] = []
         self.gaps: list[str] = []
         self.open_questions: list[Any] = []
+        self.units: dict[str, str] = {}  # the unit the model gave a variable, by name
 
 
 class BatchAnswer(BaseModel):
@@ -708,6 +712,8 @@ def describe_batch(
         log.open_questions.extend(answer.reply["open_questions"])
     for item in answer.items:
         apply_model(by_name[item["name"]], item)
+        if isinstance(item.get("unit"), str) and item["unit"].strip():
+            log.units[item["name"]] = item["unit"].strip()
     for name, errors in answer.dropped.items():
         log.gaps.append(f"describe: {name}: {'; '.join(errors)}")
 

@@ -1,6 +1,11 @@
 import pandas as pd
 
-from logos_dataset.data.checks import DataCheck, compile_dictionary, run_check
+from logos_dataset.data.checks import (
+    DataCheck,
+    compile_dictionary,
+    order_candidates,
+    run_check,
+)
 
 
 def test_range_reports_below_and_above():
@@ -44,3 +49,23 @@ def test_compile_dictionary_one_check_per_rule():
     ]
     assert checks[0].params == {"min": 0, "max": 120}
     assert checks[0].source_mark == "codebook p2"
+
+
+def test_order_candidates_flag_a_near_ordered_pair_and_not_a_mixed_one():
+    frame = pd.DataFrame(
+        {
+            "work": [1, 2, 3, 4, 5, 6, 7, 8, 9, 20] * 10,  # 10 of 100 above "code"
+            "code": [2, 3, 4, 5, 6, 7, 8, 9, 10, 1] * 10,
+            "noise": [5, 1, 9, 2, 8, 3, 7, 4, 6, 5] * 10,
+        }
+    )
+    found = order_candidates(frame, {"years": ["work", "code", "noise"]}, 5, 0.15, 3)
+    assert found == [{"lo": "work", "hi": "code", "rows": 100, "violations": 10}]
+    assert order_candidates(frame, {"years": ["work", "code"]}, 5, 0.05, 3) == []
+    assert order_candidates(frame, {"years": ["work", "code"]}, 101, 0.15, 3) == []  # too few rows
+    assert order_candidates(frame, {"years": ["work", "code"]}, 5, 0.15, 10) == []  # few levels
+
+
+def test_a_pair_that_is_always_ordered_or_text_cells_with_numbers_are_handled():
+    frame = pd.DataFrame({"a": ["1", "2", "3", None], "b": ["2", "3", "4", "5"]})
+    assert order_candidates(frame, {"u": ["a", "b"]}, 3, 0.15, 1) == []  # no violation at all

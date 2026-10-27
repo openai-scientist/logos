@@ -79,6 +79,13 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
             row["meaning"] = meaning
             row["source_marks"] = {**row["source_marks"], "meaning": "model"}
             described.append(name)
+        if (
+            row.get("type") == "numeric"
+            and not (row.get("unit") or "").strip()
+            and name in log.units
+        ):
+            row["unit"] = log.units[name]
+            row["source_marks"] = {**row["source_marks"], "unit": "model"}
         if v.get("measure") != row.get("measure"):
             row["measure"] = v["measure"]
             row["source_marks"] = {**row["source_marks"], "measure": "model"}
@@ -88,6 +95,7 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
         card["access"].append(describe.ACCESS)
     put(ws, "data_card", card, Actor.agent)
     put(ws, "dictionary", list(rows.values()), Actor.agent)
+    derived.refresh_order_candidates(ctx, ws)
     return {
         "described": len(described),
         "not_described": [n for n in names if n not in described],
@@ -186,6 +194,8 @@ def _set_dictionary_row(ctx: RunContext, args: SetRowArgs) -> dict[str, Any]:
         new["source_mark"] = args.rule_source
     new["source_marks"] = marks
     put(ws, "dictionary", [new if r["column"] == args.column else r for r in dictionary_of(ws)])
+    if {"unit", "type", "role"} & args.model_fields_set:
+        derived.refresh_order_candidates(ctx, ws)
     result: dict[str, Any] = {"ok": True, "column": args.column}
     if args.model_fields_set & set(_RULES):
         derived.run_checks(ctx, ws)

@@ -187,6 +187,7 @@ class ScriptedModel:
                     "name": v["name"],
                     "description": f"What {v['name']} holds",
                     "concept": "a concept",
+                    **({"unit": f"unit of {v['name']}"} if v["type"] == "numeric" else {}),
                 }
                 for v in shown
             ]

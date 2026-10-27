@@ -196,6 +196,14 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         frame_2025, frame_2026 = _frame(primary_path), _frame(validation_path)
         order = next(
             (
+                a
+                for a in snapshot.profile["anomalies"]
+                if a["kind"] == "order_candidate" and a["columns"] == ["WorkExp", "YearsCode"]
+            ),
+            None,
+        )
+        asked_order = next(
+            (
                 c
                 for c in snapshot.data_checks
                 if c["kind"] == "not_greater" and set(c["columns"]) == {"WorkExp", "YearsCode"}
@@ -217,7 +225,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
             c["id"]: run_check(
                 frame_2025, DataCheck.model_validate({k: c[k] for k in DataCheck.model_fields})
             )
-            for c in (order, bound)
+            for c in (bound,)
             if c
         }
         summary = {
@@ -233,12 +241,17 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
                 for p in harmonisation.get("pairs", [])
             },
             "absent": [a["column"] for a in harmonisation.get("absent", [])],
-            "order_check": order and {"columns": order["columns"], "run": order["run"]},
+            "order_candidate": order,
+            "agent_not_greater_check": asked_order
+            and {"columns": asked_order["columns"], "run": asked_order["run"]},
+            "order_candidates_total": sum(
+                a["kind"] == "order_candidate" for a in snapshot.profile["anomalies"]
+            ),
             "pay_range_check": bound and {"params": bound["params"], "run": bound["run"]},
             "pay_bounds_give_724_and_46": bool(bound)
             and (bound["run"]["below"], bound["run"]["above"]) == (724, 46),
-            "no_rule_entries": [
-                c for c in snapshot.data_checks if c["kind"] in ("no_bound", "no_rule")
+            "waiver_entries": [
+                c for c in snapshot.data_checks if c["kind"] in ("no_bound", "no_unit")
             ],
             "recipe_steps": snapshot.cleaning_recipe.get("steps"),
             "fitness": snapshot.fitness,
@@ -256,8 +269,8 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
 
         # The checks the agent wrote ran on the real rows and found what code recounts.
         anomalies = snapshot.profile["anomalies"]
-        assert order, "no not_greater check on WorkExp and YearsCode"
-        assert order["run"]["failing"] == recount[order["id"]].failing, order
+        assert order, "no order candidate on WorkExp and YearsCode"
+        assert order["counts"]["failing"] == 3564, order
         assert bound, f"no two-sided range check on {PAY}"
         run = recount[bound["id"]]
         assert (bound["run"]["below"], bound["run"]["above"]) == (run.below, run.above), bound

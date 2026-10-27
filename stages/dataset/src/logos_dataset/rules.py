@@ -17,6 +17,7 @@ DESCRIBE = (
     Rule("description: at most 300 characters.", "describe.field_errors: description length"),
     Rule("concept: at most 60 characters.", "describe.field_errors: concept length"),
     Rule("label: only for a variable that has no label.", "describe.apply_model: keeps a label"),
+    Rule("unit: at most 40 characters.", "describe.field_errors: unit length"),
     Rule(
         "Propose measure ordinal only for a text variable that is nominal, single, "
         "and has no many_levels flag.",
@@ -90,6 +91,9 @@ ENGINE = (
     Rule("A source that is not the primary has a licence", "items:check_sources"),
     Rule("An exposure or covariate has a time axis", "items:check_dictionary"),
     Rule(
+        "Every numeric column except a key has a unit with a source mark", "items:check_dictionary"
+    ),
+    Rule(
         "A column that only numbers the rows (1..N) is not a key across sources.",
         "tools.dictionary:_refusal",
     ),
@@ -105,10 +109,6 @@ ENGINE = (
     Rule(
         "A question variable (exposure or outcome) needs a plausible range",
         "tools.cleaning:_record_no_rule",
-    ),
-    Rule(
-        "Every pair of numeric columns (keys apart) with the same unit has a not_greater check",
-        "items:check_data_checks",
     ),
     Rule(
         "never sets a value of a question variable (exposure or outcome) to missing",

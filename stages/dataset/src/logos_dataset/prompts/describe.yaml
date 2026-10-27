@@ -8,6 +8,8 @@ system: |
   - description: what the variable measures, in words.
   - concept: the construct it measures, for example "job satisfaction".
   - label: a short label.
+  - unit: for a numeric variable, the unit of its values, for example "years" or "USD"; leave it
+    out when the values have no unit.
   - measure and order: see the rule below.
   - role: input, target or none.
 
@@ -24,6 +26,7 @@ system: |
   - description: at most 300 characters.
   - concept: at most 60 characters.
   - label: only for a variable that has no label.
+  - unit: at most 40 characters.
   - Propose measure ordinal only for a text variable that is nominal, single, and has no many_levels flag.
   - order must list every listed non-missing value exactly once, from lowest to highest.
   - Send order only with that change of measure to ordinal; otherwise it is ignored.

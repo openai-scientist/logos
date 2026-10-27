@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import copy
 
+import pandas as pd
 import pytest
 
 from logos_dataset import derived, handoff, items
-from logos_dataset.workspace import PRIMARY, put
+from logos_dataset.workspace import PRIMARY, put, put_anomalies
 from tests.support import call, mapped, meanings, prepared, with_row
 
 
@@ -323,7 +324,7 @@ def test_a_numeric_question_column_needs_a_two_sided_range_or_a_recorded_reason(
     assert "JobSat, WorkExp" in unexamined(ws) and "WorkExp, Pay" not in unexamined(ws)
 
 
-def test_two_numeric_question_columns_with_one_unit_need_an_order_rule_or_a_reason(state):
+def test_no_unit_entries_and_order_candidates_appear_in_the_snapshot(state):
     ctx, ws = state
     mapped(ctx, ws)
     numeric_question(ws)
@@ -348,11 +349,25 @@ def test_two_numeric_question_columns_with_one_unit_need_an_order_rule_or_a_reas
         source_mark="model",
     )
     call(ctx, ws, "propose_check", kind="not_missing", columns=["RemoteWork"], source_mark="model")
-    assert "WorkExp and Pay" in red(items.check_data_checks, ws)
-    call(ctx, ws, "record_no_rule", kind="no_rule", columns=["WorkExp", "Pay"], reason="unrelated")
     assert items.check_data_checks(ws).ok
+    call(ctx, ws, "record_no_rule", kind="no_unit", columns=["Pay"], reason="r")
+    put_anomalies(
+        ws,
+        [
+            {
+                "id": "order:WorkExp+Pay",
+                "kind": "order_candidate",
+                "columns": ["WorkExp", "Pay"],
+                "counts": {"failing": 3, "rows_checked": 40},
+            }
+        ],
+    )
+    shown = handoff.build_snapshot(ws).profile["anomalies"]
+    assert [(a["id"], a["counts"]["failing"]) for a in shown if a["kind"] == "order_candidate"] == [
+        ("order:WorkExp+Pay", None)
+    ]
     snapshot = handoff.build_snapshot(ws).data_checks
-    assert any(c["kind"] == "no_rule" and c["reason"] == "unrelated" for c in snapshot)
+    assert any(c["kind"] == "no_unit" and c["reason"] == "r" for c in snapshot)
 
 
 def test_a_check_without_a_source_mark_is_red(state):
@@ -425,16 +440,27 @@ def test_a_pair_whose_levels_barely_overlap_is_red(state):
     assert "overlap" in red(items.check_harmonisation, ws)
 
 
-def test_numeric_columns_outside_the_question_with_one_unit_need_an_order_rule(state):
+def test_order_candidates_follow_the_units_of_the_dictionary(state, monkeypatch):
     ctx, ws = state
-    mapped(ctx, ws)
-    for column in ("Pay", "WorkExp"):
-        with_row(ws, column, type="numeric", role="other", unit="years")
-    with_row(ws, "ResponseId", type="numeric", role="key", unit="years")
-    call(ctx, ws, "propose_check", kind="not_missing", columns=["Pay"], source_mark="model")
-    assert items._unexamined(ws, ws.get("data_checks")["checks"])[1] == (
-        "no not_greater check (or record_no_rule no_rule) for the pairs: WorkExp and Pay"
+    base = list(range(1, 41))
+    frame = pd.DataFrame(
+        {
+            "WorkExp": base,
+            "Pay": [x - 1 if x <= 5 else x + 1 for x in base],  # 5 of 40 rows below WorkExp
+            "JobSat": [(x * 17) % 41 for x in base],
+        }
     )
+    monkeypatch.setattr(derived.tables, "read_table", lambda _ctx, _id: frame)
+    for column in frame.columns:
+        with_row(ws, column, type="numeric", role="other", unit="years")
+    derived.refresh_order_candidates(ctx, ws)
+    found = [a for a in ws.get("anomalies") if a["kind"] == "order_candidate"]
+    assert [(a["id"], a["columns"], a["counts"]["failing"]) for a in found] == [
+        ("order:WorkExp+Pay", ["WorkExp", "Pay"], 5)
+    ]
+    with_row(ws, "Pay", unit="USD")
+    derived.refresh_order_candidates(ctx, ws)
+    assert not [a for a in ws.get("anomalies") if a["kind"] == "order_candidate"]
 
 
 def test_a_no_bound_entry_for_a_question_variable_does_not_count(state):
@@ -443,3 +469,27 @@ def test_a_no_bound_entry_for_a_question_variable_does_not_count(state):
     with_row(ws, "JobSat", type="numeric")
     put(ws, "check_waivers", [{"kind": "no_bound", "columns": ["JobSat"], "reason": "subjective"}])
     assert "JobSat" in items._unexamined(ws, ws.get("data_checks")["checks"])[0]
+
+
+def test_a_numeric_column_needs_a_unit_with_a_mark_or_a_recorded_reason(state):
+    ctx, ws = state
+    meanings(ws)
+    with_row(ws, "ResponseId", key_confirmed=True)
+    assert items.check_dictionary(ws).ok
+    with_row(ws, "Pay", unit="")
+    assert "Pay" in red(items.check_dictionary, ws)
+    with_row(ws, "Pay", unit="USD", source_marks={**row_marks(ws, "Pay"), "unit": "model"})
+    assert items.check_dictionary(ws).ok
+    with_row(ws, "WorkExp", unit=None)
+    assert "WorkExp" in red(items.check_dictionary, ws)
+    assert "error" in call(
+        ctx, ws, "record_no_rule", kind="no_unit", columns=["WorkExp"], reason=""
+    )
+    assert call(ctx, ws, "record_no_rule", kind="no_unit", columns=["WorkExp"], reason="a count")[
+        "ok"
+    ]
+    assert items.check_dictionary(ws).ok
+
+
+def row_marks(ws, column):
+    return next(r for r in ws.get("dictionary") if r["column"] == column)["source_marks"]

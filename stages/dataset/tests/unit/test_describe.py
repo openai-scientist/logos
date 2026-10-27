@@ -693,3 +693,11 @@ def test_a_design_edit_reaches_the_validated_card(data):
     describe._apply_edits(data, [design_edit("RemoteWork", "cluster")], log)
     assert DataCard.model_validate(data).design.cluster == "RemoteWork"
     assert log.gaps == ["describe: RemoteWork: rows with no cluster are left out of every analysis"]
+
+
+def test_a_unit_is_collected_and_one_over_the_limit_is_dropped(data):
+    llm = ScriptedLLM(describe=lambda c: item(unit="years", description="d"))
+    assert batch(llm, data, ["RemoteWork"]).units == {"RemoteWork": "years"}
+    too_long = ScriptedLLM(describe=lambda c: item(unit="y" * 41, description="d"))
+    log = batch(too_long, data, ["RemoteWork"])
+    assert log.units == {} and any("unit" in gap for gap in log.gaps)

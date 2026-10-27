@@ -24,6 +24,9 @@ class DatasetSettings(BaseModel):
     # of another column and the second value or less in another level
     missing_pattern_high: float = Field(0.8, gt=0, le=1)
     missing_pattern_low: float = Field(0.2, ge=0, lt=1)
+    # a pair of numeric columns with one unit is a consistency candidate when the rarer order holds
+    # for more than none and at most this share of the rows where both are present
+    order_violation_max: float = Field(0.15, gt=0, lt=0.5)
     # association with the outcome from which a column is flagged as a leakage suspect
     leakage_threshold: float = Field(0.95, gt=0, le=1)
     # least share of a primary column's levels a validation column must also have

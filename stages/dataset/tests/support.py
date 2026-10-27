@@ -143,9 +143,15 @@ def meanings(ws) -> None:
         {
             **r,
             "meaning": r["meaning"] or f"what {r['column']} holds",
+            **(
+                {"unit": f"unit of {r['column']}"}
+                if r["type"] == "numeric" and r["role"] != "key" and not r.get("unit")
+                else {}
+            ),
             "source_marks": {
                 **r["source_marks"],
                 "meaning": r["source_marks"].get("meaning", "model"),
+                **({"unit": "model"} if r["type"] == "numeric" else {}),
             },
         }
         for r in dictionary_of(ws)

@@ -107,18 +107,16 @@ def _propose_check(ctx: RunContext, args: CheckArgs) -> dict[str, Any]:
 
 
 class NoRuleArgs(BaseModel):
-    kind: Literal["no_bound", "no_rule"] = Field(
-        description="no_bound: one numeric question column has no valid range; no_rule: two "
-        "numeric question columns that share a unit have no order rule."
+    kind: Literal["no_bound", "no_unit"] = Field(
+        description="no_bound: a numeric question column has no valid range; no_unit: a numeric "
+        "column has no unit."
     )
-    columns: list[str] = Field(min_length=1, max_length=2)
+    columns: list[str] = Field(min_length=1, max_length=1)
     reason: str = Field(description="Why no such rule holds for the data.")
 
 
 def _record_no_rule(ctx: RunContext, args: NoRuleArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if len(args.columns) != (1 if args.kind == "no_bound" else 2):
-        return refuse(f"a {args.kind} entry names {1 if args.kind == 'no_bound' else 2} column(s)")
     if unknown := unknown_columns(ws, args.columns):
         return refuse(f"these columns are not in the dictionary: {', '.join(unknown)}")
     if not args.reason.strip():
@@ -213,10 +211,9 @@ def cleaning_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "record_no_rule",
-                "Record that a numeric question column has no valid range (no_bound) or that two "
-                "numeric question columns with the same unit have no order rule (no_rule), with "
-                "the reason. Use it only when a bound or an order rule does not make sense for "
-                "the data.",
+                "Record that a numeric question column has no valid range (no_bound) or that a "
+                "numeric column has no unit (no_unit), with the reason. Use it only when the "
+                "entry makes sense for the data.",
                 NoRuleArgs,
                 _record_no_rule,
                 mutates=True,

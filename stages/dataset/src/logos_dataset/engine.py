@@ -49,6 +49,8 @@ min_cell minus 1 is never shown.
   has a time axis (before, concurrent, after or unknown) relative to the outcome; say unknown when
   you cannot tell. A model-written meaning of a key column is confirmed by the researcher with
   confirm_key_meaning. A column that only numbers the rows (1..N) is not a key across sources.
+  Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
+  reason (record_no_rule); describe_columns asks the model for the units.
 - Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
   model). Use the mark codebook only when a codebook was read for the dataset.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
@@ -56,9 +58,10 @@ min_cell minus 1 is never shown.
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
   (a range or levels) come with a source mark.
   Every numeric exposure, outcome or covariate has a range check with min and max, or a no_bound
-  entry with a reason. Every pair of numeric columns (keys apart) with the same unit has a
-  not_greater check, or a no_rule entry with a reason. Record these entries with record_no_rule,
-  only when no bound or order rule makes sense for the data. A question variable (exposure or
+  entry with a reason. Record these entries with record_no_rule, only when no bound makes sense
+  for the data. Code also reports order candidates, pairs of numeric columns with the same unit
+  that are almost always in one order (anomaly kind order_candidate; the first column is usually
+  the smaller); you may add a not_greater check for one. A question variable (exposure or
   outcome) needs a plausible range: it has no no_bound entry, and values outside the range become a
   plan requirement, not a cleaning step.
 - Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly. It never cuts

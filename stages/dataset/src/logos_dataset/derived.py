@@ -14,7 +14,12 @@ from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_dataset import tables
-from logos_dataset.data.checks import DataCheck, compile_dictionary, run_check
+from logos_dataset.data.checks import (
+    DataCheck,
+    compile_dictionary,
+    order_candidates,
+    run_check,
+)
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.recipe import RecipeStep, apply_recipe
 from logos_dataset.data.split import SplitDecision, decide_split, mask_digest, split_labels
@@ -90,6 +95,38 @@ def run_checks(
         profile = dict(ws.get("profile") or {})
         profile[PRIMARY] = fill_quality(quality, entries, runs)
         put(ws, "profile", profile, Actor.code)
+
+
+def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
+    """Find the pairs of numeric columns that share a unit and are almost always in one order, and
+    store each as an anomaly. Call it after a unit, a type or a role changes."""
+    groups: dict[str, list[str]] = {}
+    for row in dictionary_of(ws):
+        unit = str(row.get("unit") or "").strip().lower()
+        if unit and row.get("type") == "numeric" and row.get("role") != "key":
+            groups.setdefault(unit, []).append(row["column"])
+    limits = limits_of(ws)
+    found = order_candidates(
+        tables.read_table(ctx, PRIMARY),
+        {u: c for u, c in groups.items() if len(c) > 1},
+        limits.min_cell,
+        limits.order_violation_max,
+        limits.ordinal_max_levels,
+    )
+    put_anomalies(
+        ws,
+        [
+            {
+                "id": f"order:{c['lo']}+{c['hi']}",
+                "kind": "order_candidate",
+                "columns": [c["lo"], c["hi"]],
+                "counts": {"failing": c["violations"], "rows_checked": c["rows"]},
+                "source": "code",
+            }
+            for c in found
+        ],
+        drop_prefix="order:",
+    )
 
 
 def _anomaly(check: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:

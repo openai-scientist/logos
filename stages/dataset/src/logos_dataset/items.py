@@ -107,11 +107,29 @@ def check_dictionary(ws: Workspace) -> CheckResult:
     if not rows or primary is None or len(rows) != primary["columns"]:
         return CheckResult(False, "the dictionary does not list every column of the primary table")
     marks = lambda r, attr: r.get("source_marks", {}).get(attr) in MARKS  # noqa: E731
+    no_unit = {
+        (w["kind"], frozenset(w["columns"]))
+        for w in ws.get("check_waivers") or []
+        if str(w.get("reason", "")).strip()
+    }
     problems = [
         _named(
             "no meaning for", [r["column"] for r in rows if not (r.get("meaning") or "").strip()]
         ),
         _named("no valid role for", [r["column"] for r in rows if r.get("role") not in ROLES]),
+        _named(
+            "no unit with a source mark (or record_no_rule no_unit) for the numeric columns",
+            [
+                r["column"]
+                for r in rows
+                if r.get("type") == "numeric"
+                and r.get("role") != "key"
+                and not (
+                    ((r.get("unit") or "").strip() and marks(r, "unit"))
+                    or ("no_unit", frozenset([r["column"]])) in no_unit
+                )
+            ],
+        ),
         _named(
             "no source mark for an attribute of",
             [
@@ -243,13 +261,13 @@ def check_split(ws: Workspace) -> CheckResult:
 
 
 def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None]:
-    """Numeric question columns without a two-sided range, and pairs of numeric columns (keys
-    apart) with one unit without an order rule, unless a "no bound" or "no rule" entry with a
-    reason says why. A question variable (exposure or outcome) can have no "no bound" entry."""
-    numeric = [
-        r for r in dictionary_of(ws) if r.get("type") == "numeric" and r.get("role") != "key"
+    """Numeric question columns without a two-sided range, unless a "no bound" entry with a reason
+    says why. A question variable (exposure or outcome) can have no "no bound" entry."""
+    rows = [
+        r
+        for r in dictionary_of(ws)
+        if r.get("type") == "numeric" and r.get("role") in ("exposure", "outcome", "covariate")
     ]
-    rows = [r for r in numeric if r.get("role") in ("exposure", "outcome", "covariate")]
     roles = roles_of(ws)
     waived = {
         (w["kind"], frozenset(w["columns"]))
@@ -270,27 +288,7 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         for r in rows
         if r["column"] not in bounded and ("no_bound", frozenset([r["column"]])) not in waived
     ]
-    ordered = {
-        frozenset(e["columns"])
-        for e in entries
-        if e["kind"] == "not_greater" and e.get("source_mark")
-    }
-    by_unit: dict[str, list[str]] = {}
-    for r in numeric:
-        unit = str(r.get("unit") or "").strip().lower()
-        if unit:
-            by_unit.setdefault(unit, []).append(r["column"])
-    no_rule = [
-        f"{a} and {b}"
-        for columns in by_unit.values()
-        for i, a in enumerate(columns)
-        for b in columns[i + 1 :]
-        if frozenset([a, b]) not in ordered and ("no_rule", frozenset([a, b])) not in waived
-    ]
-    return [
-        _named("no range check with min and max (or record_no_rule no_bound) for", no_bound),
-        _named("no not_greater check (or record_no_rule no_rule) for the pairs", no_rule),
-    ]
+    return [_named("no range check with min and max (or record_no_rule no_bound) for", no_bound)]
 
 
 def check_data_checks(ws: Workspace) -> CheckResult:

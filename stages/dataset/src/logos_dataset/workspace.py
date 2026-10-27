@@ -42,6 +42,8 @@ LIMIT_FIELDS = (
     "missing_pattern_low",
     "leakage_threshold",
     "harmonise_min_overlap",
+    "order_violation_max",
+    "ordinal_max_levels",
 )
 
 
