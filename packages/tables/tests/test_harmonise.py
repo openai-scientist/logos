@@ -1,6 +1,6 @@
 import pandas as pd
 
-from logos_dataset.data.harmonise import (
+from logos_tables.harmonise import (
     normalise_text,
     pair_overlap,
     same_name_pairs,

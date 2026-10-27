@@ -1,5 +1,6 @@
 """Values computed from the tables and stored in the workspace: data checks and their anomalies,
-the cleaned table, the split and the fitness verdict. Tools call these after a change, and the
+the split and the fitness verdict. Every computation over a table goes through ``tables.ask``,
+so it runs where the table is. Tools call these after a change, and the
 contract checks compare the stored values with what the workspace now implies."""
 
 from __future__ import annotations
@@ -8,20 +9,15 @@ import hashlib
 import json
 from typing import Any
 
-import pandas as pd
+from logos_contract import TableRecipe
 from logos_contract.handoff import Fitness
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_tables.checks import DataCheck, compile_dictionary
+from logos_tables.recipe import RecipeStep
 
 from logos_dataset import tables
-from logos_dataset.data.checks import (
-    DataCheck,
-    compile_dictionary,
-    order_candidates,
-    run_check,
-)
 from logos_dataset.data.fitness import fitness
-from logos_dataset.data.recipe import RecipeStep, apply_recipe
 from logos_dataset.data.split import SplitDecision, decide_split, mask_digest, split_labels
 from logos_dataset.workspace import (
     PRIMARY,
@@ -79,14 +75,15 @@ def run_checks(
     before = ws.get("data_checks") or {}
     old = {c["id"]: c for c in before.get("checks", [])}
     runs: dict[str, Any] = {}
-    frame = tables.read_table(ctx, PRIMARY)
+    fresh = []
     for entry in entries:
-        check = DataCheck.model_validate({k: v for k, v in entry.items() if k != "origin"})
-        prior = (before.get("runs") or {}).get(check.id)
-        if prior is not None and old.get(check.id) == entry:
-            runs[check.id] = prior
-        elif all(c in frame.columns for c in check.columns):
-            runs[check.id] = run_check(frame, check).model_dump(mode="json")
+        prior = (before.get("runs") or {}).get(entry["id"])
+        if prior is not None and old.get(entry["id"]) == entry:
+            runs[entry["id"]] = prior
+        else:
+            fresh.append({k: v for k, v in entry.items() if k != "origin"})
+    if fresh:
+        runs.update(tables.ask_one(ctx, ws, PRIMARY, "checks", checks=fresh)["runs"])
     put(ws, "data_checks", {"checks": entries, "runs": runs}, Actor.code)
     found = [_anomaly(e, runs[e["id"]]) for e in entries if runs.get(e["id"], {}).get("failing")]
     put_anomalies(ws, found, drop_prefix="check:")
@@ -106,13 +103,16 @@ def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
         if unit and row.get("type") == "numeric" and row.get("role") != "key":
             groups.setdefault(unit, []).append(row["column"])
     limits = limits_of(ws)
-    found = order_candidates(
-        tables.read_table(ctx, PRIMARY),
-        {u: c for u, c in groups.items() if len(c) > 1},
-        limits.min_cell,
-        limits.order_violation_max,
-        limits.ordinal_max_levels,
-    )
+    found = tables.ask_one(
+        ctx,
+        ws,
+        PRIMARY,
+        "order_candidates",
+        groups={u: c for u, c in groups.items() if len(c) > 1},
+        min_cell=limits.min_cell,
+        violation_max=limits.order_violation_max,
+        ordinal_max_levels=limits.ordinal_max_levels,
+    )["candidates"]
     put_anomalies(
         ws,
         [
@@ -170,10 +170,13 @@ def recipe_steps(ws: Workspace) -> list[RecipeStep]:
     ]
 
 
-def cleaned(ctx: RunContext, ws: Workspace, steps: list[RecipeStep] | None = None) -> pd.DataFrame:
-    """The primary table with the recipe applied; ``ValueError`` when a step cannot apply."""
-    use = recipe_steps(ws) if steps is None else steps
-    return apply_recipe(tables.read_table(ctx, PRIMARY), use, {c.id: c for c in all_checks(ws)})
+def recipe_of(ws: Workspace) -> TableRecipe:
+    """The recipe of the workspace with the checks its steps may cite, for a ``tables.ask`` over
+    the cleaned table."""
+    return TableRecipe(
+        steps=[s.model_dump(mode="json") for s in recipe_steps(ws)],
+        checks=[c.model_dump(mode="json") for c in all_checks(ws)],
+    )
 
 
 # -- the split -----------------------------------------------------------------------------------
@@ -210,9 +213,10 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
     columns = question_columns(ws)
     if not columns:
         return
-    frame = cleaned(ctx, ws)
-    n_rows = len(frame)
-    n_complete = int(frame[[c for c in columns if c in frame.columns]].notna().all(axis=1).sum())
+    counted = tables.ask_one(ctx, ws, PRIMARY, "complete", recipe_of(ws), groups=[columns])
+    if "error" in counted:
+        return  # the recipe item reports a step that cannot apply
+    n_rows, n_complete = counted["rows"], counted["complete"][0]
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
     labels = split_labels(n_rows, sha, decision)

@@ -215,7 +215,7 @@ def test_no_sentence_reaches_the_card_files_or_the_prompt(settings):
     loaded = Loaded(frame=frame, source=source_frame())
     card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(loaded.frame))
     card = DataCard.model_validate_json(card.model_dump_json())
-    from logos_dataset.steps import describe
+    from logos_dataset import describe
 
     texts = [
         card.model_dump_json(),

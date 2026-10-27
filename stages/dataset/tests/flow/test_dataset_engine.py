@@ -3,6 +3,7 @@ model and a scripted researcher."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -12,6 +13,14 @@ from typing import Any
 import pytest
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET
 from logos_contract.artifacts import DataCard
+from logos_contract.artifacts.discovery import (
+    Candidate,
+    CandidateFile,
+    Candidates,
+    Concept,
+    DataSuggestions,
+    SearchBrief,
+)
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
@@ -19,6 +28,7 @@ from logos_engine.testing import EngineHarness
 from logos_dataset.engine import build_spec
 from tests.fakes import case_params
 from tests.fixtures import pair
+from tests.support import runner_jobs
 
 POLICY = {"presets": {"dataset": "autopilot"}, "presence": "present"}
 SETTINGS = {"split_effect_size": 0.5}  # the small files still leave a confirmation part
@@ -140,7 +150,8 @@ class ScriptedModel:
 
     max_tokens = 1
 
-    def __init__(self) -> None:
+    def __init__(self, script: dict[str, Any] = SCRIPT) -> None:
+        self.script = script
         self._ids = 0
         self.tasks: Counter[str] = Counter()
         self.structured: Counter[str] = Counter()
@@ -169,7 +180,7 @@ class ScriptedModel:
         last = messages[-1]
         if last["role"] == "tool" and any(w in last["content"] for w in ('"queued"', '"refused"')):
             return [("cannot_repair", {"reason": "the researcher has to decide this"})]
-        tasks = SCRIPT.get(item, [])
+        tasks = self.script.get(item, [])
         steps = tasks[min(self.tasks[item], len(tasks)) - 1] if tasks else []
         return list(steps[turn]) if turn < len(steps) else [("finish", {"note": "done"})]
 
@@ -197,8 +208,10 @@ class ScriptedModel:
 # -- the runs -------------------------------------------------------------------------------------
 
 
-async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel]:
-    model = ScriptedModel()
+async def start(
+    tmp_path: Path, script: dict[str, Any] = SCRIPT
+) -> tuple[EngineHarness, ScriptedModel]:
+    model = ScriptedModel(script)
     h = EngineHarness(
         build_spec(),
         tmp_path / "runs",
@@ -234,13 +247,16 @@ def create_inputs(h: EngineHarness) -> dict[str, Any]:
     return {"params": params, "artifacts": [primary, validation]}
 
 
-async def run_to_end(h: EngineHarness) -> int:
-    """Answer every question the run asks with approve; the number of questions."""
-    run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+async def drive(
+    h: EngineHarness, inputs: dict[str, Any] | None = None
+) -> tuple[dict[str, Any], int]:
+    """Answer every question the run asks with approve until the run ends; its last state and
+    the number of questions."""
+    run = await h.create("light", inputs=inputs or create_inputs(h), permission_policy=POLICY)
     asked = 0
     for _ in range(600):
         state = await h.state(run)
-        if state["phase"] == "published":
+        if state["phase"] in ("published", "failed", "cancelled"):
             break
         if state["phase"] == "awaiting_researcher":
             answered = await h.answer(
@@ -248,12 +264,18 @@ async def run_to_end(h: EngineHarness) -> int:
             )
             assert answered.status_code == 200, answered.text
             asked += 1
-        else:
-            assert state["phase"] not in ("failed", "cancelled"), state
         await _tick()
     else:
         pytest.fail("the run did not end")
-    await h.wait_delivered(run)
+    if state["phase"] == "published":
+        await h.wait_delivered(run)
+    return state, asked
+
+
+async def run_to_end(h: EngineHarness, inputs: dict[str, Any] | None = None) -> int:
+    """``drive`` for a run that must publish; the number of questions."""
+    state, asked = await drive(h, inputs)
+    assert state["phase"] == "published", state
     return asked
 
 
@@ -286,6 +308,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert meta.primary and meta.schema_id == "dataset.data_card/v1"
     assert meta.metadata["gaps"] == []
     states = last_states(h)
+    assert states.pop("gap_search") == "not_applicable"  # every requirement has a column
     assert len(states) == 11 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
     assert card.split is not None and card.n_rows == pair.PRIMARY_ROWS
@@ -359,13 +382,199 @@ async def test_no_free_text_value_reaches_a_prompt_an_upload_or_the_run_folder(t
     assert model.seen and b"remark" not in everything and b"zq" not in everything
 
 
-async def test_a_run_without_a_dataset_fails_with_a_clear_message(tmp_path):
-    h, _ = await start(tmp_path)
-    async with h:
-        run = await h.create(
-            "light",
-            inputs={"params": {**case_params("Does remote work raise pay?")}, "artifacts": []},
-            permission_policy=POLICY,
+# -- public data ----------------------------------------------------------------------------------
+
+
+IMPORT_REASON = "Developer survey C1 on Zenodo: it measures work setting and satisfaction"
+#: A run without data: it searches, imports the first candidate, then goes on as with an upload.
+PUBLIC_SCRIPT = {
+    **SCRIPT,
+    "sources": [
+        [
+            [("search_public_data", {"reason": "no_dataset"})],
+            [("import_public_dataset", {"candidate_id": "C1", "reason": IMPORT_REASON})],
+        ]
+    ],
+}
+
+
+def candidate(cid: str, *, access: str = "open", license: str = "CC-BY-4.0") -> Candidate:
+    is_open = access == "open"
+    return Candidate(
+        candidate_id=cid,
+        source="zenodo",
+        repository="Zenodo",
+        record_id=f"r-{cid}",
+        doi=f"10.5281/zenodo.{cid}",
+        title=f"Developer survey {cid}",
+        source_url=f"https://zenodo.org/records/{cid}",
+        access=access,
+        access_note=None if is_open else "needs a signed agreement",
+        license=license,
+        file=CandidateFile(
+            url=f"https://zenodo.org/files/{cid}.csv", filename="s.csv", format="csv"
         )
-        state = await h.wait_phase(run, "failed")
-    assert "not yet supported by this engine version" in str(state)
+        if is_open
+        else None,
+        fit="strong",
+        why="it measures the work setting and job satisfaction",
+    )
+
+
+class Search:
+    """``discover`` without the network: it answers every search with ``found`` and keeps what it
+    was asked."""
+
+    def __init__(self, *found: Candidate) -> None:
+        self.found = list(found)
+        self.asked: list[dict[str, Any]] = []
+
+    def __call__(self, _ctx: Any, problem: dict[str, Any], **options: Any) -> Candidates:
+        self.asked.append({"problem": problem, **options})
+        brief = SearchBrief(
+            concepts=[Concept(name="work setting", synonyms=["remote work"])],
+            queries=["developer survey remote work"],
+        )
+        return Candidates(purpose=options["purpose"], brief=brief, candidates=self.found)
+
+
+def no_data(h: EngineHarness) -> dict[str, Any]:
+    """A run that came without a dataset; C1's file is what the Platform downloads for it."""
+    h.platform.importable["https://zenodo.org/files/C1.csv"] = pair.primary_csv()
+    question = "How does the work setting relate to job satisfaction among developers?"
+    params = case_params(question, kind="explain", intent="Understand developer satisfaction")
+    return {"params": params, "artifacts": []}
+
+
+async def public_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, search: Search, script: dict[str, Any]
+) -> tuple[EngineHarness, dict[str, Any], int]:
+    monkeypatch.setattr("logos_dataset.tools.public.discover", search)
+    h, _ = await start(tmp_path, script)
+    async with h:
+        state, asked = await drive(h, no_data(h))
+    return h, state, asked
+
+
+async def test_a_run_without_data_imports_an_open_public_dataset_and_hands_it_off(
+    tmp_path, monkeypatch
+):
+    search = Search(candidate("C1"), candidate("C2", access="manual"))
+    h, state, _ = await public_run(tmp_path, monkeypatch, search, PUBLIC_SCRIPT)
+    assert state["phase"] == "published", state
+    (asked,) = search.asked
+    assert (asked["purpose"], asked["widen"]) == ("primary", True)
+    assert [i["file_url"] for i in h.platform.imports] == ["https://zenodo.org/files/C1.csv"]
+    files = uploaded(h)
+    assert {"candidates.json", "candidates.md", "data_card.json"} <= set(files)
+    shown = Candidates.model_validate(json.loads(files["candidates.json"][1]))
+    assert [c.candidate_id for c in shown.candidates] == ["C1", "C2"]
+    card = DataCard.model_validate(json.loads(files["data_card.json"][1]))
+    assert card.title == "Developer survey C1" and card.n_rows == pair.PRIMARY_ROWS
+    assert card.source.license == "CC-BY-4.0"
+    assert card.source.citation == "Developer survey C1. Zenodo. https://doi.org/10.5281/zenodo.C1"
+    snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
+    (source,) = snapshot.sources
+    assert (source["origin"], source["tentative"]) == ("public", True)
+    assert last_states(h)["sources"] == "green"
+
+
+async def test_a_public_dataset_without_an_open_licence_waits_for_the_researcher(
+    tmp_path, monkeypatch
+):
+    _, _, plain = await public_run(
+        tmp_path / "open", monkeypatch, Search(candidate("C1")), PUBLIC_SCRIPT
+    )
+    closed = Search(candidate("C1", license="CC-BY-NC-4.0"))
+    h, state, asked = await public_run(tmp_path / "nc", monkeypatch, closed, PUBLIC_SCRIPT)
+    assert state["phase"] == "published", state
+    assert asked == plain + 1  # the import was a question; the researcher approved it
+    assert len(h.platform.imports) == 1
+
+
+async def test_a_run_that_finds_nothing_it_may_import_fails_and_points_to_the_candidates(
+    tmp_path, monkeypatch
+):
+    search = Search(candidate("C1", access="manual"))
+    h, state, _ = await public_run(tmp_path, monkeypatch, search, PUBLIC_SCRIPT)
+    assert state["phase"] == "failed"
+    assert "NO_DATASET_CHOSEN" in str(state) and "candidates.md" in str(state)
+    assert h.platform.imports == []
+    assert {"candidates.json", "candidates.md"} <= set(uploaded(h))
+    refused = [
+        e.payload
+        for e in h.platform.of_type("dataset.action")
+        if e.payload["action"] == "dataset.import_public_data"
+    ]
+    assert refused and "never downloaded" in refused[-1]["reason"]
+
+
+async def test_a_requirement_no_column_covers_gets_a_search_and_a_suggestion_file(
+    tmp_path, monkeypatch
+):
+    gap = {"label": "team size", "kind": "covariate", "columns": [], "coverage": "gap"}
+    question_map = {**MAP, "requirements": [*MAP["requirements"], gap]}
+    search_gap = ("search_public_data", {"reason": "coverage_gap", "gaps": ["team size"]})
+    script = {
+        **SCRIPT,
+        "question_map": [
+            [[("map_question", question_map)], [("define_outcome", {"column": "JobSat"})]]
+        ],
+        "gap_search": [[[search_gap]]],
+    }
+    search = Search(candidate("C7"))
+    monkeypatch.setattr("logos_dataset.tools.public.discover", search)
+    h, _ = await start(tmp_path, script)
+    async with h:
+        await run_to_end(h)
+    (asked,) = search.asked
+    assert (asked["purpose"], asked["concepts"], asked["widen"]) == (
+        "missing_construct",
+        ["team size"],
+        False,
+    )
+    files = uploaded(h)
+    suggestions = DataSuggestions.model_validate(json.loads(files["data_suggestions.json"][1]))
+    assert [c.candidate_id for c in suggestions.suggestions[0].candidates] == ["C7"]
+    assert "team size" in files["data_suggestions.md"][1].decode()
+    assert "candidates.json" not in files and h.platform.imports == []
+    assert last_states(h)["gap_search"] == "green"
+
+
+# -- a dataset on the researcher's machine --------------------------------------------------------
+
+
+def local_inputs(h: EngineHarness, folder: Path) -> dict[str, Any]:
+    """The pair, with the primary file kept "on the researcher's machine": a runner reads it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    held = folder / "survey_2025.csv"
+    held.write_bytes(pair.primary_csv())
+    h.platform.job_handler = runner_jobs(held)
+    inputs = create_inputs(h)
+    inputs["artifacts"] = [
+        a for a in inputs["artifacts"] if a["artifact_id"] == VALIDATION_ARTIFACT
+    ]
+    inputs["params"]["dataset"] |= {
+        "storage": "local",
+        "sha256": hashlib.sha256(held.read_bytes()).hexdigest(),
+    }
+    return inputs
+
+
+async def test_a_local_dataset_runs_to_the_same_snapshot_with_only_jobs(tmp_path):
+    held, _, _ = await flow(tmp_path / "platform")
+    h, _ = await start(tmp_path / "local")
+    async with h:
+        await run_to_end(h, local_inputs(h, tmp_path / "machine"))
+    assert {j.kind for j in h.platform.jobs} == {"profile", "table"}
+    assert all(j.dataset_version_id == "dv-1" for j in h.platform.jobs)
+    one, two = (json.loads(uploaded(x)["dataset_snapshot.json"][1]) for x in (held, h))
+    (source,) = [s for s in two["sources"] if s["id"] == "primary"]
+    assert source["location"] == "local"
+    for snapshot in (one, two):
+        snapshot["sources"] = [
+            {k: v for k, v in s.items() if k != "location"} for s in snapshot["sources"]
+        ]
+    assert two == one
+    stored = [p.name for p in h.runs_root.rglob("*.parquet")]
+    assert stored == ["tables.validation.parquet"]  # the primary table never reached the engine

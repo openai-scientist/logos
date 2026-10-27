@@ -16,9 +16,8 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived
+from logos_dataset import derived, describe
 from logos_dataset.prompts import with_lead_feedback
-from logos_dataset.steps import describe
 from logos_dataset.tools.common import cut_columns, has_codebook, refuse
 from logos_dataset.workspace import (
     PRIMARY,
@@ -66,7 +65,7 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
     notes = with_lead_feedback("", ctx)
     for start in range(0, len(names), size):
         ctx.checkpoint()
-        describe.describe_batch(ctx, client, card, names[start : start + size], notes, log, [])
+        describe.describe_batch(ctx, client, card, names[start : start + size], notes, log)
     if not card.get("unit_of_observation"):
         ctx.checkpoint()
         describe.dataset_fields(ctx, client, card, log)

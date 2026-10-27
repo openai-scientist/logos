@@ -1,18 +1,11 @@
 import pandas as pd
 
 from logos_dataset.data.sources import SourceInfo
-from logos_dataset.data.table_model import evaluate_join, key_report
+from logos_dataset.data.table_model import evaluate_join
 
 
 def info(id_, role="primary"):
     return SourceInfo(id=id_, role=role, filename=f"{id_}.csv", sha256="0" * 64, rows=0, columns=0)
-
-
-def test_key_report_detects_row_sequence():
-    assert key_report(pd.DataFrame({"k": [1, 2, 3, 4]}), "k")["row_sequence"]
-    assert key_report(pd.DataFrame({"k": [0, 1, 2, 3]}), "k")["row_sequence"]
-    report = key_report(pd.DataFrame({"k": [10, 20, 20, None]}), "k")
-    assert report == {"unique": False, "missing": 1, "row_sequence": False}
 
 
 def test_validation_source_is_never_joined():

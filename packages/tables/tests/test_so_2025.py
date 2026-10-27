@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from logos_dataset.data.checks import DataCheck, run_check
-from logos_dataset.data.quality import missingness_patterns
+from logos_tables.checks import DataCheck, run_check
+from logos_tables.quality import missingness_patterns
 
 pytestmark = pytest.mark.live
 

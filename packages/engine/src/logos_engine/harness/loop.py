@@ -251,7 +251,8 @@ async def work(
     with bound_workspace(ws):
         if not state.prelude_done:
             for prelude in spec.prelude:
-                prelude(ctx, ws)
+                # off the event loop, as a tool runs: a step may wait on a Platform call
+                await asyncio.to_thread(prelude, ctx, ws)
             state.prelude_done = True
             journal.save()
         status = refresh(ctx, spec, ws, dict(state.status))
@@ -270,7 +271,14 @@ async def work(
                 # it may hold an action the researcher has just answered.
                 red = status[pending["item"]]
             else:
-                red = next((s for s in status.values() if s.state is ItemState.red), None)
+                red = next(
+                    (
+                        s
+                        for s in status.values()
+                        if s.state is ItemState.red and _ready(items[s.key], status)
+                    ),
+                    None,
+                )
                 if red is None:
                     break
             item = items[red.key]
@@ -314,6 +322,12 @@ async def work(
             state.status = status
             journal.save()
     return status
+
+
+def _ready(item: ContractItem, status: dict[str, ItemStatus]) -> bool:
+    """Every item ``item`` requires is met; a red item that waits for another gets no task."""
+    met = (ItemState.green, ItemState.not_applicable)
+    return all(status[key].state in met for key in item.requires if key in status)
 
 
 def _stuck_cause(

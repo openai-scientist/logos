@@ -154,6 +154,27 @@ def test_a_validity_anomaly_needs_a_step_or_a_plan_requirement(state):
     assert items.check_cleaning_recipe(ws).ok
 
 
+def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_requirement(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    args = {"kind": "range", "columns": ["JobSat"], "params": {"min": 1, "max": 5}}
+    call(ctx, ws, "propose_check", source_mark="model", **args)
+    reason = red(items.check_cleaning_recipe, ws)
+    assert "a plan requirement must answer" in reason and "check:range:JobSat" in reason
+    assert "write_recipe_step, kind set_invalid_missing" in reason
+    found = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="JobSat",
+        cites="check:range:JobSat",
+        check_id="range:JobSat",
+    )
+    assert "recorded as a plan requirement" in found["error"]
+    assert "check:range:JobSat" not in (items.check_cleaning_recipe(ws).reason or "")
+
+
 def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
     ctx, ws = state
     meanings(ws)

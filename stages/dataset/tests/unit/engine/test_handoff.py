@@ -19,24 +19,20 @@ from logos_dataset.workspace import put
 from tests.support import StubCtx, call, mapped, prepared
 
 
-def test_a_local_dataset_ends_in_a_clear_error(tmp_path):
-    from logos_engine.harness import Workspace
-
-    from logos_dataset.settings import DatasetSettings
-
-    ctx = StubCtx(DatasetSettings(), {"dataset": {"storage": "local", "name": "x"}}, [])
-    with pytest.raises(StepError, match="not yet supported by this engine version"):
-        prelude_sources(ctx, Workspace(ctx))  # type: ignore[arg-type]
-
-
-def test_a_run_with_no_dataset_ends_in_a_clear_error():
+def test_a_run_with_no_dataset_starts_with_no_source_and_hands_off_nothing():
     from logos_engine.harness import Workspace
 
     from logos_dataset.settings import DatasetSettings
 
     ctx = StubCtx(DatasetSettings(), {}, [])
-    with pytest.raises(StepError, match="not yet supported by this engine version"):
-        prelude_sources(ctx, Workspace(ctx))  # type: ignore[arg-type]
+    ws = Workspace(ctx)  # type: ignore[arg-type]
+    prelude_sources(ctx, ws)  # type: ignore[arg-type]
+    assert ws.get("sources") == [] and ws.get("data_card") is None
+    with pytest.raises(StepError, match="Upload a dataset, then start a new run"):
+        handoff.build_data_card(ws)
+    put(ws, "public_data", {"searches": [{"id": "S1"}]})
+    with pytest.raises(StepError, match="listed in candidates.md"):
+        handoff.build_data_card(ws)
 
 
 def test_an_extra_source_that_was_not_sent_is_a_clear_error(tmp_path):

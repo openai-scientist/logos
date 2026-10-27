@@ -16,6 +16,7 @@ from logos_dataset.tools.dictionary import (
     dictionary_tools,
 )
 from logos_dataset.tools.fitness import fitness_tools
+from logos_dataset.tools.public import IMPORT_PUBLIC_DATA, SEARCH_PUBLIC_DATA, public_tools
 from logos_dataset.tools.question import MAP_QUESTION, PROPOSE_QUESTIONS, question_tools
 from logos_dataset.tools.sources import HARMONISE_PAIR, source_tools
 
@@ -32,6 +33,8 @@ ACTIONS = {
         PROPOSE_QUESTIONS,
         MAP_QUESTION,
         HARMONISE_PAIR,
+        SEARCH_PUBLIC_DATA,
+        IMPORT_PUBLIC_DATA,
     )
 }
 
@@ -43,4 +46,5 @@ def dataset_tools() -> list[HarnessTool]:
         *question_tools(),
         *source_tools(),
         *fitness_tools(),
+        *public_tools(),
     ]

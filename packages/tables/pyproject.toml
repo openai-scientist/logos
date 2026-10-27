@@ -1,7 +1,7 @@
 [project]
 name = "logos-tables"
 version = "0.1.0"
-description = "Table files and the exploration split, shared by the dataset stage and the runner"
+description = "Table files, the exploration split, data checks, the cleaning recipe and quality measures, shared by the dataset stage and the runner"
 requires-python = ">=3.12"
 dependencies = [
     "pandas>=2.2",
@@ -9,6 +9,7 @@ dependencies = [
     "pyarrow>=17",
     "pyreadstat>=1.2.8",
     "openpyxl>=3.1",
+    "pydantic>=2.6",
     "logos-contract",
 ]
 

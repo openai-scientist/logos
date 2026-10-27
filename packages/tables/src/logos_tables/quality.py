@@ -1,4 +1,4 @@
-"""Quality dimensions, structured missingness and small-cell disclosure control."""
+"""Quality dimensions, structured missingness, text variants and small-cell disclosure control."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from typing import Any
 
 import pandas as pd
+
+from logos_tables.harmonise import normalise_text
 
 _SIZE_KEYS = ("count", "n")
 
@@ -108,3 +110,26 @@ def disclosure_violations(obj: Any, min_cell: int) -> list[str]:
 
     walk(obj, "")
     return paths
+
+
+def text_variants(frame: pd.DataFrame) -> list[dict]:
+    """Text columns whose cells change under ``normalise_text``: curly quotes, odd spaces."""
+    found = []
+    for column in frame.columns:
+        series = frame[column]
+        if not (pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series)):
+            continue
+        texts = series.dropna()
+        texts = texts[texts.map(lambda v: isinstance(v, str))]
+        changed = {v for v in texts.unique() if normalise_text(v) != v}
+        if changed:
+            found.append(
+                {
+                    "id": f"text:{column}",
+                    "kind": "text_variants",
+                    "columns": [str(column)],
+                    "counts": {"n_changed": int(texts.isin(changed).sum())},
+                    "source": "code",
+                }
+            )
+    return found

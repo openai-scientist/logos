@@ -13,6 +13,7 @@ from logos_dataset.reading import read_dataset
 
 Role = Literal["primary", "enrichment", "validation", "replacement"]
 Location = Literal["platform", "local"]
+Origin = Literal["researcher", "public"]
 
 
 class SourceInfo(BaseModel):
@@ -24,6 +25,13 @@ class SourceInfo(BaseModel):
     columns: int
     licence: str | None = None
     location: Location = "local"
+    dataset_version_id: str | None = None
+    #: ``public``: found and imported by the run; it stays tentative until the researcher accepts
+    #: the fitness verdict.
+    origin: Origin = "researcher"
+    tentative: bool = False
+    citation: str | None = None
+    source_url: str | None = None
 
 
 def file_sha256(path: Path) -> str:

@@ -2,15 +2,21 @@
 
 import hashlib
 import itertools
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET
+from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, JobRequest, JobResult
 from logos_contract.artifacts import DataSource
+from logos_contract.jobs import IngestReport, ProfileResult
 from logos_contract.runs import ArtifactRef
 from logos_engine import InputFile
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.store import encode
+from logos_tables import ops
+from logos_tables.profiling import profile as profile_columns
+from logos_tables.reading import read_dataset
+from logos_tables.split import make_split
 
 from logos_dataset import derived
 from logos_dataset.prelude import PRELUDE
@@ -18,21 +24,6 @@ from logos_dataset.settings import DatasetSettings
 from logos_dataset.workspace import dictionary_of, put
 from tests.fakes import case_params
 from tests.fixtures import pair
-
-
-def dataset_params(content: bytes, **extra) -> dict:
-    return {
-        **case_params(),
-        "dataset": {
-            "original_filename": "so.zip",
-            "name": "SO survey",
-            "description": "A survey of developers.",
-            "dataset_version_id": "dv-1",
-            "sha256": hashlib.sha256(content).hexdigest(),
-            "size_bytes": len(content),
-        },
-        **extra,
-    }
 
 
 def published(h, schema_id: str) -> bytes:
@@ -45,6 +36,35 @@ def source_frame():
 
 
 _runs = itertools.count(1)
+RUNNER = "0-test"
+
+
+def runner_jobs(path: Path) -> Callable[[JobRequest], JobResult]:
+    """A runner on the researcher's machine that holds the file at ``path``: it answers ``profile``
+    and ``table`` jobs with the code the real runner runs, minus its firewall and disclosure."""
+
+    def answer(request: JobRequest) -> JobResult:
+        if request.snapshot_sha256 != hashlib.sha256(path.read_bytes()).hexdigest():
+            return JobResult(status="snapshot_changed", runner_version=RUNNER)
+        if request.kind == "table":
+            assert request.table is not None
+            loaded = read_dataset(path, request.table.filename, request.table.max_unpacked_bytes)
+            return JobResult(
+                status="done", table=ops.answer(loaded.frame, request.table), runner_version=RUNNER
+            )
+        assert request.kind == "profile" and request.profile is not None
+        options = request.profile.options
+        loaded = read_dataset(path, request.profile.filename, options.max_unpacked_bytes)
+        found = ProfileResult(
+            report=IngestReport.model_validate(loaded.to_report()),
+            variables=profile_columns(loaded.frame, loaded, options),
+            n_rows=len(loaded.frame),
+            split=make_split(loaded.source.sha256, len(loaded.frame), options),
+            disclosure=request.disclosure,
+        )
+        return JobResult(status="done", profile=found, runner_version=RUNNER)
+
+    return answer
 
 
 class StubCtx:
@@ -58,6 +78,19 @@ class StubCtx:
         self.params = params
         self.inputs = inputs
         self.files: dict[str, bytes] = {}
+        self.jobs: Callable[[JobRequest], JobResult] | None = None
+        self.sent: list[JobRequest] = []
+        self.uploads: dict[str, Any] = {}
+
+    def upload_blocking(self, name: str, schema_id: str, body: Any) -> None:
+        self.uploads[name] = body
+
+    def run_job_blocking(
+        self, request: JobRequest, *, timeout_seconds: float, fresh: bool = False
+    ) -> JobResult:
+        assert self.jobs is not None, "this run has no runner"
+        self.sent.append(request)
+        return self.jobs(request)
 
     def input(self, schema_id: str) -> InputFile | None:
         return next((i for i in self.inputs if i.ref.schema_id == schema_id), None)
@@ -92,9 +125,13 @@ def prepared(
     settings: dict[str, Any] | None = None,
     validation: bool = True,
     primary: bytes | None = None,
+    local: bool = False,
 ) -> tuple[StubCtx, Workspace]:
-    """A workspace after the prelude, on the pair of small survey files (see ``pair``)."""
-    files = [input_file(folder, "in-primary", "survey_2025.csv", primary or pair.primary_csv())]
+    """A workspace after the prelude, on the pair of small survey files (see ``pair``). With
+    ``local`` the primary stays on the researcher's machine and a runner reads it there."""
+    content = primary or pair.primary_csv()
+    own = input_file(folder, "in-primary", "survey_2025.csv", content)
+    files = [] if local else [own]
     params = {
         **case_params(
             "How does the work setting relate to job satisfaction?"
@@ -103,7 +140,19 @@ def prepared(
             kind=kind,
             intent="Understand what drives developer satisfaction",
         ),
-        "dataset": {"original_filename": "survey_2025.csv", "name": "Survey 2025"},
+        "dataset": {
+            "original_filename": "survey_2025.csv",
+            "name": "Survey 2025",
+            **(
+                {
+                    "storage": "local",
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                    "dataset_version_id": "dv-local",
+                }
+                if local
+                else {}
+            ),
+        },
     }
     if validation:
         files.append(input_file(folder, "in-validation", "survey_2026.csv", pair.validation_csv()))
@@ -116,6 +165,8 @@ def prepared(
             }
         ]
     ctx = StubCtx(DatasetSettings(split_effect_size=0.5, **(settings or {})), params, files)
+    if local:
+        ctx.jobs = runner_jobs(own.path)
     ws = Workspace(ctx)  # type: ignore[arg-type]  # a stub of the parts the code reads
     with bound_workspace(ws):
         for step in PRELUDE:

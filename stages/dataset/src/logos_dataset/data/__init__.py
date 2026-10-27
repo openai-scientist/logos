@@ -1,5 +1,5 @@
-"""Pure functions over tables: sources, joins, quality, checks, cleaning, splits and fitness.
+"""Pure functions over sources: reading a source, the split, fitness, recipe policy and joins.
 
-Every number the dataset engine reports comes from here. Nothing in this package calls a model
-or returns a row of data; results are aggregates and verdicts.
+Nothing here calls a model or returns a row of data; results are aggregates and verdicts. The
+functions that compute over one frame live in ``logos_tables``.
 """

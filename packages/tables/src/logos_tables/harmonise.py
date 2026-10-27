@@ -21,7 +21,9 @@ def same_name_pairs(primary: pd.DataFrame, validation: pd.DataFrame) -> list[str
     return [str(c) for c in primary.columns if c in other]
 
 
-def _levels(series: pd.Series, value_map: Mapping[str, str] | None) -> set[str]:
+def level_set(series: pd.Series, value_map: Mapping[str, str] | None = None) -> set[str]:
+    """The normalised levels of a column, each part of a ``;``-separated cell counted as a level,
+    mapped through ``value_map`` (keys and values normalised first)."""
     mapping = {normalise_text(k): normalise_text(v) for k, v in (value_map or {}).items()}
     levels: set[str] = set()
     for cell in series.dropna().astype(str):
@@ -32,12 +34,17 @@ def _levels(series: pd.Series, value_map: Mapping[str, str] | None) -> set[str]:
     return levels
 
 
-def _is_numeric(series: pd.Series) -> bool:
+def is_numeric(series: pd.Series) -> bool:
     """Numbers, or text in which every present cell is a number (a table keeps cells as text)."""
     if pd.api.types.is_numeric_dtype(series):
         return True
     present = series.dropna()
     return len(present) > 0 and bool(pd.to_numeric(present, errors="coerce").notna().all())
+
+
+def overlap_share(mine: set[str], theirs: set[str]) -> float:
+    """The share of ``mine`` that ``theirs`` also has; 0 when ``mine`` is empty."""
+    return round(len(mine & theirs) / len(mine), 4) if mine else 0.0
 
 
 def validation_levels(series: pd.Series, min_cell: int, max_levels: int) -> list[str]:
@@ -57,9 +64,6 @@ def pair_overlap(
     primary_col: pd.Series, validation_col: pd.Series, value_map: Mapping[str, str] | None = None
 ) -> float:
     """The share of the primary's levels that the validation column also has."""
-    if _is_numeric(primary_col) and _is_numeric(validation_col):
+    if is_numeric(primary_col) and is_numeric(validation_col):
         return 1.0
-    mine = _levels(primary_col, value_map)
-    if not mine:
-        return 0.0
-    return round(len(mine & _levels(validation_col, None)) / len(mine), 4)
+    return overlap_share(level_set(primary_col, value_map), level_set(validation_col))

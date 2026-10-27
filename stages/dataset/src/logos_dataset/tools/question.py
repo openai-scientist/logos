@@ -15,11 +15,9 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_dataset import derived, tables
+from logos_dataset import derived, propose, tables
 from logos_dataset.case import read_case
-from logos_dataset.data.blind import leakage_flags
 from logos_dataset.prompts import with_lead_feedback
-from logos_dataset.steps import propose
 from logos_dataset.tools.common import cut_columns, refuse, unknown_columns
 from logos_dataset.workspace import (
     PRIMARY,
@@ -61,11 +59,8 @@ def _propose_questions(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
     accepted, log = propose.ask_questions(ctx, card, case, with_lead_feedback(args.notes, ctx))
     if not accepted:
         return refuse("no research question could be written in variables of this dataset")
-    frame = tables.read_table(ctx, PRIMARY)
-    counts = [
-        int(frame[[v for v in q["variables"] if v in frame.columns]].notna().all(axis=1).sum())
-        for q in accepted
-    ]
+    groups = [list(q["variables"]) for q in accepted]
+    counts = tables.ask_one(ctx, ws, PRIMARY, "complete", groups=groups)["complete"]
     objective = (ws.get("intent") or {}).get("objective")
     final = propose.rank_questions(card, accepted, counts, objective)
     put(
@@ -187,13 +182,21 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
         for r in dictionary_of(ws)
     ]
     put(ws, "dictionary", dictionary)
-    frame = derived.cleaned(ctx, ws)
-    flags = leakage_flags(
-        frame,
-        args.column,
-        [c for c in frame.columns if c != args.column],
-        limits_of(ws).leakage_threshold,
+    # a key identifies rows and so predicts anything: it is not screened
+    screened = [r["column"] for r in dictionary_of(ws) if r.get("role") != "key"]
+    found = tables.ask_one(
+        ctx,
+        ws,
+        PRIMARY,
+        "leakage",
+        derived.recipe_of(ws),
+        outcome=args.column,
+        threshold=limits_of(ws).leakage_threshold,
+        columns=screened,
     )
+    if "error" in found:
+        return refuse(f"the cleaned table cannot be built: {found['error']}")
+    flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags}, Actor.code)
     derived.refresh_split(ctx, ws)
     return {"ok": True, "outcome": args.column, "concerns": concerns, "leakage_flags": flags}

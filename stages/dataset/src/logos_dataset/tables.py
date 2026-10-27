@@ -1,5 +1,10 @@
-"""The tables of a run. The prelude writes each source once as a Parquet file of the work step;
-tools and guards read the frame back through ``read_table``. The workspace holds aggregates only.
+"""The tables of a run, and where their computations run.
+
+A source on the Platform is read once by the prelude and kept as a Parquet file of the work step.
+A source on the researcher's machine stays there: the stage holds no copy. Every computation over
+a table goes through ``ask``, which runs the calls of ``logos_tables.ops`` in the engine for the
+first kind and as a runner job for the second, so both give the same answers. The workspace holds
+aggregates only.
 
 A text table keeps empty cells and tokens such as ``NA`` as text, because the data card lists them
 as the file's missing codes. ``read_table`` returns the table with those cells missing, which is
@@ -10,11 +15,18 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 from io import BytesIO
+from typing import Any
 
 import pandas as pd
+from logos_contract import TableAsk, TableCall, TableRecipe
 from logos_engine import RunContext, StepError
+from logos_engine.harness import Workspace
 from logos_engine.harness.spec import WORK
-from logos_tables.masks import MISSING_TOKENS
+from logos_tables.masks import as_missing
+from logos_tables.ops import answer_calls
+
+from logos_dataset import local
+from logos_dataset.workspace import sources_of
 
 _KEPT = 4  # frames held in memory at once
 _lock = threading.Lock()
@@ -56,14 +68,44 @@ def read_table(ctx: RunContext, source_id: str) -> pd.DataFrame:
     return frame
 
 
-def as_missing(frame: pd.DataFrame) -> pd.DataFrame:
-    """``frame`` with every empty cell and every token of ``MISSING_TOKENS`` missing."""
-    return frame.mask(frame.isin(["", *MISSING_TOKENS]))
-
-
 def _remember(key: tuple[str, str], frame: pd.DataFrame) -> None:
     with _lock:
         _frames[key] = frame
         _frames.move_to_end(key)
         while len(_frames) > _KEPT:
             _frames.popitem(last=False)
+
+
+def call(op: str, **args: Any) -> TableCall:
+    return TableCall(op=op, args=args)
+
+
+def ask(
+    ctx: RunContext,
+    ws: Workspace,
+    source_id: str,
+    calls: list[TableCall],
+    recipe: TableRecipe | None = None,
+) -> list[dict[str, Any]]:
+    """The answers to ``calls`` over the table of ``source_id``, cleaned by ``recipe`` first when
+    one is given, computed where the table is."""
+    source = next(s for s in sources_of(ws) if s["id"] == source_id)
+    if source["location"] == "local":
+        limit = ctx.settings.max_unpacked_bytes
+        request = TableAsk(
+            filename=source["filename"], max_unpacked_bytes=limit, recipe=recipe, calls=calls
+        )
+        return local.table(ctx, request)
+    return answer_calls(read_table(ctx, source_id), calls, recipe)
+
+
+def ask_one(
+    ctx: RunContext,
+    ws: Workspace,
+    source_id: str,
+    op: str,
+    recipe: TableRecipe | None = None,
+    **args: Any,
+) -> dict[str, Any]:
+    (found,) = ask(ctx, ws, source_id, [call(op, **args)], recipe)
+    return found

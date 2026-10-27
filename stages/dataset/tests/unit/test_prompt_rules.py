@@ -25,7 +25,7 @@ def test_each_rule_phrase_is_in_its_prompt(step, key, rule_list):
 def test_each_rule_names_a_function_that_exists(step, key, rule_list):
     for rule in rule_list:
         module, function = rule.check.split(":")[0].split(".")
-        assert hasattr(importlib.import_module(f"logos_dataset.steps.{module}"), function)
+        assert hasattr(importlib.import_module(f"logos_dataset.{module}"), function)
 
 
 def test_every_prompt_has_system_user_and_repair():

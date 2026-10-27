@@ -1,6 +1,6 @@
 import pandas as pd
 
-from logos_dataset.data.checks import (
+from logos_tables.checks import (
     DataCheck,
     compile_dictionary,
     order_candidates,

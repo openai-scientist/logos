@@ -1,18 +1,17 @@
 """propose: provenance is checked, content becomes concerns, and code orders the questions."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 from logos_contract.artifacts import DataCard, Question
 from logos_contract.case import ResearchCase
-from logos_engine import DirectoryLogStore, ProviderUnavailable, StepError
+from logos_engine import DirectoryLogStore, ProviderUnavailable
 from logos_tables.profiling import profile
 
+from logos_dataset import propose
 from logos_dataset.card import build_card
 from logos_dataset.reading import read_dataset
-from logos_dataset.steps import propose
-from tests.fakes import Call, Host, ScriptedLLM, case_params, host
+from tests.fakes import Call, ScriptedLLM, case_params, host
 
 
 @pytest.fixture
@@ -165,68 +164,27 @@ def test_plain_text_is_one_pass_and_keeps_names_whose_concept_is_shared(card):
     )
 
 
-class _RunContext(Host):
-    """The parts of the step context that ``propose.run`` reads."""
-
-    def __init__(self, card, settings, llm, loaded, objective, kind="explore_dataset"):
-        super().__init__(llm, settings)
-        self.params = case_params(objective, kind=kind)
-        self.attempt = 1
-        self.request = SimpleNamespace(inputs=SimpleNamespace(feedback=[]))
-        self._files = {
-            ("describe", propose.CARD): card.model_dump(mode="json"),
-            ("ingest", propose.INGEST): loaded.to_report(),
-        }
-        self._table = loaded.frame.to_parquet()
-
-    def exists(self, step, name):
-        return False
-
-    def read_json(self, step, name):
-        return self._files[(step, name)]
-
-    def read_bytes(self, step, name):
-        return self._table
+def _ranked(card, settings, objective):
+    accepted, _ = ask(card, settings, ScriptedLLM(), objective)
+    counts = list(range(100, 100 + len(accepted)))
+    return propose.rank_questions(card, accepted, counts, objective)
 
 
-def _run(so_csv, settings, objective):
-    loaded = read_dataset(so_csv, "so.csv")
-    built = build_card(
-        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
-    )
-    card = DataCard.model_validate(json.loads(built.model_dump_json()))
-    ctx = _RunContext(card, settings, ScriptedLLM(), loaded, objective)
-    return propose.run(ctx).outputs[propose.QUESTIONS]
+def test_every_ranked_question_is_in_card_variables_with_the_code_counted_n(card, settings):
+    questions = _ranked(card, settings, None)
+    assert all(set(q) >= {"id", "text", "variables", "n_complete"} for q in questions)
+    assert sorted(q["n_complete"] for q in questions) == list(range(100, 100 + len(questions)))
+    assert all("family" not in q and "outcome" not in q for q in questions)
 
 
-@pytest.mark.parametrize("kind", ["test", "compare", "explain"])
-def test_a_run_that_is_not_exploring_proposes_nothing_and_calls_no_model(so_csv, settings, kind):
-    loaded = read_dataset(so_csv, "so.csv")
-    built = build_card(
-        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
-    )
-    card = DataCard.model_validate(json.loads(built.model_dump_json()))
-    llm = ScriptedLLM()
-    ctx = _RunContext(card, settings, llm, loaded, "Does salary change satisfaction?", kind=kind)
-    assert propose.run(ctx).outputs == {} and llm.calls == []
-
-
-def test_every_proposed_question_is_in_card_variables_with_a_code_counted_n(so_csv, settings):
-    doc = _run(so_csv, settings, None)
-    assert all(set(q) >= {"id", "text", "variables", "n_complete"} for q in doc["questions"])
-    assert all("family" not in q and "outcome" not in q for q in doc["questions"])
-
-
-def test_no_objective_means_no_match_even_when_the_model_says_so(so_csv, settings):
+def test_no_objective_means_no_match_even_when_the_model_says_so(card, settings):
     # The fake model answers matches_objective: true for Q2 whatever the run asked.
-    doc = _run(so_csv, settings, None)
-    assert doc["objective"] is None
-    assert all("matches_objective" not in q for q in doc["questions"])
+    assert all("matches_objective" not in q for q in _ranked(card, settings, None))
 
 
-def test_with_an_objective_the_match_is_kept(so_csv, settings):
-    doc = _run(so_csv, settings, "How does coding experience relate to satisfaction?")
-    assert [q["matches_objective"] for q in doc["questions"]].count(True) == 1
+def test_with_an_objective_the_match_is_kept(card, settings):
+    questions = _ranked(card, settings, "How does coding experience relate to satisfaction?")
+    assert [q["matches_objective"] for q in questions].count(True) == 1
 
 
 def test_a_rerun_replays_the_call_with_the_same_questions_and_log(card, settings, tmp_path):
@@ -327,17 +285,3 @@ def test_a_case_without_a_problem_gives_no_objective_and_an_empty_context(card, 
 def test_a_question_without_a_rationale_is_a_concern_not_a_rejection(card):
     q = Question.model_validate(question(rationale="  "))
     assert any("rationale" in c for c in propose.concerns(card, q))
-
-
-def test_a_missing_or_invalid_case_fails_the_step(so_csv, settings):
-    loaded = read_dataset(so_csv, "so.csv")
-    built = build_card(
-        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
-    )
-    card = DataCard.model_validate(json.loads(built.model_dump_json()))
-    for params in ({}, {"case": {"intent": {"kind": "test", "text": "short"}}}):
-        ctx = _RunContext(card, settings, ScriptedLLM(), loaded, None)
-        ctx.params = params
-        with pytest.raises(StepError) as raised:
-            propose.run(ctx)
-        assert raised.value.code == "VALIDATION_ERROR" and "case" in str(raised.value)

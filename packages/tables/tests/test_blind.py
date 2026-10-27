@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from logos_dataset.data.blind import leakage_flags
+from logos_tables.blind import leakage_flags
 
 
 def test_flags_leaking_columns_without_values():

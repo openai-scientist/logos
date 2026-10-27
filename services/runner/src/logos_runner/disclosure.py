@@ -3,11 +3,15 @@ is posted. A file the Platform holds is never changed: the runner calls this onl
 
 ``standard`` shows the first and 99th percentile in place of the minimum and the maximum, because
 one row alone is the extreme. ``strict`` rounds every count to 10, rounds mean and sd to two
-significant figures and shows no minimum, quantile or maximum."""
+significant figures and shows no minimum, quantile or maximum.
+
+A ``table`` job's answers lose the earliest and latest year at both levels; at ``strict`` every
+count is rounded to 10 and every share to two decimals. A count between 1 and ``min_cell - 1``
+still shows at ``standard``."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from logos_contract import Disclosure, JobRequest, JobResult
 from logos_contract.artifacts import Summary, Variable
@@ -117,6 +121,27 @@ def estimates(rows: list[RowResult], level: Disclosure) -> list[RowResult]:
     return [_row(r) for r in rows] if level == "strict" else rows
 
 
+_HIDDEN = {"value": None, "reason": "not shown at this disclosure level"}
+
+
+def _table(node: Any, strict: bool) -> Any:
+    if isinstance(node, dict):
+        if "min_year" in node:  # one row alone is the earliest or the latest year
+            return dict(_HIDDEN)
+        return {k: _table(v, strict) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_table(v, strict) for v in node]
+    if strict and isinstance(node, int) and not isinstance(node, bool):
+        return round_count(node)
+    if strict and isinstance(node, float):
+        return round(node, 2)
+    return node
+
+
+def table_answers(answers: list[dict], level: Disclosure) -> list[dict]:
+    return [_table(a, level == "strict") for a in answers]
+
+
 def disclose(result: JobResult, request: JobRequest, tails: Tails) -> JobResult:
     """``result`` as the dataset's disclosure level lets it leave the machine."""
     level = request.disclosure
@@ -129,6 +154,8 @@ def disclose(result: JobResult, request: JobRequest, tails: Tails) -> JobResult:
         update["counts"] = counts(result.counts, level)
     elif request.kind == "execute":
         update["rows"] = estimates(result.rows, level)
+    elif request.kind == "table" and result.table is not None:
+        update["table"] = table_answers(result.table, level)
     elif request.kind == "explore" and result.patterns is not None and level == "strict":
         update["patterns"] = [
             p.model_copy(update={"estimate": _estimate(p.estimate)}) for p in result.patterns

@@ -37,8 +37,3 @@ def so_zip(tmp_path):
 @pytest.fixture
 def sav_file(tmp_path):
     return make.write_sav(tmp_path / "survey.sav")
-
-
-@pytest.fixture
-def xlsx_file(tmp_path):
-    return make.write_xlsx(tmp_path / "book.xlsx")

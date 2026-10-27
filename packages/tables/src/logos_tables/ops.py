@@ -1,0 +1,216 @@
+"""The computations over one table that a stage asks for, run where the table is: in the
+engine for a file on the Platform, on the researcher's runner for a file that stays on their
+machine. Both run this module, so a table gives the same answers wherever it lives.
+
+Each operation takes the table (empty cells and missing tokens already missing, the cleaning
+recipe already applied when the ask carries one) and its arguments, and returns aggregates only:
+counts, shares, hashes, column names and level labels. No row and no cell value of a single row
+leaves an operation."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from io import BytesIO
+from typing import Any
+
+import pandas as pd
+from logos_contract.jobs import TableAsk, TableCall, TableRecipe
+from pydantic import BaseModel, Field
+
+from logos_tables.blind import leakage_flags
+from logos_tables.checks import DataCheck, order_candidates, run_check
+from logos_tables.harmonise import is_numeric, level_set, overlap_share
+from logos_tables.keys import key_report
+from logos_tables.masks import as_missing
+from logos_tables.quality import missingness_patterns, profile_quality, text_variants
+from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
+
+Answer = dict[str, Any]
+
+
+def stored(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` as the engine stores it (Parquet), so a table read on a runner has the same
+    dtypes, and so the same hashes, as the table the engine reads back."""
+    return pd.read_parquet(BytesIO(frame.to_parquet()))
+
+
+def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
+    """The table with the recipe applied; ``RecipeError`` when a step cannot apply."""
+    try:
+        steps = [RecipeStep.model_validate(s) for s in recipe.steps]
+        checks = {c.id: c for c in (DataCheck.model_validate(x) for x in recipe.checks)}
+        return apply_recipe(frame, steps, checks)
+    except RecipeError:
+        raise
+    except (ValueError, KeyError, TypeError) as exc:
+        # pandas' own message may quote a cell; only the kind of error leaves, named by its
+        # base class so that a subclass of a library does not show
+        kind = next(k for k in (KeyError, TypeError, ValueError) if isinstance(exc, k))
+        raise RecipeError(kind.__name__) from exc
+
+
+# -- arguments of each operation ---------------------------------------------------------------
+
+
+class _MinCell(BaseModel):
+    min_cell: int = Field(ge=1)
+
+
+class _Keys(BaseModel):
+    columns: list[str]
+
+
+class _Missingness(BaseModel):
+    numeric: list[str] = []  # columns the profile reads as numbers
+    high: float
+    low: float
+    min_cell: int = Field(ge=1)
+    max_levels: int = Field(ge=2)
+
+
+class _Checks(BaseModel):
+    checks: list[dict[str, Any]]
+
+
+class _Order(BaseModel):
+    groups: dict[str, list[str]]  # unit -> numeric columns of that unit
+    min_cell: int = Field(ge=1)
+    violation_max: float
+    ordinal_max_levels: int = Field(ge=2)
+
+
+class _Recipe(BaseModel):
+    steps: list[dict[str, Any]]
+    checks: list[dict[str, Any]] = []
+
+
+class _Complete(BaseModel):
+    groups: list[list[str]]
+
+
+class _Leakage(BaseModel):
+    outcome: str
+    threshold: float
+    columns: list[str] | None = None  # the columns to screen; none screens every other column
+
+
+class _Overlap(BaseModel):
+    column: str
+    levels: list[str]  # the other table's levels, already normalised
+    numeric: bool  # whether the other table's column holds numbers
+    value_map: dict[str, str] = {}
+
+
+# -- the operations ----------------------------------------------------------------------------
+
+
+def _quality(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    return {"quality": profile_quality(frame, _MinCell.model_validate(args).min_cell)}
+
+
+def _keys(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    wanted = _Keys.model_validate(args).columns
+    return {"keys": {c: key_report(frame, c) for c in wanted if c in frame.columns}}
+
+
+def _hash(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    return {"hash": frame_hash(frame), "rows": len(frame)}
+
+
+def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Missingness.model_validate(args)
+    typed = frame.copy()
+    for column in a.numeric:
+        if column in typed.columns:
+            typed[column] = pd.to_numeric(typed[column], errors="coerce")
+    patterns = missingness_patterns(typed, a.high, a.low, a.min_cell, a.max_levels)
+    n_missing = {p["column"]: int(frame[p["column"]].isna().sum()) for p in patterns}
+    return {"patterns": patterns, "n_missing": n_missing}
+
+
+def _text_variants(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    return {"variants": text_variants(frame)}
+
+
+def _checks(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    runs: dict[str, Any] = {}
+    for raw in _Checks.model_validate(args).checks:
+        check = DataCheck.model_validate(raw)
+        if all(c in frame.columns for c in check.columns):
+            runs[check.id] = run_check(frame, check).model_dump(mode="json")
+    return {"runs": runs}
+
+
+def _order(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Order.model_validate(args)
+    found = order_candidates(frame, a.groups, a.min_cell, a.violation_max, a.ordinal_max_levels)
+    return {"candidates": found}
+
+
+def _recipe(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The hash of the table cleaned by ``steps``, computed twice: a replay must give the same."""
+    a = _Recipe.model_validate(args)
+    recipe = TableRecipe(steps=a.steps, checks=a.checks)
+    try:
+        first = frame_hash(cleaned(frame, recipe))
+        replayed = frame_hash(cleaned(frame, recipe))
+    except RecipeError as exc:
+        return {"error": f"a step cannot be applied ({exc})"}
+    return {"hash": first, "replayed_hash": replayed, "rows": len(frame)}
+
+
+def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """Rows complete on each set of columns; a column the table lacks is left out of its set."""
+    counts = [
+        int(frame[[c for c in group if c in frame.columns]].notna().all(axis=1).sum())
+        for group in _Complete.model_validate(args).groups
+    ]
+    return {"rows": len(frame), "complete": counts}
+
+
+def _leakage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Leakage.model_validate(args)
+    wanted = a.columns if a.columns is not None else [str(c) for c in frame.columns]
+    others = [c for c in wanted if c != a.outcome and c in frame.columns]
+    return {"flags": leakage_flags(frame, a.outcome, others, a.threshold)}
+
+
+def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    a = _Overlap.model_validate(args)
+    series = frame[a.column]
+    if a.numeric and is_numeric(series):
+        return {"overlap": 1.0}
+    return {"overlap": overlap_share(level_set(series, a.value_map), set(a.levels))}
+
+
+OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
+    "quality": _quality,
+    "keys": _keys,
+    "hash": _hash,
+    "missingness": _missingness,
+    "text_variants": _text_variants,
+    "checks": _checks,
+    "order_candidates": _order,
+    "recipe": _recipe,
+    "complete": _complete,
+    "leakage": _leakage,
+    "overlap": _overlap,
+}
+
+
+def answer_calls(
+    frame: pd.DataFrame, calls: list[TableCall], recipe: TableRecipe | None = None
+) -> list[Answer]:
+    """One answer per call, over ``frame`` (missing cells already missing) cleaned by ``recipe``
+    when there is one. A recipe that cannot apply answers every call with its error."""
+    if recipe is not None:
+        try:
+            frame = cleaned(frame, recipe)
+        except RecipeError as exc:
+            return [{"error": f"the recipe cannot be applied ({exc})"} for _ in calls]
+    return [OPS[call.op](frame, call.args) for call in calls]
+
+
+def answer(raw: pd.DataFrame, ask: TableAsk) -> list[Answer]:
+    """The answers to ``ask`` over a table as read from its file (cells as the file gave them)."""
+    return answer_calls(as_missing(stored(raw)), ask.calls, ask.recipe)

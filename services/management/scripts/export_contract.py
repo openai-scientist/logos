@@ -373,6 +373,30 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "Bundle": bundle,
         "Plant": {"direction": 1, "seed": 7},
         "ExploreAsk": {},
+        "TableCall": {"op": "complete", "args": {"groups": [["score", "group"]]}},
+        "TableRecipe": {
+            "steps": [
+                {
+                    "kind": "set_invalid_missing",
+                    "column": "score",
+                    "cites": "check:score_range",
+                    "check_id": "score_range",
+                }
+            ],
+            "checks": [
+                {
+                    "id": "score_range",
+                    "kind": "range",
+                    "columns": ["score"],
+                    "params": {"min": 0, "max": 10},
+                    "source_mark": "codebook",
+                }
+            ],
+        },
+        "TableAsk": {
+            "filename": "data.csv",
+            "calls": [{"op": "complete", "args": {"groups": [["score", "group"]]}}],
+        },
         "Pattern": {
             "pattern_id": "p1",
             "outcome": "score",

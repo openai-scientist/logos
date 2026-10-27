@@ -10,13 +10,14 @@ from typing import Any
 
 from logos_contract.artifacts import AccessRecord, Chosen, DataCard, DatasetBrief, Question
 from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_engine import StepError
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
 
+from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown
 from logos_dataset.derived import verdict
 from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.steps.brief import render_brief
 from logos_dataset.workspace import (
     EXPLANATORY,
     PRIMARY,
@@ -38,7 +39,23 @@ _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
 # -- data_card.json and data_card.md ----------------------------------------------------------
 
 
+NO_DATASET_CHOSEN = "NO_DATASET_CHOSEN"
+
+
 def _card(ws: Workspace) -> DataCard:
+    if ws.get("data_card") is None:
+        # The run came without data and imported none: there is nothing to hand off.
+        searched = bool((ws.get("public_data") or {}).get("searches"))
+        raise StepError(
+            NO_DATASET_CHOSEN,
+            "No dataset was imported. "
+            + (
+                "The public datasets found are listed in candidates.md: request access to one, "
+                "or upload your own dataset, then start a new run."
+                if searched
+                else "Upload a dataset, then start a new run."
+            ),
+        )
     card = DataCard.model_validate(ws.get("data_card"))
     rows = {r["column"]: r for r in dictionary_of(ws)}
     for v in card.variables:

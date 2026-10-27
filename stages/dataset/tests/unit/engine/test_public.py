@@ -1,0 +1,278 @@
+"""Public data: when a search is allowed, which candidates may be imported, and what a search
+records when it fails."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+import pytest
+from logos_contract.artifacts.discovery import Candidate, CandidateFile, Candidates
+from logos_discovery.pipeline import DiscoveryError
+from logos_engine import ProviderUnavailable
+from logos_engine.harness import Workspace, bound_workspace
+from logos_engine.publish import PlatformError
+
+from logos_dataset.guards import public_data_guard
+from logos_dataset.prelude import PRELUDE
+from logos_dataset.settings import DatasetSettings
+from logos_dataset.tools.public import (
+    IMPORT_PUBLIC_DATA,
+    SEARCH_PUBLIC_DATA,
+    gap_labels,
+    import_hint,
+    is_open_licence,
+    public_data,
+    search_refusal,
+)
+from logos_dataset.workspace import put
+from tests.fakes import case_params
+from tests.fixtures import pair
+from tests.support import StubCtx, call, mapped, prepared
+
+GAP = {"label": "team size", "kind": "covariate", "columns": [], "coverage": "gap"}
+
+
+@pytest.mark.parametrize(
+    ("licence", "is_open"),
+    [
+        ("CC-BY-4.0", True),
+        ("cc by 4.0", True),
+        ("CC0-1.0", True),
+        ("ODbL-1.0", True),
+        ("Open Government Licence v3.0", True),
+        ("CC-BY-NC-4.0", False),
+        ("CC BY-ND 4.0", False),
+        ("Creative Commons Attribution-NonCommercial", False),
+        ("proprietary", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_only_a_public_domain_or_attribution_licence_is_open(licence, is_open):
+    assert is_open_licence(licence) is is_open
+
+
+def empty(settings: dict[str, Any] | None = None) -> tuple[StubCtx, Workspace]:
+    """A run that came without data."""
+    ctx = StubCtx(
+        DatasetSettings(**(settings or {})), case_params("Does remote work raise pay?"), []
+    )
+    ws = Workspace(ctx)  # type: ignore[arg-type]
+    for step in PRELUDE:
+        step(ctx, ws)  # type: ignore[arg-type]
+    return ctx, ws
+
+
+def with_gap(ctx, ws) -> None:
+    mapped(ctx, ws)
+    rows = ws.get("question_map")
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question=rows[0]["question"],
+        requirements=[
+            {
+                "label": "exposure",
+                "kind": "exposure",
+                "columns": ["RemoteWork"],
+                "coverage": "exact",
+            },
+            {"label": "outcome", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"},
+            GAP,
+        ],
+    )
+
+
+def test_a_search_must_fit_whether_the_run_has_data(tmp_path):
+    _, none = empty()
+    assert search_refusal(none, {"reason": "no_dataset"}) is None
+    assert "search with reason no_dataset" in search_refusal(none, {"reason": "coverage_gap"})
+    _, off = empty({"discover": False})
+    assert "turned off" in search_refusal(off, {"reason": "no_dataset"})
+    ctx, ws = prepared(tmp_path)
+    assert "the run has a dataset" in search_refusal(ws, {"reason": "no_dataset"})
+
+
+def test_a_gap_search_names_gaps_of_the_question_map(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    with_gap(ctx, ws)
+    assert gap_labels(ws) == ["team size"]
+    assert "the gaps are: ['team size']" in search_refusal(ws, {"reason": "coverage_gap"})
+    unknown = search_refusal(ws, {"reason": "coverage_gap", "gaps": ["pay"]})
+    assert "not gap requirements" in unknown
+    assert search_refusal(ws, {"reason": "coverage_gap", "gaps": ["team size"]}) is None
+
+
+def test_a_representativeness_search_needs_a_self_selected_or_unknown_sample(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    assert "not recorded" in search_refusal(ws, {"reason": "representativeness"})
+    put(ws, "source_attributes", {"sampling": {"value": "self_selected", "source": "model"}})
+    assert search_refusal(ws, {"reason": "representativeness"}) is None
+
+
+def test_the_searches_of_one_reason_stop_at_the_setting(tmp_path):
+    _, ws = empty({"discover_passes": 1})
+    record = {"id": "S1", "reason": "no_dataset", "gaps": [], "candidates": None}
+    put(ws, "public_data", {**public_data(ws), "searches": [record]})
+    assert "already searched 1 time(s)" in search_refusal(ws, {"reason": "no_dataset"})
+
+
+def test_a_search_that_cannot_start_is_recorded_and_the_run_goes_on(monkeypatch):
+    ctx, ws = empty()
+
+    def broken(*_: Any, **__: Any) -> Candidates:
+        raise DiscoveryError("the model gave no usable search brief")
+
+    monkeypatch.setattr("logos_dataset.tools.public.discover", broken)
+    found = call(ctx, ws, "search_public_data", reason="no_dataset")
+    assert found["recorded"] is True and "could not start" in found["error_of_search"]
+    (record,) = public_data(ws)["searches"]
+    assert record["candidates"] is None and record["error"] == found["error_of_search"]
+
+
+def test_a_provider_that_is_down_stops_the_search_without_a_record(monkeypatch):
+    ctx, ws = empty()
+
+    def down(*_: Any, **__: Any) -> Candidates:
+        raise ProviderUnavailable("the model gateway does not answer")
+
+    monkeypatch.setattr("logos_dataset.tools.public.discover", down)
+    with pytest.raises(ProviderUnavailable):
+        call(ctx, ws, "search_public_data", reason="no_dataset")
+    assert public_data(ws)["searches"] == []
+
+
+def candidate(cid: str, **fields: Any) -> dict[str, Any]:
+    file = CandidateFile(url=f"https://zenodo.org/files/{cid}.csv", filename="s.csv", format="csv")
+    found: dict[str, Any] = {
+        "candidate_id": cid,
+        "source": "zenodo",
+        "repository": "Zenodo",
+        "record_id": cid,
+        "title": f"Survey {cid}",
+        "source_url": f"https://zenodo.org/records/{cid}",
+        "access": "open",
+        "license": "CC-BY-4.0",
+        "file": file,
+        "fit": "strong",
+        "why": "it measures the question",
+    }
+    return Candidate.model_validate({**found, **fields}).model_dump(mode="json")
+
+
+def searched(ws, *found: dict[str, Any]) -> None:
+    brief = {"concepts": [{"name": "work", "synonyms": ["job"]}], "queries": ["work survey"]}
+    candidates = {"schema": "dataset.candidates/v1", "brief": brief, "candidates": list(found)}
+    record = {"id": "S1", "reason": "no_dataset", "gaps": [], "candidates": candidates}
+    put(ws, "public_data", {**public_data(ws), "searches": [record]})
+
+
+@pytest.mark.parametrize(
+    ("fields", "fragment"),
+    [
+        ({"access": "manual", "file": None, "access_note": "an agreement"}, "never downloaded"),
+        ({"file": None}, "no file the Platform can download"),
+        (
+            {
+                "file": {
+                    "url": "https://z/f",
+                    "filename": "f.csv",
+                    "format": "csv",
+                    "size_bytes": 2**40,
+                }
+            },
+            "above the cap",
+        ),
+    ],
+)
+def test_a_candidate_that_is_never_downloaded_is_refused_before_anyone_is_asked(fields, fragment):
+    _, ws = empty()
+    searched(ws, candidate("C1", **fields))
+    with bound_workspace(ws):
+        reason = public_data_guard(IMPORT_PUBLIC_DATA, {"candidate_id": "C1", "reason": "x" * 12})
+    assert fragment in reason
+
+
+def test_an_import_asks_first_only_when_the_licence_is_not_open():
+    from logos_dataset.tools.public import ImportArgs
+
+    _, ws = empty()
+    searched(ws, candidate("C1"), candidate("C2", license="CC-BY-NC-4.0"))
+    with bound_workspace(ws):
+        assert import_hint(ImportArgs(candidate_id="C1", reason="x" * 12)) is None
+        assert import_hint(ImportArgs(candidate_id="C2", reason="x" * 12)).name == "must_ask"
+        unknown = public_data_guard(IMPORT_PUBLIC_DATA, {"candidate_id": "C9"})
+        assert "unknown candidate C9" in unknown
+        assert public_data_guard(SEARCH_PUBLIC_DATA, {"reason": "coverage_gap"})
+
+
+class Imports:
+    """The Platform's import route and download, with one failure planned for the download."""
+
+    def __init__(self, data: bytes, fail_first_download: bool = False) -> None:
+        self.data = data
+        self.imported: list[str] = []
+        self.fail = fail_first_download
+
+    def import_dataset_blocking(self, body: Any) -> Any:
+        from logos_contract import PLATFORM_DATASET
+        from logos_contract.runs import ArtifactRef
+
+        self.imported.append(body.file_url)
+        return ArtifactRef(
+            artifact_id="dv-public",
+            schema=PLATFORM_DATASET,
+            version=1,
+            sha256=hashlib.sha256(self.data).hexdigest(),
+            download_url="http://platform.test/dv-public",
+        )
+
+    def download_blocking(self, _ref: Any) -> bytes:
+        if self.fail:
+            self.fail = False
+            raise PlatformError("the download broke", "DOWNLOAD_FAILED")
+        return self.data
+
+
+def importing(platform: Imports, filename: str = "s.csv") -> tuple[StubCtx, Workspace]:
+    ctx, ws = empty()
+    ctx.import_dataset_blocking = platform.import_dataset_blocking  # type: ignore[attr-defined]
+    ctx.download_blocking = platform.download_blocking  # type: ignore[attr-defined]
+    file = {"url": "https://zenodo.org/files/C1", "filename": filename, "format": "csv"}
+    searched(ws, candidate("C1", file=file), candidate("C2"))
+    return ctx, ws
+
+
+def test_an_excel_candidate_is_read_as_the_csv_the_platform_stores():
+    ctx, ws = importing(Imports(pair.primary_csv()), "survey.xlsx")
+    found = call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)
+    assert found["ok"] is True and found["rows"] == pair.PRIMARY_ROWS
+    assert ws.get("sources")[0]["filename"] == "survey.csv"
+
+
+def test_an_import_that_broke_after_the_platform_attached_it_resumes_without_a_second_import():
+    platform = Imports(pair.primary_csv(), fail_first_download=True)
+    ctx, ws = importing(platform)
+    first = call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)
+    assert "Call import_public_dataset for C1 again" in first["error"]
+    assert ws.get("sources") == []
+    other = call(ctx, ws, "import_public_dataset", candidate_id="C2", reason="x" * 12)
+    assert "already attached C1" in other["error"]
+    again = call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)
+    assert again["ok"] is True and platform.imported == ["https://zenodo.org/files/C1"]
+    state = public_data(ws)
+    assert "pending" not in state
+    assert (state["imported"]["search"], state["imported"]["dataset_version_id"]) == (
+        "S1",
+        "dv-public",
+    )
+    assert ws.get("sources")[0]["origin"] == "public"
+
+
+def test_an_unreadable_import_is_a_refusal_that_says_the_run_cannot_take_another():
+    ctx, ws = importing(Imports(b"\x00\x01 not a table"), "s.dta")
+    found = call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)
+    assert "could not be read" in found["error"] and "cannot_repair" in found["error"]
+    assert ws.get("sources") == []

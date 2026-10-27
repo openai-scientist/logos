@@ -29,25 +29,6 @@ DESCRIBE = (
     ),
     Rule("role: input, target or none.", "describe.field_errors: role value"),
     Rule("Do not change a field listed in locked", "describe.apply_model: skips locked fields"),
-    Rule("open_questions: at most 3 entries.", "describe.new_questions: truncates"),
-    Rule(
-        "Each open question has 2 or 3 options with different ids, and recommended is the id "
-        "of one of them.",
-        "describe.check_open_question: option count, ids, recommended",
-    ),
-    Rule(
-        "effect is one of missing, blank_is_zero, keep, note.",
-        "describe.check_open_question: effect",
-    ),
-    Rule(
-        "Effect missing and effect blank_is_zero need exactly one variable.",
-        "describe.check_open_question: one variable",
-    ),
-    Rule(
-        "Do not ask what the card already answers, or what is listed under Settled with the "
-        "researcher.",
-        "describe.new_questions: settled, content",
-    ),
 )
 
 DESCRIBE_DATASET = (
@@ -78,7 +59,7 @@ PROPOSE = (
     ),
     Rule(
         "Prefer variables with few missing values.",
-        "propose.run: order by matches, concerns, n_complete",
+        "propose.rank_questions: order by matches, concerns, n_complete",
     ),
 )
 

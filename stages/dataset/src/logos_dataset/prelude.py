@@ -1,12 +1,22 @@
-"""The code that runs before the agent: intent and limits, sources, profile and quality, table
-model, anomalies, the data card draft and the first dictionary. Everything here is code over the
-tables; a model sees nothing yet."""
+"""The code that runs before the agent: intent and limits, then the sources. For each source:
+its file read and hashed (or, for a file on the researcher's machine, profiled by their runner),
+the profile and the five quality dimensions, the candidate keys; for the primary also the data
+card draft, the first dictionary, the anomalies code can find and the recipe hash. Everything
+here is code over the tables; a model sees nothing yet.
+
+A run with no dataset reads nothing: its ``sources`` item stays red until the agent imports a
+public dataset, and ``read_sources`` then reads that one exactly as the prelude reads a source the
+run came with."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
 import pandas as pd
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ExtraSource
-from logos_contract.artifacts import AccessRecord, Variable
+from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
@@ -17,26 +27,40 @@ from pydantic import ValidationError
 from logos_dataset import local, tables
 from logos_dataset.card import build_card
 from logos_dataset.case import objective_of, read_case
-from logos_dataset.data.harmonise import normalise_text, same_name_pairs
-from logos_dataset.data.quality import missingness_patterns, profile_quality
-from logos_dataset.data.recipe import frame_hash
-from logos_dataset.data.sources import SourceInfo, file_sha256
-from logos_dataset.data.table_model import key_report
+from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
 from logos_dataset.derived import digest
 from logos_dataset.reading import read_dataset
-from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, put, put_anomalies, sources_of
+from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, put, put_anomalies
 
-NOT_YET = "is not yet supported by this engine version"
 NORMALISATION = "straight quotes, plain spaces, single spacing, no edge whitespace"
 
 
-def _extra_sources(ctx: RunContext) -> list[ExtraSource]:
-    try:
-        return [ExtraSource.model_validate(x) for x in ctx.params.get(EXTRA_SOURCES_PARAM) or []]
-    except ValidationError as exc:
-        raise StepError(
-            "VALIDATION_ERROR", f"inputs.params.{EXTRA_SOURCES_PARAM} is not valid: {exc}"
-        ) from None
+@dataclass(frozen=True)
+class Planned:
+    """A source to read: where it is and what the Platform or the repository says about it."""
+
+    id: str
+    role: Role
+    filename: str
+    licence: str | None
+    location: Location
+    dataset_version_id: str | None = None
+    origin: Origin = "researcher"
+    citation: str | None = None
+    source_url: str | None = None
+    title: str | None = None  # the dataset's name on the data card, when the run names none
+
+
+@dataclass
+class _Read:
+    """One source after reading: the record, the profile and what the card draft needs."""
+
+    info: SourceInfo
+    report: dict[str, Any]
+    variables: list[Variable]
+    raw: pd.DataFrame | None  # None for a file on the researcher's machine
+    split: Split | None = None
+    disclosure: Disclosure | None = None
 
 
 def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
@@ -57,12 +81,21 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
 
 
+def _extra_sources(ctx: RunContext) -> list[ExtraSource]:
+    try:
+        return [ExtraSource.model_validate(x) for x in ctx.params.get(EXTRA_SOURCES_PARAM) or []]
+    except ValidationError as exc:
+        raise StepError(
+            "VALIDATION_ERROR", f"inputs.params.{EXTRA_SOURCES_PARAM} is not valid: {exc}"
+        ) from None
+
+
 def _source_ids(extras: list[ExtraSource]) -> dict[str, str]:
     """A readable id per extra source: its role, numbered when a role repeats."""
-    ids, seen = {}, {}
+    seen: dict[str, int] = {}
     for extra in extras:
         seen[extra.role] = seen.get(extra.role, 0) + 1
-    count: dict[str, int] = {}
+    ids, count = {}, {}
     for extra in extras:
         count[extra.role] = count.get(extra.role, 0) + 1
         n = count[extra.role]
@@ -70,184 +103,229 @@ def _source_ids(extras: list[ExtraSource]) -> dict[str, str]:
     return ids
 
 
-def prelude_sources(ctx: RunContext, ws: Workspace) -> None:
-    """Read each source once, hash its file, record its licence and role, store its table."""
-    if local.is_local(ctx):
-        raise StepError("VALIDATION_ERROR", f"A dataset on a local runner {NOT_YET}")
+def _plan(ctx: RunContext) -> list[tuple[Planned, Path | None]]:
+    """The sources the run came with, the primary first; empty when it came with no dataset."""
+    info = local.dataset_info(ctx)
     files = [i for i in ctx.inputs if i.ref.schema_id == PLATFORM_DATASET]
-    if not files:
-        raise StepError("VALIDATION_ERROR", f"A run with no dataset {NOT_YET}")
     extras = _extra_sources(ctx)
     ids = _source_ids(extras)
     by_artifact = {i.ref.artifact_id: i for i in files}
-    missing = [e.artifact_id for e in extras if e.artifact_id not in by_artifact]
-    if missing:
+    if missing := [e.artifact_id for e in extras if e.artifact_id not in by_artifact]:
         raise StepError(
             "VALIDATION_ERROR", "These extra sources were not sent as inputs: " + ", ".join(missing)
         )
     own = [i for i in files if i.ref.artifact_id not in ids]
-    if not own:
+    version = info.get("dataset_version_id")
+    planned: list[tuple[Planned, Path | None]] = []
+    if local.is_local(ctx):
+        name = info.get("original_filename") or "dataset"
+        primary = Planned(PRIMARY, "primary", name, info.get("license"), "local", version)
+        planned.append((primary, None))
+    elif own:
+        name = info.get("original_filename") or own[0].path.name
+        primary = Planned(PRIMARY, "primary", name, info.get("license"), "platform", version)
+        planned.append((primary, own[0].path))
+    if extras and not planned:
         raise StepError("VALIDATION_ERROR", "The run has extra sources but no primary dataset")
-    info = ctx.params.get("dataset") or {}
-    plan = [(PRIMARY, "primary", own[0], info.get("original_filename"), info.get("license"))]
-    plan += [
-        (ids[e.artifact_id], e.role, by_artifact[e.artifact_id], e.filename, e.licence)
-        for e in extras
-    ]
-    records, reports = [], {}
-    for source_id, role, file, filename, licence in plan:
-        name = filename or file.path.name
-        loaded = read_dataset(file.path, name, ctx.settings.max_unpacked_bytes)
-        if source_id == PRIMARY and info.get("dataset_version_id"):
-            loaded.source = loaded.source.model_copy(
-                update={"dataset_version_id": info["dataset_version_id"]}
-            )
-        tables.write_table(ctx, source_id, loaded.frame, name)
-        records.append(
-            SourceInfo(
-                id=source_id,
-                role=role,
-                filename=name,
-                sha256=file_sha256(file.path),
-                rows=len(loaded.frame),
-                columns=len(loaded.frame.columns),
-                licence=licence,
-                location="platform",
-            ).model_dump(mode="json")
-        )
-        reports[source_id] = loaded.to_report()
-    put(ws, "sources", records, Actor.code)
-    put(ws, "ingest", reports, Actor.code)
+    for e in extras:
+        extra = Planned(ids[e.artifact_id], e.role, e.filename, e.licence, "platform")
+        planned.append((extra, by_artifact[e.artifact_id].path))
+    return planned
 
 
-def prelude_profile(ctx: RunContext, ws: Workspace) -> None:
-    """The five quality dimensions of every column of every source, the data card draft and the
-    first dictionary of the primary table, and the identifier columns of each source."""
-    quality, identifiers = {}, {}
-    for source in sources_of(ws):
-        source_id = source["id"]
-        raw = tables.read_raw(ctx, source_id)
-        loaded = Loaded.from_report(raw, (ws.get("ingest") or {})[source_id])
-        variables = profile(raw, loaded, ctx.settings)
-        quality[source_id] = profile_quality(
-            tables.read_table(ctx, source_id), ctx.settings.min_cell
-        )
-        identifiers[source_id] = [v.name for v in variables if v.kind == "identifier"]
-        if source_id == PRIMARY:
-            _draft_card(ctx, ws, raw, loaded, variables)
-    put(ws, "profile", quality, Actor.code)
-    put(ws, "identifiers", identifiers, Actor.code)
+def prelude_sources(ctx: RunContext, ws: Workspace) -> None:
+    """Read every source the run came with. With none, record that there is none."""
+    planned = _plan(ctx)
+    if not planned:
+        put(ws, "sources", [], Actor.code)
+        return
+    read_sources(ctx, ws, planned)
 
 
-def _draft_card(
-    ctx: RunContext, ws: Workspace, frame: pd.DataFrame, loaded: Loaded, variables: list[Variable]
+def _read_local(ctx: RunContext, planned: Planned) -> _Read:
+    found = local.profile(ctx)
+    info = SourceInfo(
+        id=planned.id,
+        role=planned.role,
+        filename=planned.filename,
+        sha256=found.report.source.sha256,
+        rows=found.n_rows,
+        columns=len(found.variables),
+        licence=planned.licence,
+        location="local",
+        dataset_version_id=planned.dataset_version_id,
+    )
+    report = found.report.model_dump(mode="json")
+    return _Read(info, report, found.variables, None, found.split, found.disclosure)
+
+
+def _read_file(ctx: RunContext, planned: Planned, path: Path) -> _Read:
+    loaded = read_dataset(path, planned.filename, ctx.settings.max_unpacked_bytes)
+    tables.write_table(ctx, planned.id, loaded.frame, planned.filename)
+    raw = tables.read_raw(ctx, planned.id)
+    report = loaded.to_report()
+    variables = profile(raw, Loaded.from_report(raw, report), ctx.settings)
+    public = planned.origin == "public"
+    info = SourceInfo(
+        id=planned.id,
+        role=planned.role,
+        filename=planned.filename,
+        sha256=file_sha256(path),
+        rows=len(raw),
+        columns=len(raw.columns),
+        licence=planned.licence,
+        location="platform",
+        dataset_version_id=planned.dataset_version_id,
+        origin=planned.origin,
+        tentative=public,
+        citation=planned.citation,
+        source_url=planned.source_url,
+    )
+    return _Read(info, report, variables, raw)
+
+
+def read_sources(
+    ctx: RunContext, ws: Workspace, planned: list[tuple[Planned, Path | None]]
 ) -> None:
-    """The legacy data card draft and the dictionary rows code can fill. A model fills the rest."""
-    gaps = [*loaded.gaps, *repeat_gaps(variables)]
-    card = build_card(loaded, variables, ctx.settings, ctx.params, gaps, len(frame))
+    """Read the sources (the primary first) and write every object the prelude writes."""
+    done: dict[str, _Read] = {}
+    for p, path in planned:
+        if p.location == "local":
+            done[p.id] = _read_local(ctx, p)
+        else:
+            assert path is not None  # a Platform source arrives as a file
+            done[p.id] = _read_file(ctx, p, path)
+    put(ws, "sources", [r.info.model_dump(mode="json") for r in done.values()], Actor.code)
+    put(ws, "columns", {sid: [v.name for v in r.variables] for sid, r in done.items()}, Actor.code)
+    identifiers = {
+        sid: [v.name for v in r.variables if v.kind == "identifier"] for sid, r in done.items()
+    }
+    put(ws, "identifiers", identifiers, Actor.code)
+    quality: dict[str, Any] = {}
+    keys: list[dict[str, Any]] = []
+    for sid, r in done.items():
+        answers = _survey(ctx, ws, sid, identifiers[sid], r.variables)
+        quality[sid] = answers[0]["quality"]
+        keys += [
+            {"source_id": sid, "column": column, **report}
+            for column, report in answers[1]["keys"].items()
+        ]
+        if sid == PRIMARY:
+            _primary(ctx, ws, planned[0][0], r, answers[2:])
+    put(ws, "profile", quality, Actor.code)
+    entries = [
+        {"source_id": sid, "rows": r.info.rows, "columns": r.info.columns}
+        for sid, r in done.items()
+    ]
+    put(ws, "table_model", {"tables": entries, "keys": keys, "joins": []}, Actor.code)
+    _harmonisation(ws, done)
+
+
+def _survey(
+    ctx: RunContext,
+    ws: Workspace,
+    source_id: str,
+    identifiers: list[str],
+    variables: list[Variable],
+) -> list[dict[str, Any]]:
+    """Quality and candidate keys of every source; for the primary also its hash, the
+    structured missingness and the text variants. One job when the table is on a runner."""
+    s = ctx.settings
+    calls = [tables.call("quality", min_cell=s.min_cell), tables.call("keys", columns=identifiers)]
+    if source_id == PRIMARY:
+        numeric = [v.name for v in variables if v.type == "numeric"]
+        calls += [
+            tables.call("hash"),
+            tables.call(
+                "missingness",
+                numeric=numeric,
+                high=s.missing_pattern_high,
+                low=s.missing_pattern_low,
+                min_cell=s.min_cell,
+                max_levels=s.max_levels,
+            ),
+            tables.call("text_variants"),
+        ]
+    return tables.ask(ctx, ws, source_id, calls)
+
+
+def _primary(
+    ctx: RunContext, ws: Workspace, planned: Planned, read: _Read, answers: list[dict[str, Any]]
+) -> None:
+    """The data card draft, the first dictionary, the empty recipe and the anomalies."""
+    hashed, missing, variants = answers
+    frame = read.raw if read.raw is not None else pd.DataFrame()
+    loaded = Loaded.from_report(frame, read.report)
+    loaded.source = loaded.source.model_copy(
+        update={
+            k: v
+            for k, v in {
+                "dataset_version_id": planned.dataset_version_id,
+                "license": planned.licence,
+                "citation": planned.citation,
+            }.items()
+            if v
+        }
+    )
+    params = ctx.params
+    if planned.title and not local.dataset_info(ctx).get("name"):
+        params = {**ctx.params, "dataset": {**local.dataset_info(ctx), "name": planned.title}}
+    gaps = [*loaded.gaps, *repeat_gaps(read.variables)]
+    card = build_card(
+        loaded,
+        read.variables,
+        ctx.settings,
+        params,
+        gaps,
+        read.info.rows,
+        split=read.split,
+        disclosure=read.disclosure,
+    )
     card.access.append(
         AccessRecord(actor="code", what="data checks and missingness patterns", rows="all")
     )
     put(ws, "data_card", card, Actor.code)
-    put(ws, "dictionary", [_row(v) for v in variables], Actor.code)
+    put(ws, "dictionary", [_row(v) for v in read.variables], Actor.code)
     put(ws, "plan_requirements", [], Actor.code)
     put(ws, "data_checks", {"checks": [], "runs": {}}, Actor.code)
-    same = frame_hash(tables.read_table(ctx, PRIMARY))
     recipe = {
         "steps": [],
-        "hash": same,
-        "replayed_hash": same,
+        "hash": hashed["hash"],
+        "replayed_hash": hashed["hash"],
         "steps_digest": digest([]),
-        "rows": len(frame),
+        "rows": hashed["rows"],
     }
     put(ws, "cleaning_recipe", recipe, Actor.code)
-
-
-def prelude_table_model(ctx: RunContext, ws: Workspace) -> None:
-    """The tables and the candidate keys of each source; no join is made."""
-    identifiers = ws.get("identifiers") or {}
-    entries, keys = [], []
-    for source in sources_of(ws):
-        frame = tables.read_table(ctx, source["id"])
-        entries.append(
-            {"source_id": source["id"], "rows": len(frame), "columns": len(frame.columns)}
-        )
-        for column in identifiers.get(source["id"], []):
-            keys.append({"source_id": source["id"], "column": column, **key_report(frame, column)})
-    put(ws, "table_model", {"tables": entries, "keys": keys, "joins": []}, Actor.code)
-
-
-def _text_variants(frame: pd.DataFrame) -> list[dict]:
-    """Text columns whose cells change under ``normalise_text``: curly quotes, odd spaces."""
-    found = []
-    for column in frame.columns:
-        series = frame[column]
-        if not (pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series)):
-            continue
-        texts = series.dropna()
-        texts = texts[texts.map(lambda v: isinstance(v, str))]
-        changed = {v for v in texts.unique() if normalise_text(v) != v}
-        if changed:
-            found.append(
-                {
-                    "id": f"text:{column}",
-                    "kind": "text_variants",
-                    "columns": [str(column)],
-                    "counts": {"n_changed": int(texts.isin(changed).sum())},
-                    "source": "code",
-                }
-            )
-    return found
-
-
-def _typed(frame: pd.DataFrame, ws: Workspace) -> pd.DataFrame:
-    """A copy whose numeric columns (by the profile) are numbers, so that a column of numbers is
-    never taken for a grouping column."""
-    typed = frame.copy()
-    for v in (ws.get("data_card") or {}).get("variables", []):
-        if v["type"] == "numeric":
-            typed[v["name"]] = pd.to_numeric(typed[v["name"]], errors="coerce")
-    return typed
-
-
-def prelude_anomalies(ctx: RunContext, ws: Workspace) -> None:
-    """Skip-logic and other structured missingness, and text that differs only in spelling of
-    quotes and spaces, in the primary table. Later checks add their own."""
-    frame = tables.read_table(ctx, PRIMARY)
-    s = ctx.settings
-    patterns = missingness_patterns(
-        _typed(frame, ws), s.missing_pattern_high, s.missing_pattern_low, s.min_cell, s.max_levels
-    )
     found = [
         {
             "id": f"missing:{p['column']}:by:{p['by']}",
             "kind": p["kind"],
             "columns": [p["column"], p["by"]],
-            "counts": {"n_missing": int(frame[p["column"]].isna().sum())},
+            "counts": {"n_missing": missing["n_missing"][p["column"]]},
             "levels": p["levels"],
             "source": "code",
         }
-        for p in patterns
+        for p in missing["patterns"]
     ]
     put(ws, "anomalies", [], Actor.code)
-    put_anomalies(ws, found + _text_variants(frame))
+    put_anomalies(ws, found + variants["variants"])
 
 
-def prelude_harmonisation(ctx: RunContext, ws: Workspace) -> None:
+def _harmonisation(ws: Workspace, done: dict[str, _Read]) -> None:
     """With a validation source: the column names of both tables and those they share. Pairs come
     from the agent, who can pair columns that carry different names."""
-    validation = [s["id"] for s in sources_of(ws) if s["role"] == "validation"]
-    if not validation:
+    validation = [sid for sid, r in done.items() if r.info.role == "validation"]
+    if not validation or PRIMARY not in done:
         return
-    primary = tables.read_table(ctx, PRIMARY)
-    other = tables.read_table(ctx, validation[0])
+    other = [v.name for v in done[validation[0]].variables]
+    theirs = set(other)
     put(
         ws,
         "harmonisation",
         {
             "source_id": validation[0],
-            "same_name": same_name_pairs(primary, other),
-            "validation_columns": [str(c) for c in other.columns],
+            "same_name": [v.name for v in done[PRIMARY].variables if v.name in theirs],
+            "validation_columns": other,
             "pairs": [],
             "absent": [],
             "normalisation": NORMALISATION,
@@ -284,11 +362,4 @@ def _row(v: Variable) -> dict:
     }
 
 
-PRELUDE = [
-    prelude_intent,
-    prelude_sources,
-    prelude_profile,
-    prelude_table_model,
-    prelude_anomalies,
-    prelude_harmonisation,
-]
+PRELUDE = [prelude_intent, prelude_sources]

@@ -4,13 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import pandas as pd
-from logos_engine import RunContext
 from logos_engine.harness import Workspace
+from logos_tables.checks import DataCheck
 
-from logos_dataset import tables
-from logos_dataset.data.checks import DataCheck
-from logos_dataset.workspace import PRIMARY, dictionary_of, put
+from logos_dataset.workspace import dictionary_of, put
 
 
 def refuse(reason: str) -> dict[str, Any]:
@@ -26,10 +23,6 @@ def cut_columns(ws: Workspace) -> set[str]:
     """Columns whose invalid values the recipe sets to missing."""
     steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
     return {s["column"] for s in steps if s["kind"] == "set_invalid_missing"}
-
-
-def primary_frame(ctx: RunContext) -> pd.DataFrame:
-    return tables.read_table(ctx, PRIMARY)
 
 
 def unknown_columns(ws: Workspace, columns: list[str]) -> list[str]:
@@ -53,7 +46,6 @@ __all__ = [
     "check_entry",
     "cut_columns",
     "has_codebook",
-    "primary_frame",
     "put",
     "refuse",
     "small_counts_hidden",

@@ -1117,6 +1117,103 @@
       "title": "SurveyDesign",
       "type": "object"
     },
+    "TableAsk": {
+      "description": "Calls over one table, computed where the table is; one answer per call, in order.",
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/TableCall"
+          },
+          "minItems": 1,
+          "title": "Calls",
+          "type": "array"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "max_unpacked_bytes": {
+          "default": 1500000000,
+          "minimum": 1,
+          "title": "Max Unpacked Bytes",
+          "type": "integer"
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableRecipe"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "filename",
+        "calls"
+      ],
+      "title": "TableAsk",
+      "type": "object"
+    },
+    "TableCall": {
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Args",
+          "type": "object"
+        },
+        "op": {
+          "enum": [
+            "quality",
+            "keys",
+            "hash",
+            "missingness",
+            "text_variants",
+            "checks",
+            "order_candidates",
+            "recipe",
+            "complete",
+            "leakage",
+            "overlap"
+          ],
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "title": "TableCall",
+      "type": "object"
+    },
+    "TableRecipe": {
+      "description": "Cleaning steps applied to the table, in order, before the calls; ``checks`` are the data\nchecks a step cites.",
+      "properties": {
+        "checks": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "steps": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "title": "TableRecipe",
+      "type": "object"
+    },
     "Transform": {
       "additionalProperties": false,
       "description": "A change to variables made before the analysis.",
@@ -1504,7 +1601,8 @@
         "profile",
         "count",
         "agent_trial",
-        "explore"
+        "explore",
+        "table"
       ],
       "title": "Kind",
       "type": "string"
@@ -1582,6 +1680,17 @@
       ],
       "default": null,
       "title": "Spec Sha256"
+    },
+    "table": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TableAsk"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

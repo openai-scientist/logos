@@ -35,8 +35,7 @@ def fitness(
     rules: list[str] = []
 
     gaps = [
-        r for r in question_map
-        if r["kind"] in ("exposure", "outcome") and r["coverage"] == "gap"
+        r for r in question_map if r["kind"] in ("exposure", "outcome") and r["coverage"] == "gap"
     ]
     if gaps:
         rules.append("exposure_or_outcome_gap")

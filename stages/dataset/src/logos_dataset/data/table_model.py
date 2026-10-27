@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 import pandas as pd
+from logos_tables.keys import is_row_sequence
 from pydantic import BaseModel
 
 from logos_dataset.data.sources import SourceInfo
@@ -21,27 +22,6 @@ class JoinVerdict(BaseModel):
     orphans_right: int | None = None
 
 
-def _is_row_sequence(series: pd.Series) -> bool:
-    if series.isna().any() or len(series) == 0:
-        return False
-    numbers = pd.to_numeric(series, errors="coerce")
-    if numbers.isna().any() or not (numbers % 1 == 0).all():
-        return False
-    values = set(numbers.astype("int64"))
-    n = len(series)
-    return values == set(range(1, n + 1)) or values == set(range(n))
-
-
-def key_report(frame: pd.DataFrame, column: str) -> dict[str, Any]:
-    """Whether a column can identify rows: unique values, missing cells, and row numbering."""
-    series = frame[column]
-    return {
-        "unique": bool(series.dropna().is_unique),
-        "missing": int(series.isna().sum()),
-        "row_sequence": _is_row_sequence(series),
-    }
-
-
 def evaluate_join(
     left: pd.DataFrame,
     right: pd.DataFrame,
@@ -55,7 +35,7 @@ def evaluate_join(
             reason="a validation source is never joined; harmonise it instead",
         )
     for frame in (left, right):
-        if key in frame.columns and _is_row_sequence(frame[key]):
+        if key in frame.columns and is_row_sequence(frame[key]):
             return JoinVerdict(
                 allowed=False,
                 reason=f"{key} is row numbering, not an identifier across sources",

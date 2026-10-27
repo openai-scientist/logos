@@ -7,15 +7,18 @@ does not apply to the run passes on its own."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from logos_engine.harness import CheckResult, Workspace
+from logos_tables.checks import compile_dictionary
+from logos_tables.quality import disclosure_violations
+from logos_tables.recipe import RecipeStep
 
-from logos_dataset.data.checks import compile_dictionary
-from logos_dataset.data.quality import disclosure_violations
-from logos_dataset.data.recipe import RecipeStep, recipe_refusal
+from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import decide, digest, split_inputs, verdict
 from logos_dataset.handoff import build_data_card, build_snapshot
+from logos_dataset.tools.public import gap_labels, searches
 from logos_dataset.workspace import (
     COVERAGES,
     EXPLANATORY,
@@ -55,8 +58,14 @@ def _named(text: str, columns: list[str]) -> str | None:
 
 def check_sources(ws: Workspace) -> CheckResult:
     found = sources_of(ws)
+    if not found and not limits_of(ws).discover:
+        return CheckResult(False, "the run has no dataset and public data search is off")
     if not found:
-        return CheckResult(False, "no source was read")
+        return CheckResult(
+            False,
+            "the run has no dataset: search public data (search_public_data, reason no_dataset) "
+            "and import an open candidate (import_public_dataset)",
+        )
     problems: list[str] = []
     if [s["role"] for s in found].count("primary") != 1:
         problems.append("the run needs exactly one primary source")
@@ -203,17 +212,29 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     answered = {s["cites"] for s in steps} | {
         p["anomaly_id"] for p in ws.get("plan_requirements") or []
     }
-    open_validity = [
-        a["id"] for a in anomalies if a["kind"] == "validity" and a["id"] not in answered
-    ]
+    open_validity = [a for a in anomalies if a["kind"] == "validity" and a["id"] not in answered]
+    asked = [a["id"] for a in open_validity if _on_question_variable(a, roles)]
     problems.append(
         _named(
             "a recipe step or a plan requirement must answer these validity anomalies",
-            open_validity,
+            [a["id"] for a in open_validity if a["id"] not in asked],
+        )
+        or ""
+    )
+    problems.append(
+        _named(
+            "a plan requirement must answer these validity anomalies of a question variable "
+            "(write it with write_recipe_step, kind set_invalid_missing, citing the anomaly and "
+            "its check: code refuses the step and records the plan requirement)",
+            asked,
         )
         or ""
     )
     return _red([p for p in problems if p])
+
+
+def _on_question_variable(anomaly: dict[str, Any], roles: dict[str, str]) -> bool:
+    return any(roles.get(c) in ("exposure", "outcome") for c in anomaly.get("columns", []))
 
 
 def check_question_map(ws: Workspace) -> CheckResult:
@@ -379,3 +400,35 @@ def check_harmonisation(ws: Workspace) -> CheckResult:
         None if state.get("normalisation") else "the text normalisation is not recorded",
     ]
     return _red([p for p in problems if p])
+
+
+def check_gap_search(ws: Workspace) -> CheckResult:
+    """Every gap requirement of the question map has a public data search on record."""
+    limits = limits_of(ws)
+    if not limits.discover:
+        return CheckResult(True, "public data search is off", not_applicable=True)
+    gaps = gap_labels(ws)
+    if not gaps:
+        return CheckResult(True, "the question map has no gap", not_applicable=True)
+    done = searches(ws, "coverage_gap")
+    searched = {g for s in done for g in s["gaps"]}
+    if missing := [g for g in gaps if g not in searched]:
+        if len(done) >= limits.discover_passes:
+            return CheckResult(True)  # every search the settings allow was spent
+        return CheckResult(
+            False,
+            _named("no public data search (search_public_data, reason coverage_gap) for", missing)
+            or "",
+        )
+    return CheckResult(True)
+
+
+def waits_for_a_source(check: Callable[[Workspace], CheckResult]) -> Callable[..., CheckResult]:
+    """``check``, red with a plain reason while the run has no source yet."""
+
+    def checked(ws: Workspace) -> CheckResult:
+        if not sources_of(ws):
+            return CheckResult(False, "waits for a source: the run has no dataset yet")
+        return check(ws)
+
+    return checked

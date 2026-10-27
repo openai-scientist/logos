@@ -36,15 +36,16 @@ class DatasetSettings(BaseModel):
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
     max_questions: int = Field(3, ge=1, le=3)
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip
-    # a local runner may take this long to answer a profile or count job; a run ends the step then
+    # a local runner may take this long to answer a job; the job then counts as failed
     local_job_timeout_seconds: int = Field(1800, ge=1)
-    discover: bool = True  # a run with no dataset searches public repositories for one
+    # the run may search public repositories: for a dataset when it has none, for the gaps of its
+    # question map, and for a probability sample beside a self-selected one
+    discover: bool = True
     discover_per_source: int = Field(10, ge=1)  # hits asked of each repository per search
-    discover_max_shown: int = Field(8, ge=1)  # candidates the researcher sees
-    discover_passes: int = Field(2, ge=1)  # searches the researcher may ask for, the first included
-    discover_max_bytes: int = Field(200_000_000, ge=1)  # largest public file offered as open
-    # after the data card, search public repositories for datasets that open another direction
-    suggest: bool = True
+    discover_max_shown: int = Field(8, ge=1)  # candidates kept per search
+    discover_passes: int = Field(2, ge=1)  # searches per reason in one run
+    # largest public file offered as open and imported without an upload
+    discover_max_bytes: int = Field(200_000_000, ge=1)
 
     @model_validator(mode="after")
     def _parts_fit(self) -> Self:

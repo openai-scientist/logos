@@ -54,9 +54,7 @@ def test_question_first_split():
 def test_labels_match_exploration_mask_and_are_deterministic():
     d = decide_split(10_000, 10_000, True, **ARGS)
     labels = split_labels(10_000, SHA, d)
-    spec = Split(
-        seed=int(SHA[:8], 16), exploration_fraction=0.2, n_exploration=0, n_confirmation=0
-    )
+    spec = Split(seed=int(SHA[:8], 16), exploration_fraction=0.2, n_exploration=0, n_confirmation=0)
     assert np.array_equal(labels == EXPLORATION, exploration_mask(10_000, spec))
     assert (labels == CONFIRMATION).any()
     assert abs((labels == RESERVE).mean() - 0.2) < 0.02

@@ -1,6 +1,6 @@
 import pandas as pd
 
-from logos_dataset.data.quality import (
+from logos_tables.quality import (
     disclosure_violations,
     missingness_patterns,
     profile_quality,

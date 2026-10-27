@@ -97,6 +97,8 @@ class ContractItem:
     key: str
     covers: str  # the object field the item checks
     check: Callable[[Workspace], CheckResult]
+    #: Items that must be met (green or not applicable) before this one gets a repair task.
+    requires: tuple[str, ...] = ()
 
 
 class ItemStatus(BaseModel):

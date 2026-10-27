@@ -12,17 +12,12 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_tables.checks import DataCheck
+from logos_tables.recipe import RecipeStep
 from pydantic import BaseModel, Field, ValidationError
 
 from logos_dataset import derived, tables
-from logos_dataset.data.checks import DataCheck
-from logos_dataset.data.recipe import (
-    RecipeStep,
-    apply_recipe,
-    frame_hash,
-    recipe_refusal,
-    refusal_requirement,
-)
+from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
 from logos_dataset.tools.common import (
     check_entry,
     has_codebook,
@@ -33,6 +28,7 @@ from logos_dataset.tools.common import (
 from logos_dataset.workspace import (
     PRIMARY,
     anomalies_of,
+    columns_of,
     limits_of,
     put,
     roles_of,
@@ -62,8 +58,7 @@ class CheckArgs(BaseModel):
 
 def _check_refusal(ctx: RunContext, args: CheckArgs) -> str | None:
     ws = current_workspace()
-    frame = tables.read_table(ctx, PRIMARY)
-    if absent := [c for c in args.columns if c not in frame.columns]:
+    if absent := [c for c in args.columns if c not in columns_of(ws)]:
         return f"these columns are not in the primary table: {', '.join(absent)}"
     if args.source_mark == "codebook" and not has_codebook(ws):
         return "no codebook was read for this dataset; use file or model as the source_mark"
@@ -145,7 +140,9 @@ class StepArgs(BaseModel):
     kind: str = Field(
         description="set_missing_codes (codes), normalise_text, cast (type) or set_invalid_missing "
         "(check_id of a range or levels check on the column). Any other kind selects rows or "
-        "cuts values and is refused."
+        "cuts values and is refused. A step that would change a question variable (exposure or "
+        "outcome) is refused and recorded as a plan requirement: that is how a plan requirement "
+        "is written."
     )
     column: str
     cites: str = Field(description="The id of the anomaly this step answers.")
@@ -156,8 +153,7 @@ class StepArgs(BaseModel):
 
 def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     ws = current_workspace()
-    frame = tables.read_table(ctx, PRIMARY)
-    if args.column not in frame.columns:
+    if args.column not in columns_of(ws):
         return refuse(f"{args.column} is not a column of the primary table")
     known = {a["id"] for a in anomalies_of(ws)}
     if args.cites not in known:
@@ -172,13 +168,12 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
             put(ws, "plan_requirements", [*stored, requirement.model_dump()], Actor.agent)
         return refuse(f"{reason}; recorded as a plan requirement")
     steps = [*derived.recipe_steps(ws), step]
-    checks = {c.id: c for c in derived.all_checks(ws)}
-    try:
-        first = frame_hash(apply_recipe(frame, steps, checks))
-        replayed = frame_hash(apply_recipe(frame, steps, checks))
-    except (ValueError, KeyError, TypeError) as exc:
-        return refuse(f"the step cannot be applied: {exc}")
     dumped = [s.model_dump(mode="json") for s in steps]
+    checks = [c.model_dump(mode="json") for c in derived.all_checks(ws)]
+    hashed = tables.ask_one(ctx, ws, PRIMARY, "recipe", steps=dumped, checks=checks)
+    if "error" in hashed:
+        return refuse(f"the step cannot be applied: {hashed['error']}")
+    first, replayed = hashed["hash"], hashed["replayed_hash"]
     put(
         ws,
         "cleaning_recipe",
@@ -187,7 +182,7 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
             "hash": first,
             "replayed_hash": replayed,
             "steps_digest": derived.digest(dumped),
-            "rows": len(frame),
+            "rows": hashed["rows"],
         },
     )
     derived.refresh_split(ctx, ws)

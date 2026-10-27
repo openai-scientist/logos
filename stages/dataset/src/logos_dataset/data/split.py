@@ -56,8 +56,12 @@ def decide_split(
         kind: SplitKind, fractions: dict[str, float], reason: str, code: SplitCode | None = None
     ) -> SplitDecision:
         return SplitDecision(
-            kind=kind, fractions=fractions, sizes=_sizes(n_complete, fractions),
-            required_n=need, reason=reason, code=code,
+            kind=kind,
+            fractions=fractions,
+            sizes=_sizes(n_complete, fractions),
+            required_n=need,
+            reason=reason,
+            code=code,
         )
 
     if n_complete < min_rows:

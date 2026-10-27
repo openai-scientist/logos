@@ -117,6 +117,9 @@ from .jobs import (
     ProfileResult,
     Recomputed,
     RowResult,
+    TableAsk,
+    TableCall,
+    TableRecipe,
     VariantResult,
 )
 from .pi import (
@@ -350,6 +353,9 @@ __all__ = [
     "NegativeControl",
     "RowResult",
     "Seal",
+    "TableAsk",
+    "TableCall",
+    "TableRecipe",
     "VariantResult",
     "EXPERIMENT_DESIGN_EXP_PLAN",
     "EXPERIMENT_DESIGN_EXPERIMENT_INDEX",

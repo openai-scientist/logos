@@ -341,7 +341,7 @@ def test_a_record_rejects_an_unknown_grade():
 
 
 def test_the_contract_version_is_6_7_0():
-    assert CONTRACT_VERSION == "6.10.0"
+    assert CONTRACT_VERSION == "6.11.0"
 
 
 def test_a_record_defaults_to_round_one():
@@ -390,6 +390,20 @@ def test_a_profile_job_needs_its_ask_and_no_spec():
     assert request.profile.options.min_cell == 5 and request.profile.variables == []
     with pytest.raises(ValidationError):
         JobRequest.model_validate(_NO_EXECUTE_INPUTS | dict(kind="profile"))
+
+
+def test_a_table_job_needs_its_ask_with_at_least_one_call():
+    from logos_contract import TableAsk, TableCall
+
+    ask = TableAsk(filename="t.csv", calls=[TableCall(op="hash")])
+    request = _roundtrip(JobRequest, _NO_EXECUTE_INPUTS | dict(kind="table", table=ask))
+    assert request.table.calls[0].op == "hash" and request.table.recipe is None
+    with pytest.raises(ValidationError):
+        JobRequest.model_validate(_NO_EXECUTE_INPUTS | dict(kind="table"))
+    with pytest.raises(ValidationError):
+        TableAsk(filename="t.csv", calls=[])
+    with pytest.raises(ValidationError):
+        TableCall(op="rows")  # only the operations of the table package
 
 
 def test_a_count_job_needs_a_card_and_a_non_empty_count():

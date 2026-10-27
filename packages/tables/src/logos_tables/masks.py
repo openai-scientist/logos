@@ -34,6 +34,11 @@ class ParseSettings(Protocol):
     text_codes_max: int
 
 
+def as_missing(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` with every empty cell and every token of ``MISSING_TOKENS`` missing."""
+    return frame.mask(frame.isin(["", *MISSING_TOKENS]))
+
+
 def number_text(value: float) -> str:
     """A stored number as text: ``7.0`` is ``7``."""
     return str(int(value)) if float(value).is_integer() else repr(float(value))

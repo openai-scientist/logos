@@ -20,19 +20,14 @@ from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ModelRole
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import UsageMeter, model_client
 from logos_engine.testing import EngineHarness
+from logos_tables.checks import DataCheck, run_check
+from logos_tables.harmonise import normalise_text
+from logos_tables.masks import as_missing
+from logos_tables.quality import disclosure_violations
+from logos_tables.recipe import RecipeStep, apply_recipe, frame_hash
 
-from logos_dataset import tables
-from logos_dataset.data.checks import DataCheck, run_check
 from logos_dataset.data.fitness import fitness
-from logos_dataset.data.harmonise import normalise_text
-from logos_dataset.data.quality import disclosure_violations
-from logos_dataset.data.recipe import (
-    RecipeStep,
-    apply_recipe,
-    frame_hash,
-    recipe_refusal,
-    refusal_requirement,
-)
+from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
 from logos_dataset.data.sources import SourceInfo, read_source
 from logos_dataset.data.split import decide_split, mask_digest, split_labels
 from logos_dataset.data.table_model import evaluate_join
@@ -128,7 +123,7 @@ def _last_version(h: EngineHarness, run_id: str, name: str) -> Any:
 def _frame(path: str) -> pd.DataFrame:
     """The table as the engine reads it: stored as Parquet, empty cells and NA tokens missing."""
     raw = read_source(Path(path), Path(path).name, "x", "primary", None, 10**10)[0]
-    return tables.as_missing(pd.read_parquet(BytesIO(raw.to_parquet())))
+    return as_missing(pd.read_parquet(BytesIO(raw.to_parquet())))
 
 
 def _dump(path: Path, body: Any) -> None:

@@ -20,10 +20,11 @@ from logos_runner.datasets import DatasetList
 from logos_runner.disclosure import disclose
 from logos_runner.execute import agent_trial, dry_run, execute
 from logos_runner.explore import explore
-from logos_runner.firewall import check
+from logos_runner.firewall import TableNames, check
 from logos_runner.profile import Tails, count, profile
 from logos_runner.sandbox import Sandbox
 from logos_runner.settings import Settings
+from logos_runner.table import table
 
 log = logging.getLogger("logos_runner")
 
@@ -110,16 +111,17 @@ class Worker:
             return self._on_synthetic(request, lambda: dry_run(request))
         if request.kind == "agent_trial":
             return self._on_synthetic(request, lambda: agent_trial(request, self.sandbox))
-        if request.kind not in ("execute", "profile", "count", "explore"):
+        if request.kind not in ("execute", "profile", "count", "explore", "table"):
             return _failure("UnsupportedKind in claim")
         if self.datasets is not None:
             return self._compute_local(request)
         self.workdir.mkdir(parents=True, exist_ok=True)
-        filename = (
-            request.profile.filename
-            if request.kind == "profile"
-            else (request.card.source.filename)
-        )
+        if request.kind == "profile":
+            filename = request.profile.filename
+        elif request.kind == "table":
+            filename = request.table.filename
+        else:
+            filename = request.card.source.filename
         path = self.workdir / f"{job_id}-{Path(filename).name}"
         try:
             self._download(job_id, path)
@@ -145,6 +147,7 @@ class Worker:
         """Compute, check and, for a local dataset, apply its disclosure level."""
         phase = "execute"
         tails: Tails = {}
+        names: TableNames | None = None
         try:
             if request.kind == "profile":
                 result, tails = profile(request, path)
@@ -152,10 +155,12 @@ class Worker:
                 result = count(request, path)
             elif request.kind == "explore":
                 result = explore(request, path)
+            elif request.kind == "table":
+                result, names = table(request, path)
             else:
                 result = execute(request, path, self.sandbox)
             phase = "firewall"
-            result = check(result, request)
+            result = check(result, request, names)
             if self.datasets is not None:
                 phase = "disclosure"
                 result = disclose(result, request, tails)

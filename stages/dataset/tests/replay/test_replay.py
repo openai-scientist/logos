@@ -12,9 +12,9 @@ from logos_contract.case import ResearchCase
 from logos_engine.testing.replay import ReplayLLM
 from logos_tables.profiling import profile
 
+from logos_dataset import describe, propose
 from logos_dataset.card import build_card
 from logos_dataset.reading import read_dataset
-from logos_dataset.steps import describe, propose
 from tests.fakes import case_params, host
 
 HERE = Path(__file__).parent

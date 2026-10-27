@@ -20,6 +20,8 @@ from logos_engine.harness import (
     work,
 )
 from logos_engine.harness.journal import HarnessState, Journal
+from logos_engine.harness.spec import to_engine_spec
+from logos_engine.spec import SpecError
 from logos_engine.testing import tool_reply
 
 from .toy_engine import (
@@ -104,6 +106,25 @@ async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
     )
 
 
+async def test_an_item_that_waits_for_an_unmet_item_gets_no_repair_task():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    waits = ContractItem(
+        "farewell", "farewell", lambda ws: CheckResult(False, "no greeting yet"), ("greeting",)
+    )
+    spec = replace(TOY, contract=[*TOY.contract, waits])
+    status = await work(ctx, spec, ws, _pipeline(ctx, ws))
+    assert status["greeting"].state is ItemState.needs_you
+    assert status["farewell"].state is ItemState.red
+    assert ctx.llm_calls == 2  # the give-up task of greeting only
+
+
+def test_an_item_may_not_require_an_unknown_item():
+    waits = ContractItem("farewell", "farewell", lambda ws: CheckResult(True), ("nothing",))
+    with pytest.raises(SpecError, match="requires unknown items: nothing"):
+        to_engine_spec(replace(TOY, contract=[*TOY.contract, waits]))
+
+
 async def test_a_repair_task_shows_the_object_the_contract_and_the_builtin_tools(toy_ctx):
     ws = Workspace(toy_ctx)
     ws.put("greeting", {"text": "Hi"}, Actor.code)
@@ -129,6 +150,26 @@ async def test_prelude_alone_can_satisfy_the_contract(toy_ctx):
     ws = Workspace(toy_ctx)
     status = await work(toy_ctx, TOY_SPEC_PRELUDE_ONLY, ws, _pipeline(toy_ctx, ws))
     assert all(s.state is ItemState.green for s in status.values()) and toy_ctx.llm_calls == 0
+
+
+async def test_the_prelude_runs_off_the_event_loop_so_it_may_wait_on_the_platform(toy_ctx):
+    """A prelude step may block on a Platform call (a runner job, an upload) that the event loop
+    serves; run on the loop, that wait would never end."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+
+    def waits_on_the_loop(ctx, ws):
+        async def platform_call():
+            return "answered"
+
+        found = asyncio.run_coroutine_threadsafe(platform_call(), loop).result(timeout=5)
+        ws.put("greeting", found, Actor.code)
+
+    spec = replace(TOY_SPEC_PRELUDE_ONLY, prelude=[waits_on_the_loop])
+    ws = Workspace(toy_ctx)
+    await asyncio.wait_for(work(toy_ctx, spec, ws, _pipeline(toy_ctx, ws)), timeout=10)
+    assert ws.get("greeting") == "answered"
 
 
 async def test_a_queued_pinned_action_returns_its_outcome_to_the_agent():

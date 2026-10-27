@@ -6,12 +6,17 @@ question is computed, on the common stage harness. Read this file to know the wh
                   question map -> outcome -> split -> fitness -> snapshot and data card
 
 Code runs the prelude (``prelude.py``): it reads each source once, profiles every column and
-finds the anomalies it can find without a model. An agent then repairs one contract item at a time
-with the tools of ``tools/``; every item is a check on the workspace (``items.py``), and the run
-ends when none is red or the budget is spent. What is still open is published as a gap.
-``handoff.py`` builds the published files: the data card (primary: the runner and the later
-stages read it), its Markdown, the dataset snapshot, and, when the run explores the dataset and a
-question is chosen, the brief with its Markdown.
+finds the anomalies it can find without a model. A table stays where it is: every computation over
+it runs in the engine for a file on the Platform, or as a job on the researcher's runner for a
+file on their machine (``tables.ask``). A run with no dataset starts with only the case: the agent
+searches public repositories and imports an open dataset, which is then read like any source.
+
+An agent repairs one contract item at a time with the tools of ``tools/``; every item is a check
+on the workspace (``items.py``), and the run ends when none is red or the budget is spent. What
+is still open is published as a gap. ``handoff.py`` builds the published files: the data card
+(primary: the runner and the later stages read it), its Markdown, the dataset snapshot, and, when
+the run explores the dataset and a question is chosen, the brief with its Markdown; and, when the
+run searched public data, the candidates or the data suggestions.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
+from logos_dataset.tools.public import SHOWN
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -66,8 +72,10 @@ min_cell minus 1 is never shown.
   plan requirement, not a cleaning step.
 - Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly. It never cuts
   or selects rows and never sets a value of a question variable (exposure or outcome) to missing:
-  such a step is refused and kept as a requirement for the analysis plan. Every validity anomaly
-  has a recipe step or a plan requirement. Cleaning never looks at the outcome.
+  such a step is refused and kept as a requirement for the analysis plan. To write a plan
+  requirement, write that step anyway (set_invalid_missing citing the anomaly and its check): code
+  refuses it and records the requirement. Every validity anomaly has a recipe step or a plan
+  requirement. Cleaning never looks at the outcome.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
   has no column. The map has at least one exposure and one outcome requirement.
@@ -88,21 +96,37 @@ min_cell minus 1 is never shown.
   reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit goes to the
   researcher.
 
+- Public data: search_public_data searches repositories for a reason the contract names. With no
+  dataset (reason no_dataset), search, then import the open candidate that best serves the
+  question with import_public_dataset; only an open-access candidate with a file under the size
+  cap can be imported, and one without an open licence needs the researcher. With a dataset,
+  every gap requirement of the question map gets one search with reason coverage_gap (several
+  gaps may share a search); a self-selected or unknown sample may get one with reason
+  representativeness. Found datasets are suggestions: they change nothing in the run.
+
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
 so with cannot_repair. Finish when the item you were given is met."""
 
+#: Every item but ``sources`` reads the tables: it waits for a source.
+_ON_SOURCES = [
+    ("table_model", "table_model", items.check_table_model),
+    ("profile_quality", "profile", items.check_profile_quality),
+    ("dictionary", "dictionary", items.check_dictionary),
+    ("cleaning_recipe", "cleaning_recipe", items.check_cleaning_recipe),
+    ("question_map", "question_map", items.check_question_map),
+    ("split", "split", items.check_split),
+    ("data_checks", "data_checks", items.check_data_checks),
+    ("fitness", "fitness", items.check_fitness),
+    ("disclosure", "data_card", items.check_disclosure),
+    ("harmonisation", "harmonisation", items.check_harmonisation),
+    ("gap_search", "public_data", items.check_gap_search),
+]
 CONTRACT = [
     ContractItem("sources", "sources", items.check_sources),
-    ContractItem("table_model", "table_model", items.check_table_model),
-    ContractItem("profile_quality", "profile", items.check_profile_quality),
-    ContractItem("dictionary", "dictionary", items.check_dictionary),
-    ContractItem("cleaning_recipe", "cleaning_recipe", items.check_cleaning_recipe),
-    ContractItem("question_map", "question_map", items.check_question_map),
-    ContractItem("split", "split", items.check_split),
-    ContractItem("data_checks", "data_checks", items.check_data_checks),
-    ContractItem("fitness", "fitness", items.check_fitness),
-    ContractItem("disclosure", "data_card", items.check_disclosure),
-    ContractItem("harmonisation", "harmonisation", items.check_harmonisation),
+    *(
+        ContractItem(key, covers, items.waits_for_a_source(check), ("sources",))
+        for key, covers, check in _ON_SOURCES
+    ),
 ]
 
 
@@ -139,6 +163,7 @@ def build_spec() -> EngineSpec:
             (names.SNAPSHOT_FILE, names.SNAPSHOT, handoff.build_snapshot),
             (names.BRIEF_FILE, names.BRIEF, handoff.build_brief),
             (names.BRIEF_MARKDOWN_FILE, names.BRIEF_MARKDOWN, handoff.build_brief_markdown),
+            *SHOWN,
         ],
     )
     return to_engine_spec(harness)

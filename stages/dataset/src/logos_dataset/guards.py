@@ -8,6 +8,12 @@ from typing import Any
 from logos_contract.actions import ActionType
 from logos_engine.harness import current_workspace
 
+from logos_dataset.tools.public import (
+    IMPORT_PUBLIC_DATA,
+    SEARCH_PUBLIC_DATA,
+    import_refusal,
+    search_refusal,
+)
 from logos_dataset.tools.question import DEFINE_OUTCOME, outcome_refusal
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA, join_refusal
 
@@ -27,4 +33,14 @@ def outcome_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     return outcome_refusal(current_workspace(), args)
 
 
-GUARDS = [join_guard, outcome_guard]
+def public_data_guard(action: ActionType, args: dict[str, Any]) -> str | None:
+    """A search the run may not make, or a candidate that is never downloaded (not open access,
+    no file, above the size cap): refused before a closed licence asks the researcher."""
+    if action.name == SEARCH_PUBLIC_DATA.name:
+        return search_refusal(current_workspace(), args)
+    if action.name == IMPORT_PUBLIC_DATA.name:
+        return import_refusal(current_workspace(), args)[0]
+    return None
+
+
+GUARDS = [join_guard, outcome_guard, public_data_guard]

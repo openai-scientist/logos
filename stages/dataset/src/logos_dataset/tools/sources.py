@@ -1,7 +1,8 @@
 """Tools over more than one source: record a join, and harmonise a validation source.
 
 A validation source is never joined; its columns are paired with the primary's and the overlap of
-their levels is computed by code."""
+their levels is computed by code, where the primary table is: the validation's levels travel to
+the primary, never the other way."""
 
 from __future__ import annotations
 
@@ -11,14 +12,14 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_tables.harmonise import is_numeric, level_set, validation_levels
 from pydantic import BaseModel, Field
 
 from logos_dataset import tables
-from logos_dataset.data.harmonise import pair_overlap, validation_levels
 from logos_dataset.data.sources import SourceInfo
 from logos_dataset.data.table_model import evaluate_join
 from logos_dataset.tools.common import refuse
-from logos_dataset.workspace import PRIMARY, limits_of, put, source_ids, sources_of
+from logos_dataset.workspace import PRIMARY, columns_of, limits_of, put, source_ids, sources_of
 
 JOIN_PUBLIC_DATA = "dataset.join_public_data"
 HARMONISE_PAIR = ActionType(name="dataset.harmonise_pair", group=ActionGroup.content_judgment)
@@ -38,6 +39,11 @@ def join_refusal(ctx: RunContext, ws: Any, args: dict[str, Any]) -> tuple[str | 
     if args["left"] == args["right"]:
         return "a join needs two different sources", {}
     info = {s["id"]: SourceInfo.model_validate(s) for s in sources_of(ws)}
+    if any(info[side].location == "local" for side in (args["left"], args["right"])):
+        return (
+            "a join with a dataset on the researcher's machine is not supported: its key values "
+            "would have to leave that machine"
+        ), {}
     verdict = evaluate_join(
         tables.read_table(ctx, args["left"]),
         tables.read_table(ctx, args["right"]),
@@ -79,9 +85,7 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
     state = ws.get("harmonisation")
     if state is None:
         return refuse("this run has no validation source")
-    primary = tables.read_table(ctx, PRIMARY)
-    validation = tables.read_table(ctx, state["source_id"])
-    if args.primary_column not in primary.columns:
+    if args.primary_column not in columns_of(ws):
         return refuse(f"{args.primary_column} is not a column of the primary table")
     pairs = [p for p in state["pairs"] if p["primary_column"] != args.primary_column]
     absent = [a for a in state["absent"] if a["column"] != args.primary_column]
@@ -91,11 +95,20 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
         absent.append({"column": args.primary_column, "reason": args.note.strip()})
         put(ws, "harmonisation", {**state, "pairs": pairs, "absent": absent}, Actor.agent)
         return {"ok": True, "recorded": "absence"}
-    if args.validation_column not in validation.columns:
+    if args.validation_column not in state["validation_columns"]:
         return refuse(f"{args.validation_column} is not a column of {state['source_id']}")
-    overlap = pair_overlap(
-        primary[args.primary_column], validation[args.validation_column], args.value_map
-    )
+    # The validation source is a Platform file: its levels are read here and sent to the primary.
+    theirs = tables.read_table(ctx, state["source_id"])[args.validation_column]
+    overlap = tables.ask_one(
+        ctx,
+        ws,
+        PRIMARY,
+        "overlap",
+        column=args.primary_column,
+        levels=sorted(level_set(theirs)),
+        numeric=is_numeric(theirs),
+        value_map=args.value_map,
+    )["overlap"]
     pairs.append(
         {
             "primary_column": args.primary_column,
@@ -108,9 +121,7 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
     result: dict[str, Any] = {"ok": True, "overlap": overlap}
     limits = limits_of(ws)
     if overlap < limits.harmonise_min_overlap:
-        result["validation_levels"] = validation_levels(
-            validation[args.validation_column], limits.min_cell, limits.max_levels
-        )
+        result["validation_levels"] = validation_levels(theirs, limits.min_cell, limits.max_levels)
         result["hint"] = (
             "the overlap is below harmonise_min_overlap; map the primary's levels to these "
             "validation labels with value_map, or record that there is no counterpart"

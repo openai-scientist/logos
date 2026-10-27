@@ -2,27 +2,21 @@
 
 Code rejects only broken provenance or shape (unknown name, bad id or text). Anything else about
 the content becomes a ``concerns`` list on the question. Code counts the complete cases; a model
-never writes a number. Only a run that explores the dataset proposes questions; any other intent
-brings its own problem.
+never writes a number.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from io import BytesIO
 from typing import Any
 
-import pandas as pd
-from logos_contract.artifacts import AccessRecord, DataCard, Question
-from logos_contract.case import IntentKind, ResearchCase
-from logos_engine import Finish, RunContext, StepError, StepResult, run_call_blocking
-from logos_tables.counting import complete_cases as complete_cases_of
+from logos_contract.artifacts import DataCard, Question
+from logos_contract.case import ResearchCase
+from logos_engine import Finish, RunContext, StepError, run_call_blocking
 from logos_tables.profiling import is_merged
-from logos_tables.reading import Loaded
 from pydantic import BaseModel, Field
 
-from logos_dataset import local
 from logos_dataset.ask import (
     REPAIRS,
     SUBMIT,
@@ -33,21 +27,11 @@ from logos_dataset.ask import (
     repair_problems,
     strings,
 )
-from logos_dataset.case import objective_of, read_case
-from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.prompts import load, render, with_lead_feedback
-from logos_dataset.steps.describe import CARD
-from logos_dataset.steps.ingest import INGEST, TABLE
+from logos_dataset.case import objective_of
+from logos_dataset.prompts import load, render
 
-STEP = "propose"
-QUESTIONS = "questions.json"
-FEEDBACK = "feedback.json"  # written by the gate after this step; read by the rerun
-CHOICE = "choice.json"  # written by the gate: the chosen question and the typed text
 MIN_TEXT = 12
 _LEVELS_SHOWN = 12
-ACCESS = AccessRecord(
-    actor="code", what="complete-case counts of proposed questions", rows="all"
-).model_dump(mode="json")
 
 
 def _json(value: Any) -> str:
@@ -288,16 +272,6 @@ def ask_questions(
 # -- code: counts and order --------------------------------------------------------------
 
 
-def complete_cases(ctx: RunContext, card: DataCard, questions: list[Question]) -> list[int]:
-    """Rows valid on every variable of each question, over all rows."""
-    groups = [q.variables for q in questions]
-    if local.is_local(ctx):
-        return local.counts(ctx, card, groups)
-    frame = pd.read_parquet(BytesIO(ctx.read_bytes("ingest", TABLE)))
-    loaded = Loaded.from_report(frame, ctx.read_json("ingest", INGEST))
-    return complete_cases_of(frame, loaded, card, ctx.settings, groups)
-
-
 def rank_questions(
     card: DataCard, accepted: list[dict[str, Any]], counts: list[int], objective: str | None
 ) -> list[dict[str, Any]]:
@@ -328,34 +302,3 @@ def rank_questions(
         )
         final.append(Question.model_validate(body).model_dump(mode="json"))
     return final
-
-
-def run(ctx: RunContext) -> StepResult:
-    case = read_case(ctx)
-    if case.intent.kind != IntentKind.explore_dataset:
-        return StepResult()
-    card = DataCard.model_validate(ctx.read_json("describe", CARD))
-    objective = objective_of(case)
-    notes = ""
-    if ctx.exists(STEP, FEEDBACK):
-        doc = ctx.read_json(STEP, FEEDBACK)
-        notes = str(doc.get("text") or "") if doc.get("attempt") == ctx.attempt - 1 else ""
-    accepted, log = ask_questions(ctx, card, case, with_lead_feedback(notes, ctx))
-    if not accepted:
-        raise StepError(
-            "VALIDATION_ERROR", "No research question could be written in variables of this dataset"
-        )
-    questions = [Question.model_validate(q) for q in accepted]
-    final = rank_questions(card, accepted, complete_cases(ctx, card, questions), objective)
-    return StepResult(
-        outputs={
-            QUESTIONS: to_jsonable(
-                {
-                    "objective": objective,
-                    "questions": final,
-                    "access": [ACCESS],
-                    "log": log,
-                }
-            )
-        }
-    )

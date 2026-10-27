@@ -1,10 +1,10 @@
 """Typed reads of the workspace objects of a run, and the one way to write them.
 
-The objects: ``intent``, ``limits``, ``sources``, ``ingest``, ``profile``, ``table_model``,
-``anomalies``, ``data_card``, ``dictionary``, ``source_attributes``, ``data_checks``,
-``cleaning_recipe``, ``plan_requirements``, ``questions``, ``question_map``, ``outcome``,
-``leakage``, ``split``, ``harmonisation`` and ``fitness``. Every value is JSON-able aggregates;
-no row of a table is ever in one."""
+The objects: ``intent``, ``limits``, ``sources``, ``columns``, ``identifiers``, ``profile``,
+``table_model``, ``anomalies``, ``data_card``, ``dictionary``, ``source_attributes``,
+``data_checks``, ``cleaning_recipe``, ``plan_requirements``, ``questions``, ``question_map``,
+``outcome``, ``leakage``, ``split``, ``harmonisation``, ``fitness`` and ``public_data``. Every
+value is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
 
@@ -44,6 +44,11 @@ LIMIT_FIELDS = (
     "harmonise_min_overlap",
     "order_violation_max",
     "ordinal_max_levels",
+    "discover",
+    "discover_passes",
+    "discover_per_source",
+    "discover_max_shown",
+    "discover_max_bytes",
 )
 
 
@@ -63,6 +68,11 @@ def sources_of(ws: Workspace) -> list[dict[str, Any]]:
 
 def source_ids(ws: Workspace, role: str | None = None) -> list[str]:
     return [s["id"] for s in sources_of(ws) if role is None or s["role"] == role]
+
+
+def columns_of(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
+    """The column names of a source, in file order."""
+    return list((ws.get("columns") or {}).get(source_id, []))
 
 
 def dictionary_of(ws: Workspace) -> list[dict[str, Any]]:

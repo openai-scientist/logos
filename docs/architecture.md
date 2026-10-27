@@ -325,27 +325,45 @@ every knob with its default. The tables below give the shape; the code gives the
 
 ### dataset
 
-Reads the researcher's uploaded table and publishes an SPSS-style data card. Only a run with the
-intent `explore_dataset` also proposes questions and publishes a research brief that records the
-chosen one; every other intent publishes the card alone. Code computes every number; a model sees the data card
-only, never a data row, and no row is copied into a published artifact.
+Turns the researcher's sources into a data card and a dataset snapshot whose fitness for the
+question is computed. It runs on the stage harness (`logos_engine.harness`): code runs a prelude,
+then an agent repairs one red contract item at a time with the stage's tools, and the run ends when
+no item is red or the budget is spent; what is still open is published as a gap. Code computes
+every number; a model sees column names, labels and aggregates, never a data row, and no row is
+copied into a published artifact.
 
-| Step | Does |
-|---|---|
-| `ingest` | reads CSV, TSV, XLSX, SAV, ZSAV, DTA, Parquet or a zip (with a codebook); writes `table.parquet` |
-| `profile` | profiles every column; builds the card and the exploration split |
-| `describe` | the model fills labels, concepts, ordinal order and roles; researcher edits win |
-| `propose` | `explore_dataset` only: candidate questions (id, text, variables, rationale), concerns and complete-case counts, ordered by code |
-| `brief` | republishes the card (primary); when exploring, also the brief (`dataset.brief/v2`) with the chosen question, which names the SHA-256 of the card |
-| `suggest` | last step, after `brief`, so an optional search never stops `propose` or `brief`. A run with a data card: one `discover()` search (`purpose="new_direction"`) for public datasets that measure determinants or outcomes of the problem that the card does not; the run's own dataset is left out (`logos_discovery.own`); writes `data_suggestions.json` (`dataset.data_suggestions/v1`) and `.md`; a failed search or a stage token cap reached during it leaves a gap, a transient provider outage or an exhausted budget pauses the run; setting `suggest`. **Egress:** a model writes the repository queries from the case problem and the card's title, unit of observation and variable names and labels (metadata, never a value); the queries leave the machine |
+- **Prelude** (`prelude.py`): reads every source once, profiles every column, and writes the first
+  data card, dictionary, table model, quality profile, anomalies (structured missingness, text
+  variants) and the empty cleaning recipe with the table's hash. A run with no dataset starts with
+  no source.
+- **Contract** (`items.py`, 12 items): `sources`, then, once a source exists, `table_model`,
+  `profile_quality`, `dictionary`, `cleaning_recipe`, `question_map`, `split`, `data_checks`,
+  `fitness`, `disclosure`, `harmonisation` (a validation source only) and `gap_search` (a
+  question requirement that no column covers).
+- **Tools** (`tools/`): `describe_columns`, `set_dictionary_row`, `confirm_key_meaning`,
+  `propose_check`, `record_no_rule`, `write_recipe_step`, `map_question`, `define_outcome`,
+  `propose_questions` (explore runs), `propose_join`, `harmonise_pair`, `set_source_attributes`,
+  `accept_fitness`, `search_public_data` and `import_public_dataset`. Guards (`guards.py`) refuse
+  what code can decide before anyone is asked.
+- **Where the table lives** (`tables.py`): every computation over a table is a call of
+  `logos_tables.ops`. For a Platform file the engine answers it; for a local file a `table` job
+  sends the calls to the researcher's runner, which answers them with the same code. A join with a
+  local source is refused: its key values would have to leave the machine.
+- **Public data** (`tools/public.py`): `search_public_data` runs one `discover()` search for a
+  reason: `no_dataset` (the run came without data), `coverage_gap` (gap requirements of the
+  question map) or `representativeness` (a self-selected or unknown sample); at most
+  `discover_passes` searches per reason. A `no_dataset` search publishes `candidates.json` and
+  `.md` at once; the others publish `data_suggestions.json` and `.md`, and never change the card.
+  `import_public_dataset` imports only an open-access candidate with a file under
+  `discover_max_bytes`, through the Platform import route; a licence that is not open asks the
+  researcher first. The imported source is marked `origin: public`, `tentative`, and is read like
+  any source. A run that ends with no dataset fails with `NO_DATASET_CHOSEN`. **Egress:** a model
+  writes the repository queries from the case problem, the requirement labels and the card's
+  title (metadata, never a value); the queries leave the machine.
+- **Hand-off** (`handoff.py`): `data_card.json` (primary) and `.md`, `dataset_snapshot.json`,
+  and, when an explore run chose a question, `brief.json` and `.md`.
 
-A dataset version with `storage: local` stays on the researcher's machine. `ingest` then sends a
-`profile` job to the project's local runner (`logos_dataset/local.py`) in place of reading a file,
-`describe` reads the table through the runner, and `propose` sends `count` jobs for the
-complete-case counts. The stage gets aggregates back and never a row. See
-[Local runner](#local-runner).
-
-Gates (`light`): `data_card_review`, and `question_choice` only when exploring. Disclosure rules live in `card.py` and
+Disclosure rules live in `card.py` and
 `DatasetSettings`: values are listed only up to `max_levels`, levels under `min_cell` are merged,
 near-unique text is `free_text`, and every attribute records its source.
 
@@ -525,7 +543,11 @@ A runner can also run on the researcher's machine, next to a file that never lea
   `logos-runner run` (the default) claims and computes jobs.
 - **Job kinds** (`JobKind`): `execute`, `dry_run`, `profile` (reads the file and returns the
   card's facts), `count` (complete-case counts of variable sets), `explore` (the screen below) and
-  `agent_trial` (sealed-code trials on the synthetic copy; no dataset file).
+  `agent_trial` (sealed-code trials on the synthetic copy; no dataset file), and `table`
+  (the dataset stage's calls of `logos_tables.ops` over a local file; the firewall lets through
+  only column names, level labels that at least `min_cell` rows hold, digests, the operations'
+  own words and the request's strings). Table answers never show the earliest or latest
+  year; at `strict` their counts are rounded to 10 and their shares to two decimals.
 - **Claim routing.** A local runner claims only the jobs of its own dataset versions; the cloud
   worker claims only those of Platform-stored files. A result is taken only from the runner the job
   belongs to; any other caller gets 404.
