@@ -1200,7 +1200,8 @@ class _Agent[T: BaseModel]:
             try:
                 try:
                     if self.text_answer:
-                        assert self.finish.from_text is not None
+                        if self.finish.from_text is None:
+                            raise RuntimeError("a text-answer agent needs finish.from_text")
                         args = self.finish.from_text(str(call.arguments))
                     else:
                         args = _parse(call.arguments)
