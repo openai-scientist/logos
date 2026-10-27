@@ -1,0 +1,51 @@
+"""Leakage suspects: columns that predict the outcome almost perfectly."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+_MAX_LEVELS = 50
+FLAG = "near-perfect prediction: leakage suspect"
+
+
+def _cramers_v(a: pd.Series, b: pd.Series) -> float | None:
+    both = pd.concat([a, b], axis=1).dropna()
+    if both.empty:
+        return None
+    table = pd.crosstab(both.iloc[:, 0], both.iloc[:, 1]).to_numpy(dtype=float)
+    if min(table.shape) < 2:
+        return None
+    expected = table.sum(axis=1, keepdims=True) * table.sum(axis=0, keepdims=True) / table.sum()
+    chi2 = float(((table - expected) ** 2 / expected).sum())
+    return float(np.sqrt(chi2 / (table.sum() * (min(table.shape) - 1))))
+
+
+def _association(frame: pd.DataFrame, outcome: str, column: str) -> float | None:
+    a, b = frame[outcome], frame[column]
+    if pd.api.types.is_numeric_dtype(a) and pd.api.types.is_numeric_dtype(b):
+        value = a.corr(b, method="spearman")
+        return None if pd.isna(value) else abs(float(value))
+    if a.nunique() > _MAX_LEVELS or b.nunique() > _MAX_LEVELS:
+        return None
+    return _cramers_v(a, b)
+
+
+def leakage_flags(
+    frame: pd.DataFrame, outcome: str, columns: Sequence[str], threshold: float
+) -> list[dict[str, Any]]:
+    """Flag each column whose association with the outcome reaches ``threshold``.
+
+    The association itself is never returned.
+    """
+    flags = []
+    for column in columns:
+        if column == outcome:
+            continue
+        value = _association(frame, outcome, column)
+        if value is not None and value >= threshold:
+            flags.append({"column": column, "flag": FLAG})
+    return flags
