@@ -1,0 +1,41 @@
+{
+  "activity_types": [
+    "hypothesis.screen.scored"
+  ],
+  "auto_revision": false,
+  "contract_version": "4.0.0",
+  "engine_key": "hypothesis",
+  "engine_version": "example",
+  "feedback_schemas": [],
+  "input_schemas": [],
+  "integrations": [],
+  "optional_integrations": [],
+  "output_schemas": [
+    {
+      "primary": true,
+      "schema": "hypothesis.hypotheses/v1"
+    }
+  ],
+  "profiles": [
+    {
+      "domain": null,
+      "research_type": null
+    }
+  ],
+  "providers": [
+    "openai_compatible"
+  ],
+  "reuses_prior_run": false,
+  "revises": false,
+  "settings_schema": {},
+  "stage_keys": [
+    "hypothesis"
+  ],
+  "steps": [
+    {
+      "label": "Work",
+      "order": 1,
+      "step_key": "work"
+    }
+  ]
+}

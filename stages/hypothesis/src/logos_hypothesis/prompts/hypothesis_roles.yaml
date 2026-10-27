@@ -1,8 +1,9 @@
 # Perspective roles used by stage 8 (multi-perspective generation and optional debate).
 # Each role writes its own candidate hypotheses; the final set is synthesised from all roles.
 # Variables available to every role prompt: topic, constraints, feedback (a reviewer's note when
-# the hypotheses were sent back, otherwise empty), synthesis_json, valid_refs, valid_gaps, and
-# dataset_block / dataset_schema (empty without a dataset).
+# the hypotheses were sent back, otherwise empty), synthesis_json, valid_refs, valid_gaps,
+# case_block (the research case; empty for an empty case), and dataset_block / dataset_schema
+# (empty without a dataset).
 # Blocks `hypothesis_quality`, `hypothesis_schema` and `json_rules` come from stages.yaml.
 version: 1
 
@@ -24,7 +25,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -44,7 +45,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -65,7 +66,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -93,7 +94,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -116,7 +117,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -140,7 +141,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -173,7 +174,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -196,7 +197,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -221,7 +222,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -245,7 +246,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -266,7 +267,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}
@@ -287,7 +288,7 @@ roles:
         Topic: {{topic}}
         Research constraints: {{constraints}}
         {{feedback}}
-        {{dataset_block}}Allowed evidence references: {{valid_refs}}
+        {{case_block}}{{dataset_block}}Allowed evidence references: {{valid_refs}}
         Allowed gap ids: {{valid_gaps}}
         {{> hypothesis_quality}}
         {{> hypothesis_schema}}

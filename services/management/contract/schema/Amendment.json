@@ -1,0 +1,39 @@
+{
+  "$id": "urn:research-contract:4.0.0:Amendment",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A change the researcher made to a settled case, disclosed like a deviation from a\npre-registration. Stages started before ``version`` ran on the earlier case.",
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+    },
+    "fields": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Fields",
+      "type": "array"
+    },
+    "reason": {
+      "maxLength": 2000,
+      "minLength": 12,
+      "title": "Reason",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 2,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "fields",
+    "reason",
+    "at"
+  ],
+  "title": "Amendment",
+  "type": "object"
+}

@@ -17,7 +17,7 @@ from logos_contract import (
 from logos_engine.testing.harness import keys
 
 from logos_experiment_design.engine import ENGINE_KEY, build_spec
-from tests.integration.engine.conftest import MAJOR, create, workspace
+from tests.integration.engine.conftest import MAJOR, agent_reads, create, workspace
 
 pytestmark = pytest.mark.slow
 
@@ -167,7 +167,7 @@ async def test_comment_at_the_plan_gate_revises_and_reopens_it(make):
 
 
 async def test_a_change_request_the_runner_declines_keeps_the_reviewed_plan(make):
-    """Audit of live6: a declined change request rewound the workspace, published the S3 draft."""
+    """A declined change request once rewound the workspace and published the stage-3 draft."""
     h = await make(max_refinements=0)  # verify->critique allows exactly one researcher change
     run_id = await create(h, "light")
     first = await _next_gate(h, run_id)
@@ -293,12 +293,7 @@ async def test_the_critics_read_the_resource_register(make):
     h = await make()
     run_id = await create(h, "auto")
     await _published(h, run_id)
-    read = {
-        d["name"]
-        for e in _events(workspace(h, run_id), "tool.result")
-        if e["task"].split(":")[0] in {"methodologist", "skeptic"} and e["tool"] == "read"
-        for d in ([e["result"]] if "name" in e["result"] else e["result"].get("documents", []))
-    }
+    read = agent_reads(h, run_id, {"methodologist", "skeptic"})
     assert "resources" in read
 
 
@@ -306,12 +301,7 @@ async def test_the_final_check_reads_the_plan_brief_and_resources_not_the_critic
     h = await make()
     run_id = await create(h, "auto")
     await _published(h, run_id)
-    read = {
-        d["name"]
-        for e in _events(workspace(h, run_id), "tool.result")
-        if e["task"].startswith("final_check:") and e["tool"] == "read"
-        for d in ([e["result"]] if "name" in e["result"] else e["result"].get("documents", []))
-    }
+    read = agent_reads(h, run_id, {"final_check"})
     assert {"plan", "research_brief"} <= read
     assert not read & {
         "methodologist_review",

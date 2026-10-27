@@ -23,6 +23,5 @@ REVIEW_FINDING = f"{ENGINE_KEY}.review.finding"
 DECISION = f"{ENGINE_KEY}.decision"
 DECISION_USAGE_ASSUMED = f"{ENGINE_KEY}.decision.usage_assumed"
 USAGE_ASSUMED = f"{ENGINE_KEY}.usage.assumed"  # the engine client charged unreported usage
-GATE_ANSWER = f"{ENGINE_KEY}.gate_answer"
 #: Content events (``timeline.py``): what the run found, one type per kind of the contract.
 CONTENT = tuple(f"{ENGINE_KEY}.{kind}" for kind in sorted(content_kinds(ENGINE_KEY)))

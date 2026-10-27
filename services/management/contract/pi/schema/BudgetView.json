@@ -1,0 +1,22 @@
+{
+  "$id": "urn:research-contract:4.0.0:BudgetView",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "limit_tokens": {
+      "minimum": 0,
+      "title": "Limit Tokens",
+      "type": "integer"
+    },
+    "spent_tokens": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Spent Tokens",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "limit_tokens"
+  ],
+  "title": "BudgetView",
+  "type": "object"
+}

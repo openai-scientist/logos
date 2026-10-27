@@ -98,6 +98,22 @@ with a concrete value and no proposal label, so it is frozen before any outcome 
 value no source states under Assumptions with a one-line justification. A
 change to a decision rule the source states stays a labelled proposal, as above.
 """
+# Not a code rule: a breach is a finding the critics raise, never a rejection.
+_CASE_RULES = (
+    " The source may hold a '## Research case' section: the researcher's problem and intent, "
+    "context, constraints, clarifications and amendments, the design posture and the PI's "
+    "success criteria, out-of-scope items and assumptions. Its constraints bind the plan: a "
+    "design that breaks one is a defect, and a constraint the plan cannot meet is stated as a "
+    "limitation, never dropped quietly. An out-of-scope item stays out of the plan. The "
+    "researcher's clarifications are settled answers; do not ask them again. An amendment "
+    "changed the case after it settled: the plan follows the amended case. "
+    "Posture 'confirmatory' (the charter's, else intent 'test' or 'compare') asks for a "
+    "confirmatory design: contrast, metric and decision rule are fixed before any outcome is "
+    "seen, and the plan is pre-registered. Posture 'exploratory' (the charter's, else intent "
+    "'explain' or 'explore_dataset') allows exploratory analyses; label each one exploratory "
+    "and keep it apart from the confirmatory analyses, which are the ones a decision rests "
+    "on. "
+)
 _VALIDITY_RULE = (
     "The plan has a section headed ## Threats to validity; "
     "when it is missing, or does not mention each of the four lenses (benchmark choice, data "
@@ -275,6 +291,9 @@ _ROLES = {
         "give each option as plain text without numbering. "
         "The source may hold several hypotheses, each under a heading '## <id>'. Write one "
         "brief for one plan that tests every hypothesis, and name each by its hypothesis_id. "
+        "When the source has a 'Research case' section, its problem and intent are the "
+        "question to ground and its constraints bind the brief: do not ask what it already "
+        "states, and ask when two of its constraints conflict. "
     ),
     "design": (
         "Write a specific experiment plan: protocol, controls, measurement validity, "
@@ -311,12 +330,17 @@ _ROLES = {
         "covered with its own decision rule. Identify material gaps and actionable "
         "suggestions. When the source has a 'Research lead send-back' section, check that the "
         "plan resolves each of its points and keeps the previous plan's decision rules; a "
-        "point not resolved is a major finding. " + _LENSES_CHECK
+        "point not resolved is a major finding. Check the plan against the 'Research case' "
+        "section when the source has one: a broken constraint, an out-of-scope item planned, a "
+        "confirmatory posture without contrast, metric and decision rule fixed in advance, or an "
+        "exploratory analysis not labelled as such is a finding. " + _LENSES_CHECK
     ),
     "skeptic": (
         "Independently challenge the draft plan: competing explanations, "
         "falsifiability, confounding, feasibility, unsupported claims and departures from "
-        "source or intent, including a hypothesis dropped, merged or weakened. " + _LENSES_CHECK
+        "source or intent, including a hypothesis dropped, merged or weakened and a constraint "
+        "or out-of-scope item of the 'Research case' section that the plan ignores. "
+        + _LENSES_CHECK
     ),
     "revision": (
         "Address every objection document by grounded revision or explicit justified "
@@ -389,6 +413,7 @@ def prompt(role: str, pack: Pack | None = None, *, analysis: bool = False) -> st
             "note, when the change needs new data or new upstream work. Never infer resolution."
         )
     if role not in _SUBMIT_ONLY:
+        text += _CASE_RULES
         text += (
             _CODE_RULES.replace(_VALIDITY_RULE, _ANALYSIS_VALIDITY_RULE)
             if analysis

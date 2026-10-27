@@ -13,13 +13,17 @@ from logos_contract.events import (
     StepChanged,
 )
 
-DOCS = Path(__file__).resolve().parents[1] / "docs" / "contract"
+CONTRACT = Path(__file__).resolve().parents[1] / "contract"
 
 
 def _models(parent: type[c.ContractModel]) -> dict[str, type[c.ContractModel]]:
     result = {}
     for model in parent.__subclasses__():
-        if model.__module__.startswith("logos_contract."):
+        # Artifact bodies (`logos_contract.artifacts`) are stage-to-stage files, not Platform wire
+        # models; importing them elsewhere must not add them here.
+        if model.__module__.startswith("logos_contract.") and not model.__module__.startswith(
+            "logos_contract.artifacts"
+        ):
             result[model.__name__] = model
         result.update(_models(model))
     return result
@@ -77,6 +81,27 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "opened_at": now,
     }
+    charter = {
+        "objectives": ["Compare A and B"],
+        "success_criteria": ["A beats B by 3 points"],
+    }
+    research_case = {
+        "version": 2,
+        "status": "settled",
+        "intent": {
+            "kind": "compare",
+            "text": "Choose a retrieval method for the lab's search tool",
+        },
+        "problem": {
+            "text": "Does retrieval method A beat method B on long documents?",
+            "source": "researcher",
+        },
+        "context": "The lab searches long technical reports.",
+        "constraints": ["Use public benchmarks only"],
+        "references": [{"citation": "10.1000/example.2024.1", "note": "The original method A"}],
+        "domains": ["information retrieval"],
+        "charter": charter,
+    }
     request = {
         "contract_version": c.CONTRACT_VERSION,
         "platform_run_id": "r1",
@@ -86,12 +111,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "models": models,
         "token_budget": 4000000,
         "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
-        "inputs": {"params": {"topic": "Compare retrieval methods for research", "domains": []}},
-    }
-    charter = {
-        "question": "Does retrieval method A beat method B on long documents?",
-        "objectives": ["Compare A and B"],
-        "success_criteria": ["A beats B by 3 points"],
+        "inputs": {"params": {"case": research_case}},
     }
     consult_ref = ref | {
         "role": "primary",
@@ -151,8 +171,8 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "kind": "stage_outcome",
         "interaction_mode": "light",
         "authority": "decide",
-        "topic": "Compare retrieval methods for research",
-        "charter": charter,
+        "case": research_case,
+        "profile": {"domain": "information retrieval"},
         "situation": {
             "stage_key": "hypothesis",
             "stage_run_id": "s1",
@@ -199,6 +219,20 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
     }
     samples = {
         "Charter": charter,
+        "Intent": research_case["intent"],
+        "Problem": research_case["problem"],
+        "Reference": research_case["references"][0],
+        "ResearchCase": research_case,
+        "Clarification": {
+            "question": "Which retrieval benchmark do you trust?",
+            "answer": "The long-document one the lab built",
+        },
+        "Amendment": {
+            "version": 3,
+            "fields": ["constraints"],
+            "reason": "The lab can no longer share its private data",
+            "at": now,
+        },
         "PipelineStageView": {"stage_key": "hypothesis", "engine": "hypothesis", "status": None},
         "BudgetView": {"limit_tokens": 4000000},
         "Situation": consult_request["situation"],
@@ -467,13 +501,14 @@ def main() -> None:
     args = parser.parse_args()
     output = render_contract()
     existing = {
-        p.relative_to(DOCS).as_posix()
+        p.relative_to(CONTRACT).as_posix()
         for directory in DIRECTORIES
-        for p in (DOCS / directory).glob("*.json")
+        for p in (CONTRACT / directory).glob("*.json")
     }
     if args.check:
         stale = existing != set(output) or any(
-            not (DOCS / name).exists() or (DOCS / name).read_text(encoding="utf-8") != content
+            not (CONTRACT / name).exists()
+            or (CONTRACT / name).read_text(encoding="utf-8") != content
             for name, content in output.items()
         )
         if stale:
@@ -482,9 +517,9 @@ def main() -> None:
             )
     else:
         for name in existing - set(output):
-            (DOCS / name).unlink()
+            (CONTRACT / name).unlink()
         for name, content in output.items():
-            target = DOCS / name
+            target = CONTRACT / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8", newline="\n")
     print(f"Contract {c.CONTRACT_VERSION}: {len(WIRE_MODELS)} models, {len(output)} files")

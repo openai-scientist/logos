@@ -7,6 +7,7 @@ from management.research.models import ResearchRun, RunArtifact, RunEvent, RunGa
 from management.research.stage_runs import sync_run_status
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import create_project
+from tests.helpers.research import case_dict
 
 
 @pytest.fixture
@@ -18,7 +19,7 @@ async def stage_data(harness):
         run = ResearchRun(
             project_id=UUID(project["id"]),
             created_by_user_id=UUID(session["user"]["id"]),
-            topic="Compare two retrieval methods",
+            research_case=case_dict(),
             status="running",
             token_budget=4_000_000,
             pipeline_key="default",
@@ -70,6 +71,7 @@ async def test_budget_pause_keeps_project_slot(stage_data):
             project_id=run.project_id,
             created_by_user_id=run.created_by_user_id,
             status="running",
+            research_case=case_dict(),
             token_budget=4_000_000,
         )
     )

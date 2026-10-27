@@ -1,9 +1,9 @@
 """The run loop: one skeleton for every engine.
 
 Walks the steps of an EngineSpec, skips steps whose manifest is still valid, follows declared
-edges, bounds revision loops (R1), opens gates by mode (R2), records assumptions (R3), and ends
-in ``published``, ``failed``, ``cancelled`` or ``paused``. A limit never stops a run: it ends it
-early with ``review_complete=false`` and the gaps listed.
+edges, bounds revision loops, opens gates by mode (auto opens none, light at most two), records
+assumptions, and ends in ``published``, ``failed``, ``cancelled`` or ``paused``.
+A limit never stops a run: it ends it early with ``review_complete=false`` and the gaps listed.
 """
 
 from __future__ import annotations
@@ -131,6 +131,7 @@ class Runner:
         platform: PlatformClient,
         control: RunControl,
         wake: asyncio.Event,
+        usage: UsageMeter | None = None,
     ):
         self.spec = spec
         self.store = store
@@ -139,7 +140,7 @@ class Runner:
         self.wake = wake
         request = store.request
         settings = spec.parse_settings(request.settings)
-        self.usage = UsageMeter(store.record.usage)
+        self.usage = usage if usage is not None else UsageMeter(store.record.usage)
         # The stage root: the smaller of the stage cap and the run's tokens for this stage run.
         # Tokens the stage already spent (a resume) count once, from the persisted usage.
         run_tokens = store.record.token_limit or request.token_budget
@@ -342,7 +343,7 @@ class Runner:
 
     def _advance(self, step: Step, manifest: StepManifest, override: str | None) -> str | None:
         """The next step key. A back edge archives the steps it sends back and starts a new
-        attempt; an exhausted one continues forward (R1)."""
+        attempt; an exhausted one continues forward."""
         spec, store = self.spec, self.store
         index = spec.index(step.key)
         default = spec.steps[index + 1].key if index + 1 < len(spec.steps) else None
@@ -686,17 +687,17 @@ class Runner:
         self._flush_usage()
         record = store.record
         review_complete: bool | None = None
-        for step in spec.steps:
-            manifest = store.valid(step.key)
+        manifests = {step.key: store.valid(step.key) for step in spec.steps}  # no step writes now
+        for manifest in manifests.values():
             if manifest is not None and manifest.review_complete is not None:
                 review_complete = manifest.review_complete
         if record.incomplete:
             review_complete = False
         for name in spec.output_schemas:
-            found = store.find_output(name)
+            found = store.find_output(name, manifests)
             if name != spec.primary_artifact and found is not None:
                 await self._upload(name, found[1], primary=False)
-        primary = store.find_output(spec.primary_artifact)
+        primary = store.find_output(spec.primary_artifact, manifests)
         if primary is None:
             raise StepError(
                 "PRIMARY_ARTIFACT_MISSING",

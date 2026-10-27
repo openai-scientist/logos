@@ -27,9 +27,9 @@ def test_cap_result_keeps_short_text_and_marks_a_cut():
     assert cut.startswith("aaaaa…") and "20 chars" in cut
 
 
-def test_call_memo_matches_canonical_arguments():
-    memo = rules.CallMemo()
-    memo.add("read", {"b": 1, "a": [1, 2]}, 2)
-    assert memo.seen("read", {"a": [1, 2], "b": 1}) == 2
-    assert memo.seen("read", {"a": [1], "b": 1}) is None and memo.seen("search", {"b": 1}) is None
-    assert "turn 2" in memo.pointer(2)["repeated"]
+def test_call_memo_key_is_canonical_and_pointer_names_the_turn():
+    key = rules.CallMemo.key
+    assert key("read", {"b": 1, "a": [1, 2]}) == key("read", {"a": [1, 2], "b": 1})
+    assert key("read", {"a": [1], "b": 1}) != key("read", {"a": [1, 2], "b": 1})
+    assert key("read", {"b": 1}) != key("search", {"b": 1})
+    assert "turn 2" in rules.CallMemo.pointer(2)["repeated"]

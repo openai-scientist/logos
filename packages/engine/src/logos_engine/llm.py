@@ -7,6 +7,7 @@ never reads a key from the environment: the Platform request carries it.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import random
 import time
@@ -17,11 +18,12 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .agent import Reply, ToolCall, Usage
+from .context import StepError
 from .provider import ProviderMalformed, ProviderRejected, ProviderUnavailable
 from .spec import SpecError
 
 if TYPE_CHECKING:
-    from logos_contract import ModelConfig
+    from logos_contract import ModelConfig, ModelRole
 
     from .context import UsageMeter
 
@@ -138,6 +140,7 @@ def _parse_sse(text: str) -> dict:
     content: list[str] = []
     calls: dict[int, dict[str, str]] = {}
     usage = None
+    finish_reason = None
     for line in text.splitlines():
         if not line.startswith("data:"):
             continue
@@ -148,6 +151,7 @@ def _parse_sse(text: str) -> dict:
         if chunk.get("usage"):
             usage = chunk["usage"]
         for choice in chunk.get("choices") or []:
+            finish_reason = choice.get("finish_reason") or finish_reason
             delta = choice.get("delta") or {}
             if delta.get("content"):
                 content.append(delta["content"])
@@ -167,7 +171,7 @@ def _parse_sse(text: str) -> dict:
             }
             for _, slot in sorted(calls.items())
         ]
-    body: dict[str, Any] = {"choices": [{"message": message}]}
+    body: dict[str, Any] = {"choices": [{"message": message, "finish_reason": finish_reason}]}
     if usage:
         body["usage"] = usage
     return body
@@ -223,13 +227,18 @@ def _usage_of(raw: object) -> Usage | None:
 
 def reply_from_body(body: dict) -> Reply:
     """A chat-completion body as a ``Reply``; KeyError, IndexError, TypeError, ValueError if bad."""
-    message = body["choices"][0]["message"]
+    choice = body["choices"][0]
+    message = choice["message"]
     calls = tuple(
         ToolCall(id=t["id"], name=t["function"]["name"], arguments=t["function"]["arguments"])
         for t in message.get("tool_calls") or []
     )
+    reason = choice.get("finish_reason")
     return Reply(
-        content=message.get("content") or "", tool_calls=calls, usage=_usage_of(body.get("usage"))
+        content=message.get("content") or "",
+        tool_calls=calls,
+        usage=_usage_of(body.get("usage")),
+        finish_reason=reason if isinstance(reason, str) else None,
     )
 
 
@@ -251,8 +260,7 @@ class OpenAIClient:
         self.role = role
         self.on_call = on_call
         self.recorder = recorder
-        self.last_attempts: list[dict] = []
-        self.max_attempts = cfg.max_retries + 1
+        self.max_attempts = cfg.max_retries + 1  # the default; ``complete(max_attempts=)`` per call
         self.checkpoint: Callable[[], None] | None = None
         self._http = httpx.Client(
             timeout=cfg.timeout_sec,
@@ -287,8 +295,9 @@ class OpenAIClient:
                 }
             )
 
-    def _attempt(self, status: str, tokens, code, error_type=None, **extra) -> None:
-        self.last_attempts.append(
+    @staticmethod
+    def _attempt(attempts: list[dict], status: str, tokens, code, error_type=None, **extra) -> None:
+        attempts.append(
             {
                 "status": status,
                 "tokens_in": tokens[0],
@@ -320,14 +329,18 @@ class OpenAIClient:
         response_format: dict | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        max_attempts: int | None = None,
     ) -> Reply:
         """With a ``usage`` meter the client charges the call (``settle_attempts`` is the policy):
         reported usage, and for attempts without a report the bound, with a ``usage.assumed``
-        activity. ``metered=False``: the caller charges the final reply (the agent loop does);
-        the failed attempts are still charged here.
-        ``response_format``, ``max_tokens`` and ``temperature`` override the config for one call."""
+        activity. ``metered=False``: the client charges nothing and the caller charges every
+        attempt (the agent loop does, from ``Reply.attempts`` or the error's ``attempts``).
+        The attempts belong to this call, so one client serves concurrent calls.
+        ``response_format``, ``max_tokens``, ``temperature`` and ``max_attempts`` override the
+        config for one call. Every error that leaves ``complete`` carries ``attempts``."""
         check_tools(tools)
-        self.last_attempts = []
+        attempts: list[dict] = []
+        tries = self.max_attempts if max_attempts is None else max(1, max_attempts)
         request: dict[str, Any] = {
             "model": self.cfg.model,
             "messages": messages,
@@ -363,7 +376,7 @@ class OpenAIClient:
                 self.recorder({"request": recorded, "status": status, "response": body})
 
         try:
-            for attempt in range(self.max_attempts):
+            for attempt in range(tries):
                 if self.checkpoint is not None:
                     self.checkpoint()
                 started = time.monotonic()
@@ -383,18 +396,20 @@ class OpenAIClient:
                     # A timeout or dropped connection may hide processed work: usage is unknown.
                     timed_out = isinstance(exc, httpx.TimeoutException)
                     self._report(started, "timeout" if timed_out else "error", None, None)
-                    self._attempt("error", (None, None, None), None, type(exc).__name__)
+                    self._attempt(attempts, "error", (None, None, None), None, type(exc).__name__)
                     note(None, None)
                     failure = exc
                     code = None
                 else:
                     if code < 400:
-                        return self._success(response, started, metered, note)
+                        reply = self._success(response, started, metered, note, attempts)
+                        settle_attempts(attempts, request_max)
+                        return dataclasses.replace(reply, attempts=tuple(attempts))
                     # Any other error response did no work: zero, so an outage of retried 503s does
                     # not use up the review's token cap.
                     usage = None if code in _UNKNOWN_USAGE_CODES else 0
                     self._report(started, "timeout" if code == 408 else "error", usage, usage)
-                    self._attempt("error", (usage, usage, usage), code, "HTTPStatusError")
+                    self._attempt(attempts, "error", (usage, usage, usage), code, "HTTPStatusError")
                     try:
                         note(code, response.json())
                     except ValueError:
@@ -402,7 +417,7 @@ class OpenAIClient:
                     if not _is_transient(code, text):
                         raise ProviderRejected(f"model request rejected: HTTP {code} {text[:200]}")
                     failure = RuntimeError(f"HTTP {code}")
-                if attempt == self.max_attempts - 1:
+                if attempt == tries - 1:
                     raise ProviderUnavailable(f"model request failed: {failure}") from failure
                 delay = self._delay(attempt, response)
                 if time.monotonic() - began + delay >= deadline:
@@ -416,31 +431,36 @@ class OpenAIClient:
                     ) from failure
                 time.sleep(delay)
                 slept += delay
-            raise ProviderUnavailable("model retry budget exhausted")  # max_attempts >= 1
+            raise ProviderUnavailable("model retry budget exhausted")  # tries >= 1
+        except BaseException as exc:
+            settle_attempts(attempts, request_max)
+            exc.attempts = tuple(attempts)  # type: ignore[attr-defined] - the caller charges them
+            raise
         finally:
-            self._settle(metered, request_max)
+            self._settle(attempts, metered, request_max)
 
-    def _settle(self, metered: bool, max_tokens: int) -> None:
+    def _settle(self, attempts: list[dict], metered: bool, max_tokens: int) -> None:
         """Charge the call to the usage meter once it is over (success, failure or pause)."""
-        settle_attempts(self.last_attempts, max_tokens)
-        if self.usage is None:
-            return
-        last = len(self.last_attempts) - 1
-        for index, attempt in enumerate(self.last_attempts):
+        settle_attempts(attempts, max_tokens)
+        if self.usage is None or not metered:
+            return  # unmetered: the caller charges every attempt
+        for attempt in attempts:
             if attempt["usage_bound"] is None:
                 continue  # reported usage was charged when it arrived; a 4xx counts zero
-            if index == last and attempt["status"] == "success" and not metered:
-                continue  # the caller charges the final reply
             self.usage.assume(self.role, attempt["tokens"], attempt["usage_bound"])
 
-    def _success(self, response: httpx.Response, started: float, metered: bool, note) -> Reply:
+    def _success(
+        self, response: httpx.Response, started: float, metered: bool, note, attempts: list[dict]
+    ) -> Reply:
         sse = "text/event-stream" in response.headers.get("content-type", "")
         try:
             body = _parse_sse(response.text) if sse else response.json()
             reply = reply_from_body(body)
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             self._report(started, "error", None, None)
-            self._attempt("error", (None, None, None), response.status_code, type(exc).__name__)
+            self._attempt(
+                attempts, "error", (None, None, None), response.status_code, type(exc).__name__
+            )
             note(response.status_code, response.text[:2000])
             raise ProviderMalformed(f"malformed model response: {exc!r}") from exc
         note(response.status_code, body)
@@ -458,6 +478,7 @@ class OpenAIClient:
                 usage and usage.cached_tokens,
             )
         self._attempt(
+            attempts,
             "success",
             (
                 usage and usage.input_tokens,
@@ -469,3 +490,24 @@ class OpenAIClient:
             tool_calls=body["choices"][0]["message"].get("tool_calls") or [],
         )
         return reply
+
+
+def model_client(
+    role: ModelRole, model: ModelConfig, usage: UsageMeter, *, retry_base_delay: float | None = None
+) -> OpenAIClient:
+    """The client of one model role, built from the model the Platform sent with the run.
+
+    It charges ``usage`` under the role. A missing key or an unusable model is a
+    ``VALIDATION_ERROR`` of the run. ``retry_base_delay`` overrides the client's backoff base.
+    """
+    key = model.api_key.get_secret_value() if model.api_key else ""
+    if not key:
+        raise StepError("VALIDATION_ERROR", f"missing api_key for the {role.value} model")
+    base = LLMConfig(base_url="http://unset.invalid", model="unset")
+    if retry_base_delay is not None:
+        base = base.model_copy(update={"retry_base_delay": retry_base_delay})
+    try:
+        cfg = llm_config_from(model, base)
+    except ConfigError as exc:
+        raise StepError("VALIDATION_ERROR", str(exc)) from None
+    return OpenAIClient(cfg, key, role=role.value, usage=usage)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 from collections.abc import Callable
 from datetime import date
@@ -12,6 +13,7 @@ import httpx
 
 from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import (
+    RESEARCHER_PROVIDER,
     Author,
     Paper,
     SearchReport,
@@ -25,10 +27,12 @@ from logos_hypothesis.pipeline.contracts import check_screen
 from logos_hypothesis.pipeline.models import StageContext, Step
 from logos_hypothesis.prompts import PromptLoader
 from logos_hypothesis.science import literature_expand, literature_screen
+from logos_hypothesis.science.base import StageFailure
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.storage.artifacts import ArtifactStore
 from tests.fixtures import FixtureLiterature, FixtureLLM
 from tests.fixtures.fixture_literature import make_fixture_papers
+from tests.fixtures.standalone import standalone_call
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -160,10 +164,10 @@ async def test_semantic_scholar_reads_references_and_citations() -> None:
 
 async def test_expand_merges_references_and_citations_without_duplicates() -> None:
     report = await search_for(openalex_handler()).expand([seed(1), seed(2)], per_seed=25)
-    # W10, W11 (reference and citing), W12 (citing): the same works come back for both seeds
+    # Works 10, 11 (reference and citing), 12 (citing): the same works come back for both seeds
     assert sorted(p.citation_count for p in report.papers) == [10, 11, 12]
     assert report.per_source["openalex"].requests == 4 and not report.errors
-    assert report.raw_count == 8 and report.duplicates_removed == 5
+    assert report.raw_count == 8 and len(report.papers) == 3
 
 
 async def test_expand_drops_papers_published_after_the_cutoff() -> None:
@@ -240,7 +244,7 @@ class SnowballLiterature(FixtureLiterature):
         report = SearchReport(per_source={"openalex": SourceStats(requests=len(seeds))})
         if self.gap:
             report.per_source["openalex"].errors.append(self.gap)
-        report.papers, _ = deduplicate(self.found)
+        report.papers = deduplicate(self.found)
         report.raw_count = len(self.found)
         return report
 
@@ -263,7 +267,7 @@ def stage_ctx(
     tmp_path: Path, literature: FixtureLiterature, llm: FixtureLLM | None = None, **settings: Any
 ) -> StageContext:
     art = ArtifactStore(tmp_path / "run")
-    unique, _ = deduplicate(make_fixture_papers())
+    unique = deduplicate(make_fixture_papers())
     rows = [p.to_dict() for p in unique]
     art.write_json(3, "queries.json", {"year_min": 2015, "queries": [{"text": "sleep exam"}]})
     art.write_jsonl(4, "candidates.jsonl", rows)
@@ -272,6 +276,7 @@ def stage_ctx(
         "search_meta.json",
         {"queries_used": [{"text": "sleep exam", "origin": "plan"}], "per_source": {}},
     )
+    model = llm or FixtureLLM()
     return StageContext(
         run_id="r",
         attempt=1,
@@ -279,11 +284,12 @@ def stage_ctx(
         topic="Effect of sleep duration on exam performance in university students",
         domains=("education",),
         constraints=(),
-        settings=HypothesisSettings(**{"stage_max_retries": 1, "concurrency": 2, **settings}),
-        llm=llm or FixtureLLM(),
+        settings=HypothesisSettings(**{"repair_rounds": 1, "concurrency": 2, **settings}),
+        llm=model,
         literature=literature,
         prompts=PromptLoader("ml"),
         artifacts=art,
+        call=standalone_call(model),
     )
 
 
@@ -391,3 +397,23 @@ async def test_requery_repairs_a_duplicate_query_then_gives_up_as_a_gap(tmp_path
     assert lit.calls == []
     meta = ctx.artifacts.read_json(4, "search_meta.json")["expansion"]
     assert meta["requery_queries"] == [] and "requery" in meta["gaps"][0]
+
+
+async def test_the_prefilter_is_bypassed_when_only_a_given_paper_passes_it(tmp_path: Path) -> None:
+    given = dataclasses.replace(
+        new_paper(1, title="Zebra migration patterns"),
+        abstract="Zebras cross the plains each year in large herds.",
+        source_records=(SourceRecord(RESEARCHER_PROVIDER, "10.7777/new.1"),),
+    )
+    other = dataclasses.replace(
+        new_paper(2, title="Basalt cooling rates"),
+        abstract="Basalt flows cool slowly in thick sheets.",
+    )
+    ctx = stage_ctx(tmp_path, SnowballLiterature([]))
+    ctx.artifacts.write_jsonl(4, "candidates.jsonl", [given.to_dict(), other.to_dict()])
+    # the given paper passes the keyword test by itself, the other has no overlap: no real paper
+    # passed, so every paper with an abstract goes to the reviewer
+    with contextlib.suppress(StageFailure):  # an empty shortlist is not what this test looks at
+        await literature_screen.run(ctx)
+    meta = ctx.artifacts.read_json(5, "screen_meta.json")
+    assert meta["prefilter_bypassed"] is True and meta["prefiltered"] == 0

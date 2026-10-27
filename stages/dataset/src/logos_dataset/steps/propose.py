@@ -15,9 +15,21 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import AccessRecord, DataCard, Question
-from logos_engine import RunContext, StepError, StepResult
+from logos_contract.case import ResearchCase
+from logos_engine import Finish, RunContext, StepError, StepResult, run_call_blocking
+from pydantic import BaseModel, Field
 
-from logos_dataset.ask import BadReply, CallFailed, ask, obj, repair_messages, strings
+from logos_dataset.ask import (
+    REPAIRS,
+    SUBMIT,
+    keep,
+    kept,
+    obj,
+    repair_errors,
+    repair_problems,
+    strings,
+)
+from logos_dataset.case import objective_of, read_case
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged, settled_mask, valid_mask
 from logos_dataset.prompts import load, render, with_lead_feedback
@@ -132,6 +144,8 @@ def concerns(card: DataCard, question: Question) -> list[str]:
     found = []
     for name in question.variables:
         found.extend(card.concerns(name, as_outcome=name in question.outcome))
+    if not (question.rationale or "").strip():
+        found.append("no rationale says how the question serves the researcher's intent")
     return list(dict.fromkeys([*found, *family_concerns(card, question)]))
 
 
@@ -166,25 +180,6 @@ def _build(card: DataCard, raw: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-def _take(
-    card: DataCard, items: Any, accepted: list[dict[str, Any]], only: set[str] | None = None
-) -> dict[str, list[str]]:
-    """Accept the traceable questions; return the errors by id (or position) of the others."""
-    if not isinstance(items, list):
-        return {"reply": ["the reply has no list 'questions'"]}
-    invalid: dict[str, list[str]] = {}
-    for position, item in enumerate(items, 1):
-        label = str(item.get("id")) if isinstance(item, dict) and item.get("id") else f"#{position}"
-        if only is not None and label not in only and f"#{position}" not in only:
-            continue
-        taken = {q["id"] for q in accepted}
-        if errors := check_question(card, item, taken):
-            invalid[label] = errors
-        else:
-            accepted.append(_build(card, item))
-    return invalid
-
-
 QUESTIONS_SCHEMA = obj(
     {
         "questions": {
@@ -212,63 +207,133 @@ QUESTIONS_SCHEMA = obj(
 )
 
 
+class QuestionsAnswer(BaseModel):
+    """An accepted answer; a replay skips the check, so the built questions are here."""
+
+    reply: dict[str, Any]
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    unmeasured: list[str] = Field(default_factory=list)
+
+
+def _same_text(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _merge_earlier(
+    accepted: list[dict[str, Any]], earlier: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The last try's questions, then each earlier question it does not already hold (same text,
+    ignoring case and spacing). An earlier question whose id the last try gave to another question
+    gets the next free id (``Q<n>``)."""
+    merged = list(accepted)
+    texts = {_same_text(q["text"]) for q in merged}
+    taken = {q["id"] for q in merged}
+    for question in earlier:
+        if _same_text(question["text"]) in texts:
+            continue
+        if question["id"] in taken:
+            number = 1
+            while f"Q{number}" in taken:
+                number += 1
+            question = {**question, "id": f"Q{number}"}
+        texts.add(_same_text(question["text"]))
+        taken.add(question["id"])
+        merged.append(question)
+    return merged
+
+
+def _questions_check(card: DataCard, repair: str):
+    """A try before the last is rejected when any question breaks provenance or shape, and its
+    traceable questions are kept; the last try adds those it does not hold to its own."""
+
+    def validate(args: dict[str, Any], trace: Any) -> tuple[QuestionsAnswer | None, list[str]]:
+        accepted: list[dict[str, Any]] = []
+        invalid: dict[str, list[str]] = {}
+        items = args.get("questions")
+        if not isinstance(items, list):
+            invalid["reply"] = ["the reply has no list 'questions'"]
+        else:
+            for position, item in enumerate(items, 1):
+                taken = {q["id"] for q in accepted}
+                if errors := check_question(card, item, taken):
+                    named = isinstance(item, dict) and item.get("id")
+                    invalid[str(item["id"]) if named else f"#{position}"] = errors
+                else:
+                    accepted.append(_build(card, item))
+        if invalid and not trace.final:
+            keep(trace, {q["id"]: q for q in accepted})
+            return None, repair_problems(repair, invalid)
+        questions = _merge_earlier(accepted, list(kept(trace).values()))
+        return QuestionsAnswer(
+            reply=args, questions=questions, unmeasured=_strings(args.get("unmeasured"))
+        ), []
+
+    return validate
+
+
+def _context_text(case: ResearchCase) -> str:
+    """The case context, then the researcher's clarifications when there are any."""
+    parts = [case.context.strip()] if case.context.strip() else []
+    if case.clarifications:
+        answers = " ".join(f"Q: {c.question} A: {c.answer}" for c in case.clarifications)
+        parts.append(f"Researcher's clarifications: {answers}")
+    return "\n".join(parts) or "none"
+
+
 def ask_questions(
     ctx: RunContext,
     card: DataCard,
-    objective: str | None,
-    domains: list[str],
+    case: ResearchCase,
     notes: str,
     exploration: str = "none",
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Valid questions (still in the model's order), the unmeasured concepts and a log."""
     template = load("propose")
-    client = ctx.llm("stage")
+    objective = objective_of(case)
     max_questions = ctx.settings.max_questions
-    messages = [
-        {"role": "system", "content": render(template["system"], max_questions=max_questions)},
-        {
-            "role": "user",
-            "content": render(
-                template["user"],
-                objective=objective or "No objective was given",
-                domains=_json(domains),
-                notes=notes or "none",
-                exploration=exploration,
-                variables=_json([variable_view(v) for v in card.variables]),
-            ),
-        },
-    ]
-    log: dict[str, Any] = {"replies": [], "errors": [], "repairs": []}
-    accepted: list[dict[str, Any]] = []
-    unmeasured: list[str] = []
-    try:
-        reply, raw = ask(client, messages, QUESTIONS_SCHEMA)
-    except CallFailed as exc:
+    user = render(
+        template["user"],
+        objective=objective or "No objective was given",
+        domains=_json(case.domains),
+        intent_kind=case.intent.kind.value,
+        intent_text=case.intent.text,
+        context=_context_text(case),
+        notes=notes or "none",
+        exploration=exploration,
+        variables=_json([variable_view(v) for v in card.variables]),
+    )
+    result = run_call_blocking(
+        ctx,
+        "propose",
+        role="stage",
+        system=render(template["system"], max_questions=max_questions),
+        task=user,
+        finish=Finish(
+            QuestionsAnswer,
+            lambda output, trace: [],
+            validate=_questions_check(card, template["repair"]),
+            parameters=QUESTIONS_SCHEMA,
+        ),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+        llm=ctx.llm("stage"),
+    )
+    earlier = list(kept(result.trace).values())  # a rejected try's questions, if the call stopped
+    if result.stopped == "error" and not earlier:
         raise StepError(
-            "LLM_ERROR", f"The model call for research questions failed: {exc}"
-        ) from exc
-    except BadReply as exc:
-        reply, raw, pending = None, None, {"reply": [str(exc)]}
-        log["errors"].append(str(exc))
-    else:
-        log["replies"].append(reply)
-        pending = _take(card, reply.get("questions"), accepted)
-        unmeasured = _strings(reply.get("unmeasured"))
-    if pending:
-        errors = "\n".join(f"- {label}: {'; '.join(e)}" for label, e in pending.items())
-        repair = render(template["repair"], errors=errors)
-        log["repairs"].append(pending)
-        try:
-            again, _ = ask(client, repair_messages(messages, raw, repair), QUESTIONS_SCHEMA)
-        except (CallFailed, BadReply) as exc:
-            log["errors"].append(f"repair: {exc}")
-        else:
-            log["replies"].append(again)
-            # A reply-level failure has no question labels: take whatever the repair returns.
-            again_only = None if "reply" in pending else set(pending)
-            _take(card, again.get("questions"), accepted, only=again_only)
-            unmeasured = unmeasured or _strings(again.get("unmeasured"))
-    return accepted[:max_questions], unmeasured, log
+            "LLM_ERROR", f"The model call for research questions failed: {result.reason}"
+        ) from result.error
+    log: dict[str, Any] = {
+        "replies": [],
+        "errors": [],
+        "repairs": [e for problems in result.trace.rejections if (e := repair_errors(problems))],
+    }
+    answer = result.output
+    if answer is None:
+        log["errors"].append(result.reason)
+        return earlier[:max_questions], [], log
+    log["replies"].append(answer.reply)
+    return answer.questions[:max_questions], answer.unmeasured, log
 
 
 def _strings(value: Any) -> list[str]:
@@ -304,8 +369,8 @@ def complete_cases(ctx: RunContext, card: DataCard, questions: list[Question]) -
 
 def run(ctx: RunContext) -> StepResult:
     card = DataCard.model_validate(ctx.read_json("describe", CARD))
-    objective = (ctx.params.get("objective") or "").strip() or None
-    domains = [d for d in ctx.params.get("domains") or [] if isinstance(d, str)]
+    case = read_case(ctx)
+    objective = objective_of(case)
     notes = ""
     if ctx.exists(STEP, FEEDBACK):
         doc = ctx.read_json(STEP, FEEDBACK)
@@ -314,7 +379,7 @@ def run(ctx: RunContext) -> StepResult:
     if ctx.exists(EXPLORE_STEP, EXPLORE):
         exploration = propose_text(ctx.read_json(EXPLORE_STEP, EXPLORE))
     accepted, unmeasured, log = ask_questions(
-        ctx, card, objective, domains, with_lead_feedback(notes, ctx), exploration
+        ctx, card, case, with_lead_feedback(notes, ctx), exploration
     )
     if not accepted:
         raise StepError(

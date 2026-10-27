@@ -124,7 +124,9 @@ async def test_agent_failure_is_reported_with_its_trace(tmp_path):
         await _drain(jobs)
     result = platform.results[0]
     assert result["status"] == "failed" and result["failure"]["code"] == "step_limit"
-    assert len(result["trace"]) == 24
+    # The loop stops a model that only repeats itself, long before the turn limit.
+    assert len(result["trace"]) < 24
+    assert "only repeated earlier calls" in result["failure"]["message"]
 
 
 async def test_restart_marks_running_consultations_failed(tmp_path):

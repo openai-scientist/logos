@@ -10,6 +10,7 @@ from management.projects.models import Project
 from management.research.models import ResearchRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
+from tests.helpers.research import case_dict
 
 OVERVIEW = "/api/v1/admin/overview"
 ADMIN_EMAIL = "series-admin@example.com"
@@ -31,6 +32,7 @@ async def _seed(harness: Harness, runs: list[dict]) -> None:
                     id=uuid4(),
                     project_id=project.id,
                     created_by_user_id=admin.id,
+                    research_case=case_dict(),
                     token_budget=1_000_000,
                     created_at=run.get("started_at") or START,
                     **run,

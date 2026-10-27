@@ -246,7 +246,7 @@ def _changes(row: AuditEvent) -> list[ActivityChange]:
 
 
 LABEL_QUERIES = {
-    "research_run": (ResearchRun, ResearchRun.topic),
+    "research_run": (ResearchRun, ResearchRun.research_case["problem", "text"].as_string()),
     "dataset": (Dataset, Dataset.name),
     "data_connection": (DataConnection, DataConnection.name),
     "project_file": (ProjectFile, ProjectFile.original_filename),

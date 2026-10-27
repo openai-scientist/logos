@@ -5,17 +5,17 @@ tools sent now with the recorded request, so a changed tool schema fails here.""
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from logos_contract.artifacts import DataCard
+from logos_contract.case import ResearchCase
 from logos_engine.testing.replay import ReplayLLM
 
-from logos_dataset.ask import CallFailed, ask
 from logos_dataset.card import build_card
 from logos_dataset.profiling import profile
 from logos_dataset.reading import read_dataset
 from logos_dataset.steps import describe, propose
+from tests.fakes import case_params, host
 
 HERE = Path(__file__).parent
 
@@ -29,7 +29,8 @@ def data(so_csv, settings):
 
 def test_describe_runs_on_a_recorded_reply(data):
     log = describe._Log()
-    describe._describe_batch(ReplayLLM.from_dir(HERE / "describe"), data, ["RemoteWork"], "", log)
+    llm = ReplayLLM.from_dir(HERE / "describe")
+    describe._describe_batch(host(llm), llm, data, ["RemoteWork"], "", log)
     assert log.errors == [] and log.gaps == []
     v = next(v for v in data["variables"] if v["name"] == "RemoteWork")
     assert v["description"] == "Where the respondent mostly works"
@@ -37,14 +38,19 @@ def test_describe_runs_on_a_recorded_reply(data):
 
 def test_propose_runs_on_a_recorded_reply(data, settings):
     card = DataCard.model_validate(data)
-    ctx = SimpleNamespace(llm=lambda role: ReplayLLM.from_dir(HERE / "propose"), settings=settings)
-    accepted, _, log = propose.ask_questions(ctx, card, None, [], "")
+    ctx = host(ReplayLLM.from_dir(HERE / "propose"), settings)
+    accepted, _, log = propose.ask_questions(
+        ctx, card, ResearchCase.from_params(case_params(), settled=False), ""
+    )
     assert log["errors"] == [] and [q["id"] for q in accepted] == ["Q1"]
 
 
-def test_a_changed_tool_schema_fails_the_replay():
+def test_a_changed_tool_schema_fails_the_replay(data, monkeypatch):
     schema = dict(describe.VARIABLES_SCHEMA)
     schema["properties"] = {"renamed": schema["properties"]["variables"]}
     schema["required"] = ["renamed"]
-    with pytest.raises(CallFailed, match="properties changed"):
-        ask(ReplayLLM.from_dir(HERE / "describe"), [], schema)
+    monkeypatch.setattr(describe, "VARIABLES_SCHEMA", schema)
+    llm = ReplayLLM.from_dir(HERE / "describe")
+    log = describe._Log()
+    describe._describe_batch(host(llm), llm, data, ["RemoteWork"], "", log)
+    assert any("properties changed" in e for e in log.errors)

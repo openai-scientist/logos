@@ -10,6 +10,7 @@ from management.research.models import ResearchRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
+from tests.helpers.research import case_dict
 
 
 async def notices(harness, user_id, kind):
@@ -238,7 +239,7 @@ async def test_a_stop_reached_twice_in_one_moment_notifies_once(harness: Harness
             run = ResearchRun(
                 project_id=project_id,
                 created_by_user_id=UUID(user_id),
-                topic="Curriculum ordering",
+                research_case=case_dict("Curriculum ordering"),
                 status="running",
                 token_budget=5_000,
             )

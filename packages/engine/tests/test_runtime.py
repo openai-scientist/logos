@@ -42,20 +42,6 @@ async def test_restart_pauses_a_running_run_and_resume_reuses_finished_steps(mak
     assert h.platform.types()[-1] == "run.published"
 
 
-async def test_restart_while_a_gate_is_open_keeps_the_gate(make):
-    h = await make()
-    run_id = await h.create("light")
-    gate = (await h.wait_phase(run_id, "awaiting_researcher"))["open_gate"]
-    await h.restart()
-    state = await h.state(run_id)
-    assert state["phase"] == "awaiting_researcher"
-    assert state["open_gate"]["gate_id"] == gate["gate_id"]
-    answered = await h.answer(run_id, gate["gate_id"])  # no keys here: the run pauses instead
-    assert answered.json()["phase"] == "paused" and answered.json()["pause_reason"] == "interrupted"
-    await h.resume(run_id, keys())
-    await h.wait_phase(run_id, "published")
-
-
 async def test_pause_stops_at_the_next_checkpoint_and_resume_reruns_the_step(make):
     hooks = SampleHooks(block=asyncio.Event())
     h = await make(hooks=hooks)

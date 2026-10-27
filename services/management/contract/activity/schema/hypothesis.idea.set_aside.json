@@ -1,0 +1,48 @@
+{
+  "$id": "urn:research-contract:4.0.0:hypothesis.idea.set_aside",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A debate candidate the final set leaves out, with why.",
+  "properties": {
+    "idea_id": {
+      "title": "Idea Id",
+      "type": "string"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "held_back",
+        "not_used"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "statement": {
+      "title": "Statement",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "idea_id",
+    "kind",
+    "statement",
+    "reason"
+  ],
+  "title": "IdeaSetAside",
+  "type": "object"
+}

@@ -2,8 +2,8 @@ version: '3'
 
 # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
 vars:
-  # Test workers; 8 used up to 4.5GB on a laptop. Override with N=8.
-  N: '{{.N | default 4}}'
+  # Test workers, the same default as scripts/lanes.py; each management worker holds up to 1GB.
+  N: '{{.N | default 2}}'
   PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
@@ -31,18 +31,16 @@ tasks:
       - cd services/management && uv run lint-imports
 
   ruff:
-    desc: Ruff on every project (each file uses its project's ruff config)
+    desc: Ruff on every project (each file uses its project's ruff config), and the code-text check
     cmds:
-      - uv run ruff check services stages packages eval
+      - uv run ruff check services stages packages eval scripts
+      - python scripts/check_text.py
 
   test:
     desc: "Fast lane of one project (not slow, db or live): task test P=<project> (extra pytest args after --)"
     requires:
       vars: [P]
-    vars:
-      D:
-        sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-dataset) echo stages/dataset;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; logos-eval) echo eval;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
-    dir: '{{.D}}'
+    dir: '{{index . (print "DIR_" .P)}}'
     cmds:
       - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live" {{.CLI_ARGS}}
 
@@ -50,40 +48,43 @@ tasks:
     desc: "Every test of one project, slow and db ones too, never live (db tests skip without their server): task test:all P=<project>"
     requires:
       vars: [P]
-    vars:
-      D:
-        sh: "case {{.P}} in management) echo services/management;; logos-oversight) echo services/oversight;; logos-hypothesis) echo stages/hypothesis;; logos-experiment-design) echo stages/experiment-design;; logos-dataset) echo stages/dataset;; logos-contract) echo packages/contract;; logos-engine) echo packages/engine;; logos-eval) echo eval;; *) echo 'unknown project {{.P}}' >&2; exit 1;; esac"
-    dir: '{{.D}}'
+    dir: '{{index . (print "DIR_" .P)}}'
     cmds:
       - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not live" {{.CLI_ARGS}}
 
-  # Management test tiers, picked from what changed (services/management/docs/testing.md).
-  # Other projects: `task test` is their light/impact lane and `task test:all` their critical one.
+  # Test tiers of the whole workspace, picked from what changed by the import graph
+  # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 2.
   test:light:
-    desc: "management: unit tests of what you changed, uncommitted work (seconds; every edit)"
-    dir: services/management
+    desc: "Tests that import what you changed, uncommitted work (seconds; every edit)"
     cmds:
-      - uv run python scripts/affected_tests.py --local --tier light --run -- -p no:cacheprovider {{.CLI_ARGS}}
+      - uv run python scripts/lanes.py run --local --tier light {{.CLI_ARGS}}
 
   test:impact:
-    desc: "management: quick tests of every lane your uncommitted work touches (before a commit)"
-    dir: services/management
+    desc: "Quick tests of everything your uncommitted work can break (before a commit)"
     cmds:
-      - uv run python scripts/affected_tests.py --local --tier impact --run -- -n {{.N}} -p no:cacheprovider {{.CLI_ARGS}}
+      - uv run python scripts/lanes.py run --local --tier impact {{.CLI_ARGS}}
 
   test:feature:
-    desc: "management: all tests, slow ones too, of lanes the branch touches against BASE (default origin/main; before a push)"
-    dir: services/management
+    desc: "Like impact for the whole branch against BASE (default origin/main), slow tests too (before a push)"
     vars:
       BASE: '{{.BASE | default "origin/main"}}'
     cmds:
-      - uv run python scripts/affected_tests.py --base {{.BASE}} --tier feature --run -- -n {{.N}} -p no:cacheprovider {{.CLI_ARGS}}
+      - uv run python scripts/lanes.py run --base {{.BASE}} --tier feature {{.CLI_ARGS}}
 
   test:critical:
-    desc: "management: the whole suite, both event loops, never live (before a merge; CI also runs the whole suite)"
-    dir: services/management
+    desc: "Every test of every project, slow and db ones too, never live (before a merge; CI on main)"
     cmds:
-      - uv run python scripts/affected_tests.py --full --tier critical --run -- -n {{.N}} -p no:cacheprovider {{.CLI_ARGS}}
+      - uv run python scripts/lanes.py run --full --tier critical {{.CLI_ARGS}}
+
+  lanes:why:
+    desc: "Which tests a change selects, and the import chain to each: task lanes:why -- <path>..."
+    cmds:
+      - uv run python scripts/lanes.py why {{.CLI_ARGS}}
+
+  lanes:doctor:
+    desc: "Check the lane map: every file mapped, data_deps and roots exist"
+    cmds:
+      - uv run python scripts/lanes.py doctor
 
   verify:fast:
     desc: "lint-imports + ruff + tests of the project you changed: task verify:fast P=<project>"
@@ -96,17 +97,17 @@ tasks:
         vars: {P: '{{.P}}'}
 
   verify:contract:
-    desc: Contract check after a contract change (import rules, contract package, management re-export, engine contract tests)
+    desc: "After a contract change: import rules, the contract package, the exported JSON, every tests/contract"
     cmds:
       - uv run lint-imports
-      - uv run --package logos-contract pytest -q -n 4 -p no:cacheprovider packages/contract/tests
+      - uv run --package logos-contract pytest -q -n {{.N}} -p no:cacheprovider packages/contract/tests
       - cd services/management && uv run --package management pytest -q -p no:cacheprovider tests/unit/research/contracts
       - |
         failed=""
         for d in stages/experiment-design stages/hypothesis stages/dataset services/oversight; do
           p=logos-$(basename $d)
           if [ -d "$d/tests/contract" ]; then
-            (cd "$d" && uv run --package "$p" pytest -q -n 4 -p no:cacheprovider tests/contract) || failed="$failed $p"
+            (cd "$d" && uv run --package "$p" pytest -q -n {{.N}} -p no:cacheprovider tests/contract) || failed="$failed $p"
           else
             echo "skip $p: $d/tests/contract does not exist"
           fi
@@ -114,11 +115,8 @@ tasks:
         if [ -n "$failed" ]; then echo "FAILED contract tests:$failed"; exit 1; fi
 
   verify:full:
-    desc: Every project's tests (run it in the background; it is slow). Runs all, fails at the end.
+    desc: Import rules, ruff and every test of every project (slow; run it in the background)
     cmds:
       - task: lint-imports
       - task: ruff
-      - |
-        failed=""
-        for p in {{.PROJECTS}}; do task test:all P=$p || failed="$failed $p"; done
-        if [ -n "$failed" ]; then echo "FAILED projects:$failed"; exit 1; fi
+      - task: test:critical

@@ -53,17 +53,15 @@ def _merge(primary: Paper, other: Paper) -> Paper:
     )
 
 
-def deduplicate(papers: Iterable[Paper]) -> tuple[list[Paper], int]:
+def deduplicate(papers: Iterable[Paper]) -> list[Paper]:
     """Collapse duplicates by DOI, then arXiv id, then normalised title.
 
-    Returns ``(unique_papers, duplicates_removed)``. Papers get stable ids and unique
-    citation keys.
+    Papers get stable ids and unique citation keys.
     """
     result: list[Paper] = []
     by_doi: dict[str, int] = {}
     by_arxiv: dict[str, int] = {}
     by_title: dict[str, int] = {}
-    removed = 0
 
     def keys(paper: Paper) -> tuple[str, str, str]:
         return (
@@ -84,7 +82,6 @@ def deduplicate(papers: Iterable[Paper]) -> tuple[list[Paper], int]:
             result.append(paper)
         else:
             result[index] = _merge(result[index], paper)
-            removed += 1
         merged_doi, merged_arxiv, merged_title = keys(result[index])
         for table, key in (
             (by_doi, merged_doi),
@@ -97,7 +94,7 @@ def deduplicate(papers: Iterable[Paper]) -> tuple[list[Paper], int]:
     identified = [
         dataclasses.replace(p, paper_id=make_paper_id(p.doi, p.arxiv_id, p.title)) for p in result
     ]
-    return assign_unique_cite_keys(identified), removed
+    return assign_unique_cite_keys(identified)
 
 
 def assign_unique_cite_keys(papers: list[Paper], taken: Iterable[str] = ()) -> list[Paper]:

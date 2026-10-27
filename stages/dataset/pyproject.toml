@@ -53,6 +53,7 @@ pythonpath = ["."]
 markers = [
     "slow: runs the whole engine; run before a merge, not on every edit",
     "live: calls a real LLM; needs keys; opt-in",
+    "df: runs the real Data Formulator analyst; needs the df extra",
 ]
 asyncio_mode = "auto"
 xfail_strict = true

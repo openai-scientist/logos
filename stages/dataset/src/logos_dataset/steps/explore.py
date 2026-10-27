@@ -30,6 +30,7 @@ from logos_contract.artifacts import AccessRecord, DataCard, Variable
 from logos_engine import BudgetExhausted, RunContext, StageCapReached, StepResult
 
 from logos_dataset.card import exploration_mask
+from logos_dataset.case import objective_of, read_case
 from logos_dataset.df_client import BudgetedClient, StageChatClient
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged, settled_mask, valid_mask
@@ -227,8 +228,7 @@ def explore(ctx: RunContext, card: DataCard, frame: pd.DataFrame, loaded: Loaded
         agent_class, workspace_class = load_df()
     except Exception as exc:  # not installed, or its import failed
         return _skipped(f"data formulator is not available: {type(exc).__name__}: {exc}")
-    objective = (ctx.params.get("objective") or "").strip() or None
-    questions = fixed_questions(card, objective)[: settings.explore_questions]
+    questions = fixed_questions(card, objective_of(read_case(ctx)))[: settings.explore_questions]
     records = []
     with tempfile.TemporaryDirectory(
         prefix="logos-df-ws-", ignore_cleanup_errors=True

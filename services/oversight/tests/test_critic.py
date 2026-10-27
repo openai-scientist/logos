@@ -6,6 +6,8 @@ from logos_oversight.deliberation import DeliberationError, deliberate
 from logos_oversight.tools import Session
 from logos_oversight.workspace import Workspace
 from tests.helpers import (
+    CASE,
+    CHARTER,
     HYPOTHESES,
     KEY,
     FakePlatform,
@@ -194,6 +196,14 @@ async def test_minor_points_give_concerns():
         (report(points=[SERIOUS | {"ref": "charter:success_criteria[7]"}]), "has no such line"),
         (report(points=[SERIOUS | {"ref": "charter:question"}]), "use charter:<field>[i]"),
         (report(points=[SERIOUS | {"ref": "charter:nonsense[0]"}]), "use charter:<field>[i]"),
+        # The charter has no constraints any more: the researcher's are cited as case:constraints.
+        (report(points=[SERIOUS | {"ref": "charter:constraints[0]"}]), "case:constraints[i]"),
+        (
+            report(points=[SERIOUS | {"ref": "case:constraints[2]"}]),
+            "the case has no such constraint",
+        ),
+        (report(points=[SERIOUS | {"ref": "case:objectives[0]"}]), "use charter:<field>[i]"),
+        (report(points=[SERIOUS | {"ref": "charter:assumptions[0]"}]), "has no such line"),
         (
             report(points=[SERIOUS | {"lens": "risk", "ref": "risk:R9"}]),
             "not an obligation of this request",
@@ -245,11 +255,55 @@ async def test_report_guards_return_to_the_critic_as_tool_errors(bad, message):
 
 
 @pytest.mark.parametrize(
+    "cited", ["case:constraints[0]", "case:constraints[1]", "charter:assumptions[0]"]
+)
+async def test_a_charter_point_may_cite_a_researcher_constraint_or_a_charter_assumption(cited):
+    charter = CHARTER | {"assumptions": ["Accuracy is the metric."]}
+    req, artifacts = _stage_review(charter=charter)
+    point = SERIOUS | {"ref": cited}
+    result, _, _ = await _review(req, [call("report", **report(points=[point]))], artifacts)
+    assert result.report.points[0].ref == cited
+
+
+@pytest.mark.parametrize(
+    ("cited", "ok"), [("case:amendments[0]", True), ("case:amendments[1]", False)]
+)
+async def test_a_charter_point_may_cite_an_amendment_of_the_case(cited, ok):
+    case = CASE | {
+        "version": 2,
+        "amendments": [
+            {
+                "version": 2,
+                "fields": ["constraints"],
+                "reason": "The GPU budget doubled.",
+                "at": "2026-10-22T09:00:00Z",
+            }
+        ],
+    }
+    req, artifacts = _stage_review(case=case)
+    replies = [call("report", **report(points=[SERIOUS | {"ref": cited}]))]
+    if ok:
+        result, _, _ = await _review(req, replies, artifacts)
+        assert result.report.points[0].ref == cited
+    else:
+        result, critic, _ = await _review(req, [*replies, call("report", **report())], artifacts)
+        assert "the case has no such amendment" in critic.observations()[0]
+
+
+def test_the_critic_prompt_raises_a_stage_that_ran_on_an_earlier_case_version():
+    from logos_oversight.deliberation import prompt
+
+    text = " ".join(prompt("critic").split())
+    assert "ran on an earlier case version than the current one" in text
+    assert "`case:amendments[i]`" in text
+
+
+@pytest.mark.parametrize(
     ("locator", "ok"),
     [
         ("item:H1/falsification", True),
         ("item:H9", False),
-        ("hypothesis:H1/falsification", True),  # the older form is still read
+        ("hypothesis:H1/falsification", False),  # not an item locator
         ("section:hypotheses", True),
         ("section:No Such Heading", False),
         ("section:a", False),  # a substring of the text, not a heading

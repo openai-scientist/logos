@@ -12,6 +12,7 @@ from logos_engine.testing.harness import keys
 from logos_experiment_design.engine import ENGINE_KEY
 from logos_experiment_design.persistence.store import RunStore
 from tests.integration.engine.conftest import MAJOR, hypotheses_document, workspace
+from tests.support.case import PARAMS
 
 pytestmark = pytest.mark.slow
 
@@ -36,7 +37,9 @@ FINDINGS = [
 
 async def _first(h) -> tuple[str, dict]:
     ref = h.platform.add_input(HYPOTHESIS_HYPOTHESES, hypotheses_document())
-    first = await h.create("auto", stage_key=ENGINE_KEY, inputs={"artifacts": [ref]})
+    first = await h.create(
+        "auto", stage_key=ENGINE_KEY, inputs={"artifacts": [ref], "params": PARAMS}
+    )
     await h.wait_phase(first, "published", timeout=60)
     await h.wait_delivered(first)
     return first, ref
@@ -45,6 +48,7 @@ async def _first(h) -> tuple[str, dict]:
 async def _revise(h, first: str, ref: dict, phase="published") -> str:
     inputs = {
         "artifacts": [ref],
+        "params": PARAMS,
         "prior_engine_run_id": first,
         "revision": True,
         "feedback": [
@@ -197,6 +201,7 @@ async def test_a_crash_between_the_archive_and_the_reopen_event_resumes_on_the_r
     monkeypatch.setattr(RunStore, "event", dying)
     inputs = {
         "artifacts": [ref],
+        "params": PARAMS,
         "prior_engine_run_id": first,
         "revision": True,
         "feedback": [
@@ -226,6 +231,7 @@ async def test_feedback_without_a_finding_or_a_note_revises_nothing(make):
     locked = (workspace(h, first) / "stage-07" / "exp_plan.md").read_bytes()
     inputs = {
         "artifacts": [ref],
+        "params": PARAMS,
         "prior_engine_run_id": first,
         "revision": True,
         "feedback": [{"source_stage_key": ENGINE_KEY, "note": " ", "findings": []}],

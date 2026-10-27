@@ -1,0 +1,23 @@
+{
+  "$id": "urn:research-contract:4.0.0:Reference",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "citation": {
+      "maxLength": 500,
+      "minLength": 3,
+      "title": "Citation",
+      "type": "string"
+    },
+    "note": {
+      "default": "",
+      "maxLength": 500,
+      "title": "Note",
+      "type": "string"
+    }
+  },
+  "required": [
+    "citation"
+  ],
+  "title": "Reference",
+  "type": "object"
+}

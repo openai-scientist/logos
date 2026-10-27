@@ -7,6 +7,7 @@ import logging
 import re
 from datetime import date
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -115,6 +116,16 @@ class OpenAlexProvider:
         if filters:
             params["filter"] = ",".join(filters)
         return self._parse_results(await self._get(BASE_URL, params))
+
+    async def lookup(self, doi: str) -> list[Paper]:
+        """The work with this DOI: one paper, or none when OpenAlex has no record of it."""
+        work = await self._get(f"{BASE_URL}/doi:{quote(doi, safe='')}", {"select": _SELECT})
+        return self._parse_results({"results": [work]}) if isinstance(work, dict) else []
+
+    async def lookup_id(self, work_id: str) -> list[Paper]:
+        """The work with this OpenAlex id (``W123``): one paper, or none when there is no record."""
+        work = await self._get(f"{BASE_URL}/{work_id}", {"select": _SELECT})
+        return self._parse_results({"results": [work]}) if isinstance(work, dict) else []
 
     async def references(
         self, ref: str, *, limit: int, published_before: date | None = None

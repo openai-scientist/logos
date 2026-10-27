@@ -26,7 +26,6 @@ from logos_hypothesis.storage.artifacts import ArtifactStore
 if TYPE_CHECKING:
     from logos_hypothesis.dataset_inputs import DatasetContext
 
-SCHEMA_VERSION = 1
 #: The expected effect: positive, negative, non-zero, or negligible (within ± equivalence_margin).
 PREDICTIONS = ("> 0", "< 0", "≠ 0", "≈ 0")
 EQUIVALENCE = "≈ 0"
@@ -45,7 +44,6 @@ FINDING_DUE = ("now", "later")
 RESOLUTION_STATUSES = ("resolved", "maintained")
 REVISION_OUTCOMES = ("fixed", "rebutted", "not_fixed")
 CARD_FIELDS = ("problem", "method", "data", "metrics", "findings", "limitations")
-CARD_CONTENT_FIELDS = ("problem", "method", "findings", "limitations")
 #: Cards from this schema on back every filled field with quotes from the abstract.
 QUOTED_CARD_SCHEMA = 2
 #: An abstract may name each dataset or metric in its own sentence; joining them is not verbatim.

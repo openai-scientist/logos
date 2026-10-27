@@ -24,7 +24,7 @@ from tests.unit.test_literature_expand import openalex_handler, search_for, seed
 
 
 def with_ids(papers: list[Paper]) -> list[Paper]:
-    return deduplicate(papers)[0]
+    return deduplicate(papers)
 
 
 def numbered(count: int, *, abstract: str = "Sleep and exams of students. " * 80) -> list[Paper]:
@@ -202,3 +202,64 @@ def test_the_probe_finish_accepts_given_and_observed_ids() -> None:
     trace._observe(SEEN, ["p-2"])
     assert finish.check(verdict("tested", "p-1", "p-2"), trace) == []
     assert finish.check(verdict("tested", "p-3"), trace)
+
+
+# -- a resumed agent -------------------------------------------------------------------------
+
+
+async def test_a_new_process_rebuilds_the_desk_from_the_agent_log() -> None:
+    from logos_engine import AgentLimits, Finish, StandaloneHost, run_agent
+    from logos_engine.budget import TokenBudget
+    from logos_engine.context import UsageMeter
+    from logos_engine.host import MemoryLogStore
+    from logos_engine.testing import tool_reply
+    from pydantic import BaseModel
+
+    from logos_hypothesis.science.agent_tools import literature_tools, restore_desk
+
+    class Picked(BaseModel):
+        paper_id: str
+
+    papers = with_ids(numbered(2))
+    lit = FixtureLiterature(by_query={"nap": papers})
+    first_id = papers[0].paper_id
+
+    class Script:
+        def __init__(self, replies):
+            self.replies, self.calls = list(replies), 0
+
+        def complete(self, messages, tools, **kwargs):
+            self.calls += 1
+            return self.replies.pop(0)
+
+    def host(llm) -> StandaloneHost:
+        budget = TokenBudget(10**6, name="stage")
+        return StandaloneHost(llm, budget=budget, usage=UsageMeter(budget=budget), logs=logs)
+
+    async def run(llm, table: LiteratureTools):
+        return await run_agent(
+            host(llm),
+            "probe",
+            role="stage",
+            system="s",
+            task="t",
+            tools=literature_tools(table),
+            finish=Finish(Picked, lambda out, trace: []),
+            limits=AgentLimits(max_turns=4),
+            key="probe",
+            restore=restore_desk(table),
+        )
+
+    logs = MemoryLogStore()
+    search = tool_reply(("search", {"query": " nap "}))
+    pick = tool_reply(("finish", {"paper_id": first_id}))
+    first = desk(lit)
+    done = await run(Script([search, pick]), first)
+    assert done.stopped == "finished"
+
+    later = desk(lit)  # a new process: only the seeds
+    again = Script([])
+    replay = await run(again, later)
+    assert replay.metrics["replayed"] is True and again.calls == 0
+    assert later.papers[first_id] == first.papers[first_id]  # a replayed answer can be resolved
+    assert later.calls == first.calls

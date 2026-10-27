@@ -150,7 +150,7 @@ async def _message(
         recipient_name=user.display_name or user.email,
         project_name=project.name,
         actor_name=(actor.display_name or actor.email) if actor else None,
-        run_topic=run.topic if run else None,
+        run_topic=run.problem_text if run else None,
         project_url=f"{app_url.rstrip('/')}/projects/{project.id}" if app_url else None,
     )
     return user.email, subject, text, html

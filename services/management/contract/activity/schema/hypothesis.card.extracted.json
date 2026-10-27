@@ -1,0 +1,138 @@
+{
+  "$defs": {
+    "Card": {
+      "additionalProperties": true,
+      "properties": {
+        "citation": {
+          "title": "Citation",
+          "type": "string"
+        },
+        "cite_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cite Key"
+        },
+        "data": {
+          "default": "",
+          "title": "Data",
+          "type": "string"
+        },
+        "evidence_scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Scope"
+        },
+        "findings": {
+          "default": "",
+          "title": "Findings",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "limitations": {
+          "default": "",
+          "title": "Limitations",
+          "type": "string"
+        },
+        "method": {
+          "default": "",
+          "title": "Method",
+          "type": "string"
+        },
+        "metrics": {
+          "default": "",
+          "title": "Metrics",
+          "type": "string"
+        },
+        "paper_id": {
+          "title": "Paper Id",
+          "type": "string"
+        },
+        "problem": {
+          "default": "",
+          "title": "Problem",
+          "type": "string"
+        },
+        "quotes": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "title": "Quotes",
+          "type": "object"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "unknown_fields": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Unknown Fields",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "paper_id",
+        "citation"
+      ],
+      "title": "Card",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:4.0.0:hypothesis.card.extracted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "card": {
+      "$ref": "#/$defs/Card"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "card"
+  ],
+  "title": "CardExtracted",
+  "type": "object"
+}

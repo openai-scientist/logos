@@ -3,7 +3,8 @@
 The planned queries have run; their papers are the agent's starting observations. The agent
 searches with its own queries, follows references and citations of strong hits, and finishes with
 the papers to add. Code checks that each added paper was returned by one of its tools and caps the
-number. A stop by limit or error keeps the corpus of the planned queries (R1) and records a warning.
+number. A stop by limit or error keeps the corpus of the planned queries (the run ends,
+incomplete) and records a warning.
 The added papers join the corpus like any other: same dedup, provenance and BibTeX.
 """
 
@@ -18,7 +19,7 @@ from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import Paper
 from logos_hypothesis.literature.tools import LiteratureTools, paper_view
 from logos_hypothesis.pipeline.models import StageContext
-from logos_hypothesis.science.agent_tools import SEEN, literature_tools
+from logos_hypothesis.science.agent_tools import SEEN, literature_tools, restore_desk
 from logos_hypothesis.science.base import StageFailure, compact_json
 
 NAME = "literature_scout"
@@ -94,7 +95,7 @@ async def run(
         )
     settings = ctx.settings
     max_add = settings.literature_scout_max_add
-    corpus, _ = deduplicate(found)
+    corpus = deduplicate(found)
     corpus.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
 
     async def pause() -> None:
@@ -127,6 +128,7 @@ async def run(
         tools=literature_tools(desk),
         finish=_finish(max_add),
         limits=AgentLimits(max_turns=MAX_TURNS, max_tokens=MAX_TOKENS),
+        restore=restore_desk(desk),
     )
 
     origin = _found_by(desk)

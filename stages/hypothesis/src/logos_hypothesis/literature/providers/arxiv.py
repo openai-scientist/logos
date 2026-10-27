@@ -28,13 +28,22 @@ _NS = {
     "arxiv": "http://arxiv.org/schemas/atom",
 }
 _FIELD_PREFIX_RE = re.compile(r"\b(?:ti|au|abs|cat|all|co|jr|rn|id):")
+#: arXiv does not index these, so an ``all:`` term for one matches nothing and empties the AND.
+_STOPWORDS = frozenset(
+    [
+        *("a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into", "is"),
+        *("of", "on", "or", "the", "to", "via", "with", "without"),
+    ]
+)
 
 
 def build_search_query(query: str) -> str:
-    """Use field-prefixed queries as given; otherwise AND together ``all:`` terms."""
+    """Use field-prefixed queries as given; otherwise AND together ``all:`` terms, leaving out
+    English stopwords (unless the query is only stopwords)."""
     if _FIELD_PREFIX_RE.search(query):
         return query
     terms = re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]*", query)
+    terms = [t for t in terms if t.lower() not in _STOPWORDS] or terms
     return " AND ".join(f"all:{t}" for t in terms) or query
 
 

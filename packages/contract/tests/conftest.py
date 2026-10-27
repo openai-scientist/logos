@@ -4,7 +4,7 @@ import pytest
 @pytest.fixture
 def request_data():
     return {
-        "contract_version": "3.0",
+        "contract_version": "4.0",
         "platform_run_id": "p1",
         "stage_run_id": "s1",
         "stage_key": "hypothesis",

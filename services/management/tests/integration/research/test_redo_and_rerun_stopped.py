@@ -97,7 +97,11 @@ def _base(project, run, tail=""):
 async def _start(client, session, project, version):
     response = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
-        json={"domains": ["education"], "dataset_version_id": version["id"]},
+        json={
+            "domains": ["education"],
+            "dataset_version_id": version["id"],
+            "intent": {"kind": "explore_dataset", "text": "Find the questions the data can answer"},
+        },
         headers=_headers(session),
     )
     assert response.status_code == 201, response.text

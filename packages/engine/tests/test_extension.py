@@ -1,8 +1,9 @@
-"""Extension check (spec 12.6): a new engine built only from the public API, no core edit.
+"""Extension check: a new engine built only from the public API, no core edit.
 
-This file is the worked example of docs/extending.md. It imports `logos_engine`,
-`logos_engine.testing` and `logos_contract` only, like a real stage would. The Platform side of the
-same check is services/management/tests/integration/research/test_extension_stage.py.
+This file is the worked example of "Extending Logos" in docs/architecture.md.
+It imports `logos_engine`, `logos_engine.testing` and `logos_contract` only, like a real
+stage would. The Platform side of the same check is
+services/management/tests/integration/research/test_extension_stage.py.
 """
 
 from dataclasses import replace
@@ -30,7 +31,7 @@ REVIEW_NOTES = "review_notes.json"
 
 
 class DemoSettings(BaseModel):
-    """The admin-tunable settings. Every field needs a default (spec 13.2)."""
+    """The admin-tunable settings. Every field needs a default."""
 
     review_prefix: str = "REVIEW"
     max_points: int = Field(2, gt=0)

@@ -1,0 +1,78 @@
+{
+  "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
+  "contract_version": "4.0.0",
+  "inputs": {
+    "artifacts": [],
+    "decisions": null,
+    "feedback": [],
+    "history": [],
+    "params": {
+      "case": {
+        "charter": {
+          "objectives": [
+            "Compare A and B"
+          ],
+          "success_criteria": [
+            "A beats B by 3 points"
+          ]
+        },
+        "constraints": [
+          "Use public benchmarks only"
+        ],
+        "context": "The lab searches long technical reports.",
+        "domains": [
+          "information retrieval"
+        ],
+        "intent": {
+          "kind": "compare",
+          "text": "Choose a retrieval method for the lab's search tool"
+        },
+        "problem": {
+          "source": "researcher",
+          "text": "Does retrieval method A beat method B on long documents?"
+        },
+        "references": [
+          {
+            "citation": "10.1000/example.2024.1",
+            "note": "The original method A"
+          }
+        ],
+        "status": "settled",
+        "version": 2
+      }
+    },
+    "prior_engine_run_id": null,
+    "revision": false
+  },
+  "integrations": {},
+  "interaction_mode": "light",
+  "iteration": 1,
+  "models": {
+    "review": {
+      "api_key": "**********",
+      "base_url": null,
+      "extra": {},
+      "model": "review-example",
+      "provider": "openai_compatible"
+    },
+    "stage": {
+      "api_key": "**********",
+      "base_url": null,
+      "extra": {},
+      "model": "draft-example",
+      "provider": "openai_compatible"
+    }
+  },
+  "platform_run_id": "r1",
+  "profile": {
+    "domain": null,
+    "research_type": null
+  },
+  "review_policy": {
+    "max_auto_revisions": 2
+  },
+  "settings": {},
+  "stage_key": "hypothesis",
+  "stage_run_id": "s1",
+  "token_budget": 4000000
+}

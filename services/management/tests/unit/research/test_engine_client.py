@@ -21,10 +21,9 @@ def client(fake):
     )
 
 
-async def test_health_and_capabilities_roundtrip():
+async def test_capabilities_roundtrip():
     fake = FakeEngine()
     engine = client(fake)
-    assert (await engine.health()).status == "ok"
     assert (await engine.capabilities()).engine_key == "fake"
     fake.capabilities.engine_version = "changed"
     assert (await engine.capabilities()).engine_version == "test"
@@ -49,7 +48,7 @@ async def test_unreachable_raises_engine_unavailable():
     fake = FakeEngine()
     fake.set_unreachable(True)
     with pytest.raises(EngineUnavailable):
-        await client(fake).health()
+        await client(fake).get_run("any")
 
 
 async def test_4xx_raises_engine_rejected():
@@ -77,6 +76,6 @@ async def test_base_prefix_preserved_and_events_page():
 
 async def test_contract_major_mismatch_rejected():
     fake = FakeEngine()
-    fake.capabilities.contract_version = "4.0.0"
+    fake.capabilities.contract_version = "5.0.0"
     with pytest.raises(EngineContractMismatch):
         await client(fake).capabilities()

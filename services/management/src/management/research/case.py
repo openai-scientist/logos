@@ -1,0 +1,314 @@
+"""The run's research case: build it, change it while it is a draft, settle it, hand it to stages.
+
+The case lives in `research_runs.research_case`. A settled case never changes.
+Every function here replaces the stored dict instead of editing it in place, so SQLAlchemy sees
+the change.
+"""
+
+from datetime import UTC, datetime
+from uuid import UUID
+
+from logos_contract import (
+    Amendment,
+    Charter,
+    Clarification,
+    Inputs,
+    Intent,
+    IntentKind,
+    Problem,
+    Reference,
+    ResearchCase,
+)
+from logos_contract.artifacts import DATASET_BRIEF, DatasetBrief
+from logos_contract.case import TEXT_MIN
+from pydantic import ValidationError
+from sqlalchemy import select
+
+from management.core.errors import APIError
+from management.research.models import RunArtifact
+
+#: The brief's objective source, as the case records it.
+_PROBLEM_SOURCE = {
+    "researcher": "researcher",
+    "researcher_refined": "researcher",
+    "proposed": "dataset_proposed",
+}
+
+
+#: Why a settled case refuses `PUT .../pi/charter` and any other silent change.
+SETTLED_MESSAGE = (
+    "This run's research case is settled. Change it with an amendment: "
+    "POST .../case/amendments with the changes and a reason."
+)
+
+#: Researcher fields of an amendment; `problem` is the text only, `intent` is `{kind, text}`.
+RESEARCHER_FIELDS = ("problem", "intent", "context", "constraints", "references", "domains")
+CHARTER_FIELDS = tuple(f for f in Charter.model_fields if f != "profile") + ("profile",)
+AMENDABLE_FIELDS = (*RESEARCHER_FIELDS, *CHARTER_FIELDS)
+#: Fields only the Platform writes.
+SYSTEM_FIELDS = ("dataset_version_id", "status", "version", "amendments", "clarifications")
+
+
+def new_case(
+    *,
+    intent: Intent,
+    problem: str | None,
+    context: str,
+    constraints: list[str],
+    references: list[Reference],
+    domains: list[str],
+    dataset_version_id: UUID | None,
+) -> ResearchCase:
+    """A draft case from what the researcher typed. Raises the 422 the researcher can act on."""
+    exploring = intent.kind == IntentKind.explore_dataset
+    if exploring and dataset_version_id is None:
+        raise APIError(
+            422,
+            "CASE_DATASET_REQUIRED",
+            "Choose a dataset to explore, or pick another intent and state the research problem.",
+        )
+    if problem is None and not exploring:
+        raise APIError(
+            422,
+            "CASE_PROBLEM_REQUIRED",
+            "State the research problem, or pick the intent explore_dataset and choose a dataset.",
+        )
+    try:
+        return ResearchCase(
+            intent=intent,
+            problem=Problem(text=problem, source="researcher") if problem is not None else None,
+            context=context,
+            constraints=constraints,
+            references=references,
+            domains=domains,
+            dataset_version_id=str(dataset_version_id) if dataset_version_id else None,
+        )
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        place = ".".join(str(part) for part in error["loc"])
+        raise APIError(
+            422, "VALIDATION_ERROR", f"The research case is not valid ({place}): {error['msg']}"
+        ) from None
+
+
+def load(run) -> ResearchCase:
+    return ResearchCase.model_validate(run.research_case)
+
+
+def _save(run, case: ResearchCase) -> None:
+    run.research_case = case.model_dump(mode="json")
+
+
+def _draft(run) -> ResearchCase:
+    case = load(run)
+    if case.status == "settled":
+        raise APIError(
+            409,
+            "CASE_SETTLED",
+            SETTLED_MESSAGE,
+        )
+    return case
+
+
+def set_problem(run, problem: Problem) -> None:
+    """Store the problem the dataset stage settled on; the case stays a draft until its charter
+    is settled or skipped."""
+    case = _draft(run)
+    _save(run, case.model_copy(update={"problem": problem, "version": case.version + 1}))
+
+
+def add_clarifications(run, clarifications: list[Clarification]) -> None:
+    """Store the researcher's answers to the PI's open questions (a new case version)."""
+    case = _draft(run)
+    updated = case.model_copy(
+        update={
+            "clarifications": [*case.clarifications, *clarifications],
+            "version": case.version + 1,
+        }
+    )
+    _save(run, ResearchCase.model_validate(updated.model_dump(mode="json")))  # the size limit
+
+
+def settled_from_start(case: ResearchCase) -> ResearchCase:
+    """The case of a run that has nothing left to wait for (no PI, no dataset stage)."""
+    return case.model_copy(update={"status": "settled"})
+
+
+def write_charter(run, charter: Charter) -> None:
+    """Store the PI's charter on a draft case (a new version)."""
+    case = _draft(run)
+    changed = {"charter": _with_domain(charter, case), "version": case.version + 1}
+    _save(run, case.model_copy(update=changed))
+
+
+def settle(run, *, problem: Problem | None = None, charter: Charter | None = None) -> None:
+    """Freeze a draft case in one new version, with the problem or charter that completes it."""
+    case = _draft(run)
+    update: dict = {"status": "settled", "version": case.version + 1}
+    if problem is not None:
+        update["problem"] = problem
+    if charter is not None:
+        update["charter"] = _with_domain(charter, case)
+    settled = case.model_copy(update=update)
+    ResearchCase.model_validate(settled.model_dump(mode="json"))  # a settled case has a problem
+    _save(run, settled)
+
+
+#: Why the Platform amended a settled case itself: the researcher redid the dataset stage.
+REDONE_REASON = (
+    "The dataset stage was redone and accepted with another research question; "
+    "the stages after it ran on the earlier problem."
+)
+
+
+def restate_problem(run, problem: Problem) -> Amendment | None:
+    """A settled case whose dataset stage was redone takes the new brief's problem as a
+    disclosed amendment; None when the problem did not change."""
+    case = load(run)
+    if case.problem == problem:
+        return None
+    amendment = Amendment(
+        version=case.version + 1, fields=["problem"], reason=REDONE_REASON, at=datetime.now(UTC)
+    )
+    update = {
+        "problem": problem,
+        "version": amendment.version,
+        "amendments": [*case.amendments, amendment],
+    }
+    _save(run, case.model_copy(update=update))
+    return amendment
+
+
+#: Intents a confirmatory posture fits.
+CONFIRMATORY_INTENTS = (IntentKind.test, IntentKind.compare)
+
+
+def posture_error(intent: Intent, charter: Charter | None) -> str | None:
+    """Why the charter's risk posture does not fit the intent, or None when it does."""
+    if charter is None or charter.risk_posture != "confirmatory":
+        return None
+    if intent.kind in CONFIRMATORY_INTENTS:
+        return None
+    return (
+        f"risk_posture confirmatory needs the intent test or compare; this case's intent is "
+        f"{intent.kind.value}. Use exploratory, or change the intent."
+    )
+
+
+def profile_domain(case: ResearchCase) -> str | None:
+    """The research domain engines and the PI use: the case's first domain, lower case."""
+    return case.domains[0].strip().lower() if case.domains else None
+
+
+def _with_domain(charter: Charter, case: ResearchCase) -> Charter:
+    """The domain of the charter's profile comes from the case; the PI does not choose it."""
+    profile = charter.profile.model_copy(update={"domain": profile_domain(case)})
+    return charter.model_copy(update={"profile": profile})
+
+
+#: Params that stage runs before research cases carried; a rerun of one must not send them again.
+_REPLACED_PARAMS = ("topic", "objective", "domains")
+
+
+def with_case(inputs: Inputs, run) -> Inputs:
+    """A copy of `inputs` that carries the run's current case at `params.case`, and none of the
+    params the case replaced."""
+    params = {k: v for k, v in inputs.params.items() if k not in _REPLACED_PARAMS}
+    return inputs.model_copy(update={"params": {**params, "case": run.research_case}})
+
+
+def title(case: ResearchCase, dataset_name: str | None) -> str:
+    if case.problem is not None:
+        return case.problem.text
+    return f"Explore dataset {dataset_name}" if dataset_name else "Explore dataset"
+
+
+async def problem_from_brief(db, app_state, stage_run) -> Problem:
+    """The problem the accepted dataset stage settled on, read from its newest brief.
+
+    Raises 409 CASE_PROBLEM_MISSING when the brief is absent or unreadable; the stage then stays
+    completed and the researcher redoes it."""
+    artifact = await db.scalar(
+        select(RunArtifact)
+        .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == DATASET_BRIEF)
+        .order_by(RunArtifact.version.desc())
+        .limit(1)
+    )
+    try:
+        if artifact is None:
+            raise ValueError("no brief")
+        body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
+        objective = DatasetBrief.model_validate_json(body).objective
+        return Problem(text=objective.text, source=_PROBLEM_SOURCE[objective.source])
+    except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
+        raise APIError(
+            409,
+            "CASE_PROBLEM_MISSING",
+            "The dataset stage left no readable brief, so the research problem is unknown. "
+            "Redo the dataset stage, then accept it.",
+        ) from None
+
+
+def _invalid(message: str) -> APIError:
+    return APIError(422, "CASE_AMENDMENT_INVALID", message)
+
+
+def amend(run, changes: dict, reason: str) -> Amendment:
+    """Change a settled case in one new version and record the amendment.
+
+    `changes` sets researcher fields (`problem` is the text; `intent` is `{kind, text}`) and
+    charter fields, by name. The whole new case is validated; nothing is stored when it is not
+    valid. Raises 409 CASE_NOT_SETTLED on a draft."""
+    case = load(run)
+    if case.status != "settled":
+        raise APIError(
+            409,
+            "CASE_NOT_SETTLED",
+            "The research case is not settled yet. Amendments change a settled case; "
+            "until then the charter and the dataset stage still shape it.",
+        )
+    reason = reason.strip()
+    if len(reason) < TEXT_MIN:
+        raise _invalid(f"State the reason for the change in at least {TEXT_MIN} characters.")
+    if not changes:
+        raise _invalid("Name at least one field to change.")
+    for name in changes:
+        if name in SYSTEM_FIELDS:
+            raise _invalid(f"The field '{name}' cannot be amended: the Platform sets it.")
+        if name not in AMENDABLE_FIELDS:
+            raise _invalid(
+                f"'{name}' is not a field of the research case. Amendable fields: "
+                f"{', '.join(AMENDABLE_FIELDS)}."
+            )
+    data = case.model_dump(mode="json")
+    before = {k: v for k, v in data.items() if k not in ("version", "amendments")}
+    charter = dict(data["charter"] or {})
+    for name, value in changes.items():
+        if name == "problem":
+            data["problem"] = {"text": value, "source": "researcher"}
+        elif name in CHARTER_FIELDS:
+            charter[name] = value
+        else:
+            data[name] = value
+    if any(name in CHARTER_FIELDS for name in changes):
+        data["charter"] = charter
+    amendment = Amendment(
+        version=case.version + 1, fields=list(changes), reason=reason, at=datetime.now(UTC)
+    )
+    data["version"] = amendment.version
+    data["amendments"] = [*data["amendments"], amendment.model_dump(mode="json")]
+    try:
+        amended = ResearchCase.model_validate(data)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        place = ".".join(str(part) for part in error["loc"])
+        raise _invalid(f"The amended case is not valid ({place}): {error['msg']}") from None
+    if error := posture_error(amended.intent, amended.charter):
+        raise _invalid(error)
+    if amended.charter is not None:
+        amended = amended.model_copy(update={"charter": _with_domain(amended.charter, amended)})
+    after = {k: v for k, v in amended.model_dump(mode="json").items() if k in before}
+    if after == before:
+        raise _invalid("Nothing changed: the new values equal the current ones.")
+    _save(run, amended)
+    return amendment

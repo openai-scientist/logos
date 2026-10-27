@@ -5,12 +5,13 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from httpx import AsyncClient
-from logos_contract import EventEnvelope
+from logos_contract import EventEnvelope, Intent, Problem, ResearchCase
 from sqlalchemy import func, select
 
 from management.identity.models import User
 from management.infra.file_store import put_json
 from management.projects.models import Project
+from management.research.case import new_case
 from management.research.models import FrameReview, ModelProfile, ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import apply_engine_event, start_research_run
 from management.research.service import apply_run_status, pending_frame_review
@@ -30,6 +31,22 @@ REVIEW = {
 }
 
 
+def case_dict(problem: str | None = "Compare two retrieval methods", **more) -> dict:
+    """A research case as a run stores it: settled with `problem`, or (None) a draft that still
+    has to explore its dataset."""
+    case = ResearchCase(
+        status="settled" if problem else "draft",
+        intent=Intent(
+            kind="compare" if problem else "explore_dataset",
+            text="Choose a retrieval method to use",
+        ),
+        problem=Problem(text=problem) if problem else None,
+        domains=["ml"],
+        dataset_version_id=None if problem else str(uuid4()),
+    )
+    return case.model_dump(mode="json") | more
+
+
 async def ready_project(client: AsyncClient, session: dict) -> tuple[dict, dict]:
     """A project with one dataset version, ready for a topic run."""
     project = await create_project(client, session)
@@ -46,7 +63,8 @@ async def start_run(client: AsyncClient, session: dict, project_id: str, _versio
                 SimpleNamespace(factory=app.state.session_factory, app=app), session["user"]["id"]
             )
     body = {
-        "topic": "Does study time affect exam performance?",
+        "problem": "Does study time affect exam performance?",
+        "intent": {"kind": "test", "text": "Check whether study time explains exam scores"},
         "domains": ["education"],
         "review_mode": "light",
         **more,
@@ -165,11 +183,18 @@ async def open_pipeline(tmp_path):
                 harness.app.state,
                 project=project,
                 principal=SimpleNamespace(user=user),
-                topic="Compare two retrieval methods",
+                case=new_case(
+                    intent=Intent(kind="compare", text="Choose a retrieval method to use"),
+                    problem="Compare two retrieval methods",
+                    context="",
+                    constraints=[],
+                    references=[],
+                    domains=["ml"],
+                    dataset_version_id=None,
+                ),
                 interaction_mode="light",
                 token_budget=4_000_000,
                 pipeline_key="default",
-                domains=["ml"],
             )
             await db.commit()
             stage = await db.scalar(select(StageRun).where(StageRun.research_run_id == run.id))
@@ -191,7 +216,8 @@ async def open_pipeline_api(tmp_path, *, scripted=False):
             response = await client.post(
                 f"{PROJECTS}/{project['id']}/runs",
                 json={
-                    "topic": "Compare two retrieval methods",
+                    "problem": "Compare two retrieval methods",
+                    "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
                     "domains": ["ml"],
                     "interaction_mode": "light",
                 },

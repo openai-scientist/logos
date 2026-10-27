@@ -64,7 +64,7 @@ def question_payload(ctx: RunContext) -> tuple[str, list[GateOption]]:
     options = [
         GateOption(option_id=q["id"], label=f"{q['id']}: {q['text']}") for q in doc["questions"]
     ]
-    # Audit of live6: past the last pass the runner went forward with Q1 and the note was lost.
+    # Past the last pass the runner went forward with the default and the note was lost.
     if ctx.passes_left(propose.STEP):
         options.append(GateOption(option_id=REWRITE, label=REWRITE_LABEL))
     elif len(options) < 2:  # a question gate needs two options

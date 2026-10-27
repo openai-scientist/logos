@@ -18,7 +18,10 @@ async def test_start_creates_first_stage_with_request(pipeline):
     req = fakes["hypothesis"].requests[0]
     assert stage.status == "RUNNING" and req.stage_key == "hypothesis"
     assert req.models.stage.identity != req.models.review.identity
-    assert req.inputs.params == {"topic": run.topic, "domains": ["ml"]}
+    assert req.inputs.params == {"case": run.research_case}  # the only aim the stage gets
+    assert req.inputs.params["case"]["status"] == "settled"
+    assert req.inputs.params["case"]["problem"]["text"] == "Compare two retrieval methods"
+    assert stage.config_snapshot["inputs"]["params"]["case"] == run.research_case
     assert req.inputs.prior_engine_run_id is None
     assert "model-test-secret" not in str(stage.config_snapshot)
 

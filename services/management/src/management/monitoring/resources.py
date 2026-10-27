@@ -1,10 +1,14 @@
 """Process CPU and memory sampling for ``resource.sampled`` events (stdlib only)."""
 
 import os
-import resource
 import sys
 import time
 from pathlib import Path
+
+try:
+    import resource
+except ImportError:  # Windows dev machines have no getrusage
+    resource = None
 
 _CGROUP_LIMITS = (
     Path("/sys/fs/cgroup/memory.max"),
@@ -34,6 +38,8 @@ def _rss_bytes() -> int | None:
                 return int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
         pass
+    if resource is None:
+        return None
     # Fallback (macOS dev): peak RSS, bytes on darwin and KiB elsewhere.
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak if sys.platform == "darwin" else peak * 1024

@@ -179,13 +179,6 @@ async def test_a_rerun_after_a_code_change_reruns_every_step_and_says_why(tmp_pa
         assert len(skipped) == 1 and skipped[0]["payload"]["reason"] == "code_changed"
 
 
-def test_the_code_fingerprint_is_stable_and_names_the_engine_code():
-    from logos_engine.runtime.manager import code_fingerprint  # noqa: PLC0415
-
-    assert code_fingerprint("boom") == code_fingerprint("boom")
-    assert len(code_fingerprint("boom")) == 16
-
-
 async def test_nothing_adopted_means_no_loop_or_attempt_count_is_carried(tmp_path):
     calls: Counter = Counter()
     spec = _spec(calls, fail_s3=[False, True, False], loop_s3=[True, False, True])

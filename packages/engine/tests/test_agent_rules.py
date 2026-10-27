@@ -1,4 +1,4 @@
-"""Agent loop rules (spec 4.2): final turn, budget, truncation, repeats, provider outage."""
+"""Agent loop rules: final turn, budget, truncation, repeats, provider outage."""
 
 import json
 from typing import Any

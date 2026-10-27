@@ -61,3 +61,16 @@ def test_review_fixes_from_the_code_review():
     assert "never ask the researcher to add one" in skeptic
     selector = " ".join(prompt("selector", None).split())
     assert "unless the version changes the data" in selector
+
+
+@pytest.mark.parametrize("analysis", [False, True])
+def test_every_agent_role_reads_the_research_case_rules(analysis):
+    for role in ("framing", "design", "methodologist", "skeptic", "revision", "final_check"):
+        text = prompt(role, analysis=analysis)
+        assert "'## Research case' section" in text
+        flat = " ".join(text.split())
+        assert "Posture 'confirmatory' (the charter's, else intent 'test' or 'compare')" in flat
+        assert "pre-registered" in flat
+        assert "Posture 'exploratory' (the charter's, else intent 'explain' or" in flat
+        assert "intent 'compare', 'explain'" not in flat
+    assert "Research case" not in prompt("indexer")  # submit-only roles get no case rules

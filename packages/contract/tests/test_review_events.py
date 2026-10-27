@@ -95,7 +95,6 @@ def test_lifecycle_type_must_be_known():
 def test_class_alias_roundtrip():
     e = event()
     assert e.model_dump(mode="json", by_alias=True)["class"] == "activity"
-    assert e.engine_prefix() == "hypothesis"
 
 
 def test_profile_is_base():
@@ -132,8 +131,7 @@ def test_profile_is_base():
     ],
 )
 def test_lifecycle_payloads(kind, phase, step, payload):
-    e = event(kind, event_class="lifecycle", phase=phase, step_key=step, payload=payload)
-    assert e.engine_prefix() is None
+    event(kind, event_class="lifecycle", phase=phase, step_key=step, payload=payload)
 
 
 @pytest.mark.parametrize(

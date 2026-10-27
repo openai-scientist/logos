@@ -41,6 +41,7 @@ from logos_contract import (
 )
 from pydantic import BaseModel, Field
 
+from .host import LOG_SUFFIX
 from .spec import OUTPUT_NAME, OutputValue
 
 
@@ -140,7 +141,7 @@ class RunRecord(BaseModel):
     token_limit: int | None = None
     uploaded: dict[str, str] = Field(default_factory=dict)  # "<name>@<sha>@<primary>" -> id
     versions: dict[str, int] = Field(default_factory=dict)  # schema id -> last version
-    incomplete: bool = False  # a limit ended the run early (R1)
+    incomplete: bool = False  # a limit ended the run early
     gaps: list[str] = Field(default_factory=list)
     inputs_fetched: bool = False
     #: A revision run adopted steps of its prior run; a restart rebuilds ``ctx.revision`` from it.
@@ -250,8 +251,8 @@ class RunStore:
             return None
 
     def archive(self, step_keys: Sequence[str], attempt: int) -> None:
-        """Copy the steps to attempts/<attempt>/ and drop their manifests, stored questions and
-        saved agent messages so they rerun."""
+        """Copy the steps to attempts/<attempt>/ and drop their manifests, stored questions,
+        saved agent messages and agent logs so they rerun with fresh samples."""
         for key in step_keys:
             source = self.step_dir(key)
             if source.is_dir():
@@ -259,8 +260,9 @@ class RunStore:
                 shutil.copytree(source, target, dirs_exist_ok=True)
             with suppress(FileNotFoundError):
                 (source / "manifest.json").unlink()
-            for stale in [source / "asked.json", *source.glob("agent-*.json")]:
-                stale.unlink(missing_ok=True)
+            stale = [source / "asked.json", *source.glob("agent-*.json")]
+            for path in [*stale, *source.glob("agent-*" + LOG_SUFFIX)]:
+                path.unlink(missing_ok=True)
 
     def adopt_finished_steps(self, prior: RunStore, *, stop_at: str | None = None) -> list[str]:
         """Copy the leading steps of ``prior`` that are valid there; stop at the first that is not,
@@ -277,10 +279,13 @@ class RunStore:
             copied.append(key)
         return copied
 
-    def find_output(self, name: str) -> tuple[str, bytes] | None:
-        """The latest valid step output called ``name``: (step key, content)."""
+    def find_output(
+        self, name: str, manifests: dict[str, StepManifest | None] | None = None
+    ) -> tuple[str, bytes] | None:
+        """The latest valid step output called ``name``: (step key, content). ``manifests`` are
+        ``valid()`` results already taken, when nothing was written since (each one hashes)."""
         for key in reversed(self.step_keys):
-            manifest = self.valid(key)
+            manifest = self.valid(key) if manifests is None else manifests.get(key)
             if manifest is not None and name in manifest.outputs:
                 return key, self.read_output(key, name)
         return None

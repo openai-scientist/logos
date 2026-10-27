@@ -166,7 +166,7 @@ def test_small_cells_wants_a_merge_or_exclude_rule_near_the_exposure():
 
 
 def test_precision_experiment_on_exploration_rows_is_not_flagged_and_findings_name_the_experiment():
-    """Audit of live6: the plan allows exploration rows for the MDE assumptions."""
+    """The plan allows exploration rows for the MDE assumptions."""
     card = make_card()
     plain = dict(rows="exploration", missing_data="")
     for name in ("missing_plan", "split_discipline"):
@@ -184,7 +184,7 @@ def test_precision_experiment_on_exploration_rows_is_not_flagged_and_findings_na
 
 
 def test_resampling_experiment_without_a_seed_is_flagged():
-    """Audit of live6: no analysis validator asked a seed for bootstrap or simulation."""
+    """No analysis validator asked a seed for bootstrap or simulation."""
     for test in ("percentile bootstrap", "permutation test", "simulation of power", "resampling"):
         index, resources = scenario(test=test, seeds=None)
         (finding,) = run(load_pack(None, role="analysis"), index, resources)

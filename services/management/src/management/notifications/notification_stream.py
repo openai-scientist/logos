@@ -5,10 +5,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-import asyncpg
 from sqlalchemy import event, text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
+
+from management.infra.listen_hub import ListenHub
 
 CHANNEL = "platform_notifications"
 RECIPIENTS_KEY = "notification_stream_recipients"
@@ -25,7 +26,7 @@ def stream_changed(session: Session, recipients_key: str, recipient_id: UUID) ->
     session.info.setdefault(recipients_key, {}).setdefault(transaction, set()).add(recipient_id)
 
 
-class NotificationHub:
+class NotificationHub(ListenHub):
     """One PostgreSQL listener per API process, with bounded queues per connection.
 
     Signals carry only a recipient ID. Streams read fresh, authorized snapshots;
@@ -36,14 +37,8 @@ class NotificationHub:
     def __init__(
         self, engine: AsyncEngine, *, channel: str = CHANNEL, recipients_key: str = RECIPIENTS_KEY
     ) -> None:
-        self._engine = engine
-        self._channel = channel
+        super().__init__(engine, channel)
         self._recipients_key = recipients_key
-        self._postgres = engine.dialect.name == "postgresql"
-        self._subscribers: dict[UUID, set[asyncio.Queue[bool]]] = {}
-        self._connection: AsyncConnection | None = None
-        self._driver: asyncpg.Connection | None = None
-        self._lock = asyncio.Lock()
 
     def bind(self, db: AsyncSession) -> None:
         """Cover implicit request commits and explicit commits before Popper errors."""
@@ -82,14 +77,6 @@ class NotificationHub:
         if not pending:
             session.info.pop(self._recipients_key, None)
 
-    def _signal(self, user_id: UUID, *, connected: bool = True) -> None:
-        for queue in self._subscribers.get(user_id, ()):
-            if queue.full():
-                if connected:
-                    continue
-                queue.get_nowait()
-            queue.put_nowait(connected)
-
     def _notification(self, _connection, _pid: int, _channel: str, payload: str) -> None:
         try:
             user_id = UUID(payload)
@@ -97,64 +84,12 @@ class NotificationHub:
             return
         self._signal(user_id)
 
-    def _terminated(self, connection: asyncpg.Connection) -> None:
-        if connection is self._driver:
-            self._driver = None
-            # Closing streams makes EventSource reconnect and obtain a fresh snapshot.
-            for user_id in self._subscribers:
-                self._signal(user_id, connected=False)
-
-    async def start(self) -> None:
-        if not self._postgres:
-            return
-        async with self._lock:
-            if self._driver is not None and not self._driver.is_closed():
-                return
-            if self._connection is not None:
-                await self._connection.invalidate()
-                await self._connection.close()
-                self._connection = None
-            connection = await self._engine.connect()
-            try:
-                await connection.execution_options(isolation_level="AUTOCOMMIT")
-                raw = await connection.get_raw_connection()
-                driver = raw.driver_connection
-                await driver.add_listener(self._channel, self._notification)
-                driver.add_termination_listener(self._terminated)
-            except BaseException:
-                try:
-                    await connection.invalidate()
-                finally:
-                    await connection.close()
-                raise
-            self._connection = connection
-            self._driver = driver
-
     @asynccontextmanager
     async def subscribe(self, user_id: UUID) -> AsyncIterator[asyncio.Queue[bool]]:
         # LISTEN must be active before the first snapshot to avoid a connect race.
         await self.start()
-        queue: asyncio.Queue[bool] = asyncio.Queue(maxsize=1)
-        subscribers = self._subscribers.setdefault(user_id, set())
-        subscribers.add(queue)
+        queue = self._add(user_id)
         try:
             yield queue
         finally:
-            subscribers.discard(queue)
-            if not subscribers and self._subscribers.get(user_id) is subscribers:
-                self._subscribers.pop(user_id, None)
-
-    async def close(self) -> None:
-        async with self._lock:
-            for user_id in self._subscribers:
-                self._signal(user_id, connected=False)
-            driver, connection = self._driver, self._connection
-            self._driver = None
-            self._connection = None
-            try:
-                if driver is not None and not driver.is_closed():
-                    driver.remove_termination_listener(self._terminated)
-                    await driver.remove_listener(self._channel, self._notification)
-            finally:
-                if connection is not None:
-                    await connection.close()
+            self.release(user_id, queue)

@@ -7,14 +7,21 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from logos_engine import Reply, ToolCall, Usage
+from logos_engine import (
+    MemoryLogStore,
+    Reply,
+    StandaloneHost,
+    TokenBudget,
+    ToolCall,
+    Usage,
+    UsageMeter,
+)
 
 SOURCES = {
     "complete the data card of a research dataset": "describe",
     "dataset-level fields": "dataset",
     "propose research questions": "propose",
 }
-REPAIRS = ("Some items are not valid", "Some questions are not valid")
 
 
 @dataclass
@@ -40,6 +47,28 @@ class Call:
 Handler = Callable[[Call], "dict[str, Any] | Exception"]
 
 
+def case_params(
+    problem: str | None = None,
+    *,
+    kind: str = "explore_dataset",
+    intent: str = "Find which questions this dataset can answer",
+    context: str = "",
+    domains: tuple[str, ...] = (),
+    clarifications: tuple[tuple[str, str], ...] = (),
+) -> dict[str, Any]:
+    """``inputs.params`` holding a draft research case, as the Platform sends it."""
+    case: dict[str, Any] = {
+        "intent": {"kind": kind, "text": intent},
+        "context": context,
+        "domains": list(domains),
+        "clarifications": [{"question": q, "answer": a} for q, a in clarifications],
+        "dataset_version_id": "dv-1",
+    }
+    if problem:
+        case["problem"] = {"text": problem, "source": "researcher"}
+    return {"case": case}
+
+
 def default_describe(call: Call) -> dict[str, Any]:
     return {
         "variables": [
@@ -62,6 +91,7 @@ def default_propose(call: Call) -> dict[str, Any]:
             "family": "difference",
             "outcome": ["JobSat"],
             "predictors": ["RemoteWork"],
+            "rationale": "It shows whether working remotely goes with satisfaction.",
             "matches_objective": False,
         },
         {
@@ -70,6 +100,7 @@ def default_propose(call: Call) -> dict[str, Any]:
             "family": "association",
             "outcome": ["JobSat"],
             "predictors": ["YearsCode"],
+            "rationale": "It shows whether experience goes with satisfaction.",
             "matches_objective": True,
         },
         {
@@ -78,6 +109,7 @@ def default_propose(call: Call) -> dict[str, Any]:
             "family": "association",
             "outcome": ["JobSat"],
             "predictors": ["Comment"],
+            "rationale": "It shows whether the comment goes with satisfaction.",
             "matches_objective": False,
         },
     ]
@@ -109,7 +141,7 @@ class ScriptedLLM:
     ) -> Reply:
         system = messages[0]["content"]
         kind = next(k for phrase, k in SOURCES.items() if phrase in system)
-        repair = any(messages[-1]["content"].startswith(r) for r in REPAIRS)
+        repair = messages[-1]["role"] == "tool"  # the rejection of the earlier answer
         n = sum(c.kind == kind and c.repair == repair for c in self.calls)
         call = Call(kind, repair, n, [dict(m) for m in messages])
         self.calls.append(call)
@@ -128,3 +160,25 @@ class ScriptedLLM:
     def prompts(self) -> str:
         """Everything any call was sent."""
         return "\n".join(m["content"] for c in self.calls for m in c.messages)
+
+
+class Host(StandaloneHost):
+    """What a step needs of its context to make a call; ``logs`` keeps the call logs (replay)."""
+
+    def __init__(self, llm: Any, settings: Any = None, logs: Any = None):
+        budget = TokenBudget(10**9, name="stage")
+        super().__init__(
+            llm,
+            budget=budget,
+            usage=UsageMeter(budget=budget),
+            engine_key="dataset",
+            logs=logs or MemoryLogStore(),
+        )
+        self.settings = settings
+
+    def llm(self, role: str) -> Any:
+        return self.llm_tools(role)
+
+
+def host(llm: Any, settings: Any = None, logs: Any = None) -> Host:
+    return Host(llm, settings, logs)

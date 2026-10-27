@@ -18,6 +18,7 @@ from logos_contract.artifacts import (
     DatasetBrief,
     ValueLabel,
 )
+from logos_contract.case import ResearchCase
 from logos_engine import RunContext, StepError
 
 INVALID_PARAMS = "INVALID_PARAMS"
@@ -65,11 +66,20 @@ def _variable_line(card: DataCard, name: str) -> str:
     )
 
 
-def _head(card: DataCard, brief: DatasetBrief) -> list[str]:
+def _objective_line(brief: DatasetBrief, case: ResearchCase | None) -> str:
+    """The brief's objective; labelled when the case problem says something else (an amended or
+    refined case), so the prompt never shows two aims as equals."""
+    text = brief.objective.text
+    if case is None or case.problem is None or case.problem.text.strip() == text.strip():
+        return f"Objective: {text}"
+    return f"Objective at the dataset stage (superseded by research case v{case.version}): {text}"
+
+
+def _head(card: DataCard, brief: DatasetBrief, case: ResearchCase | None = None) -> list[str]:
     unit = f"; unit of observation: {card.unit_of_observation}" if card.unit_of_observation else ""
     lines = [
         f"Dataset: {card.title} ({card.n_rows} rows{unit})",
-        f"Objective: {brief.objective.text}",
+        _objective_line(brief, case),
     ]
     if (s := card.split) is not None:
         lines.append(
@@ -96,9 +106,9 @@ def _head(card: DataCard, brief: DatasetBrief) -> list[str]:
 
 
 def _short(text: str) -> str:
-    """At most ``MAX_LABEL`` characters, cut at a word. Audit of live6: a cut at 160 characters
-    dropped "If your answer is '0', please leave blank", which gives WorkExp's missing values
-    their meaning."""
+    """At most ``MAX_LABEL`` characters, cut at a word. A real run showed a cut at 160
+    characters dropped "If your answer is '0', please leave blank", which gives
+    WorkExp's missing values their meaning."""
     text = " ".join(text.split())
     if len(text) <= MAX_LABEL:
         return text
@@ -143,10 +153,16 @@ def screen_scope(card: DataCard, brief: DatasetBrief) -> str:
     return "\n".join(lines)
 
 
-def build_block(card: DataCard, brief: DatasetBrief, allowed: list[str], max_chars: int) -> str:
+def build_block(
+    card: DataCard,
+    brief: DatasetBrief,
+    allowed: list[str],
+    max_chars: int,
+    case: ResearchCase | None = None,
+) -> str:
     """The head, then one line per allowed variable. Over ``max_chars``, variables outside the
     chosen question go first, the last one first, and a final line counts them."""
-    head = _head(card, brief)
+    head = _head(card, brief, case)
     q = brief.question
     keep = set(q.variables) if q is not None else set()
     shown = list(allowed)
@@ -167,7 +183,7 @@ def build_block(card: DataCard, brief: DatasetBrief, allowed: list[str], max_cha
     return text
 
 
-def read_dataset(ctx: RunContext) -> DatasetContext | None:
+def read_dataset(ctx: RunContext, case: ResearchCase | None = None) -> DatasetContext | None:
     """The brief and the card of this run, checked; ``None`` when the run has neither."""
     brief_file, card_file = ctx.input(DATASET_BRIEF), ctx.input(DATASET_DATA_CARD)
     if brief_file is None and card_file is None:
@@ -187,5 +203,5 @@ def read_dataset(ctx: RunContext) -> DatasetContext | None:
             INVALID_PARAMS, "the brief was written for another data card (checksums differ)"
         )
     allowed = _usable(card)
-    block = build_block(card, brief, allowed, ctx.settings.dataset_block_chars)
+    block = build_block(card, brief, allowed, ctx.settings.dataset_block_chars, case)
     return DatasetContext(card, brief, frozenset(allowed), block)

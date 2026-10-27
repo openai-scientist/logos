@@ -1,0 +1,26 @@
+{
+  "$id": "urn:research-contract:4.0.0:Problem",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "source": {
+      "default": "researcher",
+      "enum": [
+        "researcher",
+        "dataset_proposed"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "text": {
+      "maxLength": 2000,
+      "minLength": 12,
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "title": "Problem",
+  "type": "object"
+}

@@ -1,4 +1,3 @@
-import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -315,7 +314,3 @@ async def test_removing_an_integration_or_project_removes_its_deliveries(
         async with harness.factory() as db:
             assert list(await db.scalars(select(IntegrationDelivery))) == []
             assert list(await db.scalars(select(ProjectIntegration))) == []
-
-
-def test_body_helper_is_json() -> None:
-    json.dumps(body())

@@ -14,6 +14,7 @@ from logos_contract.artifacts import AccessRecord, DataCard, DatasetBrief, Objec
 from logos_engine import RunContext, StepResult
 
 from logos_dataset.card import render_markdown
+from logos_dataset.case import objective_of, read_case
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.steps import describe, explore, propose
 
@@ -112,6 +113,7 @@ def render_brief(brief: DatasetBrief, card: DataCard) -> str:
 
 
 def run(ctx: RunContext) -> StepResult:
+    case = read_case(ctx)
     card = DataCard.model_validate(ctx.read_json(describe.STEP, describe.CARD))
     doc = ctx.read_json(propose.STEP, propose.QUESTIONS)
     report = (
@@ -130,13 +132,13 @@ def run(ctx: RunContext) -> StepResult:
     brief = DatasetBrief(
         data_card_sha256=hashlib.sha256(card_bytes).hexdigest(),
         objective=objective_for(
-            (ctx.params.get("objective") or "").strip() or None,
+            objective_of(case),
             typed,
             question,
             doc.get("unmeasured", []),
         ),
         questions=[Question.model_validate(q) for q in doc["questions"]],
-        domains=[d for d in ctx.params.get("domains") or [] if isinstance(d, str)],
+        domains=list(case.domains),
     )
     return StepResult(
         outputs={

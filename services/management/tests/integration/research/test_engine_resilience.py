@@ -30,7 +30,7 @@ async def run_row(harness, run):
         return await db.get(ResearchRun, UUID(run["id"]))
 
 
-async def test_p2_interrupted_engine_run_is_resumed_with_keys(api):
+async def test_interrupted_engine_run_is_resumed_with_keys(api):
     harness, _, _, _, run, fakes = api
     stage = await stage_row(harness, run)
     await fakes["hypothesis"].interrupt(stage.engine_run_id)
@@ -42,7 +42,7 @@ async def test_p2_interrupted_engine_run_is_resumed_with_keys(api):
     assert (await run_row(harness, run)).status == "running"
 
 
-async def test_p2_researcher_pause_is_not_resumed(api):
+async def test_researcher_pause_is_not_resumed(api):
     harness, client, session, project, run, fakes = api
     stage = await stage_row(harness, run)
     async with harness.factory() as db:
@@ -53,7 +53,7 @@ async def test_p2_researcher_pause_is_not_resumed(api):
     assert fakes["hypothesis"].resumes == []
 
 
-async def test_p2_lost_engine_run_fails_stage_and_the_platform_reruns_it(api):
+async def test_lost_engine_run_fails_stage_and_the_platform_reruns_it(api):
     harness, client, session, project, run, fakes = api
     stage = await stage_row(harness, run)
     fakes["hypothesis"].forget(stage.engine_run_id)
@@ -75,7 +75,7 @@ async def test_p2_lost_engine_run_fails_stage_and_the_platform_reruns_it(api):
     assert fakes["hypothesis"].requests[1].inputs.prior_engine_run_id is None
 
 
-async def test_p3_tokens_over_budget_pauses_engine_and_p1_continues(api):
+async def test_tokens_over_budget_pauses_engine_and_a_top_up_continues(api):
     harness, client, session, project, run, fakes = api
     headers = mutation_headers(session["csrf_token"])
     stage = await stage_row(harness, run)
@@ -170,13 +170,13 @@ async def test_resume_after_an_interruption_sends_the_tokens_left(api):
     assert resume.token_budget == 4_000_000 - 250_000
 
 
-async def test_p1_budget_needs_csrf_and_project_scope(api):
+async def test_budget_needs_csrf_and_project_scope(api):
     _, client, _, project, run, _ = api
     response = await client.post(run_url(project, run, "/budget"), json={"token_budget": 8_000_000})
     assert response.status_code in {401, 403}
 
 
-async def test_p4_sync_asks_the_engine_without_popper(api):
+async def test_sync_asks_the_engine_without_popper(api):
     _, client, session, project, run, fakes = api
     fakes["hypothesis"].set_unreachable(True)
     down = await client.post(
@@ -351,7 +351,7 @@ async def test_a_budget_top_up_starts_a_stage_that_never_reached_the_engine(api)
 
 
 async def test_sweep_detects_a_lost_engine_run(api):
-    """Audit of live6: the sweep never asked the engine, so a lost run stayed RUNNING."""
+    """The sweep never asked the engine, so a lost run stayed RUNNING."""
     from management.research.pi.service import sweep
 
     harness, _, _, _, run, fakes = api
@@ -365,7 +365,7 @@ async def test_sweep_detects_a_lost_engine_run(api):
 
 
 async def test_sweep_survives_an_unreachable_engine(api):
-    """Audit of live6: a transport error while checking a stage must not kill the sweep."""
+    """A transport error while checking a stage must not kill the sweep."""
     from management.research.pi.service import sweep
 
     harness, _, _, _, run, fakes = api
@@ -375,7 +375,7 @@ async def test_sweep_survives_an_unreachable_engine(api):
 
 
 async def test_pause_of_a_lost_engine_run_does_not_say_paused(api):
-    """Audit of live6: pause answered 'Run paused' for a run it had just failed."""
+    """Pause answered 'Run paused' for a run it had just failed."""
     harness, client, session, project, run, fakes = api
     stage = await stage_row(harness, run)
     fakes["hypothesis"].forget(stage.engine_run_id)
@@ -388,7 +388,7 @@ async def test_pause_of_a_lost_engine_run_does_not_say_paused(api):
 
 
 async def test_sweeper_starts_without_a_pi_service(tmp_path, monkeypatch):
-    """Audit of live6: the sweeper (restarts, resumes) ran only when the PI was configured."""
+    """The sweeper (restarts, resumes) ran only when the PI was configured."""
     import asyncio
 
     import management.main as main

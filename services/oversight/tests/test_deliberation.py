@@ -7,6 +7,7 @@ from logos_oversight.request_rules import refuse_gate_kinds
 from logos_oversight.tools import Session
 from logos_oversight.workspace import Workspace
 from tests.helpers import (
+    CASE,
     FINDINGS_BLOCKED,
     HYPOTHESES,
     KEY,
@@ -21,6 +22,21 @@ from tests.helpers import (
     request,
     say,
 )
+
+AMENDMENTS = [
+    {
+        "version": 2,
+        "fields": ["constraints"],
+        "reason": "The GPU budget doubled.",
+        "at": "2026-10-22T09:00:00Z",
+    },
+    {
+        "version": 3,
+        "fields": ["context"],
+        "reason": "The deployment changed.",
+        "at": "2026-10-22T10:00:00Z",
+    },
+]
 
 
 async def _run(req, pi_replies, artifacts=None, web=None):
@@ -118,9 +134,7 @@ async def test_only_the_charter_verifies_against_the_literature_and_the_hub():
     assert web.queries == []
 
     req = request(kind="charter", charter=None, allowed=[{"action": "charter"}])
-    charter = decision(
-        "charter", charter={"question": "Q?", "objectives": ["O"], "success_criteria": ["S"]}
-    )
+    charter = decision("charter", charter={"objectives": ["O"], "success_criteria": ["S"]})
     _, lead = await _run(req, [*external, call("decide", **charter)], web=web)
     seen = lead.observations()
     assert "natural_questions" in seen[0] and "license=cc-by-sa-3.0" in seen[0]
@@ -246,7 +260,7 @@ async def test_a_whole_artifact_finding_that_needs_evidence_does_not_refuse_acce
     assert result.decision.action == "accept"
 
 
-# -- G-critic ------------------------------------------------------------------------------
+# -- Critic guard ------------------------------------------------------------------------------
 
 CRITIQUE = {
     "verdict": "serious",
@@ -311,7 +325,7 @@ async def test_briefing_says_when_the_critic_report_is_unavailable():
     assert "Critic report unavailable" in briefing(req, "(no artifacts)")
 
 
-# -- G-actionable (R8) ---------------------------------------------------------------------
+# -- Actionable guard ---------------------------------------------------------------------
 
 
 def _point(
@@ -394,9 +408,8 @@ async def test_an_integrity_point_that_needs_evidence_does_not_justify_a_send_ba
     assert NOT_FIXABLE in lead.observations()[0]
 
 
-@pytest.mark.parametrize("kind", ["fix", None])
-async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable(kind):
-    findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": kind}]}
+async def test_a_blocking_review_finding_of_kind_fix_makes_the_stage_fixable():
+    findings = ON_H1 | {"findings": [ON_H1["findings"][0] | {"kind": "fix"}]}
     req, artifacts = _blocked_request(findings)
     argued = SEND_BACK | {
         "options_considered": [{"action": "accept", "summary": "H2", "why_not": "Too thin"}]
@@ -432,7 +445,7 @@ async def test_the_briefing_shows_each_points_fix_class():
     )
 
 
-# -- G-subset ------------------------------------------------------------------------------
+# -- Subset guard ------------------------------------------------------------------------------
 
 
 async def test_choosing_another_action_while_a_subset_is_sound_needs_an_accept_option():
@@ -477,7 +490,7 @@ async def test_nothing_is_said_about_selection_when_the_stage_has_no_item_ids():
     assert "can be selected" not in lead.calls[0][1]["content"]
 
 
-# -- G-directive ---------------------------------------------------------------------------
+# -- Directive guard ---------------------------------------------------------------------------
 
 
 async def test_every_researcher_directive_must_be_cited():
@@ -510,16 +523,14 @@ async def test_directives_also_bind_the_charter_and_a_pi_note_is_not_a_directive
         allowed=[{"action": "charter"}],
         notebook=[_directive(), note],
     )
-    charter = decision(
-        "charter", charter={"question": "Q?", "objectives": ["O"], "success_criteria": ["S"]}
-    )
+    charter = decision("charter", charter={"objectives": ["O"], "success_criteria": ["S"]})
     cited = charter | {"directives_applied": [{"entry_id": "12", "how": "Only public data."}]}
     result, lead = await _run(req, [call("decide", **charter), call("decide", **cited)])
     assert "directives ['12']" in lead.observations()[0]
-    assert result.decision.charter.question == "Q?"
+    assert result.decision.charter.objectives == ["O"]
 
 
-# -- G-close -------------------------------------------------------------------------------
+# -- Close guard -------------------------------------------------------------------------------
 
 
 def _obligation(obligation_id, status):
@@ -556,6 +567,29 @@ async def test_the_closing_report_names_every_open_or_unresolved_obligation():
     assert result.decision.note.startswith("Limitations: R1 is unresolved")
 
 
+async def test_the_closing_report_lists_every_amendment_by_version():
+    case = CASE | {"version": 3, "amendments": AMENDMENTS}
+    req = request(kind="close", case=case, allowed=[{"action": "report"}])
+    partial = decision("report", note="Version 2: the GPU budget doubled. Nothing else changed.")
+    full = decision(
+        "report", note="Version 2: the GPU budget doubled. Version 3: the deployment changed."
+    )
+    result, lead = await _run(req, [call("decide", **partial), call("decide", **full)])
+    assert "missing versions [3]" in lead.observations()[0]
+    assert "case:amendments[1]: version 3" in lead.calls[0][1]["content"]
+    assert "Version 3" in result.decision.note
+
+
+async def test_a_number_inside_a_longer_number_does_not_list_an_amendment():
+    case = CASE | {"version": 2, "amendments": AMENDMENTS[:1]}
+    req = request(kind="close", case=case, allowed=[{"action": "report"}])
+    wrong = decision("report", note="We kept version 20 of the plan.")
+    right = decision("report", note="v2: the GPU budget doubled.")
+    result, lead = await _run(req, [call("decide", **wrong), call("decide", **right)])
+    assert "missing versions [2]" in lead.observations()[0]
+    assert result.decision.note == "v2: the GPU budget doubled."
+
+
 async def test_a_closing_report_without_obligations_needs_no_limitations_list():
     req = request(kind="close", allowed=[{"action": "report"}])
     result, _ = await _run(req, [call("decide", **decision("report", note="Done."))])
@@ -571,23 +605,227 @@ def test_gate_kinds_are_refused(kind):
         refuse_gate_kinds(request().model_copy(update={"kind": kind}))
 
 
-async def test_charter_keeps_the_profile_the_researcher_chose():
+async def test_charter_keeps_the_research_type_the_researcher_chose_and_the_domain_of_the_case():
     req = request(
-        kind="charter", charter=None, allowed=[{"action": "charter"}], profile={"domain": "se"}
+        kind="charter",
+        charter=None,
+        allowed=[{"action": "charter"}],
+        profile={"domain": "se", "research_type": "ablation"},
     )
     charter = decision(
         "charter",
         charter={
-            "question": "Q?",
             "objectives": ["O"],
             "success_criteria": ["S"],
-            "profile": {"domain": "ml", "research_type": "ablation"},
+            "profile": {"domain": "ml", "research_type": "comparative_benchmark"},
         },
     )
     result, _ = await _run(req, [call("decide", **charter)])
     assert result.decision.charter.profile.domain == "se"
     assert result.decision.charter.profile.research_type == "ablation"
     assert result.handoff == ["Prioritise H1"]
+
+
+async def test_the_pi_never_chooses_the_domain_even_when_the_platform_set_none():
+    req = request(kind="charter", charter=None, allowed=[{"action": "charter"}])
+    assert req.profile.domain is None
+    charter = decision(
+        "charter",
+        charter={
+            "objectives": ["O"],
+            "success_criteria": ["S"],
+            "profile": {"domain": "ml", "research_type": "ablation"},
+        },
+    )
+    result, _ = await _run(req, [call("decide", **charter)])
+    assert result.decision.charter.profile.domain is None
+    assert result.decision.charter.profile.research_type == "ablation"
+
+
+async def test_a_charter_with_the_old_question_and_constraints_keys_is_read_without_them():
+    req = request(kind="charter", charter=None, allowed=[{"action": "charter"}])
+    charter = decision(
+        "charter",
+        charter={
+            "question": "A question the PI must not own?",
+            "motivation": "Because.",
+            "constraints": ["Do not touch the GPU."],
+            "objectives": ["O"],
+            "success_criteria": ["S"],
+            "assumptions": ["Accuracy is the metric."],
+        },
+    )
+    result, _ = await _run(req, [call("decide", **charter)])
+    written = result.decision.charter.model_dump()
+    assert written["assumptions"] == ["Accuracy is the metric."]
+    assert not {"question", "motivation", "constraints"} & written.keys()
+
+
+@pytest.mark.parametrize(
+    ("kind", "accepted"),
+    [("test", True), ("compare", True), ("explain", False), ("explore_dataset", False)],
+)
+async def test_confirmatory_posture_needs_the_intent_test_or_compare(kind, accepted):
+    case = CASE | {
+        "intent": {"kind": kind, "text": "Decide whether to fund the project."},
+        "dataset_version_id": "d1",
+    }
+    req = request(kind="charter", case=case, charter=None, allowed=[{"action": "charter"}])
+    confirmatory = decision(
+        "charter",
+        charter={"objectives": ["O"], "success_criteria": ["S"], "risk_posture": "confirmatory"},
+    )
+    exploratory = decision("charter", charter={"objectives": ["O"], "success_criteria": ["S"]})
+    result, lead = await _run(req, [call("decide", **confirmatory), call("decide", **exploratory)])
+    if accepted:
+        assert result.decision.charter.risk_posture == "confirmatory"
+        assert len(lead.calls) == 1
+    else:
+        assert "needs the intent `test` or `compare`" in lead.observations()[0]
+        assert result.decision.charter.risk_posture == "exploratory"
+
+
+def test_the_prompts_state_the_rules_the_guards_enforce():
+    from logos_oversight.deliberation import prompt
+
+    text = " ".join(prompt("charter").split())
+    assert "when the intent is `test` or `compare`" in text
+    assert "the intents `explain` and `explore_dataset`" in text
+    assert "`open_questions`: only in `light` mode, at most 5" in text
+    assert "In `auto` mode it must be empty" in text
+    assert "do not ask again any question already answered" in text
+    close = " ".join(prompt("close").split())
+    assert "list every one by version with its reason" in close
+
+
+def _charter_with(questions):
+    return decision(
+        "charter",
+        charter={"objectives": ["O"], "success_criteria": ["S"], "open_questions": questions},
+    )
+
+
+def _charter_request(mode, **case_extra):
+    return request(
+        kind="charter",
+        case=CASE | case_extra,
+        charter=None,
+        interaction_mode=mode,
+        allowed=[{"action": "charter"}],
+    )
+
+
+async def _rejected_then_fixed(req, questions):
+    fixed = decision("charter", charter={"objectives": ["O"], "success_criteria": ["S"]})
+    return await _run(req, [call("decide", **_charter_with(questions)), call("decide", **fixed)])
+
+
+async def test_light_mode_may_ask_the_researcher_questions():
+    questions = ["Who will read the result?", "Which GPU do you have?"]
+    result, lead = await _run(
+        _charter_request("light"), [call("decide", **_charter_with(questions))]
+    )
+    assert result.decision.charter.open_questions == questions
+    assert len(lead.calls) == 1
+
+
+async def test_auto_mode_asks_nothing():
+    result, lead = await _rejected_then_fixed(
+        _charter_request("auto"), ["Who will read the result?"]
+    )
+    assert "empty in auto mode" in lead.observations()[0]
+    assert "`assumptions`" in lead.observations()[0]
+    assert result.decision.charter.open_questions == []
+
+
+async def test_a_charter_with_more_than_five_questions_is_sent_back():
+    result, lead = await _rejected_then_fixed(
+        _charter_request("light"), [f"Question number {i}?" for i in range(6)]
+    )
+    assert "at most 5 open_questions" in lead.observations()[0]
+    assert result.decision.charter.open_questions == []
+
+
+async def test_a_question_the_researcher_already_answered_is_not_asked_again():
+    clarifications = [{"question": "Who will read the result?", "answer": "The ethics board."}]
+    req = _charter_request("light", clarifications=clarifications)
+    result, lead = await _rejected_then_fixed(req, ["who will READ the result"])
+    assert "already answered" in lead.observations()[0]
+    assert result.decision.charter.open_questions == []
+    # a new question is accepted
+    result, lead = await _run(req, [call("decide", **_charter_with(["Which GPU do you have?"]))])
+    assert result.decision.charter.open_questions == ["Which GPU do you have?"]
+    assert len(lead.calls) == 1
+
+
+async def test_a_question_too_long_to_answer_is_sent_back():
+    result, lead = await _rejected_then_fixed(_charter_request("light"), ["Why " + "x" * 600])
+    assert "at most 500 characters" in lead.observations()[0]
+    assert result.decision.charter.open_questions == []
+
+
+async def test_a_charter_passed_as_json_text_is_read():
+    charter = {"objectives": ["O"], "success_criteria": ["S"], "open_questions": ["Which GPU?"]}
+    result, lead = await _run(
+        _charter_request("light"),
+        [call("decide", **decision("charter", charter=json.dumps(charter)))],
+    )
+    assert result.decision.charter.open_questions == ["Which GPU?"]
+    assert len(lead.calls) == 1
+
+
+async def test_a_charter_that_is_not_an_object_is_sent_back_not_crashed():
+    fixed = decision("charter", charter={"objectives": ["O"], "success_criteria": ["S"]})
+    result, lead = await _run(
+        _charter_request("light"),
+        [call("decide", **decision("charter", charter="see above")), call("decide", **fixed)],
+    )
+    assert "`charter` must be an object" in lead.observations()[0]
+    assert result.decision.charter.objectives == ["O"]
+
+
+async def test_the_briefing_shows_the_clarifications_and_the_amendments():
+    case = CASE | {
+        "version": 3,
+        "clarifications": [{"question": "Who will read it?", "answer": "The ethics board."}],
+        "amendments": AMENDMENTS,
+    }
+    start = briefing(request(case=case), "(no artifacts)")
+    assert (
+        "Clarification (the researcher answered your question): Who will read it? -> "
+        "The ethics board." in start
+    )
+    assert (
+        "case:amendments[0]: version 2 (2026-10-22) changed constraints: The GPU budget doubled."
+        in start
+    )
+    assert "case:amendments[1]: version 3 (2026-10-22) changed context:" in start
+
+
+async def test_the_briefing_shows_the_researchers_case_and_the_pis_charter_apart():
+    start = briefing(request(), "(no artifacts)")
+    assert "Intent (test): Decide whether to fund a retrieval-hardening project." in start
+    assert "Problem (researcher): Do misleading retrieved passages raise QA error" in start
+    assert "Context: We deploy small QA models behind a retriever." in start
+    assert "case:constraints[1]: At most one GPU-day per experiment." in start
+    assert "Reference: 10.1000/xyz123 (closest prior work)" in start
+    assert "Domains: ml" in start and "Dataset: none." in start
+    assert "Topic given" not in start
+    charter = start.split("# Charter")[1].split("# Situation")[0]
+    assert "charter:objectives[0]: Falsifiable hypotheses" in charter
+    assert "Do misleading" not in charter and "case:constraints" not in charter
+
+
+async def test_the_briefing_says_when_the_dataset_stage_will_choose_the_problem():
+    case = CASE | {
+        "status": "draft",
+        "intent": {"kind": "explore_dataset", "text": "Find what this survey can answer."},
+        "problem": None,
+        "dataset_version_id": "dv-1",
+    }
+    start = briefing(request(case=case), "(no artifacts)")
+    assert "Problem: not chosen yet: the dataset stage will choose it." in start
+    assert "Dataset: the researcher attached one." in start
 
 
 async def test_failure_kind_sees_the_failure():
@@ -737,3 +975,21 @@ async def test_the_briefing_names_an_incomplete_review_instead_of_calling_it_cle
         "Latest independent review: no blocking finding. "
         "Open on the whole artifact, not fixable by revising: F1-3."
     )
+
+
+def test_briefing_shows_the_case_version_each_stage_ran_on():
+    from logos_contract import PipelineStageView
+
+    from tests.helpers import request
+
+    req = request()
+    req.situation.pipeline = [
+        PipelineStageView(
+            stage_key="hypothesis", engine="hypothesis", status="ACCEPTED", case_version=2
+        ),
+        PipelineStageView(stage_key="experiment_design", engine="experiment_design"),
+    ]
+    text = briefing(req, "")
+    assert f"Case version {req.case.version} (" in text
+    assert "hypothesis (engine hypothesis): status=ACCEPTED, ran on case version 2" in text
+    assert "experiment_design (engine experiment_design): status=not started\n" in text

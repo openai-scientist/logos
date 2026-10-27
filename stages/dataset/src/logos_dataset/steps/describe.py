@@ -12,9 +12,26 @@ import re
 from typing import Any
 
 from logos_contract.artifacts import AccessRecord, DataCard
-from logos_engine import AskLimitReached, AskOption, RunContext, StepResult
+from logos_engine import (
+    AskLimitReached,
+    AskOption,
+    Finish,
+    RunContext,
+    StepResult,
+    run_call_blocking,
+)
+from pydantic import BaseModel, Field
 
-from logos_dataset.ask import BadReply, CallFailed, ask, obj, repair_messages, strings
+from logos_dataset.ask import (
+    REPAIRS,
+    SUBMIT,
+    keep,
+    kept,
+    obj,
+    repair_errors,
+    repair_problems,
+    strings,
+)
 from logos_dataset.card import render_markdown
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.profiling import is_merged
@@ -157,11 +174,6 @@ def field_errors(v: dict[str, Any] | None, item: dict[str, Any]) -> dict[str, st
     return errors
 
 
-def check_item(v: dict[str, Any] | None, item: dict[str, Any]) -> list[str]:
-    """Why a model item is not valid for variable ``v``; ``[]`` when it is."""
-    return list(field_errors(v, item).values())
-
-
 def valid_part(item: dict[str, Any], errors: dict[str, str]) -> dict[str, Any]:
     """The item without its invalid fields (an invalid measure drops its order too)."""
     bad = set(errors) | ({"order"} if "measure" in errors else set())
@@ -259,10 +271,6 @@ def check_open_question(known: set[str], item: Any) -> list[str]:
     if item.get("recommended") not in ids:
         errors.append("recommended must be the id of one of the options")
     return errors
-
-
-def _question_key(item: dict[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
-    return frozenset(item["variables"]), frozenset(o["effect"] for o in item["options"])
 
 
 def new_questions(
@@ -464,46 +472,72 @@ class _Log:
         self.open_questions: list[Any] = []
 
 
-def _call(
-    client: Any,
-    messages: list[dict[str, Any]],
-    log: _Log,
-    label: str,
-    schema: dict[str, Any] = VARIABLES_SCHEMA,
-):
-    """``(reply, text, None)`` or ``(None, None, error)``; every outcome is logged."""
-    try:
-        data, raw = ask(client, messages, schema)
-    except (CallFailed, BadReply) as exc:
-        log.errors.append(f"{label}: {exc}")
-        return None, None, exc
-    log.replies.append({"call": label, "reply": data})
-    return data, raw, None
+class BatchAnswer(BaseModel):
+    """An accepted answer for a batch of variables. A replay does not run the check again, so
+    what the step applies and what it records as gaps are here."""
+
+    reply: dict[str, Any]
+    items: list[dict[str, Any]] = Field(default_factory=list)  # valid fields only; apply in order
+    dropped: dict[str, list[str]] = Field(default_factory=dict)  # errors by variable name
 
 
-def _apply_items(
-    by_name: dict[str, dict[str, Any]], allowed: set[str], items: Any
-) -> dict[str, list[str]]:
-    """Apply the valid items; return the errors of the invalid ones by variable name."""
-    if not isinstance(items, list):
-        return {n: ["the reply has no list 'variables'"] for n in sorted(allowed)}
-    invalid: dict[str, list[str]] = {}
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        name = item.get("name")
-        v = by_name.get(name) if name in allowed else None
-        errors = field_errors(v, item)
-        if v is not None:
-            apply_model(v, valid_part(item, errors))
-        if errors:
-            invalid[str(name)] = list(errors.values())
+class DatasetAnswer(BaseModel):
+    unit_of_observation: str | None = None
+    description: str | None = None
+
+
+def _merged(
+    earlier: dict[str, Any], items: list[dict[str, Any]], invalid: dict[str, list[str]]
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """The items to apply and the errors to record, with the valid fields an earlier, rejected
+    try gave (``kept``): they are applied first, so the last try's fields win, and a variable
+    that was valid before is no gap because the last try broke or left it out."""
+    present = {item["name"] for item in items}
+    dropped = dict(invalid)
+    for name, entry in earlier.items():
+        if not entry["errors"]:
+            dropped.pop(name, None)
+        elif name not in present and name not in dropped:
+            dropped[name] = entry["errors"]
+    return [entry["part"] for entry in earlier.values()] + items, dropped
+
+
+def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: str):
+    """The check of one batch. A try before the last is rejected when any item is invalid, and
+    its valid fields are kept; the last try adds its valid fields and returns the errors of the
+    others in ``dropped``."""
+
+    def validate(args: dict[str, Any], trace: Any) -> tuple[BatchAnswer | None, list[str]]:
+        items: list[dict[str, Any]] = []
+        entries: dict[str, Any] = {}
+        invalid: dict[str, list[str]] = {}
+        if isinstance(args.get("variables"), list):
+            for item in args["variables"]:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                v = by_name.get(name) if isinstance(name, str) and name in allowed else None
+                errors = field_errors(v, item)
+                if v is not None:
+                    items.append(valid_part(item, errors))
+                    entries[name] = {"part": items[-1], "errors": list(errors.values())}
+                if errors:
+                    invalid[str(name)] = list(errors.values())
+                else:
+                    invalid.pop(str(name), None)
         else:
-            invalid.pop(str(name), None)
-    return invalid
+            invalid = {n: ["the reply has no list 'variables'"] for n in sorted(allowed)}
+        if invalid and not trace.final:
+            keep(trace, entries)
+            return None, repair_problems(repair, invalid)
+        items, dropped = _merged(kept(trace), items, invalid)
+        return BatchAnswer(reply=args, items=items, dropped=dropped), []
+
+    return validate
 
 
 def _describe_batch(
+    ctx: Any,
     client: Any,
     data: dict[str, Any],
     names: list[str],
@@ -515,91 +549,111 @@ def _describe_batch(
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
     views = [variable_view(by_name[n]) for n in names]
-    messages = [
-        {"role": "system", "content": template["system"]},
-        {
-            "role": "user",
-            "content": render(
-                template["user"],
-                dataset=_json({"title": data["title"], "description": data.get("description")}),
-                notes=notes or "none",
-                hints="\n".join(hints(views)) or "none",
-                settled=_settled(settled or []),
-                variables=_json(views),
-            ),
-        },
-    ]
-    reply, raw, failure = _call(client, messages, log, label)
-    if isinstance(failure, CallFailed):
-        log.gaps.append(f"describe: variables {names[0]}..{names[-1]} not described")
-        return
-    if reply is not None and isinstance(reply.get("open_questions"), list):
-        log.open_questions.extend(reply["open_questions"])
-    if reply is None:
-        pending = {n: [str(failure)] for n in names}
-    else:
-        pending = _apply_items(by_name, set(names), reply.get("variables"))
-    if not pending:
-        return
-    errors = "\n".join(f"- {n}: {'; '.join(e)}" for n, e in pending.items())
-    repair = render(template["repair"], errors=errors)
-    again, _, failure = _call(
-        client, repair_messages(messages, raw, repair), log, label + " repair"
+    user = render(
+        template["user"],
+        dataset=_json({"title": data["title"], "description": data.get("description")}),
+        notes=notes or "none",
+        hints="\n".join(hints(views)) or "none",
+        settled=_settled(settled or []),
+        variables=_json(views),
     )
-    log.repairs.append({"call": label, "errors": pending})
-    if again is None:
-        remaining = {n: [*e, f"repair failed: {failure}"] for n, e in pending.items()}
+    result = run_call_blocking(
+        ctx,
+        "describe",
+        role="stage",
+        system=template["system"],
+        task=user,
+        finish=Finish(
+            BatchAnswer,
+            lambda output, trace: [],
+            validate=_batch_check(by_name, set(names), template["repair"]),
+            parameters=VARIABLES_SCHEMA,
+        ),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+        llm=client,
+    )
+    for problems in result.trace.rejections:
+        if errors := repair_errors(problems):
+            log.repairs.append({"call": label, "errors": errors})
+    answer = result.output
+    if answer is None:
+        log.errors.append(f"{label}: {result.reason}")
+        earlier = kept(result.trace)  # what a rejected try gave before the call stopped
+        if not earlier and result.stopped == "rejected":  # no try could be read
+            log.gaps.extend(f"describe: {n}: {'; '.join(result.problems)}" for n in names)
+            return
+        if not earlier:
+            log.gaps.append(f"describe: variables {names[0]}..{names[-1]} not described")
+            return
+        items, dropped = _merged(earlier, [], {})
+        answer = BatchAnswer(reply={}, items=items, dropped=dropped)
+        log.gaps.extend(f"describe: {name}: not described" for name in names if name not in earlier)
     else:
-        retried = _apply_items(by_name, set(pending), again.get("variables"))
-        answered = {i.get("name") for i in again.get("variables") or [] if isinstance(i, dict)}
-        remaining = {
-            n: retried.get(n, [*pending[n], "not corrected"])
-            for n in pending
-            if n in retried or n not in answered
-        }
-    for name, errs in remaining.items():
-        log.gaps.append(f"describe: {name}: {'; '.join(errs)}")
+        log.replies.append({"call": label, "reply": answer.reply})
+    if isinstance(answer.reply.get("open_questions"), list):
+        log.open_questions.extend(answer.reply["open_questions"])
+    for item in answer.items:
+        apply_model(by_name[item["name"]], item)
+    for name, errors in answer.dropped.items():
+        log.gaps.append(f"describe: {name}: {'; '.join(errors)}")
 
 
-def _dataset_fields(client: Any, data: dict[str, Any], log: _Log) -> None:
+def _dataset_check(repair: str):
+    def validate(args: dict[str, Any], trace: Any) -> tuple[DatasetAnswer | None, list[str]]:
+        if errors := check_dataset(args):
+            return None, repair_problems(repair, errors)
+        answer = DatasetAnswer(
+            unit_of_observation=args.get("unit_of_observation"),
+            description=args.get("description"),
+        )
+        return answer, []
+
+    return validate
+
+
+def _dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: _Log) -> None:
     template = load("describe")
     views = [
         _drop_empty({"name": v["name"], "label": v.get("label"), "concept": v.get("concept")})
         for v in data["variables"]
     ]
-    messages = [
-        {"role": "system", "content": template["dataset_system"]},
-        {
-            "role": "user",
-            "content": render(
-                template["dataset_user"],
-                dataset=_json({"title": data["title"], "description": data.get("description")}),
-                n_rows=data["n_rows"],
-                variables=_json(views),
-            ),
-        },
-    ]
-    reply, raw, failure = _call(client, messages, log, "describe dataset", DATASET_SCHEMA)
-    errors = check_dataset(reply) if reply is not None else [str(failure)]
-    if errors and not isinstance(failure, CallFailed):
-        repair = render(template["repair"], errors="\n".join(f"- {e}" for e in errors))
-        reply, _, failure = _call(
-            client,
-            repair_messages(messages, raw, repair),
-            log,
-            "describe dataset repair",
-            DATASET_SCHEMA,
-        )
-        log.repairs.append({"call": "describe dataset", "errors": errors})
-        errors = check_dataset(reply) if reply is not None else [str(failure)]
-    if errors:
+    user = render(
+        template["dataset_user"],
+        dataset=_json({"title": data["title"], "description": data.get("description")}),
+        n_rows=data["n_rows"],
+        variables=_json(views),
+    )
+    result = run_call_blocking(
+        ctx,
+        "describe-dataset",
+        role="stage",
+        system=template["dataset_system"],
+        task=user,
+        finish=Finish(
+            DatasetAnswer,
+            lambda output, trace: [],
+            validate=_dataset_check(template["repair"]),
+            parameters=DATASET_SCHEMA,
+        ),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+        llm=client,
+    )
+    for problems in result.trace.rejections:
+        if errors := [e for found in repair_errors(problems).values() for e in found]:
+            log.repairs.append({"call": "describe dataset", "errors": errors})
+    answer = result.output
+    if answer is None:
+        log.errors.append(f"describe dataset: {result.reason}")
         log.gaps.append("describe: dataset: unit of observation and description not written")
         return
-    if reply.get("unit_of_observation") and data.get("unit_source") != "researcher":
-        data["unit_of_observation"] = reply["unit_of_observation"].strip()
+    log.replies.append({"call": "describe dataset", "reply": answer.model_dump()})
+    if answer.unit_of_observation and data.get("unit_source") != "researcher":
+        data["unit_of_observation"] = answer.unit_of_observation.strip()
         data["unit_source"] = "llm"
-    if reply.get("description") and not data.get("description"):
-        data["description"] = reply["description"].strip()
+    if answer.description and not data.get("description"):
+        data["description"] = answer.description.strip()
 
 
 def _settled(decisions: list[dict[str, Any]]) -> str:
@@ -750,29 +804,23 @@ def run(ctx: RunContext) -> StepResult:
         data["gaps"] = [g for g in data["gaps"] if not _stale(g, None if scope == names else scope)]
         _apply_edits(data, feedback.get("edits"), log)
     if not feedback or notes:  # an edit alone needs no model
-        # A pause while a question waits reruns the step: start from the replies saved before
-        # the first question instead of calling the model again.
-        saved = ctx.load_step_state(STEP)
-        if saved is not None:
-            data, log.__dict__ = saved["data"], saved["log"]
-        else:
-            client = ctx.llm("stage")
-            size = ctx.settings.describe_batch
-            for start in range(0, len(scope), size):
-                ctx.checkpoint()
-                _describe_batch(
-                    client,
-                    data,
-                    scope[start : start + size],
-                    with_lead_feedback(notes, ctx),
-                    log,
-                    data["decisions"],
-                )
+        client = ctx.llm("stage")
+        size = ctx.settings.describe_batch
+        # A pause while a question waits reruns the step: every finished call is replayed.
+        for start in range(0, len(scope), size):
             ctx.checkpoint()
-            _dataset_fields(client, data, log)
-            ctx.save_agent_state(STEP, {"data": data, "log": log.__dict__})
+            _describe_batch(
+                ctx,
+                client,
+                data,
+                scope[start : start + size],
+                with_lead_feedback(notes, ctx),
+                log,
+                data["decisions"],
+            )
+        ctx.checkpoint()
+        _dataset_fields(ctx, client, data, log)
         _ask_open_questions(ctx, data, log)
-        ctx.clear_agent_state(STEP)
     data["gaps"] = list(dict.fromkeys([*data["gaps"], *log.gaps]))
     if log.replies and _ACCESS not in data["access"]:
         data["access"].append(_ACCESS)

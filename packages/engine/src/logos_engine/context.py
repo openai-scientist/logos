@@ -39,6 +39,7 @@ from logos_contract.activity import CONTENT_RESET, ContentPayload, ContentReset
 from pydantic import BaseModel, SecretStr
 
 from .budget import TokenBudget
+from .host import DirectoryLogStore, claim
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
 
@@ -69,11 +70,6 @@ class StepError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
-
-
-class CredentialsMissing(StepError):
-    def __init__(self) -> None:
-        super().__init__("CREDENTIALS_REQUIRED", "the run has no model keys in memory")
 
 
 class RunControl:
@@ -157,10 +153,12 @@ class UsageMeter:
         if self.on_add is not None:
             self.on_add()
 
-    def assume(self, role: ModelRole | str, tokens: int, bound: str) -> None:
+    def assume(
+        self, role: ModelRole | str, tokens: int, bound: str, *, to: TokenBudget | None = None
+    ) -> None:
         """Charge tokens the provider did not report (``bound``: how they were bounded)."""
         name = ModelRole(role).value
-        self.add(name, tokens, 0)
+        self.add(name, tokens, 0, to=to)
         if self.on_assumed is not None:
             self.on_assumed(name, tokens, bound)
 
@@ -369,6 +367,8 @@ class RunContext:
         self._ask_close: Callable[[], None] | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
         self._asked = 0
+        self._keys: dict[str, int] = {}
+        self._keys_lock = threading.Lock()
         #: Digest of each content item sent, by (scope, key); read from the event log on first use.
         self._content_sent: dict[tuple[str, str], str] | None = None
 
@@ -457,6 +457,7 @@ class RunContext:
         self._deps = {}
         self.new_assumptions = []
         self._asked = 0
+        self._keys = {}
 
     @property
     def written(self) -> dict[str, str]:
@@ -517,11 +518,21 @@ class RunContext:
 
     # -- reporting ----------------------------------------------------------------------
 
-    def emit(self, activity_type: str, payload: dict[str, Any], summary: str | None = None) -> None:
-        """An engine-specific activity event; the type must start with ``<engine_key>.``."""
+    def emit(
+        self,
+        activity_type: str,
+        payload: dict[str, Any],
+        summary: str | None = None,
+        *,
+        check: bool = True,
+    ) -> None:
+        """An engine-specific activity event; the type must start with ``<engine_key>.``.
+        ``check=False`` records it without the checkpoint (the agent loop checks at its own safe
+        points, so a pause never drops finished work)."""
         if not activity_type.startswith(self._engine_key + "."):
             raise ValueError(f"activity type must start with {self._engine_key + '.'!r}")
-        self.checkpoint()
+        if check:
+            self.checkpoint()
         self._record_activity(activity_type, payload, summary)
 
     # -- content events -----------------------------------------------------------------
@@ -710,7 +721,7 @@ class RunContext:
         self._blocking(self.publish_revision(round, before_id, after_id, diff, response))
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
-        """Record a question the run does not wait for (R3) and return the default."""
+        """Record a question the run does not wait for and return the default."""
         if options and default not in options:
             raise ValueError("default must be one of the options")
         item = Assumption(
@@ -831,10 +842,32 @@ class RunContext:
     def _write_asked(self, entries: list[dict[str, Any]]) -> None:
         write_atomic(self._store.step_dir(self.step_key) / ASKED_FILE, encode(entries))
 
-    # -- an agent's saved messages (see ``run_agent(ask_user=True)``) -------------------
+    # -- agent logs and a step's saved state -------------------------------------------
+
+    def agent_logs(self) -> DirectoryLogStore:
+        """Where this step's agents keep their logs (``run_agent``): the step directory."""
+        return DirectoryLogStore(self._store.step_dir(self.step_key))
+
+    def claim_key(self, key: str) -> str:
+        """The log key of the next agent or call named ``key`` in this step run: ``key``, then
+        ``key~1``, ``key~2`` for repeats. A rerun of the step counts from the start again."""
+        return claim(self._keys, self._keys_lock, key)
+
+    def key_mark(self) -> dict[str, int]:
+        """Where log key counting stands now; ``rewind_keys`` goes back to it."""
+        with self._keys_lock:
+            return dict(self._keys)
+
+    def rewind_keys(self, mark: dict[str, int] | None = None) -> None:
+        """Count log keys from ``mark`` (from ``key_mark``; default: the step's start) again.
+        Call it before a step runs part of its code again in the same step run (an in-step
+        retry), with the mark taken before that part, so its finished calls are replayed and
+        the calls made before the mark keep their own keys."""
+        with self._keys_lock:
+            self._keys = dict(mark or {})
 
     def _agent_state_path(self, agent: str) -> Path:
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent)
+        safe = re.sub(r"[^A-Za-z0-9_.~-]", "_", agent)  # ``~`` marks a repeat, as in safe_key
         return self._store.step_dir(self.step_key) / f"agent-{safe}.json"
 
     @property
@@ -850,11 +883,6 @@ class RunContext:
     def save_agent_state(self, agent: str, state: dict[str, Any]) -> None:
         write_atomic(self._agent_state_path(agent), encode(state))
 
-    def load_agent_state(self, agent: str) -> dict[str, Any] | None:
-        state = self.load_step_state(agent)
-        keys = {"messages", "turns", "tokens", "pending"}
-        return state if state is not None and keys <= state.keys() else None
-
     def load_step_state(self, name: str) -> dict[str, Any] | None:
         """What a step saved (``save_agent_state``) before it asked: a rerun after a pause starts
         from it instead of calling the model again. A back edge's archive deletes it."""
@@ -863,9 +891,6 @@ class RunContext:
         except (OSError, ValueError):
             return None
         return state if isinstance(state, dict) else None
-
-    def clear_agent_state(self, agent: str) -> None:
-        self._agent_state_path(agent).unlink(missing_ok=True)
 
     def checkpoint(self) -> None:
         """Call between slow units of work: raises when the run is paused or cancelled."""

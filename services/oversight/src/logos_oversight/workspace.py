@@ -14,11 +14,16 @@ _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*$", re.MULTILINE)
 
 
 def locator_item_id(locator: str) -> str | None:
-    """The item id of an `item:<id>[/field]` locator; the older `hypothesis:` form is read too."""
+    """The item id of an `item:<id>[/field]` locator; None for any other locator."""
     kind, _, rest = locator.partition(":")
-    if kind not in ("item", "hypothesis") or not rest:
+    if kind != "item" or not rest:
         return None
     return rest.split("/", 1)[0]
+
+
+def is_fix(finding: dict) -> bool:
+    """Engines always write the kind of a finding (the contract model defaults it to fix)."""
+    return finding.get("kind") == "fix"
 
 
 class ArtifactError(RuntimeError):
@@ -130,10 +135,6 @@ class Workspace:
         latest = self._latest([r for r in self.refs.values() if r.role == "primary"], stage_key)
         return await self.text(latest.artifact_id) if latest else None
 
-    async def latest_review_passed(self, stage_key: str | None) -> bool | None:
-        doc = await self._latest_review(stage_key)
-        return doc.get("passed") if isinstance(doc, dict) else None
-
     async def review_findings(self, stage_key: str | None) -> list[dict]:
         """Findings of the latest review of the current attempt; empty without a review."""
         doc = await self._latest_review(stage_key)
@@ -143,8 +144,7 @@ class Workspace:
     async def blocking(self, stage_key: str | None) -> tuple[bool, dict[str, set[str]]] | None:
         """Blocking findings of the latest review: (whole artifact blocked, id -> finding ids).
 
-        A blocking finding anchored to ``item:<id>`` (the older ``hypothesis:<id>`` is read too)
-        blocks that id only; any other
+        A blocking finding anchored to ``item:<id>`` blocks that id only; any other
         blocking finding of kind ``fix`` blocks the whole artifact (one that needs evidence or
         a tool travels as a known risk: revising cannot fix it). ``None`` when there is no review.
         """
@@ -161,7 +161,7 @@ class Workspace:
                 ids.setdefault(hypothesis, set())
                 if finding.get("finding_id"):
                     ids[hypothesis].add(str(finding["finding_id"]))
-            elif (finding.get("kind") or "fix") == "fix":  # an older engine sends no kind
+            elif is_fix(finding):
                 whole = True
         return whole, ids
 
@@ -187,7 +187,7 @@ class Workspace:
                 str(f["finding_id"])
                 for f in await self.review_findings(stage_key)
                 if f.get("severity") == "blocking"
-                and (f.get("kind") or "fix") != "fix"
+                and not is_fix(f)
                 and not locator_item_id(str((f.get("anchor") or {}).get("locator") or ""))
             ]
         except ArtifactError:

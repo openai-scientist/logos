@@ -34,7 +34,7 @@ def validate(resource: Resource) -> Resource:
 
 def check_minimums(resources: list[Resource], pack: Pack) -> list[str]:
     shortfalls = []
-    # A verified public dataset is a benchmark too: live run 7 named SciFact and TREC-COVID as
+    # A verified public dataset is a benchmark too: a real run named SciFact and TREC-COVID as
     # datasets and the plan still said "only 0 verified benchmark". A researcher file is not.
     benchmarks = sum(
         1

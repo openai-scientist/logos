@@ -23,7 +23,8 @@ def _body(run: Run) -> StepResult:
     if not store.valid(3):
         brief = load(store, 2, "research_brief")
         # A question settled by its default is answered in place: the designer reads the reply
-        # and tries again (R3). Agents may not ask after MAX_SYSTEM_ANSWERS defaults.
+        # and tries again (questions never block). Agents may not ask after MAX_SYSTEM_ANSWERS
+        # defaults.
         for attempt in range(MAX_SYSTEM_ANSWERS + 1):
             store.update(stage=3)
             workspace = inputs(store) | {

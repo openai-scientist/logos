@@ -146,8 +146,9 @@ async def test_scout_candidates_go_through_select_acquire_and_validate(make):
 async def test_a_scout_that_never_finishes_falls_back_to_the_survey_chain(make):
     factory, ws, doc = await _run(make, INVENTS, resource_scout=True)
     (fallback,) = _journal(ws, "resources.scout.fallback")
-    assert fallback["stopped"] == "turns"
-    assert len(factory.used) >= 12  # the whole turn allowance was spent
+    # The same rejected answer three times in a row: stopped long before the turn allowance.
+    assert fallback["stopped"] == "no_progress"
+    assert len(factory.used) < 12
     assert all(r["origin"] != "scout" for r in doc["resources"])
     assert not any(s.startswith("resource scout") for s in doc["shortfalls"])
 

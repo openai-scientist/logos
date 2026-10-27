@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from logos_contract import InteractionMode
+from logos_contract import Intent, InteractionMode, Reference
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +29,8 @@ from management.core.sessions import (
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
+from management.research.case import new_case
+from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
 from management.research.healing import recoveries_for, recovery_for
 from management.research.models import (
@@ -53,6 +55,7 @@ from management.research.orchestrator import (
 from management.research.pi.service import flush_consultations, mark_overridden, run_active
 from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_within_budget
+from management.research.quality import run_quality
 from management.research.run_event_stream import RunEventHub, event_item, run_events_changed
 from management.research.schemas.runs import (
     RUN_ERRORS,
@@ -80,8 +83,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/projects/{project_id}/runs", tags=["runs"])
 
 
-async def _item(db: AsyncSession, run: ResearchRun) -> RunItem:
+async def _item(db: AsyncSession, run: ResearchRun, app_state) -> RunItem:
     item = await _base_item(db, run)
+    item.quality = await run_quality(db, app_state, run)
     item.recovery = await recovery_for(db, run)
     item.recovery.advice = await run_advice(db, run)
     return item
@@ -139,9 +143,12 @@ async def list_runs(
             .offset(offset)
         )
     ).all()
-    items = [_run_item(run, version, context_version) for run, version, context_version in rows]
-    recoveries = await recoveries_for(db, [run for run, _, _ in rows])
-    for item, (run, _, _) in zip(items, rows, strict=True):
+    items = [
+        _run_item(run, version, context_version, dataset_name)
+        for run, version, context_version, dataset_name in rows
+    ]
+    recoveries = await recoveries_for(db, [run for run, *_ in rows])
+    for item, (run, *_) in zip(items, rows, strict=True):
         item.recovery = recoveries[run.id]
         item.recovery.advice = await run_advice(db, run)
     return paginated(
@@ -158,8 +165,10 @@ async def list_runs(
     status_code=201,
     summary="Start a run",
     description=(
-        "Starts a topic-to-hypothesis research run on the configured engines. Answers "
-        "503 ENGINE_NOT_CONFIGURED when the server has none."
+        "Starts a research run from a research case on the configured engines. Answers "
+        "503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when "
+        "the case has no problem and the intent is not explore_dataset, and 422 "
+        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset."
     ),
     responses=RUN_ERRORS,
 )
@@ -195,18 +204,20 @@ async def create_run(
             f"The budget must be above 0 and at most {platform.run_max_token_budget} tokens",
         )
 
-    topic = body.topic.strip() if body.topic is not None else None
-    if topic is None and body.dataset_version_id is None:
-        raise APIError(422, "VALIDATION_ERROR", "Topic is required")
-    if topic is not None and len(topic) < 12:
-        raise APIError(422, "VALIDATION_ERROR", "Topic must be at least 12 characters")
-    domains = [d.strip() for d in body.domains if d and d.strip()]
-    seen_domains: set[str] = set()
     cleaned_domains: list[str] = []
-    for d in domains:
-        if d.lower() not in seen_domains:
-            seen_domains.add(d.lower())
-            cleaned_domains.append(d)
+    for domain in body.domains:
+        domain = domain.strip()
+        if domain and domain.lower() not in {d.lower() for d in cleaned_domains}:
+            cleaned_domains.append(domain)
+    case = new_case(
+        intent=Intent(kind=body.intent.kind, text=body.intent.text),
+        problem=body.problem,
+        context=body.context,
+        constraints=body.constraints,
+        references=[Reference(citation=r.citation, note=r.note) for r in body.references],
+        domains=cleaned_domains,
+        dataset_version_id=body.dataset_version_id,
+    )
     if not cleaned_domains and body.dataset_version_id is None:
         raise APIError(422, "VALIDATION_ERROR", "At least one research domain is required")
 
@@ -232,12 +243,10 @@ async def create_run(
         request.app.state,
         project=project,
         principal=principal,
-        topic=topic or f"Research questions the dataset {dataset.name} can answer",
-        objective=topic if dataset_version is not None else None,
+        case=case,
         dataset_version=dataset_version,
         interaction_mode=interaction_mode,
         token_budget=budget,
-        domains=cleaned_domains,
     )
     record_audit(
         db,
@@ -248,7 +257,9 @@ async def create_run(
         project_id=project_id,
         request_id=request_id,
         details={
-            "topic": run.topic,
+            "title": case_title(case, dataset.name if dataset else None),
+            "intent": case.intent.kind,
+            "case_status": run.research_case["status"],
             "dataset_version_id": str(run.dataset_version_id) if run.dataset_version_id else None,
             "domains": cleaned_domains,
             "interaction_mode": str(interaction_mode),
@@ -257,7 +268,7 @@ async def create_run(
     )
     if run.charter_status == "pending":
         await flush_consultations(db, request.app.state, run.id)
-    return ok(await _item(db, run), "Run started")
+    return ok(await _item(db, run, request.app.state), "Run started")
 
 
 @router.get(
@@ -269,11 +280,12 @@ async def create_run(
 async def get_run_route(
     project_id: UUID,
     run_id: UUID,
+    request: Request,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[RunItem]:
     await require_project_access(db, principal, project_id)
-    return ok(await _item(db, await get_run(db, project_id, run_id)))
+    return ok(await _item(db, await get_run(db, project_id, run_id), request.app.state))
 
 
 @router.get(
@@ -591,7 +603,7 @@ async def pause_run(
     stage = await current_stage(db, run)
 
     if run.status == "paused":
-        return ok(await _item(db, run), "Run already paused")
+        return ok(await _item(db, run, request.app.state), "Run already paused")
     if stage is not None and (
         stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id
     ):
@@ -627,10 +639,10 @@ async def pause_run(
             db, request.app.state, run, stage, "pause", previous_status=previous_status
         )
         run = await get_run(db, project_id, run_id)
-        return _lost_or(await _item(db, run), lost, "Run paused")
+        return _lost_or(await _item(db, run, request.app.state), lost, "Run paused")
     await db.commit()
 
-    return ok(await _item(db, run), "Run paused")
+    return ok(await _item(db, run, request.app.state), "Run paused")
 
 
 @router.post(
@@ -655,7 +667,7 @@ async def resume_run(
     stage = await current_stage(db, run)
 
     if run.status != "paused":
-        return ok(await _item(db, run), "Run not paused")
+        return ok(await _item(db, run, request.app.state), "Run not paused")
     resume_request = None
     if stage is not None:
         if stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id:
@@ -706,10 +718,10 @@ async def resume_run(
             resume_request=resume_request,
         )
         run = await get_run(db, project_id, run_id)
-        return ok(await _item(db, run), "Run resumed")
+        return ok(await _item(db, run, request.app.state), "Run resumed")
     await db.commit()
 
-    return ok(await _item(db, run), "Run resumed")
+    return ok(await _item(db, run, request.app.state), "Run resumed")
 
 
 @router.post(
@@ -754,7 +766,7 @@ async def stop_run(
         what="stopped the run",
         reason=body.reason if body else None,
     )
-    return ok(await _item(db, run), "Run stopped")
+    return ok(await _item(db, run, request.app.state), "Run stopped")
 
 
 @router.post(
@@ -792,7 +804,7 @@ async def raise_budget(
         details={"from": previous, "to": body.token_budget},
     )
     run_events_changed(db, run.id)
-    return ok(await _item(db, run), "Budget raised")
+    return ok(await _item(db, run, request.app.state), "Budget raised")
 
 
 @router.post(
@@ -816,7 +828,7 @@ async def sync_run(
     await require_project_access(db, principal, project_id, contribute=True)
     run = await get_run(db, project_id, run_id)
     if run.status not in ACTIVE_RUN_STATUSES:
-        return ok(await _item(db, run))
+        return ok(await _item(db, run, request.app.state))
     stage = await db.scalar(
         select(StageRun)
         .where(StageRun.research_run_id == run.id)
@@ -826,8 +838,8 @@ async def sync_run(
     if stage is not None:
         lost = await sync_stage_with_engine(db, request.app.state, run, stage)
         run = await get_run(db, project_id, run_id)
-        return _lost_or(await _item(db, run), lost, "Run synchronized")
-    return ok(await _item(db, run))
+        return _lost_or(await _item(db, run, request.app.state), lost, "Run synchronized")
+    return ok(await _item(db, run, request.app.state))
 
 
 @router.post(
@@ -903,4 +915,4 @@ async def abandon_run(
             if exc.status_code not in {404, 409}:
                 logger.warning("Engine refused to cancel abandoned run %s: %s", run_id, exc)
 
-    return ok(await _item(db, run), "Run abandoned")
+    return ok(await _item(db, run, request.app.state), "Run abandoned")

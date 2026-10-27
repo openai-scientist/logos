@@ -11,7 +11,7 @@ from logos_engine.testing import EngineHarness
 
 from logos_dataset.engine import build_spec
 from logos_dataset.steps import explore
-from tests.fakes import ScriptedLLM, default_describe
+from tests.fakes import ScriptedLLM, case_params, default_describe
 from tests.fakes_df import fake_df, table_events
 from tests.fixtures import make
 
@@ -31,6 +31,7 @@ async def harness(tmp_path, llm):
 
 def dataset_params(content: bytes, **extra) -> dict:
     return {
+        **case_params(),
         "dataset": {
             "original_filename": "so.zip",
             "name": "SO survey",
@@ -137,7 +138,9 @@ async def test_the_proposed_questions_are_counted_and_ordered_by_code(harness):
 
 async def test_a_researcher_objective_is_kept_and_matching_questions_come_first(harness):
     objective = "Does salary change how satisfied developers are?"
-    await run_zip(harness, objective=objective, domains=["software engineering"])
+    await run_zip(
+        harness, **case_params(objective, kind="explain", domains=("software engineering",))
+    )
     brief = DatasetBrief.model_validate_json(published(harness, "dataset.brief/v1"))
     assert (brief.objective.text, brief.objective.source) == (objective, "researcher")
     assert brief.objective.question_id == "Q1" and brief.question.predictors == ["YearsCode"]
@@ -162,7 +165,9 @@ async def test_light_run_stops_at_both_gates_and_the_brief_names_the_published_c
 
 
 async def test_text_typed_at_the_question_gate_refines_the_objective(harness):
-    run_id, _ = await start(harness, "light", objective="Does salary change satisfaction?")
+    run_id, _ = await start(
+        harness, "light", **case_params("Does salary change satisfaction?", kind="explain")
+    )
     gate = await next_gate(harness, run_id)
     await harness.answer(run_id, gate["gate_id"])
     gate = await next_gate(harness, run_id, gate["gate_id"])
@@ -281,7 +286,7 @@ async def test_a_run_without_data_formulator_records_the_gap_and_goes_on(
 
 
 async def test_rewrite_is_offered_only_while_a_pass_is_left(harness, llm):
-    """Audit of live6: a third "None of these" went forward with Q1 and dropped the note."""
+    """A third "None of these" once went forward with the default and dropped the note."""
     run_id, _ = await start(harness, "light")
     gate = await next_gate(harness, run_id)
     await harness.answer(run_id, gate["gate_id"])

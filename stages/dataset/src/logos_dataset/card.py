@@ -96,8 +96,7 @@ def _values_cell(v: Variable, min_cell: int) -> str:
 
 def _missing_cell(v: Variable) -> str:
     codes = ", ".join(v.missing_values)
-    text = f"{v.summary.n_missing}" + (f" ({codes}){_mark(v.missing_source)}" if codes else "")
-    return text
+    return f"{v.summary.n_missing}" + (f" ({codes}){_mark(v.missing_source)}" if codes else "")
 
 
 def _number(value: float | None) -> str:

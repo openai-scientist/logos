@@ -4,7 +4,7 @@ It replaces the survey's query-plan call and fixed query loop (``settings.resour
 scout returns refs its tools gave it in this run; code checks every ref and kind, so it cannot
 add a resource that no tool returned. The candidates have the shape ``survey`` returns, and
 ``select`` ranks them unchanged. A stop by limit or error returns None: the caller falls back
-to the survey chain (R1).
+to the survey chain (a run ends, it does not stop).
 """
 
 import re
@@ -130,10 +130,23 @@ class Scout:
         self.found_via: dict[str, str] = {}
 
     def _seen(self, ref: str, how: str, url: str | None = None) -> None:
+        # Into the trace too: a resumed or replayed agent restores it from its log (``restore``).
         observe(_REF_KEY, [ref])
+        observe(f"{_REF_KEY}.via:{ref}", [how])
         self.found_via.setdefault(ref, how)
         if url:
+            observe(f"{_REF_KEY}.url:{ref}", [url])
             self.urls[ref] = url
+
+    def restore(self, trace: Trace) -> None:
+        """What the tools of an earlier process saw, from the agent's trace (first call first)."""
+        via, url = f"{_REF_KEY}.via:", f"{_REF_KEY}.url:"
+        for call in trace.calls:
+            for key, values in call.observed.items():
+                if key.startswith(via) and values:
+                    self.found_via.setdefault(key.removeprefix(via), values[0])
+                elif key.startswith(url) and values:
+                    self.urls.setdefault(key.removeprefix(url), values[0])
 
     def search_hub(self, ctx: RunContext, args: SearchHub) -> Any:
         how = f"search_hub({args.kind}: {args.query!r})"
@@ -338,20 +351,6 @@ def _check(
     return check
 
 
-class _ScoutContext:
-    """The run context, except that ``llm_tools`` is the client the caller passed."""
-
-    def __init__(self, ctx: RunContext, llm: OpenAIClient):
-        self._ctx = ctx
-        self._llm = llm
-
-    def llm_tools(self, role: Any = "stage") -> OpenAIClient:
-        return self._llm
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._ctx, name)
-
-
 def scout_resources(
     ctx: RunContext,
     store: RunStore,
@@ -374,10 +373,8 @@ def scout_resources(
         return None
     registry = {f"registry:{resource_id(e.kind, e.name)}": e for e in pack.registry}
     scout = Scout(hf, github, pypi)
-    if hasattr(llm, "max_attempts"):  # an earlier structured call may have lowered it
-        llm.max_attempts = llm.cfg.max_retries + 1
     result = run_agent_blocking(
-        _ScoutContext(ctx, llm),  # type: ignore[arg-type] # everything else goes to ctx
+        ctx,
         AGENT,
         role="stage",
         system=prompt(AGENT),
@@ -398,8 +395,11 @@ def scout_resources(
         tools=scout.tools(),
         finish=Finish(ScoutAnswer, _check(limit, registry)),
         limits=AgentLimits(max_turns=cfg.task_max_turns, max_tokens=cfg.task_max_tokens),
+        llm=llm,
+        restore=scout.restore,
     )
-    for call in result.trace.calls:
+    # A replayed answer's calls were written when it was given.
+    for call in [] if result.metrics.get("replayed") else result.trace.calls:
         store.event(
             "resources.scout.call",
             {

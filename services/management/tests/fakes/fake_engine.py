@@ -36,6 +36,7 @@ from logos_contract import (
     RunUsage,
     TokenUsage,
 )
+from logos_contract.artifacts import DATASET_BRIEF
 from logos_contract.base import PIPELINE_RECOMMENDATION, REVIEW_FINDINGS
 
 
@@ -93,6 +94,10 @@ class FakeEngine:
         self.final_ids: list[str] | None = (
             None  # the published set, when it differs from the gate's
         )
+        # The objective the fake `dataset` engine writes in its brief: {"text", "source"}. Unset,
+        # it repeats the case's problem (source researcher), or proposes a question.
+        self.brief_objective: dict | None = None
+        self._briefed: set[str] = set()
         self._by_stage: dict[str, str] = {}
         self._requests: dict[str, RunCreateRequest] = {}
         self._delivered: dict[str, int] = {}
@@ -466,6 +471,24 @@ class FakeEngine:
             )
         return gate
 
+    async def _upload_brief(self, engine_run_id: str) -> None:
+        """The `dataset` engine leaves a brief whose objective the Platform reads at accept."""
+        if self.engine_key != "dataset" or engine_run_id in self._briefed:
+            return
+        self._briefed.add(engine_run_id)
+        case = self._requests[engine_run_id].inputs.params.get("case") or {}
+        # Like the real engine, only the researcher's own problem is kept; a proposed one (a
+        # redo after a question was chosen) is proposed again.
+        problem = case.get("problem") or {}
+        problem = problem.get("text") if problem.get("source") == "researcher" else None
+        objective = self.brief_objective or (
+            {"text": problem, "source": "researcher"}
+            if problem
+            else {"text": "Does study time raise exam scores?", "source": "proposed"}
+        )
+        brief = {"data_card_sha256": "0" * 64, "objective": objective}
+        await self._upload(engine_run_id, DATASET_BRIEF, json.dumps(brief).encode())
+
     async def complete_review(
         self, engine_run_id: str, *, findings: ReviewFindings | None = None
     ) -> None:
@@ -487,6 +510,7 @@ class FakeEngine:
             engine_run_id, self.output_schema, self.primary_content, primary=True
         )
         self._primary[engine_run_id] = primary_id
+        await self._upload_brief(engine_run_id)
         await self._emit(
             engine_run_id,
             "review.completed",
@@ -527,6 +551,7 @@ class FakeEngine:
             self._primary[engine_run_id] = await self._upload(
                 engine_run_id, self.output_schema, self.primary_content, primary=True
             )
+        await self._upload_brief(engine_run_id)
         if recommendation:
             await self._upload(
                 engine_run_id, PIPELINE_RECOMMENDATION, recommendation.model_dump_json().encode()

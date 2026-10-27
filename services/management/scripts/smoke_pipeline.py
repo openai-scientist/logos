@@ -21,14 +21,16 @@ def data(response):
     return response.json()["data"]
 
 
-async def smoke(client, project, csrf_token, *, timeout=600, poll_interval=1, topic=None):
+async def smoke(client, project, csrf_token, *, timeout=600, poll_interval=1, problem=None):
     base = f"/api/v1/projects/{project}/runs"
     headers = {"X-CSRF-Token": csrf_token, "Origin": str(client.base_url).rstrip("/")}
     run = data(
         await client.post(
             base,
             json={
-                "topic": topic or "Compare sparse and dense retrieval on a public ML benchmark",
+                "problem": problem
+                or "Does sparse retrieval beat dense retrieval on a public ML benchmark?",
+                "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
                 "domains": ["ml"],
                 "interaction_mode": "light",
             },
@@ -126,7 +128,7 @@ async def main(args):
             csrf,
             timeout=args.timeout,
             poll_interval=args.poll_interval,
-            topic=args.topic,
+            problem=args.problem,
         )
         print(f"run {result['id']}: {result['status']}")
 
@@ -137,7 +139,7 @@ if __name__ == "__main__":
     parser.add_argument("--project", type=UUID, required=True)
     parser.add_argument("--timeout", type=float, default=600, help="Seconds per wait step")
     parser.add_argument("--poll-interval", type=float, default=1)
-    parser.add_argument("--topic")
+    parser.add_argument("--problem")
     args = parser.parse_args()
     if args.timeout <= 0 or args.poll_interval < 0:
         parser.error("timeout must be positive; poll-interval must be nonnegative")

@@ -47,8 +47,9 @@ HYPOTHESES_PROMPT = (
 def screen_prompt(shortlist: list[dict[str, Any]]) -> str:
     lines = [SCREEN_PROMPT]
     for r in shortlist:
+        named = " [named by you]" if r.get("given_by_researcher") else ""
         lines.append(
-            f"{r['paper_id']}: {r.get('title') or 'Untitled'} ({r.get('year')}); "
+            f"{r['paper_id']}: {r.get('title') or 'Untitled'}{named} ({r.get('year')}); "
             f"relevance={r.get('relevance_score')}, quality={r.get('quality_score')}. "
             f"{r.get('keep_reason') or ''}"
         )

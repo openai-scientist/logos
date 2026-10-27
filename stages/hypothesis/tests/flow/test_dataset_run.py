@@ -7,7 +7,7 @@ import json
 import pytest
 from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
 
-from tests.conftest import params
+from tests.conftest import TOPIC, params
 from tests.fixtures import FixtureLLM
 from tests.fixtures.dataset import OBJECTIVE, DatasetFiles, brief_dict, card_dict
 from tests.support import primary, published
@@ -50,9 +50,11 @@ async def test_a_dataset_run_publishes_hypotheses_that_name_card_variables(make)
     for hyp in doc["hypotheses"]:
         names = {*hyp["variables"]["outcome"], *hyp["variables"]["exposure"]}
         assert names and names <= CARD_NAMES
-    # the objective of the brief is the topic, and the model sees the variables
+    # the problem of the case is the topic (not the objective of the brief), and the model sees
+    # the variables
     topic = next(c for c in llm.calls if c.key == "topic_init")
-    assert topic.topic == OBJECTIVE and "commute time" in topic.user
+    assert topic.topic == TOPIC and f"Topic: {TOPIC}" in topic.user
+    assert f"Topic: {OBJECTIVE}" not in topic.user and "commute time" in topic.user
     gen = next(c for c in llm.calls if c.key == "hypothesis_gen")
     assert "DATASET (the only variables you may use)" in gen.user
     assert "remote — Works remotely" in gen.user and "respondent_id" not in gen.user
@@ -92,15 +94,6 @@ async def test_a_literature_run_has_no_dataset_text(make):
     await published(h, run_id)
     assert all("DATASET" not in c.user for c in llm.calls)
     assert all("variables" not in x for x in primary(h)[1]["hypotheses"])
-
-
-@pytest.mark.parametrize("which", ["brief", "card"])
-async def test_one_input_without_the_other_fails_the_run(make, which):
-    h = await make()
-    only = {which: True, ("card" if which == "brief" else "brief"): False}
-    run_id = await h.create("auto", inputs=_inputs(h, DatasetFiles.make(), **only))
-    state = await h.wait_phase(run_id, "failed", timeout=60)
-    assert state["failure"]["code"] == "INVALID_PARAMS"
 
 
 async def test_a_brief_for_another_card_fails_the_run(make):

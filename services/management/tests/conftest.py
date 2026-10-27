@@ -3,6 +3,7 @@ import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import aiosqlite.core
 import pytest
 import pytest_asyncio
 
@@ -38,6 +39,28 @@ else:
     import uvloop
 
     _uvloop_runner = pytest.param(uvloop.run, id="uvloop")
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _sqlite_on_the_loop():
+    """Run each aiosqlite call on the event loop instead of handing it to its worker thread.
+
+    The hand-over costs about 0.9ms per statement on Windows (0.15ms inline), and a research
+    flow test runs over a thousand statements. Tests use SQLite in memory, where a statement
+    takes microseconds, so blocking the loop for it is cheaper than the thread. Production runs
+    on Postgres (asyncpg) and never uses aiosqlite.
+    """
+
+    async def _execute(self, fn, *args, **kwargs):
+        if not self._running or not self._connection:
+            raise ValueError("Connection closed")
+        result = fn(*args, **kwargs)
+        await asyncio.sleep(0)  # still a point where other tasks run, as with a real driver
+        return result
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(aiosqlite.core.Connection, "_execute", _execute)
+        yield
 
 
 @pytest.fixture(autouse=True)

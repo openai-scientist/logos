@@ -1,0 +1,46 @@
+{
+  "amendments": [],
+  "charter": {
+    "assumptions": [],
+    "kill_criteria": [],
+    "objectives": [
+      "Compare A and B"
+    ],
+    "open_questions": [],
+    "profile": {
+      "domain": null,
+      "research_type": null
+    },
+    "risk_posture": "exploratory",
+    "scope_in": [],
+    "scope_out": [],
+    "success_criteria": [
+      "A beats B by 3 points"
+    ]
+  },
+  "clarifications": [],
+  "constraints": [
+    "Use public benchmarks only"
+  ],
+  "context": "The lab searches long technical reports.",
+  "dataset_version_id": null,
+  "domains": [
+    "information retrieval"
+  ],
+  "intent": {
+    "kind": "compare",
+    "text": "Choose a retrieval method for the lab's search tool"
+  },
+  "problem": {
+    "source": "researcher",
+    "text": "Does retrieval method A beat method B on long documents?"
+  },
+  "references": [
+    {
+      "citation": "10.1000/example.2024.1",
+      "note": "The original method A"
+    }
+  ],
+  "status": "settled",
+  "version": 2
+}

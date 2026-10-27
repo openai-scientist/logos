@@ -27,7 +27,11 @@ async def api(tmp_path):
 async def begin(client, session, project):
     response = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
-        json={"topic": "Compare two retrieval methods", "domains": ["ml"]},
+        json={
+            "problem": "Compare two retrieval methods",
+            "intent": {"kind": "compare", "text": "Choose a retrieval method to use"},
+            "domains": ["ml"],
+        },
         headers=mutation_headers(session["csrf_token"]),
     )
     assert response.status_code == 201, response.text

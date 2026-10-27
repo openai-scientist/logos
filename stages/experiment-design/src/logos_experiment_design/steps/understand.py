@@ -58,13 +58,13 @@ def _infer_profile(run: Run, brief: AgentOutput) -> None:
         and e["data"].get("payload", {}).get("attempt") == store.state.attempt
     ]
     if not inferred:
-        infer_research_type(store, run.llm, run.cfg, brief)
+        infer_research_type(store, run.llm, run.cfg, brief, ctx=run.ctx)
 
 
 def _body(run: Run) -> StepResult:
     store = run.store
-    # A question settled by its default restarts framing with the reply (R3). Agents may not
-    # ask again after MAX_SYSTEM_ANSWERS defaults, so this ends.
+    # A question settled by its default restarts framing with the reply (questions never block).
+    # Agents may not ask again after MAX_SYSTEM_ANSWERS defaults, so this ends.
     for attempt in range(MAX_SYSTEM_ANSWERS + 1):
         brief = _frame(run)
         _infer_profile(run, brief)

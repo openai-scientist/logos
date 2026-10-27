@@ -45,6 +45,7 @@ FINDINGS_PASSED = {
             "severity": "minor",
             "issue": "Vague",
             "author": "reviewer",
+            "kind": "fix",
         }
     ],
 }
@@ -57,6 +58,7 @@ FINDINGS_BLOCKED = FINDINGS_PASSED | {
             "severity": "blocking",
             "issue": "Leakage",
             "author": "reviewer",
+            "kind": "fix",
         }
     ],
 }
@@ -100,8 +102,21 @@ def ref(artifact_id: str, content: bytes, *, schema: str, role: str, version: in
     }
 
 
+CASE = {
+    "version": 1,
+    "status": "settled",
+    "intent": {"kind": "test", "text": "Decide whether to fund a retrieval-hardening project."},
+    "problem": {
+        "text": "Do misleading retrieved passages raise QA error in small models?",
+        "source": "researcher",
+    },
+    "context": "We deploy small QA models behind a retriever.",
+    "constraints": ["Use only public data.", "At most one GPU-day per experiment."],
+    "references": [{"citation": "10.1000/xyz123", "note": "closest prior work"}],
+    "domains": ["ml"],
+}
+
 CHARTER = {
-    "question": "Do misleading retrieved passages raise QA error in small models?",
     "objectives": ["Falsifiable hypotheses", "A reviewed experiment plan"],
     "success_criteria": ["Each hypothesis names a dataset, baseline and metric"],
     "kill_criteria": ["No public dataset measures the outcome"],
@@ -122,8 +137,7 @@ def request(kind: str = "stage_outcome", **overrides) -> ConsultationRequest:
         "kind": kind,
         "interaction_mode": "auto",
         "authority": "decide",
-        "topic": "Misleading retrieval in small QA models",
-        "charter": CHARTER,
+        "case": overrides.pop("case", CASE) | {"charter": overrides.pop("charter", CHARTER)},
         "situation": {
             "stage_key": "hypothesis",
             "stage_run_id": "s1",
@@ -199,7 +213,9 @@ class ScriptedLLM:
         self.tool_names: list[list[str]] = []
         self.choices: list[str | dict | None] = []
 
-    async def complete(self, messages: list[dict], tools: list[dict], *, tool_choice=None) -> Reply:
+    async def complete(
+        self, messages: list[dict], tools: list[dict], *, tool_choice=None, **kwargs
+    ) -> Reply:
         self.calls.append([dict(m) for m in messages])
         self.tool_names.append([t["function"]["name"] for t in tools])
         self.choices.append(tool_choice)

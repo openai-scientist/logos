@@ -2,8 +2,10 @@
 
 from .agent import (
     AgentLimits,
+    AgentObserver,
     AgentResult,
     Call,
+    ContextPolicy,
     Finish,
     Reply,
     Tool,
@@ -11,9 +13,13 @@ from .agent import (
     ToolCallingLLM,
     Trace,
     Usage,
+    charge,
+    json_object,
     observe,
     run_agent,
     run_agent_blocking,
+    run_call,
+    run_call_blocking,
 )
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
@@ -34,7 +40,15 @@ from .context import (
     UsageMeter,
 )
 from .decide import Decision, Question, decide, decide_blocking
-from .llm import ConfigError, LLMConfig, OpenAIClient, llm_config_from, settle_attempts
+from .host import AgentHost, AgentLogStore, DirectoryLogStore, MemoryLogStore, StandaloneHost
+from .llm import (
+    ConfigError,
+    LLMConfig,
+    OpenAIClient,
+    llm_config_from,
+    model_client,
+    settle_attempts,
+)
 from .provider import (
     ProviderError,
     ProviderMalformed,
@@ -45,8 +59,16 @@ from .provider import (
 from .spec import EngineBaseSettings, EngineSpec, GateSpec, SpecError, Step, StepResult
 
 __all__ = [
+    "AgentHost",
     "AgentLimits",
+    "AgentLogStore",
+    "AgentObserver",
     "AgentResult",
+    "ContextPolicy",
+    "DirectoryLogStore",
+    "MemoryLogStore",
+    "StandaloneHost",
+    "charge",
     "BudgetExhausted",
     "Call",
     "ConfigError",
@@ -58,6 +80,7 @@ __all__ = [
     "ProviderUnavailable",
     "ServiceUnavailable",
     "llm_config_from",
+    "model_client",
     "settle_attempts",
     "Decision",
     "Finish",
@@ -73,6 +96,9 @@ __all__ = [
     "observe",
     "run_agent",
     "run_agent_blocking",
+    "run_call",
+    "run_call_blocking",
+    "json_object",
     "REVIEW_FINDINGS_FILE",
     "REVISION_DIFF_FILE",
     "REVISION_RESPONSE_FILE",

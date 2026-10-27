@@ -37,7 +37,7 @@ def found_paper(n: int) -> Paper:
 
 
 def pid(paper: Paper) -> str:
-    return deduplicate([paper])[0][0].paper_id
+    return deduplicate([paper])[0].paper_id
 
 
 def step_count(messages: list[dict[str, Any]]) -> int:
@@ -117,8 +117,10 @@ async def test_agents_run_on_children_of_the_stage_budget(make, monkeypatch):
     real, seen = workspace.run_agent, []
 
     async def spy(ctx, name, **kwargs):
-        seen.append((name, kwargs.get("budget"), ctx.budget))
-        return await real(ctx, name, **kwargs)
+        before = ctx.budget.used
+        result = await real(ctx, name, **kwargs)
+        seen.append((name, ctx.budget.used - before))
+        return result
 
     monkeypatch.setattr(workspace, "run_agent", spy)
     h = await make(
@@ -128,9 +130,8 @@ async def test_agents_run_on_children_of_the_stage_budget(make, monkeypatch):
     )
     run_id = await h.create("auto")
     await published(h, run_id)
-    name, budget, root = next(s for s in seen if s[0] == literature_scout.NAME)
-    assert budget is not None and budget.parent is root
-    assert budget.limit <= literature_scout.MAX_TOKENS and budget.used > 0
+    spent = next(tokens for name, tokens in seen if name == literature_scout.NAME)
+    assert 0 < spent <= literature_scout.MAX_TOKENS  # charged to the stage, within its cap
 
 
 async def test_the_scout_cannot_add_a_paper_no_tool_returned(make):
