@@ -665,7 +665,7 @@ def changed_paths(base: str | None = None) -> list[str]:
         ("ls-files", "--full-name", "--others", "--exclude-standard", "-z", "--", ":/"),
     ]
     if base is not None:
-        merge_base = git("merge-base", base, "HEAD").strip()
+        merge_base = git("merge-base", "--end-of-options", base, "HEAD").strip()
         if not merge_base:
             raise ValueError("git returned no merge base")
         commands.append(("diff", "--name-only", "--no-renames", "-z", merge_base, "HEAD", "--"))
@@ -708,8 +708,9 @@ def command(
         *parallel,
         "-m",
         plan["marks"],
-        *files,
         *extra,
+        # Test files, never options: a saved plan's names reach pytest as paths only.
+        *(["--", *files] if files else []),
     ]
 
 
