@@ -1,7 +1,7 @@
 from dataclasses import replace
 
 import pytest
-from logos_contract.actions import ActionType, PermissionPolicy, Presence, Preset
+from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence, Preset
 from pydantic import BaseModel
 
 from logos_engine.agent import Tool
@@ -27,11 +27,13 @@ from .toy_engine import (
     GIVE_UP_REPLIES,
     GOOD_REPLIES,
     PINNED_REPLIES,
+    SET_GREETING,
     STUBBORN_REPLIES,
     TOY,
     TOY_SPEC_PRELUDE_ONLY,
     TOY_WITH_PINNED,
     ToyCtx,
+    set_greeting_tool,
 )
 
 
@@ -197,3 +199,27 @@ async def test_three_red_items_turn_green_with_one_repair_task_each():
         ("b", "green"),
         ("c", "green"),
     ]
+
+
+async def test_a_tool_hint_raises_the_level_of_its_call():
+    ask = HarnessTool(set_greeting_tool, SET_GREETING.name, hint=lambda _: Level.must_ask)
+    hinted = replace(TOY, tools=[ask])
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws, Preset.autopilot, Presence.away)
+    status = await work(ctx, hinted, ws, pipeline)
+    assert ws.get("greeting") is None  # autopilot runs it alone; the hint made it a question
+    assert [e.outcome for e in pipeline.entries()][:1] == [Outcome.queued]
+    assert status["greeting"].state in (ItemState.red, ItemState.needs_you)
+
+
+async def test_a_call_without_a_hint_keeps_the_level_of_the_preset():
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws, Preset.autopilot, Presence.away)
+    await work(ctx, TOY, ws, pipeline)
+    assert ws.get("greeting") == {"text": "Hello world"}
+
+
+def test_the_workspace_exposes_the_context_of_its_run(toy_ctx):
+    assert Workspace(toy_ctx).ctx is toy_ctx

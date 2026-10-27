@@ -9,7 +9,6 @@ from logos_contract.artifacts.discovery import Candidate, Candidates
 from logos_engine import StepError
 from logos_engine.publish import PlatformClosed, PlatformError
 
-from logos_dataset import gates
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.steps import describe, discover, fetch, ingest
 from tests.fakes import BRIEF, candidate, case_params, manual
@@ -72,63 +71,6 @@ class Ctx:
 
 def answer(option_id: str, text: str | None = None) -> GateAnswer:
     return GateAnswer(action="answer", option_id=option_id, text=text, actor="user")
-
-
-def test_the_prompt_lists_every_candidate_and_the_options_only_the_open_ones():
-    ctx = Ctx([candidate(1), manual(2), candidate(3, license=None, coverage=None)])
-    prompt, options = gates.dataset_payload(ctx)
-    lines = prompt.splitlines()
-    assert "C1: Survey 1 (Harvard Dataverse); access open; CC0 1.0; coverage 3/4;" in lines[2]
-    assert lines[2].endswith("Measures income and health.")
-    assert "needs access: Sign a data use agreement" in lines[3]
-    assert "license unknown; coverage no column list" in lines[4]
-    labels = {o.option_id: o.label for o in options}
-    assert labels["C1"] == "C1: Survey 1 (Harvard Dataverse, CC0 1.0, coverage 3/4)"
-    assert (
-        labels["C3"] == "C3: Survey 3 (Harvard Dataverse, license unknown, coverage no column list)"
-    )
-    assert "C2" not in labels and "needs access" not in " ".join(labels.values())
-
-
-def test_search_again_is_offered_only_while_a_pass_is_left_and_none_always():
-    found = [candidate(1), candidate(2)]
-    ids = [o.option_id for o in gates.dataset_payload(Ctx(found, passes=1))[1]]
-    assert ids == ["C1", "C2", "search_again", "none"]
-    ids = [o.option_id for o in gates.dataset_payload(Ctx(found, passes=0))[1]]
-    assert ids == ["C1", "C2", "none"]
-    ids = [o.option_id for o in gates.dataset_payload(Ctx([manual(1)], passes=1))[1]]
-    assert ids == ["search_again", "none"]
-
-
-def test_the_gate_opens_only_when_there_is_a_candidate_to_pick_or_a_search_left():
-    assert not gates.dataset_needed(Ctx(None))
-    assert gates.dataset_needed(Ctx([candidate(1)], passes=0))
-    assert gates.dataset_needed(Ctx([manual(1)], passes=1))
-    assert not gates.dataset_needed(Ctx([manual(1)], passes=0))
-
-
-def test_an_open_candidate_is_recorded_as_the_choice():
-    ctx = Ctx([candidate(1), candidate(2)])
-    assert gates.dataset_apply(ctx, answer("C2")) is None
-    assert ctx.read_json("discover", "choice.json") == {"candidate_id": "C2"}
-
-
-def test_search_again_writes_the_note_and_returns_to_discover():
-    ctx = Ctx([candidate(1)])
-    assert gates.dataset_apply(ctx, answer("search_again", "use Dutch panels")) == "discover"
-    assert ctx.read_json("discover", "feedback.json") == {"attempt": 1, "text": "use Dutch panels"}
-
-
-@pytest.mark.parametrize("option", ["none", "C2"])
-def test_none_and_a_manual_candidate_end_the_step_with_the_error(option):
-    ctx = Ctx([candidate(1), manual(2)])
-    with pytest.raises(StepError) as raised:
-        gates.dataset_apply(ctx, answer(option))
-    assert raised.value.code == "NO_DATASET_CHOSEN"
-    assert str(raised.value) == (
-        "No public dataset was chosen. Request access to a suggested dataset or upload your own, "
-        "then start a new run."
-    )
 
 
 def test_fetch_imports_the_chosen_candidate_and_keeps_the_bytes_and_the_trace():

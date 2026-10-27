@@ -1,0 +1,216 @@
+"""Values computed from the tables and stored in the workspace: data checks and their anomalies,
+the cleaned table, the split and the fitness verdict. Tools call these after a change, and the
+contract checks compare the stored values with what the workspace now implies."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+import pandas as pd
+from logos_contract.handoff import Fitness
+from logos_engine import RunContext
+from logos_engine.harness import Actor, Workspace
+
+from logos_dataset import tables
+from logos_dataset.data.checks import DataCheck, compile_dictionary, run_check
+from logos_dataset.data.fitness import fitness
+from logos_dataset.data.recipe import RecipeStep, apply_recipe
+from logos_dataset.data.split import SplitDecision, decide_split, mask_digest, split_labels
+from logos_dataset.workspace import (
+    PRIMARY,
+    dictionary_of,
+    is_exploring,
+    limits_of,
+    put,
+    put_anomalies,
+    question_columns,
+    question_rows,
+    sources_of,
+)
+
+#: The anomaly kind of each kind of data check.
+ANOMALY_KIND = {
+    "range": "validity",
+    "levels": "validity",
+    "not_greater": "consistency",
+    "unique": "duplicate_keys",
+    "not_missing": "missing",
+}
+PART_LABELS = {"exploration": 0, "confirmation": 1, "reserve": 2}
+_QUALITY_KINDS = {"validity": ("range", "levels"), "consistency": ("not_greater", "unique")}
+
+
+def digest(value: Any) -> str:
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+# -- data checks ---------------------------------------------------------------------------------
+
+
+def all_checks(ws: Workspace) -> list[DataCheck]:
+    return [DataCheck.model_validate(c) for c in (ws.get("data_checks") or {}).get("checks", [])]
+
+
+def proposed_checks(ws: Workspace) -> list[dict[str, Any]]:
+    return [c for c in (ws.get("data_checks") or {}).get("checks", []) if c["origin"] == "proposed"]
+
+
+def _with_origin(check: DataCheck, origin: str) -> dict[str, Any]:
+    return {**check.model_dump(mode="json"), "origin": origin}
+
+
+def run_checks(
+    ctx: RunContext, ws: Workspace, proposed: list[dict[str, Any]] | None = None
+) -> None:
+    """Compile the dictionary, add the proposed checks and run every one that is new or changed
+    on the primary table. A failing check is an anomaly; the quality profile follows the runs."""
+    keep = proposed_checks(ws) if proposed is None else proposed
+    compiled = [_with_origin(c, "dictionary") for c in compile_dictionary(dictionary_of(ws))]
+    taken = {c["id"] for c in compiled}
+    entries = compiled + [c for c in keep if c["id"] not in taken]
+    before = ws.get("data_checks") or {}
+    old = {c["id"]: c for c in before.get("checks", [])}
+    runs: dict[str, Any] = {}
+    frame = tables.read_table(ctx, PRIMARY)
+    for entry in entries:
+        check = DataCheck.model_validate({k: v for k, v in entry.items() if k != "origin"})
+        prior = (before.get("runs") or {}).get(check.id)
+        if prior is not None and old.get(check.id) == entry:
+            runs[check.id] = prior
+        elif all(c in frame.columns for c in check.columns):
+            runs[check.id] = run_check(frame, check).model_dump(mode="json")
+    put(ws, "data_checks", {"checks": entries, "runs": runs}, Actor.code)
+    found = [_anomaly(e, runs[e["id"]]) for e in entries if runs.get(e["id"], {}).get("failing")]
+    put_anomalies(ws, found, drop_prefix="check:")
+    quality = (ws.get("profile") or {}).get(PRIMARY)
+    if quality is not None:
+        profile = dict(ws.get("profile") or {})
+        profile[PRIMARY] = fill_quality(quality, entries, runs)
+        put(ws, "profile", profile, Actor.code)
+
+
+def _anomaly(check: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
+    counts = {k: run[k] for k in ("failing", "below", "above") if run.get(k) is not None}
+    return {
+        "id": f"check:{check['id']}",
+        "kind": ANOMALY_KIND[check["kind"]],
+        "columns": list(check["columns"]),
+        "counts": counts,
+        "source": "code",
+    }
+
+
+def fill_quality(
+    quality: dict[str, Any], checks: list[dict[str, Any]], runs: dict[str, Any]
+) -> dict[str, Any]:
+    """The validity and consistency of each column from the runs of the checks that name it."""
+    columns = {}
+    for name, dims in quality["columns"].items():
+        dims = dict(dims)
+        for dim, kinds in _QUALITY_KINDS.items():
+            seen = [
+                runs[c["id"]]
+                for c in checks
+                if c["kind"] in kinds and name in c["columns"] and c["id"] in runs
+            ]
+            checked = sum(r["rows_checked"] for r in seen)
+            if seen and checked:
+                bad = sum(r["failing"] for r in seen)
+                dims[dim] = {"value": round(1 - bad / checked, 4)}
+        columns[name] = dims
+    return {**quality, "columns": columns}
+
+
+# -- the cleaned table ---------------------------------------------------------------------------
+
+
+def recipe_steps(ws: Workspace) -> list[RecipeStep]:
+    return [
+        RecipeStep.model_validate(s) for s in (ws.get("cleaning_recipe") or {}).get("steps", [])
+    ]
+
+
+def cleaned(ctx: RunContext, ws: Workspace, steps: list[RecipeStep] | None = None) -> pd.DataFrame:
+    """The primary table with the recipe applied; ``ValueError`` when a step cannot apply."""
+    use = recipe_steps(ws) if steps is None else steps
+    return apply_recipe(tables.read_table(ctx, PRIMARY), use, {c.id: c for c in all_checks(ws)})
+
+
+# -- the split -----------------------------------------------------------------------------------
+
+
+def split_inputs(ws: Workspace) -> dict[str, Any]:
+    """What the split depends on; a stored split with other inputs is stale."""
+    recipe = ws.get("cleaning_recipe") or {}
+    return {
+        "columns": sorted(question_columns(ws)),
+        "exploring": is_exploring(ws),
+        "recipe": recipe.get("hash"),
+    }
+
+
+def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
+    limits = limits_of(ws)
+    return decide_split(
+        n_rows,
+        n_complete,
+        is_exploring(ws),
+        limits.exploration_fraction,
+        limits.reserve_fraction,
+        limits.split_min_rows,
+        limits.split_effect_size,
+        limits.split_alpha,
+        limits.split_power,
+    )
+
+
+def refresh_split(ctx: RunContext, ws: Workspace) -> None:
+    """Decide the split again from the cleaned table and the question map, and store it with the
+    digest of its mask. Nothing is stored while the question map names no column."""
+    columns = question_columns(ws)
+    if not columns:
+        return
+    frame = cleaned(ctx, ws)
+    n_rows = len(frame)
+    n_complete = int(frame[[c for c in columns if c in frame.columns]].notna().all(axis=1).sum())
+    decision = decide(ws, n_rows, n_complete)
+    sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
+    labels = split_labels(n_rows, sha, decision)
+    parts = {name: int((labels == code).sum()) for name, code in PART_LABELS.items()}
+    put(
+        ws,
+        "split",
+        {
+            **decision.model_dump(mode="json"),
+            "n_rows": n_rows,
+            "n_complete": n_complete,
+            "parts": parts,
+            "mask_digest": mask_digest(labels),
+            "inputs": split_inputs(ws),
+        },
+        Actor.code,
+    )
+
+
+# -- fitness -------------------------------------------------------------------------------------
+
+
+def decision_of(split: dict[str, Any]) -> SplitDecision:
+    keys = ("kind", "fractions", "sizes", "required_n", "reason", "code")
+    return SplitDecision.model_validate({k: split.get(k) for k in keys if k in split})
+
+
+def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
+    """The code verdict with its reasons and rules; ``None`` until the question map, the split
+    and the source attributes exist."""
+    split, attributes = ws.get("split"), ws.get("source_attributes")
+    rows = [
+        {"kind": r["kind"], "coverage": r["coverage"], "column": r.get("column")}
+        for r in question_rows(ws)
+    ]
+    if not rows or split is None or attributes is None:
+        return None
+    return fitness(rows, attributes, ws.get("plan_requirements") or [], decision_of(split))

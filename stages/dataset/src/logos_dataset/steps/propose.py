@@ -45,7 +45,7 @@ FEEDBACK = "feedback.json"  # written by the gate after this step; read by the r
 CHOICE = "choice.json"  # written by the gate: the chosen question and the typed text
 MIN_TEXT = 12
 _LEVELS_SHOWN = 12
-_ACCESS = AccessRecord(
+ACCESS = AccessRecord(
     actor="code", what="complete-case counts of proposed questions", rows="all"
 ).model_dump(mode="json")
 
@@ -298,23 +298,13 @@ def complete_cases(ctx: RunContext, card: DataCard, questions: list[Question]) -
     return complete_cases_of(frame, loaded, card, ctx.settings, groups)
 
 
-def run(ctx: RunContext) -> StepResult:
-    case = read_case(ctx)
-    if case.intent.kind != IntentKind.explore_dataset:
-        return StepResult()
-    card = DataCard.model_validate(ctx.read_json("describe", CARD))
-    objective = objective_of(case)
-    notes = ""
-    if ctx.exists(STEP, FEEDBACK):
-        doc = ctx.read_json(STEP, FEEDBACK)
-        notes = str(doc.get("text") or "") if doc.get("attempt") == ctx.attempt - 1 else ""
-    accepted, log = ask_questions(ctx, card, case, with_lead_feedback(notes, ctx))
-    if not accepted:
-        raise StepError(
-            "VALIDATION_ERROR", "No research question could be written in variables of this dataset"
-        )
+def rank_questions(
+    card: DataCard, accepted: list[dict[str, Any]], counts: list[int], objective: str | None
+) -> list[dict[str, Any]]:
+    """The accepted questions with their complete-case counts and concerns, best first and
+    numbered Q1, Q2, ... A question that matches the researcher's objective comes first."""
     questions = [Question.model_validate(q) for q in accepted]
-    for question, n in zip(questions, complete_cases(ctx, card, questions), strict=True):
+    for question, n in zip(questions, counts, strict=True):
         question.n_complete = n
     rows = [
         {
@@ -337,13 +327,33 @@ def run(ctx: RunContext) -> StepResult:
             **({"matches_objective": row["matches"]} if objective is not None else {}),
         )
         final.append(Question.model_validate(body).model_dump(mode="json"))
+    return final
+
+
+def run(ctx: RunContext) -> StepResult:
+    case = read_case(ctx)
+    if case.intent.kind != IntentKind.explore_dataset:
+        return StepResult()
+    card = DataCard.model_validate(ctx.read_json("describe", CARD))
+    objective = objective_of(case)
+    notes = ""
+    if ctx.exists(STEP, FEEDBACK):
+        doc = ctx.read_json(STEP, FEEDBACK)
+        notes = str(doc.get("text") or "") if doc.get("attempt") == ctx.attempt - 1 else ""
+    accepted, log = ask_questions(ctx, card, case, with_lead_feedback(notes, ctx))
+    if not accepted:
+        raise StepError(
+            "VALIDATION_ERROR", "No research question could be written in variables of this dataset"
+        )
+    questions = [Question.model_validate(q) for q in accepted]
+    final = rank_questions(card, accepted, complete_cases(ctx, card, questions), objective)
     return StepResult(
         outputs={
             QUESTIONS: to_jsonable(
                 {
                     "objective": objective,
                     "questions": final,
-                    "access": [_ACCESS],
+                    "access": [ACCESS],
                     "log": log,
                 }
             )

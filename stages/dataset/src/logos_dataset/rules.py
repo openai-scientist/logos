@@ -80,3 +80,42 @@ PROPOSE = (
         "propose.run: order by matches, concerns, n_complete",
     ),
 )
+
+
+# The engine prompt: ``check`` is ``module:function`` under ``logos_dataset``.
+ENGINE = (
+    Rule(
+        "A count between 1 and min_cell minus 1 is never shown.", "tools.common:small_counts_hidden"
+    ),
+    Rule("A source that is not the primary has a licence", "items:check_sources"),
+    Rule("An exposure or covariate has a time axis", "items:check_dictionary"),
+    Rule(
+        "A column that only numbers the rows (1..N) is not a key across sources.",
+        "tools.dictionary:_refusal",
+    ),
+    Rule(
+        "Use the mark codebook only when a codebook was read for the dataset.",
+        "tools.common:has_codebook",
+    ),
+    Rule("Every question column is covered by at least one check.", "items:check_data_checks"),
+    Rule(
+        "never sets a value of a question variable (exposure or outcome) to missing",
+        "data.recipe:recipe_refusal",
+    ),
+    Rule(
+        "Every validity anomaly has a recipe step or a plan requirement.",
+        "items:check_cleaning_recipe",
+    ),
+    Rule("A gap has no column.", "tools.question:_map_refusal"),
+    Rule(
+        "The map has at least one exposure and one outcome requirement.", "items:check_question_map"
+    ),
+    Rule("a validation source is never joined", "tools.sources:join_refusal"),
+    Rule(
+        "A join on row numbering or on a key a table lacks is refused.",
+        "tools.sources:join_refusal",
+    ),
+    Rule("Every question column has a pair or a recorded absence", "items:check_harmonisation"),
+    Rule("is at least harmonise_min_overlap", "items:check_harmonisation"),
+    Rule("A verdict of not_fit goes to the researcher.", "tools.fitness:_hint"),
+)

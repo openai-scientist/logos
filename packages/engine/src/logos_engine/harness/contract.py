@@ -33,6 +33,12 @@ class Workspace:
         self._versions: dict[str, list[Any]] = journal.state.versions if journal else {}
         self._user_puts: list[str] = journal.state.user_puts if journal else []
 
+    @property
+    def ctx(self) -> RunContext:
+        """The run context, for code that reads the run's stored files (a guard has no other
+        way to reach them)."""
+        return self._ctx
+
     def names(self) -> list[str]:
         return sorted(self._versions)
 

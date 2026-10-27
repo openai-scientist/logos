@@ -30,9 +30,9 @@ def data(so_csv, settings):
 
 
 def test_describe_runs_on_a_recorded_reply(data):
-    log = describe._Log()
+    log = describe.Log()
     llm = ReplayLLM.from_dir(HERE / "describe")
-    describe._describe_batch(host(llm), llm, data, ["RemoteWork"], "", log)
+    describe.describe_batch(host(llm), llm, data, ["RemoteWork"], "", log)
     assert log.errors == [] and log.gaps == []
     v = next(v for v in data["variables"] if v["name"] == "RemoteWork")
     assert v["description"] == "Where the respondent mostly works"
@@ -53,6 +53,6 @@ def test_a_changed_tool_schema_fails_the_replay(data, monkeypatch):
     schema["required"] = ["renamed"]
     monkeypatch.setattr(describe, "VARIABLES_SCHEMA", schema)
     llm = ReplayLLM.from_dir(HERE / "describe")
-    log = describe._Log()
-    describe._describe_batch(host(llm), llm, data, ["RemoteWork"], "", log)
+    log = describe.Log()
+    describe.describe_batch(host(llm), llm, data, ["RemoteWork"], "", log)
     assert any("properties changed" in e for e in log.errors)

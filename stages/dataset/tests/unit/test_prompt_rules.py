@@ -30,3 +30,13 @@ def test_each_rule_names_a_function_that_exists(step, key, rule_list):
 
 def test_every_prompt_has_system_user_and_repair():
     assert {"system", "user", "repair"} <= set(load("describe")) & set(load("propose"))
+
+
+def test_each_engine_rule_is_in_the_system_prompt_and_names_a_function_that_exists():
+    from logos_dataset.engine import SYSTEM_PROMPT
+
+    prompt = " ".join(SYSTEM_PROMPT.split())
+    for rule in rules.ENGINE:
+        assert " ".join(rule.phrase.split()) in prompt, rule.phrase
+        module, function = rule.check.split(":")
+        assert hasattr(importlib.import_module(f"logos_dataset.{module}"), function), rule.check

@@ -1,0 +1,331 @@
+"""The contract items of the engine: one check per item, each over the workspace only.
+
+A check never reads a table or a setting. It compares what the tools stored with what the rest of
+the workspace implies, so a value that went stale after another change reads as red. An item that
+does not apply to the run passes on its own."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from logos_engine.harness import CheckResult, Workspace
+
+from logos_dataset.data.checks import compile_dictionary
+from logos_dataset.data.quality import disclosure_violations
+from logos_dataset.data.recipe import RecipeStep, recipe_refusal
+from logos_dataset.derived import decide, digest, split_inputs, verdict
+from logos_dataset.handoff import build_data_card, build_snapshot
+from logos_dataset.workspace import (
+    COVERAGES,
+    EXPLANATORY,
+    MARKS,
+    PRIMARY,
+    REQUIREMENT_KINDS,
+    ROLES,
+    TIME_AXES,
+    anomalies_of,
+    dictionary_of,
+    is_exploring,
+    limits_of,
+    outcome_column,
+    question_columns,
+    question_rows,
+    roles_of,
+    short_list,
+    source_ids,
+    sources_of,
+)
+
+_SHA = re.compile(r"[a-f0-9]{64}")
+_DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
+_RULE_FIELDS = ("min", "max", "levels", "unique")
+_SHOWN_PROBLEMS = 3
+
+
+def _red(problems: list[str]) -> CheckResult:
+    if not problems:
+        return CheckResult(True)
+    return CheckResult(False, "; ".join(problems[:_SHOWN_PROBLEMS]))
+
+
+def _named(text: str, columns: list[str]) -> str | None:
+    return f"{text}: {short_list(columns)}" if columns else None
+
+
+def check_sources(ws: Workspace) -> CheckResult:
+    found = sources_of(ws)
+    if not found:
+        return CheckResult(False, "no source was read")
+    problems: list[str] = []
+    if [s["role"] for s in found].count("primary") != 1:
+        problems.append("the run needs exactly one primary source")
+    unhashed = [s["id"] for s in found if not _SHA.fullmatch(str(s.get("sha256", "")))]
+    problems.append(_named("no file hash is recorded for", unhashed) or "")
+    unlicensed = [s["id"] for s in found if s["role"] != "primary" and not s.get("licence")]
+    problems.append(_named("no licence is recorded for", unlicensed) or "")
+    return _red([p for p in problems if p])
+
+
+def check_table_model(ws: Workspace) -> CheckResult:
+    model = ws.get("table_model")
+    if model is None:
+        return CheckResult(False, "the table model is not written")
+    listed = {t["source_id"] for t in model.get("tables", [])}
+    problems = [_named("no table is recorded for", [s for s in source_ids(ws) if s not in listed])]
+    needed = ("cardinality", "match_rate", "orphans_left", "orphans_right")
+    for join in model.get("joins", []):
+        if any(join.get(k) is None for k in needed):
+            problems.append(f"the join on {join.get('key')} lacks its cardinality or match rate")
+    return _red([p for p in problems if p])
+
+
+def check_profile_quality(ws: Workspace) -> CheckResult:
+    profile = ws.get("profile") or {}
+    problems: list[str] = []
+    for source in sources_of(ws):
+        quality = profile.get(source["id"])
+        if quality is None:
+            problems.append(f"no quality profile for {source['id']}")
+            continue
+        columns = quality.get("columns", {})
+        if len(columns) != source["columns"] or "timeliness" not in quality:
+            problems.append(f"the quality profile of {source['id']} does not cover every column")
+        lacking = [n for n, dims in columns.items() if any(d not in dims for d in _DIMENSIONS)]
+        problems.append(_named("a quality dimension is missing for", lacking) or "")
+    return _red([p for p in problems if p])
+
+
+def _key_report(ws: Workspace, column: str) -> dict[str, Any]:
+    keys = (ws.get("table_model") or {}).get("keys", [])
+    return next((k for k in keys if k["source_id"] == PRIMARY and k["column"] == column), {})
+
+
+def check_dictionary(ws: Workspace) -> CheckResult:
+    rows = dictionary_of(ws)
+    primary = next((s for s in sources_of(ws) if s["id"] == PRIMARY), None)
+    if not rows or primary is None or len(rows) != primary["columns"]:
+        return CheckResult(False, "the dictionary does not list every column of the primary table")
+    marks = lambda r, attr: r.get("source_marks", {}).get(attr) in MARKS  # noqa: E731
+    problems = [
+        _named(
+            "no meaning for", [r["column"] for r in rows if not (r.get("meaning") or "").strip()]
+        ),
+        _named("no valid role for", [r["column"] for r in rows if r.get("role") not in ROLES]),
+        _named(
+            "no source mark for an attribute of",
+            [
+                r["column"]
+                for r in rows
+                if not all(marks(r, a) for a in ("meaning", "type", "role") if r.get(a))
+                or (r.get("time_axis") and not marks(r, "time_axis"))
+            ],
+        ),
+        _named(
+            "no time axis (before, concurrent, after or unknown) for",
+            [
+                r["column"]
+                for r in rows
+                if r.get("role") in EXPLANATORY and r.get("time_axis") not in TIME_AXES
+            ],
+        ),
+        _named(
+            "a rule has no source mark for",
+            [
+                r["column"]
+                for r in rows
+                if any(r.get(f) not in (None, [], False) for f in _RULE_FIELDS)
+                and r.get("source_mark") not in MARKS
+            ],
+        ),
+        _named(
+            "the meaning was written by a model and the researcher has not confirmed it, for the "
+            "key",
+            [
+                r["column"]
+                for r in rows
+                if r.get("role") == "key"
+                and r.get("source_marks", {}).get("meaning") == "model"
+                and not r.get("key_confirmed")
+            ],
+        ),
+        _named(
+            "row numbering cannot be a key across sources",
+            [
+                r["column"]
+                for r in rows
+                if r.get("role") == "key"
+                and r.get("key_scope") == "across_sources"
+                and _key_report(ws, r["column"]).get("row_sequence")
+            ],
+        ),
+    ]
+    return _red([p for p in problems if p])
+
+
+def check_cleaning_recipe(ws: Workspace) -> CheckResult:
+    recipe = ws.get("cleaning_recipe")
+    if recipe is None:
+        return CheckResult(False, "the cleaning recipe is not written")
+    steps = recipe.get("steps", [])
+    anomalies = anomalies_of(ws)
+    known = {a["id"] for a in anomalies}
+    roles = roles_of(ws)
+    problems: list[str] = []
+    for number, raw in enumerate(steps, 1):
+        reason = recipe_refusal(RecipeStep.model_validate(raw), known, roles)
+        if reason:
+            problems.append(
+                f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}"
+            )
+    if recipe.get("hash") != recipe.get("replayed_hash"):
+        problems.append("the replay of the recipe does not give the same table")
+    if recipe.get("steps_digest") != digest(steps):
+        problems.append("the recipe changed after its replay")
+    answered = {s["cites"] for s in steps} | {
+        p["anomaly_id"] for p in ws.get("plan_requirements") or []
+    }
+    open_validity = [
+        a["id"] for a in anomalies if a["kind"] == "validity" and a["id"] not in answered
+    ]
+    problems.append(
+        _named(
+            "a recipe step or a plan requirement must answer these validity anomalies",
+            open_validity,
+        )
+        or ""
+    )
+    return _red([p for p in problems if p])
+
+
+def check_question_map(ws: Workspace) -> CheckResult:
+    rows = question_rows(ws)
+    if not rows:
+        return CheckResult(False, "the question map is empty: map the question with map_question")
+    known = {r["column"] for r in dictionary_of(ws)}
+    problems: list[str] = []
+    for r in rows:
+        if r.get("kind") not in REQUIREMENT_KINDS or r.get("coverage") not in COVERAGES:
+            problems.append(f"requirement {r.get('requirement')} has an unknown kind or coverage")
+        elif (r["coverage"] == "gap") != (r.get("column") is None):
+            problems.append(f"requirement {r.get('requirement')}: only a gap has no column")
+        elif r.get("column") is not None and r["column"] not in known:
+            problems.append(f"{r['column']} is not in the dictionary")
+    kinds = {r.get("kind") for r in rows}
+    problems += [
+        f"the map has no {k} requirement" for k in ("exposure", "outcome") if k not in kinds
+    ]
+    outcome = ws.get("outcome")
+    if outcome is None:
+        problems.append("the outcome is not defined: call define_outcome")
+    else:
+        if outcome["column"] not in {r.get("column") for r in rows if r.get("kind") == "outcome"}:
+            problems.append(f"the outcome {outcome['column']} is not an outcome column of the map")
+        proposed = {q["id"] for q in (ws.get("questions") or {}).get("questions", [])}
+        if is_exploring(ws) and outcome.get("question_id") not in proposed:
+            problems.append("no proposed question is chosen")
+    return _red(problems)
+
+
+def check_split(ws: Workspace) -> CheckResult:
+    if not question_rows(ws):
+        return CheckResult(True, "waits for the question map", not_applicable=True)
+    split = ws.get("split")
+    stale = "the split is out of date: map_question or define_outcome decides it again"
+    if split is None or split.get("inputs") != split_inputs(ws):
+        return CheckResult(False, stale)
+    decision = decide(ws, split["n_rows"], split["n_complete"])
+    if (decision.kind.value, decision.sizes) != (split["kind"], split["sizes"]):
+        return CheckResult(False, stale)
+    if not _SHA.fullmatch(str(split.get("mask_digest", ""))):
+        return CheckResult(False, "the split has no mask digest")
+    return CheckResult(True)
+
+
+def check_data_checks(ws: Workspace) -> CheckResult:
+    stored = ws.get("data_checks")
+    if stored is None:
+        return CheckResult(False, "no data checks are stored")
+    entries, runs = stored["checks"], stored["runs"]
+    problems = [
+        _named("these checks did not run", [e["id"] for e in entries if e["id"] not in runs]),
+        _named(
+            "a check has no source mark", [e["id"] for e in entries if not e.get("source_mark")]
+        ),
+    ]
+    compiled = {c.id for c in compile_dictionary(dictionary_of(ws))}
+    problems.append(
+        _named(
+            "dictionary rules are not compiled; set the row again",
+            sorted(compiled - {e["id"] for e in entries}),
+        )
+    )
+    anomalies = {a["id"] for a in anomalies_of(ws)}
+    problems.append(
+        _named(
+            "failing checks without an anomaly",
+            [i for i, r in runs.items() if r["failing"] and f"check:{i}" not in anomalies],
+        )
+    )
+    covered = {c for e in entries for c in e["columns"]}
+    uncovered = [c for c in question_columns(ws) if c not in covered]
+    problems.append(_named("no data check covers these question columns", uncovered))
+    outcome = outcome_column(ws)
+    if outcome and (ws.get("leakage") or {}).get("outcome") != outcome:
+        problems.append("leakage flags are not computed for the outcome: call define_outcome")
+    return _red([p for p in problems if p])
+
+
+def check_fitness(ws: Workspace) -> CheckResult:
+    computed = verdict(ws)
+    if computed is None:
+        missing = [
+            name
+            for name, value in (
+                ("the question map", question_rows(ws)),
+                ("the split", ws.get("split")),
+                ("the source attributes (set_source_attributes)", ws.get("source_attributes")),
+            )
+            if not value
+        ]
+        return CheckResult(False, "fitness waits for " + ", ".join(missing))
+    stored = ws.get("fitness")
+    if stored is None:
+        return CheckResult(False, "fitness is not accepted: call accept_fitness")
+    kind, reasons, rules = computed
+    if (stored["verdict"], stored["reasons"], stored["rules"]) != (kind.value, reasons, rules):
+        return CheckResult(False, "the fitness verdict is out of date: call accept_fitness again")
+    if not stored.get("accepted"):
+        return CheckResult(False, "fitness is not accepted")
+    return CheckResult(True)
+
+
+def check_disclosure(ws: Workspace) -> CheckResult:
+    min_cell = limits_of(ws).min_cell
+    found = disclosure_violations(build_snapshot(ws).model_dump(mode="json"), min_cell)
+    found += disclosure_violations(build_data_card(ws), min_cell)
+    if found:
+        return CheckResult(False, f"counts below {min_cell} appear at: {short_list(found)}")
+    return CheckResult(True)
+
+
+def check_harmonisation(ws: Workspace) -> CheckResult:
+    state = ws.get("harmonisation")
+    if state is None:
+        return CheckResult(True, "no validation source", not_applicable=True)
+    answered = {p["primary_column"] for p in state["pairs"]} | {
+        a["column"] for a in state["absent"]
+    }
+    floor = limits_of(ws).harmonise_min_overlap
+    problems = [
+        _named(
+            "no pair or recorded absence in the validation source for",
+            [c for c in question_columns(ws) if c not in answered],
+        ),
+        _named(
+            f"the overlap of levels is below {floor} for",
+            [p["primary_column"] for p in state["pairs"] if p["overlap"] < floor],
+        ),
+        None if state.get("normalisation") else "the text normalisation is not recorded",
+    ]
+    return _red([p for p in problems if p])

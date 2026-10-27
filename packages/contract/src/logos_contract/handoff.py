@@ -84,6 +84,9 @@ class DatasetSnapshot(HandoffObject):
     split: dict[str, Any] = Field(default_factory=dict)
     source_roles: dict[str, str] = Field(default_factory=dict)
     fitness: Fitness
+    #: Why the verdict is not plain ``fit``, one line per limit, and the ids of the rules that fired.
+    fitness_reasons: list[str] = Field(default_factory=list)
+    fitness_rules: list[str] = Field(default_factory=list)
     data_checks: list[dict[str, Any]] = Field(default_factory=list)
 
 

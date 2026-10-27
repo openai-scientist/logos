@@ -115,7 +115,7 @@ def test_a_missing_code_edit_uses_one_job_and_recomputes_the_summary(ctx):
     card = _card(ctx)
     data = json.loads(card.model_dump_json())
     before = data["variables"][0]["summary"]
-    log = describe._Log()
+    log = describe.Log()
     edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]
     describe._apply_edits(data, edits, log, describe.LocalTable(ctx))
     after = data["variables"][0]["summary"]
@@ -125,7 +125,7 @@ def test_a_missing_code_edit_uses_one_job_and_recomputes_the_summary(ctx):
 
 def test_a_code_the_runner_does_not_find_is_rejected(ctx):
     data = json.loads(_card(ctx).model_dump_json())
-    log = describe._Log()
+    log = describe.Log()
     edits = [{"name": "age", "field": "missing_values", "value": ["-77"]}]
     describe._apply_edits(data, edits, log, describe.LocalTable(ctx))
     assert data["variables"][0]["missing_values"] == [] and "not applied" in log.gaps[0]

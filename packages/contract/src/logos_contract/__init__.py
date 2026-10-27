@@ -93,7 +93,7 @@ from .handoff import (
     SplitKind,
     content_hash,
 )
-from .imports import IMPORT_HOSTS, DatasetImport
+from .imports import EXTRA_SOURCES_PARAM, IMPORT_HOSTS, DatasetImport, ExtraSource
 from .jobs import (
     Bundle,
     BundleDigest,
@@ -340,8 +340,10 @@ __all__ = [
     "ProfileResult",
     "Recomputed",
     "JobRequest",
+    "EXTRA_SOURCES_PARAM",
     "IMPORT_HOSTS",
     "DatasetImport",
+    "ExtraSource",
     "JobResult",
     "JobState",
     "JudgedRow",

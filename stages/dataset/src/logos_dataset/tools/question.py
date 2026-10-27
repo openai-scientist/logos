@@ -1,0 +1,261 @@
+"""The question tools: propose questions from the dictionary, map the question to columns, and
+define the outcome.
+
+Coverage, ranks, counts and leakage flags come from code. A model names the requirements and the
+columns; it never writes a number."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.artifacts import AccessRecord, DataCard
+from logos_engine import Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, HarnessTool, current_workspace
+from pydantic import BaseModel, Field
+
+from logos_dataset import derived, tables
+from logos_dataset.case import read_case
+from logos_dataset.data.blind import leakage_flags
+from logos_dataset.prompts import with_lead_feedback
+from logos_dataset.steps import propose
+from logos_dataset.tools.common import cut_columns, refuse, unknown_columns
+from logos_dataset.workspace import (
+    PRIMARY,
+    dictionary_of,
+    is_exploring,
+    limits_of,
+    put,
+    question_rows,
+)
+
+PROPOSE_QUESTIONS = ActionType(name="dataset.propose_questions", group=ActionGroup.content_judgment)
+MAP_QUESTION = ActionType(name="dataset.map_question", group=ActionGroup.object_drafting)
+DEFINE_OUTCOME = "dataset.define_outcome"
+
+_ROLE_OF_KIND = {
+    "exposure": "exposure",
+    "outcome": "outcome",
+    "covariate": "covariate",
+    "population": "filter",
+}
+_COUNTS = AccessRecord(
+    actor="code", what="complete-case counts of proposed questions", rows="all"
+).model_dump(mode="json")
+
+
+# -- propose_questions -------------------------------------------------------------------------
+
+
+class ProposeArgs(BaseModel):
+    notes: str = Field("", description="What the questions should take into account.")
+
+
+def _propose_questions(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if not is_exploring(ws):
+        return refuse("this run has its own question; there is nothing to propose")
+    card = DataCard.model_validate(ws.get("data_card"))
+    case = read_case(ctx)
+    accepted, log = propose.ask_questions(ctx, card, case, with_lead_feedback(args.notes, ctx))
+    if not accepted:
+        return refuse("no research question could be written in variables of this dataset")
+    frame = tables.read_table(ctx, PRIMARY)
+    counts = [
+        int(frame[[v for v in q["variables"] if v in frame.columns]].notna().all(axis=1).sum())
+        for q in accepted
+    ]
+    objective = (ws.get("intent") or {}).get("objective")
+    final = propose.rank_questions(card, accepted, counts, objective)
+    put(
+        ws,
+        "questions",
+        {"objective": objective, "questions": final, "access": [_COUNTS], "log": log},
+    )
+    return {
+        "questions": [
+            {k: q.get(k) for k in ("id", "text", "variables", "n_complete", "concerns")}
+            for q in final
+        ]
+    }
+
+
+# -- map_question ------------------------------------------------------------------------------
+
+
+class Requirement(BaseModel):
+    label: str = Field(min_length=1, description="What the question needs, in a few words.")
+    kind: Literal["population", "exposure", "outcome", "covariate"]
+    columns: list[str] = Field(
+        default_factory=list, description="Dictionary columns that cover it; none for a gap."
+    )
+    coverage: Literal["exact", "proxy", "derived", "gap"]
+    note: str = ""
+
+
+class MapArgs(BaseModel):
+    question: str = Field(min_length=12)
+    requirements: list[Requirement] = Field(min_length=1)
+
+
+def _map_refusal(ws: Any, args: MapArgs) -> str | None:
+    labels = [r.label for r in args.requirements]
+    if repeated := sorted({x for x in labels if labels.count(x) > 1}):
+        return f"requirement labels must be distinct; repeated: {', '.join(repeated)}"
+    cut = cut_columns(ws)
+    for r in args.requirements:
+        if r.coverage == "gap" and r.columns:
+            return f"{r.label}: a gap has no column"
+        if r.coverage != "gap" and not r.columns:
+            return f"{r.label}: name the columns that cover it, or mark it a gap"
+        if absent := unknown_columns(ws, r.columns):
+            return f"{r.label}: these columns are not in the dictionary: {', '.join(absent)}"
+        if r.kind in ("exposure", "outcome") and (hit := cut & set(r.columns)):
+            return f"the recipe already cuts values of {', '.join(sorted(hit))}"
+    return None
+
+
+def _map_question(ctx: RunContext, args: MapArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if reason := _map_refusal(ws, args):
+        return refuse(reason)
+    rows, roles = [], {}
+    for r in args.requirements:
+        base = {
+            "question": args.question.strip(),
+            "requirement": r.label,
+            "kind": r.kind,
+            "coverage": r.coverage,
+            "note": r.note,
+        }
+        if not r.columns:
+            rows.append({**base, "column": None})
+        for column in r.columns:
+            rows.append({**base, "column": column})
+            roles.setdefault(column, _ROLE_OF_KIND[r.kind])
+    put(ws, "question_map", rows)
+    changed = False
+    dictionary = []
+    for row in dictionary_of(ws):
+        if row["column"] in roles and row.get("role") == "other":
+            row = {
+                **row,
+                "role": roles[row["column"]],
+                "source_marks": {**row["source_marks"], "role": "model"},
+            }
+            changed = True
+        dictionary.append(row)
+    if changed:
+        put(ws, "dictionary", dictionary)
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split") or {}
+    return {
+        "ok": True,
+        "rows": len(rows),
+        "split": split.get("kind"),
+        "split_reason": split.get("reason"),
+    }
+
+
+# -- define_outcome ----------------------------------------------------------------------------
+
+
+class OutcomeArgs(BaseModel):
+    question_id: str | None = Field(
+        None, description="The chosen question, when questions were proposed; otherwise none."
+    )
+    column: str = Field(description="The outcome column of the dictionary.")
+
+
+def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if reason := outcome_refusal(ws, args.model_dump()):
+        return refuse(reason)
+    card = DataCard.model_validate(ws.get("data_card"))
+    concerns = card.concerns(args.column, as_outcome=True)
+    put(
+        ws,
+        "outcome",
+        {"column": args.column, "question_id": args.question_id, "concerns": concerns},
+        Actor.agent,
+    )
+    dictionary = [
+        {**r, "role": "outcome", "source_marks": {**r["source_marks"], "role": "model"}}
+        if r["column"] == args.column
+        else r
+        for r in dictionary_of(ws)
+    ]
+    put(ws, "dictionary", dictionary)
+    frame = derived.cleaned(ctx, ws)
+    flags = leakage_flags(
+        frame,
+        args.column,
+        [c for c in frame.columns if c != args.column],
+        limits_of(ws).leakage_threshold,
+    )
+    put(ws, "leakage", {"outcome": args.column, "flags": flags}, Actor.code)
+    derived.refresh_split(ctx, ws)
+    return {"ok": True, "outcome": args.column, "concerns": concerns, "leakage_flags": flags}
+
+
+def outcome_refusal(ws: Any, args: dict[str, Any]) -> str | None:
+    """Why an outcome cannot be defined; the guard asks it before the researcher is asked."""
+    column, question_id = args.get("column"), args.get("question_id")
+    if unknown_columns(ws, [column]):
+        return f"{column} is not in the dictionary"
+    if column in cut_columns(ws):
+        return f"the recipe already cuts values of {column}; a question column is never cut"
+    if is_exploring(ws):
+        proposed = {q["id"] for q in (ws.get("questions") or {}).get("questions", [])}
+        if question_id not in proposed:
+            return f"choose a proposed question: {', '.join(sorted(proposed)) or 'none proposed'}"
+    elif question_id is not None:
+        return "this run has its own question; leave question_id empty"
+    if question_rows(ws) and column not in {
+        r["column"] for r in question_rows(ws) if r["kind"] == "outcome"
+    }:
+        return f"{column} is not an outcome column of the question map; map the question first"
+    return None
+
+
+def question_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "propose_questions",
+                "Propose research questions in exact column names (a model call over the data "
+                "card). Counts of complete rows and concerns come from code. Use it after the "
+                "columns have meanings.",
+                ProposeArgs,
+                _propose_questions,
+                mutates=True,
+            ),
+            PROPOSE_QUESTIONS.name,
+        ),
+        HarnessTool(
+            Tool(
+                "map_question",
+                "Map the question to its requirements (population, exposure, outcome, covariate) "
+                "and the dictionary columns that cover each, with coverage exact, proxy, derived "
+                "or gap. Columns get their role from the requirement. Code decides the split "
+                "again.",
+                MapArgs,
+                _map_question,
+                mutates=True,
+            ),
+            MAP_QUESTION.name,
+        ),
+        HarnessTool(
+            Tool(
+                "define_outcome",
+                "Define the outcome column (and the chosen question when questions were "
+                "proposed). The researcher approves it. Code then flags columns that predict the "
+                "outcome almost perfectly, without any effect size.",
+                OutcomeArgs,
+                _define_outcome,
+                mutates=True,
+            ),
+            DEFINE_OUTCOME,
+        ),
+    ]

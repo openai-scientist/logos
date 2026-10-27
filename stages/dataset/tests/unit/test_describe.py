@@ -33,8 +33,8 @@ def var(data, name):
 
 
 def batch(llm, data, names, notes=""):
-    log = describe._Log()
-    describe._describe_batch(host(llm), llm, data, names, notes, log)
+    log = describe.Log()
+    describe.describe_batch(host(llm), llm, data, names, notes, log)
     return log
 
 
@@ -151,16 +151,16 @@ def test_a_failed_batch_is_a_gap_and_the_next_batch_runs(data):
         return {"variables": [{"name": n, "description": "d"} for n in call.names]}
 
     llm = ScriptedLLM(describe=reply)
-    log = describe._Log()
+    log = describe.Log()
     first, second = ["ResponseId", "JobSat"], ["YearsCode", "RemoteWork"]
-    describe._describe_batch(host(llm), llm, data, first, "", log)
-    describe._describe_batch(host(llm), llm, data, second, "", log)
+    describe.describe_batch(host(llm), llm, data, first, "", log)
+    describe.describe_batch(host(llm), llm, data, second, "", log)
     assert log.gaps == ["describe: variables ResponseId..JobSat not described"]
     assert var(data, "RemoteWork")["description"] == "d"
 
 
 def test_researcher_edits_are_applied_with_source_researcher_and_never_overwritten(data):
-    log = describe._Log()
+    log = describe.Log()
     edits = [
         {"name": "JobSat", "field": "label", "value": "Job satisfaction"},
         {"name": "JobSat", "field": "role", "value": "target"},
@@ -192,7 +192,7 @@ def test_researcher_edits_are_applied_with_source_researcher_and_never_overwritt
 
 
 def test_an_invalid_edit_becomes_a_gap_not_an_error(data):
-    log = describe._Log()
+    log = describe.Log()
     describe._apply_edits(
         data,
         [
@@ -209,7 +209,7 @@ def test_an_invalid_edit_becomes_a_gap_not_an_error(data):
 
 def test_marking_a_listed_value_missing_recomputes_the_counts(data):
     before = dict(var(data, "RemoteWork")["summary"])
-    log = describe._Log()
+    log = describe.Log()
     describe._apply_edits(
         data, [{"name": "RemoteWork", "field": "missing_values", "value": ["NA", "Flexible"]}], log
     )
@@ -250,7 +250,7 @@ def test_every_submit_tool_declares_its_keys(data, name):
     if name == "VARIABLES_SCHEMA":
         batch(llm, data, ["RemoteWork"])
     else:
-        describe._dataset_fields(host(llm), llm, data, describe._Log())
+        describe.dataset_fields(host(llm), llm, data, describe.Log())
     function = seen[0]
     assert function["name"] == "submit" and function["parameters"] == getattr(describe, name)
     assert function["parameters"]["properties"] and function["parameters"]["required"]
@@ -433,8 +433,8 @@ def test_hints_name_blank_labels_and_non_answer_levels(data):
 def test_settled_decisions_enter_the_prompt(data):
     settled = [{"question": "Is a blank zero?", "label": "Zero", "note": "yes"}]
     llm = ScriptedLLM()
-    log = describe._Log()
-    describe._describe_batch(host(llm), llm, data, ["JobSat"], "", log, settled)
+    log = describe.Log()
+    describe.describe_batch(host(llm), llm, data, ["JobSat"], "", log, settled)
     assert "Is a blank zero? -> Zero (yes)" in llm.calls[0].user
 
 
@@ -484,7 +484,7 @@ def test_a_rerun_after_a_pause_mid_loop_calls_the_model_only_for_the_unfinished_
     batches = -(-len(data["variables"]) // 2)
     assert batches >= 3
     llm, logs = ScriptedLLM(), DirectoryLogStore(tmp_path)
-    run_batch, started = describe._describe_batch, []
+    run_batch, started = describe.describe_batch, []
 
     def pausing(*args, **kwargs):
         if len(started) == 2:  # a pause between two batches
@@ -493,7 +493,7 @@ def test_a_rerun_after_a_pause_mid_loop_calls_the_model_only_for_the_unfinished_
         return run_batch(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(describe, "_describe_batch", pausing)
+        patch.setattr(describe, "describe_batch", pausing)
         with pytest.raises(Paused):
             describe.run(StepContext(data, settings, llm, logs))
     assert len(llm.of("describe")) == 2
@@ -514,8 +514,8 @@ def test_the_last_try_keeps_the_valid_part_and_records_the_rest_as_gaps_and_a_re
     }
     llm, logs = ScriptedLLM(describe=lambda c: reply), DirectoryLogStore(tmp_path)
     names, fresh = ["JobSat", "RemoteWork"], copy.deepcopy(data)
-    log = describe._Log()
-    describe._describe_batch(host(llm, logs=logs), llm, data, names, "", log)
+    log = describe.Log()
+    describe.describe_batch(host(llm, logs=logs), llm, data, names, "", log)
     assert [c.repair for c in llm.calls] == [False, True]
     sent = llm.calls[1].messages[-1]["content"]
     assert "Some items are not valid" in sent and "complete corrected answer" in sent
@@ -525,8 +525,8 @@ def test_the_last_try_keeps_the_valid_part_and_records_the_rest_as_gaps_and_a_re
     assert (remote["description"], remote["measure"]) == ("Where the respondent works", "nominal")
     assert len(log.gaps) == 1 and log.gaps[0].startswith("describe: RemoteWork: measure can change")
     assert list(log.repairs[0]["errors"]) == ["RemoteWork"]
-    replayed = describe._Log()
-    describe._describe_batch(host(llm, logs=logs), llm, fresh, names, "", replayed)
+    replayed = describe.Log()
+    describe.describe_batch(host(llm, logs=logs), llm, fresh, names, "", replayed)
     assert len(llm.calls) == 2  # the replay made no model call
     assert (replayed.gaps, replayed.repairs) == (log.gaps, log.repairs)
     assert var(fresh, "JobSat")["description"] == "Self-rated satisfaction"
@@ -575,7 +575,7 @@ def test_scale_missing_code_recomputes_the_summary(settings):
     data = json.loads(card.model_dump_json())
     before = var(data, "age")["summary"]
     assert var(data, "age")["measure"] == "scale" and before["min"] == -99
-    log = describe._Log()
+    log = describe.Log()
     edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]
     describe._apply_edits(data, edits, log, describe.Table(loaded, settings))
     after = var(data, "age")["summary"]
@@ -594,7 +594,7 @@ def test_a_scale_code_listed_without_a_count_is_still_recomputed(settings):
     data = json.loads(card.model_dump_json())
     # a level listed while the variable was categorical, its count hidden below min_cell
     var(data, "age")["values"] = [{"value": "-99", "count": None, "missing": False}]
-    log = describe._Log()
+    log = describe.Log()
     edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]
     describe._apply_edits(data, edits, log, describe.Table(loaded, settings))
     assert var(data, "age")["missing_values"] == ["-99"]
@@ -608,7 +608,7 @@ def test_a_scale_code_absent_from_the_column_is_rejected(settings):
     loaded = Loaded(frame=frame, source=DataSource(filename="t.csv", format="csv", sha256="0" * 64))
     card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(loaded.frame))
     data = json.loads(card.model_dump_json())
-    log = describe._Log()
+    log = describe.Log()
     edits = [{"name": "age", "field": "missing_values", "value": ["-99"]}]
     describe._apply_edits(data, edits, log, describe.Table(loaded, settings))
     assert var(data, "age")["missing_values"] == [] and "not applied" in log.gaps[0]
@@ -644,7 +644,7 @@ def design_edit(name, value):
 
 
 def test_a_design_edit_sets_replaces_and_clears_a_slot():
-    data, log = design_data(), describe._Log()
+    data, log = design_data(), describe.Log()
     assert "design" not in data
     describe._apply_edits(data, [design_edit("w", "weight"), design_edit("psu", "cluster")], log)
     assert data["design"] == {"weight": "w", "cluster": "psu", "strata": None}
@@ -654,7 +654,7 @@ def test_a_design_edit_sets_replaces_and_clears_a_slot():
     assert data["design"]["strata"] == "psu"
     describe._apply_edits(data, [design_edit("psu", "cluster")], log)
     assert data["design"] == {"weight": "w", "cluster": "psu", "strata": None}
-    log = describe._Log()
+    log = describe.Log()
     describe._apply_edits(data, [design_edit("w", None), design_edit("psu", None)], log)
     assert "design" not in data and log.gaps == []
 
@@ -672,24 +672,24 @@ def test_a_design_edit_sets_replaces_and_clears_a_slot():
     ],
 )
 def test_an_invalid_design_edit_is_refused_with_a_gap(name, slot):
-    data, log = design_data(), describe._Log()
+    data, log = design_data(), describe.Log()
     describe._apply_edits(data, [design_edit(name, slot)], log)
     assert "design" not in data
     assert len(log.gaps) == 1 and log.gaps[0].startswith(f"describe: {name}: edit of design")
 
 
 def test_a_design_variable_with_empty_cells_adds_a_gap_that_clearing_removes():
-    data, log = design_data(), describe._Log()
+    data, log = design_data(), describe.Log()
     describe._apply_edits(data, [design_edit("stratum", "strata")], log)
     gap = "describe: stratum: rows with no strata are left out of every analysis"
     assert log.gaps == [gap]
     data["gaps"] = list(log.gaps)
-    describe._apply_edits(data, [design_edit("stratum", None)], describe._Log())
+    describe._apply_edits(data, [design_edit("stratum", None)], describe.Log())
     assert data["gaps"] == []
 
 
 def test_a_design_edit_reaches_the_validated_card(data):
-    log = describe._Log()
+    log = describe.Log()
     describe._apply_edits(data, [design_edit("RemoteWork", "cluster")], log)
     assert DataCard.model_validate(data).design.cluster == "RemoteWork"
     assert log.gaps == ["describe: RemoteWork: rows with no cluster are left out of every analysis"]

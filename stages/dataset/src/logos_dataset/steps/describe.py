@@ -71,7 +71,7 @@ MAX_QUESTIONS = 3  # open questions per pass: the engine allows 3 asks per step
 EFFECTS = ("missing", "blank_is_zero", "keep", "note")
 _ONE_VARIABLE = ("missing", "blank_is_zero")
 _SUMMARY_KEYS = ("n_valid", "n_missing", "n_distinct", "mean", "sd", "min", "median", "max")
-_ACCESS = AccessRecord(
+ACCESS = AccessRecord(
     actor="llm", what="variable descriptions from the data card", rows="none"
 ).model_dump(mode="json")
 
@@ -573,7 +573,7 @@ VARIABLES_SCHEMA = obj(
 DATASET_SCHEMA = obj({"unit_of_observation": _TEXT, "description": _TEXT}, ["unit_of_observation"])
 
 
-class _Log:
+class Log:
     """What the step records in ``describe.json`` and in the card's gaps."""
 
     def __init__(self) -> None:
@@ -649,13 +649,13 @@ def _batch_check(by_name: dict[str, dict[str, Any]], allowed: set[str], repair: 
     return validate
 
 
-def _describe_batch(
+def describe_batch(
     ctx: Any,
     client: Any,
     data: dict[str, Any],
     names: list[str],
     notes: str,
-    log: _Log,
+    log: Log,
     settled: list[dict[str, Any]] | None = None,
 ) -> None:
     template = load("describe")
@@ -725,7 +725,7 @@ def _dataset_check(repair: str):
     return validate
 
 
-def _dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: _Log) -> None:
+def dataset_fields(ctx: Any, client: Any, data: dict[str, Any], log: Log) -> None:
     template = load("describe")
     views = [
         _drop_empty({"name": v["name"], "label": v.get("label"), "concept": v.get("concept")})
@@ -796,7 +796,7 @@ def _levels_in(v: dict[str, Any], text: str) -> list[str]:
 
 
 def apply_answer(
-    v: dict[str, Any], effect: str | None, option_label: str, by: str, log: _Log
+    v: dict[str, Any], effect: str | None, option_label: str, by: str, log: Log
 ) -> None:
     """Apply what the chosen option does to the one variable it is about."""
     if effect == "blank_is_zero":
@@ -834,7 +834,7 @@ def _with_variables(question: str, names: list[str], by_name: dict[str, Any]) ->
     return f"{question}\nVariable: {about}"
 
 
-def _ask_open_questions(ctx: RunContext, data: dict[str, Any], log: _Log) -> None:
+def _ask_open_questions(ctx: RunContext, data: dict[str, Any], log: Log) -> None:
     """Ask the researcher each valid open question (in light mode) and write the answers on the
     card. In auto mode ``ctx.ask`` applies the model's recommended option."""
     by_name = {v["name"]: v for v in data["variables"]}
@@ -889,7 +889,7 @@ def _table(ctx: RunContext) -> Tables:
     return Table(Loaded.from_report(frame, ctx.read_json("ingest", INGEST)), ctx.settings)
 
 
-def _apply_edits(data: dict[str, Any], edits: Any, log: _Log, table: Tables | None = None) -> None:
+def _apply_edits(data: dict[str, Any], edits: Any, log: Log, table: Tables | None = None) -> None:
     by_name = {v["name"]: v for v in data["variables"]}
     designed = False
     for edit in edits if isinstance(edits, list) else []:
@@ -932,7 +932,7 @@ def run(ctx: RunContext) -> StepResult:
     names = [v["name"] for v in data["variables"]]
     notes = str(feedback.get("text") or "").strip()
     scope = (_named(notes, names) or names) if notes else names
-    log = _Log()
+    log = Log()
     data.setdefault("decisions", [])
     if feedback:
         data["gaps"] = [g for g in data["gaps"] if not _stale(g, None if scope == names else scope)]
@@ -945,7 +945,7 @@ def run(ctx: RunContext) -> StepResult:
         # A pause while a question waits reruns the step: every finished call is replayed.
         for start in range(0, len(scope), size):
             ctx.checkpoint()
-            _describe_batch(
+            describe_batch(
                 ctx,
                 client,
                 data,
@@ -955,12 +955,12 @@ def run(ctx: RunContext) -> StepResult:
                 data["decisions"],
             )
         ctx.checkpoint()
-        _dataset_fields(ctx, client, data, log)
+        dataset_fields(ctx, client, data, log)
         _ask_open_questions(ctx, data, log)
     data["gaps"] = list(dict.fromkeys([*data["gaps"], *log.gaps]))
     add_public_caveat(ctx, data)
-    if log.replies and _ACCESS not in data["access"]:
-        data["access"].append(_ACCESS)
+    if log.replies and ACCESS not in data["access"]:
+        data["access"].append(ACCESS)
     card = DataCard.model_validate(data)
     return StepResult(
         outputs={

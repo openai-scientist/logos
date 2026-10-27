@@ -4,13 +4,13 @@ per red item, every tool call going through the action pipeline."""
 import asyncio
 import inspect
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from logos_contract.actions import CATALOGUE, ActionType
+from logos_contract.actions import CATALOGUE, ActionType, Level
 from pydantic import BaseModel
 
 from ..agent import AgentLimits, Finish, Tool, run_agent
@@ -28,6 +28,9 @@ if TYPE_CHECKING:
 class HarnessTool:
     tool: Tool[Any]
     action: str  # a catalogue action name, or one of the engine's own actions
+    #: The level this call needs at least, from its arguments and the workspace; ``None`` adds
+    #: none. It runs before the call, inside the loop, so ``current_workspace`` works.
+    hint: Callable[[Any], Level | None] | None = None
 
 
 class Repaired(BaseModel):
@@ -88,7 +91,8 @@ def _wrapped(ht: HarnessTool, action: ActionType, pipeline: ActionPipeline) -> T
             box.append(await _call(ht.tool, ctx, args))
 
         plain = args.model_dump(mode="json") if isinstance(args, BaseModel) else dict(args)
-        outcome = await pipeline.submit(action, plain, Actor.agent, do)
+        hint = ht.hint(args) if ht.hint is not None else None
+        outcome = await pipeline.submit(action, plain, Actor.agent, do, hint)
         if outcome is Outcome.done:
             return box[0]
         reason = pipeline.entries()[-1].reason

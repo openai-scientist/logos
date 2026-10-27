@@ -90,33 +90,6 @@ def test_a_reply_with_too_many_questions_is_cut(card, settings):
     assert len(ask(card, settings, llm)[0]) == 2
 
 
-def test_the_most_questions_still_fit_the_question_gate(card, settings):
-    """A live model proposed 5; with "rewrite" that broke the gate's 2–4 options."""
-    from datetime import UTC, datetime
-
-    from logos_contract import Gate, GateKind
-    from pydantic import ValidationError
-
-    from logos_dataset import gates
-    from logos_dataset.settings import DatasetSettings
-
-    with pytest.raises(ValidationError):
-        DatasetSettings(max_questions=4)
-    llm = ScriptedLLM(propose=lambda c: {"questions": [question(f"Q{i}") for i in range(1, 7)]})
-    accepted, _ = ask(card, settings, llm)
-    ctx = SimpleNamespace(read_json=lambda *_: {"questions": accepted}, passes_left=lambda _: 1)
-    prompt, options = gates.question_payload(ctx)
-    Gate(
-        gate_id="g",
-        kind=GateKind.question,
-        step_key="propose",
-        prompt=prompt,
-        options=options,
-        default_option_id=options[0].option_id,
-        opened_at=datetime.now(UTC),
-    )
-
-
 def test_a_free_text_variable_is_kept_with_a_concern(card):
     q = Question.model_validate(question(variables=["JobSat", "Comment"]))
     assert propose.check_question(card, q.model_dump(), set()) == []

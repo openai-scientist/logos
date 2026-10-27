@@ -397,6 +397,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "citation": "Author (2024). Workplace survey 2024. Zenodo.",
             "source_url": "https://zenodo.org/records/1234567",
         },
+        "ExtraSource": {
+            "artifact_id": "a2",
+            "role": "validation",
+            "filename": "survey_2026.csv",
+            "licence": "ODbL-1.0",
+        },
         "JobState": {"job_id": "j1", "state": "finished", "result": job_result},
         "Seal": {
             "seal_id": "seal1",

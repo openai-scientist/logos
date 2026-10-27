@@ -11,7 +11,7 @@ from logos_contract.base import ContractModel
 from pydantic import BaseModel, Field, create_model
 
 from ..context import RunContext
-from ..spec import EngineSpec, SpecError, Step, StepResult
+from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from .actions import ActionPipeline, Guard, Outcome
 from .contract import ContractItem, ItemState, Workspace
 from .journal import SNAPSHOT, HarnessState, Journal
@@ -47,7 +47,7 @@ class HarnessSpec:
     reviewers: Sequence[Reviewer]
     system_prompt: str
     handoff: tuple[str, str]  # artifact name, schema id
-    build_handoff: Callable[[Workspace], ContractModel]
+    build_handoff: Callable[[Workspace], ContractModel | OutputValue]
     input_schemas: Sequence[str] = ()
     settings_model: type[BaseModel] | None = None
     #: The workspace object the reviewers judge, and how a blocking finding is repaired (it
@@ -56,6 +56,7 @@ class HarnessSpec:
     fix: Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[set[str]]] | None = None
     #: Extra artifacts (file name, schema id, builder) the review step writes after the hand-off.
     #: A builder that returns ``None`` writes nothing: that artifact does not exist for this run.
+    #: A builder returns a contract model, or text, bytes, a dict or a list written as they are.
     outputs: Sequence[tuple[str, str, Callable[[Workspace], Any]]] = ()
 
 
@@ -108,6 +109,10 @@ def _settings_model(h: HarnessSpec) -> type[BaseModel]:
     )
 
 
+def _body(built: ContractModel | OutputValue) -> OutputValue:
+    return built.model_dump(mode="json") if isinstance(built, ContractModel) else built
+
+
 def _write_records(ctx: RunContext, state: HarnessState) -> None:
     """The run's own record next to the hand-off: what was decided, asked and checked."""
     ctx.write("decisions.json", [e.model_dump(mode="json") for e in state.entries])
@@ -157,11 +162,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             ctx.write("review.json", state.review)
         _write_records(ctx, state)
         name, _ = h.handoff
-        ctx.write(name, h.build_handoff(ws).model_dump(mode="json"))
+        ctx.write(name, _body(h.build_handoff(ws)))
         for out_name, _, build in h.outputs:
             built = build(ws)
             if built is not None:
-                ctx.write(out_name, built.model_dump(mode="json"))
+                ctx.write(out_name, _body(built))
         return StepResult(gaps=_gaps(state))
 
     key = h.engine_key
