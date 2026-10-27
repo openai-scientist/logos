@@ -90,6 +90,7 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
             [
                 check("not_greater", ["WorkExp", "YearsCode"]),
                 check("range", ["JobSat"], min=1, max=10),
+                check("range", ["WorkExp"], min=0, max=60),
                 check("levels", ["RemoteWork"], allowed=pair.SETTINGS),
                 check("levels", ["Employment"], allowed=["Employed", "Not employed"]),
             ]

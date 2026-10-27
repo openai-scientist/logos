@@ -234,17 +234,20 @@ def prelude_anomalies(ctx: RunContext, ws: Workspace) -> None:
 
 
 def prelude_harmonisation(ctx: RunContext, ws: Workspace) -> None:
-    """With a validation source: the column names both tables carry. Pairs come from the agent."""
+    """With a validation source: the column names of both tables and those they share. Pairs come
+    from the agent, who can pair columns that carry different names."""
     validation = [s["id"] for s in sources_of(ws) if s["role"] == "validation"]
     if not validation:
         return
     primary = tables.read_table(ctx, PRIMARY)
+    other = tables.read_table(ctx, validation[0])
     put(
         ws,
         "harmonisation",
         {
             "source_id": validation[0],
-            "same_name": same_name_pairs(primary, tables.read_table(ctx, validation[0])),
+            "same_name": same_name_pairs(primary, other),
+            "validation_columns": [str(c) for c in other.columns],
             "pairs": [],
             "absent": [],
             "normalisation": NORMALISATION,

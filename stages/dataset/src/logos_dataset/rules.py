@@ -99,6 +99,18 @@ ENGINE = (
     ),
     Rule("Every question column is covered by at least one check.", "items:check_data_checks"),
     Rule(
+        "Every numeric exposure, outcome or covariate has a range check with min and max",
+        "items:check_data_checks",
+    ),
+    Rule(
+        "A question variable (exposure or outcome) needs a plausible range",
+        "tools.cleaning:_record_no_rule",
+    ),
+    Rule(
+        "Every pair of numeric columns (keys apart) with the same unit has a not_greater check",
+        "items:check_data_checks",
+    ),
+    Rule(
         "never sets a value of a question variable (exposure or outcome) to missing",
         "data.recipe:recipe_refusal",
     ),

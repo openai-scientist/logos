@@ -11,7 +11,7 @@ from logos_dataset.guards import join_guard, outcome_guard
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.question import DEFINE_OUTCOME
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
-from logos_dataset.workspace import dictionary_of
+from logos_dataset.workspace import dictionary_of, put
 from tests.support import call, mapped, meanings, prepared
 
 
@@ -355,6 +355,13 @@ def test_harmonise_pair_records_overlap_a_value_map_and_an_absence(state):
     assert any(a["column"] == "Pay" for a in stored["absent"])
 
 
+def test_harmonisation_lists_the_validation_columns_so_renamed_ones_can_be_paired(state):
+    _, ws = state
+    stored = ws.get("harmonisation")
+    assert "WorkSetting" in stored["validation_columns"]
+    assert "WorkSetting" not in stored["same_name"]
+
+
 def test_harmonise_pair_refuses_unknown_columns(state):
     ctx, ws = state
     refused(
@@ -395,3 +402,25 @@ def test_the_hint_is_none_before_the_verdict_exists(state):
     (held,) = fitness_tools()
     with bound_workspace(ws):
         assert held.hint(None) is None
+
+
+def test_a_pair_below_the_overlap_floor_returns_the_validation_labels(state):
+    ctx, ws = state
+    put(ws, "limits", {**ws.get("limits"), "min_cell": 1})
+    done = call(ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="JobSat")
+    assert done["overlap"] == 0.0 and done["validation_levels"]
+    assert all(isinstance(label, str) for label in done["validation_levels"])
+    good = call(
+        ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="WorkSetting"
+    )
+    assert "validation_levels" not in good
+
+
+def test_no_bound_is_refused_for_a_question_variable(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    refused(
+        call(ctx, ws, "record_no_rule", kind="no_bound", columns=["JobSat"], reason="subjective"),
+        "plausible range",
+    )
+    assert not ws.get("check_waivers")

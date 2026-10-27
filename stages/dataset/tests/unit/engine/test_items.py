@@ -7,7 +7,7 @@ import copy
 
 import pytest
 
-from logos_dataset import derived, items
+from logos_dataset import derived, handoff, items
 from logos_dataset.workspace import PRIMARY, put
 from tests.support import call, mapped, meanings, prepared, with_row
 
@@ -278,7 +278,81 @@ def test_every_question_column_needs_a_check_and_the_outcome_needs_leakage_flags
     call(ctx, ws, "propose_check", kind="not_missing", columns=["JobSat"], source_mark="model")
     assert "leakage flags" in red(items.check_data_checks, ws)
     put(ws, "leakage", {"outcome": "JobSat", "flags": []})
+    assert "JobSat" in red(items.check_data_checks, ws)
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["JobSat"],
+        params={"min": 1, "max": 10},
+        source_mark="model",
+    )
     assert items.check_data_checks(ws).ok
+
+
+def numeric_question(ws) -> None:
+    """Pay and WorkExp are numeric covariates with one unit; JobSat has its range."""
+    for column in ("Pay", "WorkExp"):
+        with_row(ws, column, type="numeric", role="covariate", unit="Years")
+    with_row(ws, "Pay", unit="years")
+
+
+def unexamined(ws) -> str:
+    return " | ".join(p for p in items._unexamined(ws, ws.get("data_checks")["checks"]) if p)
+
+
+def test_a_numeric_question_column_needs_a_two_sided_range_or_a_recorded_reason(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    numeric_question(ws)
+    assert "JobSat, WorkExp, Pay" in unexamined(ws)
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["Pay"],
+        params={"min": 0},
+        source_mark="model",
+    )
+    assert "Pay" in unexamined(ws)  # one side is not a range
+    assert "error" in call(ctx, ws, "record_no_rule", kind="no_bound", columns=["Pay"], reason=" ")
+    done = call(ctx, ws, "record_no_rule", kind="no_bound", columns=["Pay"], reason="open scale")
+    assert done["ok"]
+    assert "JobSat, WorkExp" in unexamined(ws) and "WorkExp, Pay" not in unexamined(ws)
+
+
+def test_two_numeric_question_columns_with_one_unit_need_an_order_rule_or_a_reason(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    numeric_question(ws)
+    for column in ("Pay", "WorkExp"):
+        call(
+            ctx,
+            ws,
+            "propose_check",
+            kind="range",
+            columns=[column],
+            params={"min": 0, "max": 99},
+            source_mark="model",
+        )
+    put(ws, "leakage", {"outcome": "JobSat", "flags": []})
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["JobSat"],
+        params={"min": 1, "max": 10},
+        source_mark="model",
+    )
+    call(ctx, ws, "propose_check", kind="not_missing", columns=["RemoteWork"], source_mark="model")
+    assert "WorkExp and Pay" in red(items.check_data_checks, ws)
+    call(ctx, ws, "record_no_rule", kind="no_rule", columns=["WorkExp", "Pay"], reason="unrelated")
+    assert items.check_data_checks(ws).ok
+    snapshot = handoff.build_snapshot(ws).data_checks
+    assert any(c["kind"] == "no_rule" and c["reason"] == "unrelated" for c in snapshot)
 
 
 def test_a_check_without_a_source_mark_is_red(state):
@@ -349,3 +423,23 @@ def test_a_pair_whose_levels_barely_overlap_is_red(state):
     call(ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="Education")
     call(ctx, ws, "harmonise_pair", primary_column="JobSat", validation_column="JobSat")
     assert "overlap" in red(items.check_harmonisation, ws)
+
+
+def test_numeric_columns_outside_the_question_with_one_unit_need_an_order_rule(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    for column in ("Pay", "WorkExp"):
+        with_row(ws, column, type="numeric", role="other", unit="years")
+    with_row(ws, "ResponseId", type="numeric", role="key", unit="years")
+    call(ctx, ws, "propose_check", kind="not_missing", columns=["Pay"], source_mark="model")
+    assert items._unexamined(ws, ws.get("data_checks")["checks"])[1] == (
+        "no not_greater check (or record_no_rule no_rule) for the pairs: WorkExp and Pay"
+    )
+
+
+def test_a_no_bound_entry_for_a_question_variable_does_not_count(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    with_row(ws, "JobSat", type="numeric")
+    put(ws, "check_waivers", [{"kind": "no_bound", "columns": ["JobSat"], "reason": "subjective"}])
+    assert "JobSat" in items._unexamined(ws, ws.get("data_checks")["checks"])[0]

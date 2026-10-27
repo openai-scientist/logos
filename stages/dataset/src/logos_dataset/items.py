@@ -242,6 +242,57 @@ def check_split(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
+def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None]:
+    """Numeric question columns without a two-sided range, and pairs of numeric columns (keys
+    apart) with one unit without an order rule, unless a "no bound" or "no rule" entry with a
+    reason says why. A question variable (exposure or outcome) can have no "no bound" entry."""
+    numeric = [
+        r for r in dictionary_of(ws) if r.get("type") == "numeric" and r.get("role") != "key"
+    ]
+    rows = [r for r in numeric if r.get("role") in ("exposure", "outcome", "covariate")]
+    roles = roles_of(ws)
+    waived = {
+        (w["kind"], frozenset(w["columns"]))
+        for w in ws.get("check_waivers") or []
+        if str(w.get("reason", "")).strip()
+        and not (w["kind"] == "no_bound" and roles.get(w["columns"][0]) in ("exposure", "outcome"))
+    }
+    bounded = {
+        e["columns"][0]
+        for e in entries
+        if e["kind"] == "range"
+        and e.get("source_mark")
+        and e["params"].get("min") is not None
+        and e["params"].get("max") is not None
+    }
+    no_bound = [
+        r["column"]
+        for r in rows
+        if r["column"] not in bounded and ("no_bound", frozenset([r["column"]])) not in waived
+    ]
+    ordered = {
+        frozenset(e["columns"])
+        for e in entries
+        if e["kind"] == "not_greater" and e.get("source_mark")
+    }
+    by_unit: dict[str, list[str]] = {}
+    for r in numeric:
+        unit = str(r.get("unit") or "").strip().lower()
+        if unit:
+            by_unit.setdefault(unit, []).append(r["column"])
+    no_rule = [
+        f"{a} and {b}"
+        for columns in by_unit.values()
+        for i, a in enumerate(columns)
+        for b in columns[i + 1 :]
+        if frozenset([a, b]) not in ordered and ("no_rule", frozenset([a, b])) not in waived
+    ]
+    return [
+        _named("no range check with min and max (or record_no_rule no_bound) for", no_bound),
+        _named("no not_greater check (or record_no_rule no_rule) for the pairs", no_rule),
+    ]
+
+
 def check_data_checks(ws: Workspace) -> CheckResult:
     stored = ws.get("data_checks")
     if stored is None:
@@ -267,6 +318,7 @@ def check_data_checks(ws: Workspace) -> CheckResult:
             [i for i, r in runs.items() if r["failing"] and f"check:{i}" not in anomalies],
         )
     )
+    problems += _unexamined(ws, entries)
     covered = {c for e in entries for c in e["columns"]}
     uncovered = [c for c in question_columns(ws) if c not in covered]
     problems.append(_named("no data check covers these question columns", uncovered))

@@ -106,6 +106,15 @@ def _data_checks(ws: Workspace) -> list[dict]:
     ]
     listed += [
         {
+            "id": f"{w['kind']}:{'+'.join(w['columns'])}",
+            "kind": w["kind"],
+            "columns": w["columns"],
+            "reason": w["reason"],
+        }
+        for w in ws.get("check_waivers") or []
+    ]
+    listed += [
+        {
             "id": f"leakage:{f['column']}",
             "kind": "leakage_flag",
             "columns": [f["column"]],

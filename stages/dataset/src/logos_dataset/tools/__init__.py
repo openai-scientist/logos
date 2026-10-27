@@ -2,7 +2,12 @@
 
 from logos_engine.harness import HarnessTool
 
-from logos_dataset.tools.cleaning import PROPOSE_CHECK, WRITE_RECIPE_STEP, cleaning_tools
+from logos_dataset.tools.cleaning import (
+    PROPOSE_CHECK,
+    RECORD_NO_RULE,
+    WRITE_RECIPE_STEP,
+    cleaning_tools,
+)
 from logos_dataset.tools.dictionary import (
     CONFIRM_KEY_MEANING,
     DESCRIBE_COLUMNS,
@@ -22,6 +27,7 @@ ACTIONS = {
         CONFIRM_KEY_MEANING,
         SET_SOURCE_ATTRIBUTES,
         PROPOSE_CHECK,
+        RECORD_NO_RULE,
         WRITE_RECIPE_STEP,
         PROPOSE_QUESTIONS,
         MAP_QUESTION,

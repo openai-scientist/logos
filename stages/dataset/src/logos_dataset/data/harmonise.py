@@ -32,13 +32,32 @@ def _levels(series: pd.Series, value_map: Mapping[str, str] | None) -> set[str]:
     return levels
 
 
+def _is_numeric(series: pd.Series) -> bool:
+    """Numbers, or text in which every present cell is a number (a table keeps cells as text)."""
+    if pd.api.types.is_numeric_dtype(series):
+        return True
+    present = series.dropna()
+    return len(present) > 0 and bool(pd.to_numeric(present, errors="coerce").notna().all())
+
+
+def validation_levels(series: pd.Series, min_cell: int, max_levels: int) -> list[str]:
+    """The labels of the levels that at least ``min_cell`` rows have, most frequent first, at most
+    ``max_levels`` of them. Labels only: no count leaves this function."""
+    counts: dict[str, int] = {}
+    for cell in series.dropna().astype(str):
+        for part in cell.split(";"):
+            text = normalise_text(part)
+            if text:
+                counts[text] = counts.get(text, 0) + 1
+    shown = sorted((t for t, n in counts.items() if n >= min_cell), key=lambda t: (-counts[t], t))
+    return shown[:max_levels]
+
+
 def pair_overlap(
     primary_col: pd.Series, validation_col: pd.Series, value_map: Mapping[str, str] | None = None
 ) -> float:
     """The share of the primary's levels that the validation column also has."""
-    if pd.api.types.is_numeric_dtype(primary_col) and pd.api.types.is_numeric_dtype(
-        validation_col
-    ):
+    if _is_numeric(primary_col) and _is_numeric(validation_col):
         return 1.0
     mine = _levels(primary_col, value_map)
     if not mine:

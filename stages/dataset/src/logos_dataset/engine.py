@@ -55,6 +55,12 @@ min_cell minus 1 is never shown.
   return counts of failing rows. Every question column is covered by at least one check. A failing
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
   (a range or levels) come with a source mark.
+  Every numeric exposure, outcome or covariate has a range check with min and max, or a no_bound
+  entry with a reason. Every pair of numeric columns (keys apart) with the same unit has a
+  not_greater check, or a no_rule entry with a reason. Record these entries with record_no_rule,
+  only when no bound or order rule makes sense for the data. A question variable (exposure or
+  outcome) needs a plausible range: it has no no_bound entry, and values outside the range become a
+  plan requirement, not a cleaning step.
 - Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly. It never cuts
   or selects rows and never sets a value of a question variable (exposure or outcome) to missing:
   such a step is refused and kept as a requirement for the analysis plan. Every validity anomaly
@@ -69,9 +75,11 @@ min_cell minus 1 is never shown.
   You have no tool for it.
 - Sources and joins: a validation source is never joined; pair its columns with the primary's with
   harmonise_pair (a value_map from the primary's levels to the validation spelling when they
-  differ). Every question column has a pair or a recorded absence, and the overlap of levels of a
-  pair is at least harmonise_min_overlap. A join on row numbering or on a key a table lacks is
-  refused. A join of an enrichment source needs the researcher's approval.
+  differ). The object "harmonisation" lists the validation source's column names; a column may
+  carry another name there, so look for it before you record an absence. Every question column
+  has a pair or a recorded absence, and the overlap of levels of a pair is at least
+  harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused. A join of
+  an enrichment source needs the researcher's approval.
 - Fitness: state the source attributes with set_source_attributes (measurement, design and
   sampling, with a source mark). Code computes the verdict (fit, fit_with_limits or not_fit), its
   reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit goes to the

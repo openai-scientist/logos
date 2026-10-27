@@ -14,11 +14,11 @@ from logos_engine.harness import Actor, HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_dataset import tables
-from logos_dataset.data.harmonise import pair_overlap
+from logos_dataset.data.harmonise import pair_overlap, validation_levels
 from logos_dataset.data.sources import SourceInfo
 from logos_dataset.data.table_model import evaluate_join
 from logos_dataset.tools.common import refuse
-from logos_dataset.workspace import PRIMARY, put, source_ids, sources_of
+from logos_dataset.workspace import PRIMARY, limits_of, put, source_ids, sources_of
 
 JOIN_PUBLIC_DATA = "dataset.join_public_data"
 HARMONISE_PAIR = ActionType(name="dataset.harmonise_pair", group=ActionGroup.content_judgment)
@@ -105,7 +105,17 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
         }
     )
     put(ws, "harmonisation", {**state, "pairs": pairs, "absent": absent}, Actor.agent)
-    return {"ok": True, "overlap": overlap}
+    result: dict[str, Any] = {"ok": True, "overlap": overlap}
+    limits = limits_of(ws)
+    if overlap < limits.harmonise_min_overlap:
+        result["validation_levels"] = validation_levels(
+            validation[args.validation_column], limits.min_cell, limits.max_levels
+        )
+        result["hint"] = (
+            "the overlap is below harmonise_min_overlap; map the primary's levels to these "
+            "validation labels with value_map, or record that there is no counterpart"
+        )
+    return result
 
 
 def source_tools() -> list[HarnessTool]:
@@ -128,8 +138,9 @@ def source_tools() -> list[HarnessTool]:
                 "harmonise_pair",
                 "Pair a primary column with the validation source's column (never a join). With a "
                 "value_map from the primary's levels to the validation spelling. Code returns the "
-                "share of the primary's levels the validation column also has. With no "
-                "validation_column it records that there is none.",
+                "share of the primary's levels the validation column also has; below "
+                "harmonise_min_overlap it also returns the validation column's levels (labels "
+                "only) to map to. With no validation_column it records that there is none.",
                 HarmoniseArgs,
                 _harmonise_pair,
                 mutates=True,

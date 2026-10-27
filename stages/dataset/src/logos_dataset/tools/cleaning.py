@@ -23,7 +23,13 @@ from logos_dataset.data.recipe import (
     recipe_refusal,
     refusal_requirement,
 )
-from logos_dataset.tools.common import check_entry, has_codebook, refuse, small_counts_hidden
+from logos_dataset.tools.common import (
+    check_entry,
+    has_codebook,
+    refuse,
+    small_counts_hidden,
+    unknown_columns,
+)
 from logos_dataset.workspace import (
     PRIMARY,
     anomalies_of,
@@ -34,6 +40,7 @@ from logos_dataset.workspace import (
 
 PROPOSE_CHECK = ActionType(name="dataset.propose_check", group=ActionGroup.content_judgment)
 WRITE_RECIPE_STEP = ActionType(name="dataset.write_recipe_step", group=ActionGroup.content_judgment)
+RECORD_NO_RULE = ActionType(name="dataset.record_no_rule", group=ActionGroup.content_judgment)
 
 
 # -- propose_check -----------------------------------------------------------------------------
@@ -94,6 +101,43 @@ def _propose_check(ctx: RunContext, args: CheckArgs) -> dict[str, Any]:
     run = ws.get("data_checks")["runs"][check_id]
     shown = {k: run[k] for k in ("rows_checked", "failing", "below", "above", "status")}
     return {"ok": True, "check_id": check_id, **small_counts_hidden(shown, limits_of(ws).min_cell)}
+
+
+# -- record_no_rule ------------------------------------------------------------------------------
+
+
+class NoRuleArgs(BaseModel):
+    kind: Literal["no_bound", "no_rule"] = Field(
+        description="no_bound: one numeric question column has no valid range; no_rule: two "
+        "numeric question columns that share a unit have no order rule."
+    )
+    columns: list[str] = Field(min_length=1, max_length=2)
+    reason: str = Field(description="Why no such rule holds for the data.")
+
+
+def _record_no_rule(ctx: RunContext, args: NoRuleArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if len(args.columns) != (1 if args.kind == "no_bound" else 2):
+        return refuse(f"a {args.kind} entry names {1 if args.kind == 'no_bound' else 2} column(s)")
+    if unknown := unknown_columns(ws, args.columns):
+        return refuse(f"these columns are not in the dictionary: {', '.join(unknown)}")
+    if not args.reason.strip():
+        return refuse("say in reason why no rule holds")
+    if args.kind == "no_bound":
+        roles = roles_of(ws)
+        if any(roles.get(c) in ("exposure", "outcome") for c in args.columns):
+            return refuse(
+                "a question variable needs a plausible range; values outside it become a plan "
+                "requirement, not a cleaning step"
+            )
+    entry = {"kind": args.kind, "columns": args.columns, "reason": args.reason.strip()}
+    kept = [
+        w
+        for w in ws.get("check_waivers") or []
+        if not (w["kind"] == args.kind and set(w["columns"]) == set(args.columns))
+    ]
+    put(ws, "check_waivers", [*kept, entry], Actor.agent)
+    return {"ok": True, "recorded": args.kind}
 
 
 # -- write_recipe_step -------------------------------------------------------------------------
@@ -165,6 +209,19 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             PROPOSE_CHECK.name,
+        ),
+        HarnessTool(
+            Tool(
+                "record_no_rule",
+                "Record that a numeric question column has no valid range (no_bound) or that two "
+                "numeric question columns with the same unit have no order rule (no_rule), with "
+                "the reason. Use it only when a bound or an order rule does not make sense for "
+                "the data.",
+                NoRuleArgs,
+                _record_no_rule,
+                mutates=True,
+            ),
+            RECORD_NO_RULE.name,
         ),
         HarnessTool(
             Tool(
