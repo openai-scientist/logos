@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from logos_analysis.frame import SplitMismatch, build_analysis, card_levels, rebuild_split
+from logos_analysis.multiplicity import holm
 from logos_analysis.registry import NotComputedError
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment, Variable
@@ -92,17 +93,6 @@ def candidate_pairs(card: DataCard) -> list[tuple[Variable, Variable]]:
             if _families(outcome, exposure):
                 pairs.append((outcome, exposure))
     return pairs
-
-
-def holm(p_values: list[float]) -> list[float]:
-    """Holm step-down adjustment, in the order of ``p_values``."""
-    order = sorted(range(len(p_values)), key=lambda i: p_values[i])
-    adjusted = [0.0] * len(p_values)
-    running = 0.0
-    for rank, index in enumerate(order):
-        running = max(running, min(1.0, (len(p_values) - rank) * p_values[index]))
-        adjusted[index] = running
-    return adjusted
 
 
 def _row(

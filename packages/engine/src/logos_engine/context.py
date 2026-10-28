@@ -22,6 +22,8 @@ from logos_contract import (
     BundleSeal,
     BundleSealed,
     DatasetImport,
+    EnvelopeEntry,
+    EnvelopeReceipt,
     EventClass,
     Finding,
     GateAnswer,
@@ -39,6 +41,8 @@ from logos_contract import (
     RevisionItem,
     RevisionResponse,
     RunCreateRequest,
+    UnsealRequest,
+    UnsealResult,
 )
 from logos_contract.activity import CONTENT_RESET, ContentPayload, ContentReset
 from pydantic import BaseModel, SecretStr
@@ -573,6 +577,28 @@ class RunContext:
         platform = self._require_platform("seal_bundles")
         self.checkpoint()
         return await platform.seal_bundles(seal)
+
+    async def envelope_post(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
+        """Put one program result into the Platform's envelope; ``EnvelopeRefused`` on a 409."""
+        platform = self._require_platform("envelope_post")
+        self.checkpoint()
+        return await platform.post_envelope(entry)
+
+    def envelope_post_blocking(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
+        """``envelope_post`` for sync steps (run in a worker thread); never call it from async
+        code."""
+        return self._blocking(self.envelope_post(entry))
+
+    async def unseal(self, request: UnsealRequest) -> UnsealResult:
+        """Ask the Platform to release every result of a lock at once; ``EnvelopeRefused`` on a
+        409."""
+        platform = self._require_platform("unseal")
+        self.checkpoint()
+        return await platform.unseal(request)
+
+    def unseal_blocking(self, request: UnsealRequest) -> UnsealResult:
+        """``unseal`` for sync steps (run in a worker thread); never call it from async code."""
+        return self._blocking(self.unseal(request))
 
     async def download(self, ref: ArtifactRef) -> bytes:
         """The bytes of a Platform artifact, checked against its sha256."""

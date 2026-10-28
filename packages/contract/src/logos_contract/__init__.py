@@ -60,6 +60,13 @@ from .case import (
     Reference,
     ResearchCase,
 )
+from .envelope import (
+    EnvelopeEntry,
+    EnvelopeReceipt,
+    UnsealRequest,
+    UnsealResult,
+    result_sha256,
+)
 from .events import (
     LIFECYCLE_TYPES,
     ArtifactDelivered,
@@ -231,6 +238,11 @@ __all__ = [
     "Bundle",
     "BundleDigest",
     "BundleSeal",
+    "EnvelopeEntry",
+    "EnvelopeReceipt",
+    "UnsealRequest",
+    "UnsealResult",
+    "result_sha256",
     "BundleSealed",
     "Calibration",
     "ExploreAsk",

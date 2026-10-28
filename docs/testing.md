@@ -115,7 +115,8 @@ The bench checks the registry and the judge rules on simulated data: it asks whe
 `stages/execution/tests/bench` (helpers `scenarios.py`, `run.py`, `gates.py`, `report.py` and the
 tests in `test_recovery.py`). The quick tests (each gate on hand-made counts, seeds stable across
 processes, a 5-seed run of two families with every report field) run in the normal lane. One test
-is marked `bench`: it runs all 14 families in one process and takes 20 to 60 minutes.
+is marked `bench`: it runs all 14 families on `LOGOS_BENCH_WORKERS` worker processes (default 4,
+about 150MB each) and takes about 10 minutes; the counts are those of one process.
 
 ```text
 task bench:recovery
@@ -124,13 +125,13 @@ task bench:recovery
 Env: `LOGOS_BENCH_NULL_SEEDS` (default 1000, the `null` scenario) and `LOGOS_BENCH_SEEDS` (default
 200, every other scenario). The test writes `.cache/bench/recovery.json` (per family and scenario:
 counts, rates, each gate's p-value) and prints the gate table. Run it after a change to
-`packages/analysis/src/logos_analysis/registry/` or to `judge_rules.py`; `.github/workflows/bench.yml`
+`packages/analysis/src/logos_analysis/registry/` or to `report/judge.py`; `.github/workflows/bench.yml`
 runs it on a pull request or push that touches those paths or the bench.
 
 | Gate | Data | Passes when |
 |---|---|---|
-| false supported | `null`, target row, null seeds | binomial test against alpha/3 (`greater`): p >= 0.01 |
-| FWER | `positive`, any of the 2 null rows `supported` | binomial test against 0.05 (`greater`): p >= 0.01 |
+| false supported | `null`, target (the primary, tested at its own alpha) `supported` | binomial test against alpha / 2 for a family with a signed effect (the direction is predicted), against alpha for the others (`greater`): p >= 0.01 |
+| FWER | `positive`, any of the 2 null secondaries `supported` | binomial test against 0.05 (`greater`): p >= 0.01 |
 | wrong direction | `reverse`, target row `supported` | none of the seeds |
 | confounder adjusted | `confounded`, target `supported` | binomial test against alpha (`greater`): p >= 0.01 |
 | equivalence | `equivalence`, target `supported` | rate >= 0.90 |

@@ -33,7 +33,7 @@ Run from the repository root.
 | `task test P=<project> -- -k name` | quick tests of one project while iterating |
 | `task verify:fast P=<project>` | import rules, ruff and one project's quick tests |
 | `task verify:contract` | after a contract change |
-| `task bench:recovery` | after a registry or judge change (20-60 minutes) |
+| `task bench:recovery` | after a registry or judge change (about 10 minutes) |
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
@@ -115,10 +115,13 @@ run two suites at once.
   researcher replies are. Regenerate the statistics fixture with
   `uv run --with statsmodels tests/fixtures/stats_reference.py` and commit generator and fixture
   together.
-- **execution**: only the `code` step calls a model. Every number is the runner's and every
-  verdict, grade and next step comes from code (`judge_rules.py`, `grade_rules.py`,
-  `next_step.py`). Agent-written analysis code runs only on the synthetic copy and only in the
-  runner's sandbox.
+- **execution**: the locked plan runs as it is. Code computes every confirmatory and robustness
+  result before the agent acts, posts it to the Platform's envelope and keeps only its receipt:
+  no estimate is in the workspace before `request_unseal`. Every verdict, flag, grade and next
+  step comes from code (`report/judge.py`, `report/grade.py`) and the plan's locked
+  interpretation table. The agent explores only after the unseal; a subgroup finding is a
+  candidate only above its permutation noise bar, and its tier comes from code (reserve rows,
+  then the validation source). A post hoc analysis is labelled and never judged.
 
 ## Runner and tables (`services/runner`, `packages/tables`, `packages/analysis`)
 

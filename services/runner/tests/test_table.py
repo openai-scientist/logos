@@ -12,7 +12,6 @@ from logos_runner.firewall import FirewallError, TableNames, check
 from logos_runner.table import table
 from tests.helpers import FILENAME, write_csv
 from tests.test_local import LocalPlatform, local_worker
-from tests.test_worker import KEY, FakePlatform, worker
 
 VERSION = "00000000-0000-0000-0000-000000000001"
 STEP = {"kind": "set_missing_codes", "column": "y", "cites": "a1", "codes": ["-99"]}
@@ -84,18 +83,6 @@ def test_a_real_answer_to_every_operation_passes_the_firewall(dataset):
     assert len(result.table) == len(request.table.calls)
 
 
-def test_the_cloud_worker_downloads_the_file_and_posts_the_same_answers(dataset, tmp_path):
-    path, sha256, _ = dataset
-    request = make_request(sha256)
-    platform = FakePlatform(request, path)
-    workdir = tmp_path / "work"
-    assert worker(platform, workdir).run_once()
-    (posted,) = platform.results
-    assert posted["status"] == "done" and platform.keys == {KEY}
-    assert posted["table"] == posted_form(expected(path, request.table))
-    assert list(workdir.iterdir()) == []
-
-
 def test_the_local_worker_opens_the_registered_file_and_posts_the_same_answers(dataset, tmp_path):
     path, sha256, _ = dataset
     request = make_request(sha256)
@@ -136,8 +123,8 @@ def test_a_changed_file_answers_snapshot_changed(dataset, tmp_path):
     path, _, _ = dataset
     request = make_request("0" * 64)
     assert table(request, path)[0].status == "snapshot_changed"
-    platform = FakePlatform(request, path)
-    worker(platform, tmp_path / "work").run_once()
+    platform = LocalPlatform(request)
+    local_worker(platform, tmp_path, path, "0" * 64).run_once()
     assert platform.results[0]["status"] == "snapshot_changed"
 
 
@@ -258,8 +245,8 @@ def test_a_firewall_failure_posts_a_technical_failure(dataset, tmp_path, monkeyp
     path, sha256, _ = dataset
     request = make_request(sha256, one_call_request().table)
     monkeypatch.setattr("logos_runner.worker.table", lambda *_: (fake({"rows": -1}), NAMES))
-    platform = FakePlatform(request, path)
-    worker(platform, tmp_path / "work").run_once()
+    platform = LocalPlatform(request)
+    local_worker(platform, tmp_path, path, sha256).run_once()
     assert platform.results[0]["error"] == "FirewallError in firewall"
 
 

@@ -71,4 +71,18 @@ def test_vision_key_is_revealed_only_on_the_wire(request_data):
     assert "sk-vision" not in repr(req)
     assert req.to_wire()["models"]["vision"]["api_key"] == "sk-vision"
     assert ModelRole.vision.value == "vision"
-    assert CONTRACT_VERSION == "6.12.0"
+    assert CONTRACT_VERSION == "6.13.0"
+
+
+def test_the_execution_action_types_have_their_groups():
+    expected = {
+        "execution.rerun": ActionGroup.technical_fix,
+        "execution.explore": ActionGroup.read_compute,
+        "execution.propose_candidate": ActionGroup.object_drafting,
+        "execution.confirm_candidate": ActionGroup.read_compute,
+        "execution.post_hoc": ActionGroup.read_compute,
+        "execution.deviate": ActionGroup.pinned,
+        "execution.use_validation_source": ActionGroup.pinned,
+        "execution.unseal": ActionGroup.unseal,
+    }
+    assert {name: CATALOGUE[name].group for name in expected} == expected

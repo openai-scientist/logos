@@ -216,9 +216,32 @@ def anova(analysis: Analysis) -> Estimate:
     )
 
 
-def _epsilon_squared(groups: list[np.ndarray]) -> float:
-    total = sum(len(g) for g in groups)
-    return float(stats.kruskal(*groups).statistic) / (total - 1)
+#: Resamples whose epsilon squared is computed together; bounds the memory of one block.
+RESAMPLE_BLOCK = 250
+
+
+def _epsilon_squared(position: np.ndarray, codes: np.ndarray, distinct: int) -> np.ndarray:
+    """Epsilon squared of a block of bootstrap resamples (one per row of ``position`` and
+    ``codes``): the Kruskal-Wallis H with its tie correction divided by n - 1, as
+    ``stats.kruskal`` computes it. ``position`` holds each resampled row's index among the sorted
+    distinct outcome values, so the average ranks come from counts and no resample is sorted. NaN
+    for a resample with fewer than two groups or a single value."""
+    block, n = position.shape
+    groups = int(codes.max()) + 1
+    row = np.arange(block)[:, None]
+    counts = np.bincount((row * distinct + position).ravel(), minlength=block * distinct)
+    counts = counts.reshape(block, distinct)
+    ranks = np.cumsum(counts, axis=1) - (counts - 1) / 2.0
+    at = np.take_along_axis(ranks, position, axis=1)
+    cells = (row * groups + codes).ravel()
+    sizes = np.bincount(cells, minlength=block * groups).reshape(block, groups)
+    sums = np.bincount(cells, weights=at.ravel(), minlength=block * groups).reshape(block, groups)
+    ties = 1.0 - np.sum(counts.astype(float) ** 3 - counts, axis=1) / (n**3 - n)
+    present = sizes > 0
+    spread = np.sum(np.where(present, sums**2 / np.maximum(sizes, 1), 0.0), axis=1)
+    usable = (present.sum(axis=1) >= 2) & (ties != 0)
+    h = (12.0 / (n * (n + 1)) * spread - 3 * (n + 1)) / np.where(usable, ties, 1.0)
+    return np.where(usable, h / (n - 1), np.nan)
 
 
 @family(AnalysisFamily.kruskal)
@@ -234,18 +257,15 @@ def kruskal(analysis: Analysis) -> Estimate:
     epsilon = float(test.statistic) / (total - 1)
 
     codes = np.unique(labels, return_inverse=True)[1]
+    distinct, position = np.unique(outcome, return_inverse=True)
     rng = np.random.default_rng(analysis.seed)
-    draws: list[float] = []
-    for _ in range(BOOTSTRAP_RESAMPLES):
-        picked = rng.integers(0, total, total)
-        resample, groups_of = outcome[picked], codes[picked]
-        present = [resample[groups_of == c] for c in np.unique(groups_of)]
-        if len(present) < 2:
-            continue
-        try:
-            draws.append(_epsilon_squared(present))
-        except ValueError:
-            continue
+    blocks = []
+    for first in range(0, BOOTSTRAP_RESAMPLES, RESAMPLE_BLOCK):
+        block = min(RESAMPLE_BLOCK, BOOTSTRAP_RESAMPLES - first)
+        picked = np.stack([rng.integers(0, total, total) for _ in range(block)])
+        blocks.append(_epsilon_squared(position[picked], codes[picked], len(distinct)))
+    every = np.concatenate(blocks)
+    draws = every[~np.isnan(every)].tolist()
     if not draws:
         raise NotComputedError("error")
 

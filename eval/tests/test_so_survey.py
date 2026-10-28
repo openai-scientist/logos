@@ -1,10 +1,11 @@
+import hashlib
 import json
 import os
 from pathlib import Path
 
 import pandas as pd
 import pytest
-from logos_contract.handoff import DatasetSnapshot, HypothesisSet
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, HypothesisSet, Lock, content_hash
 
 from logos_eval.so_survey import SOURCES, Source, facts, fetch, hypothesis_set
 
@@ -103,3 +104,23 @@ def test_the_committed_hypothesis_set_is_what_the_builder_makes_and_names_snapsh
     for h in built.hypotheses:
         assert set(h.variables) <= columns, h.claim_key
     assert [h.primary for h in built.hypotheses] == [True, False, False]
+
+
+def test_the_committed_lock_pins_the_committed_plan_its_inputs_and_its_golden_outputs():
+    def load(name: str) -> dict:
+        return json.loads((FIXTURE.parent / name).read_text(encoding="utf-8"))
+
+    plan = AnalysisPlan.model_validate(load("analysis_plan.json"))
+    lock = Lock.model_validate(load("lock.json"))
+    snapshot = DatasetSnapshot.model_validate(load("dataset_snapshot.json"))
+    hypotheses = HypothesisSet.model_validate(load("hypothesis_set.json"))
+    assert lock.spec_hash == lock.pinned[plan.id] == content_hash(plan)
+    assert plan.pinned == {
+        snapshot.id: content_hash(snapshot),
+        hypotheses.id: content_hash(hypotheses),
+    }
+    assert lock.snapshot_version == snapshot.version
+    assert lock.split_digest == snapshot.split["mask_digest"]
+    diagnosis = plan.design_diagnosis["hypotheses"]
+    goldens = [diagnosis[h["id"]]["golden"]["sha256"] for h in plan.hypotheses]
+    assert lock.golden_outputs_hash == hashlib.sha256("\n".join(goldens).encode()).hexdigest()

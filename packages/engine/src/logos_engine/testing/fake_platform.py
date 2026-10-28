@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from email.parser import BytesParser
 from email.policy import default
 
@@ -14,12 +15,21 @@ import httpx
 from logos_contract import (
     PLATFORM_DATASET,
     ArtifactMeta,
+    EnvelopeEntry,
+    EnvelopeReceipt,
     EventBatch,
     EventEnvelope,
     JobRequest,
     JobResult,
+    UnsealRequest,
+    UnsealResult,
 )
 from logos_contract.paths import SERVICE_KEY_HEADER
+from pydantic import ValidationError
+
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+LOCK_SCHEMA = "experiment_design.lock/v1"
+PLAN_SCHEMA = "experiment_design.plan/v1"
 
 
 def _json(status: int, body: dict) -> httpx.Response:
@@ -27,7 +37,12 @@ def _json(status: int, body: dict) -> httpx.Response:
 
 
 class FakePlatform:
-    def __init__(self, service_key: str = "test-service-key", settings: dict | None = None):
+    def __init__(
+        self,
+        service_key: str = "test-service-key",
+        settings: dict | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ):
         self.service_key = service_key
         self.settings = dict(settings or {})  # sent as `settings` of the runs a harness creates
         self.callback_url = "http://platform.test/cb"
@@ -47,6 +62,15 @@ class FakePlatform:
         self.importable: dict[str, bytes] = {}
         self.import_refusal: str | None = None
         self.imports: list[dict] = []
+        #: The Platform's own clock, for envelope receipts and the unseal time. The default only
+        #: moves forward; a test passes its own to force an order.
+        self.clock = clock or self._forward_clock
+        self._last_tick = datetime.min.replace(tzinfo=UTC)
+        self.input_schemas: dict[str, str] = {}
+        #: Envelope entries by entry id, their receipt times and the unseal results.
+        self.envelope: dict[str, EnvelopeEntry] = {}
+        self.receipts: dict[str, str] = {}
+        self.unseal_log: list[UnsealResult] = []
         self.transport = httpx.MockTransport(self._handle)
 
     # -- fixtures -----------------------------------------------------------------------
@@ -54,6 +78,7 @@ class FakePlatform:
     def add_input(self, schema_id: str, content: bytes, artifact_id: str = "in-1") -> dict:
         """An input artifact the engine can download; returns the ArtifactRef wire dict."""
         self.inputs[artifact_id] = content
+        self.input_schemas[artifact_id] = schema_id
         return {
             "artifact_id": artifact_id,
             "schema": schema_id,
@@ -99,7 +124,83 @@ class FakePlatform:
             return self._job(path.removeprefix("/jobs/"))
         if request.method == "POST" and path == "/dataset-import":
             return self._import(request)
+        if request.method == "POST" and path == "/envelope":
+            return self._envelope(request)
+        if request.method == "POST" and path == "/unseal":
+            return self._unseal(request)
         return _json(404, {"code": "NOT_FOUND"})
+
+    def _forward_clock(self) -> datetime:
+        self._last_tick = max(datetime.now(UTC), self._last_tick + timedelta(microseconds=1))
+        return self._last_tick
+
+    def _input_object(self, schema_id: str, **match: str) -> dict | None:
+        """The JSON of an input of this schema whose fields equal ``match``."""
+        for artifact_id, found in self.input_schemas.items():
+            if found != schema_id:
+                continue
+            body = json.loads(self.inputs[artifact_id])
+            if all(body.get(key) == value for key, value in match.items()):
+                return body
+        return None
+
+    def _lock_known(self, lock_id: str, spec_hash: str) -> bool:
+        return self._input_object(LOCK_SCHEMA, id=lock_id, spec_hash=spec_hash) is not None
+
+    def _refuse(self, code: str, message: str) -> httpx.Response:
+        return _json(409, {"code": code, "message": message})
+
+    def _envelope(self, request: httpx.Request) -> httpx.Response:
+        try:
+            entry = EnvelopeEntry.model_validate(json.loads(request.content))
+        except ValidationError:
+            return _json(422, {"code": "ENVELOPE_ENTRY_INVALID"})
+        if not self._lock_known(entry.lock_id, entry.spec_hash):
+            return self._refuse("LOCK_UNKNOWN", "No lock with this id and spec hash was sent.")
+        if self.unseal_log:
+            return self._refuse("ENVELOPE_CLOSED", "The results were already unsealed.")
+        if entry.entry_id not in self.receipts:  # a retried post keeps its first receipt
+            self.receipts[entry.entry_id] = self.clock().strftime(TIME_FORMAT)
+            self.envelope[entry.entry_id] = entry
+        receipt = EnvelopeReceipt(
+            entry_id=entry.entry_id, received_at=self.receipts[entry.entry_id]
+        )
+        return _json(200, receipt.model_dump(mode="json"))
+
+    def _unseal(self, request: httpx.Request) -> httpx.Response:
+        body = UnsealRequest.model_validate(json.loads(request.content))
+        if not self._lock_known(body.lock_id, body.spec_hash):
+            return self._refuse("LOCK_UNKNOWN", "No lock with this id and spec hash was sent.")
+        if self.unseal_log:
+            return _json(200, self.unseal_log[0].model_dump(mode="json"))
+        plan = self._input_object(PLAN_SCHEMA) or {}
+        expected = [h["program"]["experiment_id"] for h in plan.get("hypotheses", [])]
+        confirmatory = {
+            entry_id: self.receipts[entry_id]
+            for entry_id, entry in self.envelope.items()
+            if entry.kind == "confirmatory"
+        }
+        missing = [entry_id for entry_id in expected if entry_id not in confirmatory]
+        if missing:
+            return self._refuse(
+                "ENTRIES_MISSING", "No confirmatory result for: " + ", ".join(missing) + "."
+            )
+        now = self.clock().strftime(TIME_FORMAT)
+        last = max(confirmatory.values(), default=None)
+        if last is not None and now <= last:
+            return self._refuse(
+                "UNSEAL_TOO_EARLY",
+                "The unseal request is not later than the last confirmatory result.",
+            )
+        result = UnsealResult(
+            lock_id=body.lock_id,
+            unsealed_at=now,
+            last_confirmatory_at=last or now,
+            approved_by=body.approved_by,
+            entries=list(self.envelope.values()),
+        )
+        self.unseal_log.append(result)
+        return _json(200, result.model_dump(mode="json"))
 
     def _submit(self, request: httpx.Request) -> httpx.Response:
         if self.job_handler is None:

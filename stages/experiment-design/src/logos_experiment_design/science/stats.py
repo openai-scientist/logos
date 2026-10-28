@@ -12,6 +12,8 @@ import json
 import math
 from collections.abc import Callable
 
+from logos_analysis.multiplicity import holm
+
 from logos_experiment_design.science.models import CalculationRequest, CalculationResult, Quantity
 from logos_experiment_design.science.power import normalize
 
@@ -193,12 +195,7 @@ def _holm(request: CalculationRequest, result: CalculationResult) -> None:
         _require(
             request.family_size in {None, len(values)}, "family_size must match supplied p_values"
         )
-        order = sorted(range(len(values)), key=values.__getitem__)
-        adjusted, running = [0.0] * len(values), 0.0
-        for rank, index in enumerate(order):
-            running = max(running, (len(values) - rank) * values[index])
-            adjusted[index] = min(1.0, running)
-        result.adjusted = adjusted
+        result.adjusted = holm(values)
         result.assumptions.append(
             "Input p_values are supplied assumptions; adjusted p-values retain input order."
         )

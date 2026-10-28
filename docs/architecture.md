@@ -415,8 +415,10 @@ at a time; each item is a check on the workspace (`items.py`):
 | `external_validation` | each hypothesis maps its variables to the validation columns |
 | `lock` | the researcher locked the plan (pinned `lock_plan`) after the renders and the paper rehearsal passed |
 
-The twin is built only from aggregates the data host releases through one table job
-(`releases.py`, op `relations`); an aggregate that relates a variable to an outcome is never
+The twin is built only from aggregates the data host releases through one table call
+(`releases.py`, op `relations`): the engine answers it over the Platform's file when the run holds
+one whose hash is the primary source's, and sends a runner `table` job otherwise. The release log
+keeps the arguments of each call; an aggregate that relates a variable to an outcome is never
 asked, so the effect stays unknown until the plan is locked. Power for a model without a closed
 form comes only from the simulation on the twin; closed-form power comes from `science/`
 calculators. Code builds the family structure, the interpretation table, the figure slots and the
@@ -432,56 +434,101 @@ fidelity tolerances.
 
 ### execution
 
-Computes the sealed analysis plan on the real data and judges each row. Only the `code` step calls
-a model; every number is the runner's.
+Runs the locked plan of experiment design on the real data and judges it. The stage is a harness
+engine (`engine.py`); its agent, the Engineer, never sees a confirmatory number before it asks to
+open the results, and every number, verdict and grade comes from code.
 
-| Step | Does |
-|---|---|
-| `prepare` | needs `params.seal`; checks that the experiment index has the exact bytes the seal names, and builds the job request. Without a seal the run ends empty with a gap and queues no job |
-| `code` | for each analysis row with no family (an agent row: `family` null, `method` set), a coding agent (`run_agent`; settings `code_max_turns`, `code_max_tokens`) writes the analysis code. It works on the synthetic copy only: `run_on_synthetic` queues an `agent_trial` job and gets the firewalled estimate or the error back. Code then calibrates the bundle (`calibration.py`) with three trials: a planted effect found in its predicted direction (`planted`), the reversed plant giving the opposite sign (`reversed`) and a null with no plant, where few permuted-exposure runs are significant (`null`). The Platform seals the bundles that pass (`CALLBACK_BUNDLE_SEAL`); a bundle that fails is not sealed and its row is `not_tested`. With no agent row the step writes nothing |
-| `execute` | submits the job, with the sealed bundles, to the Platform and polls it; a technical failure is tried again as a new job (`job_attempts`), then the stage goes on with a gap |
-| `judge` | applies the verdict rules to the runner's rows (`judge_rules.py`) |
-| `publish` | writes `run.json` (`execution.run/v1`, primary), `records.json` (`evidence.records/v1`) and `results.md` |
+Inputs: the `DatasetSnapshot`, the `AnalysisPlan`, the `Lock` and the dataset files the Platform
+holds (`platform.dataset/v1`, matched to the snapshot's sources by sha256). A primary source
+without its file is a lock problem; a validation source without its file leaves the external
+validation not computed, with the reason recorded.
 
-Judge rules are pure code over the runner's numbers. A row is `not_tested` when the runner
-returned nothing (`no_result`), did not compute it (`not_computed`), its negative control failed
-(`negative_control_failed`: more than `negative_control_max_share` of the permuted runs were
-significant) or its hypothesis is missing (`no_hypothesis`). Holm adjusts the p-values of the
-computed primary rows; other roles keep their plain p-value. A `≈ 0` prediction is `supported`
-when the 90% interval lies inside the margin. A `> 0` or `< 0` prediction is `supported` when the
-adjusted p-value is below alpha, the interval excludes zero on the predicted side and the effect
-reaches the SESOI; `trivial` when the interval lies inside the SESOI; `not_supported` in the
-falsify zone or on a significant opposite effect. Any other prediction is judged as non-zero.
-Otherwise the verdict is `insufficient`. Flags: `not_robust`, `bad_diagnostic`, `no_sesoi`,
-`fallback_used`. Every verdict carries a fixed reason code.
+**Prelude (code, before the Engineer acts).**
 
-`records.json` holds one record per judged row, a `not_tested` row too: the runner's numbers, the
-verdict, the seal and hashes it rests on (`computed_by` is `registry`, or `sealed_agent_code` with the
-`bundle_sha256` of the bundle that computed the row), a `claim_key` (`exposure|outcome|direction`), an
-`e_value` (see [Discovery loop](#discovery-loop)), and an evidence grade by the rule `grade/1`
-(`grade_rules.py`). A row starts at four points and loses one for an exploratory test, two for a
-causal claim without adjustment for its confounders, one when not robust, one for a bad
-diagnostic and one for a proxy outcome; each loss adds a reason, and a missing SESOI adds a reason
-without a loss. Four points are A, three B, two C, fewer D; a `not_tested` row has no result to
-rest on and is D. The file also lists every job attempt with its status and error, and the next
-step code suggests (`next_step.py`), first match wins: every attempt failed for a technical reason
-→ `rerun`; a primary row is `not_tested` → `refine` (send back to `experiment_design`); a primary
-row is `not_supported` → `pivot` (send back to `hypothesis`); a primary `insufficient` row whose CI
-is wider than twice its SESOI → `underpowered` (accept); otherwise `proceed` (accept). The PI may
-depart from it only with a reason, and a loop-back must cite a `record_id`.
+1. Lock check (`data/lockcheck.py`): the plan's content hash is the lock's spec hash and pin, the
+   snapshot is the one the plan pins, the program and golden-output hashes recompute, the file's
+   sha256 is the snapshot's, and the split rebuilt from the file has the lock's digest.
+2. Rehearsal (`data/rehearsal.py`): each hypothesis's logged release is asked again with its
+   logged arguments, its answer digest must be the logged one, and the twin rebuilt from it must
+   give the plan's golden output. The card rebuilt here is the card every analysis of that
+   hypothesis uses; a column it lacks (a negative-control outcome, a modifier) gets its description
+   from one more release over that column alone (`extend_card`). A released card lists a whole-
+   number rating only from its 1st to its 99th percentile; on the table every whole number of
+   such a column is still a score (`frame.py`), so no answer at either end is dropped.
+3. Dry runs (`data/dryrun.py`): the rows each program keeps at each step, missing cells, the
+   registry diagnostics and the drift from the planned n, without any estimate.
+4. The envelope: code computes every confirmatory program (the main program of each hypothesis)
+   and every robustness program (forks, the negative control derived by a fixed rule) on the
+   confirmation part, with a permutation p-value, and posts each result to the Platform
+   (`CALLBACK_ENVELOPE`, `EnvelopeEntry`). The workspace keeps only the receipt and the result's
+   sha256. Nothing is posted when the lock check or the rehearsal fails.
+
+**The Engineer's tools.** `request_unseal` (action `execution.unseal`) opens the results once the
+items `lock`, `rehearsal`, `confirmatory` and `robustness` are green: the Platform refuses an
+unseal for an unknown lock (`LOCK_UNKNOWN`), with a main program missing (`ENTRIES_MISSING`) or
+not later than the last confirmatory post (`UNSEAL_TOO_EARLY`), and closes the envelope
+(`ENVELOPE_CLOSED`). A released result whose hash is not its receipt's is not used. Code then
+judges, runs the external validation and reruns every program to compare hashes (the replicator).
+`rerun_program` computes again a program whose computation failed before the unseal; a posted
+result is final, and a program that fails again is posted without an estimate, so its hypothesis
+takes its `not_computed` row and the other hypotheses can still be opened. A plan whose main
+programs use no family the subgroup scan accepts has nothing to explore: the `exploration` item
+is not applicable. After the unseal, `explore` runs a subgroup scan (`data/subgroups.py`) on the
+exploration part, or the confirmation part when the split has none: per modifier level, the
+exposure-by-level interaction of a linear model with HC3 z, against a noise bar (the 95th
+percentile of the largest |z| over `explore_permutations` outcome permutations). An `explore`
+call without modifiers scans every categorical covariate of the main program. Exploration stops
+after `explore_max_procedures` procedures, or after `explore_noise_streak` procedures in a row
+under their bar once every hypothesis the scan accepts has a procedure. `propose_candidate`
+turns a scan above its bar into a candidate card; every such scan is proposed while the run has
+room for candidates, because the adjustment is fixed in advance, and `set_aside` records why
+not, in the tried ledger, only once it is full; `confirm_candidates` tests the candidates on the reserve part, Bonferroni over
+`explore_max_candidates` whatever the round, so confirming one candidate at a time gains nothing
+(tier `reserve`), then on the validation source (`replicated`); without a reserve part
+the tier is `unsealed_untouched` or `unsealed_touched` by whether a release of the plan or the run
+related the modifier to the exposure or the outcome. `post_hoc` computes a labelled variant of a
+main program that is never judged; `deviate` (pinned) records a deviation.
+
+**Judging (code, `report/`).** The plan's family structure decides the gate: the primary
+hypothesis is tested at alpha; the secondaries are Holm-adjusted only when the primary is
+`supported`, and judged as not significant ("gate closed") otherwise. The verdict, its wording and
+its next step are the first row of the hypothesis's locked interpretation table whose conditions
+all hold (`p_below_adjusted_alpha`, `sign`, `interval_within_sesoi`,
+`equivalence_interval_within_sesoi`, `interval_outside_sesoi`), else its `otherwise` row; a
+program with no estimate takes its `not_computed` row. Flags (`not_robust`, `bad_diagnostic`,
+`negative_control_associated`, `permutation_disagrees`, `fallback_used`) never change a verdict;
+a fork is judged behind the same gate and at the same Holm factor as its main program, so
+`not_robust` sees only the analysis choice the fork varies; `permutation_disagrees` is not raised
+when `1 / (permutation_k + 1)` is not below alpha. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
+the estimate already allows for (unequal variance under HC3 standard errors) is reported and costs
+nothing (`grade/2`: four points, minus one for
+observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). A causal claim with a
+linear coefficient gets a `confounding_evalue`.
+
+**Contract items**: `lock`, `rehearsal`, `dry_run`, `confirmatory`, `robustness`, `unseal`,
+`verdicts`, `replication`, `exploration`, `packaging`, `replicator`. An item the Engineer cannot
+repair (a failed lock check or rehearsal) ends the run on its best output with the gap recorded.
+
+**Outputs**: `evidence_bundle.json` (`execution.bundle/v1`, primary: results, verdicts, grades,
+diagnostics, robustness, deviations, the tried ledger, candidates, figure data per plan slot, the
+replication package, the replicator report, the envelope log and the next step), `records.json`
+(`evidence.records/v1`, rule `verdict/3` and `grade/2`, one record per main program, fork,
+replication and candidate; the bundle verdict maps onto the record verdict: `contradicted` and
+`equivalent` are `not_supported`, `inconclusive` is `insufficient`, `not_computed` is
+`not_tested`) and `results.md`. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
+`drift_tolerance` and the `explore_*` limits.
 
 ## The runner (`services/runner`)
 
-The runner computes estimates next to the data. It is a worker with no port: it only calls the
-Platform, with its own service key (`RUNNER_SERVICE_KEY`; the Platform setting is
-`runner_service_key`; without one the runner routes refuse all calls) or, on a researcher's machine,
-a project token (see [Local runner](#local-runner)). It reads `RUNNER_PLATFORM_URL`,
-`RUNNER_SERVICE_KEY` and `RUNNER_WORKDIR` (or `RUNNER_TOKEN` and `RUNNER_HOME`); every limit of a
-job comes in the job itself.
+The runner computes next to a file that stays on the researcher's machine. It is a worker with no
+port: it only calls the Platform, with a project token (see [Local runner](#local-runner)). It
+reads `RUNNER_PLATFORM_URL`, `RUNNER_TOKEN` and `RUNNER_HOME`; every limit of a job comes in the
+job itself. Data the Platform holds is computed inside the engines: the dataset and experiment
+design stages answer their table calls themselves.
 
 **Job protocol** (models in `logos_contract.jobs`, routes in `logos_contract/paths.py`):
 
-1. The execution engine posts a `JobRequest` to
+1. An engine posts a `JobRequest` to
    `/internal/engines/{engine_key}/runs/{stage_run_id}/jobs` (`CALLBACK_JOBS`) and polls
    `CALLBACK_JOB`, which answers a `JobState`. The Platform refuses a closed stage
    (`STAGE_CLOSED`), a dataset version that is not the run's (`JOB_DATASET_MISMATCH`) and a seal
@@ -490,9 +537,8 @@ job comes in the job itself.
 2. The runner long-polls `RUNNER_CLAIM`; `204` means no job. A claimed job that is not finished in
    its `max_seconds` plus `job_claim_margin_seconds` goes back to the queue; after `job_max_claims`
    claims it finishes as `failed_technical`. A result is taken only for a claimed job.
-3. The runner downloads the dataset version from `RUNNER_DATASET` (only while the job is
-   `running`), computes, and posts a `JobResult` to `RUNNER_RESULT`. The file is deleted when the
-   job ends. A failure in a phase posts `failed_technical` with the error
+3. The runner opens the registered file where it is, computes, and posts a `JobResult` to
+   `RUNNER_RESULT`. A failure in a phase posts `failed_technical` with the error
    `<ExceptionType> in <phase>`.
 
 **Registry** (`logos_analysis/registry`, in `packages/analysis`): 14 analysis families in three modules: means (mean
@@ -535,8 +581,7 @@ A runner can also run on the researcher's machine, next to a file that never lea
 - **Tokens.** A project member with the Project Manager or Researcher role registers a runner in a
   project (`/projects/{project_id}/runners`; table `runners`). The token is shown once; the
   Platform stores only its SHA-256 digest. The runner sends it as `Authorization: Bearer`. A
-  revoked runner is refused. A runner sets `RUNNER_SERVICE_KEY` (the cloud worker) or `RUNNER_TOKEN`
-  (a local runner), never both.
+  revoked runner is refused.
 - **CLI.** `RUNNER_TOKEN` and `RUNNER_HOME` (the folder of the runner's dataset list) put the runner
   in local mode. `logos-runner add PATH --name NAME [--dataset-id ID] [--disclosure standard|strict]`
   registers a file (a new dataset, or a new version of one) and prints the dataset version id.
@@ -548,9 +593,8 @@ A runner can also run on the researcher's machine, next to a file that never lea
   only column names, level labels that at least `min_cell` rows hold, digests, the operations'
   own words and the request's strings). Table answers never show the earliest or latest
   year; at `strict` their counts are rounded to 10 and their shares to two decimals.
-- **Claim routing.** A local runner claims only the jobs of its own dataset versions; the cloud
-  worker claims only those of Platform-stored files. A result is taken only from the runner the job
-  belongs to; any other caller gets 404.
+- **Claim routing.** A local runner claims only the jobs of its own dataset versions. A result is
+  taken only from the runner the job belongs to; any other caller gets 404.
 - **Disclosure** (`logos_runner/disclosure.py`; set per dataset version at `add`, sent in the job as
   `JobRequest.disclosure`) is applied to a result of a local file after the firewall. `standard`
   shows the 1st and 99th percentile in place of the minimum and the maximum and adds the flag
@@ -561,11 +605,11 @@ A runner can also run on the researcher's machine, next to a file that never lea
   The engine (`logos_engine/jobs.py`) then pauses the run with `PauseReason.runner_offline`; the
   saved job id survives. The Platform's sweep (`detect_lost_engine_runs`) resumes the stage once the
   runner calls again.
-- **URL.** `RUNNER_PLATFORM_URL` must end in the API prefix, `/api/v1`; both Compose files set it.
+- **URL.** `RUNNER_PLATFORM_URL` must end in the API prefix, `/api/v1`.
 
 ### Coding agent: sandbox and seal
 
-An agent row runs in `logos_runner/agent.py` through a `Sandbox` (`sandbox.py`). `DockerSandbox`
+An agent row runs in `logos_runner/agent.py` through a `Sandbox` (`logos_analysis/sandbox.py`). `DockerSandbox`
 starts one container per call: no network, a read-only root, a non-root user, all capabilities
 dropped, limits on processes, memory (`RUNNER_SANDBOX_MEMORY`) and cpus (`RUNNER_SANDBOX_CPUS`),
 a wall-clock limit, and optionally the gVisor runtime (`RUNNER_SANDBOX_RUNTIME`). The image is
@@ -593,8 +637,8 @@ does not match its digest.
   key or an e-value change nothing.
 
 **Recovery bench** (`stages/execution/tests/bench`). A test, not a service: it runs the registry
-and `judge_all` on simulated analyses of three primary rows (one target and two true nulls), per
-family and scenario (`null`, `positive`, `reverse`; `confounded` and `confounded_unadjusted` for
+and the judge (`report/judge.py`) on simulated analyses of three hypotheses (the target as the
+primary, two true nulls as Holm-adjusted secondaries behind its gate), per family and scenario (`null`, `positive`, `reverse`; `confounded` and `confounded_unadjusted` for
 linear regression; `equivalence` and `survey` for mean difference), and gates the error rates with
 one-sided binomial tests. Seeds are `zlib.crc32("<family>:<scenario>:<i>")`. It is marked `bench`,
 left out of every test tier, and run with `task bench:recovery` (see `docs/testing.md`).
@@ -777,8 +821,7 @@ change to a published schema is a new version.
 - **Infrastructure** comes from the environment: each engine reads only `<PREFIX>SERVICE_KEY`,
   `<PREFIX>RUNS_ROOT` and `<PREFIX>PORT`; oversight reads `OVERSIGHT_SERVICE_KEY`,
   `OVERSIGHT_STORE_DIR`, `OVERSIGHT_HOST`, `OVERSIGHT_PORT`; the runner reads
-  `RUNNER_PLATFORM_URL` (ending in `/api/v1`) and either `RUNNER_SERVICE_KEY` with `RUNNER_WORKDIR`
-  or `RUNNER_TOKEN` with `RUNNER_HOME`, plus the `RUNNER_SANDBOX_*` variables. The Platform's settings are
+  `RUNNER_PLATFORM_URL` (ending in `/api/v1`), `RUNNER_TOKEN` and `RUNNER_HOME`, plus the `RUNNER_SANDBOX_*` variables. The Platform's settings are
   `management.core.config.Settings`, documented line by line in
   `services/management/.env.example` (production: `deploy/.env.example`).
 - **Behaviour** is not environment: run budgets, revision limits, engine

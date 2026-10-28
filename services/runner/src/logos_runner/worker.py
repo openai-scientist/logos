@@ -1,6 +1,6 @@
 """The worker loop: claim a job from the Platform, read the data, compute, check, post.
 
-One job at a time. The data file lives in the work folder only while its job runs."""
+One job at a time. The data file stays where the researcher keeps it."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import UUID
 
 import httpx
+from logos_analysis.sandbox import Sandbox
 from logos_contract import JobRequest, JobResult
 from logos_contract import paths as wire
 from pydantic import ValidationError
@@ -22,7 +23,6 @@ from logos_runner.execute import agent_trial, dry_run, execute
 from logos_runner.explore import explore
 from logos_runner.firewall import TableNames, check
 from logos_runner.profile import Tails, count, profile
-from logos_runner.sandbox import Sandbox
 from logos_runner.settings import Settings
 from logos_runner.table import table
 
@@ -35,14 +35,9 @@ CLAIM_READ_TIMEOUT = 150.0
 
 
 def make_client(settings: Settings) -> httpx.Client:
-    headers = (
-        {"Authorization": f"Bearer {settings.token}"}
-        if settings.local
-        else {wire.SERVICE_KEY_HEADER: settings.service_key}
-    )
     return httpx.Client(
         base_url=settings.platform_url,
-        headers=headers,
+        headers={"Authorization": f"Bearer {settings.token}"},
         timeout=httpx.Timeout(30.0, read=CLAIM_READ_TIMEOUT),
     )
 
@@ -56,19 +51,17 @@ def _phase_error(error: Exception, phase: str) -> JobResult:
 
 
 class Worker:
-    """A cloud worker downloads each file into ``workdir``. A local runner, given the list of its
-    ``datasets``, opens each file where it is and applies the dataset's disclosure level. An
-    analysis an agent wrote runs in ``sandbox``; without one it is not computed."""
+    """A local runner, given the list of its ``datasets``, opens each file where it is and applies
+    the dataset's disclosure level. An analysis an agent wrote runs in ``sandbox``; without one it
+    is not computed."""
 
     def __init__(
         self,
         client: httpx.Client,
-        workdir: Path | None = None,
-        datasets: DatasetList | None = None,
+        datasets: DatasetList,
         sandbox: Sandbox | None = None,
     ) -> None:
         self.client = client
-        self.workdir = workdir
         self.datasets = datasets
         self.sandbox = sandbox
 
@@ -85,13 +78,10 @@ class Worker:
         except ValidationError as error:
             self._post(job_id, _phase_error(error, "claim"))
             return True
-        self._post(job_id, self._compute(job_id, request))
+        self._post(job_id, self._compute(request))
         return True
 
     def run_forever(self, stop: Callable[[], bool] = lambda: False) -> None:
-        if self.workdir is not None:
-            self.workdir.mkdir(parents=True, exist_ok=True)
-            self._clear_workdir()
         while not stop():
             try:
                 self.run_once()
@@ -99,39 +89,14 @@ class Worker:
                 log.warning("Platform call failed: %s", type(error).__name__)
                 time.sleep(RETRY_SECONDS)
 
-    def _clear_workdir(self) -> None:
-        """Remove the data files a crashed run left; the folder and anything inside a
-        sub-folder stay."""
-        for leftover in self.workdir.iterdir():
-            if leftover.is_file():
-                leftover.unlink(missing_ok=True)
-
-    def _compute(self, job_id: str, request: JobRequest) -> JobResult:
+    def _compute(self, request: JobRequest) -> JobResult:
         if request.kind == "dry_run":
             return self._on_synthetic(request, lambda: dry_run(request))
         if request.kind == "agent_trial":
             return self._on_synthetic(request, lambda: agent_trial(request, self.sandbox))
         if request.kind not in ("execute", "profile", "count", "explore", "table"):
             return _failure("UnsupportedKind in claim")
-        if self.datasets is not None:
-            return self._compute_local(request)
-        self.workdir.mkdir(parents=True, exist_ok=True)
-        if request.kind == "profile":
-            filename = request.profile.filename
-        elif request.kind == "table":
-            filename = request.table.filename
-        else:
-            filename = request.card.source.filename
-        path = self.workdir / f"{job_id}-{Path(filename).name}"
-        try:
-            self._download(job_id, path)
-        except Exception as error:  # the job ends with a technical failure, the loop goes on
-            path.unlink(missing_ok=True)
-            return _phase_error(error, "download")
-        try:
-            return self._on_file(request, path)
-        finally:
-            path.unlink(missing_ok=True)
+        return self._compute_local(request)
 
     def _compute_local(self, request: JobRequest) -> JobResult:
         """Open the registered file where it is; it is never copied or deleted."""
@@ -144,7 +109,7 @@ class Worker:
         return self._on_file(request, path)
 
     def _on_file(self, request: JobRequest, path: Path) -> JobResult:
-        """Compute, check and, for a local dataset, apply its disclosure level."""
+        """Compute, check and apply the dataset's disclosure level."""
         phase = "execute"
         tails: Tails = {}
         names: TableNames | None = None
@@ -161,10 +126,8 @@ class Worker:
                 result = execute(request, path, self.sandbox)
             phase = "firewall"
             result = check(result, request, names)
-            if self.datasets is not None:
-                phase = "disclosure"
-                result = disclose(result, request, tails)
-            return result
+            phase = "disclosure"
+            return disclose(result, request, tails)
         except Exception as error:  # the job ends with a technical failure, the loop goes on
             return _phase_error(error, phase)
 
@@ -177,13 +140,6 @@ class Worker:
             return check(result, request)
         except Exception as error:  # the job ends with a technical failure, the loop goes on
             return _phase_error(error, phase)
-
-    def _download(self, job_id: str, path: Path) -> None:
-        with self.client.stream("GET", wire.RUNNER_DATASET.format(job_id=job_id)) as response:
-            response.raise_for_status()
-            with path.open("wb") as handle:
-                for chunk in response.iter_bytes():
-                    handle.write(chunk)
 
     def _post(self, job_id: str, result: JobResult) -> None:
         response = self.client.post(

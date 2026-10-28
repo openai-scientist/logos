@@ -11,7 +11,7 @@ from scipy.stats import binomtest
 
 #: A binomial gate passes while the one-sided p-value of its limit stays at or above this floor.
 P_FLOOR = 0.01
-#: The least share of `equivalence` rows that must be `supported`.
+#: The least share of `equivalence` rows whose verdict is `supported`.
 EQUIVALENCE_MIN_RATE = 0.90
 #: The coverage the survey interval claims.
 COVERAGE = 0.95
@@ -46,22 +46,26 @@ def _binomial(
     )
 
 
-def false_supported(successes: int, trials: int, alpha: float = 0.05) -> GateResult:
-    """A target row with no effect is `supported`: its rate may not clearly exceed alpha / 3 (the
-    Holm bound of three primary rows)."""
+def false_supported(successes: int, trials: int, limit: float) -> GateResult:
+    """Null: the target (the primary hypothesis) has no effect and its verdict is `supported`.
+    The judge tests the primary at its own alpha, with no Holm share. A family with a signed
+    effect predicts a direction, so only the half of the null that runs that way can be
+    `supported`: its ``limit`` is alpha / 2. For the other families it is alpha. The rate may not
+    clearly exceed ``limit``."""
     return _binomial(
         "false_supported",
-        f"binomial(greater) against alpha/3 = {alpha / 3:.4f}: p >= {P_FLOOR}",
+        f"binomial(greater) against {limit}: p >= {P_FLOOR}",
         successes,
         trials,
-        alpha / 3,
+        limit,
         "greater",
     )
 
 
 def familywise(successes: int, trials: int, alpha: float = 0.05) -> GateResult:
-    """Any of the two true null rows of a run is `supported`: the rate may not clearly exceed
-    alpha."""
+    """Positive: the target has an effect and at least one of the two true null secondaries has the
+    verdict `supported`. The judge adjusts the secondaries by Holm only when the target is
+    supported, so the count is over all seeds and the rate may not clearly exceed alpha."""
     return _binomial(
         "fwer",
         f"binomial(greater) against alpha = {alpha}: p >= {P_FLOOR}",
@@ -73,7 +77,8 @@ def familywise(successes: int, trials: int, alpha: float = 0.05) -> GateResult:
 
 
 def wrong_direction(successes: int, trials: int) -> GateResult:
-    """A target row whose effect runs against the prediction is never `supported`."""
+    """Reverse: the target's effect runs against its predicted direction and its verdict is
+    `supported`. That never happens."""
     _check(successes, trials)
     return GateResult(
         "wrong_direction", "no row supported", successes, trials, successes / trials, None,
@@ -82,7 +87,8 @@ def wrong_direction(successes: int, trials: int) -> GateResult:
 
 
 def confounder_adjusted(successes: int, trials: int, alpha: float = 0.05) -> GateResult:
-    """With the confounder in the spec, a target with no effect is `supported` at most at alpha."""
+    """Confounded: the exposure has no effect, the spec adjusts for the confounder, and the target
+    verdict is `supported`; the rate may not clearly exceed alpha."""
     return _binomial(
         "confounder_adjusted",
         f"binomial(greater) against alpha = {alpha}: p >= {P_FLOOR}",
@@ -94,7 +100,10 @@ def confounder_adjusted(successes: int, trials: int, alpha: float = 0.05) -> Gat
 
 
 def equivalence(successes: int, trials: int) -> GateResult:
-    """A true zero inside the margin is `supported` in at least 90% of runs."""
+    """Equivalence: the target predicts "≈ 0" (the table of experiment design), the true effect is
+    zero and the margin is 0.2. For such a hypothesis the table names the equivalence verdict
+    `supported` (the 95% interval lies inside the margin) and gives `equivalent` no meaning, so
+    the count is of `supported`. At least 90% of runs must have it."""
     _check(successes, trials)
     rate = successes / trials
     return GateResult(
@@ -104,8 +113,8 @@ def equivalence(successes: int, trials: int) -> GateResult:
 
 
 def survey_coverage(successes: int, trials: int) -> GateResult:
-    """The 95% interval of the design-based estimate covers the population value; its coverage
-    may not clearly fall below 95%."""
+    """Survey: the 95% interval of the design-based estimate covers the population value; its
+    coverage may not clearly fall below 95%. The judge is not involved."""
     return _binomial(
         "survey_coverage",
         f"binomial(less) against {COVERAGE}: p >= {P_FLOOR}",

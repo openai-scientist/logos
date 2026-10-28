@@ -37,7 +37,8 @@ class Choice(BaseModel):
         default_factory=list,
         description="Rows kept: each filter gives levels or a numeric min and max. Every plan "
         "requirement of the snapshot on a program variable that is no outcome is a filter; a "
-        "requirement on an outcome never is.",
+        "requirement on an outcome never is. Every population requirement of the question map "
+        "is a filter on its column.",
     )
     transforms: list[Transform] = Field(default_factory=list)
     fallbacks: list[Fallback] = Field(

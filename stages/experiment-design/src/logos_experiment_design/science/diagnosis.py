@@ -10,19 +10,15 @@ output on one seeded twin as a golden digest. Every number comes from code."""
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import json
 import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from importlib.metadata import version
 
 import numpy as np
 import pandas as pd
-from logos_analysis.frame import build_analysis
-from logos_analysis.registry import Analysis, NotComputedError, estimate
-from logos_analysis.registry import diagnose as run_diagnostics
+from logos_analysis.program import estimate_program, golden, prepare, program_sha256
+from logos_analysis.registry import Analysis
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.jobs import Estimate
 from scipy import stats
@@ -34,7 +30,6 @@ from logos_experiment_design.science.registry import calculate
 GAMMA_MAX = 10.0
 #: The share of the SESOI within which a population effect counts as equal to it.
 THETA_TOLERANCE = 0.01
-_SIGNIFICANT_DIGITS = 10
 #: The direction of a hypothesis that predicts no effect that matters: the diagnosis measures how
 #: often the interval falls inside the SESOI band.
 EQUIVALENCE = "≈ 0"
@@ -64,68 +59,6 @@ class DiagnosisSettings:
 def _seed(settings: DiagnosisSettings, stream: int, index: int = 0) -> int:
     sequence = np.random.SeedSequence([settings.golden_seed, stream, index])
     return int(sequence.generate_state(1)[0])
-
-
-# -- running the program ------------------------------------------------------------------------
-
-
-def program_sha256(program: IndexedExperiment) -> str:
-    """The digest of the program (canonical JSON) and of the installed analysis library, so a
-    change of either changes the digest."""
-    body = {"program": program.model_dump(mode="json"), "logos_analysis": version("logos-analysis")}
-    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def _try_estimate(analysis: Analysis, name: AnalysisFamily | None) -> Estimate | NotComputedError:
-    try:
-        return estimate(analysis, name)
-    except NotComputedError as error:
-        return error
-    except Exception:  # a library failure on this data is a row that cannot be computed
-        return NotComputedError("error")
-
-
-def _try_diagnostics(analysis: Analysis, name: AnalysisFamily | None):
-    try:
-        return run_diagnostics(analysis, name)
-    except Exception:  # a diagnostic that cannot run is not a finding
-        return []
-
-
-def _estimate(analysis: Analysis) -> Estimate | str:
-    """The estimate of the program's family; when a declared fallback's condition holds (the
-    estimate failed for that reason, or the diagnostic is bad) the estimate of the fallback's
-    family. The reason text when nothing computes."""
-    row = analysis.row
-    result = _try_estimate(analysis, row.family)
-    diagnostics = _try_diagnostics(analysis, row.family) if row.fallbacks else []
-    for fallback in row.fallbacks:
-        failed = isinstance(result, NotComputedError) and result.reason == fallback.when
-        bad = any(d.check == fallback.when and d.bad for d in diagnostics)
-        if failed or bad:
-            result = _try_estimate(analysis, fallback.use)
-            break
-    return result.reason if isinstance(result, NotComputedError) else result
-
-
-def _prepare(
-    program: IndexedExperiment, card: DataCard, frame: pd.DataFrame, seed: int
-) -> Analysis | str:
-    try:
-        return build_analysis(frame, card, program, np.ones(len(frame), dtype=bool), seed)
-    except NotComputedError as error:
-        return error.reason
-    except Exception:  # a library failure on this data is a program that cannot be computed
-        return "error"
-
-
-def compile_program(
-    program: IndexedExperiment, card: DataCard, frame: pd.DataFrame, seed: int
-) -> Estimate | str:
-    """The estimate of the program on ``frame`` (all rows), or the reason it cannot be computed."""
-    analysis = _prepare(program, card, frame, seed)
-    return analysis if isinstance(analysis, str) else _estimate(analysis)
 
 
 # -- planting -----------------------------------------------------------------------------------
@@ -194,27 +127,6 @@ def plant(analysis: Analysis, gamma: float, seed: int) -> Analysis:
     frame = analysis.frame.copy()
     frame[name] = pd.Series(values[order][picked], index=frame.index, dtype=frame[name].dtype)
     return dataclasses.replace(analysis, frame=frame)
-
-
-# -- golden output ------------------------------------------------------------------------------
-
-
-def _significant(value: object) -> object:
-    if isinstance(value, float):
-        return float(f"{value:.{_SIGNIFICANT_DIGITS}g}")
-    return value
-
-
-def golden(program: IndexedExperiment, card: DataCard, frame: pd.DataFrame, seed: int) -> dict:
-    """The program's estimate on ``frame`` with every number rounded to 10 significant digits,
-    and the sha256 of its canonical JSON. A program that does not compute gives its reason."""
-    result = compile_program(program, card, frame, seed)
-    if isinstance(result, str):
-        body: dict = {"not_computed": result}
-    else:
-        body = {k: _significant(v) for k, v in result.model_dump(mode="json").items()}
-    text = json.dumps(body, sort_keys=True, separators=(",", ":"))
-    return {"sha256": hashlib.sha256(text.encode()).hexdigest(), "estimate": body}
 
 
 # -- closed form --------------------------------------------------------------------------------
@@ -303,7 +215,7 @@ def _find_gamma(
     def theta(gamma: float) -> tuple[float, str] | None:
         nonlocal evaluations, failure
         evaluations += 1
-        result = _estimate(plant(big, sign * gamma, plant_seed))
+        result = estimate_program(plant(big, sign * gamma, plant_seed))
         if isinstance(result, str):
             failure = result
             return None
@@ -383,10 +295,10 @@ def diagnose(
     # One fit on a twin of ``n`` rows times the program; every later phase budgets with it. The
     # twin is also the one the permutations use.
     null_seed = _seed(settings, _NULL_TWIN)
-    twin = _prepare(program, card, draw(n, null_seed), null_seed)
+    twin = prepare(program, card, draw(n, null_seed), null_seed)
     fit_seconds = 0.0
     if not isinstance(twin, str):
-        _estimate(twin)
+        estimate_program(twin)
         fit_seconds = time.monotonic() - started
     # the golden output and the closed form still run after the last phase
     deadline = started + settings.seconds - 2 * fit_seconds
@@ -395,10 +307,10 @@ def diagnose(
     unit = fit_seconds * (2 if equivalence else 1)
 
     big_n = big_size(n, settings, fit_seconds)
-    big = _prepare(program, card, draw(big_n, _seed(settings, _BIG)), _seed(settings, _BIG))
+    big = prepare(program, card, draw(big_n, _seed(settings, _BIG)), _seed(settings, _BIG))
     if isinstance(big, str):
         raise DiagnosisError(f"the program does not compute on the twin: {big}")
-    baseline = _estimate(big)
+    baseline = estimate_program(big)
     if isinstance(baseline, str):
         raise DiagnosisError(f"the program does not compute on the twin: {baseline}")
     interval = baseline.ci_low != baseline.ci_high
@@ -425,13 +337,13 @@ def diagnose(
             break
         replicates += 1
         seed = _seed(settings, _REPLICATE, i)
-        analysis = _prepare(program, card, draw(n, seed), seed)
+        analysis = prepare(program, card, draw(n, seed), seed)
         if isinstance(analysis, str):
             continue
         if equivalence:  # the twin holds no effect: its interval is that of a null replicate
-            null = _estimate(analysis)
+            null = estimate_program(analysis)
             detected += int(not isinstance(null, str) and _inside(null, sesoi))
-        result = _estimate(plant(analysis, gamma, _seed(settings, _PLANT, i + 1)))
+        result = estimate_program(plant(analysis, gamma, _seed(settings, _PLANT, i + 1)))
         if isinstance(result, str):
             continue
         estimates.append(result)
@@ -463,7 +375,7 @@ def diagnose(
                 permuted = twin.frame.copy()
                 for column in twin.row.exposure:
                     permuted[column] = twin.frame[column].to_numpy()[order]
-                result = _estimate(dataclasses.replace(twin, frame=permuted))
+                result = estimate_program(dataclasses.replace(twin, frame=permuted))
                 if isinstance(result, str):
                     continue
                 permutations += 1
@@ -472,7 +384,7 @@ def diagnose(
 
     golden_seed = settings.golden_seed
     golden_frame = draw(n, golden_seed)
-    reference = _prepare(program, card, golden_frame, golden_seed)
+    reference = prepare(program, card, golden_frame, golden_seed)
     closed = (
         None
         if equivalence or isinstance(reference, str)

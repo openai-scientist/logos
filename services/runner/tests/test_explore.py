@@ -1,16 +1,12 @@
-import httpx
-import pytest
 from logos_contract import JobRequest
-from logos_contract import paths as wire
 from logos_contract.jobs import ExploreAsk
 from logos_tables.split import exploration_mask
 
 from logos_runner.disclosure import disclose
-from logos_runner.explore import candidate_pairs, explore, holm
+from logos_runner.explore import candidate_pairs, explore
 from logos_runner.firewall import check
-from logos_runner.worker import Worker
 from tests.helpers import SEED, make_card, survey, write_csv
-from tests.test_worker import KEY, FakePlatform
+from tests.test_local import LocalPlatform, local_worker
 
 
 def explore_request(card, sha256, **ask) -> JobRequest:
@@ -43,11 +39,6 @@ def test_the_screen_is_capped_deterministically_by_variable_position(dataset):
     second = explore(explore_request(card, sha256, max_pairs=2), path)
     assert first.patterns == second.patterns
     assert {p.pattern_id for p in first.patterns} == {"pat-age-group", "pat-y-group"}
-
-
-def test_holm_adjusts_step_down_and_keeps_the_order_monotone():
-    assert holm([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.06, 0.06])
-    assert holm([0.6, 0.5]) == [1.0, 1.0]
 
 
 def test_patterns_come_sorted_by_adjusted_p(dataset):
@@ -88,15 +79,10 @@ def test_strict_disclosure_rounds_the_counts_of_a_pattern(dataset):
     assert all(p.estimate.n_used % 10 == 0 for p in shown.patterns)
 
 
-def test_the_worker_routes_an_explore_job_on_a_downloaded_file(dataset, tmp_path):
+def test_the_local_worker_routes_an_explore_job_on_the_registered_file(dataset, tmp_path):
     path, sha256, card = dataset
-    platform = FakePlatform(explore_request(card, sha256), path)
-    client = httpx.Client(
-        base_url="http://platform",
-        headers={wire.SERVICE_KEY_HEADER: KEY},
-        transport=httpx.MockTransport(platform.handle),
-    )
-    assert Worker(client, tmp_path / "work").run_once() is True
+    platform = LocalPlatform(explore_request(card, sha256))
+    assert local_worker(platform, tmp_path, path, sha256, "standard").run_once()
     (posted,) = platform.results
     assert posted["status"] == "done" and posted["patterns"]
     assert posted["patterns"][0]["pattern_id"].startswith("pat-")

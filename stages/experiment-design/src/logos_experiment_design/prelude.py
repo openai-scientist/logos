@@ -165,6 +165,16 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         (body["cleaning_recipe"] or {}).get("plan_requirements") or [],
         Actor.code,
     )
+    put(
+        ws,
+        "population_requirements",
+        [
+            {"column": row["column"], "requirement": row["requirement"]}
+            for row in body["question_map"] or []
+            if row.get("kind") == "population"
+        ],
+        Actor.code,
+    )
 
 
 PRELUDE = [prelude_inputs]

@@ -15,18 +15,24 @@ from logos_contract import (
     BundleSeal,
     BundleSealed,
     DatasetImport,
+    EnvelopeEntry,
+    EnvelopeReceipt,
     EventBatch,
     EventEnvelope,
     JobRequest,
     JobState,
+    UnsealRequest,
+    UnsealResult,
 )
 from logos_contract.paths import (
     CALLBACK_ARTIFACTS,
     CALLBACK_BUNDLE_SEAL,
     CALLBACK_DATASET_IMPORT,
+    CALLBACK_ENVELOPE,
     CALLBACK_EVENTS,
     CALLBACK_JOB,
     CALLBACK_JOBS,
+    CALLBACK_UNSEAL,
     SERVICE_KEY_HEADER,
 )
 
@@ -47,6 +53,15 @@ class PlatformError(RuntimeError):
 
 class PlatformClosed(PlatformError):
     """The Platform closed this stage run: stop delivering and cancel local work."""
+
+
+class EnvelopeRefused(PlatformError):
+    """The Platform refused an envelope post or an unseal; ``code`` says why (LOCK_UNKNOWN,
+    ENVELOPE_CLOSED, ENTRIES_MISSING, UNSEAL_TOO_EARLY) and ``message`` tells what to do."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message, code=code)
+        self.message = message
 
 
 def media_type(name: str) -> str:
@@ -206,3 +221,35 @@ class PlatformClient:
             return JobState.model_validate(response.json())
         except ValueError as exc:
             raise PlatformError("Platform job state is malformed") from exc
+
+    def _refused(self, path: str, response: httpx.Response) -> PlatformError:
+        code = _code(response)
+        if response.status_code == 409 and code and code != STAGE_CLOSED:
+            try:
+                message = response.json().get("message")
+            except ValueError:
+                message = None
+            return EnvelopeRefused(code, message if isinstance(message, str) else code)
+        return self._reject(path, response)
+
+    async def post_envelope(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
+        """Put one program result into the Platform's envelope."""
+        body = entry.model_dump(mode="json", by_alias=True)
+        response = await self._send("POST", self.base + CALLBACK_ENVELOPE, json=body)
+        if response.status_code not in (200, 201):
+            raise self._refused(CALLBACK_ENVELOPE, response)
+        try:
+            return EnvelopeReceipt.model_validate(response.json())
+        except ValueError as exc:
+            raise PlatformError("Platform envelope answer is malformed") from exc
+
+    async def unseal(self, request: UnsealRequest) -> UnsealResult:
+        """Ask the Platform to release every result of the lock at once."""
+        body = request.model_dump(mode="json", by_alias=True)
+        response = await self._send("POST", self.base + CALLBACK_UNSEAL, json=body)
+        if response.status_code not in (200, 201):
+            raise self._refused(CALLBACK_UNSEAL, response)
+        try:
+            return UnsealResult.model_validate(response.json())
+        except ValueError as exc:
+            raise PlatformError("Platform unseal answer is malformed") from exc

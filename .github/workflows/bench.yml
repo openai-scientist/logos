@@ -4,12 +4,12 @@ on:
   pull_request:
     paths:
       - 'packages/analysis/src/logos_analysis/registry/**'
-      - 'stages/execution/src/logos_execution/judge_rules.py'
+      - 'stages/execution/src/logos_execution/report/judge.py'
       - 'stages/execution/tests/bench/**'
   push:
     paths:
       - 'packages/analysis/src/logos_analysis/registry/**'
-      - 'stages/execution/src/logos_execution/judge_rules.py'
+      - 'stages/execution/src/logos_execution/report/judge.py'
       - 'stages/execution/tests/bench/**'
 
 permissions:

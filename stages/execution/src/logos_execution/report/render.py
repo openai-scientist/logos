@@ -1,0 +1,469 @@
+"""The researcher-facing report of a run. It reads the bundle and the plan and computes nothing:
+every number it prints is a number of the bundle."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_analysis.registry.core import CI_LEVEL
+from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle
+
+from logos_execution.report.judge import REPORTED_ONLY, bad_diagnostics
+
+_SIGNIFICANT_DIGITS = 4
+_TIER_WORDS = {
+    ConfirmationTier.replicated.value: "replicated: confirmed on the reserve rows and again on "
+    "the validation source. This is the strongest tier.",
+    ConfirmationTier.reserve.value: "reserve: confirmed on rows held back from the start. This "
+    "is a strong tier.",
+    ConfirmationTier.unsealed_untouched.value: "unsealed, untouched: checked only on rows that "
+    "were already unsealed, with no earlier release about it. This tier is weaker than a "
+    "reserve or replicated candidate.",
+    ConfirmationTier.unsealed_touched.value: "unsealed, touched: checked only on rows that were "
+    "already unsealed, after earlier releases about its variables. This tier is weaker than a "
+    "reserve or replicated candidate.",
+}
+_NEXT_STEP_WORDS = {
+    "collect_more_data": "collect more data",
+    "explore_signal": "explore the signal",
+    "replicate": "replicate the result on new data",
+    "write_paper": "write the paper",
+    "revise_plan": "revise the plan",
+}
+#: The tiers a candidate reaches on rows held back from the exploration.
+_STRONG_TIERS = {ConfirmationTier.reserve, ConfirmationTier.replicated}
+#: Hex digits of a digest the replicator table shows; the bundle keeps the whole digest.
+_HASH_DIGITS = 12
+#: The level of every confidence interval of the registry, as the headers print it.
+_LEVEL = f"{CI_LEVEL:.0%}"
+_FLAG_WORDS = {
+    "not_robust": "a robustness fork reaches a different verdict",
+    "bad_diagnostic": "a model diagnostic is bad",
+    "negative_control_associated": "the negative control outcome is associated with the exposure",
+    "permutation_disagrees": "the permutation p value and the model p value disagree",
+    "fallback_used": "a declared fallback was used",
+}
+
+
+def fmt(value: Any) -> str:
+    """Fixed formatting of a value: floats with four significant digits."""
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        if abs(value) >= 10**_SIGNIFICANT_DIGITS:
+            return str(round(value))
+        return format(value, f".{_SIGNIFICANT_DIGITS}g")
+    if isinstance(value, list):
+        return ", ".join(fmt(item) for item in value) if value else "none"
+    return str(value)
+
+
+def _cell(value: Any) -> str:
+    return fmt(value).replace("|", "\\|").replace("\n", " ")
+
+
+def _table(header: list[str], rows: list[list[Any]]) -> list[str]:
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "| " + " | ".join("---" for _ in header) + " |",
+    ]
+    lines += ["| " + " | ".join(_cell(item) for item in row) + " |" for row in rows]
+    return lines
+
+
+def _pairs(entry: dict[str, Any]) -> str:
+    return "; ".join(f"{key}: {fmt(value)}" for key, value in entry.items())
+
+
+def _estimate_row(label: str, estimate: dict[str, Any] | None, p_adjusted: Any = None) -> list[Any]:
+    if estimate is None:
+        return [label, "no estimate", "", "", "", "", ""]
+    return [
+        label,
+        estimate["value"],
+        f"[{fmt(estimate['ci_low'])}, {fmt(estimate['ci_high'])}]",
+        f"[{fmt(estimate['ci90_low'])}, {fmt(estimate['ci90_high'])}]",
+        estimate["p_value"],
+        p_adjusted,
+        estimate["n_used"],
+    ]
+
+
+_ESTIMATE_HEADER = [
+    "Program",
+    "Estimate",
+    f"{_LEVEL} interval",
+    "Equivalence interval (1 - 2 alpha)",
+    "p",
+    "Adjusted p",
+    "n",
+]
+
+
+def _hypothesis_lines(
+    verdict: dict[str, Any],
+    result: dict[str, Any],
+    grade: dict[str, Any],
+    item: dict[str, Any],
+) -> list[str]:
+    hid = verdict["hypothesis_id"]
+    flags = verdict.get("flags") or []
+    lines = [
+        f"## {hid}",
+        "",
+        f"- Role: {fmt(item.get('role'))}; label: {fmt(item.get('label'))}; "
+        f"claim type: {fmt(item.get('claim_type'))}",
+        f"- Verdict: {verdict['verdict']}",
+        f"- Statement: {verdict['statement']}",
+        f"- Gate: {verdict['gate']}. {verdict['reason']}",
+        f"- Grade: {grade['grade']} (points: {fmt(grade['points'])})",
+        "",
+    ]
+    lines += _table(
+        _ESTIMATE_HEADER,
+        [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])],
+    )
+    if result.get("not_computed"):
+        lines += ["", f"Not computed: {result['not_computed']}"]
+    if result.get("fallback") is not None:
+        lines += ["", f"Fallback used: {result['fallback']}"]
+    lines += ["", "Flags:"]
+    for flag in flags:
+        words = _FLAG_WORDS.get(flag, flag)
+        if flag == "bad_diagnostic":
+            words += f" ({fmt(bad_diagnostics(result))})"
+        lines.append(f"- {flag}: {words}")
+    if not flags:
+        lines.append("- none")
+    allowed = [
+        d["check"]
+        for d in result.get("diagnostics") or []
+        if d.get("bad") and d.get("check") in REPORTED_ONLY
+    ]
+    if allowed:
+        lines.append(
+            f"- reported, no point lost: {fmt(allowed)} (the interval uses HC3 standard errors, "
+            "which allow for unequal variance)"
+        )
+    lines += ["", "Points lost:"]
+    lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]
+    if verdict.get("unresolved"):
+        lines += ["", f"Unresolved references in the statement: {fmt(verdict['unresolved'])}"]
+    return [*lines, ""]
+
+
+def _by_name(variables: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Missing-data rows by variable name, from a mapping or a list of named rows."""
+    if isinstance(variables, dict):
+        return sorted(variables.items())
+    return sorted((row["name"], row) for row in variables)
+
+
+def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
+    lines = ["## Robustness", ""]
+    entries = bundle.robustness
+    forks = [e for e in entries if e.get("kind") in ("fork", "validation")]
+    if forks:
+        lines += _table(
+            ["Program", "Kind", "Verdict", "Estimate", "p"],
+            [
+                [
+                    e["experiment_id"],
+                    e["kind"],
+                    e["verdict"],
+                    (e.get("estimate") or {}).get("value"),
+                    e.get("p"),
+                ]
+                for e in forks
+            ],
+        )
+    else:
+        lines.append("No robustness forks or replications ran.")
+    lines.append("")
+    for e in (e for e in entries if e.get("kind") == "negative_control"):
+        if e.get("estimate") is None:
+            lines.append(
+                f"- Negative control for {e['hypothesis_id']}: not computed "
+                f"({fmt(e.get('not_computed'))})."
+            )
+        else:
+            lines.append(
+                f"- Negative control for {e['hypothesis_id']}: p value {fmt(e['p'])}; "
+                f"{'associated with the exposure' if e['associated'] else 'not associated'}."
+            )
+    for e in (e for e in entries if e.get("kind") == "confounding_evalue"):
+        lines.append(
+            f"- Confounding E-value for {e['hypothesis_id']}: {fmt(e['point'])} for the estimate, "
+            f"{fmt(e['interval'])} for the interval limit nearest zero (the estimate is "
+            f"{fmt(e['d'])} standard deviations of the outcome). An unmeasured confounder would "
+            "need a risk ratio at least this large with both the exposure and the outcome, "
+            "beyond the measured covariates, to explain the estimate away."
+        )
+    missing = [
+        [e["experiment_id"], name, cell.get("kind"), cell.get("missing")]
+        for e in entries
+        if e.get("kind") == "missing_data"
+        for name, cell in _by_name(e["variables"])
+    ]
+    if missing:
+        lines += ["", "Missing cells among the rows each program kept after its filters:", ""]
+        lines += _table(["Program", "Variable", "Kind", "Missing"], missing)
+        lines.append("")
+    for e in (e for e in entries if e.get("kind") == "post_hoc"):
+        lines.append(f"- Post hoc (not part of the plan): {_pairs(e)}")
+    return [*lines, ""]
+
+
+def _best_cell(cell: dict[str, Any] | None) -> str:
+    if not cell:
+        return "none"
+    return (
+        f"{cell['modifier']} = {cell['level']} (n {fmt(cell['n'])}, interaction "
+        f"{fmt(cell['interaction'])}, z {fmt(cell['z'])})"
+    )
+
+
+def _candidate_cell(entry: dict[str, Any]) -> str:
+    if entry.get("set_aside"):
+        return f"set aside: {entry['set_aside']}"
+    if not entry.get("candidate"):
+        return "none"
+    outcome = entry.get("candidate_outcome") or "not confirmed yet"
+    return f"{entry['candidate']}: {outcome}"
+
+
+def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
+    lines = ["## Exploration", ""]
+    ledger = bundle.tried_ledger
+    if not ledger:
+        lines += ["Nothing was tried.", ""]
+    else:
+        lines += [
+            "Every procedure tried after the unseal, with its signal (the largest |z| of an "
+            "exposure-by-level interaction) and its noise bar (the 95th percentile of that "
+            "largest |z| when the outcome is permuted). Only a signal above its bar may become a "
+            "candidate.",
+            "",
+        ]
+        lines += _table(
+            [
+                "#",
+                "Hypothesis",
+                "Modifiers",
+                "Rows",
+                "Signal",
+                "Noise bar",
+                "Above",
+                "Best cell",
+                "Candidate",
+            ],
+            [
+                [
+                    e.get("index"),
+                    (e.get("arguments") or {}).get("hypothesis_id"),
+                    (e.get("arguments") or {}).get("modifiers"),
+                    e.get("rows_used"),
+                    e.get("signal"),
+                    e.get("noise_bar"),
+                    e.get("surprise"),
+                    _best_cell(e.get("best_cell")),
+                    _candidate_cell(e),
+                ]
+                for e in ledger
+            ],
+        )
+        lines.append("")
+    if any(str((e.get("best_cell") or {}).get("level", "")).startswith("<") for e in ledger):
+        lines += [
+            "A level written as <N levels below min_cell> is the group of the N levels that each "
+            "have fewer rows than the smallest count the run may show; they are analysed together.",
+            "",
+        ]
+    lines.append("Candidates:")
+    for candidate in bundle.candidates:
+        tier = candidate.confirmation_tier.value
+        card = candidate.details.get("card") or {}
+        test = (card.get("confirmation") or {}).get("test") or {}
+        where = (
+            f"{card['modifier']} = {card['level']}" if card.get("modifier") else candidate.claim_key
+        )
+        if card.get("direction"):
+            where += f", {card['direction']}"
+        lines.append(
+            f"- {card.get('id', candidate.claim_key)}: {where}. {card.get('statement', '')}"
+        )
+        if test.get("computed"):
+            lines.append(
+                f"  - Test on held-back rows: n {fmt(test.get('n'))}, interaction "
+                f"{fmt(test.get('estimate'))}, one-sided p {fmt(test.get('p_one_sided'))}, "
+                f"adjusted p {fmt(test.get('p_adjusted'))}."
+            )
+        replication = (card.get("confirmation") or {}).get("replication") or {}
+        if replication.get("reason"):
+            lines.append(f"  - Not replicated: {replication['reason']}.")
+        lines.append(f"  - Tier {_TIER_WORDS[tier]}")
+    confirmed = {(c.details.get("card") or {}).get("id") for c in bundle.candidates}
+    dropped = [e for e in ledger if e.get("candidate") and e["candidate"] not in confirmed]
+    for e in dropped:
+        lines.append(
+            f"- {e['candidate']} (proposed from procedure {fmt(e.get('index'))}, "
+            f"{_best_cell(e.get('best_cell'))}): {e.get('candidate_outcome') or 'not confirmed'}. "
+            "It is not a finding."
+        )
+    if not bundle.candidates and not dropped:
+        lines.append("- none")
+    return [*lines, ""]
+
+
+def _validations(bundle: EvidenceBundle) -> list[dict[str, Any]]:
+    """The robustness entries of the external validation, one per validated hypothesis."""
+    return [e for e in bundle.robustness or [] if e.get("kind") == "validation"]
+
+
+def _summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
+    """One row per hypothesis, the candidates and the replicator, before the details."""
+    items = {h["id"]: h for h in plan.hypotheses}
+    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    validated = {e["hypothesis_id"]: e["verdict"] for e in _validations(bundle)}
+    rows = []
+    for verdict in bundle.verdicts:
+        if verdict["experiment_id"] not in mains:
+            continue
+        hid = verdict["hypothesis_id"]
+        again = validated.get(hid)
+        estimate = (results.get(verdict["experiment_id"]) or {}).get("estimate")
+        rows.append(
+            [
+                hid,
+                (items.get(hid) or {}).get("role"),
+                verdict["verdict"],
+                "no estimate" if estimate is None else estimate["value"],
+                ""
+                if estimate is None
+                else f"[{fmt(estimate['ci_low'])}, {fmt(estimate['ci_high'])}]",
+                bundle.grade[hid]["grade"],
+                verdict.get("flags") or [],
+                "none"
+                if again is None
+                else f"{again} ({'agrees' if again == verdict['verdict'] else 'differs'})",
+            ]
+        )
+    lines = ["## Summary", ""]
+    lines += _table(
+        [
+            "Hypothesis",
+            "Role",
+            "Verdict",
+            "Estimate",
+            f"{_LEVEL} interval",
+            "Grade",
+            "Flags",
+            "External validation",
+        ],
+        rows,
+    )
+    strong = [c for c in bundle.candidates if c.confirmation_tier in _STRONG_TIERS]
+    weaker = [
+        c
+        for c in bundle.candidates
+        if c.confirmation_tier is not None and c.confirmation_tier not in _STRONG_TIERS
+    ]
+    lines += [
+        "",
+        f"- Candidates from the exploration: {len(strong)} confirmed"
+        + (f" ({fmt([c.claim_key for c in strong])})" if strong else "")
+        + (
+            "; weaker tier, checked only on rows already unsealed: "
+            + fmt([c.claim_key for c in weaker])
+            if weaker
+            else ""
+        )
+        + ".",
+        "- Replicator: "
+        + (
+            "the replicator did not run."
+            if _replicator_absent(bundle)
+            else "every result reproduced exactly."
+            if bundle.replicator_report.get("all_equal")
+            else "at least one result did not reproduce exactly."
+        ),
+        f"- Next step: {_next_step_words(bundle)}",
+        "",
+    ]
+    return lines
+
+
+def _next_step_words(bundle: EvidenceBundle) -> str:
+    if bundle.next_step is None:
+        return "none; the primary hypothesis names no next step and the deviations list the reason."
+    words = _NEXT_STEP_WORDS.get(bundle.next_step.value, bundle.next_step.value)
+    return (
+        f"{words} ({bundle.next_step.value}), the step the locked interpretation table gives "
+        "the verdict of the primary hypothesis."
+    )
+
+
+def _replicator_absent(bundle: EvidenceBundle) -> bool:
+    """Whether the replicator did not run: its report is empty or marked as not run."""
+    report = bundle.replicator_report
+    return not report or report.get("ran") is False
+
+
+def _replicator_lines(bundle: EvidenceBundle) -> list[str]:
+    report = bundle.replicator_report
+    lines = ["## Replicator", ""]
+    if _replicator_absent(bundle):
+        return [*lines, "The replicator did not run.", ""]
+    lines.append(
+        "Every result reproduced exactly."
+        if report.get("all_equal")
+        else "At least one result did not reproduce exactly."
+    )
+    lines += [
+        "",
+        "The start of the digest of each result, as posted and as computed again; the bundle "
+        "keeps the whole digests.",
+        "",
+    ]
+    lines += _table(
+        ["Entry", "Then", "Now", "Equal"],
+        [
+            [e["entry_id"], _short(e["then"]), _short(e["now"]), e["equal"]]
+            for e in report.get("entries") or []
+        ],
+    )
+    return [*lines, ""]
+
+
+def _short(digest: str | None) -> str | None:
+    return None if digest is None else digest[:_HASH_DIGITS]
+
+
+def results_md(bundle: EvidenceBundle, plan: AnalysisPlan) -> str:
+    """The report: one section per hypothesis, then robustness, deviations, the tried ledger and
+    candidates, the replicator report and the next step."""
+    plan_items = {h["id"]: h for h in plan.hypotheses}
+    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    main_ids = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    out = ["# Results", "", f"Evidence bundle {bundle.id}, version {bundle.version}.", ""]
+    out += _summary_lines(bundle, plan)
+    for verdict in bundle.verdicts:
+        if verdict["experiment_id"] not in main_ids:
+            continue
+        out += _hypothesis_lines(
+            verdict,
+            results.get(verdict["experiment_id"]) or {},
+            bundle.grade[verdict["hypothesis_id"]],
+            plan_items.get(verdict["hypothesis_id"]) or {},
+        )
+    out += _robustness_lines(bundle)
+    out += ["## Deviations", ""]
+    out += [f"- {_pairs(entry)}" for entry in bundle.deviation_log] or ["None recorded."]
+    out += [""]
+    out += _candidate_lines(bundle)
+    out += _replicator_lines(bundle)
+    out += ["## Next step", "", f"Next step: {_next_step_words(bundle)}"]
+    return "\n".join(out).rstrip("\n") + "\n"

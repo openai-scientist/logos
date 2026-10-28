@@ -13,6 +13,6 @@ RUN groupadd --system app && useradd --system --gid app --home-dir /app app
 COPY --from=builder --chown=app:app /app/runtime-env /app/runtime-env
 COPY --chown=app:app services/runner /app/project
 WORKDIR /app/project
-RUN mkdir -p /app/project/work && chown -R app:app /app/project
+RUN chown -R app:app /app/project
 USER app
 CMD ["runner"]

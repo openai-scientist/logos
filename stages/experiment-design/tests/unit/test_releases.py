@@ -2,7 +2,8 @@
 
 from logos_engine.harness import Actor
 
-from logos_experiment_design import releases
+from logos_experiment_design import plan, releases
+from tests.support import world
 
 PROGRAM = {"outcome": ["JobSat"], "exposure": ["RemoteWork"], "covariates": ["WorkExp"]}
 
@@ -18,3 +19,27 @@ def test_each_column_carries_the_missing_codes_of_its_dictionary_row(fresh):
     assert columns["JobSat"]["missing"] == ["-99", "NA"]
     assert columns["RemoteWork"]["missing"] == []
     assert columns["WorkExp"]["missing"] == []
+
+
+def test_a_platform_file_is_answered_in_the_engine_like_a_runner_job(tmp_path):
+    frame = world.make_frame()
+    (tmp_path / "held").mkdir()
+    (tmp_path / "remote").mkdir()
+    ctx, ws = world.world(tmp_path / "held", platform_frame=frame)
+    other, other_ws = world.world(tmp_path / "remote", frame=frame)
+    assert releases.release_missing(ctx, ws, [releases.relations_args(ws, PROGRAM)]) is None
+    args = releases.relations_args(other_ws, PROGRAM)
+    assert releases.release_missing(other, other_ws, [args]) is None
+    assert ctx.sent == [] and len(other.sent) == 1
+    (held,), (sent,) = ws.get("releases"), other_ws.get("releases")
+    assert held["answer_sha256"] == sent["answer_sha256"]
+
+
+def test_a_release_logs_the_arguments_it_asked_with(fresh):
+    ctx, ws = fresh
+    args = releases.relations_args(ws, PROGRAM)
+    assert releases.release_missing(ctx, ws, [args]) is None
+    (entry,) = ws.get("releases")
+    assert entry["args"] == args
+    assert releases.sha256_of(entry["args"]) == entry["args_sha256"]
+    assert "args" in plan.RELEASE_KEYS

@@ -56,6 +56,7 @@ from .provider import (
     ProviderUnavailable,
     ServiceUnavailable,
 )
+from .publish import EnvelopeRefused
 from .spec import EngineBaseSettings, EngineSpec, GateSpec, SpecError, Step, StepResult
 
 __all__ = [
@@ -106,6 +107,7 @@ __all__ = [
     "AskOption",
     "ClientFactory",
     "EngineBaseSettings",
+    "EnvelopeRefused",
     "EngineSpec",
     "GateSpec",
     "HarnessSpec",

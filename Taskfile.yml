@@ -127,6 +127,6 @@ tasks:
       - task: test:critical
 
   bench:recovery:
-    desc: "Full recovery bench of the registry and the judge rules (20-60 minutes); report in .cache/bench/recovery.json"
+    desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
     cmds:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s

@@ -94,6 +94,9 @@ def facts(df: pd.DataFrame) -> dict[str, int]:
 # ``fixtures/so2025/dataset_snapshot.json`` is the snapshot a live run of the dataset engine made
 # from the 2025 file (local path, 2026 file as the validation source); it is copied as published,
 # never written by hand. ``fixtures/so2025/hypothesis_set.json`` is ``hypothesis_set()`` below.
+# ``fixtures/so2025/analysis_plan.json`` and ``lock.json`` are what a live run of the experiment
+# design engine published on those two fixtures with the researcher present, copied the same way;
+# the golden outputs the lock pins are ``design_diagnosis.hypotheses.<id>.golden`` in the plan.
 
 
 # -- the HypothesisSet fixture the experiment design stage is accepted on -------------------------

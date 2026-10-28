@@ -78,7 +78,7 @@ class LocalPlatform:
 def local_worker(platform, tmp_path, path, sha256, disclosure="standard") -> Worker:
     datasets = DatasetList(tmp_path / "home")
     datasets.add(VERSION, LocalDataset(str(path), sha256, disclosure))
-    return Worker(platform.client(), None, datasets)
+    return Worker(platform.client(), datasets)
 
 
 def test_profile_reads_the_file_and_builds_the_split(dataset):
@@ -151,27 +151,10 @@ def test_strict_counts_are_rounded(dataset, tmp_path):
     assert n == round_count(n)
 
 
-def test_the_cloud_worker_changes_nothing(dataset, tmp_path):
-    path, sha256, _ = dataset
-    request = ask_request(sha256, "strict")
-    platform = LocalPlatform(request)
-    inner = platform.handle
-
-    def handle(http):
-        if http.url.path == wire.RUNNER_DATASET.format(job_id=JOB_ID):
-            return httpx.Response(200, content=path.read_bytes())
-        return inner(http)
-
-    client = httpx.Client(base_url="http://p", transport=httpx.MockTransport(handle))
-    Worker(client, tmp_path / "work").run_once()
-    exact, _ = profile(request, path)
-    assert platform.results[0]["profile"]["n_rows"] == exact.profile.n_rows
-
-
 def test_an_unknown_dataset_is_a_technical_failure(dataset, tmp_path):
     _, sha256, _ = dataset
     platform = LocalPlatform(ask_request(sha256))
-    Worker(platform.client(), None, DatasetList(tmp_path / "empty")).run_once()
+    Worker(platform.client(), DatasetList(tmp_path / "empty")).run_once()
     assert platform.results[0]["error"] == "UnknownDataset in claim"
 
 
@@ -198,7 +181,6 @@ def test_the_cli_add_registers_and_saves_the_path(dataset, tmp_path, monkeypatch
     monkeypatch.setenv("RUNNER_PLATFORM_URL", "http://platform")
     monkeypatch.setenv("RUNNER_TOKEN", TOKEN)
     monkeypatch.setenv("RUNNER_HOME", str(home))
-    monkeypatch.delenv("RUNNER_SERVICE_KEY", raising=False)
     assert main(["add", str(path), "--name", "Survey", "--disclosure", "strict"]) == 0
     assert capsys.readouterr().out.strip() == VERSION
     sent = json.loads(platform.bodies[0])
@@ -207,13 +189,11 @@ def test_the_cli_add_registers_and_saves_the_path(dataset, tmp_path, monkeypatch
     assert saved.path == str(path.resolve()) and saved.disclosure == "strict"
 
 
-def test_settings_take_exactly_one_of_key_or_token():
+def test_settings_need_the_token_and_the_home():
     base = {"RUNNER_PLATFORM_URL": "http://p"}
-    local = Settings.from_environment({**base, "RUNNER_TOKEN": "t", "RUNNER_HOME": "h"})
-    assert local.local
-    cloud = Settings.from_environment({**base, "RUNNER_SERVICE_KEY": "k", "RUNNER_WORKDIR": "w"})
-    assert not cloud.local
-    with pytest.raises(SettingsError):
-        Settings.from_environment({**base, "RUNNER_SERVICE_KEY": "k", "RUNNER_TOKEN": "t"})
+    settings = Settings.from_environment({**base, "RUNNER_TOKEN": "t", "RUNNER_HOME": "h"})
+    assert settings.token == "t"
     with pytest.raises(SettingsError):
         Settings.from_environment({**base, "RUNNER_TOKEN": "t"})
+    with pytest.raises(SettingsError):
+        Settings.from_environment({**base, "RUNNER_HOME": "h"})

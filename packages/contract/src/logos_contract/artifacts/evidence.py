@@ -59,7 +59,7 @@ class EvidenceRecord(ContractModel):
     sesoi: float | None = None
     verdict: Verdict
     reason: str
-    rule_id: Literal["verdict/2"] = "verdict/2"
+    rule_id: Literal["verdict/2", "verdict/3"] = "verdict/2"
     flags: list[Flag] = []
     negative_control: NegativeControl | None = None
     diagnostics: list[DiagnosticResult] = []
@@ -68,7 +68,7 @@ class EvidenceRecord(ContractModel):
     bundle_sha256: str | None = None  # the sealed agent code that computed the row
     deviations: list[str] = []
     grade: Grade
-    grade_rule: Literal["grade/1"] = "grade/1"
+    grade_rule: Literal["grade/1", "grade/2"] = "grade/1"
     grade_reasons: list[str] = []
     seal_id: str
     spec_sha256: str

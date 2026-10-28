@@ -9,6 +9,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from logos_analysis import twin
+from logos_analysis.program import compile_program
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
@@ -18,7 +20,6 @@ from pydantic import BaseModel, Field
 from logos_experiment_design import programs, releases
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.science import diagnosis as science
-from logos_experiment_design.science import twin
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.tools.decision import label_for
 from logos_experiment_design.workspace import (
@@ -150,7 +151,7 @@ def _diagnose_one(
     status: dict[str, Any] = {"program_sha256": programs.sha(program), "forks": {}}
     release, card, answer, n = twin_of(rows[0][2])
     frame = twin.draw_twin(answer, card, n, seed)
-    result = science.compile_program(program, card, frame, seed)
+    result = compile_program(program, card, frame, seed)
     status["main"] = result if isinstance(result, str) else "ok"
     fork_programs = dict(programs.fork_programs(ws, hid))
     for name, _, args in rows[1:]:
@@ -161,7 +162,7 @@ def _diagnose_one(
             continue
         _, fcard, fanswer, fn = twin_of(args)
         fframe = frame if args is rows[0][2] else twin.draw_twin(fanswer, fcard, fn, seed)
-        outcome = science.compile_program(fork, fcard, fframe, seed)
+        outcome = compile_program(fork, fcard, fframe, seed)
         status["forks"][name] = {
             "sha": programs.sha(fork),
             "result": outcome if isinstance(outcome, str) else "ok",

@@ -1,0 +1,67 @@
+"""The tables of the run: the primary table as the runner reads and cleans it, the validation
+table as it is, and the part of the split each primary row belongs to."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from logos_contract import DatasetSnapshot, TableRecipe
+from logos_tables.masks import as_missing
+from logos_tables.ops import cleaned, stored
+from logos_tables.reading import read_dataset
+from logos_tables.split import CONFIRMATION, EXPLORATION, PART_NAMES, RESERVE, split_labels
+
+#: The keys of a data check that the cleaning steps read.
+_CHECK_KEYS = ("id", "kind", "columns", "params", "source_mark")
+_PART_CODES = {"exploration": EXPLORATION, "confirmation": CONFIRMATION, "reserve": RESERVE}
+
+
+def primary_source(snapshot: DatasetSnapshot) -> dict[str, Any]:
+    """The snapshot's entry of its primary source."""
+    wanted = snapshot.source_roles.get("primary")
+    for source in snapshot.sources:
+        if source.get("id") == wanted or (wanted is None and source.get("role") == "primary"):
+            return source
+    raise ValueError("the snapshot names no primary source")
+
+
+def cleaning_recipe(snapshot: DatasetSnapshot) -> TableRecipe | None:
+    """The snapshot's cleaning recipe with the checks its steps cite; None when it has no step."""
+    steps = list(snapshot.cleaning_recipe.get("steps") or [])
+    if not steps:
+        return None
+    checks = [
+        {k: c[k] for k in _CHECK_KEYS if k in c} for c in snapshot.data_checks if "origin" in c
+    ]
+    return TableRecipe(steps=steps, checks=checks)
+
+
+def load_primary(path: Path, filename: str, snapshot: DatasetSnapshot) -> pd.DataFrame:
+    """The primary table: the file as stored, empty cells and NA tokens missing, then the
+    snapshot's cleaning recipe. This is the table the runner answers table jobs over."""
+    frame = as_missing(stored(read_dataset(path, filename).frame))
+    recipe = cleaning_recipe(snapshot)
+    return frame if recipe is None else cleaned(frame, recipe)
+
+
+def load_validation(path: Path, filename: str) -> pd.DataFrame:
+    """The validation table: as the primary table, without a cleaning recipe."""
+    return as_missing(stored(read_dataset(path, filename).frame))
+
+
+def part_labels(frame: pd.DataFrame, snapshot: DatasetSnapshot) -> np.ndarray:
+    """The part (exploration, confirmation or reserve) of every row of the primary table."""
+    sha256 = str(primary_source(snapshot)["sha256"])
+    return split_labels(len(frame), sha256, snapshot.split["fractions"])
+
+
+def part_rows(labels: np.ndarray, part: str) -> np.ndarray:
+    """The rows of one part by name; ``all`` keeps every row."""
+    if part == "all":
+        return np.ones(len(labels), dtype=bool)
+    if part not in _PART_CODES:
+        raise ValueError(f"unknown part {part!r}; the parts are {', '.join(PART_NAMES.values())}")
+    return labels == _PART_CODES[part]

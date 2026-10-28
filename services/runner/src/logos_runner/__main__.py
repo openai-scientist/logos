@@ -9,11 +9,11 @@ import sys
 from pathlib import Path
 
 import httpx
+from logos_analysis.sandbox import DockerSandbox
 from logos_tables.reading import TableError
 
 from logos_runner.datasets import DatasetList
 from logos_runner.register import register
-from logos_runner.sandbox import DockerSandbox
 from logos_runner.settings import Settings, SettingsError
 from logos_runner.worker import Worker, make_client
 
@@ -31,7 +31,6 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(settings: Settings) -> int:
-    datasets = DatasetList(settings.home) if settings.local else None
     sandbox = DockerSandbox(
         settings.sandbox_image,
         settings.sandbox_runtime,
@@ -40,16 +39,13 @@ def _run(settings: Settings) -> int:
     )
     with make_client(settings) as client:
         try:
-            Worker(client, settings.workdir, datasets, sandbox).run_forever()
+            Worker(client, DatasetList(settings.home), sandbox).run_forever()
         except KeyboardInterrupt:
             return 0
     return 0
 
 
 def _add(settings: Settings, args: argparse.Namespace) -> int:
-    if not settings.local:
-        print("set RUNNER_TOKEN and RUNNER_HOME to register a file", file=sys.stderr)
-        return 2
     try:
         with make_client(settings) as client:
             registered = register(

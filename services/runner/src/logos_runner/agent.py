@@ -14,12 +14,11 @@ import time
 import numpy as np
 import pandas as pd
 from logos_analysis.registry import Analysis
+from logos_analysis.sandbox import Control, Limits, Sandbox, SandboxError
 from logos_contract import JobRequest
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.jobs import Bundle, Estimate, NegativeControl, NotComputed, Plant, RowResult
 from pydantic import ValidationError
-
-from logos_runner.sandbox import Control, Limits, Sandbox, SandboxError
 
 #: The planted shift of a numeric outcome, in standard deviations of the outcome.
 PLANT_SD = 0.5

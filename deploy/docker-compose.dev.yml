@@ -132,22 +132,6 @@ services:
       timeout: 3s
       retries: 20
 
-  # The data job worker: it claims jobs from the Platform and computes next to the data.
-  runner:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: services/runner/Dockerfile
-    environment:
-      RUNNER_PLATFORM_URL: http://management:8080/api/v1
-      RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
-      RUNNER_WORKDIR: /app/project/work
-    depends_on:
-      management:
-        condition: service_healthy
-    volumes:
-      - logos_runner_work:/app/project/work
-
   dataset:
     restart: unless-stopped
     build:
@@ -191,4 +175,3 @@ volumes:
   logos_experiment_design_runs:
   logos_dataset_runs:
   logos_execution_runs:
-  logos_runner_work:

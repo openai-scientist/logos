@@ -296,3 +296,92 @@ def test_scale_mean_leaves_the_rows_of_a_merged_rare_levels_label_without_a_scor
     ).frame
     assert not out.index.isin(range(5)).any()
     assert set(out["age_score"]) <= {1.0, 2.0, 3.0}
+
+
+def test_steps_record_the_rows_left_after_each_stage(frame, card):
+    steps: list[dict] = []
+    row = experiment(rows="all", population=[RowFilter(variable="age", min=40.0)])
+    analysis = build_analysis(frame, card, row, keep_all(), 1, steps)
+    assert [s["step"] for s in steps] == ["part", "filter age", "complete cases"]
+    assert steps[0]["rows"] == len(frame)
+    assert steps[1]["rows"] < steps[0]["rows"]
+    complete = steps[2]
+    assert complete["rows"] == len(analysis.frame) < steps[1]["rows"]
+    assert set(complete["missing"]) == {"y", "group"}
+    assert complete["missing"]["y"] == steps[1]["rows"] - complete["rows"]
+    assert complete["missing"]["group"] == 0
+
+
+def test_without_steps_the_analysis_is_the_same(frame, card):
+    row = experiment(rows="all")
+    first = build_analysis(frame, card, row, keep_all(), 1)
+    second = build_analysis(frame, card, row, keep_all(), 1, [])
+    pd.testing.assert_frame_equal(first.frame, second.frame)
+
+
+def test_a_rated_number_outside_the_released_range_is_a_score_not_a_dropped_row(frame, card):
+    rated = card.model_copy(deep=True)
+    rating = next(v for v in rated.variables if v.name == "age")
+    # the card of a release lists the rating from its 1st to its 99th percentile only
+    rating.measure, rating.type = "ordinal", "numeric"
+    rating.values = [ValueLabel(value=v) for v in ("1", "2", "3")]
+    frame["age"] = pd.Series(["1", "2", "3"] * (N_ROWS // 3 + 1))[:N_ROWS].to_numpy()
+    frame.loc[:2, "age"] = "0"
+    frame.loc[3:4, "age"] = "4.0"
+    mean = Transform(kind="scale_mean", variables=["age"], into="age_score")
+    analysis = build_analysis(
+        frame, rated, experiment(covariates=["age_score"], transforms=[mean]), keep_all(), 1
+    )
+    out = analysis.frame
+    kept = out.index.isin(range(5))
+    assert kept.sum() == 5 - int(frame.loc[:4, "y"].isin(["-99", "-99.0"]).sum())
+    assert set(out.loc[kept, "age_score"]) <= {0.0, 4.0}
+    plain = build_analysis(frame, rated, experiment(covariates=["age"]), keep_all(), 1)
+    assert list(plain.levels["age"]) == ["0", "1", "2", "3", "4"]
+
+
+def test_a_nominal_numeric_coded_column_is_not_a_rating(frame, card):
+    coded = card.model_copy(deep=True)
+    column = next(v for v in coded.variables if v.name == "age")
+    column.measure, column.type = "nominal", "numeric"
+    column.values = [ValueLabel(value=v) for v in ("1", "2", "3")]
+    frame["age"] = pd.Series(["1", "2", "3"] * (N_ROWS // 3 + 1))[:N_ROWS].to_numpy()
+    frame.loc[:2, "age"] = "7"
+    plain = build_analysis(frame, coded, experiment(covariates=["age"]), keep_all(), 1)
+    assert "7" not in plain.levels["age"]
+    assert "7" not in set(plain.frame["age"])
+
+
+def test_kruskal_interval_is_the_percentile_of_the_per_resample_scipy_loop():
+    from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
+    from scipy import stats
+
+    from logos_analysis.registry import Analysis, estimate
+    from logos_analysis.registry.means import BOOTSTRAP_RESAMPLES
+
+    generator = np.random.default_rng(5)
+    n = 36
+    data = pd.DataFrame({"r": generator.normal(size=n).round(1), "g": ["a", "b", "c"] * (n // 3)})
+    row = IndexedExperiment(
+        experiment_id="A1", type="analysis", hypothesis_ids=["H1"], datasets=["D1"],
+        baselines=[], metrics=[], controls=[], plan_section="## A1",
+        family=AnalysisFamily.kruskal, outcome=["r"], exposure=["g"], alpha=0.05,
+    )  # fmt: skip
+    got = estimate(Analysis(row=row, frame=data, levels={"g": ["a", "b", "c"]}, seed=11))
+
+    rng = np.random.default_rng(11)
+    outcome, labels = data["r"].to_numpy(), data["g"].to_numpy()
+    draws = []
+    for _ in range(BOOTSTRAP_RESAMPLES):
+        picked = rng.integers(0, n, n)
+        parts = [outcome[picked][labels[picked] == g] for g in ("a", "b", "c")]
+        parts = [p for p in parts if len(p)]
+        try:
+            h = stats.kruskal(*parts).statistic
+        except ValueError:
+            continue
+        if np.isfinite(h) and len(parts) >= 2:
+            draws.append(float(h) / (n - 1))
+    low, high = np.percentile(draws, [2.5, 97.5])
+    assert got.ci_low == pytest.approx(low, abs=1e-9)
+    assert got.ci_high == pytest.approx(high, abs=1e-9)

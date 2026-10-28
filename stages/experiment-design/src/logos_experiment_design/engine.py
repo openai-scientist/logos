@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from importlib import metadata
 
+from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
 from logos_engine.harness import HarnessSpec, to_engine_spec
 
@@ -52,7 +53,8 @@ variables and the names of every other column; variable_rows gives the row of an
 "families" (the registry families
 that fit each hypothesis), "measures" (for each hypothesis, the effect measures a program can
 estimate, each with its families, whether they adjust for covariates and the outcome transform
-they need), "limits", "split", "plan_requirements" and "validation_sources". Read
+they need), "limits", "split", "plan_requirements", "population_requirements" and
+"validation_sources". Read
 with read_object only the objects the item at hand needs; contract_status tells what is missing.
 
 - Estimands: call show_levels for the categorical exposures first; the contrast levels must be
@@ -102,9 +104,12 @@ with read_object only the objects the item at hand needs; contract_status tells 
   finish inside the diagnosis time cap: keep the covariates few. Code takes the exposure and outcome
   from the estimand. Every plan requirement of the snapshot on a program variable that is no outcome
   becomes a population filter; a requirement on an outcome is never a filter (code records it in the
-  plan as a limitation). Logistic, ordinal and multinomial regression, which may not converge,
-  declare a not_converged fallback. A family that needs a number as the outcome refuses a column
-  whose measure is ordinal: add the transform {"kind": "scale_mean", "variables": ["X"], "into":
+  plan as a limitation). Every population requirement of the snapshot's question map
+  ("population_requirements") becomes a population filter on its column in every program, with
+  the levels the population names. Logistic, ordinal and multinomial regression, which may not
+  converge, declare a not_converged fallback. A family that needs a number as the outcome refuses a
+  column whose measure is ordinal: add the transform {"kind": "scale_mean", "variables": ["X"],
+  "into":
   "X_score"} and use X_score as the outcome. A scale_mean or scale_sum transform needs a column
   whose labels are numbers: for a column with word labels use ordinal regression and a
   log_odds_ratio estimand. The estimand's log outcome needs a log transform of the outcome. The
@@ -176,7 +181,7 @@ def build_spec() -> EngineSpec:
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
         build_handoff=handoff.build_exp_plan,
-        input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET],
+        input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, PLATFORM_DATASET],
         settings_model=ExperimentDesignSettings,
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),

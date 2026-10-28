@@ -17,7 +17,14 @@ __all__ = [
 ]
 
 Verdict = Literal["supported", "trivial", "not_supported", "insufficient", "not_tested"]
-Flag = Literal["not_robust", "bad_diagnostic", "no_sesoi", "fallback_used"]
+Flag = Literal[
+    "not_robust",
+    "bad_diagnostic",
+    "no_sesoi",
+    "fallback_used",
+    "negative_control_associated",
+    "permutation_disagrees",
+]
 
 
 class JudgedRow(ContractModel):

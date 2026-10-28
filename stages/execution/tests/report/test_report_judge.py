@@ -1,0 +1,279 @@
+import pytest
+from logos_analysis.multiplicity import holm
+from logos_contract.handoff import AnalysisPlan
+
+from logos_execution import judging
+from logos_execution.report.judge import (
+    GATE_OPEN,
+    flags,
+    fork_verdict,
+    judge,
+    main_adjustment,
+)
+from tests.report import support as s
+
+
+def results_with(h1, h2=None, h3=None):
+    return {
+        "H1-main": s.result("H1-main", "H1", h1),
+        "H2-main": s.result("H2-main", "H2", h2),
+        "H3-main": s.result("H3-main", "H3", h3),
+    }
+
+
+def by_id(verdicts):
+    return {v["hypothesis_id"]: v for v in verdicts}
+
+
+def test_primary_supported_opens_the_gate_and_holm_adjusts_the_secondaries():
+    h2 = s.estimate(0.1, 0.06, 0.14, 0.03)  # margin 0.05: the interval is not inside it
+    h3 = s.estimate(0.9, 0.6, 1.2, 0.04)
+    verdicts = by_id(judge(s.plan(), results_with(s.SUPPORTED, h2, h3)))
+    assert verdicts["H1"]["verdict"] == "supported" and verdicts["H1"]["gate"] == "primary"
+    assert verdicts["H1"]["p_adjusted"] == 0.001
+    # Holm over p 0.03 and 0.04: the smaller is 2 * 0.03 = 0.06; the larger is max(0.06, 1 * 0.04).
+    assert verdicts["H2"]["p_adjusted"] == pytest.approx(0.06)
+    assert verdicts["H3"]["p_adjusted"] == pytest.approx(0.06)
+    assert verdicts["H2"]["p_adjusted"] == pytest.approx(holm([0.03, 0.04])[0])
+    assert verdicts["H2"]["gate"] == verdicts["H3"]["gate"] == "open"
+    # Both raw p values are below 0.05, but neither adjusted p is: neither is supported.
+    assert verdicts["H2"]["verdict"] == verdicts["H3"]["verdict"] == "inconclusive"
+
+
+def test_a_secondary_that_survives_holm_is_supported():
+    h2 = s.estimate(0.1, 0.06, 0.14, 0.001)
+    h3 = s.estimate(0.9, 0.6, 1.2, 0.02)
+    verdicts = by_id(judge(s.plan(), results_with(s.SUPPORTED, h2, h3)))
+    # Holm: the smaller p 0.001 becomes 2 * 0.001 = 0.002; the larger stays 1 * 0.02.
+    assert verdicts["H2"]["p_adjusted"] == pytest.approx(0.002)
+    assert verdicts["H2"]["verdict"] == "supported"
+    assert verdicts["H3"]["p_adjusted"] == pytest.approx(0.02)
+    assert verdicts["H3"]["verdict"] == "supported"
+
+
+def test_primary_inconclusive_closes_the_gate_even_for_a_tiny_secondary_p():
+    h2 = s.estimate(0.1, 0.06, 0.14, 0.0001)
+    verdicts = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, h2, None)))
+    assert verdicts["H1"]["verdict"] == "inconclusive"
+    assert verdicts["H2"]["gate"] == "closed"
+    assert "gate closed" in verdicts["H2"]["reason"]
+    assert verdicts["H2"]["verdict"] != "supported"
+    assert verdicts["H2"]["p_adjusted"] is None and verdicts["H2"]["p"] == 0.0001
+
+
+@pytest.mark.parametrize(
+    ("est", "verdict", "next_step"),
+    [
+        (s.SUPPORTED, "supported", "write_paper"),
+        (s.TRIVIAL, "trivial", "write_paper"),
+        (s.CONTRADICTED, "contradicted", "write_paper"),
+        (s.EQUIVALENT, "equivalent", "write_paper"),
+        (s.INCONCLUSIVE, "inconclusive", "collect_more_data"),
+        (None, "not_computed", "revise_plan"),
+    ],
+)
+def test_every_verdict_of_the_h1_table_is_reachable(est, verdict, next_step):
+    [h1, *_] = judge(s.plan(), results_with(est))
+    assert (h1["verdict"], h1["next_step"]) == (verdict, next_step)
+    assert s.plan().hypotheses[0]["interpretation"][h1["row"]]["verdict"] == verdict
+
+
+def test_no_estimate_gives_not_computed_with_the_reason():
+    [h1, *_] = judge(s.plan(), results_with(None))
+    assert h1["verdict"] == "not_computed"
+    assert h1["p"] is None and h1["p_adjusted"] is None
+    assert "did not converge" in h1["reason"]
+
+
+def test_a_missing_result_is_not_computed():
+    [h1, *_] = judge(s.plan(), {})
+    assert h1["verdict"] == "not_computed" and "no result" in h1["reason"]
+
+
+def test_placeholders_are_filled_with_three_significant_digits():
+    est = s.estimate(0.81234, 0.61234, 1.01234, 0.0012345)
+    [h1, *_] = judge(s.plan(), results_with(est))
+    assert "0.812" in h1["statement"] and "[0.612, 1.01]" in h1["statement"]
+    assert "0.00123" in h1["statement"] and "0.5" in h1["statement"]
+    assert "{{" not in h1["statement"] and h1["unresolved"] == []
+
+
+def test_an_unknown_placeholder_stays_as_written_and_is_listed():
+    raw = s.plan_json()
+    raw["hypotheses"][0]["interpretation"][0]["statement"] = "est {{ref:H1.estimate}} {{ref:H9.x}}"
+    [h1, *_] = judge(AnalysisPlan.model_validate(raw), results_with(s.SUPPORTED))
+    assert h1["statement"] == "est 0.8 {{ref:H9.x}}"
+    assert h1["unresolved"] == ["H9.x"]
+
+
+def test_a_fork_is_judged_by_its_own_p_with_no_gate():
+    fork = s.result("H2-fork-1", "H2", s.estimate(0.1, 0.06, 0.14, 0.03), kind="fork")
+    verdict = fork_verdict(s.plan(), fork)
+    assert verdict["verdict"] == "supported"  # 0.03 < 0.05 with no adjustment
+    assert verdict["gate"] == "none" and verdict["p_adjusted"] == 0.03
+    assert verdict["experiment_id"] == "H2-fork-1"
+
+
+def test_flags_follow_the_rules():
+    main = s.result(
+        "H1-main",
+        "H1",
+        s.SUPPORTED,
+        diagnostics=[{"check": "vif_above_10", "value": 12.0, "bad": True}],
+        permutation_p=0.2,
+        fallback="rank_family",
+    )
+    fork = fork_verdict(s.plan(), s.result("H1-fork-1", "H1", s.INCONCLUSIVE, kind="fork"))
+    other = fork_verdict(s.plan(), s.result("H2-fork-1", "H2", s.INCONCLUSIVE, kind="fork"))
+    control = s.result("H1-nc", "H1", s.estimate(0.2, 0.1, 0.3, 0.01), kind="negative_control")
+    got = flags("H1", "supported", main, [fork, other], control, 0.05)
+    assert got == [
+        "not_robust",
+        "bad_diagnostic",
+        "negative_control_associated",
+        "permutation_disagrees",
+        "fallback_used",
+    ]
+
+
+def test_a_fork_of_another_hypothesis_does_not_raise_not_robust():
+    other = fork_verdict(s.plan(), s.result("H2-fork-1", "H2", s.INCONCLUSIVE, kind="fork"))
+    main = s.result("H1-main", "H1", s.SUPPORTED)
+    assert flags("H1", "supported", main, [other], None, 0.05) == []
+
+
+def test_flags_are_empty_when_nothing_is_wrong():
+    main = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.0099)
+    agree = fork_verdict(s.plan(), s.result("H1-fork-1", "H1", s.SUPPORTED, kind="fork"))
+    control = s.result("H1-nc", "H1", s.estimate(0.0, -0.1, 0.1, 0.5), kind="negative_control")
+    assert flags("H1", "supported", main, [agree], control, 0.05) == []
+
+
+def test_an_uncomputed_fork_does_not_raise_not_robust():
+    fork = fork_verdict(s.plan(), s.result("H1-fork-1", "H1", None, kind="fork"))
+    main = s.result("H1-main", "H1", s.SUPPORTED)
+    assert flags("H1", "supported", main, [fork], None, 0.05) == []
+
+
+def test_a_fork_of_a_hypothesis_behind_a_closed_gate_is_judged_behind_it_too():
+    # H2's main program: p 0.0001, but the primary is inconclusive, so the gate is closed.
+    main = s.estimate(0.1, 0.06, 0.14, 0.0001)
+    verdicts = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, main)))
+    assert verdicts["H2"]["gate"] == "closed"
+    fork = s.result("H2-fork-1", "H2", s.estimate(0.1, 0.06, 0.14, 0.0002), kind="fork")
+    behind = fork_verdict(s.plan(), fork, gate="closed")
+    assert behind["gate"] == "closed" and behind["p_adjusted"] is None
+    # the same analysis choice gives the same verdict: no difference for not_robust to see
+    assert behind["verdict"] == verdicts["H2"]["verdict"]
+    assert "not_robust" not in flags("H2", verdicts["H2"]["verdict"], None, [behind], None, 0.05)
+    # judged without the gate, the fork would disagree with its main program
+    assert fork_verdict(s.plan(), fork)["verdict"] != verdicts["H2"]["verdict"]
+
+
+def test_unequal_variance_is_reported_but_raises_no_flag():
+    # the linear families use HC3 standard errors, which allow for unequal variance
+    main = s.result(
+        "H2-main",
+        "H2",
+        s.SUPPORTED,
+        diagnostics=[{"check": "heteroscedasticity", "value": 1e-19, "bad": True}],
+    )
+    assert "bad_diagnostic" not in flags("H2", "supported", main, [], None, 0.05)
+    worse = s.result(
+        "H2-main",
+        "H2",
+        s.SUPPORTED,
+        diagnostics=[
+            {"check": "heteroscedasticity", "value": 1e-19, "bad": True},
+            {"check": "vif_above_10", "value": 12.0, "bad": True},
+        ],
+    )
+    assert "bad_diagnostic" in flags("H2", "supported", worse, [], None, 0.05)
+
+
+def test_main_adjustment_is_the_factor_holm_applied_to_the_main_p():
+    h2 = s.estimate(0.1, 0.06, 0.14, 0.03)
+    h3 = s.estimate(0.9, 0.6, 1.2, 0.04)
+    verdicts = by_id(judge(s.plan(), results_with(s.SUPPORTED, h2, h3)))
+    assert main_adjustment(verdicts["H1"]) == 1.0
+    assert main_adjustment(verdicts["H2"]) == pytest.approx(2.0)
+    closed = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, h2, h3)))
+    assert main_adjustment(closed["H2"]) == 1.0
+
+
+def test_a_fork_behind_an_open_gate_is_judged_at_the_adjustment_of_its_main_program():
+    h2 = s.estimate(0.1, 0.06, 0.14, 0.03)
+    h3 = s.estimate(0.9, 0.6, 1.2, 0.04)
+    verdicts = by_id(judge(s.plan(), results_with(s.SUPPORTED, h2, h3)))
+    assert verdicts["H2"]["verdict"] == "inconclusive" and verdicts["H2"]["gate"] == "open"
+    fork_result = s.result("H2-fork-1", "H2", h2, kind="fork")  # equal to H2-main
+    unadjusted = fork_verdict(s.plan(), fork_result)
+    fork = fork_verdict(
+        s.plan(), fork_result, gate="open", adjustment=main_adjustment(verdicts["H2"])
+    )
+    assert unadjusted["verdict"] == "supported"  # the raw p 0.03 would disagree with its main
+    assert fork["verdict"] == verdicts["H2"]["verdict"]
+    assert fork["p_adjusted"] == pytest.approx(0.06) and fork["gate"] == "open"
+    assert "not_robust" not in flags("H2", verdicts["H2"]["verdict"], None, [fork], None, 0.05)
+
+
+def test_the_adjusted_p_of_a_fork_is_capped_at_one():
+    fork = fork_verdict(
+        s.plan(),
+        s.result("H2-fork-1", "H2", s.estimate(0.1, 0.06, 0.14, 0.7), kind="fork"),
+        gate="open",
+        adjustment=3.0,
+    )
+    assert fork["p_adjusted"] == 1.0
+
+
+def test_judge_results_gives_the_forks_of_an_open_gate_the_adjustment_of_their_main(monkeypatch):
+    h2 = s.estimate(0.1, 0.06, 0.14, 0.03)
+    results = results_with(s.SUPPORTED, h2, s.estimate(0.9, 0.6, 1.2, 0.04))
+    results["H2-fork-1"] = s.result("H2-fork-1", "H2", h2, kind="fork")
+    stored = {}
+    monkeypatch.setattr(judging, "plan_of", lambda _ws: s.plan())
+    monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
+    monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
+    judging.judge_results(None)
+    assert "not_robust" not in stored["flags"]["H2"]
+    fork = next(v for v in stored["verdicts"] if v["experiment_id"] == "H2-fork-1")
+    assert fork["verdict"] == "inconclusive"
+
+
+def test_permutation_disagreement_is_not_raised_when_no_permutation_p_can_be_below_alpha():
+    # 12 permutations cannot give a p below 1 / 13 = 0.077, so 0.1 against 0.001 is no evidence
+    floor = 1 / 13
+    main = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.1, permutation_floor=floor)
+    assert flags("H1", "supported", main, [], None, 0.05) == []
+    deep = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.1, permutation_floor=1 / 101)
+    assert flags("H1", "supported", deep, [], None, 0.05) == ["permutation_disagrees"]
+
+
+def test_a_fork_keeps_the_open_gate_of_its_main_when_holm_leaves_the_p_unchanged(monkeypatch):
+    h2 = s.estimate(0.1, 0.06, 0.14, 0.01)
+    h3 = s.estimate(0.9, 0.6, 1.2, 0.04)  # Holm over 0.01 and 0.04 leaves 0.04 as it is
+    results = results_with(s.SUPPORTED, h2, h3)
+    results["H3-fork-1"] = s.result("H3-fork-1", "H3", h3, kind="fork")
+    stored = {}
+    monkeypatch.setattr(judging, "plan_of", lambda _ws: s.plan())
+    monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
+    monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
+    judging.judge_results(None)
+    main = next(v for v in stored["verdicts"] if v["experiment_id"] == "H3-main")
+    assert main_adjustment(main) == 1.0
+    fork = next(v for v in stored["verdicts"] if v["experiment_id"] == "H3-fork-1")
+    assert fork["gate"] == "open" and fork["reason"] == GATE_OPEN
+
+
+def test_a_fork_of_a_main_without_a_p_is_judged_under_the_gate_of_its_main():
+    h3 = s.estimate(0.9, 0.6, 1.2, 0.04)
+    verdicts = by_id(judge(s.plan(), results_with(s.SUPPORTED, None, h3)))
+    assert verdicts["H2"]["gate"] == "open" and main_adjustment(verdicts["H2"]) == 1.0
+    fork = fork_verdict(
+        s.plan(),
+        s.result("H2-fork-1", "H2", s.estimate(0.1, 0.06, 0.14, 0.03), kind="fork"),
+        gate=verdicts["H2"]["gate"],
+        adjustment=main_adjustment(verdicts["H2"]),
+    )
+    assert fork["gate"] == "open" and fork["reason"] == GATE_OPEN and fork["p_adjusted"] == 0.03

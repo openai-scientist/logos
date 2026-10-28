@@ -15,10 +15,11 @@ from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import DataCheck, compile_dictionary
 from logos_tables.recipe import RecipeStep
+from logos_tables.split import PART_NAMES, mask_digest, split_labels
 
 from logos_dataset import tables
 from logos_dataset.data.fitness import fitness
-from logos_dataset.data.split import SplitDecision, decide_split, mask_digest, split_labels
+from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.workspace import (
     PRIMARY,
     dictionary_of,
@@ -39,7 +40,7 @@ ANOMALY_KIND = {
     "unique": "duplicate_keys",
     "not_missing": "missing",
 }
-PART_LABELS = {"exploration": 0, "confirmation": 1, "reserve": 2}
+PART_LABELS = {name: code for code, name in PART_NAMES.items()}
 _QUALITY_KINDS = {"validity": ("range", "levels"), "consistency": ("not_greater", "unique")}
 
 
@@ -219,7 +220,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
     n_rows, n_complete = counted["rows"], counted["complete"][0]
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
-    labels = split_labels(n_rows, sha, decision)
+    labels = split_labels(n_rows, sha, decision.fractions)
     parts = {name: int((labels == code).sum()) for name, code in PART_LABELS.items()}
     put(
         ws,

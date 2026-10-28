@@ -6,8 +6,13 @@ requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.6",
     "httpx>=0.27",
+    "pandas>=2.2",
+    "numpy>=2",
+    "scipy>=1.18.1",
+    "logos-analysis",
     "logos-contract",
     "logos-engine",
+    "logos-tables",
 ]
 
 [project.scripts]
@@ -25,8 +30,10 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24,<2",
     "ruff>=0.5",
-    # tests only: the recovery bench runs the registry; src never imports the runner
+    # tests only: the recovery bench runs the registry and builds the interpretation tables;
+    # src never imports the runner or experiment design
     "logos-runner",
+    "logos-experiment-design",
 ]
 
 [tool.ruff]
@@ -52,6 +59,9 @@ asyncio_mode = "auto"
 xfail_strict = true
 
 [tool.uv.sources]
+logos-analysis = { workspace = true }
 logos-contract = { workspace = true }
 logos-engine = { workspace = true }
+logos-tables = { workspace = true }
 logos-runner = { workspace = true }
+logos-experiment-design = { workspace = true }

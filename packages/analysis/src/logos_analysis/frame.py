@@ -126,6 +126,32 @@ def _numeric_column(series: pd.Series, variable: Variable) -> pd.Series:
     return numbers
 
 
+def _whole(value: str) -> int | None:
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return int(number) if number.is_integer() else None
+
+
+def _rated(variable: Variable) -> bool:
+    """An ordinal numeric column whose card lists whole numbers as its levels (a 0-10 rating). The
+    card of a release lists only the released range; on the table every whole number is a score."""
+    levels = card_levels(variable)
+    return (
+        variable.type == "numeric"
+        and variable.measure == "ordinal"
+        and bool(levels)
+        and all(_whole(v) is not None for v in levels)
+    )
+
+
+def _rated_levels(variable: Variable, text: pd.Series) -> list[str]:
+    """The card's levels and every whole number of the column, in numeric order."""
+    found = {*card_levels(variable), *(v for v in text.dropna().unique() if _whole(v) is not None)}
+    return sorted(found, key=lambda v: _whole(v) or 0)
+
+
 def _categorical_column(series: pd.Series, variable: Variable) -> pd.Series:
     text = _texts(series)
     blank = text.isna() | (text == "")
@@ -154,8 +180,14 @@ def _categorical_column(series: pd.Series, variable: Variable) -> pd.Series:
         if mapping:
             text = text.replace(mapping)
         # A level the card does not list was merged into the card's rare-levels entry (when it
-        # has one); without that entry the row cannot be placed and is dropped.
+        # has one); without that entry the row cannot be placed and is dropped. A whole number of
+        # a rated column is a score outside the released range, not an unknown level.
         unlisted = text.notna() & ~text.isin(levels)
+        if _rated(variable):
+            scores = text.map(_whole, na_action="ignore")
+            scored = unlisted & scores.notna()
+            text = text.mask(scored, scores.map(lambda n: str(int(n)), na_action="ignore"))
+            unlisted &= ~scored
         text = text.mask(unlisted, merged_label(variable))
     return text
 
@@ -280,9 +312,17 @@ def row_variables(row: IndexedExperiment) -> list[str]:
 
 
 def build_analysis(
-    table: pd.DataFrame, card: DataCard, row: IndexedExperiment, keep: np.ndarray, seed: int
+    table: pd.DataFrame,
+    card: DataCard,
+    row: IndexedExperiment,
+    keep: np.ndarray,
+    seed: int,
+    steps: list[dict] | None = None,
 ) -> Analysis:
     """The complete-case frame of ``row`` on the rows ``keep`` selects.
+
+    A list given as ``steps`` receives the row counts of each stage in order: the part, each
+    population filter (cumulative) and the complete cases, with the cells missing per variable.
 
     Raises ``NotComputedError``: ``missing_variable`` when the card or the file lacks a variable
     the row names, ``unsupported`` for a date variable."""
@@ -293,8 +333,12 @@ def build_analysis(
         *(n for t in row.transforms for n in t.variables if n not in produced),
     }
     kept = table.loc[keep]
+    if steps is not None:
+        steps.append({"step": "part", "rows": len(kept)})
     for condition in row.population:
         kept = kept.loc[_holds(condition, kept, variables).to_numpy()]
+        if steps is not None:
+            steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
     columns = _Columns({}, {})
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
@@ -306,7 +350,11 @@ def build_analysis(
             columns.series[name] = _numeric_column(kept[name], variable)
         else:
             columns.series[name] = _categorical_column(kept[name], variable)
-            columns.levels[name] = card_levels(variable)
+            columns.levels[name] = (
+                _rated_levels(variable, columns.series[name])
+                if _rated(variable)
+                else card_levels(variable)
+            )
     binarized: set[str] = set()
     for transform in row.transforms:
         if any(n not in columns.series for n in transform.variables):
@@ -317,7 +365,9 @@ def build_analysis(
     names = row_variables(row)
     if any(n not in columns.series for n in names):
         raise NotComputedError("missing_variable")
-    frame = pd.DataFrame({n: columns.series[n] for n in names}).dropna(how="any")
+    frame = pd.DataFrame({n: columns.series[n] for n in names})
+    missing = {n: int(frame[n].isna().sum()) for n in names}
+    frame = frame.dropna(how="any")
     design = None
     if card.design is not None and any(
         (card.design.weight, card.design.cluster, card.design.strata)
@@ -326,6 +376,8 @@ def build_analysis(
         complete = pd.DataFrame(design_columns).notna().all(axis=1)
         frame = frame.loc[complete.loc[frame.index].to_numpy()]
         design = _design_arrays(design_columns, frame.index)
+    if steps is not None:
+        steps.append({"step": "complete cases", "rows": len(frame), "missing": missing})
     for name in names:
         if not pd.api.types.is_numeric_dtype(frame[name]):
             frame[name] = frame[name].astype(str).astype(object)

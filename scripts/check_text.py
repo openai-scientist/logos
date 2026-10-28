@@ -1,8 +1,9 @@
 """Fail when code text cites something a reader of this repository cannot open.
 
 Comments and docstrings once cited planning notes (``spec §19``, rule ids such as ``(R1)``,
-guard nicknames such as ``G-critic``) and runs by nickname (``live6``, ``live run 9``). None of
-these is in the repository, so the rule they stand for must be written out instead.
+guard nicknames such as ``G-critic``), letters a design gave to its parts (``lane E``) and runs
+by nickname (``live6``, ``live run 9``). None of these is in the repository, so the rule or the
+part they stand for must be written out instead.
 
     python scripts/check_text.py [path ...]
 """
@@ -23,6 +24,9 @@ PATTERNS = {
     "guard nickname": re.compile(r"\bG-(?:ask|critic|actionable|directive|subset|close)\b"),
     # A rule id alone in brackets, or leading a bracketed note: "(R1)", "(P3: ...)".
     "rule id": re.compile(r"\((?:R[1-9]|P[1-4]|B\d{1,2}|G\d)(?:\)|[;:]| \w)"),
+    # A design's letter for one of its parts ("lane E", ``lane_c``, "phase D"): name the part by
+    # what it does instead (exploration, confirmatory, robustness).
+    "design shorthand": re.compile(r"\b[Ll]ane[ _-]?[A-Ea-e]\b|\b[Pp]hase [A-Z]\b"),
 }
 
 

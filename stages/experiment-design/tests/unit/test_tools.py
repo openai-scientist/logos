@@ -206,6 +206,29 @@ def test_set_program_makes_a_plan_requirement_a_filter(fresh):
     assert call(ctx, ws, "set_program", **filtered)["ok"]
 
 
+def test_set_program_makes_a_population_requirement_of_the_question_map_a_filter(tmp_path):
+    snapshot = world.snapshot_dict()
+    snapshot["question_map"] = [
+        {"column": "Country", "kind": "population", "requirement": "Population: developers in US"}
+    ]
+    ctx, ws = world.world(tmp_path, snapshot=snapshot)
+    assert ws.get("population_requirements") == [
+        {"column": "Country", "requirement": "Population: developers in US"}
+    ]
+    estimated(ctx, ws)
+    result = call(ctx, ws, "set_program", **world.PROGRAMS[0])
+    assert "add a population filter on Country" in result["error"]
+    call(ctx, ws, "show_levels", variables=["Country"])
+    filtered = {
+        **world.PROGRAMS[0],
+        "population": [
+            *world.PROGRAMS[0].get("population", []),
+            {"variable": "Country", "levels": ["US"]},
+        ],
+    }
+    assert call(ctx, ws, "set_program", **filtered)["ok"]
+
+
 def test_a_plan_requirement_on_an_outcome_is_not_a_filter_and_a_filter_on_it_is_refused(fresh):
     ctx, ws = fresh
     estimated(ctx, ws)

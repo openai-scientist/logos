@@ -1,0 +1,147 @@
+"""The evidence bundle: the run's whole result, assembled from parts computed elsewhere."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from logos_contract.handoff import (
+    AnalysisPlan,
+    DatasetSnapshot,
+    EvidenceBundle,
+    LaneCandidate,
+    Lock,
+    NextStepKind,
+    content_hash,
+)
+
+
+def _next_step(primary: Mapping[str, Any] | None) -> tuple[NextStepKind | None, str | None]:
+    """The next step of the primary hypothesis's row, and why there is none."""
+    raw = None if primary is None else primary.get("next_step")
+    if raw is None:
+        return None, "the interpretation row of the primary hypothesis names no next step"
+    try:
+        return NextStepKind(raw), None
+    except ValueError:
+        return None, f"the next step {raw!r} of the primary hypothesis is not a known kind"
+
+
+def _robustness(
+    verdicts: Sequence[Mapping[str, Any]],
+    results: Mapping[str, Mapping[str, Any]],
+    main_ids: set[str],
+    evalues: Mapping[str, Mapping[str, float] | None],
+    dry_runs: Mapping[str, Mapping[str, Any]],
+    post_hoc: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    flags_of = {
+        v["hypothesis_id"]: v.get("flags") or [] for v in verdicts if v["experiment_id"] in main_ids
+    }
+    for verdict in verdicts:
+        if verdict["experiment_id"] in main_ids:
+            continue
+        result = results.get(verdict["experiment_id"]) or {}
+        entries.append(
+            {
+                "kind": result.get("kind", "fork"),
+                "hypothesis_id": verdict["hypothesis_id"],
+                "experiment_id": verdict["experiment_id"],
+                "verdict": verdict["verdict"],
+                "estimate": result.get("estimate"),
+                "p": verdict["p"],
+            }
+        )
+    for result in results.values():
+        if result.get("kind") == "negative_control":
+            hid = result["hypothesis_id"]
+            estimate = result.get("estimate")
+            entries.append(
+                {
+                    "kind": "negative_control",
+                    "hypothesis_id": hid,
+                    "experiment_id": result["experiment_id"],
+                    "estimate": estimate,
+                    "p": None if estimate is None else estimate["p_value"],
+                    "not_computed": result.get("not_computed"),
+                    "associated": "negative_control_associated" in flags_of.get(hid, []),
+                }
+            )
+    for hid, evalue in evalues.items():
+        if evalue is not None:
+            entries.append({"kind": "confounding_evalue", "hypothesis_id": hid, **evalue})
+    for experiment_id in sorted(main_ids):
+        variables = (dry_runs.get(experiment_id) or {}).get("variables")
+        if variables is not None:
+            entries.append(
+                {"kind": "missing_data", "experiment_id": experiment_id, "variables": variables}
+            )
+    entries += [{"label": "post_hoc", **entry, "kind": "post_hoc"} for entry in post_hoc]
+    return entries
+
+
+def build_bundle(
+    *,
+    bundle_id: str,
+    version: int,
+    plan: AnalysisPlan,
+    snapshot: DatasetSnapshot,
+    lock: Lock,
+    verdicts: Sequence[Mapping[str, Any]],
+    results: Mapping[str, Mapping[str, Any]],
+    grades: Mapping[str, Mapping[str, Any]],
+    evalues: Mapping[str, Mapping[str, float] | None],
+    dry_runs: Mapping[str, Mapping[str, Any]],
+    figures: Sequence[Mapping[str, Any]],
+    package: Mapping[str, Any],
+    replicator: Mapping[str, Any],
+    envelope_log: Sequence[Mapping[str, Any]],
+    deviation_log: Sequence[Mapping[str, Any]],
+    tried_ledger: Sequence[Mapping[str, Any]],
+    candidates: Sequence[LaneCandidate],
+    post_hoc: Sequence[Mapping[str, Any]] = (),
+) -> EvidenceBundle:
+    """Fill every field of the bundle.
+
+    ``verdicts`` holds the dicts of ``judge`` (main programs) and ``fork_verdict`` (forks and
+    replications), each optionally with ``flags``. ``grades`` maps an experiment id to its grade;
+    the bundle's ``grade`` keeps the grade of each main program by hypothesis id. The next step is
+    the primary hypothesis's row ``next_step``; when it is missing or not a ``NextStepKind``, the
+    bundle's ``next_step`` is None and the reason is added to ``deviation_log``, because the
+    bundle has no field for gaps.
+    """
+    main_ids = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    mains = [v for v in verdicts if v["experiment_id"] in main_ids]
+    primary = next((v for v in mains if v["gate"] == "primary"), None)
+    next_step, why = _next_step(primary)
+    deviations = [dict(entry) for entry in deviation_log]
+    if why is not None:
+        deviations.append({"kind": "next_step", "reason": why})
+    return EvidenceBundle(
+        id=bundle_id,
+        version=version,
+        pinned={
+            snapshot.id: content_hash(snapshot),
+            plan.id: content_hash(plan),
+            lock.id: content_hash(lock),
+        },
+        confirmatory_results=[results[eid] for eid in sorted(main_ids) if eid in results],
+        verdicts=[dict(v) for v in verdicts],
+        grade={v["hypothesis_id"]: dict(grades[v["experiment_id"]]) for v in mains},
+        diagnostics=[
+            {"experiment_id": eid, **d}
+            for eid, result in sorted(results.items())
+            if result.get("kind") in ("main", "fork")
+            for d in result.get("diagnostics") or []
+        ],
+        robustness=_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
+        deviation_log=deviations,
+        tried_ledger=[dict(entry) for entry in tried_ledger],
+        candidates=list(candidates),
+        tables_and_figures=[dict(f) for f in figures],
+        replication_package=dict(package),
+        replicator_report=dict(replicator),
+        envelope_log=[dict(entry) for entry in envelope_log],
+        next_step=next_step,
+    )

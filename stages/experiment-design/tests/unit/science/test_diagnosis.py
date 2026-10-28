@@ -6,7 +6,9 @@ from functools import cache
 import numpy as np
 import pandas as pd
 import pytest
+from logos_analysis.program import golden, program_sha256
 from logos_analysis.registry import Analysis
+from logos_analysis.twin import draw_twin, twin_card
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.jobs import Estimate
 from logos_tables.relations import relations
@@ -16,13 +18,9 @@ from logos_experiment_design.science import diagnosis
 from logos_experiment_design.science.diagnosis import (
     DiagnosisError,
     DiagnosisSettings,
-    compile_program,
     diagnose,
-    golden,
     plant,
-    program_sha256,
 )
-from logos_experiment_design.science.twin import draw_twin, twin_card
 
 N = 2_000
 SESOI = 1.5
@@ -201,11 +199,6 @@ def test_golden_digest_is_identical_across_calls_and_changes_with_the_program():
     assert other["sha256"] != first["sha256"]
 
 
-def test_golden_numbers_have_ten_significant_digits():
-    estimate = golden(program(), card(), draw(N, 1), 1)["estimate"]
-    assert estimate["value"] == float(f"{estimate['value']:.10g}")
-
-
 class Clock:
     """A clock that moves one second at each reading."""
 
@@ -261,20 +254,6 @@ def test_program_that_does_not_compute_is_an_error_naming_the_reason():
         diagnose(
             program(exposure=["group"], outcome=["group"]), card(), draw, 200, 1.0, "> 0", SETTINGS
         )
-
-
-def test_compile_program_gives_the_estimate_or_the_reason():
-    frame = draw(500, 2)
-    good = compile_program(program(), card(), frame, 0)
-    assert good.metric == "linear_coefficient"
-    assert compile_program(program(outcome=["missing"]), card(), frame, 0) == "missing_variable"
-    assert compile_program(program(family="logistic_regression"), card(), frame, 0) == "levels"
-
-
-def test_program_digest_follows_the_program():
-    assert program_sha256(program()) == program_sha256(program())
-    assert program_sha256(program()) != program_sha256(program(covariates=["age"]))
-    assert len(program_sha256(program())) == 64
 
 
 # -- planting -----------------------------------------------------------------------------------
@@ -483,7 +462,7 @@ def test_a_strength_that_ends_in_a_fallback_metric_counts_as_not_computed(monkey
     monkeypatch.setattr(diagnosis, "plant", lambda big, gamma, seed: Plain(gamma))
     monkeypatch.setattr(
         diagnosis,
-        "_estimate",
+        "estimate_program",
         lambda planted: (
             fake_estimate("log_odds", planted.gamma)
             if planted.gamma < 3
@@ -499,7 +478,7 @@ def test_a_strength_that_ends_in_a_fallback_metric_counts_as_not_computed(monkey
 
 def test_a_program_that_computes_at_no_strength_is_an_error(monkeypatch):
     monkeypatch.setattr(diagnosis, "plant", lambda big, gamma, seed: Plain(gamma))
-    monkeypatch.setattr(diagnosis, "_estimate", lambda planted: "separation")
+    monkeypatch.setattr(diagnosis, "estimate_program", lambda planted: "separation")
     with pytest.raises(DiagnosisError, match="separation"):
         diagnosis._find_gamma(
             None, fake_estimate("log_odds", 0.0), 1.0, 1, 0, DiagnosisSettings(), float("inf")
@@ -509,13 +488,13 @@ def test_a_program_that_computes_at_no_strength_is_an_error(monkeypatch):
 def test_a_slow_program_returns_within_the_cap_and_reports_the_counts(monkeypatch):
     import time
 
-    real = diagnosis._estimate
+    real = diagnosis.estimate_program
 
     def slow(analysis):
         time.sleep(0.05)
         return real(analysis)
 
-    monkeypatch.setattr(diagnosis, "_estimate", slow)
+    monkeypatch.setattr(diagnosis, "estimate_program", slow)
     settings = DiagnosisSettings(power_reps=500, min_permutations=500, seconds=3.0)
     started = time.monotonic()
     entry = diagnose(program(), card(), draw, 500, SESOI, "> 0", settings)

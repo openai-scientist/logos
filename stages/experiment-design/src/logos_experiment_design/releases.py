@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 
-from logos_contract import JobRequest, JobResult, TableAsk, TableCall, TableRecipe
+import pandas as pd
+from logos_contract import PLATFORM_DATASET, JobRequest, JobResult, TableAsk, TableCall, TableRecipe
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
+from logos_tables import ops
+from logos_tables.reading import TableError, read_dataset
 
 from logos_experiment_design import programs
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE, RECODING, TWO_LEVEL_EXPOSURE
@@ -41,6 +46,9 @@ _REGISTER_AGAIN = (
 )
 #: The keys of a data check that the table operations read.
 _CHECK_KEYS = ("id", "kind", "columns", "params", "source_mark")
+_KEPT = 2  # platform files held in memory at once
+_lock = threading.Lock()
+_frames: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
 
 
 def outcomes_of_all(ws: Workspace) -> set[str]:
@@ -173,28 +181,68 @@ def _run(ctx: RunContext, request: JobRequest, timeout: int) -> JobResult:
     )
 
 
+def _platform_frame(ctx: RunContext, ws: Workspace, ask: TableAsk) -> pd.DataFrame | None:
+    """The table of the snapshot's primary source when the Platform sent its file to this run (an
+    input whose hash is the source's), read once per run; None when the file stays elsewhere."""
+    primary = next(
+        (s for s in (ws.get("snapshot") or {}).get("sources", []) if s.get("role") == "primary"),
+        {},
+    )
+    sha256 = primary.get("sha256")
+    held = next(
+        (
+            i
+            for i in ctx.inputs
+            if i.ref.schema_id == PLATFORM_DATASET and sha256 and i.ref.sha256 == sha256
+        ),
+        None,
+    )
+    if held is None:
+        return None
+    key = (ctx.run_id, sha256)
+    with _lock:
+        if key in _frames:
+            _frames.move_to_end(key)
+            return _frames[key]
+    try:
+        frame = read_dataset(held.path, ask.filename, ask.max_unpacked_bytes).frame
+    except TableError as exc:
+        raise StepError("VALIDATION_ERROR", f"The dataset file could not be read: {exc}") from None
+    with _lock:
+        _frames[key] = frame
+        while len(_frames) > _KEPT:
+            _frames.popitem(last=False)
+    return frame
+
+
 def ask(
     ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]]
 ) -> tuple[str, list[dict[str, Any]]]:
     """One table job with a ``relations`` call per element of ``calls``: the job's id and the
-    answers, in order. Raises ``StepError`` when the job did not finish."""
+    answers, in order. A file the Platform sent is answered in the engine, any other as a runner
+    job. Raises ``StepError`` when the job did not finish."""
     info = dataset_info(ctx, ws)
     if not info["dataset_version_id"] or not info["sha256"]:
         raise StepError("DATASET_MISSING", "The run names no dataset to release aggregates from.")
+    table = TableAsk(
+        filename=info["filename"] or "dataset",
+        recipe=cleaning_recipe(ws),
+        calls=[TableCall(op=RELATIONS, args=args) for args in calls],
+    )
     request = JobRequest(
         kind="table",
         dataset_version_id=info["dataset_version_id"],
         snapshot_sha256=info["sha256"],
-        table=TableAsk(
-            filename=info["filename"] or "dataset",
-            recipe=cleaning_recipe(ws),
-            calls=[TableCall(op=RELATIONS, args=args) for args in calls],
-        ),
+        table=table,
     )
+    job_id = "job-" + sha256_of(request.model_dump(mode="json", by_alias=True))[:16]
+    frame = _platform_frame(ctx, ws, table)
+    if frame is not None:
+        return job_id, ops.answer(frame, table)
     result = _run(ctx, request, int(ctx.settings.table_job_timeout_seconds))
     if result.table is None or len(result.table) != len(calls):
         raise StepError("RUNNER_FAILED", f"The data host sent no complete answer. {_START_RUNNER}")
-    return "job-" + sha256_of(request.model_dump(mode="json", by_alias=True))[:16], result.table
+    return job_id, result.table
 
 
 def release_missing(ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]]) -> str | None:
@@ -340,6 +388,7 @@ def log_release(
         "columns": [c["name"] for c in args["columns"]],
         "related": list(args["related"]),
         "population": list(args["population"]),
+        "args": args,
         "answer_sha256": sha256_of(answer),
         "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "args_sha256": sha256_of(args),

@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
+from logos_analysis.program import program_sha256
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_engine.harness import Workspace
 
@@ -19,7 +20,6 @@ from logos_experiment_design.families import (
     metric_of,
     producing,
 )
-from logos_experiment_design.science.diagnosis import program_sha256
 from logos_experiment_design.workspace import (
     hypotheses_of,
     hypothesis_of,
@@ -235,8 +235,8 @@ def problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
     if selected:
         found.append(
             f"{hid}: a population filter on {', '.join(sorted(selected))} selects rows by the "
-            "outcome; remove it (a range restriction on an outcome belongs in the cleaning "
-            "recipe of the dataset stage)"
+            "outcome; remove it. The program needs no filter on its outcome: the plan states "
+            "a snapshot requirement on an outcome as a limitation by itself"
         )
     estimand = mapping(ws, "estimands").get(hid)
     if estimand:
@@ -271,6 +271,14 @@ def problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
             found.append(
                 f"{hid}: the snapshot requires for {column}: {requirement['what']}; "
                 f"add a population filter on {column}"
+            )
+    for requirement in ws.get("population_requirements") or []:
+        column = requirement["column"]
+        if column not in filtered:
+            found.append(
+                f"{hid}: the question map of the snapshot sets the population "
+                f"({requirement['requirement']}) through {column}; add a population filter on "
+                f"{column} that keeps the levels the population names (show_levels lists them)"
             )
     if family in {f.value for f in CONVERGENCE_FAMILIES} and not any(
         f.get("when") == "not_converged" for f in program.get("fallbacks") or []

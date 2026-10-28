@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from logos_contract import JobRequest, JobResult
+from logos_contract import PLATFORM_DATASET, JobRequest, JobResult
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
 from logos_engine import InputFile
@@ -250,6 +250,25 @@ def input_file(folder: Path, schema: str, name: str, body: dict[str, Any]) -> In
     return InputFile(ref=ref, path=path)
 
 
+def platform_file(folder: Path, frame: pd.DataFrame) -> InputFile:
+    """The dataset file the Platform sends with a run: ``frame`` as a CSV input."""
+    content = frame.to_csv(index=False).encode()
+    path = folder / "so.csv"
+    path.write_bytes(content)
+    ref = ArtifactRef(
+        artifact_id="in-primary",
+        schema=PLATFORM_DATASET,
+        version=1,
+        sha256=hashlib.sha256(content).hexdigest(),
+        download_url="http://platform.test/a",
+    )
+    return InputFile(ref=ref, path=path)
+
+
+def no_data_host(request: JobRequest) -> JobResult:
+    raise AssertionError("the run holds the file, so no runner job is sent")
+
+
 def world(
     folder: Path,
     *,
@@ -257,20 +276,34 @@ def world(
     snapshot: dict[str, Any] | None = None,
     hypothesis_set: dict[str, Any] | None = None,
     frame: pd.DataFrame | None = None,
+    platform_frame: pd.DataFrame | None = None,
     **snapshot_options: Any,
 ) -> tuple[StubCtx, Workspace]:
-    """A workspace after the prelude, with a data host behind the context."""
-    files = [
-        input_file(
-            folder, SNAPSHOT_SCHEMA, "snapshot.json", snapshot or snapshot_dict(**snapshot_options)
-        ),
+    """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
+    Platform's dataset file and no runner job may be sent; otherwise a data host answers jobs."""
+    snapshot = snapshot or snapshot_dict(**snapshot_options)
+    sha256 = FILE_SHA
+    files = []
+    if platform_frame is not None:
+        held = platform_file(folder, platform_frame)
+        sha256 = held.ref.sha256
+        for source in snapshot["sources"]:
+            if source["role"] == "primary":
+                source["sha256"] = sha256
+        files.append(held)
+    files += [
+        input_file(folder, SNAPSHOT_SCHEMA, "snapshot.json", snapshot),
         input_file(folder, SET_SCHEMA, "set.json", hypothesis_set or set_dict()),
     ]
     params = {
-        "dataset": {"dataset_version_id": "dv-1", "sha256": FILE_SHA, "original_filename": "so.csv"}
+        "dataset": {"dataset_version_id": "dv-1", "sha256": sha256, "original_filename": "so.csv"}
     }
     ctx = StubCtx(ExperimentDesignSettings(**{**FAST, **(settings or {})}), params, files)
-    ctx.jobs = host(frame if frame is not None else make_frame())
+    ctx.jobs = (
+        no_data_host
+        if platform_frame is not None
+        else host(frame if frame is not None else make_frame())
+    )
     ws = Workspace(ctx)  # type: ignore[arg-type]  # a stub of the parts the code reads
     with bound_workspace(ws):
         for step in PRELUDE:

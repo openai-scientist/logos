@@ -1,0 +1,239 @@
+"""The programs of a locked plan as the run computes them: the main programs (confirmatory), the
+forks and the negative controls (robustness), each on the confirmation part with its own seed.
+
+A program is computed in the engine, over the table the Platform sent, and its result goes to the
+Platform's envelope. The result is never kept in the workspace before the unseal: the workspace
+holds only the receipt."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from logos_contract.artifacts import DataCard, IndexedExperiment
+from logos_contract.envelope import EnvelopeEntry, result_sha256
+from logos_contract.handoff import AnalysisPlan
+from logos_engine import EnvelopeRefused, RunContext
+from logos_engine.harness import Workspace
+from logos_engine.publish import PlatformClosed, PlatformError
+
+from logos_execution import names
+from logos_execution.data.controls import negative_control_program
+from logos_execution.data.results import program_result
+from logos_execution.data.tables import part_rows
+from logos_execution.workspace import (
+    DataUnavailable,
+    base_seed,
+    card_for,
+    held,
+    limits_of,
+    listing,
+    lock_of,
+    log_event,
+    mapping,
+    now,
+    plan_of,
+    put,
+)
+
+MAIN, FORK, NEGATIVE_CONTROL = "main", "fork", "negative_control"
+CONFIRMATORY, ROBUSTNESS = "confirmatory", "robustness"
+
+
+class NotDerived(Exception):
+    """A negative control program the rule cannot derive; the message says why."""
+
+
+@dataclass(frozen=True)
+class Slot:
+    """One program of the plan. ``index`` is its place in plan order and sets its seed."""
+
+    index: int
+    entry_id: str
+    hypothesis_id: str
+    kind: str
+    envelope_kind: str  # "confirmatory" or "robustness"
+    program: dict[str, Any] | None  # the plan's program; None for a negative control
+    variable: str | None = None  # the outcome of a negative control
+
+
+def slots(plan: AnalysisPlan) -> list[Slot]:
+    """Per hypothesis in plan order: the main program (confirmatory), its forks, its negative
+    control (robustness)."""
+    found: list[Slot] = []
+
+    def add(entry_id: str, hid: str, kind: str, envelope_kind: str, program, variable=None) -> None:
+        found.append(Slot(len(found), entry_id, hid, kind, envelope_kind, program, variable))
+
+    for hypothesis in plan.hypotheses:
+        hid = hypothesis["id"]
+        main = hypothesis["program"]
+        add(main["experiment_id"], hid, MAIN, CONFIRMATORY, main)
+        robustness = plan.robustness.get(hid) or {}
+        for fork in robustness.get("forks") or []:
+            add(fork["program"]["experiment_id"], hid, FORK, ROBUSTNESS, fork["program"])
+        variable = (robustness.get("negative_control") or {}).get("variable")
+        if variable:
+            add(f"{hid}-negative-control", hid, NEGATIVE_CONTROL, ROBUSTNESS, None, variable)
+    return found
+
+
+def slot_of(plan: AnalysisPlan, entry_id: str) -> Slot | None:
+    return next((s for s in slots(plan) if s.entry_id == entry_id), None)
+
+
+def seed_of(ws: Workspace, slot: Slot) -> int:
+    return base_seed(lock_of(ws)) + slot.index
+
+
+def main_program(plan: AnalysisPlan, hid: str) -> IndexedExperiment:
+    hypothesis = next(h for h in plan.hypotheses if h["id"] == hid)
+    return IndexedExperiment.model_validate(hypothesis["program"])
+
+
+def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperiment, DataCard]:
+    """The program of the slot and the card it runs with: the card the rehearsal rebuilt for its
+    hypothesis, widened by one release for a negative control. ``NotDerived`` when a control
+    cannot be derived; ``DataUnavailable`` when the tables are not there."""
+    plan = plan_of(ws)
+    if slot.kind != NEGATIVE_CONTROL:
+        return IndexedExperiment.model_validate(slot.program), card_for(
+            ctx, ws, slot.hypothesis_id, []
+        )
+    assert slot.variable is not None
+    try:
+        card = card_for(ctx, ws, slot.hypothesis_id, [slot.variable])
+        program, _ = negative_control_program(
+            main_program(plan, slot.hypothesis_id), slot.variable, card
+        )
+    except (DataUnavailable, ValueError) as error:
+        raise NotDerived(
+            f"the negative control of {slot.hypothesis_id} was not derived: {error}"
+        ) from None
+    return program, card
+
+
+def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
+    """The result of the slot's program on the confirmation part, without its run time."""
+    program, card = resolve(ctx, ws, slot)
+    found = held(ctx, ws)
+    result = program_result(
+        program,
+        card,
+        found.primary,
+        part_rows(found.labels, names.CONFIRMATION),
+        seed_of(ws, slot),
+        limits_of(ws).permutation_k,
+        kind=slot.kind,
+    )
+    result.pop("seconds")
+    return result
+
+
+def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> dict[str, Any]:
+    """Put the result into the Platform's envelope; the receipt that stays in the workspace."""
+    lock = lock_of(ws)
+    entry = EnvelopeEntry(
+        lock_id=lock.id,
+        spec_hash=lock.spec_hash,
+        entry_id=slot.entry_id,
+        kind=slot.envelope_kind,  # type: ignore[arg-type]
+        job_id=f"local-{slot.entry_id}",
+        finished_at=now(),
+        result=result,
+        result_sha256=result_sha256(result),
+    )
+    receipt = ctx.envelope_post_blocking(entry)
+    log_event(
+        ws,
+        {
+            "kind": "post",
+            "entry_id": slot.entry_id,
+            "envelope": slot.envelope_kind,
+            "job_id": entry.job_id,
+            "result_sha256": entry.result_sha256,
+            "received_at": receipt.received_at,
+        },
+    )
+    return {
+        "envelope": slot.envelope_kind,
+        "kind": slot.kind,
+        "hypothesis_id": slot.hypothesis_id,
+        "job_id": entry.job_id,
+        "result_sha256": entry.result_sha256,
+        "received_at": receipt.received_at,
+    }
+
+
+def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:
+    """The result posted for a program whose computation failed again on a rerun: no estimate, so
+    the judge gives its hypothesis the ``not_computed`` row."""
+    return {
+        "experiment_id": slot.entry_id,
+        "hypothesis_id": slot.hypothesis_id,
+        "kind": slot.kind,
+        "estimate": None,
+        "not_computed": f"the computation failed twice: {reason}",
+        "fallback": None,
+        "diagnostics": [],
+        "permutation_p": None,
+        "permutation_floor": None,
+        "outcome_sd": None,
+        "n_used": 0,
+    }
+
+
+def failure_reason(error: Exception) -> str:
+    """The plain reason a computation failed, the same each time it fails the same way."""
+    if isinstance(error, DataUnavailable):
+        return str(error)
+    return f"the computation raised {type(error).__name__}"
+
+
+def compute_and_post(
+    ctx: RunContext, ws: Workspace, slot: Slot, *, rerun: bool = False
+) -> dict[str, Any]:
+    """The workspace entry of the slot: a receipt, ``{"error": reason}`` for a computation that
+    raised or a post the Platform did not take, or ``{"not_derived": reason}``. On a ``rerun`` a
+    computation that raises again is posted as a result with no estimate; missing data stays an
+    error entry, because the computation did not fail. A closed stage run is
+    not an entry: it propagates and ends the run."""
+    try:
+        result = compute(ctx, ws, slot)
+    except NotDerived as error:
+        return {"not_derived": str(error)}
+    except Exception as error:  # noqa: BLE001 - any failure of the computation is the entry's error
+        reason = failure_reason(error)
+        if not rerun or isinstance(error, DataUnavailable):
+            return {"error": reason}
+        result = failed_twice(slot, reason)
+    try:
+        return post(ctx, ws, slot, result)
+    except PlatformClosed:
+        raise
+    except EnvelopeRefused as refused:
+        return {"error": f"the Platform refused the post ({refused.code}): {refused.message}"}
+    except PlatformError as failure:
+        code = failure.code or "no code"
+        return {"error": f"the Platform could not take the post ({code}): {failure}"}
+
+
+def post_kind(ctx: RunContext, ws: Workspace, envelope_kind: str) -> None:
+    """Compute and post every program of one envelope kind that has no receipt yet. Each entry is
+    written as soon as it exists, so a receipt is never lost when a later post fails."""
+    for slot in slots(plan_of(ws)):
+        envelope = mapping(ws, "envelope")
+        if slot.envelope_kind != envelope_kind or "result_sha256" in envelope.get(
+            slot.entry_id, {}
+        ):
+            continue
+        put(ws, "envelope", {**envelope, slot.entry_id: compute_and_post(ctx, ws, slot)})
+
+
+def receipts(ws: Workspace) -> dict[str, dict[str, Any]]:
+    """The entries that reached the envelope."""
+    return {k: v for k, v in mapping(ws, "envelope").items() if "result_sha256" in v}
+
+
+def deviate(ws: Workspace, what: str, why: str) -> None:
+    put(ws, "deviations", [*listing(ws, "deviations"), {"what": what, "why": why, "at": now()}])

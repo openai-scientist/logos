@@ -34,6 +34,7 @@ RELEASE_KEYS = (
     "columns",
     "related",
     "population",
+    "args",
     "answer_sha256",
     "at",
     "args_sha256",

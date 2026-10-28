@@ -60,6 +60,17 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "primary": True,
     }
     anchor = {"artifact_id": "a1", "locator": "item:H1/falsification_criteria"}
+    envelope_result = {"value": 0.4, "p_value": 0.01}
+    envelope_entry = {
+        "lock_id": "lock",
+        "spec_hash": "0" * 64,
+        "entry_id": "H1-main",
+        "kind": "confirmatory",
+        "job_id": "j1",
+        "finished_at": "2026-10-14T00:00:00.000000Z",
+        "result": envelope_result,
+        "result_sha256": c.result_sha256(envelope_result),
+    }
     finding = {
         "finding_id": "F1-1",
         "anchor": anchor,
@@ -410,6 +421,22 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "BundleDigest": bundle_digest,
         "BundleSeal": {"bundles": [bundle_digest], "calibrations": [calibration]},
         "BundleSealed": {"bundle_seal_ids": ["bs1"]},
+        "EnvelopeEntry": envelope_entry,
+        "EnvelopeReceipt": {"entry_id": "H1-main", "received_at": "2026-10-14T00:00:01.000000Z"},
+        "UnsealRequest": {
+            "lock_id": "lock",
+            "spec_hash": "0" * 64,
+            "entry_ids": ["H1-main"],
+            "approved_by": "auto",
+            "contract_status": {"confirmatory": "green"},
+        },
+        "UnsealResult": {
+            "lock_id": "lock",
+            "unsealed_at": "2026-10-14T00:00:02.000000Z",
+            "last_confirmatory_at": "2026-10-14T00:00:01.000000Z",
+            "approved_by": "auto",
+            "entries": [envelope_entry],
+        },
         "DatasetImport": {
             "source": "zenodo",
             "record_id": "1234567",

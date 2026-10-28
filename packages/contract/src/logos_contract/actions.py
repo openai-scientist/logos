@@ -89,6 +89,14 @@ CATALOGUE: Mapping[str, ActionType] = {
         "execution.use_validation_source",
         "paper.export",
     ),
+    **_catalogue(ActionGroup.technical_fix, "execution.rerun"),
+    **_catalogue(
+        ActionGroup.read_compute,
+        "execution.explore",
+        "execution.confirm_candidate",
+        "execution.post_hoc",
+    ),
+    **_catalogue(ActionGroup.object_drafting, "execution.propose_candidate"),
     **_catalogue(ActionGroup.unseal, "execution.unseal"),
     **_catalogue(ActionGroup.acceptance, "dataset.accept_fitness", "hypothesis.accept_protocol"),
 }
