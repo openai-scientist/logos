@@ -11,6 +11,8 @@ from .toy_engine import (
     PINNED_REPLIES,
     STUBBORN_REPLIES,
     TOY,
+    TOY_REVIEW_FIXED,
+    TOY_REVIEW_LEFT_OPEN,
     TOY_WITH_PINNED,
     TOY_WITH_REVIEW,
     published,
@@ -63,6 +65,31 @@ async def test_the_review_step_repairs_a_blocking_finding(tmp_path):
         gaps, body = published(h)
         assert gaps == [] and body == {"greeting": "Hello again"}
         assert [e.payload["round"] for e in h.platform.of_type("toy.review")] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("spec", "gaps"),
+    [
+        (TOY_REVIEW_FIXED, []),
+        (
+            TOY_REVIEW_LEFT_OPEN,
+            [
+                "review: open after review: greeting.text",
+                "known risk at greeting.text: a reader sees no sign the greeting was chosen",
+            ],
+        ),
+    ],
+)
+async def test_a_contract_item_judges_the_review_and_reviewers_read_the_workspace(
+    tmp_path, spec, gaps
+):
+    async with EngineHarness(
+        to_engine_spec(spec), tmp_path, client_factory=_factory(GOOD_REPLIES)
+    ) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        assert published(h)[0] == gaps
 
 
 def test_the_adapter_declares_two_steps_and_the_harness_settings():

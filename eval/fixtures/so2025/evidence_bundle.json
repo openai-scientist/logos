@@ -1,0 +1,1793 @@
+{
+  "candidates": [],
+  "confirmatory_results": [
+    {
+      "diagnostics": [
+        {
+          "bad": false,
+          "check": "heteroscedasticity",
+          "value": 0.3234735689
+        },
+        {
+          "bad": false,
+          "check": "vif_above_10",
+          "value": 4.369740515
+        }
+      ],
+      "estimate": {
+        "ci90_high": 0.3711642197,
+        "ci90_low": 0.16408024,
+        "ci_high": 0.3910061656,
+        "ci_low": 0.1442382941,
+        "metric": "linear_coefficient",
+        "min_cell": 1881,
+        "n_used": 5851,
+        "p_value": 2.151145405e-05,
+        "residual_df": 5797,
+        "value": 0.2676222298
+      },
+      "experiment_id": "H1-main",
+      "fallback": null,
+      "hypothesis_id": "H1",
+      "kind": "main",
+      "n_used": 5851,
+      "not_computed": null,
+      "outcome_sd": 2.019798986,
+      "permutation_floor": 0.009900990099,
+      "permutation_p": 0.009900990099
+    },
+    {
+      "diagnostics": [
+        {
+          "bad": true,
+          "check": "heteroscedasticity",
+          "value": 1.327500015e-19
+        },
+        {
+          "bad": false,
+          "check": "vif_above_10",
+          "value": 4.172124043
+        }
+      ],
+      "estimate": {
+        "ci90_high": 0.3229442904,
+        "ci90_low": 0.1799796566,
+        "ci_high": 0.3366433654,
+        "ci_low": 0.1662805816,
+        "metric": "linear_coefficient",
+        "min_cell": 1444,
+        "n_used": 4934,
+        "p_value": 7.594981797e-09,
+        "residual_df": 4880,
+        "value": 0.2514619735
+      },
+      "experiment_id": "H2-main",
+      "fallback": null,
+      "hypothesis_id": "H2",
+      "kind": "main",
+      "n_used": 4934,
+      "not_computed": null,
+      "outcome_sd": 1.558741076,
+      "permutation_floor": 0.009900990099,
+      "permutation_p": 0.009900990099
+    },
+    {
+      "diagnostics": [
+        {
+          "bad": false,
+          "check": "heteroscedasticity",
+          "value": 0.06890766548
+        },
+        {
+          "bad": false,
+          "check": "vif_above_10",
+          "value": 3.918736628
+        }
+      ],
+      "estimate": {
+        "ci90_high": 0.175800416,
+        "ci90_low": 0.01799158315,
+        "ci_high": 0.1909198457,
+        "ci_low": 0.002872153363,
+        "metric": "linear_coefficient",
+        "min_cell": 2047,
+        "n_used": 7791,
+        "p_value": 0.04340209567,
+        "residual_df": 7774,
+        "value": 0.09689599955
+      },
+      "experiment_id": "H3-main",
+      "fallback": null,
+      "hypothesis_id": "H3",
+      "kind": "main",
+      "n_used": 7791,
+      "not_computed": null,
+      "outcome_sd": 1.886937557,
+      "permutation_floor": 0.009900990099,
+      "permutation_p": 0.0297029703
+    }
+  ],
+  "deviation_log": [],
+  "diagnostics": [
+    {
+      "bad": false,
+      "check": "heteroscedasticity",
+      "experiment_id": "H1-fork-1",
+      "value": 0.3541868847
+    },
+    {
+      "bad": false,
+      "check": "heteroscedasticity",
+      "experiment_id": "H1-main",
+      "value": 0.3234735689
+    },
+    {
+      "bad": false,
+      "check": "vif_above_10",
+      "experiment_id": "H1-main",
+      "value": 4.369740515
+    },
+    {
+      "bad": true,
+      "check": "heteroscedasticity",
+      "experiment_id": "H2-main",
+      "value": 1.327500015e-19
+    },
+    {
+      "bad": false,
+      "check": "vif_above_10",
+      "experiment_id": "H2-main",
+      "value": 4.172124043
+    },
+    {
+      "bad": false,
+      "check": "heteroscedasticity",
+      "experiment_id": "H3-fork-1",
+      "value": 0.2867111793
+    },
+    {
+      "bad": false,
+      "check": "heteroscedasticity",
+      "experiment_id": "H3-main",
+      "value": 0.06890766548
+    },
+    {
+      "bad": false,
+      "check": "vif_above_10",
+      "experiment_id": "H3-main",
+      "value": 3.918736628
+    }
+  ],
+  "envelope_log": [
+    {
+      "answer_sha256": "3e4d60602945d541763158fa77ebde8159791a879b3e0998f5891008d3bb20a9",
+      "columns": [
+        "AIAcc"
+      ],
+      "hypothesis_id": "H1",
+      "kind": "release",
+      "population": [
+        {
+          "levels": [
+            "Remote",
+            "In-person"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "RemoteWork"
+        },
+        {
+          "levels": [
+            "Employed"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "Employment"
+        },
+        {
+          "levels": [
+            "Developer, full-stack",
+            "Developer, back-end",
+            "Developer, front-end",
+            "Developer, desktop or enterprise applications",
+            "Developer, mobile",
+            "Developer, embedded applications or devices"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "DevType"
+        }
+      ],
+      "related": []
+    },
+    {
+      "answer_sha256": "bbc2de05ee7350377fd6cbc067527c7de76fc33e5d2000155e3ad2c0070bce7e",
+      "columns": [
+        "AIThreat"
+      ],
+      "hypothesis_id": "H2",
+      "kind": "release",
+      "population": [
+        {
+          "levels": [
+            "Remote",
+            "In-person"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "RemoteWork"
+        },
+        {
+          "levels": [
+            "Employed"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "Employment"
+        },
+        {
+          "levels": [
+            "Developer, full-stack",
+            "Developer, back-end",
+            "Developer, front-end",
+            "Developer, desktop or enterprise applications",
+            "Developer, mobile",
+            "Developer, embedded applications or devices"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "DevType"
+        }
+      ],
+      "related": []
+    },
+    {
+      "answer_sha256": "0adc3e6f1bda7b8ee38cf3f4ea1fa1a8559e2f437a1eeac8ec566007b7254a23",
+      "columns": [
+        "AIThreat"
+      ],
+      "hypothesis_id": "H3",
+      "kind": "release",
+      "population": [
+        {
+          "levels": [
+            "Yes, I use AI tools daily",
+            "Yes, I use AI tools weekly"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "AISelect"
+        },
+        {
+          "levels": [
+            "Employed"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "Employment"
+        },
+        {
+          "levels": [
+            "Developer, full-stack",
+            "Developer, back-end",
+            "Developer, front-end",
+            "Developer, desktop or enterprise applications",
+            "Developer, mobile",
+            "Developer, embedded applications or devices"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "DevType"
+        }
+      ],
+      "related": []
+    },
+    {
+      "entry_id": "H1-main",
+      "envelope": "confirmatory",
+      "job_id": "local-H1-main",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:24.035137Z",
+      "result_sha256": "abd48f6d7906697a883afb4c0250349ba8fecfc4537ad1014edebc4f8abe5e3f"
+    },
+    {
+      "entry_id": "H2-main",
+      "envelope": "confirmatory",
+      "job_id": "local-H2-main",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:35.551251Z",
+      "result_sha256": "4ebcf614d1afef7de979372070280989c5d8d9c587389ba58911a552346cf19c"
+    },
+    {
+      "entry_id": "H3-main",
+      "envelope": "confirmatory",
+      "job_id": "local-H3-main",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:40.385913Z",
+      "result_sha256": "1f7c4e900578af9e18f7f7370962b2059fb7bcad4dbeeba3e2675ab1d622a48b"
+    },
+    {
+      "entry_id": "H1-fork-1",
+      "envelope": "robustness",
+      "job_id": "local-H1-fork-1",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:41.912860Z",
+      "result_sha256": "5eeb95cd3a9ef7188842b539055937a59b8210ee52f06b4f2d831929e07c0927"
+    },
+    {
+      "entry_id": "H1-negative-control",
+      "envelope": "robustness",
+      "job_id": "local-H1-negative-control",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:44.821143Z",
+      "result_sha256": "66b8ceb5bd0cc3527b0e25a449d5b41e42e6bac73000f747c421203d22e36563"
+    },
+    {
+      "entry_id": "H2-fork-1",
+      "envelope": "robustness",
+      "job_id": "local-H2-fork-1",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:47.636671Z",
+      "result_sha256": "ed86099afd8faca31b80a147597a49fe3ebc8f16f7f7ebd4f0bac8252bf3e245"
+    },
+    {
+      "entry_id": "H2-negative-control",
+      "envelope": "robustness",
+      "job_id": "local-H2-negative-control",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:50.950686Z",
+      "result_sha256": "557b128e2bbca228502a1d91e7b1c712f8095a83946125f4f28cda372f7287db"
+    },
+    {
+      "entry_id": "H3-fork-1",
+      "envelope": "robustness",
+      "job_id": "local-H3-fork-1",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:52.963908Z",
+      "result_sha256": "aee40a4c9e1618f1987a9998eb35fbfd3f180919757907e1ce2ebd0e1cdd775c"
+    },
+    {
+      "entry_id": "H3-negative-control",
+      "envelope": "robustness",
+      "job_id": "local-H3-negative-control",
+      "kind": "post",
+      "received_at": "2026-10-28T12:49:56.066928Z",
+      "result_sha256": "c1c2e7967acc7c86a05b8988d14644b922c4f7e49660846cf456084008807674"
+    },
+    {
+      "approved_by": "auto",
+      "entries": [
+        "H1-fork-1",
+        "H1-main",
+        "H1-negative-control",
+        "H2-fork-1",
+        "H2-main",
+        "H2-negative-control",
+        "H3-fork-1",
+        "H3-main",
+        "H3-negative-control"
+      ],
+      "kind": "unseal",
+      "last_confirmatory_at": "2026-10-28T12:49:40.385913Z",
+      "unsealed_at": "2026-10-28T12:50:11.418367Z"
+    },
+    {
+      "answer_sha256": "1d78491df5e4536543747e67d0a44f84a5c33ad5be0c068c7ea77a3ab277c069",
+      "columns": [
+        "YearsCode"
+      ],
+      "hypothesis_id": "H2",
+      "kind": "release",
+      "population": [
+        {
+          "levels": [
+            "Remote",
+            "In-person"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "RemoteWork"
+        },
+        {
+          "levels": [
+            "Employed"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "Employment"
+        },
+        {
+          "levels": [
+            "Developer, full-stack",
+            "Developer, back-end",
+            "Developer, front-end",
+            "Developer, desktop or enterprise applications",
+            "Developer, mobile",
+            "Developer, embedded applications or devices"
+          ],
+          "max": null,
+          "min": null,
+          "variable": "DevType"
+        }
+      ],
+      "related": []
+    }
+  ],
+  "grade": {
+    "H1": {
+      "grade": "C",
+      "points": 2,
+      "reasons": [
+        "observational data: the exposure was not assigned by the researcher",
+        "the negative control outcome is associated with the exposure"
+      ]
+    },
+    "H2": {
+      "grade": "C",
+      "points": 2,
+      "reasons": [
+        "observational data: the exposure was not assigned by the researcher",
+        "exploratory: not a confirmatory test"
+      ]
+    },
+    "H3": {
+      "grade": "C",
+      "points": 2,
+      "reasons": [
+        "observational data: the exposure was not assigned by the researcher",
+        "the negative control outcome is associated with the exposure"
+      ]
+    }
+  },
+  "id": "evidence-bundle",
+  "next_step": "write_paper",
+  "pinned": {
+    "analysis-lock": "e95337354d233ed12af648e3b10ac2f8d083ac9028c7b1e6b13a859bb7670237",
+    "analysis-plan": "90399ce92034a9ee8fdda2f1a29e99efd3242e5ce652abbb63844eeb970c8694",
+    "dataset-snapshot": "56628db2fae69f63a51e9ee72f98e35525799ed34d16bc9511a439461928ef12"
+  },
+  "replication_package": {
+    "envelope_result_sha256": {
+      "H1-fork-1": "5eeb95cd3a9ef7188842b539055937a59b8210ee52f06b4f2d831929e07c0927",
+      "H1-main": "abd48f6d7906697a883afb4c0250349ba8fecfc4537ad1014edebc4f8abe5e3f",
+      "H1-negative-control": "66b8ceb5bd0cc3527b0e25a449d5b41e42e6bac73000f747c421203d22e36563",
+      "H2-fork-1": "ed86099afd8faca31b80a147597a49fe3ebc8f16f7f7ebd4f0bac8252bf3e245",
+      "H2-main": "4ebcf614d1afef7de979372070280989c5d8d9c587389ba58911a552346cf19c",
+      "H2-negative-control": "557b128e2bbca228502a1d91e7b1c712f8095a83946125f4f28cda372f7287db",
+      "H3-fork-1": "aee40a4c9e1618f1987a9998eb35fbfd3f180919757907e1ce2ebd0e1cdd775c",
+      "H3-main": "1f7c4e900578af9e18f7f7370962b2059fb7bcad4dbeeba3e2675ab1d622a48b",
+      "H3-negative-control": "c1c2e7967acc7c86a05b8988d14644b922c4f7e49660846cf456084008807674"
+    },
+    "file_sha256": {
+      "primary": "2d1f65308877282edfb4470520eabbc08cb499118432a3dcec6a66c086aa2baa",
+      "validation": "ad520b4d5d71f240141e63f0d6f81a3b1898cbdc69efe9ea985496533b15fc2c"
+    },
+    "library_versions": {
+      "logos-analysis": "0.1.0",
+      "logos-tables": "0.1.0",
+      "numpy": "2.5.3",
+      "pandas": "3.0.6",
+      "statsmodels": "0.15.0"
+    },
+    "lock": {
+      "golden_outputs_hash": "fc2b7230c7ec2aec90182c50ad62a48717ea7e2f4ebb9e80b2d377d35e004125",
+      "id": "analysis-lock",
+      "program_hash": "b940f5d39cb96daa54c5ab2c667e1063634b41c4a118c096b060ecafaa4adb4e",
+      "spec_hash": "90399ce92034a9ee8fdda2f1a29e99efd3242e5ce652abbb63844eeb970c8694",
+      "split_digest": "8810cbbed0378d209fa286497dcd9ae364011e70855b88b39af65769c508873c"
+    },
+    "programs": [
+      {
+        "experiment_id": "H1-main",
+        "program": {
+          "alpha": 0.05,
+          "baselines": [],
+          "compute_budget": null,
+          "controls": [],
+          "covariates": [
+            "WorkExp",
+            "OrgSize",
+            "Age",
+            "EdLevel",
+            "Country"
+          ],
+          "datasets": [
+            "primary"
+          ],
+          "event_level": null,
+          "experiment_id": "H1-main",
+          "exposure": [
+            "RemoteWork"
+          ],
+          "fallbacks": [],
+          "family": "linear_regression",
+          "hypothesis_ids": [
+            "H1"
+          ],
+          "method": null,
+          "metric": null,
+          "metrics": [],
+          "missing_data": "complete_case",
+          "outcome": [
+            "JobSat_score"
+          ],
+          "plan_section": "Hypothesis H1",
+          "population": [
+            {
+              "levels": [
+                "Remote",
+                "In-person"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "RemoteWork"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "reference_level": "In-person",
+          "role": "primary",
+          "rows": "confirmation",
+          "seeds": null,
+          "sesoi": 0.5,
+          "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis.",
+          "transforms": [
+            {
+              "into": "JobSat_score",
+              "kind": "scale_mean",
+              "levels": [],
+              "variables": [
+                "JobSat"
+              ]
+            }
+          ],
+          "type": "analysis"
+        },
+        "program_sha256": "c43183149a01dc33df5df8c2cbb765869a35d391a694e441343a548eff417f1f"
+      },
+      {
+        "experiment_id": "H1-fork-1",
+        "program": {
+          "alpha": 0.05,
+          "baselines": [],
+          "compute_budget": null,
+          "controls": [],
+          "covariates": [],
+          "datasets": [
+            "primary"
+          ],
+          "event_level": null,
+          "experiment_id": "H1-fork-1",
+          "exposure": [
+            "RemoteWork"
+          ],
+          "fallbacks": [],
+          "family": "linear_regression",
+          "hypothesis_ids": [
+            "H1"
+          ],
+          "method": null,
+          "metric": null,
+          "metrics": [],
+          "missing_data": "complete_case",
+          "outcome": [
+            "JobSat_score"
+          ],
+          "plan_section": "Hypothesis H1 robustness",
+          "population": [
+            {
+              "levels": [
+                "Remote",
+                "In-person"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "RemoteWork"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "reference_level": "In-person",
+          "role": "exploratory",
+          "rows": "confirmation",
+          "seeds": null,
+          "sesoi": 0.5,
+          "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis.",
+          "transforms": [
+            {
+              "into": "JobSat_score",
+              "kind": "scale_mean",
+              "levels": [],
+              "variables": [
+                "JobSat"
+              ]
+            }
+          ],
+          "type": "analysis"
+        },
+        "program_sha256": "599e07bbeeb0f14a48c0ac2a13788cd25ee0b9262817a173cf929c62a56281fd"
+      },
+      {
+        "experiment_id": "H2-main",
+        "program": {
+          "alpha": 0.05,
+          "baselines": [],
+          "compute_budget": null,
+          "controls": [],
+          "covariates": [
+            "WorkExp",
+            "OrgSize",
+            "Age",
+            "EdLevel",
+            "Country"
+          ],
+          "datasets": [
+            "primary"
+          ],
+          "event_level": null,
+          "experiment_id": "H2-main",
+          "exposure": [
+            "RemoteWork"
+          ],
+          "fallbacks": [],
+          "family": "linear_regression",
+          "hypothesis_ids": [
+            "H2"
+          ],
+          "method": null,
+          "metric": null,
+          "metrics": [],
+          "missing_data": "complete_case",
+          "outcome": [
+            "ConvertedCompYearly"
+          ],
+          "plan_section": "Hypothesis H2",
+          "population": [
+            {
+              "levels": [
+                "Remote",
+                "In-person"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "RemoteWork"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "reference_level": "In-person",
+          "role": "secondary",
+          "rows": "confirmation",
+          "seeds": null,
+          "sesoi": 0.05,
+          "sesoi_source": "A log mean difference of 0.05 in yearly pay, corresponding approximately to a 5% difference, prespecified in the hypothesis.",
+          "transforms": [
+            {
+              "into": null,
+              "kind": "log",
+              "levels": [],
+              "variables": [
+                "ConvertedCompYearly"
+              ]
+            }
+          ],
+          "type": "analysis"
+        },
+        "program_sha256": "6e64a70e46d81b5420959660a477829de59caee00a17b364c536597e4b035530"
+      },
+      {
+        "experiment_id": "H2-fork-1",
+        "program": {
+          "alpha": 0.05,
+          "baselines": [],
+          "compute_budget": null,
+          "controls": [],
+          "covariates": [],
+          "datasets": [
+            "primary"
+          ],
+          "event_level": null,
+          "experiment_id": "H2-fork-1",
+          "exposure": [
+            "RemoteWork"
+          ],
+          "fallbacks": [],
+          "family": "rank_difference",
+          "hypothesis_ids": [
+            "H2"
+          ],
+          "method": null,
+          "metric": null,
+          "metrics": [],
+          "missing_data": "complete_case",
+          "outcome": [
+            "ConvertedCompYearly"
+          ],
+          "plan_section": "Hypothesis H2 robustness",
+          "population": [
+            {
+              "levels": [
+                "Remote",
+                "In-person"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "RemoteWork"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "reference_level": "In-person",
+          "role": "exploratory",
+          "rows": "confirmation",
+          "seeds": null,
+          "sesoi": 0.05,
+          "sesoi_source": "A log mean difference of 0.05 in yearly pay, corresponding approximately to a 5% difference, prespecified in the hypothesis.",
+          "transforms": [
+            {
+              "into": null,
+              "kind": "log",
+              "levels": [],
+              "variables": [
+                "ConvertedCompYearly"
+              ]
+            }
+          ],
+          "type": "analysis"
+        },
+        "program_sha256": "5eb5643856d2c236bb3d5ac5e5cbd2e86f825a83cd89e1de44aa6ecfa441b3dd"
+      },
+      {
+        "experiment_id": "H3-main",
+        "program": {
+          "alpha": 0.05,
+          "baselines": [],
+          "compute_budget": null,
+          "controls": [],
+          "covariates": [
+            "WorkExp",
+            "Age",
+            "OrgSize"
+          ],
+          "datasets": [
+            "primary"
+          ],
+          "event_level": null,
+          "experiment_id": "H3-main",
+          "exposure": [
+            "AISelect"
+          ],
+          "fallbacks": [],
+          "family": "linear_regression",
+          "hypothesis_ids": [
+            "H3"
+          ],
+          "method": null,
+          "metric": null,
+          "metrics": [],
+          "missing_data": "complete_case",
+          "outcome": [
+            "JobSat_score"
+          ],
+          "plan_section": "Hypothesis H3",
+          "population": [
+            {
+              "levels": [
+                "Yes, I use AI tools daily",
+                "Yes, I use AI tools weekly"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "AISelect"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "reference_level": "Yes, I use AI tools weekly",
+          "role": "secondary",
+          "rows": "confirmation",
+          "seeds": null,
+          "sesoi": 0.5,
+          "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis.",
+          "transforms": [
+            {
+              "into": "JobSat_score",
+              "kind": "scale_mean",
+              "levels": [],
+              "variables": [
+                "JobSat"
+              ]
+            }
+          ],
+          "type": "analysis"
+        },
+        "program_sha256": "92db1a72e1f22011baf7bc0ae320b39a09a53d628bf2895939e061e6fb12c4d4"
+      },
+      {
+        "experiment_id": "H3-fork-1",
+        "program": {
+          "alpha": 0.05,
+          "baselines": [],
+          "compute_budget": null,
+          "controls": [],
+          "covariates": [],
+          "datasets": [
+            "primary"
+          ],
+          "event_level": null,
+          "experiment_id": "H3-fork-1",
+          "exposure": [
+            "AISelect"
+          ],
+          "fallbacks": [],
+          "family": "linear_regression",
+          "hypothesis_ids": [
+            "H3"
+          ],
+          "method": null,
+          "metric": null,
+          "metrics": [],
+          "missing_data": "complete_case",
+          "outcome": [
+            "JobSat_score"
+          ],
+          "plan_section": "Hypothesis H3 robustness",
+          "population": [
+            {
+              "levels": [
+                "Yes, I use AI tools daily",
+                "Yes, I use AI tools weekly"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "AISelect"
+            },
+            {
+              "levels": [
+                "Employed"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "Employment"
+            },
+            {
+              "levels": [
+                "Developer, full-stack",
+                "Developer, back-end",
+                "Developer, front-end",
+                "Developer, desktop or enterprise applications",
+                "Developer, mobile",
+                "Developer, embedded applications or devices"
+              ],
+              "max": null,
+              "min": null,
+              "variable": "DevType"
+            }
+          ],
+          "reference_level": "Yes, I use AI tools weekly",
+          "role": "exploratory",
+          "rows": "confirmation",
+          "seeds": null,
+          "sesoi": 0.5,
+          "sesoi_source": "Half a point on the 0–10 job-satisfaction scale, prespecified in the hypothesis.",
+          "transforms": [
+            {
+              "into": "JobSat_score",
+              "kind": "scale_mean",
+              "levels": [],
+              "variables": [
+                "JobSat"
+              ]
+            }
+          ],
+          "type": "analysis"
+        },
+        "program_sha256": "f115300e752b6e8227d404a99db1924564003fcae875d4efd6f9200ad2ead95c"
+      }
+    ],
+    "seeds": {
+      "base": 2419694825,
+      "candidate_reserve": 2419696825,
+      "exploration": {
+        "0": 2419695825,
+        "1": 2419695826,
+        "2": 2419695827
+      },
+      "post_hoc": {},
+      "programs": {
+        "H1-fork-1": 2419694826,
+        "H1-main": 2419694825,
+        "H1-negative-control": 2419694827,
+        "H2-fork-1": 2419694829,
+        "H2-main": 2419694828,
+        "H2-negative-control": 2419694830,
+        "H3-fork-1": 2419694832,
+        "H3-main": 2419694831,
+        "H3-negative-control": 2419694833
+      },
+      "validation": 2419697825
+    },
+    "snapshot_id": "dataset-snapshot",
+    "split_digest": "8810cbbed0378d209fa286497dcd9ae364011e70855b88b39af65769c508873c"
+  },
+  "replicator_report": {
+    "all_equal": true,
+    "entries": [
+      {
+        "entry_id": "H1-main",
+        "equal": true,
+        "now": "abd48f6d7906697a883afb4c0250349ba8fecfc4537ad1014edebc4f8abe5e3f",
+        "then": "abd48f6d7906697a883afb4c0250349ba8fecfc4537ad1014edebc4f8abe5e3f"
+      },
+      {
+        "entry_id": "H2-main",
+        "equal": true,
+        "now": "4ebcf614d1afef7de979372070280989c5d8d9c587389ba58911a552346cf19c",
+        "then": "4ebcf614d1afef7de979372070280989c5d8d9c587389ba58911a552346cf19c"
+      },
+      {
+        "entry_id": "H3-main",
+        "equal": true,
+        "now": "1f7c4e900578af9e18f7f7370962b2059fb7bcad4dbeeba3e2675ab1d622a48b",
+        "then": "1f7c4e900578af9e18f7f7370962b2059fb7bcad4dbeeba3e2675ab1d622a48b"
+      },
+      {
+        "entry_id": "H1-fork-1",
+        "equal": true,
+        "now": "5eeb95cd3a9ef7188842b539055937a59b8210ee52f06b4f2d831929e07c0927",
+        "then": "5eeb95cd3a9ef7188842b539055937a59b8210ee52f06b4f2d831929e07c0927"
+      },
+      {
+        "entry_id": "H1-negative-control",
+        "equal": true,
+        "now": "66b8ceb5bd0cc3527b0e25a449d5b41e42e6bac73000f747c421203d22e36563",
+        "then": "66b8ceb5bd0cc3527b0e25a449d5b41e42e6bac73000f747c421203d22e36563"
+      },
+      {
+        "entry_id": "H2-fork-1",
+        "equal": true,
+        "now": "ed86099afd8faca31b80a147597a49fe3ebc8f16f7f7ebd4f0bac8252bf3e245",
+        "then": "ed86099afd8faca31b80a147597a49fe3ebc8f16f7f7ebd4f0bac8252bf3e245"
+      },
+      {
+        "entry_id": "H2-negative-control",
+        "equal": true,
+        "now": "557b128e2bbca228502a1d91e7b1c712f8095a83946125f4f28cda372f7287db",
+        "then": "557b128e2bbca228502a1d91e7b1c712f8095a83946125f4f28cda372f7287db"
+      },
+      {
+        "entry_id": "H3-fork-1",
+        "equal": true,
+        "now": "aee40a4c9e1618f1987a9998eb35fbfd3f180919757907e1ce2ebd0e1cdd775c",
+        "then": "aee40a4c9e1618f1987a9998eb35fbfd3f180919757907e1ce2ebd0e1cdd775c"
+      },
+      {
+        "entry_id": "H3-negative-control",
+        "equal": true,
+        "now": "c1c2e7967acc7c86a05b8988d14644b922c4f7e49660846cf456084008807674",
+        "then": "c1c2e7967acc7c86a05b8988d14644b922c4f7e49660846cf456084008807674"
+      }
+    ]
+  },
+  "robustness": [
+    {
+      "estimate": {
+        "ci90_high": 0.447885012,
+        "ci90_low": 0.2668669522,
+        "ci_high": 0.4652291289,
+        "ci_low": 0.2495228353,
+        "metric": "linear_coefficient",
+        "min_cell": 2031,
+        "n_used": 6146,
+        "p_value": 8.91276871e-11,
+        "residual_df": 6144,
+        "value": 0.3573759821
+      },
+      "experiment_id": "H1-fork-1",
+      "hypothesis_id": "H1",
+      "kind": "fork",
+      "p": 8.91276871e-11,
+      "verdict": "trivial"
+    },
+    {
+      "estimate": {
+        "ci90_high": 0.1852125979,
+        "ci90_low": 0.1593273603,
+        "ci_high": 0.1876920606,
+        "ci_low": 0.1568478976,
+        "metric": "a12_minus_half",
+        "min_cell": 1485,
+        "n_used": 4989,
+        "p_value": 9.461847997e-83,
+        "residual_df": null,
+        "value": 0.1722699791
+      },
+      "experiment_id": "H2-fork-1",
+      "hypothesis_id": "H2",
+      "kind": "fork",
+      "p": 9.461847997e-83,
+      "verdict": "inconclusive"
+    },
+    {
+      "estimate": {
+        "ci90_high": 0.1733618061,
+        "ci90_low": 0.01620923359,
+        "ci_high": 0.1884183043,
+        "ci_low": 0.001152735396,
+        "metric": "linear_coefficient",
+        "min_cell": 2078,
+        "n_used": 7906,
+        "p_value": 0.04724607591,
+        "residual_df": 7904,
+        "value": 0.09478551984
+      },
+      "experiment_id": "H3-fork-1",
+      "hypothesis_id": "H3",
+      "kind": "fork",
+      "p": 0.04724607591,
+      "verdict": "equivalent"
+    },
+    {
+      "estimate": {
+        "ci90_high": 0.2805657513,
+        "ci90_low": 0.05378043471,
+        "ci_high": 0.3022973116,
+        "ci_low": 0.03204887433,
+        "metric": "linear_coefficient",
+        "min_cell": 1555,
+        "n_used": 4500,
+        "p_value": 0.01532714977,
+        "residual_df": 4498,
+        "value": 0.167173093
+      },
+      "experiment_id": "H1-validation",
+      "hypothesis_id": "H1",
+      "kind": "validation",
+      "p": 0.01532714977,
+      "verdict": "trivial"
+    },
+    {
+      "estimate": {
+        "ci90_high": 0.06597930136,
+        "ci90_low": -0.386290607,
+        "ci_high": 0.1093241733,
+        "ci_low": -0.429635479,
+        "metric": "linear_coefficient",
+        "min_cell": 1019,
+        "n_used": 3272,
+        "p_value": 0.2439965377,
+        "residual_df": 3270,
+        "value": -0.1601556528
+      },
+      "experiment_id": "H2-validation",
+      "hypothesis_id": "H2",
+      "kind": "validation",
+      "p": 0.2439965377,
+      "verdict": "inconclusive"
+    },
+    {
+      "associated": true,
+      "estimate": {
+        "ci90_high": 0.09684192283,
+        "ci90_low": 0.05337014764,
+        "ci_high": 0.1009733499,
+        "ci_low": 0.04914902728,
+        "metric": "cramers_v",
+        "min_cell": 68,
+        "n_used": 5996,
+        "p_value": 1.865788836e-07,
+        "residual_df": null,
+        "value": 0.07847555844
+      },
+      "experiment_id": "H1-negative-control",
+      "hypothesis_id": "H1",
+      "kind": "negative_control",
+      "not_computed": null,
+      "p": 1.865788836e-07
+    },
+    {
+      "associated": false,
+      "estimate": {
+        "ci90_high": 0.04170980192,
+        "ci90_low": 0.0,
+        "ci_high": 0.04573524438,
+        "ci_low": 0.0,
+        "metric": "cramers_v",
+        "min_cell": 356,
+        "n_used": 6537,
+        "p_value": 0.1562366129,
+        "residual_df": null,
+        "value": 0.02383195254
+      },
+      "experiment_id": "H2-negative-control",
+      "hypothesis_id": "H2",
+      "kind": "negative_control",
+      "not_computed": null,
+      "p": 0.1562366129
+    },
+    {
+      "associated": true,
+      "estimate": {
+        "ci90_high": 0.08237263417,
+        "ci90_low": 0.04605399318,
+        "ci_high": 0.08584254831,
+        "ci_low": 0.04255987367,
+        "metric": "cramers_v",
+        "min_cell": 262,
+        "n_used": 8331,
+        "p_value": 2.071231357e-08,
+        "residual_df": null,
+        "value": 0.06517206657
+      },
+      "experiment_id": "H3-negative-control",
+      "hypothesis_id": "H3",
+      "kind": "negative_control",
+      "not_computed": null,
+      "p": 2.071231357e-08
+    },
+    {
+      "d": 0.132499437644534,
+      "hypothesis_id": "H1",
+      "interval": 1.3348207853029959,
+      "kind": "confounding_evalue",
+      "point": 1.5083629374351588
+    },
+    {
+      "experiment_id": "H1-main",
+      "kind": "missing_data",
+      "variables": {
+        "Age": {
+          "kind": "categorical",
+          "missing": "<5"
+        },
+        "Country": {
+          "kind": "categorical",
+          "missing": 1490
+        },
+        "EdLevel": {
+          "kind": "categorical",
+          "missing": 5
+        },
+        "JobSat_score": {
+          "kind": "numeric",
+          "missing": 1685
+        },
+        "OrgSize": {
+          "kind": "categorical",
+          "missing": 10
+        },
+        "RemoteWork": {
+          "kind": "categorical",
+          "missing": "<5"
+        },
+        "WorkExp": {
+          "kind": "numeric",
+          "missing": 164
+        }
+      }
+    },
+    {
+      "experiment_id": "H2-main",
+      "kind": "missing_data",
+      "variables": {
+        "Age": {
+          "kind": "categorical",
+          "missing": "<5"
+        },
+        "ConvertedCompYearly": {
+          "kind": "numeric",
+          "missing": 2842
+        },
+        "Country": {
+          "kind": "categorical",
+          "missing": 1490
+        },
+        "EdLevel": {
+          "kind": "categorical",
+          "missing": 5
+        },
+        "OrgSize": {
+          "kind": "categorical",
+          "missing": 10
+        },
+        "RemoteWork": {
+          "kind": "categorical",
+          "missing": "<5"
+        },
+        "WorkExp": {
+          "kind": "numeric",
+          "missing": 164
+        }
+      }
+    },
+    {
+      "experiment_id": "H3-main",
+      "kind": "missing_data",
+      "variables": {
+        "AISelect": {
+          "kind": "categorical",
+          "missing": "<5"
+        },
+        "Age": {
+          "kind": "categorical",
+          "missing": "<5"
+        },
+        "JobSat_score": {
+          "kind": "numeric",
+          "missing": 430
+        },
+        "OrgSize": {
+          "kind": "categorical",
+          "missing": 11
+        },
+        "WorkExp": {
+          "kind": "numeric",
+          "missing": 120
+        }
+      }
+    }
+  ],
+  "tables_and_figures": [
+    {
+      "chart_key": "flow_diagram",
+      "data": {
+        "programs": {
+          "H1-main": [
+            {
+              "rows": 39359,
+              "step": "part"
+            },
+            {
+              "rows": 13538,
+              "step": "filter RemoteWork"
+            },
+            {
+              "rows": 11758,
+              "step": "filter Employment"
+            },
+            {
+              "rows": 7831,
+              "step": "filter DevType"
+            },
+            {
+              "missing": {
+                "Age": "<5",
+                "Country": 1490,
+                "EdLevel": 5,
+                "JobSat_score": 1685,
+                "OrgSize": 10,
+                "RemoteWork": "<5",
+                "WorkExp": 164
+              },
+              "rows": 5851,
+              "step": "complete cases"
+            }
+          ],
+          "H2-main": [
+            {
+              "rows": 39359,
+              "step": "part"
+            },
+            {
+              "rows": 13538,
+              "step": "filter RemoteWork"
+            },
+            {
+              "rows": 11758,
+              "step": "filter Employment"
+            },
+            {
+              "rows": 7831,
+              "step": "filter DevType"
+            },
+            {
+              "missing": {
+                "Age": "<5",
+                "ConvertedCompYearly": 2842,
+                "Country": 1490,
+                "EdLevel": 5,
+                "OrgSize": 10,
+                "RemoteWork": "<5",
+                "WorkExp": 164
+              },
+              "rows": 4934,
+              "step": "complete cases"
+            }
+          ],
+          "H3-main": [
+            {
+              "rows": 39359,
+              "step": "part"
+            },
+            {
+              "rows": 17504,
+              "step": "filter AISelect"
+            },
+            {
+              "rows": 12751,
+              "step": "filter Employment"
+            },
+            {
+              "rows": 8336,
+              "step": "filter DevType"
+            },
+            {
+              "missing": {
+                "AISelect": "<5",
+                "Age": "<5",
+                "JobSat_score": 430,
+                "OrgSize": 11,
+                "WorkExp": 120
+              },
+              "rows": 7791,
+              "step": "complete cases"
+            }
+          ]
+        }
+      },
+      "slot_id": "F1"
+    },
+    {
+      "chart_key": "estimate_interval",
+      "data": {
+        "ci90_high": 0.3711642197,
+        "ci90_low": 0.16408024,
+        "ci_high": 0.3910061656,
+        "ci_low": 0.1442382941,
+        "experiment_id": "H1-main",
+        "metric": "linear_coefficient",
+        "n_used": 5851,
+        "p_value": 2.151145405e-05,
+        "value": 0.2676222298
+      },
+      "slot_id": "F2"
+    },
+    {
+      "chart_key": "estimate_interval",
+      "data": {
+        "ci90_high": 0.3229442904,
+        "ci90_low": 0.1799796566,
+        "ci_high": 0.3366433654,
+        "ci_low": 0.1662805816,
+        "experiment_id": "H2-main",
+        "metric": "linear_coefficient",
+        "n_used": 4934,
+        "p_value": 7.594981797e-09,
+        "value": 0.2514619735
+      },
+      "slot_id": "F3"
+    },
+    {
+      "chart_key": "estimate_interval",
+      "data": {
+        "ci90_high": 0.175800416,
+        "ci90_low": 0.01799158315,
+        "ci_high": 0.1909198457,
+        "ci_low": 0.002872153363,
+        "experiment_id": "H3-main",
+        "metric": "linear_coefficient",
+        "n_used": 7791,
+        "p_value": 0.04340209567,
+        "value": 0.09689599955
+      },
+      "slot_id": "F4"
+    },
+    {
+      "chart_key": "dag",
+      "data": {
+        "adjustment_set": [
+          "WorkExp",
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country"
+        ],
+        "edges": [
+          [
+            "WorkExp",
+            "RemoteWork"
+          ],
+          [
+            "WorkExp",
+            "JobSat"
+          ],
+          [
+            "OrgSize",
+            "RemoteWork"
+          ],
+          [
+            "OrgSize",
+            "JobSat"
+          ],
+          [
+            "Age",
+            "RemoteWork"
+          ],
+          [
+            "Age",
+            "JobSat"
+          ],
+          [
+            "EdLevel",
+            "RemoteWork"
+          ],
+          [
+            "EdLevel",
+            "JobSat"
+          ],
+          [
+            "Country",
+            "RemoteWork"
+          ],
+          [
+            "Country",
+            "JobSat"
+          ],
+          [
+            "RemoteWork",
+            "JobSat"
+          ]
+        ],
+        "hypothesis_id": "H1",
+        "nodes": [
+          {
+            "measured": true,
+            "name": "RemoteWork"
+          },
+          {
+            "measured": true,
+            "name": "JobSat"
+          },
+          {
+            "measured": true,
+            "name": "WorkExp"
+          },
+          {
+            "measured": true,
+            "name": "OrgSize"
+          },
+          {
+            "measured": true,
+            "name": "Age"
+          },
+          {
+            "measured": true,
+            "name": "EdLevel"
+          },
+          {
+            "measured": true,
+            "name": "Country"
+          }
+        ]
+      },
+      "slot_id": "F5"
+    },
+    {
+      "chart_key": "design_diagnosis",
+      "data": {
+        "H1": {
+          "golden_sha256": "8bd378c05a26981737838be0d6c96b773f736d0854fd1d1f4f219317265ca68e",
+          "n": 5878,
+          "power": 1.0
+        },
+        "H2": {
+          "golden_sha256": "bb34ef6b942ba5c871b6266a96947fd1d5987a1dbac2a0a741f5781ccaa27f19",
+          "n": 4950,
+          "power": 0.095
+        },
+        "H3": {
+          "golden_sha256": "c5360fcf6d16b3417731a96dc46cab0b68113f73b88ed4ecccbf63ae696c1d58",
+          "n": 7755,
+          "power": 1.0
+        }
+      },
+      "slot_id": "F6"
+    }
+  ],
+  "tried_ledger": [
+    {
+      "arguments": {
+        "hypothesis_id": "H1",
+        "min_cell": 5,
+        "modifiers": [
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country"
+        ],
+        "permutations": 100,
+        "seed": 2419695825
+      },
+      "best_cell": {
+        "interaction": 0.5228522523,
+        "level": "<112 levels below min_cell>",
+        "modifier": "Country",
+        "n": 953,
+        "z": 3.570214312
+      },
+      "index": 0,
+      "levels_tried": 51,
+      "noise_bar": 3.706346198,
+      "part": "confirmation",
+      "procedure": "subgroup_scan",
+      "rows_used": 5851,
+      "signal": 3.570214312,
+      "surprise": false
+    },
+    {
+      "arguments": {
+        "hypothesis_id": "H2",
+        "min_cell": 5,
+        "modifiers": [
+          "OrgSize",
+          "Age",
+          "EdLevel",
+          "Country"
+        ],
+        "permutations": 100,
+        "seed": 2419695826
+      },
+      "best_cell": {
+        "interaction": -0.5906424094,
+        "level": "United Kingdom of Great Britain and Northern Ireland",
+        "modifier": "Country",
+        "n": 296,
+        "z": -4.898091678
+      },
+      "candidate": "C1",
+      "candidate_outcome": "not confirmed on the reserve rows",
+      "index": 1,
+      "levels_tried": 49,
+      "noise_bar": 3.80781621,
+      "part": "confirmation",
+      "procedure": "subgroup_scan",
+      "rows_used": 4934,
+      "signal": 4.898091678,
+      "surprise": true
+    },
+    {
+      "arguments": {
+        "hypothesis_id": "H3",
+        "min_cell": 5,
+        "modifiers": [
+          "Age",
+          "OrgSize"
+        ],
+        "permutations": 100,
+        "seed": 2419695827
+      },
+      "best_cell": {
+        "interaction": -0.1925837019,
+        "level": "20 to 99 employees",
+        "modifier": "OrgSize",
+        "n": 1834,
+        "z": -1.695603785
+      },
+      "index": 2,
+      "levels_tried": 15,
+      "noise_bar": 2.609023692,
+      "part": "confirmation",
+      "procedure": "subgroup_scan",
+      "rows_used": 7791,
+      "signal": 1.695603785,
+      "surprise": false
+    }
+  ],
+  "verdicts": [
+    {
+      "alpha": 0.05,
+      "experiment_id": "H1-main",
+      "flags": [
+        "negative_control_associated"
+      ],
+      "gate": "primary",
+      "hypothesis_id": "H1",
+      "next_step": "write_paper",
+      "p": 2.151145405e-05,
+      "p_adjusted": 2.151145405e-05,
+      "reason": "primary hypothesis, tested at its own alpha",
+      "row": 1,
+      "statement": "The effect is real but too small to matter: the estimate is 0.268 with interval [0.144, 0.391], and the whole interval lies inside the margin of 0.5 around zero.",
+      "unresolved": [],
+      "verdict": "trivial"
+    },
+    {
+      "alpha": 0.05,
+      "experiment_id": "H2-main",
+      "flags": [],
+      "gate": "closed",
+      "hypothesis_id": "H2",
+      "next_step": "collect_more_data",
+      "p": 7.594981797e-09,
+      "p_adjusted": null,
+      "reason": "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted and cannot be called significant",
+      "row": 4,
+      "statement": "This result is exploratory. The data do not settle the question: the estimate is 0.251 with interval [0.166, 0.337] and the p value is 7.59e-09, and none of the other verdicts holds.",
+      "unresolved": [],
+      "verdict": "inconclusive"
+    },
+    {
+      "alpha": 0.05,
+      "experiment_id": "H3-main",
+      "flags": [
+        "negative_control_associated"
+      ],
+      "gate": "closed",
+      "hypothesis_id": "H3",
+      "next_step": "write_paper",
+      "p": 0.04340209567,
+      "p_adjusted": null,
+      "reason": "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted and cannot be called significant",
+      "row": 3,
+      "statement": "The data show no effect that matters: the p value 0.0434 is not below the adjusted level, and the equivalence interval lies inside the margin of 0.5 around zero (estimate 0.0969, interval [0.00287, 0.191]).",
+      "unresolved": [],
+      "verdict": "equivalent"
+    },
+    {
+      "alpha": 0.05,
+      "experiment_id": "H1-fork-1",
+      "gate": "none",
+      "hypothesis_id": "H1",
+      "next_step": "write_paper",
+      "p": 8.91276871e-11,
+      "p_adjusted": 8.91276871e-11,
+      "reason": "judged by its own p value, with no gate",
+      "row": 1,
+      "statement": "The effect is real but too small to matter: the estimate is 0.357 with interval [0.25, 0.465], and the whole interval lies inside the margin of 0.5 around zero.",
+      "unresolved": [],
+      "verdict": "trivial"
+    },
+    {
+      "alpha": 0.05,
+      "experiment_id": "H2-fork-1",
+      "gate": "closed",
+      "hypothesis_id": "H2",
+      "next_step": "collect_more_data",
+      "p": 9.461847997e-83,
+      "p_adjusted": null,
+      "reason": "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted and cannot be called significant",
+      "row": 4,
+      "statement": "This result is exploratory. The data do not settle the question: the estimate is 0.172 with interval [0.157, 0.188] and the p value is 9.46e-83, and none of the other verdicts holds.",
+      "unresolved": [],
+      "verdict": "inconclusive"
+    },
+    {
+      "alpha": 0.05,
+      "experiment_id": "H3-fork-1",
+      "gate": "closed",
+      "hypothesis_id": "H3",
+      "next_step": "write_paper",
+      "p": 0.04724607591,
+      "p_adjusted": null,
+      "reason": "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted and cannot be called significant",
+      "row": 3,
+      "statement": "The data show no effect that matters: the p value 0.0472 is not below the adjusted level, and the equivalence interval lies inside the margin of 0.5 around zero (estimate 0.0948, interval [0.00115, 0.188]).",
+      "unresolved": [],
+      "verdict": "equivalent"
+    },
+    {
+      "alpha": 0.05,
+      "experiment_id": "H1-validation",
+      "gate": "none",
+      "hypothesis_id": "H1",
+      "next_step": "write_paper",
+      "p": 0.01532714977,
+      "p_adjusted": 0.01532714977,
+      "reason": "judged by its own p value, with no gate",
+      "row": 1,
+      "statement": "The effect is real but too small to matter: the estimate is 0.167 with interval [0.032, 0.302], and the whole interval lies inside the margin of 0.5 around zero.",
+      "unresolved": [],
+      "verdict": "trivial"
+    },
+    {
+      "alpha": 0.05,
+      "experiment_id": "H2-validation",
+      "gate": "none",
+      "hypothesis_id": "H2",
+      "next_step": "collect_more_data",
+      "p": 0.2439965377,
+      "p_adjusted": 0.2439965377,
+      "reason": "judged by its own p value, with no gate",
+      "row": 4,
+      "statement": "This result is exploratory. The data do not settle the question: the estimate is -0.16 with interval [-0.43, 0.109] and the p value is 0.244, and none of the other verdicts holds.",
+      "unresolved": [],
+      "verdict": "inconclusive"
+    }
+  ],
+  "version": 1
+}

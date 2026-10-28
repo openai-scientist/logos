@@ -13,9 +13,9 @@ from pydantic import BaseModel, Field, create_model
 from ..context import RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from .actions import ActionPipeline, Guard, Outcome
-from .contract import ContractItem, ItemState, Workspace
+from .contract import Actor, ContractItem, ItemState, Workspace
 from .journal import SNAPSHOT, HarnessState, Journal
-from .loop import BUILTIN_TOOLS, HarnessTool, refresh, work
+from .loop import BUILTIN_TOOLS, HarnessTool, bound_tools, bound_workspace, refresh, work
 from .permissions import policy_for
 from .review import HarnessFinding, Reviewer, review_loop
 
@@ -153,14 +153,25 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             async def repair(findings: list[HarnessFinding]) -> set[str]:
                 return await fix(ctx, ws, findings)
 
-            outcome = await review_loop(
-                ctx, h.review_object, ws, h.reviewers, repair, ctx.settings.review_max_rounds
+            pipeline = ActionPipeline(
+                ctx, ws, policy_for(ctx.request), h.engine_key, h.guards, lambda: None, journal
             )
+            # reviewers and the fix reach the workspace and the tools as the work step's do,
+            # every tool call under the run's permission policy
+            with bound_workspace(ws), bound_tools(h, pipeline):
+                outcome = await review_loop(
+                    ctx, h.review_object, ws, h.reviewers, repair, ctx.settings.review_max_rounds
+                )
             state.review = {
                 "rounds": outcome.rounds,
                 "findings": [f.model_dump(mode="json") for f in outcome.findings],
                 "known_risks": [f.model_dump(mode="json") for f in outcome.known_risks],
             }
+            journal.save()
+        if state.review is not None and ws.get(REVIEW) != state.review:
+            # a contract item may judge the review itself (its rounds, its open risks); a rerun
+            # after a stop between the review and this put does it here
+            ws.put(REVIEW, state.review, Actor.code)
             state.status = refresh(ctx, h, ws, dict(state.status))
             journal.save()
         if state.review is not None:

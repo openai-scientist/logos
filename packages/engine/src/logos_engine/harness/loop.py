@@ -68,6 +68,28 @@ def bound_workspace(ws: Workspace) -> Iterator[None]:
         _workspace.reset(token)
 
 
+_tools: ContextVar[list[Tool[Any]] | None] = ContextVar("harness_tools", default=None)
+
+
+def current_tools() -> list[Tool[Any]]:
+    """The engine's tools as the running step routes them: every call through its action
+    pipeline, so the permission policy holds for code that runs an agent outside the loop."""
+    found = _tools.get()
+    if found is None:
+        raise RuntimeError("no harness tools are bound: run inside bound_tools")
+    return list(found)
+
+
+@contextmanager
+def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]:
+    """Make the engine's tools, wrapped through ``pipeline``, what ``current_tools`` returns."""
+    token = _tools.set([_wrapped(ht, action_of(spec, ht.action), pipeline) for ht in spec.tools])
+    try:
+        yield
+    finally:
+        _tools.reset(token)
+
+
 def action_of(spec: "HarnessSpec", name: str) -> ActionType:
     """The engine's own action of that name, else the catalogue's; ``SpecError`` when neither."""
     found = spec.actions.get(name) or CATALOGUE.get(name)

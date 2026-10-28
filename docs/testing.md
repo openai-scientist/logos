@@ -98,6 +98,13 @@ family with R reference values in `packages/analysis/tests/fixtures/<name>_refer
 (`means`, `regression`, `tables`).
 
 R is a regeneration tool, never a CI dependency: CI reads the committed JSON and never runs R.
+
+## Paper
+
+`logos-paper` tests read the hand-off objects of a live run in `eval/fixtures/so2025/`
+(aggregates only); `[data_deps]` in `lanes.toml` selects them when a fixture changes. The flow
+tests run the engine with scripted models and a fake PDF compiler. The `slow` tests compile real
+PDFs with tectonic and skip themselves when `tectonic` is not on `PATH`; the paper image ships it.
 Regenerate a fixture only when a family changes. From `packages/analysis`:
 
 ```text

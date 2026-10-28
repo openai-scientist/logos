@@ -11,7 +11,7 @@ rebuild it here.
 
 ```text
 packages/   contract, engine, tables, discovery, analysis (logos_<name>): shared libraries, no service
-stages/     dataset, hypothesis, experiment-design, execution: one HTTP engine per stage
+stages/     dataset, hypothesis, experiment-design, execution, paper: one HTTP engine per stage
 services/   management (the Platform), oversight (the AI PI), runner (computes next to the data)
 eval/       scored benches with real models (logos_eval)
 scripts/    workspace tooling (lanes.py: the test selector)
@@ -37,7 +37,7 @@ Run from the repository root.
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
-`logos-experiment-design`, `logos-execution`, `logos-runner`, `logos-contract`, `logos-engine`,
+`logos-experiment-design`, `logos-execution`, `logos-paper`, `logos-runner`, `logos-contract`, `logos-engine`,
 `logos-tables`, `logos-discovery`, `logos-analysis`, `logos-eval`. The machine has little
 memory: keep xdist at `N=4` (the default; four management workers peak at about 2.5GB) and never
 run two suites at once.
@@ -122,6 +122,12 @@ run two suites at once.
   interpretation table. The agent explores only after the unseal; a subgroup finding is a
   candidate only above its permutation noise bar, and its tier comes from code (reserve rows,
   then the validation source). A post hoc analysis is labelled and never judged.
+- **paper**: the Scribe writes words only. Every number is a `{{ref:}}` token of the facts table
+  (`facts.py`, each fact with its source pointer); every verdict, figure, table, the methods and
+  the back matter come from code. A sentence that states a result carries its `{{claim:}}` and
+  only words its verdict allows (`lexicon.py`); code-written text passes the same check, so test
+  new code prose against every verdict. A citation names a card whose DOI resolved, with the
+  quote that supports it. The paper reads only the five hand-off objects, never a data row.
 
 ## Runner and tables (`services/runner`, `packages/tables`, `packages/analysis`)
 

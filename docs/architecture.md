@@ -57,6 +57,7 @@ One uv workspace, one lockfile. Python 3.12 or newer.
 | `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` | `python -m logos_hypothesis.main` |
 | `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` | `experiment-design-api` |
 | `stages/execution` | `logos-execution` | `logos_execution` | `EXECUTION_` | `python -m logos_execution.main` |
+| `stages/paper` | `logos-paper` | `logos_paper` | `PAPER_` | `paper-api` |
 | `services/runner` | `logos-runner` | `logos_runner` | `RUNNER_` | `runner` |
 | `services/oversight` | `logos-oversight` | `logos_oversight` | `OVERSIGHT_` | `oversight-api` |
 | `services/management` | `management` | `management` | Platform settings | `uvicorn management.main:app` |
@@ -517,6 +518,53 @@ replication and candidate; the bundle verdict maps onto the record verdict: `con
 `equivalent` are `not_supported`, `inconclusive` is `insufficient`, `not_computed` is
 `not_tested`) and `results.md`. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
 `drift_tolerance` and the `explore_*` limits.
+
+### paper
+
+Writes the paper of a judged study. The stage is a harness engine (`engine.py`); its agent, the
+Scribe, writes words only: every number, verdict, figure, table, the methods and the back matter
+come from code.
+
+Inputs: the `EvidenceBundle`, the `AnalysisPlan`, the `Lock`, the `DatasetSnapshot` and the
+`LiteratureBase`. Code first checks they are one study (the plan's hash is the lock's, the bundle
+pins that plan and the snapshot); a mismatch fails the run before any model call.
+
+**Prelude (code).** The facts table (`facts.py`): every number the paper may print, each with the
+pointer of the record it was read from (`bundle:/...`, `plan:/...`) or the facts it was derived
+from, published as `facts.json`. The claims (`lexicon.py`): one per hypothesis, experiment,
+negative control, post hoc analysis and candidate, each with its verdict. The references
+(`literature.py`): a record of the Literature Base is citable only when doi.org answers readable
+metadata whose title names the record's work. The figures (`charts/`): each plan figure slot is
+drawn by its registry entry when the entry applies, every drawn number read through its record
+pointer and every required element of the entry's reporting standard reported. Code writes the
+methods, the results tables, the verdict statements, the declarations and the supplement.
+
+**The Scribe.** A text holds tokens, never a typed number: `{{ref:ID}}` prints a fact,
+`{{cite:CARD#QUOTE}}` a citation with the quote that supports it, `{{claim:ID}}` marks a sentence
+that states a result, `{{point:ID}}` a covered checklist item or limitation. `write_section`
+(action `paper.write_section`) refuses a text with a digit outside a token (years the records
+hold, plan ids and item numbers excepted), a count written in words in a results section, an
+unknown token, or a word its claim's verdict does not allow (`lexicon.py`: strength, support,
+significance, absence, causal and overclaim groups; causal words never for observational data).
+A sentence that names a plan id or "this study" is held to that claim's words without its token.
+Code-written sentences pass the same check. The verdict statements are code's own wording of
+the bundle's verdict, not the locked interpretation rows.
+
+**Review.** Three text reviewers (the Reporting Editor, the Skeptic, Reviewer 2) and the Figure
+Reviewer (code checks, then a vision model looks at each rendered figure). A finding is confirmed
+when its quote is in the anchored text; the revise agent rewrites the sections of the confirmed
+blocking findings through the run's permission policy. A finding no agent can fix (code text) and
+a reviewer that gave no answer stay open as gaps.
+
+**Contract items**: `results_text`, `discussion`, `front_matter`, `reporting_checklist` (STROBE
+and RECORD: each item mapped, awaiting the author, or not applicable with a reason), `claims`,
+`citations`, `limitations`, `figures_tables`, `reproducibility`, `declarations`, `review`,
+`formats`.
+
+**Outputs**: `paper_pack.json` (`PaperPack`, primary), `paper.md` (figures inline), `paper.pdf`
+(LaTeX compiled by tectonic in the image), `paper_sources.zip` (LaTeX, BibTeX, Markdown, figures,
+facts and checklist) and `facts.json`. Settings (`PaperSettings`): `min_main_figures`,
+`doi_timeout_seconds`, `low_power`, `vision_review`.
 
 ## The runner (`services/runner`)
 

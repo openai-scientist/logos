@@ -95,8 +95,9 @@ CATALOGUE: Mapping[str, ActionType] = {
         "execution.explore",
         "execution.confirm_candidate",
         "execution.post_hoc",
+        "paper.read_evidence",
     ),
-    **_catalogue(ActionGroup.object_drafting, "execution.propose_candidate"),
+    **_catalogue(ActionGroup.object_drafting, "execution.propose_candidate", "paper.write_section"),
     **_catalogue(ActionGroup.unseal, "execution.unseal"),
     **_catalogue(ActionGroup.acceptance, "dataset.accept_fitness", "hypothesis.accept_protocol"),
 }
