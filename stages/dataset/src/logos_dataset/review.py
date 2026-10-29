@@ -1,0 +1,54 @@
+"""The independent review of the dataset snapshot: the Data Auditor reads what the later stages
+read about the data (dictionary, split, fitness) and code confirms each finding by its quote."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_engine.harness import Workspace, object_guard
+
+from logos_dataset.handoff import build_snapshot
+
+OBJECT = "snapshot"
+#: The most characters of the snapshot the reviewer is shown; the parts it judges come first.
+MAX_CHARS = 60_000
+DUTY = (
+    "Check that every meaning, unit and role in the dictionary is supported by its source mark "
+    "(a codebook, a file attribute or the researcher), not guessed; that the split is free of "
+    "leakage (a column that stands for the outcome, a duplicate across parts); and that the "
+    "fitness verdict states its limits (fitness_reasons) so that a later stage does not read "
+    "'fit' as 'fit for any question'."
+)
+# the parts the reviewer judges come first, so a cut at MAX_CHARS drops the profile, not them
+_ORDER = (
+    "dictionary",
+    "split",
+    "fitness",
+    "fitness_reasons",
+    "fitness_rules",
+    "data_checks",
+    "cleaning_recipe",
+    "question_map",
+    "source_roles",
+    "sources",
+    "table_model",
+    "profile",
+)
+
+
+def reviewed(ws: Workspace) -> dict[str, Any] | None:
+    """The snapshot the run hands off; ``None`` while no dataset is imported."""
+    if ws.get("data_card") is None:
+        return None
+    built = build_snapshot(ws).model_dump(mode="json")
+    return {key: built[key] for key in _ORDER}
+
+
+AUDITOR = object_guard(
+    "the Data Auditor",
+    {"provenance", "measurement", "leakage", "fitness"},
+    DUTY,
+    reviewed,
+    object_name=OBJECT,
+    max_chars=MAX_CHARS,
+)

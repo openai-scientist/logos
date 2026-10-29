@@ -204,8 +204,13 @@ class ScriptedReview:
     def __init__(self) -> None:
         self._ids = 0
         self.structured: Counter[str] = Counter()
+        self.review: dict[str, Any] = {"findings": []}  # the answer of the independent review
+        self.reviewed: list[str] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        if "an independent reviewer" in messages[0]["content"]:
+            self.reviewed.append(messages[1]["content"])
+            return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
         names = {t.get("function", t)["name"] for t in tools}
         if names == {"finish"}:
             return self._reply(
@@ -398,6 +403,42 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         assert selected.hypotheses[0].contribution_type.value == "replication"  # prior art found
         assert (model.structured["second"], model.structured["third"]) == (1, 1)
         assert h.platform.types().count("run.gate_opened") == 1
+
+
+async def test_the_skeptic_reviews_the_set_with_its_cards_and_a_quoted_finding_is_confirmed(
+    tmp_path,
+):
+    h, model = await start(tmp_path)
+    model.review = {
+        "findings": [
+            {
+                "category": "overclaim",
+                "severity": "major",
+                "anchor": "[hypotheses.0.statement]",
+                "evidence": "Remote developers are more satisfied.",
+                "failure_scenario": "the cards report an association, not a cause",
+                "fix": "say 'report higher satisfaction'",
+            },
+            {
+                "category": "testability",
+                "severity": "minor",
+                "anchor": "hypotheses.1.falsification",
+                "evidence": "a quote the text does not hold",
+                "failure_scenario": "the zone cannot fail",
+                "fix": "narrow the zone",
+            },
+        ]
+    }
+    async with h:
+        await run_light(h)
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    assert [(f["anchor"], f["verification"]) for f in review["findings"]] == [
+        ("hypothesis_set.hypotheses.0.statement", "confirmed"),
+        ("hypothesis_set.hypotheses.1.falsification", "plausible"),
+    ]
+    [shown] = model.reviewed
+    assert "[evidence_cards.0.card_id] " in shown and "[hypotheses.0.statement] " in shown
 
 
 async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path):

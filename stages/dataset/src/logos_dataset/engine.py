@@ -25,16 +25,19 @@ from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
-from logos_engine.harness import ContractItem, HarnessSpec, to_engine_spec
+from logos_engine.harness import ContractItem, HarnessSpec, agent_fix, to_engine_spec
 
 from logos_dataset import handoff, items, names
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
+from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
 from logos_dataset.tools.public import SHOWN
 
 ENGINE_KEY = names.ENGINE_KEY
+#: The most turns of the repair task that answers a blocking review finding.
+REPAIR_TURNS = 12
 
 SYSTEM_PROMPT = """\
 You turn the researcher's data sources into a dataset snapshot that says what the data can and
@@ -146,7 +149,7 @@ def build_spec() -> EngineSpec:
         tools=dataset_tools(),
         actions=ACTIONS,
         guards=GUARDS,
-        reviewers=[],
+        reviewers=[AUDITOR],
         system_prompt=SYSTEM_PROMPT,
         # The card is the hand-off: the runner rebuilds the split from it and the later stages
         # read it. The brief, when there is one, names its exact bytes.
@@ -154,6 +157,9 @@ def build_spec() -> EngineSpec:
         build_handoff=handoff.build_data_card,
         input_schemas=[PLATFORM_DATASET],
         settings_model=DatasetSettings,
+        repair_turns=REPAIR_TURNS,
+        review_object=OBJECT,
+        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
         outputs=[
             (
                 names.DATA_CARD_MARKDOWN_FILE,

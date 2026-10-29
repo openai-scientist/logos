@@ -24,12 +24,13 @@ from __future__ import annotations
 from importlib import metadata
 
 from logos_engine import EngineSpec
-from logos_engine.harness import HarnessSpec, to_engine_spec
+from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
 from logos_execution import handoff, names
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
+from logos_execution.review import OBJECT, SKEPTIC
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
 
@@ -105,12 +106,14 @@ def build_spec() -> EngineSpec:
         tools=engineer_tools(),
         actions=ACTIONS,
         guards=GUARDS,
-        reviewers=[],
+        reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=handoff.build_bundle,
         input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK, names.DATASET_FILE],
         settings_model=ExecutionSettings,
+        review_object=OBJECT,
+        fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         outputs=[
             (names.RECORDS_FILE, names.RECORDS, handoff.build_records),
             (names.RESULTS_FILE, names.RESULTS, handoff.build_results_md),

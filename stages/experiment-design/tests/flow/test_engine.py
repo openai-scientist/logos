@@ -52,9 +52,14 @@ class ScriptedModel:
         self._ids = 0
         self.tasks: Counter[str] = Counter()
         self.seen: list[str] = []
+        self.review: dict[str, Any] = {"findings": []}  # the answer of the independent review
+        self.reviewed: list[str] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
         self.seen.append(json.dumps(messages))
+        if "an independent reviewer" in messages[0]["content"]:
+            self.reviewed.append(messages[1]["content"])
+            return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
         task = messages[1]["content"]
         item = re.match(r"Repair contract item (\w+)\.", task).group(1)
         position = sum(1 for m in messages if m["role"] == "assistant")
@@ -168,6 +173,36 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     assert lock.locked_by == "researcher" and lock.split_digest == "e" * 64
     assert files["lock.json"][0].schema_id == names.LOCK
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
+
+
+async def test_the_methodologist_reviews_the_plan_and_a_blocking_finding_is_a_known_risk(
+    tmp_path,
+):
+    h, model = await start(tmp_path)
+    statement = world.set_dict()["hypotheses"][0]["statement"]
+    model.review = {
+        "findings": [
+            {
+                "category": "estimand",
+                "severity": "blocking",
+                "anchor": "hypotheses",
+                "evidence": statement,
+                "failure_scenario": "the estimand answers another question",
+                "fix": "restate the estimand",
+            }
+        ]
+    }
+    async with h:
+        state, _ = await drive(h, PRESENT)
+        assert state["phase"] == "published", state
+        gaps = uploaded(h)["exp_plan.md"][0].metadata["gaps"]
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    [finding] = review["findings"]
+    assert finding["anchor"] == "plan.hypotheses" and finding["verification"] == "confirmed"
+    assert [r["anchor"] for r in review["known_risks"]] == ["plan.hypotheses"]
+    assert "known risk at plan.hypotheses: the estimand answers another question" in gaps
+    assert model.reviewed[0].startswith("OBJECT plan" + chr(10) + "[hypotheses.0.")
 
 
 async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):

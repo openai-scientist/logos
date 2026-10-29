@@ -31,6 +31,7 @@ from logos_engine.harness import (
     ContractItem,
     HarnessSpec,
     Workspace,
+    agent_fix,
     to_engine_spec,
 )
 
@@ -60,10 +61,13 @@ from logos_hypothesis.hypotheses import (
     hypothesis_tools,
 )
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
+from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.settings import HypothesisSettings
 
 ENGINE_KEY = names.ENGINE_KEY
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
+#: The most turns of a repair task: a contract item or a blocking review finding.
+REPAIR_TURNS = 12
 LITERATURE_BASE_FILE, LITERATURE_BASE = "literature_base.json", f"{ENGINE_KEY}.literature_base/v1"
 HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/v1"
 
@@ -203,7 +207,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         ],
         actions=ACTIONS,
         guards=[],
-        reviewers=[],
+        reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),
         build_handoff=build_hypotheses,
@@ -216,6 +220,9 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
             EVIDENCE_RECORDS,
         ],
         settings_model=HypothesisSettings,
+        review_object=OBJECT,
+        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
+        repair_turns=REPAIR_TURNS,
         outputs=[
             (names.EVIDENCE_FILE, names.EVIDENCE, build_evidence),
             (LITERATURE_BASE_FILE, LITERATURE_BASE, build_literature_base),

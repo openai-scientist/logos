@@ -20,6 +20,7 @@ from .contract import (
     no_unreferenced_digits,
     references_resolve,
 )
+from .guard import agent_fix, flatten, no_fix, object_guard
 from .loop import (
     HarnessTool,
     bound_tools,
@@ -52,6 +53,7 @@ __all__ = [
     "Reviewer",
     "Verification",
     "Workspace",
+    "agent_fix",
     "bound_workspace",
     "bound_tools",
     "current_tools",
@@ -59,7 +61,10 @@ __all__ = [
     "effective_level",
     "floor_note",
     "evaluate",
+    "flatten",
+    "no_fix",
     "no_unreferenced_digits",
+    "object_guard",
     "policy_for",
     "references_resolve",
     "review_loop",

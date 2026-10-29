@@ -30,12 +30,13 @@ from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
-from logos_engine.harness import HarnessSpec, to_engine_spec
+from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
 from logos_experiment_design import handoff, names
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.prelude import PRELUDE
+from logos_experiment_design.review import METHODOLOGIST, OBJECT
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
 
@@ -176,13 +177,15 @@ def build_spec() -> EngineSpec:
         tools=design_tools(),
         actions=ACTIONS,
         guards=GUARDS,
-        reviewers=[],
+        reviewers=[METHODOLOGIST],
         system_prompt=SYSTEM_PROMPT,
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
         build_handoff=handoff.build_exp_plan,
         input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, PLATFORM_DATASET],
         settings_model=ExperimentDesignSettings,
+        review_object=OBJECT,
+        fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),
             (names.ANALYSIS_PLAN_FILE, names.ANALYSIS_PLAN, handoff.build_analysis_plan),

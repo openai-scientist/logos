@@ -58,6 +58,15 @@ def _is_blocking(finding: HarnessFinding) -> bool:
     return finding.severity is Severity.blocking and finding.verification is Verification.confirmed
 
 
+def _keep_risks(outcome: ReviewOutcome, risks: list[HarnessFinding]) -> None:
+    """Add known risks, one per anchor and evidence."""
+    seen = {(f.anchor, f.evidence) for f in outcome.known_risks}
+    for risk in risks:
+        if (risk.anchor, risk.evidence) not in seen:
+            seen.add((risk.anchor, risk.evidence))
+            outcome.known_risks.append(risk)
+
+
 async def _round(ctx: RunContext, obj: Any, reviewers: Sequence[Reviewer]) -> list[HarnessFinding]:
     """The well-formed findings of every reviewer, each verified by the reviewer that raised it."""
     kept: list[HarnessFinding] = []
@@ -84,7 +93,9 @@ async def review_loop(
     reviewer's taxonomy, is dropped. Only confirmed blocking findings reach ``fix``, which returns
     the fields it changed. From round two a finding stays only when its field changed or it brings
     a computed fact no earlier round had; a repeat of an unchanged field is dropped. The blocking
-    findings still open after the last round are known risks."""
+    findings still open are known risks: a blocking finding whose field the fix did not change
+    becomes one at once, and the blocking findings of the last round follow. A fix that changes
+    no field ends the loop."""
     outcome = ReviewOutcome()
     changed: set[str] = set()
     seen_facts: set[str] = set()
@@ -114,7 +125,10 @@ async def review_loop(
         if not blocking:
             break
         if round_no == max_rounds:
-            outcome.known_risks = blocking
+            _keep_risks(outcome, blocking)
             break
         changed = await fix(blocking)
+        _keep_risks(outcome, [f for f in blocking if not _touches(f.anchor, changed)])
+        if not changed:  # the object is as it was: another round could keep no finding
+            break
     return outcome

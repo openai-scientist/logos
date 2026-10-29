@@ -50,8 +50,13 @@ async def _fix_other_field(findings):
 
 
 async def test_loop_stops_after_two_rounds_with_known_risks(ctx, ws):
-    out = await review_loop(ctx, "plan", ws, [_always_blocking()], _fix_nothing, max_rounds=2)
+    out = await review_loop(ctx, "plan", ws, [_always_blocking()], _fix_all, max_rounds=2)
     assert out.rounds == 2 and len(out.known_risks) == 1
+
+
+async def test_a_fix_that_changes_nothing_ends_the_loop_with_known_risks(ctx, ws):
+    out = await review_loop(ctx, "plan", ws, [_always_blocking()], _fix_nothing, max_rounds=2)
+    assert out.rounds == 1 and len(out.known_risks) == 1
 
 
 async def test_finding_without_evidence_is_dropped(ctx, ws):
@@ -74,8 +79,8 @@ async def test_finding_outside_the_taxonomy_is_dropped(ctx, ws):
 async def test_repeat_on_unchanged_field_without_new_fact_is_dropped(ctx, ws):
     reviewer = _reviewer(lambda: [_finding(computed_fact="n=4")])
     out = await review_loop(ctx, "plan", ws, [reviewer], _fix_other_field)
-    assert out.rounds == 2 and out.known_risks == []
-    assert len(out.findings) == 1
+    assert out.rounds == 2 and len(out.findings) == 1
+    assert len(out.known_risks) == 1
 
 
 async def test_repeat_on_a_changed_field_is_kept(ctx, ws):
@@ -106,3 +111,21 @@ async def test_only_confirmed_blocking_findings_reach_the_fixer(ctx, ws):
 async def test_a_round_is_emitted_as_a_review_activity(ctx, ws):
     await review_loop(ctx, "plan", ws, [_reviewer(lambda: [])], _fix_all)
     assert [name for name, _ in ctx.emitted] == ["toy.review"]
+
+
+async def test_a_fix_that_changes_nothing_leaves_a_known_risk(ctx, ws):
+    reviewer = _reviewer(lambda: [_finding()])
+    out = await review_loop(ctx, "plan", ws, [reviewer], _fix_nothing)
+    assert [f.anchor for f in out.known_risks] == ["plan.steps"]
+    assert len(out.known_risks) == 1
+
+
+async def test_a_fix_that_changes_the_field_lets_the_next_round_decide(ctx, ws):
+    rounds = []
+
+    def make():
+        rounds.append(1)
+        return [_finding()] if len(rounds) == 1 else []
+
+    out = await review_loop(ctx, "plan", ws, [_reviewer(make)], _fix_all)
+    assert out.rounds == 2 and out.known_risks == []

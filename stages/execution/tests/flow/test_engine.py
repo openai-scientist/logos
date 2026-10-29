@@ -70,9 +70,17 @@ class ScriptedModel:
         self.before = before or {}
         self.tasks: Counter[str] = Counter()
         self.seen: list[str] = []
+        #: The answer of the independent review, or a function of the text it is shown.
+        self.review: Any = {"findings": []}
+        self.reviewed: list[str] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
         self.seen.append(json.dumps(messages))
+        if "an independent reviewer" in messages[0]["content"]:
+            shown = messages[1]["content"]
+            self.reviewed.append(shown)
+            answer = self.review(shown) if callable(self.review) else self.review
+            return Reply(content=json.dumps(answer), usage=Usage(10, 5))
         item = re.match(r"Repair contract item (\w+)\.", messages[1]["content"]).group(1)
         position = sum(1 for m in messages if m["role"] == "assistant")
         if position == 0:
@@ -182,6 +190,58 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         # the Engineer saw a receipt, never an estimate, before it opened the results
         sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)
+
+
+def _quote_the_first_statement(shown: str) -> dict[str, Any]:
+    statement = next(
+        line.removeprefix("[verdicts.0.statement] ")
+        for line in shown.splitlines()
+        if line.startswith("[verdicts.0.statement] ")
+    )
+    return {
+        "findings": [
+            {
+                "category": "overclaim",
+                "severity": "blocking",
+                "anchor": "[verdicts.0.statement]",
+                "evidence": statement,
+                "failure_scenario": "a reader takes the statement as stronger than its verdict",
+                "fix": "use the words of the verdict",
+            }
+        ]
+    }
+
+
+async def test_the_skeptic_reviews_the_bundle_after_the_unseal_and_a_blocking_finding_is_a_risk(
+    tmp_path,
+):
+    model = ScriptedModel()
+    model.review = _quote_the_first_statement
+    h, _, made = await start(tmp_path, model)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        gaps = uploaded(h)["evidence_bundle.json"][0].metadata["gaps"]
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    [finding] = review["findings"]
+    assert finding["anchor"] == "bundle.verdicts.0.statement"
+    assert finding["verification"] == "confirmed"
+    assert [r["anchor"] for r in review["known_risks"]] == ["bundle.verdicts.0.statement"]
+    assert any(g.startswith("known risk at bundle.verdicts.0.statement: ") for g in gaps), gaps
+    # the review read the unsealed bundle, and the locked results were not repaired
+    assert model.reviewed
+    assert all(r.startswith("OBJECT bundle" + chr(10) + "[verdicts.0.") for r in model.reviewed)
+
+
+async def test_a_run_that_ends_before_the_unseal_calls_no_reviewer(tmp_path):
+    model = ScriptedModel({"lock": GIVE_UP})
+    h, _, made = await start(tmp_path, model, tampered=True)
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+    assert model.reviewed == []
+    assert not any("an independent reviewer" in m for m in model.seen)
 
 
 async def test_no_workspace_object_before_the_unseal_holds_an_estimate(tmp_path):

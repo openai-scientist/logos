@@ -146,7 +146,8 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
 
 class ScriptedModel:
     """One model for both roles. A repair task follows ``SCRIPT``; a structured call (the tools it
-    is given include ``submit``) is answered from the prompt it is shown."""
+    is given include ``submit``) is answered from the prompt it is shown; the independent review
+    answers ``review`` (no findings unless a test sets some)."""
 
     max_tokens = 1
 
@@ -156,9 +157,14 @@ class ScriptedModel:
         self.tasks: Counter[str] = Counter()
         self.structured: Counter[str] = Counter()
         self.seen: list[str] = []
+        self.review: dict[str, Any] = {"findings": []}
+        self.reviewed: list[str] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
         self.seen.append(json.dumps(messages))
+        if "an independent reviewer" in messages[0]["content"]:
+            self.reviewed.append(messages[1]["content"])
+            return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
         names = {t.get("function", t)["name"] for t in tools}
         if "submit" in names:
             return self._reply(("submit", self._answer(messages)))
@@ -330,6 +336,33 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert "harmonisation" not in next(s for s in snapshot.sources if s["role"] == "primary")
     assert (model.structured["describe"], model.structured["dataset"]) == (1, 1)
     assert asked == 2  # the key meaning and the outcome; the refused join asked nothing
+
+
+async def test_the_data_auditor_reviews_the_snapshot_and_a_quoted_finding_is_confirmed(tmp_path):
+    h, model = await start(tmp_path)
+    model.review = {
+        "findings": [
+            {
+                "category": "provenance",
+                "severity": "major",
+                "anchor": "[dictionary]",
+                "evidence": "What RemoteWork holds",
+                "failure_scenario": "the meaning has no source in the files",
+                "fix": "cite the codebook",
+            }
+        ]
+    }
+    async with h:
+        await run_to_end(h)
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    [finding] = review["findings"]
+    assert finding["anchor"] == "snapshot.dictionary" and finding["verification"] == "confirmed"
+    assert review["known_risks"] == []
+    [shown] = model.reviewed
+    assert shown.startswith("OBJECT snapshot\n[dictionary.0.")
+    assert "What RemoteWork holds" in shown
+    assert shown.index("[dictionary.") < shown.index("[split.") < shown.index("[profile.")
 
 
 async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tmp_path):
