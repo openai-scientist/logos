@@ -42,6 +42,27 @@ Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
 memory: keep xdist at `N=4` (the default; four management workers peak at about 2.5GB) and never
 run two suites at once.
 
+## Commit messages
+
+Every commit message has this structure (merge commits keep git's default subject):
+
+```text
+type(scope): imperative description, lowercase, no final period, at most 100 characters
+
+What changed and why, in short paragraphs or "-" bullets wrapped at 100 characters.
+
+Contract X.Y.Z (additive | breaking).        <- only when the contract changed
+Frontend impact: none. | Frontend impact: <what the frontend can notice>
+```
+
+- `type` is one of `feat` (new behaviour), `fix` (a defect), `refactor` (same behaviour, new
+  structure or removed code), `test`, `docs`, `ci` (CI, Taskfile, lanes, Compose), `chore`.
+- `scope` is the one name of the component the change is mainly in (`engine`, `contract`,
+  `dataset`, `hypothesis`, `experiment-design`, `execution`, `paper`, `management`, `oversight`,
+  `runner`, `tables`, `analysis`, `discovery`, `eval`); use `harness` for a change across stages.
+- One change per commit: do not mix unrelated work under one subject.
+- The `Frontend impact:` line is always present.
+
 ## Hard rules
 
 - **Secrets.** Never read, print or copy `.env` files or keys. Engines and the PI read no model
