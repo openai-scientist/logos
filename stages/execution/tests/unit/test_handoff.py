@@ -5,6 +5,7 @@ from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.handoff import EvidenceBundle
 
 from logos_execution import handoff
+from logos_execution.workspace import limits_of, lock_of, mapping, put, snapshot_of
 from tests.support import world
 
 
@@ -91,9 +92,44 @@ def test_the_records_validate_and_cover_mains_forks_validation_and_candidates(do
     by_id = {r.analysis_id: r for r in records.records}
     assert by_id["H1-main"].confirmatory and not by_id["C1"].confirmatory
     assert by_id["C1"].e_value is not None and by_id["H1-fork-1"].e_value is None
-    assert by_id["C1"].evidence_rows == "reserve"
+    split = lock_of(ws).split_digest
+    primary = handoff.primary_digest(snapshot_of(ws))
+    assert primary and len(primary) == 64
+    assert by_id["C1"].evidence_rows == f"reserve:{primary}:{split}"
+    assert by_id["H1-main"].evidence_rows == f"confirmatory:{primary}:{split}"
+    assert by_id["H1-fork-1"].evidence_rows == f"confirmatory:{primary}:{split}"
+    (candidate,) = handoff.build_bundle(ws).candidates
+    one_sided = candidate.details["card"]["confirmation"]["test"]["p_one_sided"]
+    most = limits_of(ws).explore_max_candidates
+    assert by_id["C1"].e_value == pytest.approx(0.5 * one_sided**-0.5 / most)
     assert by_id["C1-validation"].evidence_rows == by_id["H1-validation"].evidence_rows
     assert by_id["C1-validation"].evidence_rows.startswith("validation:")
+
+
+def test_a_candidate_that_failed_the_reserve_test_still_gets_a_record(tmp_path):
+    ctx, ws = world.prepared(world.build(tmp_path))
+    world.call(ctx, ws, "request_unseal")
+    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
+    world.call(ctx, ws, "confirm_candidates")
+    found = mapping(ws, "candidates")
+    (tiered,) = found["cards"]
+    test = {**tiered["confirmation"]["test"], "p_one_sided": 0.8, "p_adjusted": 1.0}
+    failed = {
+        **tiered,
+        "id": "C9",
+        "tier": None,
+        "confirmation": {**tiered["confirmation"], "test": test, "replication": None},
+    }
+    put(ws, "candidates", {**found, "cards": [tiered, failed]})
+    records = EvidenceRecords.model_validate(handoff.build_records(ws)).records
+    by_id = {r.analysis_id: r for r in records}
+    assert by_id["C1"].e_value is not None and by_id["C9"].e_value is not None
+    assert by_id["C9"].e_value == pytest.approx(
+        0.5 * 0.8**-0.5 / limits_of(ws).explore_max_candidates
+    )
+    assert by_id["C9"].e_value < 1 and by_id["C9"].evidence_rows == by_id["C1"].evidence_rows
+    assert [c.details["experiment_id"] for c in handoff.build_bundle(ws).candidates] == ["C1"]
 
 
 def test_the_results_text_is_rendered_from_the_bundle(done):

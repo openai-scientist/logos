@@ -54,10 +54,13 @@ class EvidenceRecord(ContractModel):
     p: float | None = None
     p_adj: float | None = None
     claim_key: str | None = None  # "exposure|outcome|direction", set by code
-    # kappa * p^(kappa - 1) with kappa 0.5; a confirmatory record on rows not used before
+    # kappa * p^(kappa - 1) with kappa 0.5 of a valid p in the claimed direction, on rows not used
+    # before; none for an equivalence claim or an omnibus test of a negative effect
     e_value: float | None = None
-    # Set by code with e_value: "confirmatory", "reserve" or "validation:<sha256 of the source>";
-    # records with the same rows and snapshot count once in the e-value product
+    # Set by code on every record whose test used a set of rows, whatever its e_value, and it names
+    # the rows themselves: "confirmatory:<sha256 of the primary file>:<split digest>",
+    # "reserve:<sha256 of the primary file>:<split digest>" or "validation:<sha256 of the source>";
+    # the first run that used a set of rows owns it in the e-value product
     evidence_rows: str | None = None
     sesoi: float | None = None
     verdict: Verdict

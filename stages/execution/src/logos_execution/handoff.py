@@ -12,18 +12,20 @@ from typing import Any
 from logos_contract.artifacts.evidence import claim_key
 from logos_contract.handoff import (
     ConfirmationTier,
+    DatasetSnapshot,
     EvidenceBundle,
     LaneCandidate,
     content_hash,
 )
 from logos_engine.harness import Workspace
 
-from logos_execution import programs
+from logos_execution import names, programs
+from logos_execution.data import tables
 from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
 from logos_execution.report.grade import grade
 from logos_execution.report.package import replication_package, replicator_report
-from logos_execution.report.records import evidence_records
+from logos_execution.report.records import Unconfirmed, evidence_records
 from logos_execution.report.render import results_md
 from logos_execution.workspace import (
     base_seed,
@@ -106,45 +108,67 @@ def candidate_result(card: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _lane(ws: Workspace, card: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The claim key and the details of a candidate card."""
+    plan, most = plan_of(ws), limits_of(ws).explore_max_candidates
+    hypothesis = next(h for h in plan.hypotheses if h["id"] == card["hypothesis_id"])
+    program = hypothesis["program"]
+    direction = ">0" if card["direction"] == "positive" else "<0"
+    key = claim_key(
+        [f"{e}*{card['modifier']}" for e in program["exposure"]], program["outcome"], direction
+    )
+    details = {
+        "experiment_id": card["id"],
+        "hypothesis_id": card["hypothesis_id"],
+        "result": candidate_result(card),
+        "p_adjusted": ((card.get("confirmation") or {}).get("test") or {}).get("p_adjusted"),
+        "card": card,
+        "adjustment": "bonferroni over explore_max_candidates = " + str(most),
+    }
+    return key, details
+
+
+def _grade_of(card: dict[str, Any], estimate: Any) -> dict[str, Any]:
+    name = (
+        "not_computed"
+        if estimate is None
+        else ("supported" if card.get("tier") in _FRESH else "inconclusive")
+    )
+    return grade(name, [], True, True)
+
+
 def candidates_of(ws: Workspace) -> tuple[list[LaneCandidate], dict[str, dict[str, Any]]]:
     """The candidates that have a tier, and their grades by candidate id."""
-    plan, most = plan_of(ws), limits_of(ws).explore_max_candidates
     found: list[LaneCandidate] = []
     grades: dict[str, dict[str, Any]] = {}
     for card in mapping(ws, "candidates").get("cards", []):
-        tier = card.get("tier")
-        if tier is None:
+        if card.get("tier") is None:
             continue
-        hypothesis = next(h for h in plan.hypotheses if h["id"] == card["hypothesis_id"])
-        result = candidate_result(card)
-        program = hypothesis["program"]
-        direction = ">0" if card["direction"] == "positive" else "<0"
+        key, details = _lane(ws, card)
         found.append(
             LaneCandidate(
-                claim_key=claim_key(
-                    [f"{e}*{card['modifier']}" for e in program["exposure"]],
-                    program["outcome"],
-                    direction,
-                ),
-                confirmation_tier=ConfirmationTier(tier),
-                details={
-                    "experiment_id": card["id"],
-                    "hypothesis_id": card["hypothesis_id"],
-                    "result": result,
-                    "p_adjusted": ((card.get("confirmation") or {}).get("test") or {}).get(
-                        "p_adjusted"
-                    ),
-                    "card": card,
-                    "adjustment": "bonferroni over explore_max_candidates = " + str(most),
-                },
+                claim_key=key,
+                confirmation_tier=ConfirmationTier(card["tier"]),
+                details=details,
             )
         )
-        name = (
-            "not_computed"
-            if result["estimate"] is None
-            else ("supported" if tier in _FRESH else "inconclusive")
-        )
-        grades[card["id"]] = grade(name, [], True, True)
+        grades[card["id"]] = _grade_of(card, details["result"]["estimate"])
+    return found, grades
+
+
+def unconfirmed_of(ws: Workspace) -> tuple[list[Unconfirmed], dict[str, dict[str, Any]]]:
+    """The candidates tested on the reserve rows that earned no tier, and their grades by id. The
+    records need them: a failed test is evidence too, and a product that leaves it out is
+    inflated."""
+    found: list[Unconfirmed] = []
+    grades: dict[str, dict[str, Any]] = {}
+    for card in mapping(ws, "candidates").get("cards", []):
+        confirmation = card.get("confirmation") or {}
+        if card.get("tier") is not None or confirmation.get("part") != names.RESERVE:
+            continue
+        key, details = _lane(ws, card)
+        found.append(Unconfirmed(claim_key=key, details=details))
+        grades[card["id"]] = _grade_of(card, details["result"]["estimate"])
     return found, grades
 
 
@@ -185,20 +209,32 @@ def validation_digests(ws: Workspace) -> dict[str, str]:
     }
 
 
+def primary_digest(snapshot: DatasetSnapshot) -> str | None:
+    """The sha256 of the primary file of the snapshot; None when it names no primary source."""
+    try:
+        return tables.primary_source(snapshot).get("sha256") or None
+    except ValueError:
+        return None
+
+
 def build_records(ws: Workspace) -> dict[str, Any]:
     """``records.json``: the wire records the Platform and the PI read."""
     plan, snapshot, lock = plan_of(ws), snapshot_of(ws), lock_of(ws)
     found, candidate_grades = candidates_of(ws)
+    failed, failed_grades = unconfirmed_of(ws)
     built = evidence_records(
         ws.ctx.run_id,
         plan,
         listing(ws, "verdicts"),
         all_results(ws),
-        {**mapping(ws, "grades"), **candidate_grades},
+        {**mapping(ws, "grades"), **candidate_grades, **failed_grades},
         lock,
         found,
         content_hash(snapshot),
         validation_digests(ws),
+        limits_of(ws).explore_max_candidates,
+        primary_digest(snapshot),
+        failed,
     )
     rounded = built.model_copy(
         update={

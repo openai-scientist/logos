@@ -238,7 +238,7 @@ def _diagnose_linear(analysis: Analysis) -> list[DiagnosticResult]:
     return checks + _vif(design)
 
 
-@family(AnalysisFamily.linear_regression, diagnose=_diagnose_linear)
+@family(AnalysisFamily.linear_regression, p_kind="symmetric", diagnose=_diagnose_linear)
 def linear_regression(analysis: Analysis) -> Estimate:
     """The OLS coefficient of the exposure with HC3 standard errors and a t reference."""
     _, _, result = _ols(analysis)
@@ -290,7 +290,7 @@ def _diagnose_logistic(analysis: Analysis) -> list[DiagnosticResult]:
     ]
 
 
-@family(AnalysisFamily.logistic_regression, diagnose=_diagnose_logistic)
+@family(AnalysisFamily.logistic_regression, p_kind="symmetric", diagnose=_diagnose_logistic)
 def logistic_regression(analysis: Analysis) -> Estimate:
     """The log odds ratio of the event level per exposure step, with Wald interval and test."""
     _, result = _logit(analysis)
@@ -419,7 +419,7 @@ def _diagnose_ordinal(analysis: Analysis) -> list[DiagnosticResult]:
     return [_convergence(None), *_vif(design)]
 
 
-@family(AnalysisFamily.ordinal_regression, diagnose=_diagnose_ordinal)
+@family(AnalysisFamily.ordinal_regression, p_kind="symmetric", diagnose=_diagnose_ordinal)
 def ordinal_regression(analysis: Analysis) -> Estimate:
     """The proportional-odds log odds ratio: positive when higher categories become likelier."""
     _, result = _ordered(analysis)
@@ -465,7 +465,7 @@ def _diagnose_multinomial(analysis: Analysis) -> list[DiagnosticResult]:
     return [_convergence(None), *_vif(design)]
 
 
-@family(AnalysisFamily.multinomial_regression, diagnose=_diagnose_multinomial)
+@family(AnalysisFamily.multinomial_regression, p_kind="omnibus", diagnose=_diagnose_multinomial)
 def multinomial_regression(analysis: Analysis) -> Estimate:
     """The likelihood-ratio statistic of the exposure; with no interval, the bounds equal it."""
     _, full, reduced = _multinomial(analysis)

@@ -15,7 +15,7 @@ async def build_report(
 ):
     """Fill grade and status of each claim, and the evidence table and counts of the latest
     records, from the stored records. Nothing here comes from model text but the claims' words."""
-    docs = await ws.all_evidence_records()
+    docs, unreadable = await ws.all_evidence_records()
     stored = {
         str(r["record_id"]): r
         for doc in docs
@@ -26,7 +26,10 @@ async def build_report(
     filled = []
     for claim in claims:
         e_product, promoted = claim_ledger(
-            [s.id for s in claim.sources if s.kind == "result"], every, ws.alpha
+            [s.id for s in claim.sources if s.kind == "result"],
+            every,
+            ws.alpha,
+            unreadable,
         )
         filled.append(
             _fill(claim, stored).model_copy(update={"e_product": e_product, "promoted": promoted})

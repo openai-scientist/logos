@@ -430,7 +430,7 @@ async def _check_claims(raw: Any, ws: Workspace, stage_key: str | None) -> list[
         raw = []
     if not isinstance(raw, list):
         raise GuardError("`claims` must be a list of claim objects")
-    docs = await ws.all_evidence_records()
+    docs, _ = await ws.all_evidence_records()
     known = {
         str(r["record_id"])
         for doc in docs

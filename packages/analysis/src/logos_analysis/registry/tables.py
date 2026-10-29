@@ -169,7 +169,7 @@ def _diagnose_chi_square(analysis: Analysis) -> list[DiagnosticResult]:
     return [_small_expected(float(expected.min()))]
 
 
-@family(AnalysisFamily.chi_square, diagnose=_diagnose_chi_square)
+@family(AnalysisFamily.chi_square, p_kind="omnibus", diagnose=_diagnose_chi_square)
 def chi_square(analysis: Analysis) -> Estimate:
     """Cramér's V from the Pearson statistic; the interval inverts the noncentral chi-square."""
     table = _crosstab(analysis)
@@ -196,7 +196,7 @@ def chi_square(analysis: Analysis) -> Estimate:
 # fisher_exact
 
 
-@family(AnalysisFamily.fisher_exact)
+@family(AnalysisFamily.fisher_exact, p_kind="exact")
 def fisher_exact(analysis: Analysis) -> Estimate:
     """Log of the conditional maximum likelihood odds ratio, with the exact conditional interval."""
     groups = _two_groups(analysis)
@@ -239,7 +239,7 @@ def _diagnose_two_proportion(analysis: Analysis) -> list[DiagnosticResult]:
     return [_small_expected(float(expected.min()))]
 
 
-@family(AnalysisFamily.two_proportion, diagnose=_diagnose_two_proportion)
+@family(AnalysisFamily.two_proportion, p_kind="symmetric", diagnose=_diagnose_two_proportion)
 def two_proportion(analysis: Analysis) -> Estimate:
     """Difference of event proportions, other group minus reference, with a Newcombe interval."""
     groups = _two_groups(analysis)
@@ -301,7 +301,7 @@ def _diagnose_mcnemar(analysis: Analysis) -> list[DiagnosticResult]:
     return [_small_expected((b + c) / 2)]
 
 
-@family(AnalysisFamily.mcnemar, diagnose=_diagnose_mcnemar)
+@family(AnalysisFamily.mcnemar, p_kind="exact", diagnose=_diagnose_mcnemar)
 def mcnemar(analysis: Analysis) -> Estimate:
     """Log of the ratio of the two discordant counts; 0.5 is added to both when one is 0."""
     neither, b, c, both = _pairs(analysis)

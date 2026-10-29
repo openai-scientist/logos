@@ -113,13 +113,9 @@ class Workspace:
         if name == "review.findings" and isinstance(doc, dict):
             return _findings(doc)
         if name == "evidence.records" and isinstance(doc, dict) and not section:
-            every = [
-                r
-                for d in await self.all_evidence_records()
-                for r in d.get("records") or []
-                if isinstance(r, dict)
-            ]
-            return _records(doc, ledger_lines(every, self.alpha))
+            docs, unreadable = await self.all_evidence_records()
+            every = [r for d in docs for r in d.get("records") or [] if isinstance(r, dict)]
+            return _records(doc, ledger_lines(every, self.alpha, unreadable))
         if isinstance(doc, dict) and section:
             if section not in doc:
                 return f"No key {section!r}. Keys: {', '.join(doc)}"
@@ -158,20 +154,25 @@ class Workspace:
         doc = await self.json(latest.artifact_id) if latest else None
         return doc if isinstance(doc, dict) else None
 
-    async def all_evidence_records(self) -> list[dict]:
-        """Every readable `evidence.records` artifact of the catalogue, in catalogue order. An
-        unreadable one is skipped: a record it holds is then unknown, never a failed close."""
+    async def all_evidence_records(self) -> tuple[list[dict], int]:
+        """Every readable `evidence.records` artifact of the catalogue, in catalogue order, and
+        how many could not be read. An unreadable one (the download fails, or the text is not
+        UTF-8, not JSON or not an object) is skipped and counted: a record it holds is then
+        unknown, never a failed close."""
         found = []
+        unreadable = 0
         for r in self.refs.values():
             if not r.schema_id.startswith("evidence.records/"):
                 continue
             try:
                 doc = await self.json(r.artifact_id)
             except ArtifactError:
-                continue
+                doc = None
             if isinstance(doc, dict):
                 found.append(doc)
-        return found
+            else:
+                unreadable += 1
+        return found, unreadable
 
     async def cards(self) -> dict[str, dict]:
         """Every evidence card of the catalogue, by card_id. A card is found by structure: an

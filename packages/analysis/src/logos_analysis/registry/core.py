@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
@@ -53,11 +54,20 @@ class Analysis:
 Estimator = Callable[[Analysis], Estimate]
 Diagnose = Callable[[Analysis], list[DiagnosticResult]]
 
+#: How a family computes its p value, which decides how a one-sided p value is derived from it:
+#: ``symmetric``: a two-sided test of a signed effect whose statistic has a symmetric null
+#: distribution (t, z, Wald, normal approximation); ``exact``: a two-sided test of a signed effect
+#: whose null distribution is not symmetric or is discrete (Fisher, McNemar, Mann-Whitney);
+#: ``omnibus``: a test of a non-negative effect, whose statistic cannot be negative.
+PKind = Literal["symmetric", "exact", "omnibus"]
+P_KINDS: tuple[str, ...] = get_args(PKind)
+
 
 @dataclass(frozen=True)
 class Entry:
     estimate: Estimator
     diagnose: Diagnose
+    p_kind: PKind
 
 
 def _no_diagnostics(analysis: Analysis) -> list[DiagnosticResult]:
@@ -69,11 +79,12 @@ REGISTRY: dict[AnalysisFamily, Entry] = {}
 SURVEY_REGISTRY: dict[AnalysisFamily, Estimator] = {}
 
 
-def family(name: AnalysisFamily, *, diagnose: Diagnose = _no_diagnostics):
-    """Register the decorated function as the estimator of ``name``."""
+def family(name: AnalysisFamily, *, p_kind: PKind, diagnose: Diagnose = _no_diagnostics):
+    """Register the decorated function as the estimator of ``name``; ``p_kind`` says how its p
+    value is computed."""
 
     def register(estimator: Estimator) -> Estimator:
-        REGISTRY[name] = Entry(estimator, diagnose)
+        REGISTRY[name] = Entry(estimator, diagnose, p_kind)
         return estimator
 
     return register

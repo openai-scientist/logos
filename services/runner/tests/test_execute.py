@@ -88,7 +88,9 @@ def test_a_library_exception_is_a_row_with_reason_error(dataset, monkeypatch):
     def boom(analysis):
         raise ZeroDivisionError
 
-    monkeypatch.setitem(REGISTRY, AnalysisFamily.mean_difference, Entry(boom, lambda a: []))
+    monkeypatch.setitem(
+        REGISTRY, AnalysisFamily.mean_difference, Entry(boom, lambda a: [], "symmetric")
+    )
     (row,) = run(dataset, [experiment()]).rows
     assert (row.status, row.reason) == ("not_computed", "error")
 
@@ -106,7 +108,9 @@ def one_sample_on_the_outcome(analysis: Analysis) -> Estimate:
 
 def test_the_negative_control_flags_an_estimator_that_ignores_the_exposure(dataset, monkeypatch):
     monkeypatch.setitem(
-        REGISTRY, AnalysisFamily.mean_difference, Entry(one_sample_on_the_outcome, lambda a: [])
+        REGISTRY,
+        AnalysisFamily.mean_difference,
+        Entry(one_sample_on_the_outcome, lambda a: [], "symmetric"),
     )
     (row,) = run(dataset, [experiment()], negative_control_k=20).rows
     assert row.negative_control.k == 20
@@ -141,7 +145,7 @@ def test_a_bad_diagnostic_switches_to_the_declared_fallback(dataset, monkeypatch
     real = REGISTRY[AnalysisFamily.mean_difference]
     bad = DiagnosticResult(check="not_converged", bad=True)
     monkeypatch.setitem(
-        REGISTRY, AnalysisFamily.mean_difference, Entry(real.estimate, lambda a: [bad])
+        REGISTRY, AnalysisFamily.mean_difference, Entry(real.estimate, lambda a: [bad], "symmetric")
     )
     fallback = Fallback(when="not_converged", use=AnalysisFamily.rank_difference)
     (row,) = run(dataset, [experiment(fallbacks=[fallback])]).rows
@@ -201,7 +205,9 @@ def test_a_negative_control_cut_short_by_the_deadline_is_not_reported(dataset, m
         time.sleep(0.02)
         return one_sample_on_the_outcome(analysis)
 
-    monkeypatch.setitem(REGISTRY, AnalysisFamily.mean_difference, Entry(slow, lambda a: []))
+    monkeypatch.setitem(
+        REGISTRY, AnalysisFamily.mean_difference, Entry(slow, lambda a: [], "symmetric")
+    )
     family = AnalysisFamily.mean_difference
     cut = _negative_control(analysis, family, 0, request, time.monotonic() + 0.1)
     full = _negative_control(analysis, family, 0, request, time.monotonic() + 600)

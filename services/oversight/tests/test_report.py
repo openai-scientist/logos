@@ -215,19 +215,34 @@ async def test_a_claim_carries_the_e_product_of_its_claim_key_across_rounds():
     first = _row("e1/X1") | {
         "claim_key": "a|b|up",
         "e_value": 8.0,
-        "evidence_rows": "confirmatory",
-        "snapshot_sha256": "s1",
+        "evidence_rows": "confirmatory:d1",
     }
     second = _row("e2/X1") | {
         "claim_key": "a|b|up",
         "e_value": 3.0,
-        "evidence_rows": "confirmatory",
-        "snapshot_sha256": "s2",
+        "evidence_rows": "confirmatory:d2",
     }
     req, blobs = _close(_doc("e1", [first]), _doc("e2", [second]))
     result, _ = await _run(req, [call("decide", **_report([_result("C1", "e2/X1")]))], blobs)
     claim = result.report.claims[0]
     assert (claim.e_product, claim.promoted) == (24.0, True)
+
+
+async def test_an_unreadable_earlier_records_artifact_leaves_no_claim_promoted():
+    first = _row("e1/X1") | {"claim_key": "a|b|up", "e_value": 8.0, "evidence_rows": "reserve:d1"}
+    second = _row("e2/X1") | {
+        "claim_key": "a|b|up",
+        "e_value": 9.0,
+        "evidence_rows": "confirmatory:d2",
+    }
+    req, blobs = _close(_doc("e1", [first]), _doc("e2", [second]))
+    cite = [call("decide", **_report([_result("C1", "e2/X1")]))]
+    readable, _ = await _run(req, cite, blobs)
+    assert (readable.report.claims[0].e_product, readable.report.claims[0].promoted) == (72.0, True)
+    del blobs["e1"]  # the first run may own rows this one used; its records cannot be read
+    result, _ = await _run(req, cite, blobs)
+    claim = result.report.claims[0]
+    assert (claim.e_product, claim.promoted) == (None, False)
 
 
 async def test_the_counts_come_from_the_latest_records():

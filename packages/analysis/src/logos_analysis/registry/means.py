@@ -101,7 +101,7 @@ def _named(estimate: Estimate, metric: str) -> Estimate:
     return estimate.model_copy(update={"metric": metric})
 
 
-@family(AnalysisFamily.mean_difference)
+@family(AnalysisFamily.mean_difference, p_kind="symmetric")
 def mean_difference(analysis: Analysis) -> Estimate:
     other, reference = _two_groups(analysis)
     if len(other) < 2 or len(reference) < 2:
@@ -132,7 +132,7 @@ def mean_difference(analysis: Analysis) -> Estimate:
     )
 
 
-@family(AnalysisFamily.rank_difference)
+@family(AnalysisFamily.rank_difference, p_kind="exact")
 def rank_difference(analysis: Analysis) -> Estimate:
     other, reference = _two_groups(analysis)
     n1, n2 = len(other), len(reference)
@@ -187,7 +187,7 @@ def _eta_squared_interval(f_value: float, df1: int, df2: int, total: int, level:
     return lower / (lower + total), upper / (upper + total)
 
 
-@family(AnalysisFamily.anova)
+@family(AnalysisFamily.anova, p_kind="omnibus")
 def anova(analysis: Analysis) -> Estimate:
     groups = _k_groups(analysis)
     total = sum(len(g) for g in groups)
@@ -244,7 +244,7 @@ def _epsilon_squared(position: np.ndarray, codes: np.ndarray, distinct: int) -> 
     return np.where(usable, h / (n - 1), np.nan)
 
 
-@family(AnalysisFamily.kruskal)
+@family(AnalysisFamily.kruskal, p_kind="omnibus")
 def kruskal(analysis: Analysis) -> Estimate:
     outcome = _numbers(analysis, _column(analysis, analysis.row.outcome))
     labels = _labels(analysis, _column(analysis, analysis.row.exposure))
@@ -314,11 +314,11 @@ def _correlation(analysis: Analysis, method: str) -> Estimate:
     return _named(_estimate(r, ci, ci90, p_value, n, residual_df=n - 2), method)
 
 
-@family(AnalysisFamily.pearson)
+@family(AnalysisFamily.pearson, p_kind="symmetric")
 def pearson(analysis: Analysis) -> Estimate:
     return _correlation(analysis, "pearson_r")
 
 
-@family(AnalysisFamily.spearman)
+@family(AnalysisFamily.spearman, p_kind="symmetric")
 def spearman(analysis: Analysis) -> Estimate:
     return _correlation(analysis, "spearman_rho")
