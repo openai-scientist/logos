@@ -14,6 +14,17 @@ STATE = "harness"  # the name the step saves its state under
 SNAPSHOT = "harness.json"  # the work step's final state, read by the review step
 
 
+class AttemptNote(BaseModel):
+    """What one finished repair task did to an item, shown to the item's next task."""
+
+    attempt: int
+    tools: list[str] = Field(default_factory=list)  # engine tools called, builtins excluded
+    state_after: str
+    reason_after: str = ""
+    #: The agent's last ``cannot_repair`` reason and its finish note, those it gave.
+    note: str = ""
+
+
 class HarnessState(BaseModel):
     versions: dict[str, list[Any]] = Field(default_factory=dict)
     user_puts: list[str] = Field(default_factory=list)
@@ -27,6 +38,8 @@ class HarnessState(BaseModel):
     tried: dict[str, list[str]] = Field(default_factory=dict)
     #: Repair tasks finished, by item key.
     attempts: dict[str, int] = Field(default_factory=dict)
+    #: One note per finished repair task, by item key, oldest first.
+    notes: dict[str, list[AttemptNote]] = Field(default_factory=dict)
     #: The repair task that started and has not ended: a rerun resumes it with the same inputs.
     pending: dict[str, Any] | None = None
     #: Red items whose last repair task queued an action for the away researcher, with the

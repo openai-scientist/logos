@@ -18,7 +18,7 @@ from ..context import RunContext
 from ..spec import SpecError
 from .actions import ActionPipeline, InboxKind, Outcome
 from .contract import Actor, ContractItem, ItemState, ItemStatus, Workspace, evaluate
-from .journal import HarnessState, Journal
+from .journal import AttemptNote, HarnessState, Journal
 
 if TYPE_CHECKING:
     from .spec import HarnessSpec
@@ -44,6 +44,12 @@ class Repaired(BaseModel):
 BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair")
 _SHOWN = 2_000  # characters of an object shown in a repair task
 _READ = 8_000  # characters of an object a read returns
+_EARLIER = 1_500  # characters of the earlier-attempts section of a repair task
+_EARLIER_HEADER = "Earlier attempts at this item:"
+_EARLIER_RULE = (
+    "Do not repeat an approach that already failed; if no other approach is left, call "
+    "cannot_repair."
+)
 
 _workspace: ContextVar[Workspace | None] = ContextVar("harness_workspace", default=None)
 
@@ -218,7 +224,37 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
     ]
 
 
-def _task(spec: "HarnessSpec", item: ContractItem, status: ItemStatus, ws: Workspace) -> str:
+def _earlier_attempts(notes: Sequence[AttemptNote]) -> str:
+    """The section that tells a repair task what the item's earlier tasks tried, at most
+    ``_EARLIER`` characters: the most recent attempts stay when it must cut."""
+    if not notes:
+        return ""
+    fixed = f"{_EARLIER_HEADER}\n\n{_EARLIER_RULE}\n"
+    room = _EARLIER - len(fixed)
+    lines: list[str] = []
+    for n in reversed(notes):
+        reason = f" ({n.reason_after})" if n.reason_after else ""
+        line = (
+            f"- attempt {n.attempt}: tools {', '.join(n.tools) or 'none'}; "
+            f"after it the item was {n.state_after}{reason}; note: {n.note}"
+        )
+        if len(line) + 1 > room:
+            if not lines:  # even the latest attempt does not fit: keep its start
+                lines.append(line[: max(0, room - 4)] + "...")
+            break
+        lines.append(line)
+        room -= len(line) + 1
+    body = "\n".join(reversed(lines))
+    return f"{_EARLIER_HEADER}\n{body}\n{_EARLIER_RULE}\n"
+
+
+def _task(
+    spec: "HarnessSpec",
+    item: ContractItem,
+    status: ItemStatus,
+    ws: Workspace,
+    notes: Sequence[AttemptNote] = (),
+) -> str:
     obj = item.covers.partition(".")[0]
     value = ws.get(obj)
     shown = "(not written yet)" if value is None else _json(value, _SHOWN)
@@ -233,6 +269,7 @@ def _task(spec: "HarnessSpec", item: ContractItem, status: ItemStatus, ws: Works
         f"Current value of {obj}: {shown}\n"
         f"Objects in the workspace: {', '.join(ws.names()) or 'none yet'}\n"
         f"Contract status:\n{rows}\n"
+        f"{_earlier_attempts(notes)}"
         "Use read_object and contract_status to look before you change anything. The answer is "
         "accepted only when the item's check passes. If your tools cannot repair it, call "
         "cannot_repair with the reason, then finish."
@@ -324,7 +361,7 @@ async def work(
                 pending = {
                     "item": item.key,
                     "attempt": state.attempts.get(item.key, 0) + 1,
-                    "task": _task(spec, item, red, ws),
+                    "task": _task(spec, item, red, ws, state.notes.get(item.key, [])),
                     "max_tokens": max(1, allowance - red.spent_tokens),
                     "used_before": ctx.budget.used,
                     "entries_before": len(pipeline.entries()),
@@ -360,6 +397,22 @@ async def work(
             status[item.key] = red.model_copy(update={"spent_tokens": red.spent_tokens + spent})
             status = refresh(ctx, spec, ws, status)
             now = status[item.key]
+            state.notes.setdefault(item.key, []).append(
+                AttemptNote(
+                    attempt=pending["attempt"],
+                    tools=sorted(called),
+                    state_after=now.state.value,
+                    reason_after=now.reason,
+                    note="; ".join(
+                        n
+                        for n in (
+                            f"cannot repair: {gave_up[-1]}" if gave_up else "",
+                            result.output.note if result.output is not None else "",
+                        )
+                        if n
+                    ),
+                )
+            )
             queued = sorted(
                 {
                     e.action
