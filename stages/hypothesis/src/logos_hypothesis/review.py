@@ -28,7 +28,7 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     if selected is None:
         return None
     entries = selected.model_dump(mode="json")["hypotheses"]
-    cited = {c for e in entries for step in e["evidence_trail"] for c in step.get("card_ids", [])}
+    cited = {c for e in entries for step in e["evidence_trail"] for c in step.get("card_ids") or []}
     cards = [c for c in ws.get("cards") or [] if c["card_id"] in cited]
     return {"hypotheses": entries, "evidence_cards": cards}
 

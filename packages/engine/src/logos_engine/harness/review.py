@@ -9,8 +9,12 @@ from typing import Any
 from logos_contract.base import Severity
 from pydantic import BaseModel
 
+from ..budget import StageCapReached
 from ..context import RunContext
-from .contract import Workspace
+from .contract import Actor, Workspace
+
+#: The workspace key that maps each reviewer that gave no answer to the reason.
+REVIEWERS_FAILED = "reviewers_failed"
 
 
 class Verification(StrEnum):
@@ -43,6 +47,8 @@ class ReviewOutcome:
     findings: list[HarnessFinding] = field(default_factory=list)
     known_risks: list[HarnessFinding] = field(default_factory=list)
     rounds: int = 0
+    #: Why the review ended before its rounds were done (the stage token cap), or ``None``.
+    stopped: str | None = None
 
 
 def _field_of(anchor: str) -> str:
@@ -67,9 +73,31 @@ def _keep_risks(outcome: ReviewOutcome, risks: list[HarnessFinding]) -> None:
             outcome.known_risks.append(risk)
 
 
-async def _round(ctx: RunContext, obj: Any, reviewers: Sequence[Reviewer]) -> list[HarnessFinding]:
-    """The well-formed findings of every reviewer, each verified by the reviewer that raised it."""
-    kept: list[HarnessFinding] = []
+def _keeper(
+    round_no: int, changed: set[str], seen_facts: set[str]
+) -> Callable[[HarnessFinding], bool]:
+    def keep(finding: HarnessFinding) -> bool:
+        return (
+            round_no == 1
+            or _touches(finding.anchor, changed)
+            or (finding.computed_fact is not None and finding.computed_fact not in seen_facts)
+        )
+
+    return keep
+
+
+async def _round(
+    ctx: RunContext,
+    obj: Any,
+    reviewers: Sequence[Reviewer],
+    outcome: ReviewOutcome,
+    pending: list[HarnessFinding],
+    keep: Callable[[HarnessFinding], bool],
+) -> list[HarnessFinding]:
+    """The well-formed findings of every reviewer, each verified by the reviewer that raised it.
+    Each finding joins ``outcome.findings`` (and ``pending``, when it is blocking) as soon as it is
+    verified, so a stop in a later call loses none of them."""
+    found: list[HarnessFinding] = []
     for reviewer in reviewers:
         for finding in await reviewer.review(ctx, obj):
             if not finding.anchor.strip() or not finding.evidence.strip():
@@ -77,8 +105,14 @@ async def _round(ctx: RunContext, obj: Any, reviewers: Sequence[Reviewer]) -> li
             if finding.category not in reviewer.taxonomy:
                 continue
             verdict = await reviewer.verify(ctx, finding)
-            kept.append(finding.model_copy(update={"verification": verdict}))
-    return kept
+            verified = finding.model_copy(update={"verification": verdict})
+            if not keep(verified):
+                continue
+            found.append(verified)
+            outcome.findings.append(verified)
+            if _is_blocking(verified):
+                pending.append(verified)
+    return found
 
 
 async def review_loop(
@@ -95,23 +129,61 @@ async def review_loop(
     a computed fact no earlier round had; a repeat of an unchanged field is dropped. The blocking
     findings still open are known risks: a blocking finding whose field the fix did not change
     becomes one at once, and the blocking findings of the last round follow. A fix that changes
-    no field ends the loop."""
+    no field ends the loop. When the stage token cap is reached inside the loop, the loop returns
+    what it has (every finding verified so far, and the blocking ones still open as known risks) and
+    says why in ``stopped``. A blocking finding whose field the fix changed is resolved only when
+    the next round runs to its end: when that round stops, or a reviewer gives no answer in it,
+    the finding is a known risk. A rerun starts with no recorded reviewer failure."""
     outcome = ReviewOutcome()
+    pending: list[HarnessFinding] = []  # confirmed blocking findings no fix has answered yet
+    awaiting: list[HarnessFinding] = []  # findings a fix answered that the next round must confirm
+    if ws.get(REVIEWERS_FAILED):
+        ws.put(REVIEWERS_FAILED, {}, Actor.code)
+    try:
+        await _rounds(ctx, obj_name, ws, reviewers, fix, max_rounds, outcome, pending, awaiting)
+    except StageCapReached as exc:
+        # the stage ends on what the review found so far; the run budget is another limit (the
+        # Platform's budget pause) and passes through
+        _keep_risks(outcome, [*awaiting, *pending])
+        outcome.stopped = str(exc)
+    return outcome
+
+
+async def _rounds(
+    ctx: RunContext,
+    obj_name: str,
+    ws: Workspace,
+    reviewers: Sequence[Reviewer],
+    fix: Callable[[list[HarnessFinding]], Awaitable[set[str]]],
+    max_rounds: int,
+    outcome: ReviewOutcome,
+    pending: list[HarnessFinding],
+    awaiting: list[HarnessFinding],
+) -> None:
     changed: set[str] = set()
     seen_facts: set[str] = set()
     for round_no in range(1, max_rounds + 1):
         outcome.rounds = round_no
-        found = await _round(ctx, ws.get(obj_name), reviewers)
-        if round_no > 1:
-            found = [
-                f
-                for f in found
-                if _touches(f.anchor, changed)
-                or (f.computed_fact is not None and f.computed_fact not in seen_facts)
-            ]
+        pending.clear()
+
+        # from round two a repeat of an unchanged field with no new computed fact is dropped
+        keep = _keeper(round_no, changed, seen_facts)
+        # failures of earlier rounds are set aside, so a failure in this round shows on its own
+        earlier = dict(ws.get(REVIEWERS_FAILED) or {}) if awaiting else {}
+        if earlier:
+            ws.put(REVIEWERS_FAILED, {}, Actor.code)
+        try:
+            found = await _round(ctx, ws.get(obj_name), reviewers, outcome, pending, keep)
+        finally:
+            this_round = dict(ws.get(REVIEWERS_FAILED) or {}) if awaiting else {}
+            if earlier:
+                ws.put(REVIEWERS_FAILED, {**earlier, **this_round}, Actor.code)
+        if awaiting:
+            if this_round:
+                _keep_risks(outcome, awaiting)
+            awaiting.clear()
         seen_facts |= {f.computed_fact for f in found if f.computed_fact is not None}
-        outcome.findings.extend(found)
-        blocking = [f for f in found if _is_blocking(f)]
+        blocking = list(pending)
         ctx.emit(
             f"{ctx.engine_key}.review",
             {
@@ -126,9 +198,11 @@ async def review_loop(
             break
         if round_no == max_rounds:
             _keep_risks(outcome, blocking)
+            pending.clear()
             break
         changed = await fix(blocking)
+        pending.clear()
+        awaiting.extend(f for f in blocking if _touches(f.anchor, changed))
         _keep_risks(outcome, [f for f in blocking if not _touches(f.anchor, changed)])
         if not changed:  # the object is as it was: another round could keep no finding
             break
-    return outcome

@@ -10,6 +10,7 @@ from logos_contract.actions import CATALOGUE, ActionType
 from logos_contract.base import ContractModel
 from pydantic import BaseModel, Field, create_model
 
+from ..budget import StageCapReached
 from ..context import RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from .actions import ActionPipeline, Guard, Outcome
@@ -17,7 +18,7 @@ from .contract import Actor, ContractItem, ItemState, Workspace
 from .journal import SNAPSHOT, HarnessState, Journal
 from .loop import BUILTIN_TOOLS, HarnessTool, bound_tools, bound_workspace, refresh, work
 from .permissions import policy_for
-from .review import HarnessFinding, Reviewer, review_loop
+from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, review_loop
 
 WORK = "work"
 REVIEW = "review"
@@ -88,9 +89,14 @@ def _check(h: HarnessSpec) -> None:
         raise SpecError("reviewers need review_object and fix")
 
 
-def _gaps(state: HarnessState) -> list[str]:
-    """What the hand-off still lacks: open items, actions waiting for the researcher, and the
-    blocking review findings the bounded review left open."""
+def _gaps(
+    state: HarnessState, failed: Mapping[str, str] | None = None, name_limit: bool = True
+) -> list[str]:
+    """What the hand-off still lacks: open items, actions waiting for the researcher, the blocking
+    review findings the bounded review left open, a review a limit cut short, and each reviewer
+    that gave no answer (``failed``: name to reason). ``name_limit=False`` omits the review stop,
+    which the caller states itself. A failure an open item already states, with
+    its reason, is not stated twice."""
     gaps = [
         f"{s.key}: {s.reason}"
         for s in state.status.values()
@@ -103,6 +109,11 @@ def _gaps(state: HarnessState) -> list[str]:
     ]
     for risk in (state.review or {}).get("known_risks", []):
         gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}")
+    if name_limit and (stopped := (state.review or {}).get("stopped")):
+        gaps.append(f"review not completed: {stopped}")
+    for name, why in (failed or {}).items():
+        if not any(why in gap for gap in gaps):
+            gaps.append(f"review by {name} not done: {why}")
     return list(dict.fromkeys(gaps))
 
 
@@ -128,6 +139,33 @@ def _write_records(ctx: RunContext, state: HarnessState) -> None:
 def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     _check(h)
 
+    def close(
+        ctx: RunContext, journal: Journal, ws: Workspace, *, name_limit: bool = True
+    ) -> StepResult:
+        """Record the review, the run's records, the hand-off and the other outputs; return the
+        step's gaps and whether the review was complete. ``name_limit=False`` leaves the stage cap
+        out of the gaps when the runner names it."""
+        state = journal.state
+        if state.review is not None and ws.get(REVIEW) != state.review:
+            # a contract item may judge the review itself (its rounds, its open risks); a rerun
+            # after a stop between the review and this put does it here
+            ws.put(REVIEW, state.review, Actor.code)
+            state.status = refresh(ctx, h, ws, dict(state.status))
+            journal.save()
+        if state.review is not None:
+            ctx.write("review.json", state.review)
+        _write_records(ctx, state)
+        name, _ = h.handoff
+        ctx.write(name, _body(h.build_handoff(ws)))
+        for out_name, _, build in h.outputs:
+            built = build(ws)
+            if built is not None:
+                ctx.write(out_name, _body(built))
+        failed = ws.get(REVIEWERS_FAILED)
+        # a review a limit cut short, or a reviewer that gave no answer, is an incomplete review
+        complete = None if state.review is None else not (state.review.get("stopped") or failed)
+        return StepResult(gaps=_gaps(state, failed, name_limit), review_complete=complete)
+
     async def run_work(ctx: RunContext) -> StepResult:
         journal = Journal.open(ctx)
         ws = Workspace(ctx, journal)
@@ -135,10 +173,26 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         pipeline = ActionPipeline(
             ctx, ws, policy_for(ctx.request), h.engine_key, h.guards, lambda: None, journal
         )
-        journal.state.status = await work(ctx, h, ws, pipeline, journal)
+        result = StepResult()
+        try:
+            journal.state.status = await work(ctx, h, ws, pipeline, journal)
+            if ctx.budget.exhausted and ctx.budget.binding == "stage":
+                ctx.budget.ensure_open()  # work ended on the cap without an error: say so
+        except StageCapReached as exc:
+            # The stage cap is spent, so the runner starts no further step and no reviewer has a
+            # model call left: this step records an empty review and writes the hand-off on the
+            # best output. The runner names the cap in the gaps.
+            journal.state.review = {
+                "rounds": 0,
+                "findings": [],
+                "known_risks": [],
+                "stopped": str(exc),
+            }
+            journal.save()
+            result = close(ctx, journal, ws, name_limit=False)
         journal.save()
         ctx.write(SNAPSHOT, journal.state.model_dump(mode="json"))
-        return StepResult()
+        return result
 
     async def run_review(ctx: RunContext) -> StepResult:
         # The work step's final state seeds this step; this step's own saved state wins on a rerun.
@@ -166,24 +220,10 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 "rounds": outcome.rounds,
                 "findings": [f.model_dump(mode="json") for f in outcome.findings],
                 "known_risks": [f.model_dump(mode="json") for f in outcome.known_risks],
+                **({"stopped": outcome.stopped} if outcome.stopped else {}),
             }
             journal.save()
-        if state.review is not None and ws.get(REVIEW) != state.review:
-            # a contract item may judge the review itself (its rounds, its open risks); a rerun
-            # after a stop between the review and this put does it here
-            ws.put(REVIEW, state.review, Actor.code)
-            state.status = refresh(ctx, h, ws, dict(state.status))
-            journal.save()
-        if state.review is not None:
-            ctx.write("review.json", state.review)
-        _write_records(ctx, state)
-        name, _ = h.handoff
-        ctx.write(name, _body(h.build_handoff(ws)))
-        for out_name, _, build in h.outputs:
-            built = build(ws)
-            if built is not None:
-                ctx.write(out_name, _body(built))
-        return StepResult(gaps=_gaps(state))
+        return close(ctx, journal, ws)
 
     key = h.engine_key
     return EngineSpec(

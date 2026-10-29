@@ -179,6 +179,12 @@ def published(h) -> tuple[list[str], dict]:
     return meta.metadata["gaps"], json.loads(content)
 
 
+def review_complete(h) -> bool | None:
+    """The ``review_complete`` flag the Platform received with the primary artifact."""
+    meta, _ = next(a for a in h.platform.artifacts.values() if a[0].primary)
+    return meta.metadata["review_complete"]
+
+
 # -- scripted model replies -----------------------------------------------------------------------
 
 FINISH = ("finish", {"note": "done"})

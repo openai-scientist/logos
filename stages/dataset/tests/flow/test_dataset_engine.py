@@ -157,14 +157,32 @@ class ScriptedModel:
         self.tasks: Counter[str] = Counter()
         self.structured: Counter[str] = Counter()
         self.seen: list[str] = []
-        self.review: dict[str, Any] = {"findings": []}
+        self.review: dict[str, Any] | None = {"findings": []}  # None: an answer nobody can read
+        self.rounds: list[
+            dict[str, Any]
+        ] = []  # the answer of review round n, when a test sets them
         self.reviewed: list[str] = []
+        self.fixes: list[str] = []  # the tasks the review's repair agent was given
+        self.fix_steps: list[list[tuple[str, dict[str, Any]]]] = []  # its tool calls by turn
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
         self.seen.append(json.dumps(messages))
         if "an independent reviewer" in messages[0]["content"]:
             self.reviewed.append(messages[1]["content"])
-            return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
+            if self.rounds:
+                answer = self.rounds[min(len(self.reviewed), len(self.rounds)) - 1]
+            else:
+                answer = self.review
+            content = "not json" if answer is None else json.dumps(answer)
+            return Reply(content=content, usage=Usage(10, 5))
+        if messages[1]["content"].startswith("An independent review found"):
+            if not any(m["role"] == "assistant" for m in messages):
+                self.fixes.append(messages[1]["content"])
+            turn = sum(1 for m in messages if m["role"] == "assistant")
+            steps = (
+                self.fix_steps[turn] if turn < len(self.fix_steps) else [("finish", {"note": "x"})]
+            )
+            return self._reply(*steps)
         names = {t.get("function", t)["name"] for t in tools}
         if "submit" in names:
             return self._reply(("submit", self._answer(messages)))
@@ -363,6 +381,63 @@ async def test_the_data_auditor_reviews_the_snapshot_and_a_quoted_finding_is_con
     assert shown.startswith("OBJECT snapshot\n[dictionary.0.")
     assert "What RemoteWork holds" in shown
     assert shown.index("[dictionary.") < shown.index("[split.") < shown.index("[profile.")
+
+
+def finding(severity: str, anchor: str, evidence: str) -> dict[str, str]:
+    return {
+        "category": "provenance",
+        "severity": severity,
+        "anchor": anchor,
+        "evidence": evidence,
+        "failure_scenario": "the meaning has no source in the files",
+        "fix": "state where the meaning comes from",
+    }
+
+
+async def test_a_confirmed_blocking_finding_is_repaired_and_round_two_sees_only_the_changed_field(
+    tmp_path,
+):
+    h, model = await start(tmp_path)
+    meaning = "Where the respondent works: remote, hybrid or in person"
+    model.rounds = [
+        {"findings": [finding("blocking", "[dictionary]", "What RemoteWork holds")]},
+        {
+            "findings": [
+                finding("major", "[dictionary]", meaning),
+                finding("major", "[fitness_reasons.0]", "self-reported answers"),
+            ]
+        },
+    ]
+    model.fix_steps = [[("set_dictionary_row", {"column": "RemoteWork", "meaning": meaning})]]
+    async with h:
+        await run_to_end(h)
+    [task] = model.fixes
+    assert "dictionary" in task and "What RemoteWork holds" in task
+    first, second = model.reviewed
+    assert "What RemoteWork holds" in first and "What RemoteWork holds" not in second
+    assert meaning in second
+    [path] = list(h.runs_root.rglob("review.json"))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    assert review["rounds"] == 2 and review["known_risks"] == []
+    assert [(f["anchor"], f["severity"]) for f in review["findings"]] == [
+        ("snapshot.dictionary", "blocking"),
+        ("snapshot.dictionary", "major"),  # the finding on the unchanged fitness_reasons is dropped
+    ]
+    files = uploaded(h)
+    snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
+    assert any(entry["meaning"] == meaning for entry in snapshot.dictionary)
+    assert files["data_card.json"][0].metadata["gaps"] == []
+    assert set(last_states(h).values()) <= {"green", "not_applicable"}
+
+
+async def test_a_reviewer_with_no_answer_is_a_gap_of_the_published_hand_off(tmp_path):
+    h, model = await start(tmp_path)
+    model.review = None
+    async with h:
+        await run_to_end(h)
+    gaps = uploaded(h)["data_card.json"][0].metadata["gaps"]
+    assert [g for g in gaps if g.startswith("review by the Data Auditor not done: ")] != []
+    assert len(gaps) == 1
 
 
 async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tmp_path):

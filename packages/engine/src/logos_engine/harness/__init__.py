@@ -30,10 +30,18 @@ from .loop import (
     work,
 )
 from .permissions import effective_level, floor_note, policy_for
-from .review import HarnessFinding, Reviewer, ReviewOutcome, Verification, review_loop
+from .review import (
+    REVIEWERS_FAILED,
+    HarnessFinding,
+    Reviewer,
+    ReviewOutcome,
+    Verification,
+    review_loop,
+)
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
 
 __all__ = [
+    "REVIEWERS_FAILED",
     "ActionPipeline",
     "Actor",
     "CheckResult",

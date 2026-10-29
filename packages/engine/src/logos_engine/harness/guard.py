@@ -17,14 +17,15 @@ from ..agent import AgentLimits, Finish, json_object, run_agent, run_call
 from ..context import RunContext
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace
-from .review import HarnessFinding, Reviewer, Verification
+from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, Verification
 
 #: The longest value shown in full; a longer one is cut and says so.
 VALUE_CHARS = 800
 _CUT = " [cut]"
+#: The fewest words of a quote that can confirm a finding, unless it is a whole leaf.
+MIN_QUOTE_WORDS = 3
 _REVIEW_TOKENS = 60_000
 _SEVERITIES = "blocking (the output would mislead a later stage or a reader), major, minor"
-_FAILED = "reviewers_failed"
 
 Render = Callable[[Workspace], Any]
 
@@ -101,9 +102,18 @@ def _why(result: Any) -> str:
     return f"{type(error).__name__}: {str(error)[:200]}" if error else "no readable answer"
 
 
+def _record_failure(ws: Workspace, name: str, why: str) -> None:
+    failed = dict(ws.get(REVIEWERS_FAILED) or {})
+    failed[name] = why
+    ws.put(REVIEWERS_FAILED, failed, Actor.code)
+
+
 def verify_in(lines: dict[str, str], path: str, evidence: str) -> Verification:
-    """Confirmed when the path exists (exactly, or as the start of shown paths) and the evidence
-    is in the text there; plausible when only the path exists; rejected otherwise."""
+    """Confirmed when the path exists and the evidence is in the text at the path: a quote of at
+    least ``MIN_QUOTE_WORDS`` words is found inside it, a shorter quote must equal the whole text
+    of the leaf. A path that is not a shown leaf (a prefix) confirms only when the evidence is
+    found in exactly one leaf under it. Any other quote, or one found in several leaves, is
+    plausible; a path that is not shown is rejected."""
     if path in lines:
         texts = [lines[path]]
     else:
@@ -111,9 +121,13 @@ def verify_in(lines: dict[str, str], path: str, evidence: str) -> Verification:
     if not texts:
         return Verification.rejected
     quote = _normal(evidence).strip(". ")
-    if quote and any(quote in _normal(t) for t in texts):
-        return Verification.confirmed
-    return Verification.plausible
+    if not quote:
+        return Verification.plausible
+    if len(quote.split()) < MIN_QUOTE_WORDS:
+        found = sum(quote == _normal(t).strip(". ") for t in texts)
+    else:
+        found = sum(quote in _normal(t) for t in texts)
+    return Verification.confirmed if found == 1 else Verification.plausible
 
 
 def object_guard(
@@ -134,7 +148,11 @@ def object_guard(
         "The output is shown as lines '[path] value'; a long value is cut and ends with "
         f"'{_CUT.strip()}'. Report a finding only when you can quote the exact words it is about. "
         "Its anchor must be one of the paths shown, copied without the brackets, and its evidence "
-        "must be an exact quote of the text at that path (not the cut marker). Categories are "
+        "must be an exact quote of the text at that path (not the cut marker) of at least "
+        f"{MIN_QUOTE_WORDS} words, or the whole text of the line when that is shorter; any other "
+        "shorter quote is never confirmed. Anchor at the full path of "
+        "the one line that holds the quote: an anchor that is only the start of several paths "
+        "is confirmed only when the quote is in exactly one line under it. Categories are "
         "exactly: "
         + ", ".join(sorted(taxonomy))
         + f". Severity: {_SEVERITIES}. Do not report style preferences. An empty list is a good "
@@ -146,6 +164,7 @@ def object_guard(
         ws = current_workspace()
         obj = render(ws)
         if obj is None:
+            _record_failure(ws, name, "nothing to review")
             return []
         result = await run_call(
             ctx,
@@ -158,9 +177,7 @@ def object_guard(
         )
         if result.output is None:
             # a reviewer that gave no answer did not review: recorded, never a clean review
-            failed = dict(ws.get(_FAILED) or {})
-            failed[name] = _why(result)
-            ws.put(_FAILED, failed, Actor.code)
+            _record_failure(ws, name, _why(result))
             return []
         return [
             HarnessFinding(
@@ -196,6 +213,8 @@ def agent_fix(system_prompt: str, render: Render, *, turns: int) -> Fix:
 
     async def fix(ctx: RunContext, ws: Workspace, findings: list[HarnessFinding]) -> set[str]:
         before = flatten(render(ws))
+        # the same share of the stage budget a contract item may spend
+        cap = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
         task = (
             "An independent review found these problems in the output. Repair what your tools "
             "can repair, then call finish. Leave what they cannot repair as it is.\n\n"
@@ -213,7 +232,7 @@ def agent_fix(system_prompt: str, render: Render, *, turns: int) -> Fix:
             task=task,
             tools=current_tools(),
             finish=Finish(Revised, lambda *_: []),
-            limits=AgentLimits(max_turns=turns),
+            limits=AgentLimits(max_turns=turns, max_tokens=cap),
         )
         after = flatten(render(ws))
         return {
