@@ -71,7 +71,7 @@ def test_vision_key_is_revealed_only_on_the_wire(request_data):
     assert "sk-vision" not in repr(req)
     assert req.to_wire()["models"]["vision"]["api_key"] == "sk-vision"
     assert ModelRole.vision.value == "vision"
-    assert CONTRACT_VERSION == "6.14.0"
+    assert CONTRACT_VERSION == "6.16.0"
 
 
 def test_the_execution_action_types_have_their_groups():

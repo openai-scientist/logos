@@ -56,6 +56,9 @@ class EvidenceRecord(ContractModel):
     claim_key: str | None = None  # "exposure|outcome|direction", set by code
     # kappa * p^(kappa - 1) with kappa 0.5; a confirmatory record on rows not used before
     e_value: float | None = None
+    # Set by code with e_value: "confirmatory", "reserve" or "validation:<sha256 of the source>";
+    # records with the same rows and snapshot count once in the e-value product
+    evidence_rows: str | None = None
     sesoi: float | None = None
     verdict: Verdict
     reason: str

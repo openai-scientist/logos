@@ -212,8 +212,18 @@ async def test_the_grade_is_the_weakest_cited_grade_and_the_model_cannot_set_it(
 
 
 async def test_a_claim_carries_the_e_product_of_its_claim_key_across_rounds():
-    first = _row("e1/X1") | {"claim_key": "a|b|up", "e_value": 8.0}
-    second = _row("e2/X1") | {"claim_key": "a|b|up", "e_value": 3.0}
+    first = _row("e1/X1") | {
+        "claim_key": "a|b|up",
+        "e_value": 8.0,
+        "evidence_rows": "confirmatory",
+        "snapshot_sha256": "s1",
+    }
+    second = _row("e2/X1") | {
+        "claim_key": "a|b|up",
+        "e_value": 3.0,
+        "evidence_rows": "confirmatory",
+        "snapshot_sha256": "s2",
+    }
     req, blobs = _close(_doc("e1", [first]), _doc("e2", [second]))
     result, _ = await _run(req, [call("decide", **_report([_result("C1", "e2/X1")]))], blobs)
     claim = result.report.claims[0]

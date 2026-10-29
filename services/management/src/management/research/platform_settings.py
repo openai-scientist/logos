@@ -31,6 +31,8 @@ class PlatformSettings(BaseModel):
     oversight_llm_timeout_seconds: float = Field(180, gt=0)
     # Sent to OpenAlex as `mailto` by the PI literature search.
     oversight_contact_email: str | None = None
+    # The level of the PI's e-value ledger: a claim is promoted when its product reaches 1 / alpha.
+    oversight_evalue_alpha: float = Field(0.05, gt=0, lt=1)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:

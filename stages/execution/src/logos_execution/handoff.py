@@ -175,6 +175,16 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
     )
 
 
+def validation_digests(ws: Workspace) -> dict[str, str]:
+    """The sha256 of the validation source of each hypothesis that names one."""
+    digests = {s.get("id"): s.get("sha256") for s in snapshot_of(ws).sources}
+    return {
+        hid: digests[entry["source_id"]]
+        for hid, entry in (plan_of(ws).external_validation or {}).items()
+        if digests.get(entry["source_id"])
+    }
+
+
 def build_records(ws: Workspace) -> dict[str, Any]:
     """``records.json``: the wire records the Platform and the PI read."""
     plan, snapshot, lock = plan_of(ws), snapshot_of(ws), lock_of(ws)
@@ -188,6 +198,7 @@ def build_records(ws: Workspace) -> dict[str, Any]:
         lock,
         found,
         content_hash(snapshot),
+        validation_digests(ws),
     )
     rounded = built.model_copy(
         update={

@@ -71,7 +71,7 @@
     "version": 2
   },
   "consultation_id": "c1",
-  "contract_version": "6.14.0",
+  "contract_version": "6.16.0",
   "gate": null,
   "interaction_mode": "light",
   "kind": "stage_outcome",
@@ -115,6 +115,7 @@
   },
   "settings": {
     "contact_email": "lab@example.org",
+    "evalue_alpha": 0.05,
     "llm_timeout_seconds": 180.0
   },
   "situation": {

@@ -1,9 +1,12 @@
 import pytest
 from logos_contract.artifacts.evidence import EvidenceRecords, claim_key
+from logos_contract.handoff import ConfirmationTier, LaneCandidate
 
 from logos_execution.report.records import WIRE_VERDICT, e_value, evidence_records
 from tests.report import scenario
 from tests.report import support as s
+
+VALIDATION = {"H1": "v" * 64}
 
 
 def records_of(p):
@@ -16,6 +19,7 @@ def records_of(p):
         s.lock(),
         p["candidates"],
         scenario.SNAPSHOT_SHA,
+        VALIDATION,
     )
 
 
@@ -61,6 +65,63 @@ def test_e_value_only_where_the_rows_are_fresh():
     assert e_value(None) is None and e_value(0.0) is None
 
 
+def _replicated(p):
+    replication = {"computed": True, "estimate": 0.2, "n": 400, "p_one_sided": 0.02}
+    first = p["candidates"][0].details
+    p["candidates"].append(
+        LaneCandidate(
+            claim_key="remotework*country|jobsat|>0",
+            confirmation_tier=ConfirmationTier.replicated,
+            details={
+                **first,
+                "experiment_id": "C3",
+                "card": {**first["card"], "confirmation": {"replication": replication}},
+            },
+        )
+    )
+    p["grades"]["C3"] = p["grades"]["C1"]
+
+
+def test_evidence_rows_are_set_exactly_where_there_is_an_e_value():
+    p = scenario.parts()
+    _replicated(p)
+    by_id = {r.analysis_id: r for r in records_of(p).records}
+    assert {k: r.evidence_rows for k, r in by_id.items()} == {
+        "H1-main": "confirmatory",
+        "H2-main": "confirmatory",
+        "H3-main": "confirmatory",
+        "H1-fork-1": None,
+        "H1-validation": "validation:" + "v" * 64,
+        "C1": "reserve",
+        "C2": None,
+        "C3": "reserve",
+        "C3-validation": "validation:" + "v" * 64,
+    }
+    assert all((r.evidence_rows is None) == (r.e_value is None) for r in by_id.values())
+
+
+def test_a_replicated_candidate_gives_a_reserve_record_and_a_validation_record():
+    p = scenario.parts()
+    _replicated(p)
+    by_id = {r.analysis_id: r for r in records_of(p).records}
+    reserve, validation = by_id["C3"], by_id["C3-validation"]
+    assert reserve.e_value == pytest.approx(0.5 * 0.01**-0.5)
+    assert validation.e_value == pytest.approx(0.5 * 0.02**-0.5)
+    assert validation.record_id == "run-1/C3-validation"
+    assert validation.claim_key == reserve.claim_key
+    assert (validation.estimate, validation.n, validation.p) == (0.2, 400, 0.02)
+    assert (validation.grade, validation.role) == (reserve.grade, "exploratory")
+    assert not validation.confirmatory and validation.verdict == "supported"
+
+
+def test_a_validation_record_without_a_source_digest_is_refused():
+    p = scenario.parts()
+    with pytest.raises(ValueError, match="H1"):
+        evidence_records(
+            "run-1", p["plan"], p["verdicts"], p["results"], p["grades"], s.lock(), [], "5" * 64, {}
+        )
+
+
 def test_flags_grade_and_reasons_come_from_the_judge_and_grade_functions():
     by_id = {r.analysis_id: r for r in records_of(scenario.parts()).records}
     h1 = by_id["H1-main"]
@@ -86,6 +147,7 @@ def test_every_bundle_verdict_maps_to_a_wire_verdict(bundle_verdict):
         s.lock(),
         [],
         scenario.SNAPSHOT_SHA,
+        VALIDATION,
     )
     assert out.records[0].verdict == WIRE_VERDICT[bundle_verdict]
     assert set(WIRE_VERDICT.values()) <= {

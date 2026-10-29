@@ -72,6 +72,41 @@ def _diagnostics(result: Mapping[str, Any]) -> tuple[list[DiagnosticResult], lis
     return kept, dropped
 
 
+def _replication_record(
+    engine_run_id: str,
+    candidate: LaneCandidate,
+    grade: Mapping[str, Any],
+    common: Mapping[str, Any],
+    rows: str,
+) -> EvidenceRecord:
+    """The record of a replicated candidate's test on the validation source: its own p value, its
+    own rows, the claim key and grade of the candidate."""
+    details = candidate.details
+    test = ((details["card"].get("confirmation") or {}).get("replication")) or {}
+    if not test.get("computed"):
+        raise ValueError(f"no replication test for the record of {details['experiment_id']}")
+    experiment_id = f"{details['experiment_id']}-validation"
+    return EvidenceRecord(
+        record_id=f"{engine_run_id}/{experiment_id}",
+        analysis_id=experiment_id,
+        hypothesis_ids=[details["hypothesis_id"]],
+        role="exploratory",
+        claim_key=candidate.claim_key,
+        e_value=e_value(test["p_one_sided"]),
+        evidence_rows=rows if e_value(test["p_one_sided"]) is not None else None,
+        verdict="supported",
+        reason=_CANDIDATE_REASON[ConfirmationTier.replicated],
+        confirmatory=False,
+        grade=grade["grade"],
+        grade_reasons=list(grade["reasons"]),
+        metric="interaction_coefficient",
+        estimate=test["estimate"],
+        n=test["n"],
+        p=test["p_one_sided"],
+        **common,
+    )
+
+
 def evidence_records(
     engine_run_id: str,
     plan: AnalysisPlan,
@@ -81,6 +116,7 @@ def evidence_records(
     lock: Lock,
     candidates: Sequence[LaneCandidate],
     snapshot_sha256: str,
+    validation_sha256: Mapping[str, str],
 ) -> EvidenceRecords:
     """Records for every verdict of a main program, fork or replication, then every candidate.
 
@@ -88,7 +124,8 @@ def evidence_records(
     ``flags``. ``grades`` maps an experiment id (a candidate's ``details["experiment_id"]``) to
     its grade. The negative control is a flag, not a record. ``e_value`` is set only where the
     rows are fresh: main programs, replications, and candidates confirmed on the reserve rows or
-    on the validation source."""
+    on the validation source. ``evidence_rows`` is set with ``e_value`` and names the rows it
+    rests on; ``validation_sha256`` maps a hypothesis id to the sha256 of its validation source."""
     programs = _programs(plan)
     by_hypothesis = {h["id"]: h for h in plan.hypotheses}
     primary = plan.family_structure.get("primary")
@@ -101,6 +138,11 @@ def evidence_records(
         "computed_by": "registry",
     }
     records: list[EvidenceRecord] = []
+
+    def validation_rows(hid: str) -> str:
+        if hid not in validation_sha256:
+            raise ValueError(f"no validation source digest for the record of {hid}")
+        return f"validation:{validation_sha256[hid]}"
 
     def grade_of(experiment_id: str) -> Mapping[str, Any]:
         if experiment_id not in grades:
@@ -123,6 +165,7 @@ def evidence_records(
         if result.get("fallback") is not None:
             deviations.append(f"fallback used: {result['fallback']}")
         grade = grade_of(experiment_id)
+        evidence = e_value(verdict.get("p")) if kind in ("main", "validation") else None
         role = "exploratory" if kind == "fork" else "primary" if hid == primary else "secondary"
         records.append(
             EvidenceRecord(
@@ -132,7 +175,14 @@ def evidence_records(
                 role=role,
                 family=program.get("family"),
                 claim_key=claim_key(program["exposure"], program["outcome"], rule["direction"]),
-                e_value=e_value(verdict.get("p")) if kind in ("main", "validation") else None,
+                e_value=evidence,
+                evidence_rows=(
+                    None
+                    if evidence is None
+                    else "confirmatory"
+                    if kind == "main"
+                    else validation_rows(hid)
+                ),
                 sesoi=program.get("sesoi", rule.get("sesoi")),
                 p_adj=verdict.get("p_adjusted"),
                 verdict=WIRE_VERDICT[verdict["verdict"]],
@@ -156,6 +206,7 @@ def evidence_records(
         estimate = result.get("estimate")
         fresh = candidate.confirmation_tier in _FRESH_TIERS
         p = None if estimate is None else estimate["p_value"]
+        evidence = e_value(p) if fresh else None
         grade = grade_of(experiment_id)
         records.append(
             EvidenceRecord(
@@ -164,7 +215,8 @@ def evidence_records(
                 hypothesis_ids=[hid],
                 role="exploratory",
                 claim_key=candidate.claim_key,
-                e_value=e_value(p) if fresh else None,
+                e_value=evidence,
+                evidence_rows=None if evidence is None else "reserve",
                 p_adj=details.get("p_adjusted"),
                 verdict=(
                     "not_tested" if estimate is None else "supported" if fresh else "insufficient"
@@ -177,4 +229,8 @@ def evidence_records(
                 **common,
             )
         )
+        if candidate.confirmation_tier is ConfirmationTier.replicated:
+            records.append(
+                _replication_record(engine_run_id, candidate, grade, common, validation_rows(hid))
+            )
     return EvidenceRecords(engine_run_id=engine_run_id, records=records)

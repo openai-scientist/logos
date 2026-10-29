@@ -26,7 +26,7 @@ async def build_report(
     filled = []
     for claim in claims:
         e_product, promoted = claim_ledger(
-            [s.id for s in claim.sources if s.kind == "result"], every
+            [s.id for s in claim.sources if s.kind == "result"], every, ws.alpha
         )
         filled.append(
             _fill(claim, stored).model_copy(update={"e_product": e_product, "promoted": promoted})

@@ -1,4 +1,4 @@
-"""The e-value ledger: per claim key, the product of a run's confirmatory e-values."""
+"""The e-value ledger: per claim key, the product of the e-values of independent rows."""
 
 import math
 from typing import Any
@@ -7,17 +7,35 @@ from typing import Any
 ALPHA = 0.05
 
 
+def _independence_key(record: dict[str, Any]) -> str | None:
+    """What makes the rows of a record count once: a validation source is one set of rows in
+    every snapshot; the confirmatory and reserve rows belong to one snapshot."""
+    rows = record.get("evidence_rows")
+    if not isinstance(rows, str) or not rows:
+        return None
+    if rows.startswith("validation:"):
+        return rows
+    return f"{record.get('snapshot_sha256')}:{rows}"
+
+
 def e_products(
     records: list[dict[str, Any]], alpha: float = ALPHA
 ) -> dict[str, tuple[float, bool]]:
-    """Per claim key: (product of the e-values of its confirmatory records, promoted). Records
-    without a claim key or an e-value are skipped, so older records change nothing."""
-    products: dict[str, float] = {}
+    """Per claim key: (product of the e-values of its records, promoted).
+
+    A record enters when it has a numeric e-value, a claim key and ``evidence_rows``. Per claim
+    key and independence key (see ``_independence_key``) only the first record in the order given
+    counts, so evidence from the same rows is never multiplied twice and no record is picked for
+    its size; the kept e-values multiply across independence keys. Give the records oldest
+    first. Records without ``evidence_rows`` (those of older runs) are skipped, so they change
+    nothing."""
+    kept: dict[str, dict[str, float]] = {}
     for r in records:
-        key, e = r.get("claim_key"), r.get("e_value")
-        if not key or not r.get("confirmatory") or not isinstance(e, int | float):
+        key, e, rows = r.get("claim_key"), r.get("e_value"), _independence_key(r)
+        if not key or rows is None or not isinstance(e, int | float):
             continue
-        products[str(key)] = products.get(str(key), 1.0) * float(e)
+        kept.setdefault(str(key), {}).setdefault(rows, float(e))
+    products = {k: math.prod(by_rows.values()) for k, by_rows in kept.items()}
     return {k: (p, p >= 1 / alpha) for k, p in products.items()}
 
 

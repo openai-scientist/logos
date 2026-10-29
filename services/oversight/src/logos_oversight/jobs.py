@@ -70,6 +70,7 @@ class Jobs:
             self.settings.service_key,
             transport=self.transport,
             current_stage_run=req.situation.stage_run_id,
+            alpha=req.settings.evalue_alpha,
         )
         session = Session(
             req=req,

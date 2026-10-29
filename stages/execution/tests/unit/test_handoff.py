@@ -85,11 +85,15 @@ def test_the_records_validate_and_cover_mains_forks_validation_and_candidates(do
         "H2-fork-1",
         "H1-validation",
         "C1",
+        "C1-validation",
     ]
     assert {r.round for r in records.records} == {1}
     by_id = {r.analysis_id: r for r in records.records}
     assert by_id["H1-main"].confirmatory and not by_id["C1"].confirmatory
     assert by_id["C1"].e_value is not None and by_id["H1-fork-1"].e_value is None
+    assert by_id["C1"].evidence_rows == "reserve"
+    assert by_id["C1-validation"].evidence_rows == by_id["H1-validation"].evidence_rows
+    assert by_id["C1-validation"].evidence_rows.startswith("validation:")
 
 
 def test_the_results_text_is_rendered_from_the_bundle(done):

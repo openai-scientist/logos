@@ -9,7 +9,7 @@ import httpx
 from logos_contract import ConsultArtifact
 from logos_contract.paths import SERVICE_KEY_HEADER
 
-from logos_oversight.ledger import ledger_lines
+from logos_oversight.ledger import ALPHA, ledger_lines
 
 PAGE = 8_000
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*$", re.MULTILINE)
@@ -40,11 +40,14 @@ class Workspace:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         current_stage_run: str | None = None,
+        alpha: float = ALPHA,
     ):
         self.refs = {r.artifact_id: r for r in refs}
         #: The stage run the consultation is about; artifacts of other runs are history.
         self.current_stage_run = current_stage_run
         self.service_key = service_key
+        #: The level the e-value ledger is held against.
+        self.alpha = alpha
         self.transport = transport
         self._cache: dict[str, str] = {}
         self.read_ids: set[str] = set()
@@ -116,7 +119,7 @@ class Workspace:
                 for r in d.get("records") or []
                 if isinstance(r, dict)
             ]
-            return _records(doc, ledger_lines(every))
+            return _records(doc, ledger_lines(every, self.alpha))
         if isinstance(doc, dict) and section:
             if section not in doc:
                 return f"No key {section!r}. Keys: {', '.join(doc)}"

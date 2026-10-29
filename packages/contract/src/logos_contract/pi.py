@@ -151,6 +151,8 @@ class OversightSettings(ContractModel):
     llm_timeout_seconds: float = Field(180.0, gt=0)
     #: Sent to OpenAlex as ``mailto`` so lookups use its polite pool.
     contact_email: str | None = None
+    #: The level of the e-value ledger: a claim is promoted when its product reaches 1 / alpha.
+    evalue_alpha: float = Field(0.05, gt=0, lt=1)
 
 
 class ConsultationRequest(ContractModel):

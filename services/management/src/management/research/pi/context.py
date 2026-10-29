@@ -294,6 +294,7 @@ async def build_request(
         settings=OversightSettings(
             llm_timeout_seconds=platform.oversight_llm_timeout_seconds,
             contact_email=platform.oversight_contact_email,
+            evalue_alpha=platform.oversight_evalue_alpha,
         ),
         callback_url=result_url(app_state, consultation_id),
     )

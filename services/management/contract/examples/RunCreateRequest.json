@@ -1,6 +1,6 @@
 {
   "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
-  "contract_version": "6.14.0",
+  "contract_version": "6.16.0",
   "inputs": {
     "artifacts": [],
     "decisions": null,
