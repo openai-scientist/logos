@@ -1812,6 +1812,7 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pyreadstat" },
+    { name = "scipy" },
 ]
 
 [package.dev-dependencies]
@@ -1830,6 +1831,7 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=17" },
     { name = "pydantic", specifier = ">=2.6" },
     { name = "pyreadstat", specifier = ">=1.2.8" },
+    { name = "scipy", specifier = "==1.18.1" },
 ]
 
 [package.metadata.requires-dev]
