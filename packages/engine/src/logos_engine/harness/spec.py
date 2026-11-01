@@ -19,7 +19,15 @@ from .contract import Actor, ContractItem, ItemState, Workspace
 from .journal import SNAPSHOT, HarnessState, Journal
 from .loop import BUILTIN_TOOLS, HarnessTool, bound_tools, bound_workspace, refresh, work
 from .permissions import policy_for
-from .review import REVIEWERS_FAILED, HarnessFinding, Reviewer, review_loop
+from .review import (
+    REVIEWERS_FAILED,
+    HarnessFinding,
+    Reviewer,
+    outcome_of,
+    review_before,
+    review_loop,
+    reviewed_record,
+)
 
 WORK = "work"
 REVIEW = "review"
@@ -68,6 +76,10 @@ class HarnessSpec:
     #: The words of each question about an action (action name to checkpoint). An action without
     #: one is shown as its name and arguments.
     checkpoints: Mapping[str, Checkpoint] = field(default_factory=dict)
+    #: Pinned action name to the workspace object it commits. Before the pipeline asks about such
+    #: an action, the reviewers judge the current version of that object once, with no fix, and the
+    #: confirmed findings join the question. Needs ``reviewers``.
+    reviewed_actions: Mapping[str, str] = field(default_factory=dict)
 
 
 def _check(h: HarnessSpec) -> None:
@@ -97,6 +109,11 @@ def _check(h: HarnessSpec) -> None:
         raise SpecError(f"output file names must be distinct: {', '.join(repeated)}")
     if h.reviewers and (not h.review_object or h.fix is None):
         raise SpecError("reviewers need review_object and fix")
+    if h.reviewed_actions and not h.reviewers:
+        raise SpecError("reviewed_actions need reviewers")
+    for name in h.reviewed_actions:
+        if name not in h.actions and name not in CATALOGUE:
+            raise SpecError(f"reviewed action {name!r} is not declared")
 
 
 def _gaps(
@@ -176,6 +193,18 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         complete = None if state.review is None else not (state.review.get("stopped") or failed)
         return StepResult(gaps=_gaps(state, failed, name_limit), review_complete=complete)
 
+    async def before_ask(
+        ctx: RunContext, ws: Workspace, pipeline: ActionPipeline, action: ActionType
+    ) -> str:
+        """The review of the object a pinned action commits, in words for its question."""
+        obj_name = h.reviewed_actions.get(action.name)
+        if obj_name is None:
+            return ""
+        with bound_workspace(ws), bound_tools(h, pipeline):
+            return await review_before(
+                ctx, obj_name, ws, h.reviewers, ctx.settings.review_max_rounds
+            )
+
     async def run_work(ctx: RunContext) -> StepResult:
         journal = Journal.open(ctx)
         ws = Workspace(ctx, journal)
@@ -189,6 +218,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             lambda: None,
             journal,
             h.checkpoints,
+            lambda action: before_ask(ctx, ws, pipeline, action),
         )
         result = StepResult()
         try:
@@ -217,6 +247,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         journal = Journal.open(ctx, seed)
         state = journal.state
         ws = Workspace(ctx, journal)
+        if h.reviewers and state.review is None and h.review_object:
+            if done := reviewed_record(ws, h.review_object):
+                # this version was reviewed before a pinned action: it is not reviewed twice
+                state.review = outcome_of(done)
+                journal.save()
         if h.reviewers and state.review is None:
             assert h.fix is not None  # checked by _check
             fix = h.fix

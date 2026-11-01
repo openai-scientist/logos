@@ -9,7 +9,7 @@ from typing import Any
 from logos_contract.base import Severity
 from pydantic import BaseModel
 
-from ..budget import StageCapReached
+from ..budget import BudgetExhausted, StageCapReached
 from ..context import RunContext
 from .contract import Actor, Workspace
 
@@ -206,3 +206,155 @@ async def _rounds(
         _keep_risks(outcome, [f for f in blocking if not _touches(f.anchor, changed)])
         if not changed:  # the object is as it was: another round could keep no finding
             break
+
+
+#: The workspace key that maps each object to the record of its review before a pinned action.
+PRE_REVIEWS = "pre_reviews"
+
+
+def _same_version(ws: Workspace, obj_name: str, record: dict[str, Any]) -> bool:
+    """True when the object now equals the version the record reviewed."""
+    versions = ws.versions(obj_name)
+    index = record["version"] - 1
+    return 0 <= index < len(versions) and versions[index] == ws.get(obj_name)
+
+
+def reviewed_record(ws: Workspace, obj_name: str) -> dict[str, Any] | None:
+    """The record of the review of the object's current version, or ``None`` when that version
+    was not reviewed before a pinned action."""
+    record = (ws.get(PRE_REVIEWS) or {}).get(obj_name)
+    return record if record and _same_version(ws, obj_name, record) else None
+
+
+def outcome_of(record: dict[str, Any]) -> dict[str, Any]:
+    """The review summary of the step (rounds, findings, known risks, stop) from a record."""
+    return {
+        "rounds": record["rounds"],
+        "findings": record["findings"],
+        "known_risks": record["known_risks"],
+        **({"stopped": record["stopped"]} if record.get("stopped") else {}),
+    }
+
+
+def _changed_fields(old: Any, new: Any) -> set[str] | None:
+    """The top-level fields that differ between two versions, or ``None`` when they are not both
+    objects and so the whole object counts as changed."""
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return None
+    return {k for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
+
+
+def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
+    """What the researcher reads before the decision: the confirmed findings of this version, or
+    why the version was not reviewed. Plain sentences, no code names."""
+    lines = []
+    if record.get("skipped"):
+        lines.append(
+            "This version changed after the last review and was not re-reviewed, because the "
+            "review rounds are used."
+        )
+    elif record["found"]:
+        lines.append("An independent review found these problems in what you are about to fix:")
+        lines += [
+            f"- {f['failure_scenario']} A change that would help: {f['fix']}"
+            for f in record["found"]
+        ]
+        lines.append("They stay known risks unless your answer addresses them.")
+    elif not record.get("stopped") and not failed:
+        lines.append("An independent review found no confirmed problem.")
+    if record.get("stopped") and not record.get("skipped"):
+        lines.append(f"The independent review did not finish: {record['stopped']}.")
+    lines += [f"The review by {name} gave no answer: {why}." for name, why in failed.items()]
+    return "\n".join(lines)
+
+
+async def review_before(
+    ctx: RunContext,
+    obj_name: str,
+    ws: Workspace,
+    reviewers: Sequence[Reviewer],
+    max_rounds: int,
+) -> str:
+    """Review the current version of ``obj_name`` once, before the researcher is asked to commit
+    it, and return the findings in words. A version already reviewed is not reviewed again. A new
+    version gets a scoped round (only findings on fields that changed, or with a new computed
+    fact) while fewer than ``max_rounds`` rounds are used; after that it is not re-reviewed. There
+    is no fix: a confirmed blocking finding stays a known risk. A stage cap or a reviewer that gives
+    no answer is recorded and never raised; the run budget passes through. The model's text is
+    shown as words and never becomes a number."""
+    obj = ws.get(obj_name)
+    if obj is None:
+        return ""
+    store = dict(ws.get(PRE_REVIEWS) or {})
+    previous = store.get(obj_name)
+    if previous is not None and _same_version(ws, obj_name, previous):
+        return review_words(previous, dict(ws.get(REVIEWERS_FAILED) or {}))
+    version = len(ws.history(obj_name))
+    old = ws.versions(obj_name)[previous["version"] - 1] if previous else None
+    changed = _changed_fields(old, obj) if previous else None
+    carried = (
+        [HarnessFinding.model_validate(r) for r in previous["known_risks"]] if previous else []
+    )
+    if previous is not None and previous["rounds"] >= max_rounds:
+        record = {
+            **{k: previous[k] for k in ("rounds", "findings", "known_risks")},
+            "version": version,
+            "found": [],
+            "skipped": True,
+            "stopped": "the changed version was not reviewed again",
+        }
+        store[obj_name] = record
+        ws.put(PRE_REVIEWS, store, Actor.code)
+        return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))
+
+    round_no = previous["rounds"] + 1 if previous else 1
+    outcome = ReviewOutcome(known_risks=carried, rounds=round_no)
+    seen_facts = {
+        f["computed_fact"]
+        for f in (previous["findings"] if previous else [])
+        if f.get("computed_fact")
+    }
+    # a scoped round needs to know which fields changed; whole objects count as all changed
+    keep = _keeper(1 if changed is None else round_no, changed or set(), seen_facts)
+    if ws.get(REVIEWERS_FAILED):
+        ws.put(REVIEWERS_FAILED, {}, Actor.code)
+    failed: dict[str, str] = {}
+    pending: list[HarnessFinding] = []
+    for reviewer in reviewers:
+        try:
+            await _round(ctx, obj, [reviewer], outcome, pending, keep)
+        except StageCapReached as exc:
+            outcome.stopped = str(exc)
+            break
+        except BudgetExhausted:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failed reviewer is a gap, never a stop
+            failed[reviewer.name] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    if failed:
+        ws.put(REVIEWERS_FAILED, {**(ws.get(REVIEWERS_FAILED) or {}), **failed}, Actor.code)
+    new = outcome.findings
+    confirmed = [f for f in new if f.verification is Verification.confirmed]
+    if changed is not None:
+        outcome.known_risks = [f for f in carried if not _touches(f.anchor, changed)]
+    _keep_risks(outcome, [f for f in confirmed if _is_blocking(f)])
+    record = {
+        "version": version,
+        "rounds": round_no,
+        "found": [f.model_dump(mode="json") for f in confirmed],
+        "findings": [
+            *(previous["findings"] if previous else []),
+            *(f.model_dump(mode="json") for f in new),
+        ],
+        "known_risks": [f.model_dump(mode="json") for f in outcome.known_risks],
+        **({"stopped": outcome.stopped} if outcome.stopped else {}),
+    }
+    store[obj_name] = record
+    ws.put(PRE_REVIEWS, store, Actor.code)
+    if not outcome.stopped:
+        blocking = sum(1 for f in confirmed if _is_blocking(f))
+        ctx.emit(
+            f"{ctx.engine_key}.review",
+            {"object": obj_name, "round": round_no, "findings": len(new), "blocking": blocking},
+            summary=f"Review round {round_no} of {obj_name}: {blocking} blocking",
+        )
+    return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))
