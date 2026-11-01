@@ -14,6 +14,8 @@ from logos_tables.ops import cleaned, stored
 from logos_tables.reading import read_dataset
 from logos_tables.split import CONFIRMATION, EXPLORATION, PART_NAMES, RESERVE, split_labels
 
+from logos_execution.data.subgroups import declare_unit_column
+
 #: The keys of a data check that the cleaning steps read.
 _CHECK_KEYS = ("id", "kind", "columns", "params", "source_mark")
 _PART_CODES = {"exploration": EXPLORATION, "confirmation": CONFIRMATION, "reserve": RESERVE}
@@ -52,10 +54,25 @@ def load_validation(path: Path, filename: str) -> pd.DataFrame:
     return as_missing(stored(read_dataset(path, filename).frame))
 
 
+def split_unit(snapshot: DatasetSnapshot) -> str | None:
+    """The column whose units the snapshot's split kept whole; None for a split by row, which is
+    what a snapshot without the key has."""
+    if snapshot.split.get("method") != "by_unit":
+        return None
+    return snapshot.split.get("unit_column") or None
+
+
 def part_labels(frame: pd.DataFrame, snapshot: DatasetSnapshot) -> np.ndarray:
-    """The part (exploration, confirmation or reserve) of every row of the primary table."""
+    """The part (exploration, confirmation or reserve) of every row of the primary table. A split
+    by unit draws once per unit of its column; ``frame`` must hold that column."""
     sha256 = str(primary_source(snapshot)["sha256"])
-    return split_labels(len(frame), sha256, snapshot.split["fractions"])
+    unit = split_unit(snapshot)
+    if unit is None:
+        return split_labels(len(frame), sha256, snapshot.split["fractions"])
+    if unit not in frame.columns:
+        raise ValueError(f"the split is by unit {unit}, a column the primary table lacks")
+    declare_unit_column(frame, unit)
+    return split_labels(len(frame), sha256, snapshot.split["fractions"], frame[unit])
 
 
 def part_rows(labels: np.ndarray, part: str) -> np.ndarray:

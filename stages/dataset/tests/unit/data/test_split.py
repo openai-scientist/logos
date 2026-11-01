@@ -66,3 +66,18 @@ def test_question_first_has_no_exploration_rows():
     d = decide_split(5_000, 5_000, False, **ARGS)
     labels = split_labels(5_000, SHA, d.fractions)
     assert not (labels == EXPLORATION).any() and (labels == RESERVE).any()
+
+
+def test_a_unit_makes_the_split_by_unit_and_the_reason_names_it():
+    d = decide_split(10_000, 10_000, True, **ARGS, unit="school")
+    assert (d.method, d.unit_column) == ("by_unit", "school")
+    assert "once per unit of school" in d.reason and "not exactly" in d.reason
+    plain = decide_split(10_000, 10_000, True, **ARGS)
+    assert (plain.method, plain.unit_column) == ("random_rows", None)
+    assert "unit" not in plain.reason
+    assert (d.kind, d.sizes, d.required_n) == (plain.kind, plain.sizes, plain.required_n)
+
+
+def test_no_split_has_no_unit_to_keep_whole():
+    d = decide_split(50, 50, True, **ARGS, unit="school")
+    assert d.kind == SplitKind.none and d.unit_column is None and d.method == "random_rows"

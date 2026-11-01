@@ -24,6 +24,18 @@ _KEPT_FRAMES = 8
 _unit_columns: dict[int, tuple[pd.DataFrame, str | None]] = {}
 
 
+def _remember(frame: pd.DataFrame, name: str | None) -> None:
+    while len(_unit_columns) >= _KEPT_FRAMES:
+        _unit_columns.pop(next(iter(_unit_columns)))
+    _unit_columns[id(frame)] = (frame, name)
+
+
+def declare_unit_column(frame: pd.DataFrame, name: str) -> None:
+    """Record that ``name`` is the unit column of ``frame``, as the split of the snapshot says, so
+    that the scan and the unit-level permutation use the column the split kept whole."""
+    _remember(frame, name)
+
+
 def unit_column(frame: pd.DataFrame) -> str | None:
     """The column that names the units of a table whose rows repeat them, or None.
 
@@ -49,9 +61,7 @@ def unit_column(frame: pd.DataFrame) -> str | None:
     ]
     found = repeated_units(variables)
     name = str(min(found, key=lambda u: int(u["n_units"]))["column"]) if found else None
-    while len(_unit_columns) >= _KEPT_FRAMES:
-        _unit_columns.pop(next(iter(_unit_columns)))
-    _unit_columns[id(frame)] = (frame, name)
+    _remember(frame, name)
     return name
 
 

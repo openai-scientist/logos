@@ -8,6 +8,8 @@ from logos_contract.jobs import TableAsk, TableCall, TableRecipe
 from logos_tables.masks import as_missing
 from logos_tables.ops import OPS, answer, answer_calls, stored
 from logos_tables.recipe import frame_hash
+from logos_tables.relations import UNKNOWN_COLUMN
+from logos_tables.split import RESERVE, mask_digest, split_labels
 
 RANGE = {
     "id": "pay_range",
@@ -287,3 +289,27 @@ def test_a_code_in_a_column_where_half_the_rows_share_a_value_is_still_a_suspect
     x = pd.Series([15.0] * 1000 + [18.0] * 600 + [12.0] * 300 + [21.0] * 70 + [999.0] * 30)
     found = _oddities(pd.DataFrame({"credits": x}))["suspect_codes"]
     assert [(f["column"], f["value"]) for f in found] == [("credits", 999.0)]
+
+
+def test_complete_counts_the_parts_of_a_split_by_unit_and_a_missing_unit_column_is_an_error(raw):
+    fractions = {"confirmation": 0.6, "reserve": 0.4}
+    split = {"seed_sha256": "ab" * 32, "fractions": fractions, "unit_column": "years"}
+    call = TableCall(op="complete", args={"groups": [["pay"]], "split": split})
+    (found,) = answer(raw, TableAsk(filename="t.csv", calls=[call]))
+    assert found["rows"] == 40 and found["complete"] == [40]
+    assert set(found["parts"]) == {"confirmation", "reserve"} and sum(found["parts"].values()) == 40
+    expected = split_labels(40, "ab" * 32, fractions, raw["years"])
+    assert found["mask_digest"] == mask_digest(expected)
+    assert found["parts"]["reserve"] == int((expected == RESERVE).sum())
+    # Positive control: without the unit the digest is the row draw's, which differs.
+    assert found["mask_digest"] != mask_digest(split_labels(40, "ab" * 32, fractions))
+    absent = TableCall(
+        op="complete", args={"groups": [["pay"]], "split": {**split, "unit_column": "school"}}
+    )
+    (failed,) = answer(raw, TableAsk(filename="t.csv", calls=[absent]))
+    assert failed == {"error": UNKNOWN_COLUMN}
+    (plain,) = answer(
+        raw,
+        TableAsk(filename="t.csv", calls=[TableCall(op="complete", args={"groups": [["pay"]]})]),
+    )
+    assert set(plain) == {"rows", "complete"}

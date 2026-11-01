@@ -664,3 +664,82 @@ def test_the_script_imports_nothing_from_logos():
         "scipy",
         "statsmodels",
     }
+
+
+def _units_by_hand(table: pd.DataFrame, column: str) -> np.ndarray:
+    """The unit of each row: the distinct non-empty cells numbered in sorted order, an empty cell a
+    unit of its own after them."""
+    cells = table[column].astype(str).str.strip()
+    names = sorted(set(cells[cells != ""]))
+    ids = cells.map({name: i for i, name in enumerate(names)})
+    empty = np.flatnonzero((cells == "").to_numpy())
+    ids.iloc[empty] = len(names) + np.arange(len(empty))
+    return ids.to_numpy(dtype=int)
+
+
+def test_a_split_by_unit_is_recomputed_from_the_unit_column(tmp_path, world):
+    table = make_table()
+    sha = hashlib.sha256(world["raw"]).hexdigest()
+    ids = _units_by_hand(table, "Size")
+    draws = np.random.default_rng(int(sha[:8], 16)).random(ids.max() + 1)
+    again = np.random.default_rng([int(sha[:8], 16), 1]).random(ids.max() + 1)
+    per_unit = np.where(again < 0.2, 2, 1).astype(np.int8)
+    labels = per_unit[ids]
+    assert (table["Size"] == "").any() and draws.size < N_ROWS  # empty cells and repeated units
+    changed = copy.deepcopy(world)
+    changed["snapshot"]["split"] |= {"method": "by_unit", "unit_column": "Size"}
+    changed["snapshot"]["split"]["parts"] = {
+        "confirmation": int((labels == 1).sum()),
+        "reserve": int((labels == 2).sum()),
+        "exploration": 0,
+    }
+    changed["lock"]["split_digest"] = hashlib.sha256(labels.tobytes()).hexdigest()
+    _, report = execute(tmp_path, changed)
+    checks = {c["name"]: c["status"] for c in report["checks"]}
+    assert checks["split_digest"] == "match" and checks["rows_in_reserve"] == "match"
+    assert checks["rows_in_confirmation"] == "match"
+    # positive control: the lock of the split by row no longer matches
+    (tmp_path / "stale").mkdir()
+    stale = copy.deepcopy(changed)
+    stale["lock"]["split_digest"] = world["lock"]["split_digest"]
+    assert any(
+        c["name"] == "split_digest" and c["status"] == "mismatch"
+        for c in execute(tmp_path / "stale", stale)[1]["checks"]
+    )
+
+
+def test_the_script_and_the_pipeline_draw_a_split_by_unit_alike():
+    from logos_tables.split import split_labels
+
+    cells = ["b", "a", " b ", "7.0", "7", "", None, float("nan"), "c", "a"] * 40
+    units = pd.Series(cells, dtype=object)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    sha = "cd" * 32
+    mine = recompute.part_labels(len(units), sha, fractions, units)
+    theirs = split_labels(len(units), sha, fractions, units)
+    assert np.array_equal(mine, theirs)
+    assert not np.array_equal(mine, recompute.part_labels(len(units), sha, fractions))
+
+
+def test_a_release_with_a_unit_column_reads_the_units_whole():
+    sha = "ab" * 32
+    fractions = {"confirmation": 0.8, "reserve": 0.2}
+    units = pd.Series(np.repeat([f"u{i}" for i in range(500)], 4), name="Unit")
+    labels = recompute.part_labels(2000, sha, fractions, units)
+    frame = pd.DataFrame({"Col": np.where(labels == recompute.RESERVE, "A", "B"), "Unit": units})
+    args = {
+        "columns": [{"name": "Col", "kind": "categorical", "levels": [], "missing": []}],
+        "max_levels": 30,
+        "min_cell": MIN_CELL,
+        "population": [],
+        "related": [],
+    }
+    rows = {"seed_sha256": sha, "fractions": fractions, "parts": ["reserve"], "unit_column": "Unit"}
+    read = recompute.Release(frame, {**args, "rows": rows})
+    assert read.shown["Col"] == ["A"]
+    by_row = recompute.Release(
+        frame, {**args, "rows": {k: v for k, v in rows.items() if k != "unit_column"}}
+    )
+    assert by_row.shown["Col"] != ["A"]  # positive control: the row draw reads other rows
+    with pytest.raises(recompute.Unproven, match="lacks"):
+        recompute.Release(frame.drop(columns="Unit"), {**args, "rows": rows})

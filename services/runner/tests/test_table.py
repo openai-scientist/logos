@@ -385,3 +385,21 @@ def test_a_table_job_with_a_planted_error_passes_the_firewall(tmp_path):
     assert found["suspect_codes"][0]["column"] == "credits"
     assert ["x", "copy"] in found["near_copies"]["pairs"]
     assert check(result, request, names) == result
+
+
+def test_the_parts_of_a_split_by_unit_pass_the_firewall(dataset):
+    path, sha256, _ = dataset
+    split = {
+        "seed_sha256": sha256,
+        "fractions": {"confirmation": 0.8, "reserve": 0.2},
+        "unit_column": "age",
+    }
+    ask = TableAsk(
+        filename=FILENAME,
+        calls=[TableCall(op="complete", args={"groups": [["age"]], "split": split})],
+    )
+    request = make_request(sha256, ask)
+    result, names = table(request, path)
+    (found,) = result.table
+    assert set(found) == {"rows", "complete", "parts", "mask_digest"}
+    assert check(result, request, names) == result

@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 from logos_contract.artifacts import AccessRecord, DataCard, Disclosure, Split, Variable
 from logos_contract.handoff import Fitness
-from logos_tables.profiling import is_merged
-from logos_tables.split import make_split
+from logos_tables.profiling import is_merged, repeated_units
+from logos_tables.split import coarsest_unit, make_split
 
 if TYPE_CHECKING:
     from logos_tables.reading import Loaded
@@ -35,12 +35,15 @@ def build_card(
 ) -> DataCard:
     """Validate the card with the contract model; raises ``ValidationError`` when it is wrong.
 
-    ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows.
+    ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows, by the
+    unit column when a column of the table repeats a unit.
     ``disclosure`` is the level a local runner applied; a Platform file has none."""
     dataset = params.get("dataset") or {}
     source = loaded.source
     if dataset.get("dataset_version_id"):
         source = source.model_copy(update={"dataset_version_id": dataset["dataset_version_id"]})
+    unit = coarsest_unit(repeated_units(variables))
+    units = loaded.frame[unit] if unit is not None and unit in loaded.frame.columns else None
     return DataCard(
         title=dataset.get("name") or PurePosixPath(source.filename).stem,
         description=dataset.get("description") or None,
@@ -50,7 +53,7 @@ def build_card(
         source=source,
         variables=variables,
         access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
-        split=split or make_split(source.sha256, n_rows, settings),
+        split=split or make_split(source.sha256, n_rows, settings, units),
         caveats=[SCALE_EXTREMES_CAVEAT],
         gaps=gaps,
         disclosure=disclosure,
@@ -149,9 +152,10 @@ def render_markdown(
         f"Codebook: {source.codebook or 'none'}",
     ]
     if card.split:
+        by_unit = f"; by unit of {card.split.unit_column}" if card.split.unit_column else ""
         facts.append(
             f"Split: seed {card.split.seed}; {card.split.n_exploration} exploration rows, "
-            f"{card.split.n_confirmation} confirmation rows"
+            f"{card.split.n_confirmation} confirmation rows{by_unit}"
         )
     lines = [f"# {_cell(card.title)}", ""]
     if card.description:

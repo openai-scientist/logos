@@ -7,8 +7,10 @@ import copy
 
 import pandas as pd
 import pytest
+from logos_tables.split import mask_digest, split_labels
 
-from logos_dataset import derived, handoff, items
+from logos_dataset import derived, handoff, items, tables
+from logos_dataset.derived import decision_of
 from logos_dataset.workspace import PRIMARY, put, put_anomalies
 from tests.support import call, mapped, meanings, prepared, with_row
 
@@ -281,6 +283,43 @@ def test_the_split_follows_the_recipe(state):
         cites="text:Education",
     )
     assert ws.get("split")["inputs"]["recipe"] != before and items.check_split(ws).ok
+
+
+def test_a_table_with_a_repeated_unit_is_split_by_unit_and_no_unit_crosses_parts(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    by_row = ws.get("split")
+    assert (by_row["method"], by_row["unit_column"]) == ("random_rows", None)
+    put(ws, "repeated_units", [{"column": "YearsCode", "n_units": 25, "n_rows": 600}])
+    assert "out of date" in red(items.check_split, ws)
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split")
+    assert (split["method"], split["unit_column"]) == ("by_unit", "YearsCode")
+    assert "once per unit of YearsCode" in split["reason"]
+    assert items.check_split(ws).ok and split["mask_digest"] != by_row["mask_digest"]
+    assert sum(split["parts"].values()) == split["n_rows"] == 600
+    table = tables.read_table(ctx, PRIMARY)
+    sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
+    labels = split_labels(len(table), sha, split["fractions"], table["YearsCode"])
+    assert mask_digest(labels) == split["mask_digest"]
+    assert pd.Series(labels).groupby(table["YearsCode"].to_numpy()).nunique().max() == 1
+    assert decision_of(split).unit_column == "YearsCode"
+
+
+def test_the_coarsest_repeated_column_is_the_unit_and_the_choice_is_in_the_reason(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(
+        ws,
+        "repeated_units",
+        [
+            {"column": "YearsCode", "n_units": 25, "n_rows": 600},
+            {"column": "Education", "n_units": 4, "n_rows": 600},
+        ],
+    )
+    derived.refresh_split(ctx, ws)
+    assert ws.get("split")["unit_column"] == "Education"
+    assert "once per unit of Education" in ws.get("split")["reason"]
 
 
 # -- data checks, fitness, disclosure, harmonisation --------------------------------------------

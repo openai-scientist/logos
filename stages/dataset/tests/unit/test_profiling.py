@@ -479,3 +479,31 @@ def test_flagged_columns_become_anomalies_with_a_plain_reason(settings):
         ("measure_assumed:region", "measure_assumed", ["region"])
     ]
     assert "nominal" in found[0]["text"]
+
+
+def test_the_card_splits_a_repeated_unit_whole_and_says_so(settings):
+    from logos_tables.split import exploration_mask
+
+    from logos_dataset.card import build_card, render_markdown
+
+    ids = np.repeat([f"u{i}" for i in range(300)], 2)
+    frame = pd.DataFrame({"user_id": ids, "x": np.arange(600).astype(str)})
+    loaded = Loaded(frame=frame, source=source_frame())
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(frame))
+    assert (card.split.method, card.split.unit_column) == ("by_unit", "user_id")
+    mask = exploration_mask(len(frame), card.split, frame["user_id"])
+    assert pd.Series(mask).groupby(ids).nunique().max() == 1
+    assert "by unit of user_id" in render_markdown(card)
+    # Positive control: without the unit the same seed splits most pairs.
+    by_row = card.split.model_copy(update={"method": "random_rows"})
+    assert pd.Series(exploration_mask(len(frame), by_row)).groupby(ids).nunique().max() == 2
+
+
+def test_the_card_of_a_table_without_a_repeated_unit_splits_by_row(settings):
+    from logos_dataset.card import build_card, render_markdown
+
+    frame = pd.DataFrame({"ResponseId": [f"r{i}" for i in range(600)], "x": ["1", "2"] * 300})
+    loaded = Loaded(frame=frame, source=source_frame())
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(frame))
+    assert (card.split.method, card.split.unit_column) == ("random_rows", None)
+    assert "by unit" not in render_markdown(card)

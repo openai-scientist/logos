@@ -9,6 +9,7 @@ from logos_contract.artifacts import (
     ValueLabel,
     Variable,
 )
+from logos_tables.split import exploration_mask, mask_sha256
 
 from logos_analysis.frame import SplitMismatch, build_analysis, rebuild_split
 from logos_analysis.registry import NotComputedError
@@ -52,6 +53,39 @@ def test_a_changed_digest_a_changed_row_count_or_a_missing_split_is_a_mismatch(c
 def test_a_card_without_a_digest_still_gives_the_split(card):
     bare = card.model_copy(update={"split": card.split.model_copy(update={"mask_sha256": None})})
     assert rebuild_split(N_ROWS, bare).digest == card.split.mask_sha256
+
+
+def _by_unit(card, frame):
+    units = frame["school"]
+    split = card.split.model_copy(update={"method": "by_unit", "unit_column": "school"})
+    mask = exploration_mask(N_ROWS, split, units)
+    return card.model_copy(
+        update={
+            "split": split.model_copy(
+                update={
+                    "n_exploration": int(mask.sum()),
+                    "n_confirmation": int((~mask).sum()),
+                    "mask_sha256": mask_sha256(mask),
+                }
+            )
+        }
+    ), mask
+
+
+def test_a_split_by_unit_is_rebuilt_from_the_unit_column_and_keeps_every_unit_whole(frame, card):
+    frame = frame.assign(school=np.arange(N_ROWS) // 3)
+    by_unit, mask = _by_unit(card, frame)
+    rebuilt = rebuild_split(N_ROWS, by_unit, frame)
+    assert rebuilt.digest == by_unit.split.mask_sha256
+    assert pd.Series(rebuilt.exploration).groupby(frame["school"]).nunique().max() == 1
+    assert rebuilt.digest != card.split.mask_sha256  # positive control: the row draw differs
+    with pytest.raises(SplitMismatch, match="unit column"):
+        rebuild_split(N_ROWS, by_unit)
+    with pytest.raises(SplitMismatch, match="unit column"):
+        rebuild_split(N_ROWS, by_unit, frame.drop(columns="school"))
+    shuffled = frame.assign(school=frame["school"].to_numpy()[::-1])
+    with pytest.raises(SplitMismatch, match="differs"):
+        rebuild_split(N_ROWS, by_unit, shuffled)
 
 
 def test_missing_codes_are_matched_by_number_and_the_rows_are_complete_cases(frame, card):

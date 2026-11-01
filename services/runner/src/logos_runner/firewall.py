@@ -63,6 +63,7 @@ TABLE_WORDS = frozenset(
         "not measured from the rows", FLAG,
         "n", "quantiles", "values", "mean", "sd", "integer", "label", "count", "merged",
         "correlation", "matrix", "n_min", "method", "spearman", "numeric", "categorical",
+        "parts", "mask_digest",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.

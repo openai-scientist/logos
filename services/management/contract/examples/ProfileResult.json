@@ -33,7 +33,8 @@
     "method": "random_rows",
     "n_confirmation": 84,
     "n_exploration": 36,
-    "seed": 1
+    "seed": 1,
+    "unit_column": null
   },
   "variables": [
     {

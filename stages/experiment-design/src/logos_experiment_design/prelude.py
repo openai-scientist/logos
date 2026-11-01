@@ -150,8 +150,11 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(
         ws,
         "split",
-        {k: split.get(k) for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest")}
-        | {"required_n": split.get("required_n")},
+        {
+            k: split.get(k)
+            for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest", "method")
+        }
+        | {"required_n": split.get("required_n"), "unit_column": split.get("unit_column")},
         Actor.code,
     )
     put(

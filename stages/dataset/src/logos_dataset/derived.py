@@ -15,7 +15,7 @@ from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import DataCheck, compile_dictionary
 from logos_tables.recipe import RecipeStep
-from logos_tables.split import PART_NAMES, mask_digest, split_labels
+from logos_tables.split import PART_NAMES, coarsest_unit, mask_digest, split_labels
 
 from logos_dataset import tables
 from logos_dataset.data.fitness import fitness
@@ -184,6 +184,12 @@ def recipe_of(ws: Workspace) -> TableRecipe:
 # -- the split -----------------------------------------------------------------------------------
 
 
+def split_unit(ws: Workspace) -> str | None:
+    """The column the split keeps whole: of the columns that repeat a unit, the one with the
+    fewest units (the first by name on a tie); None when no column repeats."""
+    return coarsest_unit(ws.get("repeated_units") or [])
+
+
 def split_inputs(ws: Workspace) -> dict[str, Any]:
     """What the split depends on; a stored split with other inputs is stale."""
     recipe = ws.get("cleaning_recipe") or {}
@@ -191,6 +197,7 @@ def split_inputs(ws: Workspace) -> dict[str, Any]:
         "columns": sorted(question_columns(ws)),
         "exploring": is_exploring(ws),
         "recipe": recipe.get("hash"),
+        "unit": split_unit(ws),
     }
 
 
@@ -206,6 +213,7 @@ def decide(ws: Workspace, n_rows: int, n_complete: int) -> SplitDecision:
         limits.split_effect_size,
         limits.split_alpha,
         limits.split_power,
+        split_unit(ws),
     )
 
 
@@ -221,8 +229,23 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
     n_rows, n_complete = counted["rows"], counted["complete"][0]
     decision = decide(ws, n_rows, n_complete)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
-    labels = split_labels(n_rows, sha, decision.fractions)
-    parts = {name: int((labels == code).sum()) for name, code in PART_LABELS.items()}
+    if decision.unit_column is None:
+        labels = split_labels(n_rows, sha, decision.fractions)
+        parts = {name: int((labels == code).sum()) for name, code in PART_LABELS.items()}
+        mask = mask_digest(labels)
+    else:
+        by_unit = {
+            "seed_sha256": sha,
+            "fractions": decision.fractions,
+            "unit_column": decision.unit_column,
+        }
+        split = tables.ask_one(
+            ctx, ws, PRIMARY, "complete", recipe_of(ws), groups=[columns], split=by_unit
+        )
+        if "error" in split:
+            return  # the unit column is not in the cleaned table
+        parts = {name: split["parts"].get(name, 0) for name in PART_LABELS}
+        mask = split["mask_digest"]
     put(
         ws,
         "split",
@@ -231,7 +254,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
             "n_rows": n_rows,
             "n_complete": n_complete,
             "parts": parts,
-            "mask_digest": mask_digest(labels),
+            "mask_digest": mask,
             "inputs": split_inputs(ws),
         },
         Actor.code,
@@ -242,7 +265,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
 
 
 def decision_of(split: dict[str, Any]) -> SplitDecision:
-    keys = ("kind", "fractions", "sizes", "required_n", "reason", "code")
+    keys = ("kind", "fractions", "sizes", "required_n", "reason", "code", "method", "unit_column")
     return SplitDecision.model_validate({k: split.get(k) for k in keys if k in split})
 
 

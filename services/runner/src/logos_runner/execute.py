@@ -87,7 +87,7 @@ def execute(request: JobRequest, path: Path, sandbox: Sandbox | None = None) -> 
         )
     table = read_table(path, request.card.source.filename)
     try:
-        split = rebuild_split(len(table.frame), request.card)
+        split = rebuild_split(len(table.frame), request.card, table.frame)
     except SplitMismatch:
         return JobResult(
             status="not_computed",

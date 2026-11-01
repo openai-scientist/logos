@@ -8,6 +8,7 @@ from logos_analysis.registry import REGISTRY, Analysis
 from logos_analysis.registry.core import Entry
 from logos_contract.artifacts import AnalysisFamily, Fallback, ValueLabel
 from logos_contract.jobs import DiagnosticResult, Estimate
+from logos_tables.split import exploration_mask, mask_sha256
 
 from logos_runner.execute import _negative_control, dry_run, execute
 from logos_runner.firewall import check
@@ -286,3 +287,28 @@ def test_a_dry_run_on_a_card_without_a_split_is_split_mismatch():
     result = dry_run(make_dry_run_request(card, [experiment()]))
     assert result.status == "not_computed"
     assert [r.reason for r in result.rows] == ["split_mismatch"]
+
+
+def test_a_card_split_by_unit_is_rebuilt_from_the_unit_column_of_the_file(tmp_path):
+    frame = survey().assign(school=np.arange(len(survey())) // 4)
+    path, sha256 = write_csv(frame, tmp_path)
+    card = make_card(sha256)
+    split = card.split.model_copy(update={"method": "by_unit", "unit_column": "school"})
+    mask = exploration_mask(len(frame), split, frame["school"])
+    card.split = split.model_copy(
+        update={
+            "n_exploration": int(mask.sum()),
+            "n_confirmation": int((~mask).sum()),
+            "mask_sha256": mask_sha256(mask),
+        }
+    )
+    assert card.split.mask_sha256 != make_card(sha256).split.mask_sha256
+    result = execute(make_request(card, sha256, [experiment()]), path)
+    assert result.status == "done" and result.split_mask_sha256 == card.split.mask_sha256
+    # Positive control: the same card over a file without the unit column cannot be rebuilt.
+    (tmp_path / "bare").mkdir()
+    bare, bare_sha = write_csv(survey(), tmp_path / "bare")
+    card.source = card.source.model_copy(update={"sha256": bare_sha})
+    missing = execute(make_request(card, bare_sha, [experiment()]), bare)
+    assert missing.status == "not_computed"
+    assert [r.reason for r in missing.rows] == ["split_mismatch"]

@@ -25,7 +25,8 @@ from logos_tables.masks import as_missing
 from logos_tables.numeric_anomalies import near_copies, scale_shifts, suspect_codes
 from logos_tables.quality import missingness_patterns, profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
-from logos_tables.relations import relations
+from logos_tables.relations import UNKNOWN_COLUMN, relations
+from logos_tables.split import PART_NAMES, mask_digest, split_labels
 
 Answer = dict[str, Any]
 
@@ -90,8 +91,15 @@ class _Recipe(BaseModel):
     checks: list[dict[str, Any]] = []
 
 
+class _SplitBy(BaseModel):
+    seed_sha256: str
+    fractions: dict[str, float]
+    unit_column: str  # the split draws once per unit of this column
+
+
 class _Complete(BaseModel):
     groups: list[list[str]]
+    split: _SplitBy | None = None  # also count the rows of each part of a split by unit
 
 
 class _Leakage(BaseModel):
@@ -174,12 +182,28 @@ def _recipe(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 
 def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
-    """Rows complete on each set of columns; a column the table lacks is left out of its set."""
+    """Rows complete on each set of columns; a column the table lacks is left out of its set.
+    With ``split`` the answer also holds the rows of each part of the split by unit and the
+    digest of its part labels."""
+    a = _Complete.model_validate(args)
     counts = [
         int(frame[[c for c in group if c in frame.columns]].notna().all(axis=1).sum())
-        for group in _Complete.model_validate(args).groups
+        for group in a.groups
     ]
-    return {"rows": len(frame), "complete": counts}
+    answer: Answer = {"rows": len(frame), "complete": counts}
+    if a.split is not None:
+        if a.split.unit_column not in frame.columns:
+            return {"error": UNKNOWN_COLUMN}
+        labels = split_labels(
+            len(frame), a.split.seed_sha256, a.split.fractions, frame[a.split.unit_column]
+        )
+        answer["parts"] = {
+            name: int((labels == code).sum())
+            for code, name in PART_NAMES.items()
+            if name in a.split.fractions
+        }
+        answer["mask_digest"] = mask_digest(labels)
+    return answer
 
 
 def _leakage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
