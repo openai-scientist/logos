@@ -194,6 +194,23 @@ def test_report_md_puts_an_unsourced_claim_under_unsourced():
     assert "result:R1" in claims and "Grade B" in claims
 
 
+def test_report_md_states_the_e_bh_decision_as_evidence_beside_the_product():
+    data = _report("run-1")
+    data["claims"][0] |= {
+        "e_product": 40.0,
+        "promoted": True,
+        "e_bh_discovery": True,
+        "e_bh_groups": 3,
+        "e_bh_alpha": 0.05,
+    }
+    markdown = render_report(PIReport.model_validate(data))
+    assert "E-value product 40, promoted." in markdown
+    assert "e-BH over 3 claim groups at alpha 0.05: discovery" in markdown
+    assert "evidence, not a verdict" in markdown
+    plain = render_report(PIReport.model_validate(_report("run-1")))
+    assert "e-BH" not in plain
+
+
 def test_report_md_prints_only_numbers_of_the_report_json():
     report = PIReport.model_validate(_report("run-1"))
     markdown = render_report(report)

@@ -43,6 +43,35 @@
       "title": "Claim Id",
       "type": "string"
     },
+    "e_bh_alpha": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "E Bh Alpha"
+    },
+    "e_bh_discovery": {
+      "default": false,
+      "title": "E Bh Discovery",
+      "type": "boolean"
+    },
+    "e_bh_groups": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "E Bh Groups"
+    },
     "e_product": {
       "anyOf": [
         {

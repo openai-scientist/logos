@@ -284,6 +284,12 @@ class Claim(ContractModel):
     status: Literal["sourced", "unsourced"]  # set by code
     e_product: float | None = None  # product of the claim's e-values across rounds
     promoted: bool = False  # the product reached 1 / alpha
+    # e-BH over every claim group of the project at e_bh_alpha, for the group of the product above:
+    # it controls the false discovery rate across the e_bh_groups groups without an independence
+    # assumption. It is evidence, not a verdict.
+    e_bh_discovery: bool = False
+    e_bh_groups: int | None = None
+    e_bh_alpha: float | None = None
 
 
 class ReportRecord(ContractModel):

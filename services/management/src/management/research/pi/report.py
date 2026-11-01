@@ -27,6 +27,13 @@ def _claim_line(claim) -> str:
         ledger = f" E-value product {claim.e_product:.3g}" + (
             ", promoted." if claim.promoted else ", not promoted."
         )
+        if claim.e_bh_groups is not None:
+            ledger += (
+                f" e-BH over {claim.e_bh_groups} claim groups at alpha {claim.e_bh_alpha:g}: "
+                + ("discovery" if claim.e_bh_discovery else "no discovery")
+                + " (it controls the false discovery rate across the groups, with no independence"
+                " assumption; it is evidence, not a verdict)."
+            )
     return f"- [{claim.claim_id}] ({claim.kind}) {claim.text}{cited}{grade}{ledger}"
 
 

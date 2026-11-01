@@ -1,6 +1,9 @@
 """Evidence records: one immutable record per judged row, with its grade, and the job attempts."""
 
-from typing import Literal
+import hashlib
+import json
+from collections.abc import Iterable, Mapping
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -19,6 +22,7 @@ __all__ = [
     "NextStep",
     "Suggestion",
     "claim_key",
+    "claim_scope",
 ]
 
 Grade = Literal["A", "B", "C", "D"]
@@ -38,6 +42,41 @@ def claim_key(exposure: list[str], outcome: list[str], direction: str) -> str:
     return f"{side(exposure)}|{side(outcome)}|{''.join(direction.split()).replace('≠', '!=')}"
 
 
+def claim_scope(
+    effect_measure: str | None, summary_measure: str | None, population: Iterable[Mapping[str, Any]]
+) -> str:
+    """A 12-character digest of what a claim is about besides its key: the estimand's effect
+    measure and summary measure, and the population filters.
+
+    Words are lower-cased with single spaces. A filter is its variable, its sorted levels and its
+    bounds; the filters are sorted, so the order of the filters, of the levels and of the keys
+    does not change the digest. Two records multiply in the evidence ledger only when their claim
+    key and their scope are equal."""
+
+    def words(text: str | None) -> str:
+        return " ".join((text or "").lower().split())
+
+    def bound(value: Any) -> float | None:
+        return None if value is None else float(value)
+
+    filters = sorted(
+        (
+            [
+                words(f.get("variable")),
+                sorted({words(level) for level in f.get("levels") or []}),
+                bound(f.get("min")),
+                bound(f.get("max")),
+            ]
+            for f in population
+        ),
+        key=json.dumps,
+    )
+    canonical = json.dumps(
+        [words(effect_measure), words(summary_measure), filters], separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()[:12]
+
+
 class EvidenceRecord(ContractModel):
     record_id: str  # "<engine_run_id>/<experiment_id>"
     kind: Literal["empirical", "literature"] = "empirical"
@@ -54,6 +93,10 @@ class EvidenceRecord(ContractModel):
     p: float | None = None
     p_adj: float | None = None
     claim_key: str | None = None  # "exposure|outcome|direction", set by code
+    # Set by code with claim_scope(): the digest of the estimand and the population filters. Records
+    # multiply in the e-value product only when claim_key and claim_scope are equal; a record
+    # without a scope (written by an earlier version) forms a group of its own.
+    claim_scope: str | None = None
     # kappa * p^(kappa - 1) with kappa 0.5 of a valid p in the claimed direction, on rows not used
     # before; none for an equivalence claim or an omnibus test of a negative effect
     e_value: float | None = None

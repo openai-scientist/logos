@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from logos_analysis.registry import REGISTRY
-from logos_contract.artifacts.evidence import EvidenceRecords, claim_key
+from logos_contract.artifacts.evidence import EvidenceRecords, claim_key, claim_scope
 from logos_contract.handoff import ConfirmationTier, LaneCandidate
 from scipy import stats
 
@@ -65,6 +65,38 @@ def test_a_record_carries_the_numbers_roles_and_claim_key_of_its_program():
     assert h1.claim_key == claim_key(["RemoteWork"], ["JobSat_score"], "> 0")
     assert h1.sesoi == 0.5 and h1.family == "linear_regression"
     assert by_id["H2-main"].p_adj == pytest.approx(0.002)
+
+
+def test_a_record_carries_the_scope_of_its_estimand_and_population():
+    p = scenario.parts()
+    _replicated(p)
+    by_id = {r.analysis_id: r for r in records_of(p).records}
+    h1 = p["plan"].hypotheses[0]
+    estimand = h1["estimand"]
+    main = claim_scope(
+        estimand.get("effect_measure"), estimand.get("summary_measure"), h1["program"]["population"]
+    )
+    subgroup = claim_scope(
+        estimand.get("effect_measure"),
+        estimand.get("summary_measure"),
+        [*h1["program"]["population"], {"variable": "Country", "levels": ["Germany"]}],
+    )
+    assert by_id["H1-main"].claim_scope == main
+    assert by_id["C1"].claim_scope == subgroup != main  # a subgroup is another population
+    assert by_id["C3"].claim_scope == by_id["C3-validation"].claim_scope == subgroup
+    assert all(r.claim_scope and len(r.claim_scope) == 12 for r in by_id.values())
+
+
+def test_another_population_of_the_same_claim_key_gets_another_scope():
+    p = scenario.parts()
+    narrowed = p["plan"].model_copy(deep=True)
+    narrowed.hypotheses[0]["program"]["population"] = [
+        *narrowed.hypotheses[0]["program"]["population"],
+        {"variable": "Age", "min": 18.0, "max": 30.0},
+    ]
+    wide = records_of(p).records[0]
+    narrow = records_of({**p, "plan": narrowed}).records[0]
+    assert wide.claim_key == narrow.claim_key and wide.claim_scope != narrow.claim_scope
 
 
 def test_confirmatory_only_for_main_programs():

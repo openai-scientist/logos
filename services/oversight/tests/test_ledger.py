@@ -1,7 +1,14 @@
 import numpy as np
 from scipy import stats
 
-from logos_oversight.ledger import claim_ledger, e_products, ledger_lines
+from logos_oversight.ledger import (
+    claim_entry,
+    claim_ledger,
+    e_bh,
+    e_products,
+    ledger_groups,
+    ledger_lines,
+)
 
 KAPPA = 0.5
 
@@ -24,7 +31,7 @@ def test_the_product_runs_across_rounds_and_skips_records_without_an_e_value():
     ]
     got = e_products(records, 0.05)
     assert got == {"x|y|up": (24.0, True), "x|z|down": (2.0, False)}
-    assert "e-value x|y|up: product 24, promoted" in ledger_lines(records)
+    assert "e-value x|y|up: product 24, promoted, no e-BH discovery" in ledger_lines(records)
 
 
 def test_a_claim_with_several_keys_reports_the_smallest_product():
@@ -102,7 +109,7 @@ def test_unreadable_artifacts_make_the_ledger_incomplete_and_promote_nothing():
     (line,) = ledger_lines(records, unreadable=2)
     assert "incomplete" in line and "2 records artifact" in line
     assert "promoted" not in line.replace("no claim is promoted", "")
-    assert ledger_lines(records) == ["e-value k: product 30, promoted"]
+    assert ledger_lines(records)[0] == "e-value k: product 30, promoted, e-BH discovery"
 
 
 def test_rows_without_an_e_value_change_nothing_and_a_record_with_both_does():
@@ -167,7 +174,9 @@ def test_a_product_of_huge_e_values_is_finite_and_promoted():
     ]
     ((product, promoted),) = e_products(records).values()
     assert np.isfinite(product) and promoted
-    assert ledger_lines(records) == [f"e-value k: product {product:.3g}, promoted"]
+    assert ledger_lines(records)[0] == (
+        f"e-value k: product {product:.3g}, promoted, e-BH discovery"
+    )
     assert claim_ledger(["r1/a"], records) == (product, True)
 
 
@@ -203,3 +212,91 @@ def test_a_small_real_effect_is_promoted_often_enough_to_matter():
     promoted = (np.cumprod(_e(p), axis=1) >= 1 / alpha)[:, -1].mean()
     print(f"power at round {rounds} with a 0.2 SD effect, n=200 per arm: {promoted:.3f}")
     assert promoted > 0.5
+
+
+def _scoped(record_id, key, e, scope, rows="confirmatory:d1"):
+    return {**_record(record_id, key, e, rows), "claim_scope": scope}
+
+
+def test_records_of_one_key_with_different_scopes_do_not_multiply():
+    records = [
+        _scoped("r1/a", "k", 4.0, "adults"),
+        _scoped("r1/b", "k", 6.0, "children", rows="reserve:d1"),
+    ]
+    assert e_products(records) == {"k @adults": (4.0, False), "k @children": (6.0, False)}
+
+
+def test_records_of_one_key_and_one_scope_multiply():
+    records = [
+        _scoped("r1/a", "k", 4.0, "adults"),
+        _scoped("r1/b", "k", 6.0, "adults", rows="reserve:d1"),
+    ]
+    assert e_products(records) == {"k @adults": (24.0, True)}
+
+
+def test_a_record_without_a_scope_stays_apart_from_scoped_records():
+    records = [
+        _scoped("r1/a", "k", 4.0, "adults"),
+        _record("r1/b", "k", 6.0, rows="reserve:d1"),
+    ]
+    assert e_products(records) == {"k @adults": (4.0, False), "k": (6.0, False)}
+    assert claim_ledger(["r1/b"], records) == (6.0, False)
+    assert claim_ledger(["r1/a"], records) == (4.0, False)
+
+
+def test_e_bh_matches_a_hand_computed_example_with_the_boundary_case():
+    # K = 4, alpha = 1/4: the thresholds K / (k alpha) are 16, 8, 16/3 and 4.
+    products = {"a": 16.0, "b": 8.0, "c": 5.0, "d": 1.0}
+    assert e_bh(products, 0.25) == {"a", "b"}  # e_(1) = 16 and e_(2) = 8 sit on the boundary
+    assert e_bh({**products, "b": 7.99}, 0.25) == {"a"}
+    assert e_bh({**products, "a": 15.99, "b": 7.99}, 0.25) == set()
+    assert e_bh({}, 0.25) == set()
+
+
+def test_e_bh_rejects_up_to_the_largest_k_that_passes_even_when_an_earlier_k_fails():
+    # e_(1) = 9 is below 16, but e_(2) = 8 reaches 8, so both of the two largest are rejected.
+    assert e_bh({"a": 9.0, "b": 8.0, "c": 1.0, "d": 1.0}, 0.25) == {"a", "b"}
+
+
+def test_k_counts_groups_below_one_and_groups_whose_records_have_no_e_value():
+    strong = _record("r1/a", "strong", 45.0)
+    weak = _record("r1/b", "weak", 0.5)
+    skipped = _record("r1/c", "skipped", None)
+    assert ledger_groups([strong])[("strong", None)].e_bh_discovery  # 45 >= 1 / 0.05
+    both = ledger_groups([strong, weak])
+    assert both[("strong", None)].e_bh_discovery  # 45 >= 2 / 0.05
+    three = ledger_groups([strong, weak, skipped])
+    assert three[("skipped", None)].product == 1.0 and three[("skipped", None)].factors == 0
+    assert {entry.groups for entry in three.values()} == {3}
+    assert not three[("strong", None)].e_bh_discovery  # 45 < 3 / 0.05
+    assert "skipped" not in str(e_products([strong, weak, skipped]))
+    entry = claim_entry(["r1/a"], [strong, weak, skipped])
+    assert entry is not None and (entry.groups, entry.alpha) == (3, 0.05)
+
+
+def test_a_group_with_only_skipped_records_has_no_claim_entry():
+    assert claim_entry(["r1/a"], [_record("r1/a", "k", None)]) is None
+
+
+def test_the_ledger_lines_say_what_e_bh_controls_and_over_how_many_groups():
+    lines = ledger_lines([_record("r1/a", "k", 30.0), _record("r1/b", "j", None)])
+    assert lines[0] == "e-value k: product 30, promoted, no e-BH discovery"
+    assert "false discovery rate" in lines[-1] and "K = 2 groups" in lines[-1]
+    assert "not a verdict" in lines[-1]
+
+
+def test_e_bh_discovers_about_nothing_among_200_null_groups_and_finds_planted_effects():
+    rng = np.random.default_rng(20261101)
+    alpha, groups, replications = 0.05, 200, 1000
+    discovering = 0
+    for _ in range(replications):
+        e = _e(rng.uniform(0, 1, size=groups))
+        discovering += bool(e_bh(dict(enumerate(e)), alpha))
+    # With only true nulls the false discovery rate is the chance of any discovery.
+    tolerance = 3 * np.sqrt(alpha * (1 - alpha) / replications)
+    assert discovering / replications <= alpha + tolerance
+    # Positive control: ten planted large e-values among 190 nulls are all discovered.
+    e = _e(rng.uniform(0, 1, size=groups))
+    e[:10] = 1e6
+    found = e_bh(dict(enumerate(e)), alpha)
+    assert set(range(10)) <= found

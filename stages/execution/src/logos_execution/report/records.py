@@ -11,7 +11,12 @@ from typing import Any
 from logos_analysis.registry import REGISTRY
 from logos_analysis.registry.core import PKind
 from logos_contract.artifacts import AnalysisFamily
-from logos_contract.artifacts.evidence import EvidenceRecord, EvidenceRecords, claim_key
+from logos_contract.artifacts.evidence import (
+    EvidenceRecord,
+    EvidenceRecords,
+    claim_key,
+    claim_scope,
+)
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, LaneCandidate, Lock
 from logos_contract.jobs import Diagnostic, DiagnosticResult
 
@@ -108,6 +113,20 @@ def _programs(plan: AnalysisPlan) -> dict[str, dict[str, Any]]:
     return found
 
 
+def _scope(
+    hypothesis: Mapping[str, Any],
+    program: Mapping[str, Any],
+    card: Mapping[str, Any] | None = None,
+) -> str:
+    """The claim scope of a record: the estimand of its hypothesis and the population filters of
+    its program. A candidate card adds its subgroup as one more filter on the modifier."""
+    estimand = hypothesis.get("estimand") or {}
+    population = list(program.get("population") or [])
+    if card is not None and card.get("modifier"):
+        population.append({"variable": card["modifier"], "levels": [str(card.get("level"))]})
+    return claim_scope(estimand.get("effect_measure"), estimand.get("summary_measure"), population)
+
+
 def _estimate_fields(estimate: Mapping[str, Any] | None) -> dict[str, Any]:
     if estimate is None:
         return {}
@@ -135,6 +154,7 @@ def _diagnostics(result: Mapping[str, Any]) -> tuple[list[DiagnosticResult], lis
 def _replication_record(
     engine_run_id: str,
     claim: str,
+    scope: str,
     details: Mapping[str, Any],
     test: Mapping[str, Any],
     grade: Mapping[str, Any],
@@ -153,6 +173,7 @@ def _replication_record(
         hypothesis_ids=[details["hypothesis_id"]],
         role="exploratory",
         claim_key=claim,
+        claim_scope=scope,
         e_value=e_value(test["p_one_sided"]) if rows is not None else None,
         evidence_rows=rows,
         verdict="supported" if replicated else "insufficient",
@@ -273,6 +294,7 @@ def evidence_records(
                 role=role,
                 family=program.get("family"),
                 claim_key=claim_key(program["exposure"], program["outcome"], rule["direction"]),
+                claim_scope=_scope(hypothesis, program),
                 e_value=evidence,
                 evidence_rows=rows,
                 sesoi=program.get("sesoi", rule.get("sesoi")),
@@ -299,6 +321,7 @@ def evidence_records(
         hid = details["hypothesis_id"]
         result = details.get("result") or {}
         estimate = result.get("estimate")
+        scope = _scope(by_hypothesis[hid], by_hypothesis[hid]["program"], details["card"])
         # An unconfirmed candidate was tested on the reserve rows, so those rows are fresh too.
         fresh = tier is None or tier in _FRESH_TIERS
         p = None if estimate is None else estimate["p_value"]
@@ -313,6 +336,7 @@ def evidence_records(
                 hypothesis_ids=[hid],
                 role="exploratory",
                 claim_key=key,
+                claim_scope=scope,
                 e_value=evidence,
                 evidence_rows=reserve_rows if fresh else None,
                 p_adj=details.get("p_adjusted"),
@@ -341,6 +365,7 @@ def evidence_records(
                 _replication_record(
                     engine_run_id,
                     key,
+                    scope,
                     details,
                     replication,
                     grade,

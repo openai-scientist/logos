@@ -341,7 +341,7 @@ def test_a_record_rejects_an_unknown_grade():
 
 
 def test_the_contract_version_is_6_16_0():
-    assert CONTRACT_VERSION == "6.16.0"
+    assert CONTRACT_VERSION == "6.17.0"
 
 
 def test_a_record_defaults_to_round_one():
@@ -580,3 +580,23 @@ def test_claim_key_sorts_lowercases_and_normalises_the_direction():
 
     assert claim_key(["B  x", "a"], ["Y"], "≠ 0") == "a+b x|y|!=0"
     assert claim_key(["a"], ["y"], "> 0") == "a|y|>0"
+
+
+def test_claim_scope_is_stable_under_order_and_differs_by_estimand_and_population():
+    from logos_contract.artifacts import EvidenceRecord, claim_scope
+
+    adults = {"variable": "Age", "min": 18, "max": 65}
+    eu = {"variable": "region", "levels": ["B", "a"]}
+    base = claim_scope("Mean  Difference", "the mean", [adults, eu])
+    assert base == claim_scope("mean difference", "The Mean", [eu, adults])
+    assert base == claim_scope(
+        "mean difference",
+        "the mean",
+        [{"max": 65.0, "min": 18, "variable": "age"}, {**eu, "levels": ["a", "B"]}],
+    )
+    assert len(base) == 12
+    assert base != claim_scope("mean difference", "the mean", [adults])
+    assert base != claim_scope("mean difference", "the mean", [{**adults, "max": 64}, eu])
+    assert base != claim_scope("risk ratio", "the mean", [adults, eu])
+    assert base != claim_scope("mean difference", "the median", [adults, eu])
+    assert EvidenceRecord.model_fields["claim_scope"].default is None

@@ -3,7 +3,7 @@
 from logos_contract import AttemptCount, Claim, PIReport, ReportRecord
 from pydantic import ValidationError
 
-from logos_oversight.ledger import claim_ledger
+from logos_oversight.ledger import claim_entry
 from logos_oversight.workspace import Workspace
 
 #: Worst last: the weakest grade of a claim's records is the one furthest along.
@@ -25,15 +25,20 @@ async def build_report(
     every = list(stored.values())
     filled = []
     for claim in claims:
-        e_product, promoted = claim_ledger(
+        entry = claim_entry(
             [s.id for s in claim.sources if s.kind == "result"],
             every,
             ws.alpha,
             unreadable,
         )
-        filled.append(
-            _fill(claim, stored).model_copy(update={"e_product": e_product, "promoted": promoted})
-        )
+        ledger = {
+            "e_product": entry and entry.product,
+            "promoted": bool(entry and entry.promoted),
+            "e_bh_discovery": bool(entry and entry.e_bh_discovery),
+            "e_bh_groups": entry and entry.groups,
+            "e_bh_alpha": entry and entry.alpha,
+        }
+        filled.append(_fill(claim, stored).model_copy(update=ledger))
     latest = await ws.evidence_records(stage_key) or {}
     records = _rows(latest.get("records"))
     attempts = [a for a in latest.get("attempts") or [] if isinstance(a, dict)]
