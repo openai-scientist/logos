@@ -3,6 +3,11 @@
 ``tests/unit/test_prompt_rules.py`` asserts every phrase is in the prompt and every ``check``
 resolves. ``check`` is ``module:function`` under ``logos_experiment_design``. A rule marked
 ``content`` is a judgment of the model that code cannot verify; the prompt gives it as guidance.
+
+``METHOD_CARDS`` records, for each contract item, what the published standards behind it ask and
+whether code enforces it (``check``), only advises it (``guidance``), does it differently
+(``different``) or does not do it (``missing``). The test asserts that every contract item has a
+card and that every ``check`` resolves to a function.
 """
 
 from typing import NamedTuple
@@ -156,4 +161,871 @@ ENGINE = (
     ),
     Rule("After the lock no tool changes the plan.", "guards:locked_guard"),
     Rule("lock_plan is the researcher's action.", "guards:lock_guard"),
+)
+
+
+class Requirement(NamedTuple):
+    text: str  # what the standard asks, in our words
+    level: str  # "must" | "should"
+    status: str  # "check" | "guidance" | "different" | "missing"
+    detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+
+
+class MethodCard(NamedTuple):
+    step: str  # the contract item
+    standard: str
+    source: str  # DOI or URL
+    requirements: tuple[Requirement, ...]
+
+
+LEVELS = ("must", "should")
+STATUSES = ("check", "guidance", "different", "missing")
+
+# Levels. ICH E9 R1, TARGET, the Gamble guideline, STROBE and TARMOS word what they ask with
+# "should", or give a list of items to address: that is their own level and it is "should" here.
+# ICH E9 R1 alone says "it is required" of one thing (that the strategy for an intercurrent event
+# is unambiguous); that requirement is "must". Hernan and Robins 2016 write that a successful
+# emulation "requires" a proper time zero; that is read as "must". The ADEMP paper says that
+# dependence between simulated repetitions must be avoided; that is "must". Where a standard gives
+# no level (VanderWeele 2019 is a proposal, the Van den Akker template is a list of questions, the
+# ADEMP checklist is a list of steps), a requirement is "must" when breaking it can change a
+# conclusion and "should" otherwise; those levels are ours, not the standard's, and each assigned
+# "must" is marked "(level assigned)" in the comment above it.
+#
+# Fit. Every standard was written for another field or another object. ICH E9 R1 and Gamble were
+# written for clinical trials, TARGET and target trial emulation for observational studies that
+# emulate a randomised trial with follow-up, TARMOS for health cohorts, STROBE for reports of
+# observational studies, ADEMP for simulation studies that compare statistical methods, and the
+# Van den Akker template for psychology. This stage plans the analysis of one existing table of a
+# student's research. Each card is an adaptation, and a requirement that does not carry over says
+# so in its status.
+#
+# Sources. Read in full text: ICH E9 R1 (the PDF), TARGET (the published statement with its
+# checklist), Hernan and Robins 2016, VanderWeele 2019, Gamble 2017 (the PDF with its item
+# table), the Van den Akker template, Morris 2019, TARMOS (the preprint) and the STROBE
+# cross-sectional checklist.
+
+_E9 = "ICH E9 R1 estimands and sensitivity analysis (2019), adapted"
+_E9_SOURCE = "https://database.ich.org/sites/default/files/E9-R1_Step4_Guideline_2019_1203.pdf"
+_TARGET = "TARGET (Cashin 2025), adapted"
+_TARGET_SOURCE = "https://doi.org/10.1001/jama.2025.13350"
+_TTE = "Target trial emulation (Hernan and Robins 2016), adapted"
+_TTE_SOURCE = "https://doi.org/10.1093/aje/kwv254"
+_VANDERWEELE = "Principles of confounder selection (VanderWeele 2019), adapted"
+_VANDERWEELE_SOURCE = "https://doi.org/10.1007/s10654-019-00494-6"
+_GAMBLE = "Content of statistical analysis plans (Gamble 2017), adapted"
+_GAMBLE_SOURCE = "https://doi.org/10.1001/jama.2017.18556"
+_VDA = "Preregistration of secondary data analysis (Van den Akker 2021), adapted"
+_VDA_SOURCE = "https://doi.org/10.15626/MP.2020.2625"
+_ADEMP = "ADEMP simulation studies (Morris 2019), adapted"
+_ADEMP_SOURCE = "https://doi.org/10.1002/sim.8086"
+_TARMOS = "TARMOS (Lee 2021), adapted"
+_TARMOS_SOURCE = "https://arxiv.org/abs/2004.14066"
+_STROBE = "STROBE cross-sectional checklist, adapted"
+_STROBE_SOURCE = (
+    "https://www.strobe-statement.org/download/strobe-checklist-cross-sectional-studies-pdf"
+)
+
+METHOD_CARDS = (
+    # ICH E9 R1, A.3.3: the attributes of an estimand are the treatment condition and its
+    # alternative, the population, the variable and a population-level summary. The attributes
+    # carry no modal verb of their own; the summary "should be specified". "Treatment" becomes a
+    # measured exposure here, which need not be a well-defined intervention.
+    MethodCard(
+        "estimands",
+        _E9,
+        _E9_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "Specify the treatment condition of interest and the alternative it is compared "
+                "with: the exposure with a pair of levels, or one unit of a numeric exposure.",
+                "must",
+                "check",
+                "tools.estimands:estimand_problems",
+            ),
+            # (level assigned)
+            Requirement(
+                "State the population the estimand is about, in words.",
+                "must",
+                "check",
+                "tools.estimands:estimand_problems",
+            ),
+            # (level assigned)
+            Requirement(
+                "Specify the variable to be obtained for each unit: the outcome of the "
+                "hypothesis, on the scale the estimand names.",
+                "must",
+                "check",
+                "tools.estimands:estimand_problems",
+            ),
+            Requirement(
+                "Specify a population-level summary of the variable that gives a basis for "
+                "comparison between the conditions: an effect measure from the closed list that "
+                "a family fitting the outcome and exposure can estimate.",
+                "should",
+                "check",
+                "tools.estimands:estimand_problems",
+            ),
+            # E9 R1 A.3.2: "it is required that the choices of strategy are unambiguously clear
+            # once the estimand is constructed". Its own word is "required".
+            Requirement(
+                "Choose one of the five named strategies for each intercurrent event "
+                "(treatment policy, hypothetical, composite variable, while on treatment, "
+                "principal stratum) and make the choice unambiguous.",
+                "must",
+                "different",
+                "the estimand holds a free-text strategy and a free-text note, each checked "
+                "only to be non-empty; none of the five strategies is named, and nothing judges "
+                "that the text is unambiguous. A single-wave table seldom records an event "
+                "after the exposure",
+            ),
+            Requirement(
+                "Define the estimand before the method of estimation is chosen.",
+                "should",
+                "check",
+                "tools.program:_set",
+            ),
+        ),
+    ),
+    # TARGET, items 6 and 7: the checklist covers observational studies that emulate a parallel
+    # group, individually randomised trial with adjustment for baseline confounders. Its items
+    # "should be reported in sufficient detail and clarity". Here they apply to a causal claim
+    # only. Items 8 to 15 and 17 to 21 are reporting items of the paper stage.
+    MethodCard(
+        "protocols",
+        _TARGET,
+        _TARGET_SOURCE,
+        (
+            Requirement(
+                "Specify the target trial a causal claim emulates: the eligibility criteria, "
+                "treatment strategies, assignment, follow-up, outcome and causal contrast "
+                "(items 6a to 6f). The code checks that each field is present.",
+                "should",
+                "check",
+                "tools.protocol:protocol_problems",
+            ),
+            Requirement(
+                "Describe the assumptions that identify each causal estimand, including the "
+                "assumptions about baseline confounding (item 6g).",
+                "should",
+                "different",
+                "the protocol has one free-text assumptions field per hypothesis, checked only "
+                "to be non-empty; the confounding the adjustment cannot block is written by "
+                "code from the diagram into the plan (tools.dag:limitations)",
+            ),
+            Requirement(
+                "Describe how each component of the target trial was operationalised with the "
+                "data (items 7a to 7h).",
+                "should",
+                "different",
+                "the protocol holds one column, the target; how each component maps to the data "
+                "is the program (filters, exposure levels, outcome, covariates), built by code "
+                "and not linked to the protocol text, so no target and emulation pair exists",
+            ),
+            Requirement(
+                "Clarify that follow-up starts at the time of assignment and say when it ends "
+                "(items 6d and 7d).",
+                "should",
+                "different",
+                "a cross-sectional table has no follow-up; the follow-up field is free text, and "
+                "code writes a limitation that time zero cannot be shown when the dictionary "
+                "does not put the exposure before the outcome (tools.dag:limitations)",
+            ),
+            Requirement(
+                "Discuss the differences between the target trial and its emulation and the "
+                "plausibility of the assumptions, including baseline confounding (item 16).",
+                "should",
+                "different",
+                "code writes three fixed limitations into the plan (residual confounding, an "
+                "instrument in the adjustment set, a time zero the data cannot show); the "
+                "differences in eligibility, strategies and assignment are not compared",
+            ),
+        ),
+    ),
+    # Hernan and Robins 2016 write for observational analyses of existing data that emulate a
+    # trial. The paper gives no modal verb for the protocol components; for time zero it says
+    # that a successful emulation "requires a proper definition of time zero of follow-up".
+    MethodCard(
+        "protocols",
+        _TTE,
+        _TTE_SOURCE,
+        (
+            Requirement(
+                "Define time zero of follow-up, the point at which eligibility is met and "
+                "assignment is made, before the outcomes are counted.",
+                "must",
+                "different",
+                "time_zero is required as free text for a causal claim (protocol_problems) and "
+                "code does not judge it; a cross-sectional table cannot show it, which the plan "
+                "states as a limitation",
+            ),
+        ),
+    ),
+    # VanderWeele 2019 proposes a practical approach and uses no modal verb. The summary
+    # principle: control for each covariate that causes the exposure, the outcome or both;
+    # "exclude from this set any variable known to be an instrumental variable"; and include a
+    # proxy for an unmeasured common cause.
+    MethodCard(
+        "adjustment",
+        _VANDERWEELE,
+        _VANDERWEELE_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "Control for each covariate that is a cause of the exposure, of the outcome, or "
+                "of both.",
+                "must",
+                "different",
+                "the stage asks for a causal diagram and an adjustment set that blocks every "
+                "backdoor path (science.dag:backdoor_problems), which is a stronger claim of "
+                "knowledge; a cause of the outcome alone that blocks no path is not required",
+            ),
+            # (level assigned)
+            Requirement(
+                "Do not adjust for a variable on the path from the exposure to the outcome: "
+                "refuse a descendant of the exposure in the adjustment set.",
+                "must",
+                "check",
+                "science.dag:backdoor_problems",
+            ),
+            # (level assigned)
+            Requirement(
+                "Exclude from the adjustment set any variable known to be an instrument.",
+                "must",
+                "different",
+                "code finds an adjustment node that causes the exposure and reaches the outcome "
+                "only through it and writes a warning into the plan "
+                "(science.dag:instrument_warnings); the set is not refused",
+            ),
+            Requirement(
+                "Include as a covariate a proxy for an unmeasured common cause of the exposure "
+                "and the outcome.",
+                "should",
+                "missing",
+                "the diagram may declare an unmeasured common cause as residual confounding and "
+                "the plan states it, but no check looks for a measured proxy of it",
+            ),
+            Requirement(
+                "When the exposure and a covariate are assessed at the same time, treat the "
+                "covariate with care: it may be affected by the exposure, and confounding and "
+                "mediation cannot be told apart.",
+                "should",
+                "missing",
+                "the dictionary's time axis refuses a variable recorded after the outcome "
+                "(tools.protocol:protocol_problems); no check looks at a covariate recorded at "
+                "the same time as the exposure",
+            ),
+        ),
+    ),
+    # Hernan and Robins 2016: random assignment is emulated by adjusting for baseline
+    # confounders, and with too little information on them the emulation of the assignment
+    # fails. No modal verb; the level is ours.
+    MethodCard(
+        "adjustment",
+        _TTE,
+        _TTE_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "Adjust for the baseline confounders needed for exchangeability, and say that "
+                "the emulation fails where the data lack them.",
+                "must",
+                "different",
+                "an adjustment set that leaves a backdoor path open is refused unless the "
+                "unmeasured cause is declared as residual confounding; a declared one locks, "
+                "and the plan states that the estimate is an association adjusted for the "
+                "measured nodes only (tools.dag:limitations), not that the emulation failed",
+            ),
+        ),
+    ),
+    # ICH E9 R1, A.5.1: an aligned estimator "should be implemented" and key assumptions
+    # should be stated with the estimand.
+    MethodCard(
+        "programs",
+        _E9,
+        _E9_SOURCE,
+        (
+            Requirement(
+                "Implement a method of estimation aligned with the estimand: the family of the "
+                "main program produces the estimand's effect measure.",
+                "should",
+                "check",
+                "programs:measure_problems",
+            ),
+            Requirement(
+                "State the key assumptions of the estimator together with the estimand.",
+                "should",
+                "missing",
+                "the plan names the family and its covariates; no assumption of the family "
+                "is rendered",
+            ),
+        ),
+    ),
+    # Gamble: the guideline recommends "a minimum set of items that should be addressed and
+    # included in SAPs". It was written for the final analyses of late-phase randomised trials.
+    # Items 26 and 27 cover outcomes and analysis methods.
+    MethodCard(
+        "programs",
+        _GAMBLE,
+        _GAMBLE_SOURCE,
+        (
+            Requirement(
+                "State the analysis method and how the effect is presented (item 27a): the "
+                "registry family and the effect measure of each hypothesis.",
+                "should",
+                "check",
+                "items:check_programs",
+            ),
+            Requirement(
+                "Define each outcome, with the calculation or transformation that derives it "
+                "(items 26b and 26c).",
+                "should",
+                "check",
+                "programs:problems",
+            ),
+            Requirement(
+                "State any adjustment for covariates (item 27b).",
+                "should",
+                "check",
+                "programs:problems",
+            ),
+            Requirement(
+                "Define the analysis population, including the complete cases (item 20).",
+                "should",
+                "check",
+                "programs:problems",
+            ),
+            Requirement(
+                "Name the methods used to check the assumptions of the analysis (item 27c).",
+                "should",
+                "missing",
+                "the diagnostics are run and judged by the execution stage; the plan does not "
+                "name them",
+            ),
+            Requirement(
+                "Give the alternative methods to use if the distributional assumptions do not "
+                "hold (item 27d).",
+                "should",
+                "different",
+                "a program declares a fallback for non-convergence only "
+                "(programs:problems); no fallback answers a violated distributional assumption",
+            ),
+            Requirement(
+                "Name the statistical packages used for the analyses (item 31).",
+                "should",
+                "missing",
+                "the program hash pins the program; neither the plan nor the preregistration "
+                "names the software or its version",
+            ),
+        ),
+    ),
+    # Van den Akker: the template asks 25 questions and lets the author use as many as needed.
+    # Question 19 asks for the statistical model of each hypothesis; question 23 for the plan if
+    # an assumption fails or the model does not converge.
+    MethodCard(
+        "programs",
+        _VDA,
+        _VDA_SOURCE,
+        (
+            Requirement(
+                "Describe the statistical model that tests each hypothesis: its type and its "
+                "specification (question 19).",
+                "should",
+                "check",
+                "items:check_programs",
+            ),
+            Requirement(
+                "Say what happens if the data violate assumptions or the model does not "
+                "converge (question 23).",
+                "should",
+                "different",
+                "a declared fallback switches when the main program does not converge "
+                "(programs:problems); a violated assumption has no plan",
+            ),
+        ),
+    ),
+    # Van den Akker: question 20 asks for a predicted or minimum effect size of interest;
+    # question 22 for the criteria of inference; question 4 for hypotheses that are specific,
+    # testable and directional where they predict a direction.
+    MethodCard(
+        "decision_rules",
+        _VDA,
+        _VDA_SOURCE,
+        (
+            Requirement(
+                "Specify the minimum effect size of interest for each effect tested, with its "
+                "source (question 20).",
+                "should",
+                "check",
+                "tools.decision:rule_problems",
+            ),
+            Requirement(
+                "State the direction of a directional hypothesis (question 4).",
+                "should",
+                "check",
+                "tools.decision:rule_problems",
+            ),
+            Requirement(
+                "State the criteria used to make inferences: the information used, the cut-offs, "
+                "the direction of each test, and how several hypotheses are accounted for "
+                "(question 22).",
+                "should",
+                "check",
+                "items:check_decision_rules",
+            ),
+        ),
+    ),
+    MethodCard(
+        "decision_rules",
+        _GAMBLE,
+        _GAMBLE_SOURCE,
+        (
+            Requirement(
+                "State the testing framework (superiority, equivalence or non-inferiority) and "
+                "which comparisons use it (item 12).",
+                "should",
+                "different",
+                "the framework is the direction of the hypothesis: greater than, less than, "
+                "different from, or approximately zero for equivalence "
+                "(tools.decision:rule_problems); non-inferiority is not offered",
+            ),
+            Requirement(
+                "State the level of significance (item 16).",
+                "should",
+                "check",
+                "plan:assemble",
+            ),
+            Requirement(
+                "Describe the adjustment for multiplicity and how the type 1 error is "
+                "controlled (item 17): one primary hypothesis, fixed-sequence gatekeeping, the "
+                "Holm correction for the secondaries.",
+                "should",
+                "check",
+                "report.structure:structure_problems",
+            ),
+            Requirement(
+                "Give the rationale for the adjustment for multiplicity (item 17).",
+                "should",
+                "missing",
+                "the plan prints the rule and the conservative power level of the secondaries "
+                "but not why a fixed sequence with the Holm correction was chosen",
+            ),
+        ),
+    ),
+    # ICH E9 R1, A.5.2: the assumptions of the main estimator should be documented, one or more
+    # analyses on the same estimand should be pre-specified, and a structured approach that does
+    # not alter several aspects at once is desirable.
+    MethodCard(
+        "robustness",
+        _E9,
+        _E9_SOURCE,
+        (
+            Requirement(
+                "Pre-specify at least one sensitivity analysis for the main estimator of each "
+                "estimand: at least one fork of the main program, and for a causal claim the "
+                "confounding E-value.",
+                "should",
+                "check",
+                "tools.robustness:entry_problems",
+            ),
+            Requirement(
+                "Focus each sensitivity analysis on the same estimand as the main analysis.",
+                "should",
+                "different",
+                "a fork may change the family and so the effect measure on purpose "
+                "(programs:measure_problems checks only the main program), and the plan does "
+                "not tell a sensitivity analysis from a supplementary one",
+            ),
+            Requirement(
+                "Specify the change in assumptions that each alternative analysis makes, rather "
+                "than altering several aspects at once.",
+                "should",
+                "different",
+                "each fork carries a free-text change and code refuses a fork that changes "
+                "nothing (tools.robustness:entry_problems); code does not compute which fields "
+                "differ, and a fork may change several",
+            ),
+            Requirement(
+                "Document the statistical assumptions that underpin the main estimator.",
+                "should",
+                "missing",
+                "the plan renders the family, not the assumptions of the family",
+            ),
+            Requirement(
+                "Run a sensitivity analysis in respect of missing data, defined for the estimand.",
+                "should",
+                "missing",
+                "the missing-data entry is fixed to complete cases with a free-text note "
+                "(tools.robustness:entry_problems); no planned analysis varies the missing-data "
+                "assumption",
+            ),
+        ),
+    ),
+    # TARGET, items 7h and 14: for each causal estimand, describe the additional analyses that
+    # assess the sensitivity of the results to the choices of operationalisation, assumptions and
+    # analysis. It applies to a causal claim.
+    MethodCard(
+        "robustness",
+        _TARGET,
+        _TARGET_SOURCE,
+        (
+            Requirement(
+                "Describe the additional analyses that assess the sensitivity of each causal "
+                "estimate to the operationalisation, the assumptions and the analysis (item "
+                "7h.ii): the forks and the confounding E-value.",
+                "should",
+                "check",
+                "items:check_robustness",
+            ),
+        ),
+    ),
+    # TARMOS step 1b: say how the missing data will be addressed, informed by the most plausible
+    # cause; its question 3: a sensitivity analysis on the missingness mechanism, because "it is
+    # important to explore the robustness of the scientific conclusions to the assumptions". The
+    # framework was written for health cohorts and offers complete records or multiple
+    # imputation.
+    MethodCard(
+        "robustness",
+        _TARMOS,
+        _TARMOS_SOURCE,
+        (
+            Requirement(
+                "Specify in the analysis plan how the missing data will be addressed, with the "
+                "reason (step 1b).",
+                "should",
+                "check",
+                "tools.robustness:entry_problems",
+            ),
+            Requirement(
+                "Judge whether a complete records analysis gives valid inference, from the "
+                "amount of missing information and its likely mechanism (question 1 of step "
+                "1b).",
+                "should",
+                "different",
+                "the strategy is fixed to complete cases; the note on the mechanism is free "
+                "text that no code judges, and no step weighs the share of missing information",
+            ),
+            Requirement(
+                "Plan a sensitivity analysis on the missingness mechanism (question 3 of step 1b).",
+                "should",
+                "missing",
+                "no fork varies the missingness mechanism and no family imputes or weights",
+            ),
+        ),
+    ),
+    # ADEMP (Morris 2019) was written for simulation studies that evaluate statistical methods.
+    # Here one simulation, the design diagnosis of one program on a twin, shows what the plan can
+    # detect. The checklist steps carry no modal verb of their own. The paper says that
+    # simulation studies "will often involve more than one data-generating mechanism to ensure
+    # coverage of different scenarios".
+    MethodCard(
+        "design_diagnosis",
+        _ADEMP,
+        _ADEMP_SOURCE,
+        (
+            Requirement(
+                "Use more than one data-generating mechanism to cover different scenarios.",
+                "should",
+                "missing",
+                "one mechanism: a twin built from the released aggregates with the effect "
+                "planted at the SESOI; no scenario varies the sample size, the tails or a "
+                "relation of a covariate to the outcome",
+            ),
+            # (level assigned)
+            Requirement(
+                "Define the estimand of the simulation: plant an effect whose population value "
+                "equals the smallest effect of interest.",
+                "must",
+                "check",
+                "items:check_design_diagnosis",
+            ),
+            Requirement(
+                "Evaluate the method that will be used: the diagnosis runs the exact program "
+                "of the plan, and a changed program, SESOI or direction makes it stale.",
+                "should",
+                "check",
+                "plan:current_diagnosis",
+            ),
+            # (level assigned)
+            Requirement(
+                "List the performance measures: bias, interval coverage, power and the "
+                "false-positive rate, each held to a limit.",
+                "must",
+                "check",
+                "items:check_design_diagnosis",
+            ),
+            # (level assigned)
+            Requirement(
+                "Choose the number of repetitions so that the Monte Carlo standard error of the "
+                "key performance measures is acceptable.",
+                "must",
+                "different",
+                "the number is a fixed minimum in the settings (power_reps), not derived from a "
+                "target error; a power within power_mcse_factor errors of min_power forces the "
+                "label exploratory (science.label:label_limits)",
+            ),
+            Requirement(
+                "Compute and report the Monte Carlo standard error of each performance estimate.",
+                "should",
+                "different",
+                "power and bias carry one; coverage and the false-positive rate do not",
+            ),
+            Requirement(
+                "Count the repetitions that return no estimate and explore them.",
+                "should",
+                "different",
+                "the computed and the attempted repetitions are both recorded and shown; no "
+                "limit bounds the failures and nothing explores them "
+                "(items:check_design_diagnosis)",
+            ),
+            # The paper's own word for dependence between repetitions is that it must be
+            # avoided.
+            Requirement(
+                "Keep the random numbers of the repetitions independent.",
+                "must",
+                "check",
+                "science.diagnosis:_seed",
+            ),
+            Requirement(
+                "Store the state of the random number generator at the start of each repetition.",
+                "should",
+                "different",
+                "no state is stored; each stream and repetition seeds from the golden seed, "
+                "the stream and the index, so a run is recomputable (science.diagnosis:_seed)",
+            ),
+            Requirement(
+                "Describe the simulation with the ADEMP structure and a rationale for each choice.",
+                "should",
+                "different",
+                "the render gives the results, the twin's fidelity and a closed-form cross-"
+                "check; it states neither the aims nor the mechanism that generates the twin",
+            ),
+            Requirement(
+                "Publish the code that runs the simulation.",
+                "should",
+                "guidance",
+                "",
+            ),
+        ),
+    ),
+    # Van den Akker question 21: present the power at the smallest effect size of interest, using
+    # the sample size left after missing data and outliers.
+    MethodCard(
+        "design_diagnosis",
+        _VDA,
+        _VDA_SOURCE,
+        (
+            Requirement(
+                "Present the statistical power available to detect the smallest effect size of "
+                "interest, at the number of rows left for the confirmation (question 21).",
+                "should",
+                "check",
+                "items:check_design_diagnosis",
+            ),
+        ),
+    ),
+    MethodCard(
+        "design_diagnosis",
+        _GAMBLE,
+        _GAMBLE_SOURCE,
+        (
+            Requirement(
+                "Give references for the nonstandard statistical methods (item 32a).",
+                "should",
+                "missing",
+                "the plan cites no source for the twin or for the planted effect",
+            ),
+        ),
+    ),
+    # Van den Akker question 24: decisions that evaluate the strength or reliability of the
+    # focal test, such as replication and out-of-sample checks.
+    MethodCard(
+        "external_validation",
+        _VDA,
+        _VDA_SOURCE,
+        (
+            Requirement(
+                "Plan the replication of each focal test on a validation source, with the "
+                "columns paired as the dataset stage paired them, after the primary analysis "
+                "(question 24). It applies only where a validation source exists.",
+                "should",
+                "check",
+                "items:check_external_validation",
+            ),
+        ),
+    ),
+    # ICH E9 R1, A.6: the protocol and the analysis plan should pre-specify the estimator
+    # aligned with the primary estimand and a suitable sensitivity analysis; a change to the
+    # estimand should usually be reflected through an amendment of the protocol.
+    MethodCard(
+        "lock",
+        _E9,
+        _E9_SOURCE,
+        (
+            Requirement(
+                "Pre-specify, for each estimand, the aligned estimator and a suitable "
+                "sensitivity analysis before the analysis.",
+                "should",
+                "check",
+                "tools.lock:lock_refusal",
+            ),
+            Requirement(
+                "Reflect a change to the estimand through an amendment of the protocol.",
+                "should",
+                "different",
+                "after the lock no action changes the plan (guards:locked_guard); a change is a "
+                "deviation that the execution stage records, not an amendment",
+            ),
+        ),
+    ),
+    # TARGET item 18: state whether, when and where the protocol was registered.
+    MethodCard(
+        "lock",
+        _TARGET,
+        _TARGET_SOURCE,
+        (
+            Requirement(
+                "State whether, when and where the study protocol was registered (item 18).",
+                "should",
+                "different",
+                "the lock pins the plan, the programs and the golden outputs by hash and records "
+                "the time (plan:lock_for); no external registry holds it and the plan has no "
+                "registration number",
+            ),
+        ),
+    ),
+    # Gamble items 1 to 6: the administrative information of the plan.
+    MethodCard(
+        "lock",
+        _GAMBLE,
+        _GAMBLE_SOURCE,
+        (
+            Requirement(
+                "Refer to the version of the protocol the plan applies to (item 3): the "
+                "snapshot version, the split digest and the hashes of the programs.",
+                "should",
+                "check",
+                "plan:lock_for",
+            ),
+            Requirement(
+                "Give the plan a version number with dates (item 2).",
+                "should",
+                "different",
+                "the version is always 1 and only the lock carries a date (plan:lock_for)",
+            ),
+            Requirement(
+                "Keep the revision history of the plan with a justification and the timing of "
+                "each revision (item 4).",
+                "should",
+                "different",
+                "only a change of the SESOI is kept, with the power seen at the time "
+                "(tools.decision:_revisions); no reason is recorded and no other change is",
+            ),
+            Requirement(
+                "Name the contributors and sign the plan (items 5 and 6).",
+                "should",
+                "different",
+                "the researcher's approval locks the plan and the lock records the literal "
+                "researcher (tools.lock:LOCKED_BY); the person is not named and the plan does "
+                "not say that an agent drafted it",
+            ),
+        ),
+    ),
+    # Van den Akker question 18 asks what the authors know about the dataset that may bear on
+    # the analysis, for every author. It is the template's reason to exist for secondary data.
+    MethodCard(
+        "lock",
+        _VDA,
+        _VDA_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "State the prior knowledge of the data that may bear on the analysis, for every "
+                "author (question 18).",
+                "must",
+                "different",
+                "every aggregate released to the planning agents is logged "
+                "(releases:log_release) and listed in the preregistration, and none relates a "
+                "variable to an outcome (releases:relations_args); the researcher's own prior "
+                "knowledge is not asked or recorded",
+            ),
+            Requirement(
+                "Give a rationale for each hypothesis (question 4).",
+                "should",
+                "missing",
+                "the preregistration prints the statement, role, label and claim type, not the "
+                "evidence trail",
+            ),
+            Requirement(
+                "Name and describe the dataset, say how open it is, how it can be accessed and "
+                "when it was downloaded (questions 5 to 9).",
+                "should",
+                "missing",
+                "the render prints the pinned hash, the dataset ids and the row counts",
+            ),
+            Requirement(
+                "State the unit of analysis (question 13).",
+                "should",
+                "missing",
+                "the dataset card holds the unit of observation; the render does not print it",
+            ),
+            Requirement(
+                "State whether outliers are removed and how (question 15), and whether sampling "
+                "weights exist and how they are used (question 16).",
+                "should",
+                "missing",
+                "the render says neither; the cleaning recipe belongs to the dataset stage",
+            ),
+            Requirement(
+                "List the publications and working papers that use the dataset (question 17).",
+                "should",
+                "missing",
+                "no field holds them",
+            ),
+            Requirement(
+                "Describe the exploration planned beyond the confirmatory tests, or say that "
+                "the paper will mark it (question 25).",
+                "should",
+                "missing",
+                "the execution stage explores after the unsealing and labels it; the "
+                "preregistration is silent on it",
+            ),
+        ),
+    ),
+    # STROBE: a "Checklist of items that should be included in reports". The stage builds the
+    # paper rehearsal of the checklist from the plan.
+    MethodCard(
+        "lock",
+        _STROBE,
+        _STROBE_SOURCE,
+        (
+            Requirement(
+                "Give every item of the checklist a place in the report: a plan item maps to a "
+                "field of the plan, a result item waits for the execution stage. The code "
+                "checks that each mapped field is filled, not that it answers the item.",
+                "should",
+                "check",
+                "report.rehearsal:rehearsal_problems",
+            ),
+            Requirement(
+                "Describe the analytical methods that take account of the sampling strategy "
+                "(item 12d), the methods for subgroups and interactions (item 12b), the "
+                "handling of quantitative variables (item 11) and the efforts to address bias "
+                "(item 9).",
+                "should",
+                "different",
+                "the rehearsal maps 12d to the sampling split, 12b to the forks, 11 to the "
+                "metric of the decision rule and 9 to the negative control, which answer other "
+                "questions than the items ask",
+            ),
+            Requirement(
+                "Give the unadjusted and the confounder-adjusted estimates (item 16a).",
+                "should",
+                "missing",
+                "no planned unadjusted estimate exists; the main results table has one row per "
+                "hypothesis",
+            ),
+        ),
+    ),
 )

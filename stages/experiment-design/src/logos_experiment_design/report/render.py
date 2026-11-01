@@ -502,7 +502,8 @@ def render_preregistration(plan: AnalysisPlan) -> str:
     out: list[str] = [
         "# Preregistration of a secondary data analysis",
         "",
-        f"Plan {plan.id}, version {plan.version}. Sections follow {PREREGISTRATION_TEMPLATE}.",
+        f"Plan {plan.id}, version {plan.version}. Sections adapt {PREREGISTRATION_TEMPLATE}; "
+        "the method cards of the experiment design stage record where they differ from it.",
         "",
         "## Pinned inputs",
         "",
