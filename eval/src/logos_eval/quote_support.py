@@ -187,7 +187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
     predicted, stopped = asyncio.run(predict(host, pairs))
-    report = {**score(pairs, predicted), "tokens": usage.total(), "stopped": stopped}
+    report = {**score(pairs, predicted), "tokens": usage.total, "stopped": stopped}
     print(render(report))
     print(f"tokens {report['tokens']}" + (f"  {stopped}" if stopped else ""))
     if args.out:
