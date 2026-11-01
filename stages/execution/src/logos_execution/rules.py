@@ -14,6 +14,7 @@ class Rule(NamedTuple):
 
 
 ENGINE = (
+    Rule("A scan already in the ledger is refused.", "tools.exploration:_same_scan"),
     Rule(
         "an entry of the envelope with an error is repaired with rerun_program; a posted result "
         "is final.",

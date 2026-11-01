@@ -5,6 +5,7 @@ import pytest
 from logos_engine.harness.loop import peek
 
 from logos_execution import items
+from logos_execution.tools import exploration as exploration_tools
 from logos_execution.workspace import log_event, mapping, put
 from tests.support import world
 
@@ -123,7 +124,9 @@ def test_a_surprise_without_a_decision_and_a_candidate_without_a_tier_are_red(w)
     assert items.check_exploration(ws).ok and items.check_packaging(ws).ok
 
 
-def test_the_streak_ends_the_exploration_only_once_every_hypothesis_has_a_scan(w):
+def test_the_streak_ends_the_exploration_only_once_every_hypothesis_has_a_scan(w, monkeypatch):
+    # the synthetic table has one modifier, and this test needs several procedures
+    monkeypatch.setattr(exploration_tools, "_same_scan", lambda *_: None)
     ctx, ws = world.prepared(w, settings={"explore_min_procedures": 5, "explore_noise_streak": 1})
     world.call(ctx, ws, "request_unseal")
     world.call(ctx, ws, "explore", hypothesis_id="H2", modifiers=["site"])

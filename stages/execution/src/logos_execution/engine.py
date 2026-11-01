@@ -67,7 +67,8 @@ Order of work:
   what the same scan finds when the outcome carries no signal. Only a scan whose signal passes its
   bar is a surprise. Modifiers are categorical columns that are not the exposure, the outcome or a
   population filter of the program; only linear families are scanned. A scan takes at most
-  explore_max_modifiers modifiers. Stop when the tool says to stop: the settings cap the procedures
+  explore_max_modifiers modifiers. A scan already in the ledger is refused. Stop when the tool
+  says to stop: the settings cap the procedures
   and end the exploration after a streak of procedures under their bar.
 - Propose every surprising ledger entry as a candidate: the reserve rows decide, not you. Code
   takes the modifier, level and direction from the entry; your sentence may hold no number that is

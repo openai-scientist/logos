@@ -6,6 +6,7 @@ from logos_contract.artifacts import RowFilter
 from logos_engine.harness import no_unreferenced_digits
 
 from logos_execution import programs
+from logos_execution.tools import exploration as exploration_tools
 from logos_execution.tools.exploration import _categorical_covariates, _from_entry
 from logos_execution.workspace import card_for, mapping, plan_of
 from tests.support import world
@@ -169,7 +170,21 @@ def test_explore_refuses_an_unknown_hypothesis_a_bad_modifier_and_too_many(unsea
     assert ws.get("ledger") == []
 
 
-def test_explore_stops_at_the_maximum_and_after_a_streak_under_the_bar(w):
+def test_the_same_scan_is_not_run_twice_with_a_new_noise_bar(unsealed):
+    ctx, ws = unsealed
+    first = world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    assert "error" not in first
+    refused = world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])["error"]
+    assert "already scanned" in refused and "noise bar" in refused
+    assert len(ws.get("ledger")) == 1
+    # positive control: the same modifier on another hypothesis is another question
+    other = world.call(ctx, ws, "explore", hypothesis_id="H2", modifiers=["site"])
+    assert "already scanned" not in other.get("error", "")
+
+
+def test_explore_stops_at_the_maximum_and_after_a_streak_under_the_bar(w, monkeypatch):
+    # the synthetic table has one modifier, and this test needs several procedures
+    monkeypatch.setattr(exploration_tools, "_same_scan", lambda *_: None)
     ctx, ws = world.prepared(w, settings={"explore_max_procedures": 1})
     world.call(ctx, ws, "request_unseal")
     world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
@@ -400,7 +415,11 @@ def test_deviate_appends_what_why_and_when(sealed):
     assert entry["at"].endswith("Z")
 
 
-def test_a_candidate_confirmed_alone_gets_the_adjusted_p_of_a_round_with_all_of_them(unsealed):
+def test_a_candidate_confirmed_alone_gets_the_adjusted_p_of_a_round_with_all_of_them(
+    unsealed, monkeypatch
+):
+    # the synthetic table has one modifier, and this test needs several procedures
+    monkeypatch.setattr(exploration_tools, "_same_scan", lambda *_: None)
     ctx, ws = unsealed
     for _ in range(2):
         world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])

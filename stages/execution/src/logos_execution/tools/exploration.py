@@ -88,6 +88,11 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
         card = card_for(ctx, ws, args.hypothesis_id, modifiers)
     except DataUnavailable as error:
         return refuse(str(error))
+    if (earlier := _same_scan(ledger, args.hypothesis_id, modifiers)) is not None:
+        return refuse(
+            f"ledger entry {earlier} already scanned {args.hypothesis_id} on {modifiers}; a "
+            "second scan would draw a new noise bar for the same question. Read that entry"
+        )
     part = names.EXPLORATION if (found.labels == 0).any() else names.CONFIRMATION
     entry = subgroup_scan(
         main,
@@ -104,6 +109,17 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
     entry |= {"index": index, "part": part}
     put(ws, "ledger", [*ledger, entry])
     return entry
+
+
+def _same_scan(
+    ledger: list[dict[str, Any]], hypothesis_id: str, modifiers: list[str]
+) -> int | None:
+    """The index of the ledger entry that scanned this hypothesis on these modifiers."""
+    for entry in ledger:
+        asked = entry["arguments"]
+        if asked["hypothesis_id"] == hypothesis_id and set(asked["modifiers"]) == set(modifiers):
+            return entry["index"]
+    return None
 
 
 def _categorical_covariates(main: IndexedExperiment, card: DataCard, most: int) -> list[str]:
