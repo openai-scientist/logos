@@ -37,9 +37,10 @@ from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.prelude import PRELUDE
-from logos_experiment_design.review import METHODOLOGIST, OBJECT
+from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
+from logos_experiment_design.tools.lock import LOCK_PLAN
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -207,7 +208,8 @@ def harness_spec() -> HarnessSpec:
         tools=design_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
-        guards=GUARDS,
+        # the snapshot guard runs last: it saves the plan only for a lock the other guards allow
+        guards=[*GUARDS, snapshot_guard],
         reviewers=[METHODOLOGIST],
         system_prompt=SYSTEM_PROMPT,
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
@@ -216,6 +218,7 @@ def harness_spec() -> HarnessSpec:
         input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, names.HYPOTHESES, PLATFORM_DATASET],
         settings_model=ExperimentDesignSettings,
         review_object=OBJECT,
+        reviewed_actions={LOCK_PLAN: OBJECT},
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),

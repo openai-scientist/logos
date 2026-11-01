@@ -1,18 +1,22 @@
 """The independent review of the analysis plan: the Methodologist reads the plan as the hand-off
 publishes it and code confirms each finding by its quote.
 
-The review runs after the work step has ended, on a plan that is locked or waits for the
-researcher's lock. A repair after that point would leave the design diagnosis and the lock stale
-and no contract item would check them again, so a confirmed blocking finding is kept as a known
-risk and published as a gap."""
+The review runs before the researcher is asked to lock the plan, so the question shows the
+findings. A repair at that point would leave the design diagnosis stale and no contract item would
+check it again, so a confirmed blocking finding is kept as a known risk, shown in the question and
+published as a gap. The lock guard saves the plan it is about to commit as the workspace object
+``plan``; a version already reviewed there is not reviewed again by the final step. When the
+researcher never reaches the lock question, the final step reviews the plan as published."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from logos_engine.harness import Workspace, object_guard
+from logos_contract.actions import ActionType
+from logos_engine.harness import Actor, Workspace, current_workspace, object_guard
 
 from logos_experiment_design.plan import assemble
+from logos_experiment_design.tools.lock import LOCK_PLAN
 
 OBJECT = "plan"
 #: The most characters of the plan the reviewer is shown; the parts it judges come first.
@@ -39,6 +43,17 @@ def reviewed(ws: Workspace) -> dict[str, Any]:
     """The plan the hand-off publishes, without its ids and hashes."""
     built = assemble(ws).model_dump(mode="json")
     return {key: built[key] for key in _ORDER}
+
+
+def snapshot_guard(action: ActionType, args: dict[str, Any]) -> str | None:
+    """Save the plan the lock would commit as the object ``plan``, once per distinct version, so
+    the reviewers can judge it before the lock question. It never refuses."""
+    if action.name == LOCK_PLAN:
+        ws = current_workspace()
+        plan = reviewed(ws)
+        if ws.get(OBJECT) != plan:
+            ws.put(OBJECT, plan, Actor.code)
+    return None
 
 
 METHODOLOGIST = object_guard(
