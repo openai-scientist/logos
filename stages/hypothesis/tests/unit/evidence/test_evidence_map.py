@@ -1,6 +1,5 @@
-"""The evidence map: cells, gaps, contribution type, pooled priors, the tool and the check."""
+"""The evidence map: cells, gaps, risk of bias, contribution type, the tool and the check."""
 
-import math
 from typing import Any
 
 import pytest
@@ -14,7 +13,6 @@ from logos_hypothesis.evidence.evidence_map import (
     check_map,
     contribution_type,
     map_tools,
-    pooled_priors,
 )
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -28,6 +26,7 @@ from logos_hypothesis.evidence.models import (
     Peco,
     Protocol,
 )
+from logos_hypothesis.settings import HypothesisSettings
 
 PROTOCOL = Protocol(
     version=1,
@@ -184,84 +183,12 @@ def test_contribution_type_follows_the_gap_rules(gaps, expected):
     assert contribution_type(cell) == expected
 
 
-# -- pooled priors --------------------------------------------------------------------------------
-
-
-def pooled_cards(measure: str, rows: list[tuple[float, float, float]]) -> list[Card]:
-    return [
-        card(
-            f"p{i}",
-            [
-                Effect(
-                    exposure="remote",
-                    outcome="satisfaction",
-                    measure=measure,
-                    value=v,
-                    ci_low=lo,
-                    ci_high=hi,
-                    direction="positive",
-                    quote="x",
-                )  # fmt: skip
-            ],
-        )
-        for i, (v, lo, hi) in enumerate(rows)
-    ]
-
-
-def map_of(cards: list[Card]) -> EvidenceMap:
-    return build_map(PROTOCOL, cards, [], None)
-
-
-def test_pooled_prior_of_mean_differences_weights_by_inverse_variance():
-    # Half-widths 1, 1, 0.5 give weights 1, 1, 4 (se = half / 1.959964).
-    cards = pooled_cards("mean difference", [(1, 0, 2), (2, 1, 3), (3, 2.5, 3.5)])
-    (prior,) = pooled_priors(map_of(cards), cards)
-    half = 1 / math.sqrt(6)  # 1 / (1.959964 * sqrt(sum of weights / 1.959964**2))
-    assert prior["estimate"] == pytest.approx(2.5)
-    assert prior["ci_low"] == pytest.approx(2.5 - half)
-    assert prior["ci_high"] == pytest.approx(2.5 + half)
-    assert (prior["k"], prior["label"], prior["measure"]) == (3, "exploratory", "mean difference")
-    assert (prior["exposure"], prior["outcome"]) == ("remote", "satisfaction")
-    assert prior["card_ids"] == ["p0", "p1", "p2"]
-
-
-def test_pooled_prior_of_odds_ratios_is_computed_on_the_log_scale():
-    # Odds ratios 2, 4, 8 with log half-width 0.5 each: equal weights, log mean = ln 4.
-    rows = [(v, math.exp(math.log(v) - 0.5), math.exp(math.log(v) + 0.5)) for v in (2, 4, 8)]
-    cards = pooled_cards("Odds Ratio", rows)
-    (prior,) = pooled_priors(map_of(cards), cards)
-    half = 0.5 / math.sqrt(3)
-    assert prior["estimate"] == pytest.approx(4.0)
-    assert prior["ci_low"] == pytest.approx(4 * math.exp(-half))
-    assert prior["ci_high"] == pytest.approx(4 * math.exp(half))
-
-
-def test_no_prior_with_fewer_than_three_estimates():
-    cards = pooled_cards("mean difference", [(1, 0, 2), (2, 1, 3)])
-    assert pooled_priors(map_of(cards), cards) == []
-
-
-def test_estimates_without_an_interval_do_not_count_toward_a_prior():
-    cards = pooled_cards("mean difference", [(1, 0, 2), (2, 1, 3)])
-    cards.append(card("p9", [effect("remote", "satisfaction", "positive", value=3.0)]))
-    assert pooled_priors(map_of(cards), cards) == []
-
-
-def test_a_study_with_two_estimates_of_one_measure_counts_once():
-    cards = pooled_cards("mean difference", [(1, 0, 2), (2, 1, 3)])
-    twice = cards[1].model_copy(update={"card_id": "p1b"})
-    extra = cards[0].effects[0].model_copy(update={"value": 1.5, "ci_low": 0.5, "ci_high": 2.5})
-    cards[0] = cards[0].model_copy(update={"effects": [*cards[0].effects, extra]})
-    assert pooled_priors(map_of(cards), cards) == []  # two studies, three estimates: no prior
-    cards.append(twice)
-    (prior,) = pooled_priors(map_of(cards), cards)
-    assert prior["k"] == 3 and prior["card_ids"] == ["p0", "p1", "p1b"]
-
-
 # -- tool and check -------------------------------------------------------------------------------
 
 
 class _Ctx:
+    settings = HypothesisSettings()
+
     def write(self, name: str, value: Any) -> None:
         pass
 
@@ -285,7 +212,7 @@ def run_tool(ws: Workspace) -> Any:
     (tool,) = map_tools()
     assert tool.action == BUILD_MAP.name
     with bound_workspace(ws):
-        return tool.tool.run(None, _NoArgs())
+        return tool.tool.run(_Ctx(), _NoArgs())
 
 
 def test_build_map_tool_stores_the_map_and_reports_counts_and_gaps():
@@ -297,11 +224,11 @@ def test_build_map_tool_stores_the_map_and_reports_counts_and_gaps():
         2,
         ["conflicting"],
     )
-    assert result["pooled_priors"] == 0
+    assert "pooled_priors" not in result
     assert ws.get("evidence_map") == build_map(PROTOCOL, CARDS, APPRAISALS, None).model_dump(
         mode="json"
     )
-    assert ws.get("pooled_priors") == []
+    assert ws.get("pooled_priors") is None
 
 
 @pytest.mark.parametrize("missing", ["protocol", "cards", "appraisals"])
@@ -350,3 +277,100 @@ def test_check_map_is_red_when_the_cards_change_after_the_build():
     result = check_map(ws)
     assert not result.ok
     assert "size x hours" in result.reason
+
+
+# -- conflict share -------------------------------------------------------------------------------
+
+
+def opposed(positive: int, negative: int) -> list[Card]:
+    return [
+        card(f"p{i}", [effect("remote", "satisfaction", "positive")]) for i in range(positive)
+    ] + [card(f"n{i}", [effect("remote", "satisfaction", "negative")]) for i in range(negative)]
+
+
+def gaps_of(cards: list[Card], **kw: Any) -> list[GapType]:
+    return cell_of(build_map(PROTOCOL, cards, [], None, **kw), "remote", "satisfaction").gaps
+
+
+def test_one_opposing_card_among_many_is_not_a_conflict():
+    assert GapType.conflicting not in gaps_of(opposed(14, 1))  # 1 of 15 is under the 0.2 share
+
+
+def test_an_opposing_minority_at_the_share_is_a_conflict():
+    assert GapType.conflicting in gaps_of(opposed(4, 1))  # 1 of 5 is exactly 0.2
+    assert GapType.conflicting in gaps_of(opposed(1, 1))
+
+
+def test_the_minority_share_comes_from_the_argument():
+    assert GapType.conflicting in gaps_of(opposed(14, 1), conflict_minority_share=0.05)
+    assert GapType.conflicting not in gaps_of(opposed(1, 1), conflict_minority_share=0.6)
+
+
+def test_cards_of_one_direction_are_never_a_conflict():
+    assert GapType.conflicting not in gaps_of(opposed(3, 0))
+
+
+def test_the_tool_stores_the_minority_share_so_the_check_agrees_with_the_build():
+    class Ctx(_Ctx):
+        settings = HypothesisSettings(conflict_minority_share=0.5)
+
+    ws = workspace(
+        protocol=PROTOCOL.model_dump(mode="json"),
+        cards=[c.model_dump(mode="json") for c in opposed(4, 1)],
+        appraisals=[],
+    )
+    (tool,) = map_tools()
+    with bound_workspace(ws):
+        tool.tool.run(Ctx(), _NoArgs())
+    stored = cell_of(EvidenceMap.model_validate(ws.get("evidence_map")), "remote", "satisfaction")
+    assert GapType.conflicting not in stored.gaps
+    assert check_map(ws).ok
+
+
+# -- cards without an effect ----------------------------------------------------------------------
+
+
+def test_a_cell_is_empty_only_when_no_card_could_belong_to_it():
+    cards = [*CARDS, card("c9", [])]
+    m = build_map(PROTOCOL, cards, APPRAISALS, None)
+    assert m.unplaced_card_ids == ["c9"]
+    empty = cell_of(m, "size", "hours")
+    assert empty.study_count == 0 and empty.gaps == []
+    assert cell_of(build_map(PROTOCOL, CARDS, APPRAISALS, None), "size", "hours").gaps == [
+        GapType.no_studies
+    ]
+
+
+def test_an_empty_cell_beside_an_unplaced_card_is_not_called_a_replication():
+    m = build_map(PROTOCOL, [*CARDS, card("c9", [])], APPRAISALS, None)
+    empty = cell_of(m, "size", "hours")
+    assert empty.gaps == [] and contribution_type(empty) == ContributionType.true_gap
+
+
+def test_a_cell_with_no_card_and_none_unplaced_is_a_true_gap():
+    m = build_map(PROTOCOL, [], [], None)
+    assert {tuple(c.gaps) for c in m.cells} == {(GapType.no_studies,)}
+
+
+# -- risk of bias and population ------------------------------------------------------------------
+
+
+def test_each_cell_counts_its_cards_by_risk_of_bias_and_the_map_names_the_label():
+    levels = {"c1": "low", "c2": "high"}
+    appraisals = [
+        a.model_copy(update={"risk_of_bias": levels.get(a.card_id, "some_concerns")})
+        for a in APPRAISALS
+    ]
+    m = build_map(PROTOCOL, CARDS, appraisals, None)
+    assert cell_of(m, "remote", "satisfaction").risk_of_bias == {"low": 1, "high": 1}
+    assert cell_of(m, "size", "hours").risk_of_bias == {}
+    assert "not a validated" in m.risk_of_bias_label and "Rapid appraisal" in m.risk_of_bias_label
+
+
+def test_the_map_reports_the_share_of_cards_whose_population_does_not_match():
+    m = build_map(PROTOCOL, CARDS, APPRAISALS, None)  # only c3 mismatches
+    assert m.population_mismatch_share == pytest.approx(0.25)
+    assert cell_of(m, "remote", "hours").population_mismatch_share == 1.0
+    assert cell_of(m, "remote", "satisfaction").population_mismatch_share == 0.0
+    assert cell_of(m, "size", "hours").population_mismatch_share is None
+    assert build_map(PROTOCOL, CARDS, [], None).population_mismatch_share is None

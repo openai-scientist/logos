@@ -42,8 +42,16 @@ class HypothesisSettings(BaseModel):
     screening_band: float = Field(0.2, ge=0, le=0.5)
     #: Share of the other screened records that also gets a second screener, for the agreement.
     screening_sample: float = Field(0.2, ge=0, le=1)
+    #: Agreement (Cohen's kappa) between the first and second screener below which the second
+    #: screener also decides every other record of the call; kappa still below it afterwards is a
+    #: gap of the review. The Cochrane rapid-review guidance gives 0.8 as the example of good
+    #: agreement.
+    screening_kappa_target: float = Field(0.8, ge=-1, le=1)
     #: Records per screening call.
     screening_batch: int = Field(10, ge=1)
     #: One call of the review model per card asks whether each effect quote supports what the
     #: card says; the answer is a known risk beside the card, never a reason to drop it.
     check_quote_support: bool = True
+    #: A cell of the evidence map is conflicting when the cards of the less common direction
+    #: (positive or negative) are at least this share of its cards.
+    conflict_minority_share: float = Field(0.2, ge=0, le=0.5)

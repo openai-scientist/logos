@@ -54,8 +54,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
     "hypothesis.build_map": Checkpoint(
         decides="Build the map of the evidence.",
         why="The map shows which exposures and outcomes have studies and where there are gaps.",
-        if_approved="Code counts the cards by topic and finds the gaps. It also pools the effects "
-        "into starting estimates. It can be run again.",
+        if_approved="Code counts the cards by topic and finds the gaps. It can be run again.",
         risk="A map built on few or weak cards can show a gap that is only a gap in your search.",
     ),
     "hypothesis.propose": Checkpoint(

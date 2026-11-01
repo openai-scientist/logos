@@ -94,7 +94,10 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
   After each round, screen the new records. Run another round while the last round added as many
   eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
   at least min_screened records are screened. After max_search_rounds rounds no round runs; if
-  the rule is still unmet, call cannot_repair on it.
+  the rule is still unmet, call cannot_repair on it. A source that failed has no finding: run its
+  queries again, or call cannot_repair to keep the failure as a gap of the review.
+- Screening: agreement below screening_kappa_target makes the second screener decide every other
+  record of the call. If kappa stays below the target, call cannot_repair to keep it as a gap.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
   quote is copied from the abstract and each number is in its quote.
 - Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and

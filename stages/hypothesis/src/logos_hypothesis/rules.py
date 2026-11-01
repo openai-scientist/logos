@@ -3,6 +3,9 @@
 ``tests/unit/test_prompt_rules.py`` asserts every phrase is in its prompt and every ``check``
 resolves. ``check`` is ``module:function`` under ``logos_hypothesis``. A rule marked ``content``
 is a judgment the model makes; code cannot verify it, so the prompt gives it as guidance.
+
+``METHOD_CARDS`` (at the end) records, for each contract item, what the published method asks and
+which code enforces it.
 """
 
 from typing import NamedTuple
@@ -11,6 +14,24 @@ from typing import NamedTuple
 class Rule(NamedTuple):
     phrase: str
     check: str
+
+
+class Requirement(NamedTuple):
+    text: str  # what the standard asks, in our words
+    level: str  # "must" | "should"
+    status: str  # "check" | "guidance" | "different" | "missing"
+    detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+
+
+class MethodCard(NamedTuple):
+    step: str  # the contract item
+    standard: str
+    source: str  # DOI or URL
+    requirements: tuple[Requirement, ...]
+
+
+LEVELS = ("must", "should")
+STATUSES = ("check", "guidance", "different", "missing")
 
 
 ENGINE = (
@@ -26,6 +47,8 @@ ENGINE = (
         "run_search takes only search strings of the protocol.",
         "evidence.search:_run_search",
     ),
+    Rule("A source that failed has no finding", "evidence.search:check_search_log"),
+    Rule("If kappa stays below the target", "evidence.screening:check_screening"),
     Rule("After max_search_rounds rounds no round runs", "evidence.search:_run_search"),
     Rule("The PRISMA counts come from code.", "evidence.search:build_prisma"),
     Rule(
@@ -127,4 +150,557 @@ PRIOR_ART = (
     Rule("quote is a passage of at least four words", "hypotheses:_prior_art"),
     Rule("copied word for word from that paper's abstract", "hypotheses:_prior_art"),
     Rule("paper_id is the id of one paper of the task", "hypotheses:_prior_art"),
+)
+
+# Levels. The Cochrane rapid review guidance (Garritty 2024) words every item as a
+# recommendation, most with "should"; that is its own level and it is "should" here. PRISMA 2020,
+# PRISMA-S and PECO state their items as plain instructions ("Specify", "Present") with no
+# "must" or "should". For those a requirement is "must" when breaking it can change a conclusion
+# and "should" otherwise; both levels are assigned by us, not the standard's. Each assigned
+# "must" is marked "(level assigned)" in the comment above it.
+#
+# Fit. Every standard was written for another field: the Cochrane guidance for rapid reviews of
+# the effectiveness of health interventions, PRISMA and PRISMA-S for systematic reviews in
+# health, PECO for exposure questions in environmental and occupational health. This stage reviews
+# abstracts for exposure-outcome hypotheses in a student's research, so each card is an
+# adaptation, and a requirement that does not carry over says so in its status.
+#
+# Sources. Garritty 2024 (a repository copy of the full text), PRISMA 2020 and PRISMA-S (full text
+# from Europe PMC) were read for the items cited. PECO (Morgan 2018) was read only through a
+# summary of its web page, not its full text; its cards hold only the four elements the summary
+# names.
+
+_COCHRANE = "Cochrane rapid review methods (Garritty 2024), adapted"
+_COCHRANE_SOURCE = "https://doi.org/10.1136/bmj-2023-076335"
+_PRISMA = "PRISMA 2020 (Page 2021), adapted"
+_PRISMA_SOURCE = "https://doi.org/10.1371/journal.pmed.1003583"
+_PRISMA_S = "PRISMA-S (Rethlefsen 2021), adapted"
+_PRISMA_S_SOURCE = "https://doi.org/10.1186/s13643-020-01542-z"
+_PECO = "PECO framework (Morgan 2018), adapted"
+_PECO_SOURCE = "https://pmc.ncbi.nlm.nih.gov/articles/PMC6908441/"
+
+METHOD_CARDS = (
+    # Garritty 2024 recommendations 1, 2 and 3.3, and "allow for changes to the protocol".
+    MethodCard(
+        "protocol",
+        _COCHRANE,
+        _COCHRANE_SOURCE,
+        (
+            Requirement(
+                "Do not search before the protocol is written and locked.",
+                "should",
+                "check",
+                "evidence.search:_run_search",
+            ),
+            Requirement(
+                "Define the eligibility criteria in the protocol: at least one inclusion and one "
+                "exclusion criterion.",
+                "should",
+                "check",
+                "evidence.protocol:WriteProtocolArgs",
+            ),
+            Requirement(
+                "Describe in the protocol the methods of study selection, data extraction, risk "
+                "of bias and synthesis.",
+                "should",
+                "missing",
+                "the protocol holds the question, PECO, concepts, eligibility criteria, sources, "
+                "search strings and the first year; the other methods are fixed in code and are "
+                "not written into the protocol",
+            ),
+            Requirement(
+                "Give the methodological reason when the search date is restricted.",
+                "should",
+                "missing",
+                "year_min is recorded in the protocol and has no field for its reason",
+            ),
+            Requirement(
+                "Involve the knowledge user in setting and refining the question and the "
+                "eligibility criteria.",
+                "should",
+                "different",
+                "the lock is an acceptance action, so the run preset decides whether the "
+                "researcher is asked; no check requires the researcher to set or refine the "
+                "criteria before the search",
+            ),
+            Requirement(
+                "Track every amendment of the protocol as a version.",
+                "should",
+                "check",
+                "evidence.protocol:_write_protocol",
+            ),
+        ),
+    ),
+    # PRISMA 2020 items 24a to 24c, on registration, access and amendments.
+    MethodCard(
+        "protocol",
+        _PRISMA,
+        _PRISMA_SOURCE,
+        (
+            Requirement(
+                "Provide the registration information or state that the review was not registered.",
+                "should",
+                "missing",
+                "no statement about registration is written into the literature base",
+            ),
+            Requirement(
+                "Indicate where the protocol can be accessed: every version is published in the "
+                "literature base.",
+                "should",
+                "check",
+                "handoff:_protocol_versions",
+            ),
+            Requirement(
+                "Describe and explain any amendment of the protocol.",
+                "should",
+                "missing",
+                "each amendment is a version that can be compared with the one before, but a "
+                "version has no field for the reason of the change",
+            ),
+        ),
+    ),
+    # PECO is a framework for forming a question. The summary read names the four elements.
+    MethodCard(
+        "protocol",
+        _PECO,
+        _PECO_SOURCE,
+        (
+            Requirement(
+                "State the question as its four elements: population, exposure, comparator and "
+                "outcome.",
+                "should",
+                "check",
+                "evidence.models:Peco",
+            ),
+            # (level assigned)
+            Requirement(
+                "Each of the four elements has content.",
+                "must",
+                "missing",
+                "the four fields are required, but an empty string is accepted for each of them",
+            ),
+        ),
+    ),
+    # PRISMA-S items 1, 8, 9, 13, 15 and 16 on the search.
+    MethodCard(
+        "search_log",
+        _PRISMA_S,
+        _PRISMA_S_SOURCE,
+        (
+            Requirement(
+                "Name each individual source searched.",
+                "should",
+                "check",
+                "evidence.search:_entries",
+            ),
+            Requirement(
+                "Record the search string of every query for every source.",
+                "should",
+                "check",
+                "evidence.search:_entries",
+            ),
+            Requirement(
+                "Record the search strategy as run at each source.",
+                "should",
+                "different",
+                "the log keeps the string that was sent; a source that rewrites it (arXiv ANDs "
+                "the terms it keeps) shows the rewrite nowhere",
+            ),
+            Requirement(
+                "Record the most records asked of a source for each query.",
+                "should",
+                "check",
+                "evidence.search:_entries",
+            ),
+            Requirement(
+                "Give the reason for each limit applied to a search.",
+                "should",
+                "missing",
+                "the cap per query is logged and the first year is in the protocol, with no "
+                "field for why either was chosen",
+            ),
+            Requirement(
+                "Give the date of each search.", "should", "check", "evidence.search:_entries"
+            ),
+            # (level assigned)
+            Requirement(
+                "Report the records identified from each source, and report a source that did "
+                "not answer as a failure, never as zero records.",
+                "must",
+                "check",
+                "evidence.search:check_search_log",
+            ),
+            Requirement(
+                "Describe the process used to remove duplicate records.",
+                "should",
+                "missing",
+                "papers with the same DOI, else the same title, are merged in code, and the "
+                "literature base does not say so",
+            ),
+        ),
+    ),
+    # PRISMA 2020 item 16a on the flow of records.
+    MethodCard(
+        "search_log",
+        _PRISMA,
+        _PRISMA_SOURCE,
+        (
+            Requirement(
+                "Show the flow from the records identified through screening to the studies "
+                "included, with counts that add up.",
+                "should",
+                "check",
+                "evidence.search:check_search_log",
+            ),
+            Requirement(
+                "Count the duplicates removed apart from the records dropped for another reason.",
+                "should",
+                "different",
+                "the duplicates are the difference between the hits and the stored records, so a "
+                "paper with no title or DOI counts as a duplicate; the 2020 boxes for reports "
+                "sought and not retrieved are absent",
+            ),
+        ),
+    ),
+    # Garritty 2024 recommendations 4 to 7, on the search.
+    MethodCard(
+        "search_log",
+        _COCHRANE,
+        _COCHRANE_SOURCE,
+        (
+            Requirement(
+                "Search a small number, and at least two, of bibliographic databases.",
+                "should",
+                "missing",
+                "the protocol and the settings accept a single source, the search runs every "
+                "enabled source whatever the protocol lists, and nothing requires two to answer",
+            ),
+            Requirement(
+                "Involve an information specialist to develop the search strategy.",
+                "should",
+                "missing",
+                "the agent writes the search strings and no role stands in for a specialist",
+            ),
+            Requirement(
+                "Peer review the primary search strategy (PRESS), or at least double check it "
+                "for typographical errors, missed keywords and structure.",
+                "should",
+                "missing",
+                "no reviewer or check reads the search strings before the search",
+            ),
+            Requirement(
+                "Assess the need for grey literature and supplemental searching, and justify "
+                "the sources.",
+                "should",
+                "missing",
+                "no assessment is recorded; the search covers the enabled literature indexes only",
+            ),
+        ),
+    ),
+    # The stopping rule (saturation, minimum screened, round limit) is the stage's own design and
+    # none of these standards asks for it, so it has no requirement. Garritty 2024
+    # recommendation 24 asks for the restricted methods and their limits to be reported.
+    MethodCard(
+        "stopping",
+        _COCHRANE,
+        _COCHRANE_SOURCE,
+        (
+            Requirement(
+                "A search that ended on a restriction (the round limit, or fewer records "
+                "screened than the minimum) is flagged as not complete.",
+                "should",
+                "check",
+                "evidence.search:check_stopping",
+            ),
+            Requirement(
+                "Describe the restricted methods used.",
+                "should",
+                "check",
+                "handoff:review_restrictions",
+            ),
+            Requirement(
+                "Discuss how the restricted methods may influence the findings.",
+                "should",
+                "missing",
+                "the restrictions are listed in fixed words; nothing says how they could bias "
+                "the findings",
+            ),
+        ),
+    ),
+    # Garritty 2024 recommendations 8 and 9 on screening; the two numbers (20 percent, kappa 0.8)
+    # are examples in the guidance, which calls the 20 percent not evidence based.
+    MethodCard(
+        "screening",
+        _COCHRANE,
+        _COCHRANE_SOURCE,
+        (
+            Requirement(
+                "Pilot the screening on a sample of records so that the screeners apply the "
+                "criteria alike.",
+                "should",
+                "missing",
+                "the stage has no pilot; the sample for the second screener runs in the same "
+                "call as the main pass",
+            ),
+            Requirement(
+                "Screen at least a fifth of the records twice, independently.",
+                "should",
+                "different",
+                "a hash of the record id picks the sample, so it is a fifth only in expectation, "
+                "and records near the threshold are added; no check holds the share to the "
+                "setting",
+            ),
+            Requirement(
+                "Compute the agreement (Cohen's kappa) of the two screeners on the records "
+                "screened twice.",
+                "should",
+                "check",
+                "evidence.screening:check_screening",
+            ),
+            Requirement(
+                "When agreement is low, screen dually until agreement is good.",
+                "should",
+                "different",
+                "below the target kappa the second screener decides every other record of that "
+                "call, once, with no repeat until agreement is reached; kappa still below the "
+                "target is flagged as a gap of the review",
+            ),
+        ),
+    ),
+    # PRISMA 2020 items 5, 8 and 16b, applied to a screening of abstracts.
+    MethodCard(
+        "screening",
+        _PRISMA,
+        _PRISMA_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "Judge every record against the inclusion and exclusion criteria of the final "
+                "protocol, so that no record rests on criteria the review no longer uses.",
+                "must",
+                "check",
+                "evidence.screening:check_screening",
+            ),
+            Requirement(
+                "Record how many screeners judged each record, and that the second screener "
+                "worked without seeing the first decision.",
+                "should",
+                "check",
+                "evidence.screening:_screen",
+            ),
+            Requirement(
+                "Name the automation tool used to screen.",
+                "should",
+                "missing",
+                "a decision records its role (first, second, third) and not the model behind it",
+            ),
+            Requirement(
+                "Give the reason for each exclusion.",
+                "should",
+                "check",
+                "evidence.screening:check_screening",
+            ),
+            Requirement(
+                "Cite the records that were excluded.",
+                "should",
+                "missing",
+                "the published screening holds record ids, and the literature base has no list "
+                "of records with their titles",
+            ),
+        ),
+    ),
+    # Garritty 2024 recommendations 10 to 12 on data extraction.
+    MethodCard(
+        "cards",
+        _COCHRANE,
+        _COCHRANE_SOURCE,
+        (
+            Requirement(
+                "Limit the data extracted to the most important fields.",
+                "should",
+                "check",
+                "evidence.models:Card",
+            ),
+            Requirement(
+                "Pilot the extraction on a few records before the full pass.",
+                "should",
+                "missing",
+                "the stage has no pilot",
+            ),
+            Requirement(
+                "Verify each extracted quote against the source text and each number against "
+                "its quote.",
+                "should",
+                "check",
+                "evidence.cards:check_cards",
+            ),
+            Requirement(
+                "Have a second person verify the critical data for accuracy and completeness.",
+                "should",
+                "different",
+                "code checks the words of each quote and number; a review-model call judges "
+                "whether each quote supports its effect and only records the verdict beside the "
+                "card; nothing checks that an effect was missed",
+            ),
+        ),
+    ),
+    # PRISMA 2020 item 17.
+    MethodCard(
+        "cards",
+        _PRISMA,
+        _PRISMA_SOURCE,
+        (
+            Requirement(
+                "Cite each included study and present its characteristics: every included "
+                "record has a card with population, setting, design and sample size.",
+                "should",
+                "check",
+                "evidence.cards:check_cards",
+            ),
+        ),
+    ),
+    # Garritty 2024 recommendations 14 to 16 and the text before recommendation 14.
+    MethodCard(
+        "appraisal",
+        _COCHRANE,
+        _COCHRANE_SOURCE,
+        (
+            Requirement(
+                "Do not omit the risk of bias assessment: every card has one appraisal.",
+                "should",
+                "check",
+                "evidence.appraisal:check_appraisal",
+            ),
+            Requirement(
+                "Use a validated risk of bias tool specific to the study design.",
+                "should",
+                "different",
+                "one model call gives a quick rating of low, some concerns or high from the "
+                "card, labelled a rapid appraisal and not a validated tool",
+            ),
+            Requirement(
+                "Focus the assessment on the most important outcomes.",
+                "should",
+                "missing",
+                "a card has one appraisal for all its outcomes",
+            ),
+            Requirement(
+                "Have a second person verify the risk of bias judgements.",
+                "should",
+                "missing",
+                "one model call rates each card; no second call or reviewer checks the rating",
+            ),
+        ),
+    ),
+    # PRISMA 2020 items 11 and 18.
+    MethodCard(
+        "appraisal",
+        _PRISMA,
+        _PRISMA_SOURCE,
+        (
+            Requirement(
+                "Present the risk of bias assessment of each included study.",
+                "should",
+                "check",
+                "evidence.appraisal:check_appraisal",
+            ),
+            Requirement(
+                "Specify the tool, the number of reviewers and whether they worked independently.",
+                "should",
+                "different",
+                "the appraisal is labelled a rapid appraisal from the abstract; the reviewer "
+                "count and the model are not recorded",
+            ),
+        ),
+    ),
+    # Garritty 2024 recommendations 17, 18, 21 and 22.
+    MethodCard(
+        "evidence_map",
+        _COCHRANE,
+        _COCHRANE_SOURCE,
+        (
+            Requirement(
+                "Provide a descriptive summary of the included studies.",
+                "should",
+                "different",
+                "the map counts cards, directions, the strongest design and risk of bias for "
+                "each exposure and outcome pair; it holds no table of study characteristics",
+            ),
+            Requirement(
+                "Provide a synthesis of the findings.",
+                "should",
+                "different",
+                "the synthesis is counts and gaps built by code; no narrative interpretation of "
+                "the evidence is written",
+            ),
+            Requirement(
+                "Assess the certainty of the evidence for the main comparison.",
+                "should",
+                "missing",
+                "no certainty rating exists at any level",
+            ),
+        ),
+    ),
+    # PRISMA 2020 items 5 and 23b.
+    MethodCard(
+        "evidence_map",
+        _PRISMA,
+        _PRISMA_SOURCE,
+        (
+            Requirement(
+                "State how the studies were grouped: one cell for every exposure and outcome "
+                "pair of the protocol, built from the current cards and appraisals.",
+                "should",
+                "check",
+                "evidence.evidence_map:check_map",
+            ),
+            Requirement(
+                "Report a pair with no included study as a gap of the evidence.",
+                "should",
+                "different",
+                "a pair is no_studies only when no card without an effect exists, since such a "
+                "card may belong to it; with one, an empty pair shows no gap",
+            ),
+            Requirement(
+                "Discuss the limits of the evidence included.",
+                "should",
+                "different",
+                "the map lists limits by type (conflicting, abstract only, only cross-sectional, "
+                "other population); it does not discuss them",
+            ),
+        ),
+    ),
+    # PECO applied to a hypothesis: the draft estimand names the population, the exposure
+    # contrast (exposure against comparator), the outcome and the summary measure.
+    MethodCard(
+        "hypotheses",
+        _PECO,
+        _PECO_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "State for each hypothesis the population, the exposure contrast and the "
+                "outcome, each with content, with the summary measure.",
+                "must",
+                "check",
+                "hypotheses:hypothesis_problems",
+            ),
+        ),
+    ),
+    # Garritty 2024 recommendation 1, applied to the choice of hypotheses.
+    MethodCard(
+        "selected_set",
+        _COCHRANE,
+        _COCHRANE_SOURCE,
+        (
+            Requirement(
+                "Involve the knowledge user in setting and refining the question.",
+                "should",
+                "different",
+                "select_set is a pinned action, asked at every preset by the permission policy "
+                "of the contract; the stage itself checks only the shape of the set, not that "
+                "the researcher chose it",
+            ),
+        ),
+    ),
 )

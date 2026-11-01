@@ -72,7 +72,10 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
     raw = ws.get("protocol")
     if raw is None:
         return {"error": "there is no protocol yet; write and lock it first"}
-    population = Protocol.model_validate(raw).peco.population
+    # The population of the first protocol version: later versions may widen it to admit
+    # comparable studies, and a study is compared with the population the question started from.
+    first = ws.versions("protocol")[0] if ws.versions("protocol") else raw
+    population = Protocol.model_validate(first).peco.population
     cards = {c.card_id: c for c in (Card.model_validate(x) for x in ws.get("cards") or [])}
     done = {a.card_id: a for a in (Appraisal.model_validate(x) for x in ws.get("appraisals") or [])}
     if args.card_ids:

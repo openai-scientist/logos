@@ -323,8 +323,14 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
         # The fixture search finds a handful of papers, fewer than the deployed floor, and the
-        # scripted second screener decides only the records near the threshold.
-        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1, "screening_sample": 0},
+        # scripted second screener decides only the records near the threshold, so the target of
+        # agreement stays out of this flow; the unit tests of screening cover it.
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "screening_sample": 0,
+            "screening_kappa_target": -1,
+        },
     )
     return await h.start(), model
 

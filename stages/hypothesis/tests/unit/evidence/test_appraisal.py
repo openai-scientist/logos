@@ -133,6 +133,21 @@ async def test_appraisal_shows_the_protocol_population_to_the_model():
     assert "developers" in json.dumps(ctx.llm.sent[0])
 
 
+async def test_the_population_is_the_one_of_the_first_protocol_version_not_a_widened_one():
+    ctx = _Ctx([_answer("card-r1")])
+    ws = _workspace(ctx, n=1)
+    widened = PROTOCOL.model_copy(
+        update={
+            "version": 2,
+            "peco": PROTOCOL.peco.model_copy(update={"population": "any employed adults"}),
+        }
+    )
+    ws.put("protocol", widened.model_dump(mode="json"), Actor.agent)
+    await _run_tool(ctx, ws)
+    sent = json.dumps(ctx.llm.sent[0])
+    assert "developers" in sent and "any employed adults" not in sent
+
+
 async def test_an_answer_with_missing_or_extra_ids_is_repaired():
     ctx = _Ctx([_answer("card-r1", "card-r9"), _answer("card-r1", "card-r2")])
     ws = _workspace(ctx, n=2)
