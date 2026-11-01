@@ -27,6 +27,24 @@ PRIMARY = "primary hypothesis, tested at its own alpha"
 NO_GATE = "judged by its own p value, with no gate"
 
 
+#: A fork on another scale: the sentence code writes, as no margin can be named in it.
+OWN_SCALE = (
+    "On its own scale ({metric}) this robustness check gives {value} with interval [{low}, "
+    "{high}] and p value {p}. The margin of the main program is on another scale, so only the p "
+    "value and the sign are read."
+)
+_AN_EFFECT = "an_effect"
+_NOT_SHOWN = "not_shown"
+#: What each verdict says once no margin can be read.
+_WITHOUT_MARGIN = {
+    "supported": "predicted",
+    "contradicted": "opposite",
+    "trivial": _AN_EFFECT,
+    "equivalent": _NOT_SHOWN,
+    "inconclusive": _NOT_SHOWN,
+}
+
+
 def _direction(rule: Mapping[str, Any]) -> str:
     return "".join(str(rule.get("direction") or "").split()).replace("≠", "!=")
 
@@ -276,8 +294,11 @@ def fork_verdict(
     adjusted = None if p is None else min(1.0, p * adjustment)
     closed = gate == "closed"
     label = gate if gate in ("open", "closed") else "none"
-    return _verdict(
-        hypothesis,
+    own_scale = estimate is not None and _on_another_scale(plan, hypothesis, result)
+    verdict = _verdict(
+        {**hypothesis, "decision_rule": {**hypothesis["decision_rule"], "sesoi": None}}
+        if own_scale
+        else hypothesis,
         result["experiment_id"],
         result,
         p_adjusted=None if closed else adjusted,
@@ -285,6 +306,66 @@ def fork_verdict(
         gate=label,
         reason={"closed": GATE_CLOSED, "open": GATE_OPEN}.get(label, NO_GATE),
     )
+    if own_scale:
+        verdict["own_scale"] = True
+        verdict["unresolved"] = []
+        verdict["statement"] = OWN_SCALE.format(
+            metric=estimate["metric"],
+            value=f"{estimate['value']:.3g}",
+            low=f"{estimate['ci_low']:.3g}",
+            high=f"{estimate['ci_high']:.3g}",
+            p=f"{estimate['p_value']:.3g}",
+        )
+    return verdict
+
+
+def _on_another_scale(
+    plan: AnalysisPlan, hypothesis: Mapping[str, Any], result: Mapping[str, Any]
+) -> bool:
+    """True for a fork whose number cannot be held against the margin of its main program: it
+    has another metric, or it changes the exposure, the outcome or how either is transformed."""
+    forks = (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []
+    fork = next(
+        (
+            f["program"]
+            for f in forks
+            if (f.get("program") or {}).get("experiment_id") == result["experiment_id"]
+        ),
+        None,
+    )
+    if fork is None:
+        return False
+    main = hypothesis["program"]
+    metric = hypothesis["decision_rule"].get("metric")
+    return (
+        (bool(metric) and result["estimate"]["metric"] != metric)
+        or fork["exposure"] != main["exposure"]
+        or fork["outcome"] != main["outcome"]
+        or _scale_transforms(fork, main) != _scale_transforms(main, main)
+    )
+
+
+def _scale_transforms(program: Mapping[str, Any], main: Mapping[str, Any]) -> list[Any]:
+    """The transforms of ``program`` that write the exposure or the outcome of ``main``."""
+    columns = {*main["exposure"], *main["outcome"]}
+    return [
+        t
+        for t in program.get("transforms") or []
+        if (t.get("into") in columns) or (not t.get("into") and columns & set(t["variables"]))
+    ]
+
+
+def _disagrees(fork: Mapping[str, Any], main_verdict: str) -> bool:
+    """Whether a computed fork reaches another conclusion. A fork on another scale has no margin,
+    so it can only say that an effect has the predicted sign, the opposite sign or is not shown;
+    it is compared with its main program on that alone."""
+    if not fork.get("own_scale"):
+        return fork["verdict"] != main_verdict
+    main_says = _WITHOUT_MARGIN.get(main_verdict, main_verdict)
+    says = _WITHOUT_MARGIN.get(fork["verdict"], fork["verdict"])
+    if main_says == _AN_EFFECT:  # a real effect inside the margin: its sign is not in the verdict
+        return says == _NOT_SHOWN
+    return says != main_says
 
 
 def main_adjustment(verdict: Mapping[str, Any]) -> float:
@@ -328,7 +409,7 @@ def flags(
     if any(
         f["hypothesis_id"] == hypothesis_id
         and f["verdict"] != "not_computed"
-        and f["verdict"] != main_verdict
+        and _disagrees(f, main_verdict)
         for f in forks
     ):
         raised.append("not_robust")

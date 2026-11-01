@@ -349,3 +349,73 @@ def test_a_plan_without_a_source_kind_still_runs(monkeypatch):
     assert "sesoi_source_kind" not in rule
     verdicts = judged_with_sensitivity(monkeypatch, s.SUPPORTED)
     assert verdicts["H1"]["verdict"] == "supported"
+
+
+def _plan_with_fork(hid, **changes):
+    raw = s.plan().model_dump(mode="json")
+    hypothesis = next(h for h in raw["hypotheses"] if h["id"] == hid)
+    hypothesis["decision_rule"]["metric"] = "linear_coefficient"
+    program = {
+        "exposure": ["x"],
+        "outcome": ["y"],
+        "transforms": [],
+    }
+    hypothesis["program"] = program
+    fork = {**program, "experiment_id": f"{hid}-fork-1", **changes}
+    raw["robustness"] = {hid: {"forks": [{"name": "f", "change": "c", "program": fork}]}}
+    return AnalysisPlan.model_validate(raw)
+
+
+def _fork(hid, estimate, metric):
+    return s.result(f"{hid}-fork-1", hid, {**estimate, "metric": metric}, kind="fork")
+
+
+def test_a_fork_with_another_metric_is_not_held_against_the_margin():
+    plan = _plan_with_fork("H1")
+    # inside the margin of the main program, on a rank scale that margin does not describe
+    small = s.estimate(0.05, 0.03, 0.07, 0.001)
+    verdict = fork_verdict(plan, _fork("H1", small, "a12_minus_half"))
+    assert verdict["own_scale"] is True and verdict["verdict"] == "supported"
+    assert "a12_minus_half" in verdict["statement"] and verdict["unresolved"] == []
+    assert "not_robust" not in flags("H1", "supported", None, [verdict], None, 0.05)
+    # positive control: the same number on the main metric is judged against the margin
+    same = fork_verdict(plan, _fork("H1", small, "linear_coefficient"))
+    assert "own_scale" not in same and same["verdict"] == "trivial"
+    assert "not_robust" in flags("H1", "supported", None, [same], None, 0.05)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"transforms": [{"into": None, "kind": "log", "levels": [], "variables": ["x"]}]},
+        {"exposure": ["z"]},
+        {"outcome": ["z"]},
+    ],
+)
+def test_a_fork_that_changes_the_scale_of_a_variable_has_no_margin(changes):
+    plan = _plan_with_fork("H1", **changes)
+    small = s.estimate(0.05, 0.03, 0.07, 0.001)
+    assert fork_verdict(plan, _fork("H1", small, "linear_coefficient"))["own_scale"] is True
+
+
+def test_a_transform_of_another_column_keeps_the_margin():
+    other = {"into": None, "kind": "log", "levels": [], "variables": ["w"]}
+    plan = _plan_with_fork("H1", transforms=[other])
+    small = s.estimate(0.05, 0.03, 0.07, 0.001)
+    assert "own_scale" not in fork_verdict(plan, _fork("H1", small, "linear_coefficient"))
+
+
+@pytest.mark.parametrize(
+    ("main", "estimate", "raised"),
+    [
+        ("equivalent", (0.5, 0.3, 0.7, 0.001), True),  # main says none, the fork shows an effect
+        ("supported", (0.05, -0.1, 0.2, 0.4), True),  # the fork does not show it
+        ("supported", (-0.5, -0.7, -0.3, 0.001), True),  # the opposite sign
+        ("equivalent", (0.05, -0.1, 0.2, 0.4), False),  # neither shows an effect
+        ("trivial", (0.5, 0.3, 0.7, 0.001), False),  # both show an effect
+        ("trivial", (0.05, -0.1, 0.2, 0.4), True),  # only the main program shows it
+    ],
+)
+def test_a_fork_on_another_scale_is_compared_on_sign_and_p(main, estimate, raised):
+    fork = fork_verdict(_plan_with_fork("H1"), _fork("H1", s.estimate(*estimate), "a12_minus_half"))
+    assert ("not_robust" in flags("H1", main, None, [fork], None, 0.05)) is raised
