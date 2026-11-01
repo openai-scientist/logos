@@ -130,6 +130,11 @@ def clean(
             out[column] = out[column].map(lambda v: _plain(v) if isinstance(v, str) else v)
         elif kind == "set_invalid_missing":
             check = by_id.get(step.get("check_id"))
+            if check is not None and check.get("kind") == "levels":
+                allowed = {_alias(str(v)) for v in (check.get("params") or {}).get("allowed") or []}
+                text = _cells(out[column])
+                out[column] = out[column].mask(text.notna() & ~text.map(_alias).isin(allowed))
+                continue
             if check is None or check.get("kind") != "range":
                 raise Unproven(f"the cleaning of {column} uses a check this script cannot read")
             numbers = pd.to_numeric(out[column], errors="coerce")
@@ -390,6 +395,8 @@ def analysed_frame(
         raise Unproven("the program names a column that no step prepares")
     if program.get("reference_level") is None and program["exposure"][0] in binarized:
         program = {**program, "reference_level": "0"}
+    if program.get("reference_level") is not None:
+        program = {**program, "reference_level": _alias(str(program["reference_level"]))}
     if program.get("event_level") is None and program["outcome"][0] in binarized:
         program = {**program, "event_level": "1"}
     return pd.DataFrame({n: cols[n] for n in names}).dropna(how="any"), program
