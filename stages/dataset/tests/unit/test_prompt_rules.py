@@ -123,3 +123,75 @@ def test_a_missing_requirement_states_its_reason():
         "sources", "s", "u", (rules.Requirement("ask", "should", "missing", ""),)
     )
     assert card_problems((bad,), ["sources"]) == ["sources: ask: missing needs its reason"]
+
+
+def boundary_problems(boundaries, fields, reviewers):
+    """What is wrong with a boundary map against the fields of the hand-off object."""
+    problems = [f"no boundary for {f}" for f in fields if not any(b.field == f for b in boundaries)]
+    for b in boundaries:
+        if b.field.split(".")[0] not in fields:
+            problems.append(f"{b.field}: not a field of the object")
+        if b.control not in rules.CONTROLS:
+            problems.append(f"{b.field}: control {b.control}")
+        elif b.control == "judge":
+            name, _, category = b.detail.partition(": ")
+            found = next((r for r in reviewers if r.name == name), None)
+            if found is None or category not in found.taxonomy:
+                problems.append(f"{b.field}: judge {b.detail} names no reviewer category")
+        else:
+            module, _, function = b.detail.partition(":")
+            try:
+                found = hasattr(importlib.import_module(f"logos_dataset.{module}"), function)
+            except ImportError:
+                found = False
+            if not found:
+                problems.append(f"{b.field}: {b.control} {b.detail} does not resolve")
+    return problems
+
+
+def snapshot_fields():
+    from logos_contract.handoff import DatasetSnapshot
+
+    return list(DatasetSnapshot.model_fields)
+
+
+def test_every_field_of_the_snapshot_has_a_boundary_and_every_function_resolves():
+    from logos_dataset.review import AUDITOR
+
+    assert boundary_problems(rules.BOUNDARIES, snapshot_fields(), [AUDITOR]) == []
+
+
+def test_a_field_without_a_boundary_is_found():
+    from logos_dataset.review import AUDITOR
+
+    fields = snapshot_fields()
+    dropped = fields[4]
+    kept = tuple(b for b in rules.BOUNDARIES if b.field != dropped)
+    assert boundary_problems(kept, fields, [AUDITOR]) == [f"no boundary for {dropped}"]
+
+
+def test_a_function_that_does_not_resolve_is_found():
+    from logos_dataset.review import AUDITOR
+
+    bad = rules.Boundary("fitness", "check", "items:no_such_function")
+    assert boundary_problems((*rules.BOUNDARIES, bad), snapshot_fields(), [AUDITOR]) == [
+        "fitness: check items:no_such_function does not resolve"
+    ]
+
+
+def test_a_judge_without_a_known_reviewer_category_is_found():
+    from logos_dataset.review import AUDITOR
+
+    bad = rules.Boundary("fitness", "judge", "the Data Auditor: taste")
+    assert boundary_problems((*rules.BOUNDARIES, bad), snapshot_fields(), [AUDITOR]) == [
+        "fitness: judge the Data Auditor: taste names no reviewer category"
+    ]
+
+
+def test_a_boundary_on_a_field_the_object_lacks_is_found():
+    from logos_dataset.review import AUDITOR
+
+    bad = rules.Boundary("old_field.key", "derive", "handoff:build_snapshot")
+    assert boundary_problems((*rules.BOUNDARIES, bad), snapshot_fields(), [AUDITOR]) == [
+        "old_field.key: not a field of the object"
+    ]

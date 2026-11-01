@@ -95,8 +95,21 @@ class MethodCard(NamedTuple):
     requirements: tuple[Requirement, ...]
 
 
+class Boundary(NamedTuple):
+    """The control on one field of the hand-off object that a model can set or that code sets."""
+
+    field: str  # a field of EvidenceBundle; "candidates.<field>" for a candidate; "a.b" nested
+    control: str  # "derive" | "bound" | "check" | "judge"
+    detail: str  # "module:function"; for judge, "<reviewer name>: <category it reports>"
+
+
 LEVELS = ("must", "should")
 STATUSES = ("check", "guidance", "different", "missing")
+#: derive: code sets the value and no model text enters it. bound: the value is restricted to a
+#: closed set, a length or a shape; whether it is right is not tested. check: code tests the value
+#: against evidence in the workspace. judge: only a reviewer reads it, and a finding is not a
+#: rejection.
+CONTROLS = ("derive", "bound", "check", "judge")
 
 # Levels. Dmitrienko and Tamhane word the gate with "must": that is their own level and it is
 # "must" here. Willroth and Atherton word their asks with "should": their own level, "should".
@@ -671,4 +684,62 @@ METHOD_CARDS = (
             ),
         ),
     ),
+)
+
+
+# The boundary map: where a model's output enters the evidence bundle, and what controls it. A
+# field may have several rows. A row says what the code does today, including what it leaves open.
+# The agent computes nothing: every number, verdict, grade and next step is set by code.
+BOUNDARIES = (
+    Boundary("id", "derive", "report.bundle:build_bundle"),
+    Boundary("version", "derive", "report.bundle:build_bundle"),
+    Boundary("pinned", "derive", "report.bundle:build_bundle"),
+    # A released result is used only when its hash is the receipt of the post.
+    Boundary("confirmatory_results", "derive", "judging:store_results"),
+    Boundary("verdicts", "derive", "report.judge:judge"),
+    Boundary("verdicts", "check", "items:check_verdicts"),
+    # The statement is the locked wording of the plan's interpretation table with its numbers
+    # filled in by code. The Skeptic checks that it is no stronger than the verdict and grade.
+    Boundary("verdicts.statement", "derive", "report.judge:_verdict"),
+    Boundary("verdicts.statement", "judge", "the Skeptic: interpretation"),
+    Boundary("grade", "derive", "report.grade:grade"),
+    Boundary("diagnostics", "derive", "report.bundle:build_bundle"),
+    Boundary("robustness", "derive", "report.bundle:_robustness"),
+    # A post hoc variant is run by code and labelled post hoc; it is never a verdict. The agent
+    # chooses the covariates or the population, and the reason is only checked for numbers.
+    Boundary("robustness.change", "bound", "tools.analysis:_post_hoc"),
+    Boundary("robustness.reason", "check", "tools.common:number_refusal"),
+    Boundary("robustness", "judge", "the Skeptic: robustness"),
+    # The type, the locked wording and the impact are written by code. The words of what and why
+    # are the agent's: they may hold no number except a plan identifier, the researcher approves
+    # the call, and nothing tests that every departure is recorded; the Skeptic looks for one
+    # that is passed over.
+    Boundary("deviation_log", "derive", "report.bundle:_describe_deviation"),
+    Boundary("deviation_log.what", "check", "tools.common:number_refusal"),
+    Boundary("deviation_log.why", "check", "tools.common:number_refusal"),
+    Boundary("deviation_log", "judge", "the Skeptic: deviation"),
+    # Code runs the scan and draws the noise bar. The agent picks the hypothesis and the
+    # modifiers, within the settings limits, and a scan is not repeated.
+    Boundary("tried_ledger", "derive", "data.subgroups:subgroup_scan"),
+    Boundary("tried_ledger.arguments", "bound", "tools.exploration:_explore"),
+    # Why an entry is set aside is the agent's words; its numbers must be in the entry.
+    Boundary("tried_ledger.set_aside", "check", "tools.exploration:_set_aside"),
+    # Only an entry above its noise bar that no candidate or reason covers can be proposed, up
+    # to the settings limit. Code picks the cell, the level and the direction.
+    Boundary("candidates", "check", "tools.exploration:_entry"),
+    Boundary("candidates.claim_key", "derive", "handoff:_lane"),
+    # Code sets the tier from the test on the reserve rows and the validation source.
+    Boundary("candidates.confirmation_tier", "derive", "tools.exploration:_confirm"),
+    Boundary("candidates.details", "derive", "handoff:_lane"),
+    # The statement is one sentence of the agent. Its numbers must be numbers of the ledger
+    # entry; no code tests that its words fit the tier. The Skeptic looks for a candidate
+    # described as confirmed without the tier.
+    Boundary("candidates.details.card.statement", "check", "tools.exploration:_propose"),
+    Boundary("candidates.details.card.statement", "judge", "the Skeptic: overclaim"),
+    Boundary("tables_and_figures", "derive", "report.figures:figure_data"),
+    Boundary("replication_package", "derive", "report.package:replication_package"),
+    Boundary("replicator_report", "derive", "report.package:replicator_report"),
+    Boundary("replicator_report", "check", "items:check_replicator"),
+    Boundary("envelope_log", "derive", "workspace:log_event"),
+    Boundary("next_step", "derive", "report.bundle:_next_step"),
 )

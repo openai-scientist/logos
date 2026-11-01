@@ -121,3 +121,76 @@ def test_a_missing_requirement_states_its_reason():
         "screening", "s", "u", (rules.Requirement("ask", "should", "missing", ""),)
     )
     assert card_problems((bad,), ["screening"]) == ["screening: ask: missing needs its reason"]
+
+
+def boundary_problems(boundaries, fields, reviewers):
+    """What is wrong with a boundary map against the fields of the hand-off object."""
+    problems = [f"no boundary for {f}" for f in fields if not any(b.field == f for b in boundaries)]
+    for b in boundaries:
+        if not any(b.field == f or b.field.startswith(f"{f}.") for f in fields):
+            problems.append(f"{b.field}: not a field of the object")
+        if b.control not in rules.CONTROLS:
+            problems.append(f"{b.field}: control {b.control}")
+        elif b.control == "judge":
+            name, _, category = b.detail.partition(": ")
+            found = next((r for r in reviewers if r.name == name), None)
+            if found is None or category not in found.taxonomy:
+                problems.append(f"{b.field}: judge {b.detail} names no reviewer category")
+        else:
+            module, _, function = b.detail.partition(":")
+            try:
+                found = hasattr(importlib.import_module(f"logos_hypothesis.{module}"), function)
+            except ImportError:
+                found = False
+            if not found:
+                problems.append(f"{b.field}: {b.control} {b.detail} does not resolve")
+    return problems
+
+
+def set_fields():
+    """The fields of the hypothesis set and, as ``hypotheses.<name>``, those of each entry."""
+    from logos_contract.handoff import HypothesisEntry, HypothesisSet
+
+    return [*HypothesisSet.model_fields, *(f"hypotheses.{n}" for n in HypothesisEntry.model_fields)]
+
+
+def test_every_field_of_the_set_has_a_boundary_and_every_function_resolves():
+    from logos_hypothesis.review import SKEPTIC
+
+    assert boundary_problems(rules.BOUNDARIES, set_fields(), [SKEPTIC]) == []
+
+
+def test_a_field_without_a_boundary_is_found():
+    from logos_hypothesis.review import SKEPTIC
+
+    fields = set_fields()
+    dropped = "hypotheses.confounders"
+    kept = tuple(b for b in rules.BOUNDARIES if b.field != dropped)
+    assert boundary_problems(kept, fields, [SKEPTIC]) == [f"no boundary for {dropped}"]
+
+
+def test_a_function_that_does_not_resolve_is_found():
+    from logos_hypothesis.review import SKEPTIC
+
+    bad = rules.Boundary("hypotheses.origin", "check", "hypotheses:no_such_function")
+    assert boundary_problems((*rules.BOUNDARIES, bad), set_fields(), [SKEPTIC]) == [
+        "hypotheses.origin: check hypotheses:no_such_function does not resolve"
+    ]
+
+
+def test_a_judge_without_a_known_reviewer_category_is_found():
+    from logos_hypothesis.review import SKEPTIC
+
+    bad = rules.Boundary("hypotheses.origin", "judge", "the Skeptic: taste")
+    assert boundary_problems((*rules.BOUNDARIES, bad), set_fields(), [SKEPTIC]) == [
+        "hypotheses.origin: judge the Skeptic: taste names no reviewer category"
+    ]
+
+
+def test_a_boundary_on_a_field_the_object_lacks_is_found():
+    from logos_hypothesis.review import SKEPTIC
+
+    bad = rules.Boundary("old_field", "derive", "handoff:_entry")
+    assert boundary_problems((*rules.BOUNDARIES, bad), set_fields(), [SKEPTIC]) == [
+        "old_field: not a field of the object"
+    ]

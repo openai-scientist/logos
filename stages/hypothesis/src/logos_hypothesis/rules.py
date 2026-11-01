@@ -30,8 +30,21 @@ class MethodCard(NamedTuple):
     requirements: tuple[Requirement, ...]
 
 
+class Boundary(NamedTuple):
+    """The control on one field of the hand-off object that a model can set or that code sets."""
+
+    field: str  # a field of HypothesisSet; "hypotheses.<field>" for an entry; "a.key" in a dict
+    control: str  # "derive" | "bound" | "check" | "judge"
+    detail: str  # "module:function"; for judge, "<reviewer name>: <category it reports>"
+
+
 LEVELS = ("must", "should")
 STATUSES = ("check", "guidance", "different", "missing")
+#: derive: code sets the value and no model text enters it. bound: the value is restricted to a
+#: closed set, a length or a shape; whether it is right is not tested. check: code tests the value
+#: against evidence in the workspace. judge: only a reviewer reads it, and a finding is not a
+#: rejection.
+CONTROLS = ("derive", "bound", "check", "judge")
 
 
 ENGINE = (
@@ -703,4 +716,65 @@ METHOD_CARDS = (
             ),
         ),
     ),
+)
+
+
+# The boundary map: where a model's output enters the hypothesis set, and what controls it. A
+# field may have several rows. A row says what the code does today, including what it leaves open.
+# The researcher approves the select_set checkpoint; that is not a control of the field.
+BOUNDARIES = (
+    Boundary("id", "derive", "handoff:build_hypothesis_set"),
+    Boundary("version", "derive", "handoff:build_hypothesis_set"),
+    Boundary("pinned", "derive", "handoff:_pinned"),
+    # The agent picks the ids and the primary one. Code requires at least two known hypotheses
+    # with distinct claims and a primary among them; it does not rank them. The Skeptic reads
+    # the candidates before the set is selected.
+    Boundary("hypotheses", "check", "hypotheses:check_selected_set"),
+    Boundary("hypotheses", "judge", "the Skeptic: overclaim"),
+    # Free text. Only the Skeptic reads it; no code tests the words.
+    Boundary("hypotheses.statement", "judge", "the Skeptic: overclaim"),
+    Boundary("hypotheses.claim_key", "derive", "hypotheses:record_hypothesis"),
+    # A closed set. A causal claim must name a confounder, but nothing tests that the cards
+    # support a causal reading; the Skeptic looks for causal words on an association.
+    Boundary("hypotheses.claim_type", "bound", "hypotheses:hypothesis_problems"),
+    Boundary("hypotheses.claim_type", "judge", "the Skeptic: overclaim"),
+    # The primary is chosen by the agent from the selected ids.
+    Boundary("hypotheses.primary", "bound", "hypotheses:_set_problems"),
+    # Code requires every field to be non-empty; whether the estimand fits the claim is not
+    # tested and no reviewer duty names it.
+    Boundary("hypotheses.draft_estimand", "bound", "hypotheses:hypothesis_problems"),
+    Boundary("hypotheses.variables", "derive", "handoff:_entry"),
+    # The columns must exist in the dataset dictionary, the exposure and outcome must be
+    # listed, and the cell of the evidence map must be testable. That a column measures the
+    # construct of the cell is not tested; the card of the cell does not name columns.
+    Boundary("hypotheses.exposure", "check", "hypotheses:hypothesis_problems"),
+    Boundary("hypotheses.outcome", "check", "hypotheses:hypothesis_problems"),
+    Boundary("hypotheses.covariates", "check", "hypotheses:hypothesis_problems"),
+    # A closed set. Nothing tests the direction against the cards.
+    Boundary("hypotheses.prediction", "bound", "hypotheses:record_hypothesis"),
+    # The shape of a construct (fit is a closed set, unmeasured exactly without a variable) is
+    # enforced by the model of the proposal. The variable is not checked against the dictionary.
+    Boundary("hypotheses.constructs", "bound", "hypotheses:ProposeArgs"),
+    # Each confounder must cite existing cards; that those cards report it is not tested. The
+    # Skeptic looks for a confounder the cards name and the hypothesis leaves out.
+    Boundary("hypotheses.confounders", "check", "hypotheses:hypothesis_problems"),
+    Boundary("hypotheses.confounders", "judge", "the Skeptic: confounding"),
+    # Code stores None; no stage sets it.
+    Boundary("hypotheses.prior_effect_range", "derive", "hypotheses:record_hypothesis"),
+    # Never set: the entry keeps the default.
+    Boundary("hypotheses.sesoi_suggestion", "derive", "handoff:_entry"),
+    # Text, the unit and a two-value zone must be present. The Skeptic looks for a zone that no
+    # result could fall outside of.
+    Boundary("hypotheses.falsification", "bound", "hypotheses:hypothesis_problems"),
+    Boundary("hypotheses.falsification", "judge", "the Skeptic: testability"),
+    # Code derives it from the gaps of the map cell. A prior-art paper found by a model makes
+    # it a replication only when its quote is in that paper's abstract; it is a label only.
+    Boundary("hypotheses.contribution_type", "derive", "evidence.evidence_map:contribution_type"),
+    Boundary("hypotheses.contribution_type", "check", "hypotheses:_prior_art"),
+    Boundary("hypotheses.origin", "derive", "hypotheses:record_hypothesis"),
+    # Code builds the trail from the cell and the cards of the proposal; the cards must be in
+    # that cell.
+    Boundary("hypotheses.evidence_trail", "check", "hypotheses:hypothesis_problems"),
+    # Never set: the entry keeps the default.
+    Boundary("hypotheses.draft_power", "derive", "handoff:_entry"),
 )
