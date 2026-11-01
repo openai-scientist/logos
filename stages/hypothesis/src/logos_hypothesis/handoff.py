@@ -50,6 +50,18 @@ def _selected(ws: Workspace) -> list[dict[str, Any]]:
     return found
 
 
+def cards_with_support(ws: Workspace) -> list[dict[str, Any]]:
+    """The stored cards; a card whose quotes were checked for support carries the result as
+    ``quote_support``, a known risk for the researcher and the reviewer."""
+    support = {s["card_id"]: s for s in ws.get("quote_support") or []}
+    return [
+        {**c, "quote_support": {k: v for k, v in support[c["card_id"]].items() if k != "card_id"}}
+        if c["card_id"] in support
+        else c
+        for c in ws.get("cards") or []
+    ]
+
+
 def _protocol(ws: Workspace) -> Protocol | None:
     raw = ws.get("protocol")
     return Protocol.model_validate(raw) if raw else None
@@ -189,7 +201,7 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
         prisma_flow=build_prisma(search_log, records, screening).model_dump(mode="json"),
         screening=screening,
         screening_agreement=ws.get("kappa"),
-        evidence_cards=ws.get("cards") or [],
+        evidence_cards=cards_with_support(ws),
         appraisals=ws.get("appraisals") or [],
         evidence_map=ws.get("evidence_map") or {},
         pooled_priors=ws.get("pooled_priors") or [],

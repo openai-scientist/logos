@@ -114,6 +114,15 @@ SCREENING = (
     Rule("When include is true, reason must be null.", "evidence.screening:_problems"),
 )
 
+SUPPORT = (
+    Rule(
+        "The judgments have exactly the ids of the task",
+        "evidence.support:_problems",
+    ),
+    Rule("verdict is supports, partial or no.", "evidence.support:_Judgment"),
+    Rule("of at most", "evidence.support:_Judgment"),
+)
+
 PRIOR_ART = (
     Rule("quote is a passage of at least four words", "hypotheses:_prior_art"),
     Rule("copied word for word from that paper's abstract", "hypotheses:_prior_art"),

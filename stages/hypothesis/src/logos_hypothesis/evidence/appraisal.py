@@ -16,6 +16,8 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_hypothesis.framing import RULE, frame_quotes, nonce_for
+
 from .models import Appraisal, Card, Design, Protocol
 
 APPRAISE = ActionType(name="hypothesis.appraise", group=ActionGroup.content_judgment)
@@ -33,7 +35,9 @@ Rules, all checked by code:
   some_concerns and say so in the reason.
 - population_match is true only when the study's population is the review population given in the
   task; false otherwise, also when the card does not report a population.
-- reason is one short sentence that names what drove the judgment."""
+- reason is one short sentence that names what drove the judgment.
+
+{RULE}"""
 
 
 class AppraisalBatch(BaseModel):
@@ -83,10 +87,14 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
     appraised: list[str] = []
     for start in range(0, len(wanted), size):
         ids = wanted[start : start + size]
+        nonce = nonce_for(ctx, f"appraise-{start // size + 1}")
         task = {
             "review_population": population,
             "cards": [
-                cards[i].model_dump(mode="json", exclude={"record_id", "scope"}) for i in ids
+                frame_quotes(
+                    cards[i].model_dump(mode="json", exclude={"record_id", "scope"}), nonce
+                )
+                for i in ids
             ],
         }
 

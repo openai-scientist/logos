@@ -23,6 +23,8 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
+from logos_hypothesis.framing import RULE, frame, nonce_for
+
 from .models import (
     ExclusionReason,
     Protocol,
@@ -42,7 +44,7 @@ _RULES = (
     "(true or false), score (0 to 1, your confidence that the record meets the inclusion "
     "criteria and none of the exclusion criteria) and reason. When include is false, reason is "
     "required and is exactly one of: " + ", ".join(REASONS) + ". When include is true, reason "
-    "must be null. Judge from the title, year and abstract only."
+    "must be null. Judge from the title, year and abstract only. " + RULE
 )
 FIRST_SYSTEM = (
     "You are the first screener of a rapid review. You decide, record by record, whether a paper "
@@ -121,14 +123,19 @@ def _finish(expected: list[str]) -> Finish[_Answer]:
     return Finish(_Answer, check)
 
 
-def _task(protocol: Protocol, records: list[Record], earlier: dict[str, list[dict]] | None = None):
+def _task(
+    protocol: Protocol,
+    records: list[Record],
+    nonce: str,
+    earlier: dict[str, list[dict]] | None = None,
+):
     items = []
     for record in records:
         item: dict[str, Any] = {
             "record_id": record.record_id,
-            "title": record.title,
+            "title": frame(record.title, nonce),
             "year": record.year,
-            "abstract": record.abstract,
+            "abstract": frame(record.abstract, nonce),
         }
         if earlier is not None:
             item["earlier_decisions"] = earlier[record.record_id]
@@ -160,7 +167,7 @@ async def _decide(
         name,
         role=role,
         system=system,
-        task=_task(protocol, records, earlier),
+        task=_task(protocol, records, nonce_for(ctx, name), earlier),
         finish=_finish(ids),
     )
     if result.output is None:

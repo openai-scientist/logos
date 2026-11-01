@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence.evidence_map import contribution_type
 from logos_hypothesis.evidence.models import MapCell, Protocol
+from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort, make_paper_id
 
 PROPOSE = ActionType(name="hypothesis.propose", group=ActionGroup.object_drafting)
@@ -34,7 +35,7 @@ _SHOWN_PROBLEMS = 6
 _PRIOR_ART_PAPERS = 8
 _PRIOR_ART_FIELDS = ("measure", "estimate", "ci_low", "ci_high", "k")
 
-PRIOR_ART_SYSTEM = """\
+PRIOR_ART_SYSTEM = f"""\
 You check one hypothesis for prior art. The task gives the hypothesis, its exposure and outcome,
 the review population and some papers with their abstracts. Decide whether one of the papers
 already tests the same exposure and outcome in the same population.
@@ -44,7 +45,9 @@ Rules, all checked by code:
 - paper_id is the id of one paper of the task, or null when no paper tests the same exposure and
   outcome in the same population. Then quote is null.
 - quote is a passage of at least four words, copied word for word from that paper's abstract, that
-  shows it tests the same exposure and outcome in the same population."""
+  shows it tests the same exposure and outcome in the same population.
+
+{RULE}"""
 
 
 class Confounder(BaseModel):
@@ -294,6 +297,7 @@ def _prior_art(
                 return ["quote is not in the abstract of that paper word for word"]
             return []
 
+        nonce = nonce_for(ctx, f"prior-art-{args.hypothesis_id}")
         result = await run_call(
             ctx,
             f"prior-art-{args.hypothesis_id}",
@@ -307,9 +311,9 @@ def _prior_art(
                 "papers": [
                     {
                         "paper_id": pid,
-                        "title": p.title,
+                        "title": frame(p.title, nonce),
                         "year": p.year,
-                        "abstract": p.abstract,
+                        "abstract": frame(p.abstract, nonce),
                     }
                     for pid, p in shown.items()
                 ],

@@ -190,6 +190,28 @@ class Appraisal(_Record):
     label: Literal["rapid appraisal"] = "rapid appraisal"
 
 
+Support = Literal["supports", "partial", "no"]
+
+
+class EffectSupport(_Record):
+    """Whether the quote of one effect supports what its card says."""
+
+    #: The position of the effect in the card, counted from 1.
+    effect: int = Field(ge=1)
+    verdict: Support
+    reason: str
+
+
+class QuoteSupport(_Record):
+    """The support check of one card. A check that did not run says why in ``gap``; it is a known
+    risk of the card, never a reason to drop it."""
+
+    card_id: str
+    checked: bool
+    effects: list[EffectSupport] = Field(default_factory=list)
+    gap: str = ""
+
+
 # -- evidence map ---------------------------------------------------------------------------------
 
 

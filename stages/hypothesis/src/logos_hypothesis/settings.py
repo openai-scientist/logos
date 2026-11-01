@@ -44,3 +44,6 @@ class HypothesisSettings(BaseModel):
     screening_sample: float = Field(0.2, ge=0, le=1)
     #: Records per screening call.
     screening_batch: int = Field(10, ge=1)
+    #: One call of the review model per card asks whether each effect quote supports what the
+    #: card says; the answer is a known risk beside the card, never a reason to drop it.
+    check_quote_support: bool = True

@@ -7,7 +7,7 @@ from typing import Any
 
 from logos_engine.harness import Workspace, object_guard
 
-from logos_hypothesis.handoff import build_hypothesis_set
+from logos_hypothesis.handoff import build_hypothesis_set, cards_with_support
 
 OBJECT = "hypothesis_set"
 #: The most characters of the object the reviewer is shown.
@@ -17,7 +17,8 @@ DUTY = (
     "effects): a hypothesis stronger than its cards support; a falsification zone that no "
     "result could fall outside of, so the hypothesis cannot fail; a confounder that the cards "
     "name but the hypothesis leaves out; causal words (causes, raises, leads to) for a claim "
-    "type that is an association."
+    "type that is an association; a hypothesis that rests on an effect whose quote_support "
+    "verdict is partial or no (its quote may not say what the card says)."
 )
 
 
@@ -29,7 +30,7 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
         return None
     entries = selected.model_dump(mode="json")["hypotheses"]
     cited = {c for e in entries for step in e["evidence_trail"] for c in step.get("card_ids") or []}
-    cards = [c for c in ws.get("cards") or [] if c["card_id"] in cited]
+    cards = [c for c in cards_with_support(ws) if c["card_id"] in cited]
     return {"hypotheses": entries, "evidence_cards": cards}
 
 

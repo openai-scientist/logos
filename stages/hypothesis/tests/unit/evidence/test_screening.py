@@ -210,7 +210,9 @@ async def test_the_task_shows_the_protocol_and_the_fixed_reasons_and_the_system_
     assert task["inclusion"] == ["empirical study"] and task["exclusion"] == ["opinion piece"]
     assert task["peco"]["exposure"] == "remote work"
     assert set(task["exclusion_reasons"]) == {r.value for r in ExclusionReason}
-    assert task["records"][0]["abstract"] == "An empirical study."
+    outside, text, end = task["records"][0]["abstract"].splitlines()
+    assert text == "An empirical study."
+    assert outside.startswith("<<outside:") and end == outside.replace("outside", "end")
     system = ctx.llms["stage"].systems[0]
     assert "reason is required" in system and "must be null" in system
 
