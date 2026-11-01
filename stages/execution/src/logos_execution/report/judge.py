@@ -24,6 +24,10 @@ GATE_CLOSED = (
 )
 GATE_OPEN = "gate open: the primary hypothesis is supported, so Holm adjusts this p value"
 PRIMARY = "primary hypothesis, tested at its own alpha"
+BEHIND_GATE = (
+    "The primary hypothesis was not supported, so the gate of this hypothesis stayed closed and "
+    "its p value was not judged."
+)
 NO_GATE = "judged by its own p value, with no gate"
 
 
@@ -174,6 +178,16 @@ def _verdict(
     }
 
 
+def _behind_gate(verdict: dict[str, Any]) -> dict[str, Any]:
+    """A verdict behind a closed gate says so. When its own p is below alpha, the question is
+    open because of the gate and not for lack of data, so the next step is a new test of it."""
+    if verdict["p"] is None:
+        return verdict
+    if verdict["verdict"] == "inconclusive" and verdict["p"] < verdict["alpha"]:
+        verdict["next_step"] = "replicate"
+    return {**verdict, "statement": f"{verdict['statement']} {BEHIND_GATE}"}
+
+
 def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One verdict per hypothesis of the family, in family order.
 
@@ -213,7 +227,7 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     for hid in secondaries:
         alpha = hypotheses[hid]["decision_rule"]["alpha"]
         p_adj = adjusted.get(hid) if own_p(hid) is not None else None
-        verdicts[hid] = _verdict(
+        verdict = _verdict(
             hypotheses[hid],
             hypotheses[hid]["program"]["experiment_id"],
             result_of(hid),
@@ -222,6 +236,7 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             gate="open" if gate_open else "closed",
             reason=GATE_OPEN if gate_open else GATE_CLOSED,
         )
+        verdicts[hid] = verdict if gate_open else _behind_gate(verdict)
     return [verdicts[hid] for hid in order]
 
 

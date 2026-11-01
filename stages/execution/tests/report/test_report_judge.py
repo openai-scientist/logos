@@ -156,6 +156,16 @@ def test_an_uncomputed_fork_does_not_raise_not_robust():
     assert flags("H1", "supported", main, [fork], None, 0.05) == []
 
 
+def test_a_verdict_behind_a_closed_gate_says_so_and_asks_for_a_new_test_only_when_its_p_is_low():
+    low = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, s.estimate(0.1, 0.06, 0.14, 0.0001))))
+    assert low["H2"]["verdict"] == "inconclusive" and low["H2"]["next_step"] == "replicate"
+    assert low["H2"]["statement"].endswith("its p value was not judged.")
+    high = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, s.estimate(0.1, -0.1, 0.3, 0.4))))
+    assert high["H2"]["next_step"] != "replicate"
+    opened = by_id(judge(s.plan(), results_with(s.SUPPORTED, s.estimate(0.1, 0.06, 0.14, 0.0001))))
+    assert "not judged" not in opened["H2"]["statement"]
+
+
 def test_a_fork_of_a_hypothesis_behind_a_closed_gate_is_judged_behind_it_too():
     # H2's main program: p 0.0001, but the primary is inconclusive, so the gate is closed.
     main = s.estimate(0.1, 0.06, 0.14, 0.0001)
