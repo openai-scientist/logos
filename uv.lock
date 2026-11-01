@@ -1530,6 +1530,7 @@ version = "0.1.0"
 source = { editable = "eval" }
 dependencies = [
     { name = "httpx" },
+    { name = "logos-analysis" },
     { name = "logos-contract" },
     { name = "logos-dataset" },
     { name = "logos-engine" },
@@ -1544,6 +1545,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-analysis", editable = "packages/analysis" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-dataset", editable = "stages/dataset" },
     { name = "logos-engine", editable = "packages/engine" },
