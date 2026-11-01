@@ -666,9 +666,13 @@ def check_contract(objects: Mapping[str, Any], run: Mapping[str, Any]) -> Check:
 # -- 6: no row in the out folder ---------------------------------------------------------------
 
 
+_CELL_MAX_BYTES = 2**31 - 1  # the largest limit csv accepts on every platform
+
+
 def rare_cells(csv_path: Path) -> list[str]:
     """A deterministic sample of string cells that occur at most twice in the table."""
     counts: Counter[str] = Counter()
+    csv.field_size_limit(_CELL_MAX_BYTES)  # a free-text survey answer can pass the default limit
     with csv_path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.reader(handle)
         next(reader, None)
