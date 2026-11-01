@@ -109,3 +109,77 @@ def test_a_missing_requirement_states_its_reason():
         "estimands", "s", "u", (rules.Requirement("ask", "should", "missing", ""),)
     )
     assert card_problems((bad,), ["estimands"]) == ["estimands: ask: missing needs its reason"]
+
+
+def boundary_problems(boundaries, fields, reviewers):
+    """What is wrong with a boundary map against the fields of the hand-off object."""
+    problems = [f"no boundary for {f}" for f in fields if not any(b.field == f for b in boundaries)]
+    for b in boundaries:
+        if not any(b.field == f or b.field.startswith(f"{f}.") for f in fields):
+            problems.append(f"{b.field}: not a field of the object")
+        if b.control not in rules.CONTROLS:
+            problems.append(f"{b.field}: control {b.control}")
+        elif b.control == "judge":
+            name, _, category = b.detail.partition(": ")
+            found = next((r for r in reviewers if r.name == name), None)
+            if found is None or category not in found.taxonomy:
+                problems.append(f"{b.field}: judge {b.detail} names no reviewer category")
+        else:
+            module, _, function = b.detail.partition(":")
+            try:
+                found = hasattr(
+                    importlib.import_module(f"logos_experiment_design.{module}"), function
+                )
+            except ImportError:
+                found = False
+            if not found:
+                problems.append(f"{b.field}: {b.control} {b.detail} does not resolve")
+    return problems
+
+
+def plan_fields():
+    from logos_contract.handoff import AnalysisPlan
+
+    return list(AnalysisPlan.model_fields)
+
+
+def test_every_field_of_the_plan_has_a_boundary_and_every_function_resolves():
+    from logos_experiment_design.review import METHODOLOGIST
+
+    assert boundary_problems(rules.BOUNDARIES, plan_fields(), [METHODOLOGIST]) == []
+
+
+def test_a_field_without_a_boundary_is_found():
+    from logos_experiment_design.review import METHODOLOGIST
+
+    fields = plan_fields()
+    dropped = "figure_slots"
+    kept = tuple(b for b in rules.BOUNDARIES if b.field != dropped)
+    assert boundary_problems(kept, fields, [METHODOLOGIST]) == [f"no boundary for {dropped}"]
+
+
+def test_a_function_that_does_not_resolve_is_found():
+    from logos_experiment_design.review import METHODOLOGIST
+
+    bad = rules.Boundary("robustness", "check", "items:no_such_function")
+    assert boundary_problems((*rules.BOUNDARIES, bad), plan_fields(), [METHODOLOGIST]) == [
+        "robustness: check items:no_such_function does not resolve"
+    ]
+
+
+def test_a_judge_without_a_known_reviewer_category_is_found():
+    from logos_experiment_design.review import METHODOLOGIST
+
+    bad = rules.Boundary("robustness", "judge", "the Methodologist: taste")
+    assert boundary_problems((*rules.BOUNDARIES, bad), plan_fields(), [METHODOLOGIST]) == [
+        "robustness: judge the Methodologist: taste names no reviewer category"
+    ]
+
+
+def test_a_boundary_on_a_field_the_object_lacks_is_found():
+    from logos_experiment_design.review import METHODOLOGIST
+
+    bad = rules.Boundary("old_field.key", "derive", "plan:assemble")
+    assert boundary_problems((*rules.BOUNDARIES, bad), plan_fields(), [METHODOLOGIST]) == [
+        "old_field.key: not a field of the object"
+    ]

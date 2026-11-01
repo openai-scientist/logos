@@ -183,8 +183,21 @@ class MethodCard(NamedTuple):
     requirements: tuple[Requirement, ...]
 
 
+class Boundary(NamedTuple):
+    """The control on one field of the hand-off object that a model can set or that code sets."""
+
+    field: str  # a field of DatasetSnapshot; "field.key" for a key inside a free dict
+    control: str  # "derive" | "bound" | "check" | "judge"
+    detail: str  # "module:function"; for judge, "<reviewer name>: <category it reports>"
+
+
 LEVELS = ("must", "should")
 STATUSES = ("check", "guidance", "different", "missing")
+#: derive: code sets the value and no model text enters it. bound: the value is restricted to a
+#: closed set, a length or a range; whether it is right is not tested. check: code tests the value
+#: against evidence in the workspace. judge: only a reviewer reads it, and a finding is not a
+#: rejection.
+CONTROLS = ("derive", "bound", "check", "judge")
 
 # Levels. STRATOS IDA and TARMOS word what they ask with "should": that is their own level and
 # it is "should" here. Schmidt 2021 (an indicator list) and Datasheets for Datasets (a question
@@ -519,4 +532,62 @@ METHOD_CARDS = (
             ),
         ),
     ),
+)
+
+
+# The boundary map: where a model's output enters the snapshot, and what controls it. A field may
+# have several rows. A row says what the code does today, including what it leaves open.
+BOUNDARIES = (
+    Boundary("id", "derive", "handoff:build_snapshot"),
+    Boundary("version", "derive", "handoff:build_snapshot"),
+    # Empty: the stage has no upstream hand-off object.
+    Boundary("pinned", "derive", "handoff:build_snapshot"),
+    Boundary("sources", "derive", "prelude:read_sources"),
+    Boundary("sources", "check", "items:check_sources"),
+    # The agent states measurement, design, sampling and the larger set. Only a self-selected
+    # sample that "represents" the larger set is refused; the statements themselves are a guess
+    # until the researcher confirms them, and the data card marks them as not confirmed.
+    Boundary("sources.attributes", "bound", "tools.dictionary:_attributes_refusal"),
+    # The agent writes the value map of a pair. Code computes the overlap of levels and the
+    # item fails below the minimum; it does not test that the two columns mean the same thing.
+    Boundary("sources.harmonisation", "check", "items:check_harmonisation"),
+    Boundary("table_model", "derive", "prelude:read_sources"),
+    # The agent proposes a join; code computes its cardinality and match rate and refuses it.
+    Boundary("table_model.joins", "check", "tools.sources:join_refusal"),
+    Boundary("profile", "derive", "prelude:read_sources"),
+    Boundary("dictionary", "derive", "prelude:_row"),
+    # The role is a model's choice from a closed set. Code refuses a question role on a column
+    # the recipe cuts; no code tests the role against the data. The Data Auditor reads it.
+    Boundary("dictionary.role", "bound", "tools.dictionary:_refusal"),
+    Boundary("dictionary.role", "judge", "the Data Auditor: provenance"),
+    # The measure of a column changes only from nominal to ordinal, for a text variable that
+    # passes the order check. A measure a model chose still limits the fitness verdict.
+    Boundary("dictionary.measure", "check", "describe:field_errors"),
+    # A model's guess at when the column is measured; only its presence is required.
+    Boundary("dictionary.time_axis", "bound", "items:check_dictionary"),
+    Boundary("dictionary.meaning", "bound", "tools.dictionary:_refusal"),
+    Boundary("dictionary.meaning", "judge", "the Data Auditor: provenance"),
+    # A unit needs a source mark (or a recorded no_unit); the unit itself is not tested.
+    Boundary("dictionary.unit", "bound", "items:check_dictionary"),
+    Boundary("dictionary.unit", "judge", "the Data Auditor: provenance"),
+    Boundary("cleaning_recipe", "check", "items:check_cleaning_recipe"),
+    # A step must cite an anomaly and may not cut a question variable; the hash comes from code.
+    Boundary("cleaning_recipe.steps", "check", "data.recipe:recipe_refusal"),
+    Boundary("cleaning_recipe.hash", "derive", "tools.cleaning:_write_recipe_step"),
+    Boundary("question_map", "check", "items:check_question_map"),
+    # The kind and coverage are a model's choice from closed sets. Whether a column is an
+    # exact cover or a proxy is not tested; the fitness verdict reads the stated coverage.
+    Boundary("question_map.coverage", "bound", "tools.question:_map_refusal"),
+    # The columns must exist in the dictionary and may not be cut; suitability is not tested.
+    Boundary("question_map.column", "check", "tools.question:_map_refusal"),
+    Boundary("split", "derive", "derived:refresh_split"),
+    Boundary("split", "check", "items:check_split"),
+    Boundary("source_roles", "derive", "handoff:build_snapshot"),
+    Boundary("fitness", "derive", "derived:verdict"),
+    Boundary("fitness", "check", "items:check_fitness"),
+    Boundary("fitness_reasons", "derive", "derived:verdict"),
+    Boundary("fitness_rules", "derive", "derived:verdict"),
+    Boundary("data_checks", "derive", "derived:run_checks"),
+    # The agent proposes a check; code validates its shape and its columns and runs it.
+    Boundary("data_checks.checks", "check", "tools.cleaning:_check_refusal"),
 )

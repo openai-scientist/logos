@@ -195,8 +195,21 @@ class MethodCard(NamedTuple):
     requirements: tuple[Requirement, ...]
 
 
+class Boundary(NamedTuple):
+    """The control on one field of the hand-off object that a model can set or that code sets."""
+
+    field: str  # a field of AnalysisPlan; "hypotheses.<key>" for a key of an entry; "a.b" nested
+    control: str  # "derive" | "bound" | "check" | "judge"
+    detail: str  # "module:function"; for judge, "<reviewer name>: <category it reports>"
+
+
 LEVELS = ("must", "should")
 STATUSES = ("check", "guidance", "different", "missing")
+#: derive: code sets the value and no model text enters it. bound: the value is restricted to a
+#: closed set, a length or a shape; whether it is right is not tested. check: code tests the value
+#: against evidence in the workspace. judge: only a reviewer reads it, and a finding is not a
+#: rejection.
+CONTROLS = ("derive", "bound", "check", "judge")
 
 # Levels. ICH E9 R1, TARGET, the Gamble guideline, STROBE and TARMOS word what they ask with
 # "should", or give a list of items to address: that is their own level and it is "should" here.
@@ -1083,4 +1096,86 @@ METHOD_CARDS = (
             ),
         ),
     ),
+)
+
+
+# The boundary map: where a model's output enters the analysis plan, and what controls it. A
+# field may have several rows. A row says what the code does today, including what it leaves open.
+BOUNDARIES = (
+    Boundary("id", "derive", "plan:assemble"),
+    Boundary("version", "derive", "plan:assemble"),
+    Boundary("pinned", "derive", "plan:assemble"),
+    Boundary("hypotheses", "derive", "plan:assemble"),
+    Boundary("hypotheses.claim_type", "derive", "plan:_hypothesis"),
+    Boundary("hypotheses.role", "derive", "plan:_hypothesis"),
+    Boundary("hypotheses.outcome_requirements", "derive", "plan:_hypothesis"),
+    Boundary("hypotheses.population_limitations", "derive", "prelude:prelude_inputs"),
+    # Only the researcher's recorded reply enters; an agent's text is never a reply.
+    Boundary("hypotheses.prior_knowledge", "derive", "workspace:prior_knowledge_of"),
+    # Code requires every field, the intercurrent strategy from the five named ones, a contrast
+    # that fits the exposure's type and released labels, and variables that are the hypothesis's.
+    # The effect measure must be one a registry family fitting the variables can produce. The
+    # researcher approves the call. Whether the population words describe the right people is
+    # not tested; the Methodologist reads them.
+    Boundary("hypotheses.estimand", "check", "tools.estimands:estimand_problems"),
+    Boundary("hypotheses.estimand", "judge", "the Methodologist: estimand"),
+    Boundary("hypotheses.estimand.effect_measure", "check", "tools.estimands:_unreachable"),
+    Boundary("hypotheses.estimand.intercurrent", "bound", "tools.estimands:estimand_problems"),
+    # The fields of the claim type must be present and no exposure or covariate may be measured
+    # after the outcome. The text of each field is the agent's and is not tested; the
+    # Methodologist reads the time zero of a causal claim.
+    Boundary("hypotheses.protocol", "bound", "tools.protocol:protocol_problems"),
+    Boundary("hypotheses.protocol", "judge", "the Methodologist: design"),
+    # Code runs d-separation on the diagram the agent draws: acyclic, measured nodes in the
+    # dictionary, no descendant of the exposure in the set, every backdoor path blocked, every
+    # confounder of the hypothesis drawn as a cause of both, and the program's covariates equal
+    # the set. The edges are the agent's belief; no code tests them against the data, and the
+    # Methodologist looks for a collider or a mediator that the checks missed.
+    Boundary("hypotheses.dag.adjustment_set", "check", "tools.dag:dag_issues"),
+    Boundary("hypotheses.dag.adjustment_set", "check", "items:check_adjustment"),
+    Boundary("hypotheses.dag.adjustment_set", "judge", "the Methodologist: design"),
+    Boundary("hypotheses.dag.edges", "check", "tools.dag:dag_issues"),
+    Boundary("hypotheses.dag.limitations", "derive", "tools.dag:limitations"),
+    # The family must fit the variables, the levels must be released labels, a population
+    # requirement of the snapshot must be a filter, and the program must compute on the twin.
+    # Whether the family is the best choice among those that fit is not tested.
+    Boundary("hypotheses.program", "check", "programs:problems"),
+    Boundary("hypotheses.program", "check", "items:check_programs"),
+    Boundary("hypotheses.tail_choices", "check", "items:tail_problems"),
+    # The label must equal what the current diagnosis allows (power against min_power and its
+    # recorded limits). Before a diagnosis exists the label is not tested.
+    Boundary("hypotheses.label", "check", "tools.decision:rule_problems"),
+    Boundary("hypotheses.label_reason", "derive", "plan:_label_reason"),
+    Boundary("hypotheses.decision_rule", "check", "tools.decision:rule_problems"),
+    Boundary("hypotheses.decision_rule.alpha", "derive", "plan:_rule"),
+    Boundary("hypotheses.decision_rule.metric", "derive", "plan:_rule"),
+    # The margin. A literature source must name a card the hypothesis cites; an instrument
+    # source needs a numeric ordered outcome on its own scale; a researcher source needs a
+    # recorded reply that states the same number; a convention is computed by code and a typed
+    # number is refused.
+    Boundary(
+        "hypotheses.decision_rule.sesoi_source_kind", "check", "tools.decision:_kind_problems"
+    ),
+    # The number must be above zero and inside the bounds of its metric. For a literature or an
+    # instrument source nothing tests that the number is the one the card or the scale gives.
+    Boundary("hypotheses.decision_rule.sesoi", "check", "tools.decision:rule_problems"),
+    # The words are only tested for presence; the Methodologist checks that the rule matches
+    # its source.
+    Boundary("hypotheses.decision_rule.sesoi_source", "bound", "tools.decision:rule_problems"),
+    Boundary("hypotheses.decision_rule.sesoi_source", "judge", "the Methodologist: decision_rule"),
+    Boundary("hypotheses.decision_rule.direction", "check", "tools.decision:rule_problems"),
+    Boundary("hypotheses.interpretation", "derive", "report.interpretation:interpretation"),
+    # The forks are registry programs checked like the main one; the negative control must be
+    # a dictionary column that is no outcome; a causal claim needs the sensitivity analysis. The
+    # missing-data note is only tested for presence.
+    Boundary("robustness", "check", "tools.robustness:entry_problems"),
+    Boundary("robustness", "check", "items:check_robustness"),
+    # Every number comes from the simulation on the twin; the agent only requests it.
+    Boundary("design_diagnosis", "derive", "tools.diagnosis:_diagnose_one"),
+    Boundary("design_diagnosis", "check", "items:check_design_diagnosis"),
+    # The column map is checked against the snapshot's harmonisation pairs.
+    Boundary("external_validation", "check", "tools.validation:validation_problems"),
+    Boundary("figure_slots", "derive", "report.figures:figure_slots"),
+    Boundary("family_structure", "derive", "report.structure:family_structure"),
+    Boundary("family_structure", "check", "report.structure:structure_problems"),
 )
