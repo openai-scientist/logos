@@ -1,6 +1,7 @@
 """Measurable oddities of numeric columns that code reports, so that no agent has to notice them:
-a code that many rows share at an end of a column, far from every other value, two columns that
-move almost together, and a column recorded in another unit in some groups of rows.
+a code that many rows share at an end of a column, far from every other value, values far from
+the median or a lopsided middle in one column, two columns that move almost together, and a
+column recorded in another unit in some groups of rows.
 
 Each function returns names, levels and counts only. A value leaves only when at least five rows
 hold it; a relation between a column and another leaves as the fact that they move together, with
@@ -101,6 +102,61 @@ def suspect_codes(
                         "n_rows": suppress_counts({"n": rows}, min_cell)["n"],
                     }
                 )
+    return found
+
+
+def extreme_values(
+    frame: pd.DataFrame,
+    numeric: Sequence[str],
+    declared: Mapping[str, Sequence[str]],
+    distance: float,
+    skew_max: float,
+    min_cell: int,
+    max_columns: int,
+) -> list[dict[str, Any]]:
+    """Numeric columns with values far from the rest or with a lopsided middle, by two robust
+    measures that need no assumption of a normal shape. Both are in units of the column's own
+    spread, so one setting serves every scale.
+
+    ``n_beyond`` counts the values more than ``distance`` robust spreads from the median (the
+    median absolute deviation, scaled to a standard deviation of normal data; see Leys et al.
+    2013, J Exp Soc Psychol). ``skew`` is Bowley's quartile skewness, (Q3 + Q1 - 2 Q2) / (Q3 - Q1),
+    between -1 and 1; a column is lopsided when its size reaches ``skew_max``. The skew leaves as
+    its size with ``negative`` true for a long left tail, because an answer never holds a negative
+    number. A column with fewer than ``NEAR_COPY_ROWS`` filled rows is left alone. A declared
+    missing code and a suspect code (``suspect_codes``) are set aside first, so that a code is
+    reported once. At most ``max_columns`` columns are read; ``n_beyond`` is None when it lies
+    between 1 and ``min_cell - 1``."""
+    found: list[dict[str, Any]] = []
+    for column in list(numeric)[:max_columns]:
+        if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
+            continue
+        numbers = _numbers(frame[column])
+        codes = [c for c in (_code_of(str(t)) for t in declared.get(column, [])) if c is not None]
+        numbers = numbers[~numbers.isin(codes)]
+        floor = max(MIN_CODE_ROWS, math.ceil(MIN_CODE_SHARE * len(numbers)))
+        for side in (1, -1):
+            for value, _ in _stranded(numbers, floor, side):
+                numbers = numbers[numbers != value]
+        if len(numbers) < NEAR_COPY_ROWS:
+            continue
+        median = float(numbers.median())
+        spread = _spread(numbers)
+        beyond = int(((numbers - median).abs() > distance * spread).sum()) if spread > 0 else 0
+        q1, q3 = (float(q) for q in numbers.quantile([0.25, 0.75]))
+        skew = (q3 + q1 - 2 * median) / (q3 - q1) if q3 > q1 else 0.0
+        lopsided = abs(skew) >= skew_max
+        if beyond == 0 and not lopsided:
+            continue
+        found.append(
+            {
+                "column": str(column),
+                "n_beyond": suppress_counts({"n": beyond}, min_cell)["n"],
+                "skew": round(abs(skew), 2),
+                "negative": skew < 0,
+                "lopsided": lopsided,
+            }
+        )
     return found
 
 

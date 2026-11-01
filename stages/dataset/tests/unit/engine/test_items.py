@@ -471,6 +471,45 @@ def test_fitness_waits_for_its_inputs_then_must_be_accepted_and_current(state):
     assert "out of date" in red(items.check_fitness, ws)
 
 
+def _set_attributes(ctx, ws, **fields):
+    args = {
+        "measurement": "instrument",
+        "design": "panel",
+        "sampling": "probability",
+        "source": "model",
+        **fields,
+    }
+    call(ctx, ws, "set_source_attributes", **args)
+
+
+def test_fitness_is_red_until_the_larger_set_is_named_unless_the_sample_is_a_census(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws)
+    call(ctx, ws, "accept_fitness")
+    assert "larger set" in red(items.check_fitness, ws)
+    _set_attributes(ctx, ws, larger_set="  ")
+    assert "larger set" in red(items.check_fitness, ws)
+    _set_attributes(ctx, ws, larger_set="all adults in the country")
+    call(ctx, ws, "accept_fitness")
+    assert items.check_fitness(ws).ok
+    _set_attributes(ctx, ws, sampling="census")
+    call(ctx, ws, "accept_fitness")
+    assert items.check_fitness(ws).ok
+
+
+def test_fitness_is_red_when_stored_attributes_do_not_say_whether_the_sample_represents_it(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws, larger_set="all adults")
+    call(ctx, ws, "accept_fitness")
+    stored = {k: v for k, v in ws.get("source_attributes").items() if k != "represents"}
+    put(ws, "source_attributes", stored)
+    assert "represents" in red(items.check_fitness, ws)
+    put(ws, "source_attributes", {**stored, "sampling": "self_selected", "represents": "yes"})
+    assert "cannot be said to represent" in red(items.check_fitness, ws)
+
+
 def test_a_small_count_in_the_card_is_a_disclosure_violation(state):
     _, ws = state
     assert items.check_disclosure(ws).ok
@@ -618,3 +657,45 @@ def test_an_older_runner_answer_without_the_oddities_states_none():
     from logos_dataset.prelude import numeric_anomalies
 
     assert numeric_anomalies({"patterns": [], "n_missing": {}}) == ([], [])
+
+
+def test_extreme_values_become_an_anomaly_with_a_plain_reason_and_no_row_value():
+    from logos_dataset.prelude import numeric_anomalies
+
+    answer = {
+        "extremes": [
+            {"column": "Pay", "n_beyond": None, "skew": 0.62, "negative": False, "lopsided": True},
+            {"column": "Age", "n_beyond": 7, "skew": 0.1, "negative": True, "lopsided": False},
+            {"column": "RowNo", "n_beyond": 9, "skew": 0.7, "negative": False, "lopsided": True},
+        ]
+    }
+    found, _ = numeric_anomalies(answer, identifiers=["RowNo"])
+    by_column = {a["columns"][0]: a for a in found}
+    assert set(by_column) == {"Pay", "Age"}
+    pay, age = by_column["Pay"], by_column["Age"]
+    assert pay["kind"] == "extreme_values" and pay["id"] == "extreme:Pay"
+    assert "some values lie very far" in pay["text"] and "long right tail" in pay["text"]
+    assert pay["counts"] == {"n_rows": None}
+    assert "7 values lie very far" in age["text"] and "lopsided" not in age["text"]
+
+
+def test_duplicate_rows_above_the_share_are_an_anomaly_without_the_share_or_a_small_count():
+    from logos_dataset.prelude import duplicate_anomalies
+
+    (found,) = duplicate_anomalies({"rows": 1000, "duplicate_rows": 121}, 0.01, 5)
+    assert found["kind"] == "duplicate_rows" and found["counts"] == {"n_rows": 121}
+    assert "121 rows repeat an earlier row" in found["text"] and "1%" in found["text"]
+    assert duplicate_anomalies({"rows": 1000, "duplicate_rows": 10}, 0.01, 5) == []
+    (small,) = duplicate_anomalies({"rows": 100, "duplicate_rows": 3}, 0.01, 5)
+    assert small["counts"] == {"n_rows": None} and "some rows repeat" in small["text"]
+    assert duplicate_anomalies({"rows": 0, "duplicate_rows": 0}, 0.01, 5) == []
+
+
+def test_the_prelude_reports_the_duplicates_of_the_primary_table(tmp_path):
+    from tests.fixtures import pair
+
+    frame = pair.primary_frame()
+    frame = pd.concat([frame, frame.iloc[:20]], ignore_index=True)
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    duplicates = [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"]
+    assert len(duplicates) == 1 and duplicates[0]["counts"] == {"n_rows": 20}

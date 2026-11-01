@@ -61,6 +61,23 @@ ENGINE = (
         "science.dag:instrument_warnings",
     ),
     Rule(
+        "code states in the plan that the target trial emulation does not hold",
+        "tools.dag:limitations",
+    ),
+    Rule(
+        "intercurrent.strategy is one of treatment_policy, hypothetical, composite_variable, "
+        "while_on_treatment, principal_stratum, or no_event_recorded",
+        "tools.estimands:estimand_problems",
+    ),
+    Rule(
+        "the Methodologist reads it against the time order of the exposure",
+        "content",
+    ),
+    Rule(
+        "lock_plan is refused until it has run",
+        "tools.prior:prior_pending",
+    ),
+    Rule(
         "A variable that a population filter holds at one value is not a covariate",
         "tools.program:constant_covariate_problems",
     ),
@@ -268,17 +285,18 @@ METHOD_CARDS = (
                 "tools.estimands:estimand_problems",
             ),
             # E9 R1 A.3.2: "it is required that the choices of strategy are unambiguously clear
-            # once the estimand is constructed". Its own word is "required".
+            # once the estimand is constructed". Its own word is "required". A single-wave table
+            # seldom records an event after the exposure, so a sixth value, no_event_recorded,
+            # stands for a table that records none; its note gives the reason. The estimand holds
+            # one strategy for all the events after the exposure, not one per event.
             Requirement(
-                "Choose one of the five named strategies for each intercurrent event "
-                "(treatment policy, hypothetical, composite variable, while on treatment, "
-                "principal stratum) and make the choice unambiguous.",
+                "Name one of the five strategies (treatment policy, hypothetical, composite "
+                "variable, while on treatment, principal stratum) for the events after the "
+                "exposure, or state with a reason that the table records none; a named strategy "
+                "makes the choice unambiguous.",
                 "must",
-                "different",
-                "the estimand holds a free-text strategy and a free-text note, each checked "
-                "only to be non-empty; none of the five strategies is named, and nothing judges "
-                "that the text is unambiguous. A single-wave table seldom records an event "
-                "after the exposure",
+                "check",
+                "tools.estimands:estimand_problems",
             ),
             Requirement(
                 "Define the estimand before the method of estimation is chosen.",
@@ -337,9 +355,10 @@ METHOD_CARDS = (
                 "plausibility of the assumptions, including baseline confounding (item 16).",
                 "should",
                 "different",
-                "code writes three fixed limitations into the plan (residual confounding, an "
-                "instrument in the adjustment set, a time zero the data cannot show); the "
-                "differences in eligibility, strategies and assignment are not compared",
+                "code writes fixed limitations into the plan (residual confounding, an "
+                "instrument in the adjustment set, a time zero the data cannot show, and that "
+                "the emulation does not hold); the differences in eligibility, strategies and "
+                "assignment are not compared",
             ),
         ),
     ),
@@ -352,13 +371,21 @@ METHOD_CARDS = (
         _TTE_SOURCE,
         (
             Requirement(
-                "Define time zero of follow-up, the point at which eligibility is met and "
-                "assignment is made, before the outcomes are counted.",
+                "State a time zero of follow-up for a causal claim, and state in the plan when "
+                "the dictionary does not put the exposure before the outcome, so the table does "
+                "not show it. Code checks that the field is present and writes the limitation.",
                 "must",
-                "different",
-                "time_zero is required as free text for a causal claim (protocol_problems) and "
-                "code does not judge it; a cross-sectional table cannot show it, which the plan "
-                "states as a limitation",
+                "check",
+                "tools.protocol:protocol_problems",
+            ),
+            Requirement(
+                "Define time zero as the point at which eligibility is met and assignment is "
+                "made, before the outcomes are counted. Code cannot judge free text: the "
+                "Methodologist reviews the stated time zero against the time order of the "
+                "exposure.",
+                "must",
+                "guidance",
+                "",
             ),
         ),
     ),
@@ -378,8 +405,9 @@ METHOD_CARDS = (
                 "must",
                 "different",
                 "the stage asks for a causal diagram and an adjustment set that blocks every "
-                "backdoor path (science.dag:backdoor_problems), which is a stronger claim of "
-                "knowledge; a cause of the outcome alone that blocks no path is not required",
+                "backdoor path (science.dag:backdoor_problems), which is a stronger demand than "
+                "the disjunctive cause criterion and needs more knowledge of the causes; a cause "
+                "of the outcome alone that blocks no path is not required",
             ),
             # (level assigned)
             Requirement(
@@ -396,7 +424,10 @@ METHOD_CARDS = (
                 "different",
                 "code finds an adjustment node that causes the exposure and reaches the outcome "
                 "only through it and writes a warning into the plan "
-                "(science.dag:instrument_warnings); the set is not refused",
+                "(science.dag:instrument_warnings); the set is not refused, because the "
+                "diagram is the agent's and the researcher's reading and the standard excludes "
+                "only a variable known to be an instrument, so the plan states the warning and "
+                "leaves the call to the researcher",
             ),
             Requirement(
                 "Include as a covariate a proxy for an unmeasured common cause of the exposure "
@@ -428,14 +459,21 @@ METHOD_CARDS = (
         (
             # (level assigned)
             Requirement(
-                "Adjust for the baseline confounders needed for exchangeability, and say that "
-                "the emulation fails where the data lack them.",
+                "Adjust for the baseline confounders needed for exchangeability: an adjustment "
+                "set that leaves a backdoor path open is refused unless the unmeasured cause is "
+                "declared as residual confounding.",
                 "must",
-                "different",
-                "an adjustment set that leaves a backdoor path open is refused unless the "
-                "unmeasured cause is declared as residual confounding; a declared one locks, "
-                "and the plan states that the estimate is an association adjusted for the "
-                "measured nodes only (tools.dag:limitations), not that the emulation failed",
+                "check",
+                "science.dag:backdoor_problems",
+            ),
+            # (level assigned)
+            Requirement(
+                "Say that the emulation fails where the data lack the confounders or time zero: "
+                "the plan states that the target trial emulation does not hold and that the "
+                "estimate is an adjusted association.",
+                "must",
+                "check",
+                "tools.dag:limitations",
             ),
         ),
     ),
@@ -698,6 +736,14 @@ METHOD_CARDS = (
                 "tools.robustness:entry_problems",
             ),
             Requirement(
+                "State in the analysis plan how the missing data are handled and that a "
+                "sensitivity analysis runs when the share of incomplete rows passes the limit "
+                "of the execution stage's missing-data setting (step 1b).",
+                "should",
+                "check",
+                "report.render:_robustness_lines",
+            ),
+            Requirement(
                 "Judge whether a complete records analysis gives valid inference, from the "
                 "amount of missing information and its likely mechanism (question 1 of step "
                 "1b).",
@@ -762,8 +808,10 @@ METHOD_CARDS = (
                 "must",
                 "different",
                 "the number is a fixed minimum in the settings (power_reps), not derived from a "
-                "target error; a power within power_mcse_factor errors of min_power forces the "
-                "label exploratory (science.label:label_limits)",
+                "target error, so the diagnosis of every hypothesis ends inside the stage's "
+                "time; the label carries the Monte Carlo error instead: a power within "
+                "power_mcse_factor errors of min_power forces the label exploratory "
+                "(science.label:label_limits)",
             ),
             Requirement(
                 "Compute and report the Monte Carlo standard error of each performance estimate.",
@@ -939,16 +987,23 @@ METHOD_CARDS = (
         _VDA,
         _VDA_SOURCE,
         (
+            # (level assigned) The template asks it of every author; a run has one researcher.
+            Requirement(
+                "State the prior knowledge of the data that the planning agents had: every "
+                "aggregate released to them is logged and listed in the preregistration, and "
+                "none relates a variable to an outcome (question 18).",
+                "must",
+                "check",
+                "releases:log_release",
+            ),
             # (level assigned)
             Requirement(
-                "State the prior knowledge of the data that may bear on the analysis, for every "
-                "author (question 18).",
+                "State what the researcher has already seen of the data (question 18): a "
+                "pinned question before the lock records their reply in the plan and the "
+                "preregistration; without a reply the plan states that it is not recorded.",
                 "must",
-                "different",
-                "every aggregate released to the planning agents is logged "
-                "(releases:log_release) and listed in the preregistration, and none relates a "
-                "variable to an outcome (releases:relations_args); the researcher's own prior "
-                "knowledge is not asked or recorded",
+                "check",
+                "tools.prior:prior_pending",
             ),
             Requirement(
                 "Give a rationale for each hypothesis (question 4).",

@@ -5,7 +5,13 @@ The point estimate is the weighted GLM fit (iteratively reweighted least squares
 logistic model). The variance sums the score of each row per cluster, centres the cluster totals
 inside their stratum and scales each stratum by ``n_h / (n_h - 1)``. Clusters nest inside strata.
 Intervals and p-values use Student t with ``clusters - strata + 1 - rank`` degrees of freedom.
-The estimate is the one R's ``svyglm`` gives on ``svydesign(..., nest = TRUE)``."""
+The estimate is the one R's ``svyglm`` gives on ``svydesign(..., nest = TRUE)``.
+
+An analysis of a subset keeps every row of the design (Lumley, ``survey::subset``): a
+``DomainDesign`` lists the clusters and strata of the rows outside the subset. Those rows score
+zero, so they change neither the estimate nor a cluster total, but their clusters stay in the
+strata: a stratum keeps its cluster count in the variance. The degrees of freedom count only the
+clusters and strata that hold a row of the subset, as ``degf`` does."""
 
 from __future__ import annotations
 
@@ -34,15 +40,37 @@ from logos_analysis.registry.regression import (
 _TOLERANCE = 1e-10
 
 
+@dataclasses.dataclass(frozen=True)
+class DomainDesign(Design):
+    """The design of the rows of a subset, with the cluster and stratum labels of the design rows
+    outside it (one entry each, aligned with each other)."""
+
+    outside_cluster: np.ndarray = dataclasses.field(default_factory=lambda: np.empty(0, object))
+    outside_strata: np.ndarray = dataclasses.field(default_factory=lambda: np.empty(0, object))
+
+
+def _outside(design: Design) -> tuple[np.ndarray, np.ndarray]:
+    if isinstance(design, DomainDesign):
+        return design.outside_cluster, design.outside_strata
+    return np.empty(0, object), np.empty(0, object)
+
+
 def _cell_text(value: object) -> str:
     return f"{value:g}" if isinstance(value, float) else str(value)
 
 
 def _design_of(analysis: Analysis, n_rows: int) -> Design:
-    design = analysis.design
-    if design is None:
+    if analysis.design is None:
         raise NotComputedError("design_invalid")
+    return checked_design(analysis.design, n_rows)
+
+
+def checked_design(design: Design, n_rows: int) -> Design:
+    """The design when it describes ``n_rows`` rows with positive finite weights, else
+    ``design_invalid``."""
     if not (len(design.weight) == len(design.cluster) == len(design.strata) == n_rows):
+        raise NotComputedError("design_invalid")
+    if len(_outside(design)[0]) != len(_outside(design)[1]):
         raise NotComputedError("design_invalid")
     weight = np.asarray(design.weight)
     if weight.dtype.kind not in "fiu" or not np.all(np.isfinite(weight)) or np.any(weight <= 0):
@@ -63,19 +91,24 @@ def _two_group_view(analysis: Analysis) -> Analysis:
     return dataclasses.replace(analysis, frame=frame)
 
 
-def _group_indices(design: Design) -> tuple[np.ndarray, np.ndarray]:
-    """The cluster index of each row and the stratum index of each cluster.
+def _group_indices(design: Design) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The cluster index of each row, the stratum index of each cluster and whether each cluster
+    holds a row of the subset. The clusters are those of every design row.
 
-    A stratum with a single cluster has no variance: ``design_invalid``."""
-    strata = np.asarray(design.strata).astype(str)
-    clusters = np.asarray(design.cluster).astype(str)
+    A stratum with a single cluster in the whole design has no variance: ``design_invalid``."""
+    outside_cluster, outside_strata = _outside(design)
+    strata = np.concatenate([np.asarray(design.strata), outside_strata]).astype(str)
+    clusters = np.concatenate([np.asarray(design.cluster), outside_cluster]).astype(str)
     keys = pd.Series([f"{s}\x1f{c}" for s, c in zip(strata, clusters, strict=True)])
-    cluster_of_row, uniques = pd.factorize(keys)
+    cluster_of_all, uniques = pd.factorize(keys)
     stratum_of_cluster = pd.factorize(pd.Series([key.split("\x1f", 1)[0] for key in uniques]))[0]
     counts = np.bincount(stratum_of_cluster)
     if np.any(counts < 2):
         raise NotComputedError("design_invalid")
-    return cluster_of_row, stratum_of_cluster
+    cluster_of_row = cluster_of_all[: len(design.weight)]
+    in_subset = np.zeros(len(uniques), dtype=bool)
+    in_subset[cluster_of_row] = True
+    return cluster_of_row, stratum_of_cluster, in_subset
 
 
 def _weighted_least_squares(x: np.ndarray, y: np.ndarray, w: np.ndarray):
@@ -111,7 +144,7 @@ def _linearized(
     x: np.ndarray, w: np.ndarray, residual: np.ndarray, information: np.ndarray, design: Design
 ):
     """The covariance of the coefficients and the residual degrees of freedom."""
-    cluster_of_row, stratum_of_cluster = _group_indices(design)
+    cluster_of_row, stratum_of_cluster, in_subset = _group_indices(design)
     bread = np.linalg.inv(x.T @ (x * information[:, None]))
     influence = (x * (w * residual)[:, None]) @ bread
     totals = np.zeros((len(stratum_of_cluster), x.shape[1]))
@@ -122,7 +155,7 @@ def _linearized(
         centred = block - block.mean(axis=0)
         covariance += len(block) / (len(block) - 1) * centred.T @ centred
     rank = int(np.linalg.matrix_rank(x))
-    df = len(stratum_of_cluster) - (int(stratum_of_cluster.max()) + 1) + 1 - rank
+    df = int(in_subset.sum()) - len(np.unique(stratum_of_cluster[in_subset])) + 1 - rank
     return covariance, df
 
 
@@ -170,6 +203,26 @@ def _fit(analysis: Analysis, metric: str, *, logistic: bool, event: bool) -> Est
         df=float(df),
         min_cell=_smallest_cell(view, by_outcome=event),
     )
+
+
+def linear_coefficient(
+    x: np.ndarray, y: np.ndarray, design: Design, column: int
+) -> tuple[float, float, int]:
+    """The weighted least-squares coefficient ``column`` of ``x`` for ``y``, its linearized
+    standard error and its degrees of freedom, as ``mean_difference`` gives them.
+
+    Raises ``NotComputedError``: ``design_invalid`` for a design that does not describe the rows
+    or leaves no degrees of freedom, ``error`` for a matrix that cannot be solved."""
+    design = checked_design(design, len(x))
+    w = np.asarray(design.weight, dtype=float)
+    try:
+        beta, residual = _weighted_least_squares(x, y, w)
+        covariance, df = _linearized(x, w, residual, w, design)
+    except np.linalg.LinAlgError as error:
+        raise NotComputedError("error") from error
+    if df < 1:
+        raise NotComputedError("design_invalid")
+    return float(beta[column]), math.sqrt(max(float(covariance[column, column]), 0.0)), int(df)
 
 
 _TWO_GROUP_METRICS = {"mean_difference", "difference_of_proportions"}

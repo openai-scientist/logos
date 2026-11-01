@@ -92,6 +92,14 @@ min_cell minus 1 is never shown.
   whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
   plain reason. For a question column it is a limit in the fitness reasons and needs no recipe
   step. For a measure_assumed column, confirm or change the measure in the dictionary.
+- Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
+  repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
+  column with values far from its median (outlier_distance) or a lopsided middle (skew_max); each
+  carries a plain reason, never a value of a row. Read them; they need no recipe step.
+- Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
+  (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
+  set_survey_design; only their reply fills the survey design of the data card. Without a reply
+  the card names the column in its gaps.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
   has no column. The map has at least one exposure and one outcome requirement.
@@ -108,10 +116,12 @@ min_cell minus 1 is never shown.
   harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused.
   A join with a dataset on the researcher's machine is refused. A join of
   an enrichment source needs the researcher's approval.
-- Fitness: state the source attributes with set_source_attributes (measurement, design and
-  sampling, with a source mark). Code computes the verdict (fit, fit_with_limits or not_fit), its
-  reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit goes to the
-  researcher. Your statements are a guess until the researcher confirms them with
+- Fitness: state the source attributes with set_source_attributes (measurement, design,
+  sampling, the larger set the sample is drawn from and whether it represents that set, with a
+  source mark). The larger set is named unless the sampling is census. A self-selected sample is
+  never said to represent the larger set. Code computes the verdict (fit, fit_with_limits or
+  not_fit), its reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit
+  goes to the researcher. Your statements are a guess until the researcher confirms them with
   confirm_source_attributes; ask once and go on when they are away: the data card then marks them
   as not confirmed.
 

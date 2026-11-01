@@ -39,7 +39,7 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "robustness": [[turn(*(("set_robustness", r) for r in world.ROBUSTNESS))]],
     "design_diagnosis": [[turn(("run_diagnosis", {}))]],
     "external_validation": [[turn(*(("set_external_validation", v) for v in world.VALIDATION))]],
-    "lock": [[turn(("lock_plan", {}))]],
+    "lock": [[turn(("record_prior_knowledge", {}), ("lock_plan", {}))]],
 }
 
 
@@ -153,8 +153,9 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     async with h:
         state, asked = await drive(h, PRESENT)
     assert state["phase"] == "published", state
-    # the estimands, the SESOI of the two hypotheses whose source is the researcher, the lock
-    assert asked == 4
+    # the estimands, the SESOI of the two hypotheses whose source is the researcher, the
+    # permission to ask and the question of what the researcher has seen, the lock
+    assert asked == 6
     states = last_states(h)
     assert len(states) == 9 and set(states.values()) == {"green"}, states
     files = uploaded(h)
@@ -173,6 +174,9 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     assert meta.primary and meta.schema_id == names.EXP_PLAN and meta.metadata["gaps"] == []
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
     assert plan_bytes.decode() == render_sap(plan) == files["sap.md"][1].decode()
+    # the reply of the researcher is in every plan item and in the preregistration
+    assert {h["prior_knowledge"]["status"] for h in plan.hypotheses} == {"none_seen"}
+    assert "none of the data values" in files["preregistration.md"][1].decode()
     index = json.loads(files["experiment_index.json"][1])
     assert index["plan_sha256"] == hashlib.sha256(plan_bytes).hexdigest()
     assert [e["experiment_id"] for e in index["experiments"]] == ["H1-main", "H2-main", "H3-main"]

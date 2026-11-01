@@ -313,3 +313,21 @@ def test_complete_counts_the_parts_of_a_split_by_unit_and_a_missing_unit_column_
         TableAsk(filename="t.csv", calls=[TableCall(op="complete", args={"groups": [["pay"]]})]),
     )
     assert set(plain) == {"rows", "complete"}
+
+
+def test_a_column_with_far_values_and_a_long_tail_is_an_extreme_in_the_answer():
+    x = pd.Series(np.random.default_rng(3).lognormal(0, 2, 500))
+    (found,) = _oddities(pd.DataFrame({"income": x}))["extremes"]
+    assert found["column"] == "income"
+    assert found["lopsided"] is True
+    assert set(found) == {"column", "n_beyond", "skew", "negative", "lopsided"}
+
+
+def test_the_extreme_settings_of_the_ask_reach_the_screening():
+    x = pd.Series(np.random.default_rng(3).lognormal(0, 2, 500))
+    frame = pd.DataFrame({"income": x})
+    assert _oddities(frame, outlier_distance=1000.0, skew_max=1.0)["extremes"] == []
+
+
+def test_a_symmetric_column_has_no_extremes_in_the_answer():
+    assert _oddities(pd.DataFrame({"x": _normal()}))["extremes"] == []

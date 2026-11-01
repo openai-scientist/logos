@@ -44,7 +44,8 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 #: The keys and words that the operations of ``logos_tables.ops`` write into an answer on their
 #: own: the keys of ``ops.py``, ``quality.py`` (``profile_quality``, ``missingness_patterns``,
-#: ``text_variants``), ``numeric_anomalies.py``, ``keys.py``, ``checks.py`` (``CheckRun``,
+#: ``text_variants``), ``numeric_anomalies.py``, ``imputation.py`` (the sensitivity answer, whose
+#: signed numbers are a size and a ``negative`` flag), ``keys.py``, ``checks.py`` (``CheckRun``,
 #: ``order_candidates``) and ``blind.py`` and
 #: ``relations.py``, and their fixed values (the ``pass`` and ``fail`` status, a
 #: kind, a reason, the ``numeric`` and ``categorical`` kinds, the ``spearman`` method).
@@ -58,12 +59,15 @@ TABLE_WORDS = frozenset(
         "above", "status", "candidates", "lo", "hi", "violations", "complete", "flags",
         "flag", "overlap", "error",
         "suspect_codes", "near_copies", "scale_shifts", "negative", "n_rows", "pairs",
-        "compared", "limited", "power",
+        "compared", "limited", "power", "extremes", "n_beyond", "skew", "lopsided",
         "structured_missingness", "text_variants", "code", "pass", "fail", "no check yet",
         "not measured from the rows", FLAG,
         "n", "quantiles", "values", "mean", "sd", "integer", "label", "count", "merged",
         "correlation", "matrix", "n_min", "method", "spearman", "numeric", "categorical",
         "parts", "mask_digest",
+        "imputed", "imputations", "outcome_sd", "complete_case", "grid", "reaches", "tipping",
+        "abs", "estimate", "ci_low", "ci_high", "p_value", "df", "fmi", "delta",
+        "too_few_rows", "categorical_missing", "no_exposure_variation", "unknown_variable",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.

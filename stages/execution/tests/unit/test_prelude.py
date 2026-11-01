@@ -48,6 +48,8 @@ def test_every_program_is_posted_with_the_right_kind_and_only_a_receipt_stays(go
         "H1-fork-1": "robustness",
         "H1-negative-control": "robustness",
         "H2-fork-1": "robustness",
+        "H1-sensitivity": "robustness",
+        "H2-sensitivity": "robustness",
     }
     assert set(ctx.platform.entries) == set(envelope)
     for entry_id, receipt in envelope.items():
@@ -176,6 +178,8 @@ def test_a_post_the_platform_fails_is_an_error_entry_and_the_run_goes_on(tmp_pat
         "H1-fork-1",
         "H1-negative-control",
         "H2-fork-1",
+        "H1-sensitivity",
+        "H2-sensitivity",
     }
 
 
@@ -200,3 +204,18 @@ def test_a_closed_stage_run_ends_the_prelude_and_keeps_the_receipts_posted_befor
         for step in PRELUDE:
             step(ctx, ws)
     assert "result_sha256" in ws.get("envelope")["H1-main"]
+
+
+def test_the_sensitivity_slots_come_last_so_that_no_program_seed_moves(good):
+    from logos_execution import programs
+    from logos_execution.workspace import plan_of
+
+    _, _, ws = good
+    plan = plan_of(ws)
+    plain = programs.slots(plan)
+    both = programs.slots(plan, sensitivity=True)
+    assert both[: len(plain)] == plain
+    extra = both[len(plain) :]
+    assert [s.entry_id for s in extra] == ["H1-sensitivity", "H2-sensitivity"]
+    assert all(s.kind == programs.SENSITIVITY and s.envelope_kind == "robustness" for s in extra)
+    assert [s.index for s in both] == list(range(len(both)))

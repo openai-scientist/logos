@@ -4,7 +4,8 @@ Numeric (scale) columns become float with the card's missing codes set to NaN by
 ``-99`` also matches the cell ``-99.0``. Categorical columns stay text, named as the card names
 their levels. The row's population filters select among the rows the analysis keeps, its closed
 transforms run on the rows that remain, then the rows with a missing cell in any of the row's
-variables are dropped."""
+variables are dropped. Under a survey design those rows leave the analysis but not the design: the
+cluster and stratum of every other row of the table stay in it and score zero."""
 
 from __future__ import annotations
 
@@ -20,7 +21,8 @@ from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
 
 from logos_analysis.counts import round_count
-from logos_analysis.registry import Analysis, Design, NotComputedError
+from logos_analysis.registry import Analysis, NotComputedError
+from logos_analysis.registry.survey import DomainDesign
 
 _MERGED_LEVELS = re.compile(r"^<\d+ levels below min_cell>$")
 #: The levels a binarized variable has. The event and the non-reference level default to these.
@@ -389,10 +391,10 @@ def build_analysis(
     if card.design is not None and any(
         (card.design.weight, card.design.cluster, card.design.strata)
     ):
-        design_columns = _design_columns(card, variables, kept)
+        design_columns = _design_columns(card, variables, table)
         complete = pd.DataFrame(design_columns).notna().all(axis=1)
         frame = frame.loc[complete.loc[frame.index].to_numpy()]
-        design = _design_arrays(design_columns, frame.index)
+        design = _design_arrays(design_columns, frame.index, table.index)
     if steps is not None:
         steps.append({"step": "complete cases", "rows": len(frame), "missing": missing})
     for name in names:
@@ -469,17 +471,26 @@ def _design_columns(
     return columns
 
 
-def _design_arrays(columns: dict[str, pd.Series], index: pd.Index) -> Design:
-    """The design of the kept rows; a part the card does not name is a weight of 1, one cluster
-    per row, or one stratum."""
+def _design_arrays(
+    columns: dict[str, pd.Series], index: pd.Index, table_index: pd.Index
+) -> DomainDesign:
+    """The design of the rows ``index`` of the analysis, with the cluster and stratum of every
+    other row of the table that has them; a part the card does not name is a weight of 1, one
+    cluster per row, or one stratum. A row outside the analysis needs no weight: it scores zero."""
     n = len(index)
+    labelled = {name: column for name, column in columns.items() if name != "weight"}
+    placed = pd.DataFrame(labelled, index=table_index).notna().all(axis=1).to_numpy()
+    outside = table_index[placed & ~table_index.isin(index)]
+    rows = pd.Series(np.arange(len(table_index)).astype(str), index=table_index)
+    cluster = columns.get("cluster", rows)
+    strata = columns.get("strata", pd.Series("", index=table_index))
     weight = columns["weight"].loc[index].to_numpy(dtype=float) if "weight" in columns else None
-    cluster = columns["cluster"].loc[index].to_numpy() if "cluster" in columns else None
-    strata = columns["strata"].loc[index].to_numpy() if "strata" in columns else None
-    return Design(
+    return DomainDesign(
         weight=np.ones(n) if weight is None else weight,
-        cluster=np.arange(n).astype(str) if cluster is None else cluster,
-        strata=np.full(n, "") if strata is None else strata,
+        cluster=cluster.loc[index].to_numpy(),
+        strata=strata.loc[index].to_numpy(),
+        outside_cluster=cluster.loc[outside].to_numpy(),
+        outside_strata=strata.loc[outside].to_numpy(),
     )
 
 

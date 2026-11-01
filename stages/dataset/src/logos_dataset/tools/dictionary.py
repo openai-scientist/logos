@@ -21,6 +21,7 @@ from logos_dataset import derived, describe
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import cut_columns, has_codebook, refuse
 from logos_dataset.workspace import (
+    ATTRIBUTE_KEYS,
     PRIMARY,
     dictionary_of,
     put,
@@ -45,6 +46,7 @@ CONFIRM_SOURCE_ATTRIBUTES = ActionType(
 )
 
 _MEANING_MAX = 300
+_LARGER_SET_MAX = 200
 RuleSource = Literal["file", "codebook", "model"]
 
 
@@ -251,13 +253,33 @@ class AttributesArgs(BaseModel):
     measurement: Literal["self_report", "instrument", "administrative"]
     design: Literal["cross_section", "panel", "repeated_cross_section"]
     sampling: Literal["probability", "self_selected", "census", "unknown"]
-    source: RuleSource = Field(description="Where these three statements come from.")
+    larger_set: str = Field(
+        "",
+        max_length=_LARGER_SET_MAX,
+        description="The larger set the sample is drawn from, in plain words, for example "
+        "'all Stack Overflow users in 2025'. Empty only when the table is a census.",
+    )
+    represents: Literal["yes", "no", "unknown"] = Field(
+        "unknown", description="Whether the sample represents the larger set."
+    )
+    source: RuleSource = Field(description="Where these statements come from.")
+
+
+def _attributes_refusal(args: AttributesArgs, ws: Any) -> str | None:
+    if args.source == "codebook" and not has_codebook(ws):
+        return "no codebook was read for this dataset; use file or model as the source"
+    if args.sampling == "self_selected" and args.represents == "yes":
+        return (
+            "a self-selected sample cannot be said to represent the larger set: use represents "
+            "no or unknown, or change the sampling"
+        )
+    return None
 
 
 def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if args.source == "codebook" and not has_codebook(ws):
-        return refuse("no codebook was read for this dataset; use file or model as the source")
+    if reason := _attributes_refusal(args, ws):
+        return refuse(reason)
     put(
         ws,
         "source_attributes",
@@ -265,7 +287,9 @@ def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, A
             "measurement": args.measurement,
             "design": args.design,
             "sampling": args.sampling,
-            "source_marks": {k: args.source for k in ("measurement", "design", "sampling")},
+            "larger_set": args.larger_set.strip(),
+            "represents": args.represents,
+            "source_marks": {k: args.source for k in ATTRIBUTE_KEYS},
             "confirmed": False,  # new statements are confirmed again
         },
     )
@@ -287,11 +311,11 @@ def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> 
     confirmed = {
         **stored,
         "confirmed": True,
-        "source_marks": {k: "researcher" for k in ("measurement", "design", "sampling")},
+        "source_marks": {k: "researcher" for k in ATTRIBUTE_KEYS},
     }
     # The researcher approved this call, so the new version is theirs.
     put(ws, "source_attributes", confirmed, Actor.user)
-    return {"ok": True, **{k: confirmed[k] for k in ("measurement", "design", "sampling")}}
+    return {"ok": True, **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS}}
 
 
 def dictionary_tools() -> list[HarnessTool]:
@@ -335,8 +359,10 @@ def dictionary_tools() -> list[HarnessTool]:
             Tool(
                 "set_source_attributes",
                 "State how the primary source was measured (self_report, instrument or "
-                "administrative), its design and its sampling, with where each statement comes "
-                "from. The fitness verdict reads them.",
+                "administrative), its design and its sampling, the larger set the sample is "
+                "drawn from (empty only for a census) and whether the sample represents it "
+                "(yes, no or unknown; a self-selected sample is never yes), with where the "
+                "statements come from. The fitness verdict reads them.",
                 AttributesArgs,
                 _set_source_attributes,
                 mutates=True,
@@ -346,9 +372,9 @@ def dictionary_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "confirm_source_attributes",
-                "Ask the researcher to confirm the measurement, design and sampling you stated "
-                "with set_source_attributes. Until they confirm, the data card marks the "
-                "statements as not confirmed.",
+                "Ask the researcher to confirm the measurement, design, sampling, larger set and "
+                "representativeness you stated with set_source_attributes. Until they confirm, the "
+                "data card marks the statements as not confirmed.",
                 ConfirmAttributesArgs,
                 _confirm_source_attributes,
                 mutates=True,

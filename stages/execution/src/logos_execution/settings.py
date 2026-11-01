@@ -8,6 +8,12 @@ class ExecutionSettings(BaseModel):
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     drift_tolerance: float = Field(0.2, ge=0)  # share by which the rows may differ from the plan
     differential_missing_flag: float = Field(0.10, ge=0, le=1)  # gap in missing shares that flags
+    # share of incomplete rows on a program's variables above which the missing-data sensitivity
+    # analysis runs
+    missing_data_sensitivity_at: float = Field(0.05, ge=0, le=1)
+    sensitivity_imputations: int = Field(20, ge=2)  # imputed tables behind the sensitivity pool
+    # shifts of the imputed outcome, in standard deviations of the observed outcome
+    sensitivity_deltas: list[float] = [-1.0, -0.5, -0.25, 0.25, 0.5, 1.0]
     explore_min_procedures: int = Field(3, ge=0)  # procedures that make the exploration complete
     explore_max_procedures: int = Field(12, ge=1)  # most procedures of the exploration
     explore_permutations: int = Field(100, ge=1)  # outcome permutations behind a noise bar

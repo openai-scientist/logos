@@ -371,6 +371,22 @@ def check_fitness(ws: Workspace) -> CheckResult:
             if not value
         ]
         return CheckResult(False, "fitness waits for " + ", ".join(missing))
+    attributes = ws.get("source_attributes") or {}
+    problems = []
+    if attributes.get("sampling") != "census" and not str(attributes.get("larger_set", "")).strip():
+        problems.append(
+            "the larger set the sample is drawn from is not named: state larger_set with "
+            "set_source_attributes (empty only for a census)"
+        )
+    if attributes.get("represents") not in ("yes", "no", "unknown"):
+        problems.append(
+            "it is not stated whether the sample represents the larger set: state represents "
+            "with set_source_attributes"
+        )
+    if attributes.get("sampling") == "self_selected" and attributes.get("represents") == "yes":
+        problems.append("a self-selected sample cannot be said to represent the larger set")
+    if problems:
+        return _red(problems)
     stored = ws.get("fitness")
     if stored is None:
         return CheckResult(False, "fitness is not accepted: call accept_fitness")

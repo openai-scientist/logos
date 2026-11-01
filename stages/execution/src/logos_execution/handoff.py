@@ -48,7 +48,9 @@ def seeds_of(ws: Workspace) -> dict[str, Any]:
     base = base_seed(lock_of(ws))
     return {
         "base": base,
-        "programs": {s.entry_id: base + s.index for s in programs.slots(plan_of(ws))},
+        "programs": {
+            s.entry_id: base + s.index for s in programs.slots(plan_of(ws), sensitivity=True)
+        },
         "exploration": {
             str(e.get("index", i)): e["arguments"]["seed"]
             for i, e in enumerate(listing(ws, "ledger"))

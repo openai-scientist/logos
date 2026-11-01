@@ -22,6 +22,7 @@ from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
     mapping,
+    prior_knowledge_of,
     validation_sources_of,
 )
 
@@ -117,6 +118,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             if r["column"] in h["outcome"]
         ],
         "population_limitations": ws.get("population_limitations") or [],
+        "prior_knowledge": prior_knowledge_of(ws),
         "estimand": mapping(ws, "estimands").get(hid) or {},
         "protocol": mapping(ws, "protocols").get(hid) or {},
         "dag": mapping(ws, "dags").get(hid),

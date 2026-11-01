@@ -1,0 +1,95 @@
+"""record_prior_knowledge: the researcher says what they have already seen of this data.
+
+The secondary data preregistration template asks it because prior sight of the data can bear on
+the analysis. Only the researcher's recorded reply counts: the tool takes no text from the agent.
+Before the lock the question must be settled, and a reply that says nothing is stated in the plan
+as not recorded."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_contract.actions import ActionGroup, ActionType, Level
+from logos_engine import AskLimitReached, AskOption, Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from pydantic import BaseModel
+
+from logos_experiment_design.tools.common import refuse
+from logos_experiment_design.tools.decision import ACCEPT, DECLINE
+from logos_experiment_design.workspace import put
+
+RECORD_PRIOR_KNOWLEDGE = ActionType(
+    name="experiment_design.record_prior_knowledge",
+    group=ActionGroup.content_judgment,
+    floor=Level.must_ask,
+)
+KEY = "prior_knowledge"
+QUESTION = (
+    "Before the plan is locked: what have you already seen of this data? Name any table, chart, "
+    "summary or earlier analysis of these rows that could bear on the hypotheses."
+)
+
+
+class PriorArgs(BaseModel):
+    pass
+
+
+def prior_pending(ws: Workspace) -> str | None:
+    """Why the plan cannot be locked yet, or None once the researcher's question is settled."""
+    if ws.get(KEY) is not None:
+        return None
+    return (
+        "the researcher has not said what they have already seen of this data: call "
+        "record_prior_knowledge, then lock_plan"
+    )
+
+
+def _store(ws: Workspace, status: str, text: str, reason: str, actor: Actor) -> dict[str, Any]:
+    put(ws, KEY, {"status": status, "text": text, "reason": reason}, actor)
+    return {"ok": True, "status": status}
+
+
+def _record(ctx: RunContext, args: PriorArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if ws.get(KEY) is not None:
+        return refuse("the prior knowledge is recorded already")
+    options = [
+        AskOption(id=ACCEPT, label="I have seen none of the data values"),
+        AskOption(id=DECLINE, label="I would rather not say"),
+    ]
+    try:
+        answer = ctx.ask(
+            QUESTION,
+            options,
+            DECLINE,
+            "Only you know what you have seen. The plan states your reply, or that none exists.",
+        )
+    except AskLimitReached:
+        return refuse("no more questions may be asked in this step; call it again later")
+    if answer.by != "researcher":
+        return _store(ws, "not_recorded", "", "no researcher answered the question", Actor.code)
+    if answer.option_id == ACCEPT:
+        return _store(ws, "none_seen", "", "", Actor.user)
+    text = answer.text.strip()
+    if answer.option_id == DECLINE or not text:
+        reason = "the researcher chose not to say" if answer.option_id == DECLINE else "empty reply"
+        return _store(ws, "not_recorded", "", reason, Actor.user)
+    return _store(ws, "recorded", text, "", Actor.user)
+
+
+def prior_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "record_prior_knowledge",
+                "Ask the researcher what they have already seen of this data, and record their "
+                "reply. You pass no text: your own guess is never the reply. Call it once, "
+                "before lock_plan; the plan states the reply, or that none was recorded.",
+                PriorArgs,
+                _record,
+                mutates=True,
+            ),
+            RECORD_PRIOR_KNOWLEDGE.name,
+        )
+    ]

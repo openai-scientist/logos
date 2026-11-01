@@ -82,6 +82,15 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A stand-in is only an approximation of your data, so a good diagnosis does not "
         "guarantee a good result.",
     ),
+    "experiment_design.record_prior_knowledge": Checkpoint(
+        decides="Say what you have already seen of this data.",
+        why="What you saw before the plan can bear on the analysis. Reviewers of the study need to "
+        "know it, and only you can say it.",
+        if_approved="You are asked once, in your own words. Your reply is written in the plan and "
+        "in the preregistration.",
+        risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
+        "cannot rule out that the analysis followed what you had seen.",
+    ),
     "experiment_design.lock_plan": Checkpoint(
         decides="Lock the whole analysis plan.",
         why="Once locked, the plan is fixed before any result is seen. This is what makes the "

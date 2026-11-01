@@ -5,6 +5,8 @@ import pytest
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import EvidenceBundle, NextStepKind, content_hash
 
+from logos_execution.report.bundle import _robustness
+from logos_execution.report.iceman import rate
 from logos_execution.report.package import replicator_report
 from logos_execution.report.render import fmt, results_md
 from tests.report import scenario
@@ -154,6 +156,27 @@ def test_every_number_in_the_report_is_a_number_of_the_bundle():
     stray = [n for n in NUMBER.findall(text) if n not in allowed]
     assert stray == []
     assert NUMBER.findall(text)  # the check saw numbers
+
+
+def test_a_candidate_prints_its_credibility_rating_labelled_as_an_adaptation():
+    p = scenario.parts()
+    record = rate(
+        timing="before",
+        test={"computed": True, "p_one_sided": 0.0005, "sign_agrees": True, "p_adjusted": 0.4},
+        entry={"surprise": True, "noise_bar": 2.5},
+    )
+    first, second = p["candidates"]
+    rated = first.model_copy(
+        update={"details": {**first.details, "card": {**first.details["card"], "iceman": record}}}
+    )
+    bundle, _ = scenario.bundle(candidates=[rated, second])
+    text = results_md(bundle, s.plan())
+    assert "highest rating the form allows: moderate" in text
+    assert "adaptation of ICEMAN version 1.1, a form for effect modification in randomised" in text
+    assert "Direction hypothesised beforehand: Definitely no" in text
+    assert text.count("Credibility of the modification") == 1  # the unrated candidate prints none
+    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}"}
+    assert [n for n in NUMBER.findall(text) if n not in allowed] == []
 
 
 def test_a_run_without_estimates_still_renders():
@@ -320,6 +343,22 @@ def test_an_evalue_gap_is_a_recorded_robustness_entry_and_the_report_says_why():
     )
 
 
+def test_a_sensitivity_result_reaches_the_robustness_of_the_bundle():
+    result = {
+        "experiment_id": "H1-sensitivity",
+        "hypothesis_id": "H1",
+        "kind": "sensitivity",
+        "sensitivity": {"status": "gap", "reason": "not available under a survey design"},
+    }
+    [entry] = [
+        e
+        for e in _robustness([], {"H1-sensitivity": result}, set(), {}, {}, [])
+        if e["kind"] == "missing_data_sensitivity"
+    ]
+    assert entry["hypothesis_id"] == "H1" and entry["status"] == "gap"
+    assert "survey design" in entry["reason"]
+
+
 def test_the_evalue_line_names_its_contrast():
     bundle, p = scenario.bundle()
     line = next(
@@ -338,3 +377,56 @@ def test_the_report_says_when_a_flag_changed_the_next_step():
     bundle, p = scenario.bundle(verdicts=verdicts)
     assert bundle.next_step == NextStepKind.revise_plan
     assert "the flag x changes it to revise_plan" in results_md(bundle, p["plan"])
+
+
+def _with_sensitivity(entry):
+    bundle, p = scenario.bundle()
+    robustness = [*bundle.robustness, {"kind": "missing_data_sensitivity", **entry}]
+    return bundle.model_copy(update={"robustness": robustness}), p
+
+
+def test_the_report_prints_the_pooled_grid_beside_the_complete_case_estimate_and_tipping():
+    row = {"delta_sd": 0.0, "estimate": 0.38, "ci_low": 0.2, "ci_high": 0.56, "p_value": 0.001}
+    shifted = {**row, "delta_sd": -1.0, "estimate": 0.11}
+    bundle, p = _with_sensitivity(
+        {
+            "hypothesis_id": "H1",
+            "status": "done",
+            "incomplete_share": 0.35,
+            "imputations": 20,
+            "outcome_sd": 1.1,
+            "sesoi": 0.2,
+            "complete_case": {"estimate": 0.52},
+            "grid": [row, shifted],
+            "tipping_point_sd": -1.0,
+            "limitation": "the estimate no longer reaches the smallest effect of interest",
+        }
+    )
+    text = results_md(bundle, p["plan"])
+    line = next(r for r in text.splitlines() if "Missing-data sensitivity for H1" in r)
+    assert "complete-case estimate 0.52 stays the result" in line
+    assert "| -1 | 0.11 |" in text
+    assert "Tipping point: the estimate no longer reaches" in text
+
+
+def test_the_report_says_why_a_sensitivity_analysis_did_not_run():
+    for entry, words in (
+        ({"status": "not_needed", "incomplete_share": 0.01, "share_at": 0.05}, "not run"),
+        ({"status": "gap", "gap": "sensitivity not available for this family"}, "gap: sensitivity"),
+    ):
+        bundle, p = _with_sensitivity({"hypothesis_id": "H1", **entry})
+        line = next(
+            r for r in results_md(bundle, p["plan"]).splitlines() if "sensitivity for H1" in r
+        )
+        assert words in line
+
+
+def test_a_covariate_difference_of_the_incomplete_rows_is_printed():
+    bundle, p = scenario.bundle()
+    diagnostics = [
+        {"kind": "missingness_by_arm", "covariate_sentence": "rows left out differ on 'age'."}
+    ]
+    bundle = bundle.model_copy(update={"diagnostics": [*bundle.diagnostics, *diagnostics]})
+    assert "Complete rows against incomplete rows: rows left out differ on 'age'." in results_md(
+        bundle, p["plan"]
+    )

@@ -68,7 +68,8 @@ def limitations(
     ws: Workspace, hid: str, dag: dict[str, Any], exposure: str, outcome: str
 ) -> list[dict[str, str]]:
     """What the plan must say about the diagram, written by code: the confounding the adjustment
-    leaves, an instrument in the set, and a time zero the data cannot show."""
+    leaves, an instrument in the set, a time zero the data cannot show, and, when the confounding
+    stays open or time zero is not shown, that the target trial emulation does not hold."""
     found: list[dict[str, str]] = []
     residual = list(dag.get("residual_confounders") or [])
     if residual:
@@ -85,7 +86,8 @@ def limitations(
         for text in instrument_warnings(dag, exposure, outcome, dag.get("adjustment_set") or [])
     ]
     axis = (variables_of(ws).get(exposure) or {}).get("time_axis")
-    if axis != "before":
+    unshown = axis != "before"
+    if unshown:
         found.append(
             {
                 "kind": "time_zero_not_shown",
@@ -93,6 +95,19 @@ def limitations(
                 f"{_UNORDERED.get(axis, _UNORDERED['unknown'])} the outcome {outcome}, so the "
                 "table does not show that the exposure came first. The target trial's time zero "
                 "is an assumption.",
+            }
+        )
+    if residual or unshown:
+        reasons = [
+            *([f"the confounding by {', '.join(residual)} stays open"] if residual else []),
+            *(["the table does not show time zero"] if unshown else []),
+        ]
+        found.append(
+            {
+                "kind": "emulation_not_held",
+                "text": f"The target trial emulation does not hold: {' and '.join(reasons)}. The "
+                f"estimate of {exposure} on {outcome} is an adjusted association, not the effect "
+                "a randomised trial would give.",
             }
         )
     return found

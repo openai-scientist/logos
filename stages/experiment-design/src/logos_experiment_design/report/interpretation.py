@@ -28,16 +28,18 @@ def _ref(hid: str, field: str) -> str:
 def _equivalence_rows(hid: str, lead: str, exploratory: bool) -> list[dict[str, Any]]:
     """The table of a hypothesis that predicts no effect beyond the SESOI (direction "≈ 0"). The
     six verdicts keep their names: ``supported`` is equivalence, ``contradicted`` is an effect
-    beyond the margin, ``trivial`` and ``equivalent`` have no separate meaning."""
-    estimate, interval, sesoi = _ref(hid, "estimate"), _ref(hid, "interval"), _ref(hid, "sesoi")
+    beyond the margin, ``trivial`` and ``equivalent`` have no separate meaning. Every row reads
+    the interval of level 1 - 2 alpha, the one two one-sided tests at alpha use."""
+    estimate, interval, sesoi = _ref(hid, "estimate"), _ref(hid, "interval90"), _ref(hid, "sesoi")
     never = {"never": True}
     return [
         {
             "verdict": "supported",
-            "condition": {"interval_within_sesoi": True},
+            "condition": {"equivalence_interval_within_sesoi": True},
             "statement": (
-                f"{lead}The data support the hypothesis: the estimate is {estimate} with interval "
-                f"{interval}, and the whole interval lies inside the margin of {sesoi} around "
+                f"{lead}The data support the hypothesis: the estimate is {estimate} with "
+                f"equivalence interval {interval}, and the whole interval lies inside the margin "
+                f"of {sesoi} around "
                 "zero, so the effect is equivalent to none."
             ),
             "next_step": (NextStepKind.replicate if exploratory else _NEXT_STEP["supported"]).value,
@@ -53,10 +55,11 @@ def _equivalence_rows(hid: str, lead: str, exploratory: bool) -> list[dict[str, 
         },
         {
             "verdict": "contradicted",
-            "condition": {"interval_outside_sesoi": True},
+            "condition": {"equivalence_interval_outside_sesoi": True},
             "statement": (
                 f"{lead}The data contradict the hypothesis: the estimate is {estimate} with "
-                f"interval {interval}, and the whole interval lies outside the margin of {sesoi} "
+                f"equivalence interval {interval}, and the whole interval lies outside the margin "
+                f"of {sesoi} "
                 "around zero, so the effect is beyond the margin."
             ),
             "next_step": _NEXT_STEP["contradicted"].value,
@@ -75,7 +78,8 @@ def _equivalence_rows(hid: str, lead: str, exploratory: bool) -> list[dict[str, 
             "condition": {"otherwise": True},
             "statement": (
                 f"{lead}The data do not settle the question: the estimate is {estimate} with "
-                f"interval {interval}, and the interval is neither inside nor outside the margin "
+                f"equivalence interval {interval}, and the interval is neither inside nor outside "
+                "the margin "
                 f"of {sesoi} around zero."
             ),
             "next_step": _NEXT_STEP["inconclusive"].value,
@@ -99,6 +103,7 @@ def _not_computed(lead: str) -> dict[str, Any]:
 def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str, Any]]:
     """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders."""
     estimate, interval = _ref(hid, "estimate"), _ref(hid, "interval")
+    interval90 = _ref(hid, "interval90")
     sesoi, p_value = _ref(hid, "sesoi"), _ref(hid, "p_value")
     direction = rule.get("direction", "> 0")
     exploratory = label == "exploratory"
@@ -171,7 +176,7 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
             "statement": (
                 f"{lead}The data show no effect that matters: the p value {p_value} is not below "
                 f"the adjusted level, and the equivalence interval lies inside the margin of "
-                f"{sesoi} around zero (estimate {estimate}, interval {interval})."
+                f"{sesoi} around zero (estimate {estimate}, equivalence interval {interval90})."
             ),
             "next_step": _NEXT_STEP["equivalent"].value,
         },

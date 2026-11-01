@@ -103,7 +103,13 @@ def _design_line(card: DataCard) -> str:
     return "Survey design: " + ", ".join(f"{k} {name}" for k, name in slots if name)
 
 
-_ATTRIBUTES = (("measurement", "Measurement"), ("design", "Design"), ("sampling", "Sampling"))
+_ATTRIBUTES = (
+    ("measurement", "Measurement"),
+    ("design", "Design"),
+    ("sampling", "Sampling"),
+    ("larger_set", "Larger set"),
+    ("represents", "Sample represents the larger set"),
+)
 
 
 def _attribute_lines(attributes: Mapping[str, Any]) -> list[str]:

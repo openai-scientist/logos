@@ -33,8 +33,14 @@ ENGINE = (
     ),
     Rule(
         "Modifiers are categorical columns that are not the exposure, the outcome or a "
-        "population filter of the program; only linear families are scanned.",
+        "population filter of the program, and that the dictionary does not place after the "
+        "exposure; only linear families are scanned.",
         "data.subgroups:_refusal",
+    ),
+    Rule(
+        "Code also rates each confirmed candidate's credibility with an adaptation of the "
+        "ICEMAN form; the rating changes no verdict and no tier.",
+        "report.iceman:rate",
     ),
     Rule("A scan takes at most explore_max_modifiers modifiers.", "tools.exploration:_explore"),
     Rule(
@@ -114,6 +120,12 @@ STATUSES = ("check", "guidance", "different", "missing")
 # Dmitrienko and Tamhane 2007, which state them. Schandelmaier 2020 (the paper; full text not
 # reached): the ICEMAN form version 1.1 was read in full and the card follows the form.
 #
+# Survey. Lumley wrote for R's survey package: a subset is analysed on the whole design, with a
+# zero score outside it, never on the rows left as a new survey. "Adapted" here: the part, the
+# population filters and the complete cases are the subset, and logos_analysis.frame.build_analysis
+# builds the design (survey.DomainDesign) from every row of the table. Both levels are assigned by
+# us, as the vignette gives no shall, must or should.
+#
 # Present state. When a table repeats a unit, the split keeps each unit in one part, the scan
 # clusters its standard errors by unit and it permutes whole units of the same size. A snapshot
 # written before the split by unit records as a gap how many units cross the parts.
@@ -123,6 +135,10 @@ _BLIND_SOURCE = "doi:10.1146/annurev.nucl.55.090704.151521; arXiv:physics/031210
 _GATE = "Serial gatekeeping and Holm (Dmitrienko and Tamhane 2007), adapted from clinical trials"
 _TOST = "Equivalence by two one-sided tests (Lakens 2017; Schuirmann 1987), adapted from psychology"
 _ICEMAN = "ICEMAN v1.1 (Schandelmaier 2020), adapted from randomised trials"
+_SURVEY = "Analysing subsets of a survey (Lumley, survey package vignette), adapted"
+_SURVEY_SOURCE = "https://cran.r-project.org/web/packages/survey/vignettes/domain.pdf"
+_TARMOS = "TARMOS (Lee 2021) and Sterne et al. 2009, adapted"
+_TARMOS_SOURCE = "https://arxiv.org/abs/2004.14066; doi:10.1136/bmj.b2393"
 _DEVIATIONS = "Preregistration deviations table (Willroth and Atherton 2024), adapted"
 
 METHOD_CARDS = (
@@ -229,6 +245,60 @@ METHOD_CARDS = (
         ),
     ),
     MethodCard(
+        "robustness",
+        _TARMOS,
+        _TARMOS_SOURCE,
+        (
+            # Sterne et al. 2009 (BMJ), Box 2, asks for the differences between complete and
+            # incomplete cases to be reported; the level is assigned.
+            Requirement(
+                "The rows with a missing value are compared with the complete rows on the exposure "
+                "and on each covariate, as counts, shares and gaps, never as row values.",
+                "should",
+                "check",
+                "data.missingness:complete_vs_incomplete",
+            ),
+            # Sterne et al.: report the complete-case result beside the imputed one and say that
+            # the imputation assumes missing at random.
+            Requirement(
+                "When the share of incomplete rows on a program's variables is above the setting, "
+                "the complete-case result stays the program's result and a sensitivity analysis "
+                "stands beside it: multiple imputation under missing at random of a linear "
+                "regression program, pooled with Rubin's rules.",
+                "should",
+                "check",
+                "data.missingness:sensitivity_result",
+            ),
+            # TARMOS asks for a sensitivity analysis on departures from missing at random; the
+            # delta adjustment is the one it describes for a continuous outcome.
+            Requirement(
+                "The imputed outcome values are shifted by a grid of multiples of the outcome's "
+                "standard deviation, and the smallest shift at which the estimate crosses the "
+                "smallest effect of interest is stated; the covariates keep their imputation "
+                "under missing at random.",
+                "should",
+                "check",
+                "data.missingness:sensitivity_result",
+            ),
+            Requirement(
+                "A program whose family or design the imputation cannot serve records a gap in "
+                "words, and the run goes on: the families other than linear regression, a survey "
+                "design, a categorical variable with missing values and a failed imputation.",
+                "should",
+                "check",
+                "data.missingness:sensitivity_result",
+            ),
+            # Our own rule: a weakness that code finds costs a grade point.
+            Requirement(
+                "A tipping point inside the grid, or a failed imputation, is a recorded limitation "
+                "that costs the grade one point.",
+                "should",
+                "check",
+                "report.grade:grade",
+            ),
+        ),
+    ),
+    MethodCard(
         "unseal",
         _BLIND,
         _BLIND_SOURCE,
@@ -319,10 +389,8 @@ METHOD_CARDS = (
             Requirement(
                 "A hypothesis of no effect is supported by the two one-sided tests at alpha.",
                 "must",
-                "different",
-                "Its supported verdict reads the 1 - alpha interval inside the margin. That is "
-                "the two one-sided tests at alpha / 2: stricter than the procedure, with the "
-                "same bounds.",
+                "check",
+                "report.judge:_facts",
             ),
             # Lakens: bounds are prespecified in randomised trials and this "should also be
             # considered best practice".
@@ -369,9 +437,8 @@ METHOD_CARDS = (
             Requirement(
                 "The candidate modifier is measured before the exposure.",
                 "must",
-                "missing",
-                "The scan refuses the exposure, the outcome, a filter column and a number. "
-                "Nothing refuses a modifier measured after the exposure.",
+                "check",
+                "data.subgroups:_refusal",
             ),
             Requirement(
                 "One candidate is one modifier of one hypothesis, with one direction.",
@@ -384,17 +451,18 @@ METHOD_CARDS = (
                 "The direction of the modification was hypothesised before the data.",
                 "should",
                 "different",
-                "Every candidate comes from a scan after the unseal, so the form rates item 1 "
-                "'definitely no'. The report labels it a candidate and claims no prior "
-                "hypothesis; the rating is not printed.",
+                "Every candidate comes from a scan after the unseal, so the rating of this item "
+                "is 'definitely no' by construction (report.iceman:rate). The report labels the "
+                "finding a candidate and claims no prior hypothesis.",
             ),
             # Item 2.
             Requirement(
                 "Prior evidence supports the modification.",
                 "should",
-                "missing",
-                "The exploration does not read the evidence cards of the hypothesis stage for "
-                "the modifier.",
+                "different",
+                "The stage reads no evidence card text: the hand-off to this stage holds only the "
+                "dataset snapshot, the plan and the lock. The rating of this item is 'little or "
+                "no support or unclear' (report.iceman:rate) and says so.",
             ),
             # Item 3.
             Requirement(
@@ -408,9 +476,8 @@ METHOD_CARDS = (
                 "The interaction p value is read in the form's bands (above 0.05, to 0.01, to "
                 "0.005, below 0.005).",
                 "should",
-                "missing",
-                "A candidate gets a tier when its adjusted one-sided p value is below alpha and "
-                "its sign agrees. No band rating is computed.",
+                "check",
+                "report.iceman:rate",
             ),
             # (level assigned) Without a valid test, the tier can state a wrong conclusion.
             Requirement(
@@ -428,8 +495,9 @@ METHOD_CARDS = (
                 "data.candidates:confirm",
             ),
             Requirement(
-                "Each scan is read against a noise bar: the 95th percentile, over permutations "
-                "of the outcome, of the largest interaction z of the scan.",
+                "Each scan of a table without a survey design is read against a noise bar: the "
+                "95th percentile, over permutations of the outcome, of the largest interaction z "
+                "of the scan.",
                 "should",
                 "check",
                 "data.subgroups:subgroup_scan",
@@ -446,10 +514,8 @@ METHOD_CARDS = (
                 "Each candidate gets an overall credibility rating from the items, driven by "
                 "those that lower it.",
                 "should",
-                "missing",
-                "The tier says where the candidate was tested (reserve rows, validation source, "
-                "unsealed rows). It is not a credibility rating and the form's capping rule is "
-                "not applied.",
+                "check",
+                "report.iceman:rate",
             ),
         ),
     ),
@@ -465,6 +531,49 @@ METHOD_CARDS = (
                 "must",
                 "check",
                 "tools.analysis:_post_hoc",
+            ),
+        ),
+    ),
+    MethodCard(
+        "confirmatory",
+        _SURVEY,
+        _SURVEY_SOURCE,
+        (
+            # (level assigned) Standard errors of a subset taken as a new survey are wrong, which
+            # can turn a result into a different verdict. The frame is built by
+            # logos_analysis.frame:build_analysis; this module reaches it through prepare.
+            Requirement(
+                "A program on a part, a population or the complete cases of a survey is estimated "
+                "on the whole design: the rows outside the subset keep their cluster and stratum "
+                "and score zero, so the variance keeps the clusters and strata of the design.",
+                "must",
+                "check",
+                "data.subgroups:prepare",
+            ),
+        ),
+    ),
+    MethodCard(
+        "exploration",
+        _SURVEY,
+        _SURVEY_SOURCE,
+        (
+            # (level assigned) The scan and the reserve test decide which candidates earn a tier.
+            Requirement(
+                "The subgroup scan and the reserve test estimate each cell with the survey design "
+                "of the data card.",
+                "must",
+                "check",
+                "data.subgroups:interaction_scan",
+            ),
+            Requirement(
+                "A noise bar of a scan under a survey design permutes within strata and between "
+                "clusters.",
+                "should",
+                "different",
+                "No such bar is built: a permutation of the outcome that keeps the weights, the "
+                "clusters and the strata fixed is not the sampling distribution of a design. A "
+                "scan under a design has no noise bar, is no surprise, and its entry says why "
+                "(data.subgroups.NO_BAR_UNDER_DESIGN); no candidate gains a tier from it.",
             ),
         ),
     ),

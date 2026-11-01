@@ -8,6 +8,7 @@ from logos_dataset.tools.cleaning import (
     WRITE_RECIPE_STEP,
     cleaning_tools,
 )
+from logos_dataset.tools.design import SET_SURVEY_DESIGN, design_tools
 from logos_dataset.tools.dictionary import (
     CONFIRM_KEY_MEANING,
     CONFIRM_SOURCE_ATTRIBUTES,
@@ -29,6 +30,7 @@ ACTIONS = {
         CONFIRM_KEY_MEANING,
         SET_SOURCE_ATTRIBUTES,
         CONFIRM_SOURCE_ATTRIBUTES,
+        SET_SURVEY_DESIGN,
         PROPOSE_CHECK,
         RECORD_NO_RULE,
         WRITE_RECIPE_STEP,
@@ -44,6 +46,7 @@ ACTIONS = {
 def dataset_tools() -> list[HarnessTool]:
     return [
         *dictionary_tools(),
+        *design_tools(),
         *cleaning_tools(),
         *question_tools(),
         *source_tools(),

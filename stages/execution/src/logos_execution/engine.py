@@ -67,7 +67,8 @@ Order of work:
   the largest interaction of the exposure with a level of the modifiers, and the noise bar is
   what the same scan finds when the outcome carries no signal. Only a scan whose signal passes its
   bar is a surprise. Modifiers are categorical columns that are not the exposure, the outcome or a
-  population filter of the program; only linear families are scanned. A scan takes at most
+  population filter of the program, and that the dictionary does not place after the exposure;
+  only linear families are scanned. A scan takes at most
   explore_max_modifiers modifiers. A scan already in the ledger is refused. Stop when the tool
   says to stop: the settings cap the procedures
   and end the exploration after a streak of procedures under their bar.
@@ -80,7 +81,8 @@ Order of work:
   reserve rows, then on the validation source, and sets its tier.
   The adjusted p of a candidate is its one-sided p times explore_max_candidates (Bonferroni over
   the most candidates a run may have), in whatever round it is confirmed. Without reserve rows
-  the tier says the rows were already unsealed.
+  the tier says the rows were already unsealed. Code also rates each confirmed candidate's
+  credibility with an adaptation of the ICEMAN form; the rating changes no verdict and no tier.
 - post_hoc runs a variant of a main program after the unseal. It changes the covariates or the
   population. It is labelled post hoc and is never a verdict or a record. Its reason may hold no
   number except in a plan identifier such as H1.

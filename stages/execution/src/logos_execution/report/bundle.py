@@ -132,6 +132,14 @@ def _robustness(
                     "associated": "negative_control_associated" in flags_of.get(hid, []),
                 }
             )
+        if result.get("kind") == "sensitivity":
+            entries.append(
+                {
+                    "kind": "missing_data_sensitivity",
+                    "hypothesis_id": result["hypothesis_id"],
+                    **result["sensitivity"],
+                }
+            )
     for hid, evalue in evalues.items():
         if evalue is None:
             continue

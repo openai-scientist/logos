@@ -1,21 +1,33 @@
 import numpy as np
 import pytest
+from logos_contract.artifacts import SurveyDesign
 
+from logos_execution.data.candidates import confirm
 from logos_execution.data.subgroups import (
     Fit,
     interaction_scan,
+    modifier_timing,
     movable_share,
     subgroup_scan,
+    time_axes,
     unit_codes,
     unit_column,
     unit_order,
 )
-from tests.data.builders import clustered, program, survey, survey_card
+from tests.data.builders import card, clustered, program, survey, survey_card, variable
 
 MIN_CELL = 5
 
 
-def _scan(frame, modifiers=("site",), permutations=100, seed=1, max_failed_share=0.2, **changes):
+def _scan(
+    frame,
+    modifiers=("site",),
+    permutations=100,
+    seed=1,
+    max_failed_share=0.2,
+    axes=None,
+    **changes,
+):
     this = program(covariates=["age"], **changes)
     keep = np.ones(len(frame), dtype=bool)
     return subgroup_scan(
@@ -28,6 +40,7 @@ def _scan(frame, modifiers=("site",), permutations=100, seed=1, max_failed_share
         permutations,
         seed,
         max_failed_share=max_failed_share,
+        axes=axes,
     )
 
 
@@ -223,3 +236,173 @@ def test_a_scan_without_failed_fits_reports_none():
     entry = _scan(survey(n=600, seed=2))
     assert entry["permutation_fits"]["failed"] == 0
     assert "gaps" not in entry
+
+
+def _timed(axes, **changes):
+    return _scan(survey(n=300), axes=axes, **changes)
+
+
+@pytest.mark.parametrize(
+    "axes",
+    [
+        {"group": "before", "site": "after"},
+        {"group": "before", "site": "concurrent"},
+        {"group": "concurrent", "site": "after"},
+    ],
+)
+def test_a_modifier_measured_after_the_exposure_is_refused_and_the_refusal_says_why(axes):
+    entry = _timed(axes)
+    assert "site is measured after the exposure" in entry["refused"]
+    assert "may have changed it" in entry["refused"]
+    assert "dictionary places site" in entry["refused"]
+
+
+@pytest.mark.parametrize(
+    ("axes", "timing"),
+    [
+        ({"group": "concurrent", "site": "before"}, "before"),
+        ({"group": "after", "site": "concurrent"}, "before"),
+        ({"group": "concurrent", "site": "concurrent"}, "at"),
+        ({"group": "before", "site": "before"}, "unknown"),
+        ({"group": "after", "site": "after"}, "unknown"),
+        ({"group": "before", "site": "unknown"}, "unknown"),
+        ({"group": "before"}, "unknown"),
+        ({}, "unknown"),
+        (None, "unknown"),
+    ],
+)
+def test_a_modifier_that_is_not_after_the_exposure_is_scanned_and_its_timing_is_recorded(
+    axes, timing
+):
+    entry = _timed(axes)
+    assert "refused" not in entry
+    assert entry["timing"] == {"site": timing}
+
+
+def test_the_time_of_a_derived_exposure_is_that_of_the_columns_it_was_made_from():
+    transform = {"kind": "binarize", "variables": ["group"], "levels": ["b"], "into": "high"}
+    changes = {"exposure": ["high"], "transforms": [transform]}
+    refused = _timed({"group": "before", "site": "after"}, **changes)
+    assert "site is measured after the exposure" in refused["refused"]
+    # the derived column has no dictionary row: the rows of its sources decide
+    this = program(**changes)
+    assert modifier_timing(this, {"group": "after", "site": "before"}, "site")[0] == "before"
+
+
+def test_the_axes_are_read_from_the_dictionary_rows():
+    rows = [{"column": "site", "time_axis": "after"}, {"column": "group"}, {"type": "x"}]
+    assert time_axes(rows) == {"site": "after", "group": None}
+
+
+CLUSTERS, STRATA = 60, 3
+
+
+def _designed_card():
+    base = survey_card()
+    return card(
+        *base.variables,
+        variable("wt", 4, "scale"),
+        variable("psu", 5, "nominal"),
+        variable("stratum", 6, "nominal"),
+    ).model_copy(update={"design": SurveyDesign(weight="wt", cluster="psu", strata="stratum")})
+
+
+def _designed(n=3000, **kwargs):
+    """A table of CLUSTERS clusters nested in STRATA strata, with unequal weights."""
+    frame = survey(n=n, **kwargs)
+    rows = np.arange(n)
+    frame["psu"] = (rows % CLUSTERS).astype(str)
+    frame["stratum"] = (rows % CLUSTERS % STRATA).astype(str)
+    frame["wt"] = 1 + (rows % 4) * 0.5
+    return frame
+
+
+def _designed_scan(frame, keep=None, **changes):
+    keep = np.ones(len(frame), dtype=bool) if keep is None else keep
+    this = program(covariates=["age"], **changes)
+    return interaction_scan(this, _designed_card(), frame, keep, "site", MIN_CELL, 1)
+
+
+def test_a_scan_under_a_design_estimates_with_the_design_and_has_no_noise_bar():
+    frame = _designed(interaction=("s", 0.8), seed=4)
+    entry = subgroup_scan(
+        program(covariates=["age"]),
+        _designed_card(),
+        frame,
+        np.ones(len(frame), dtype=bool),
+        ["site"],
+        MIN_CELL,
+        100,
+        1,
+        max_failed_share=0.2,
+    )
+    assert entry["noise_bar"] is None
+    assert entry["surprise"] is False
+    assert entry["signal"] > 3
+    assert (entry["best_cell"]["modifier"], entry["best_cell"]["level"]) == ("site", "s")
+    assert "survey design" in entry["gaps"][0]
+    assert "units" not in entry
+    assert "permutation_fits" not in entry
+
+
+def test_the_cells_of_a_design_have_the_degrees_of_freedom_of_its_clusters_and_strata():
+    frame = _designed()
+    scan = _designed_scan(frame)
+    assert scan.designed
+    # x holds an intercept, group, the level indicator, their product and age
+    assert {cell.df for cell in scan.cells} == {CLUSTERS - STRATA + 1 - 5}
+    plain = interaction_scan(
+        program(covariates=["age"]), survey_card(), frame, np.ones(len(frame), bool), "site", 5, 1
+    )
+    assert not plain.designed
+    assert {cell.df for cell in plain.cells} != {cell.df for cell in scan.cells}
+
+
+def test_a_part_keeps_the_clusters_of_the_other_rows_in_the_variance_and_not_in_the_degrees():
+    frame = _designed()
+    # the rows of the clusters 0 to 29 are outside the part; no stratum is left with one cluster
+    keep = frame["psu"].astype(int).to_numpy() >= 30
+    scan = _designed_scan(frame, keep)
+    assert {cell.df for cell in scan.cells} == {30 - STRATA + 1 - 5}
+    whole = _designed_scan(frame)
+    assert [c.estimate for c in scan.cells] != [c.estimate for c in whole.cells]
+
+
+def test_a_part_that_leaves_one_cluster_in_a_stratum_still_gives_cells():
+    frame = _designed()
+    # stratum 0 keeps the cluster 0 only; the other strata keep all their clusters
+    psu = frame["psu"].astype(int).to_numpy()
+    keep = (psu % STRATA != 0) | (psu == 0)
+    scan = _designed_scan(frame, keep)
+    assert scan.cells
+    assert {cell.df for cell in scan.cells} == {(40 + 1) - STRATA + 1 - 5}
+
+
+def test_a_design_scan_agrees_with_the_weighted_fit_of_the_cell():
+    frame = _designed(interaction=("s", 0.8), seed=4)
+    scan = _designed_scan(frame)
+    cell = next(c for c in scan.cells if c.level == "s")
+    group = (frame["group"] != "a").to_numpy(float)
+    inside = (frame["site"] == "s").to_numpy(float)
+    x = np.column_stack([np.ones(len(frame)), group, inside, group * inside, frame["age"]])
+    w = frame["wt"].to_numpy()
+    beta = np.linalg.solve(x.T @ (x * w[:, None]), x.T @ (w * frame["y"].to_numpy()))
+    assert cell.estimate == pytest.approx(beta[3])
+
+
+def test_a_candidate_is_tested_on_the_reserve_rows_with_the_design():
+    frame = _designed(n=6000, interaction=("s", 0.8), seed=7)
+    keep = np.zeros(len(frame), dtype=bool)
+    keep[3000:] = True
+    this = {
+        "id": "C-s",
+        "program": program(covariates=["age"]),
+        "card": _designed_card(),
+        "modifier": "site",
+        "level": "s",
+        "estimate": 0.8,
+    }
+    found = confirm([this], frame, keep, 0.05, 1, 3)[0]
+    scan = _designed_scan(frame, keep)
+    assert found["tier"] == "reserve"
+    assert scan.cells and scan.designed

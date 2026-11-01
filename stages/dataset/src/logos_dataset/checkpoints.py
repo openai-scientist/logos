@@ -30,21 +30,32 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "warning.",
     ),
     "dataset.set_source_attributes": Checkpoint(
-        decides="State how your data was collected.",
+        decides="State how your data was collected and what larger group it comes from.",
         why="Whether the data comes from self-report, an instrument or records changes how far "
-        "its results can be trusted.",
+        "its results can be trusted, and the larger group says who the results can speak for.",
         if_approved="The statement is saved. The verdict on whether the data fits your question "
         "reads it.",
         risk="A statement that is too favourable makes the data look fitter than it is.",
     ),
     "dataset.confirm_source_attributes": Checkpoint(
-        decides="Confirm how your data was collected: how it was measured, its design and how "
-        "the sample was drawn.",
+        decides="Confirm how your data was collected: how it was measured, its design, how the "
+        "sample was drawn, which larger group it comes from and whether it represents that group.",
         why="An assistant read these from the data and cannot know them. The sample decides how "
         "far results reach beyond these people.",
         if_approved="The statements are marked as confirmed by you and the data card shows them "
         "as facts.",
         risk="If you confirm a wrong statement, the data looks more representative than it is.",
+    ),
+    "dataset.set_survey_design": Checkpoint(
+        decides="Say whether a column is a weight, a cluster or a stratum of your survey.",
+        why="Some columns look like a survey weight, a sampling cluster (such as a school) or a "
+        "stratum. Only you know how the sample was drawn. Results that ignore the design can be "
+        "too precise or biased.",
+        if_approved="The column is saved as that part of the survey design on the data card, "
+        "and later analyses use it. Answer none if it is not part of the design.",
+        risk="A wrong answer makes every later analysis weight or group the rows wrongly. "
+        "Without an answer, analyses treat the sample as a simple random sample and the data "
+        "card says so.",
     ),
     "dataset.propose_check": Checkpoint(
         decides="Add a check that the data must pass.",

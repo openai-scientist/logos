@@ -1,23 +1,31 @@
 """The subgroup scan. Does the effect of the exposure differ between the levels of a
 modifier? The scan keeps what it tried, how large the strongest interaction is and how large it
-gets when the outcome carries no signal, so that a finding is read against its noise bar."""
+gets when the outcome carries no signal, so that a finding is read against its noise bar. When the
+data card names a survey design, the cells are estimated with it and the scan has no noise bar."""
 
 from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from logos_analysis.program import prepare, significant
-from logos_analysis.registry import Analysis
+from logos_analysis.registry import Analysis, NotComputedError
+from logos_analysis.registry.survey import linear_coefficient
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment, Summary, Variable
 from logos_tables.profiling import repeated_units
 
 PROCEDURE = "subgroup_scan"
 LINEAR_FAMILIES = (AnalysisFamily.linear_regression, AnalysisFamily.mean_difference)
 NOISE_QUANTILE = 0.95
+NO_BAR_UNDER_DESIGN = (
+    "the data card names a survey design. A permutation of the outcome does not follow the "
+    "weights, the clusters and the strata, so it gives no valid noise bar: this scan has none and "
+    "gives no candidate. Its cells are estimated with the design"
+)
 _FULL_RANK = 1e-9
 _KEPT_FRAMES = 8
 # The tables whose unit column was looked for (kept, so that an id is not reused) and the answer.
@@ -176,7 +184,8 @@ class Fit:
 class Scan:
     """The cells of one modifier with the fits behind them, the outcome and the rows analysed.
     ``units`` numbers the unit of each row and ``unit_column`` names its column when units repeat;
-    both are None for independent rows."""
+    both are None for independent rows. ``designed`` is true when the cells are estimated with the
+    survey design of the card: they have no ``fits``, as no permutation follows a design."""
 
     cells: list[Cell]
     fits: list[Fit]
@@ -184,6 +193,7 @@ class Scan:
     rows: int
     units: np.ndarray | None = None
     unit_column: str | None = None
+    designed: bool = False
 
 
 def _exposure_codes(analysis: Analysis) -> np.ndarray | None:
@@ -209,7 +219,63 @@ def _covariates(analysis: Analysis, skip: str) -> np.ndarray:
     return np.hstack(parts) if parts else np.empty((len(analysis.frame), 0))
 
 
-def _refusal(program: IndexedExperiment, card: DataCard, modifiers: list[str]) -> str | None:
+_AXIS_RANK = {"before": 0, "concurrent": 1, "after": 2}
+_AXIS_WORDS = {"before": "before", "concurrent": "at the same time as", "after": "after"}
+
+
+def time_axes(dictionary: list[dict[str, Any]]) -> dict[str, str | None]:
+    """The ``time_axis`` of each dictionary column: when it is measured relative to the outcome."""
+    return {str(row["column"]): row.get("time_axis") for row in dictionary if row.get("column")}
+
+
+def _axis(
+    program: IndexedExperiment, axes: Mapping[str, str | None], names: list[str]
+) -> str | None:
+    """When ``names`` are measured relative to the outcome: the latest axis of the columns the
+    dictionary describes among them and the columns that the program's transforms made them from.
+    None when one of those columns has no known axis, or when the dictionary has none of them."""
+    found = set(names)
+    for transform in program.transforms:
+        if transform.into in found:
+            found |= set(transform.variables)
+    ranks = [_AXIS_RANK.get(str(axes[n])) for n in found if n in axes]
+    if not ranks or None in ranks:
+        return None
+    return tuple(_AXIS_RANK)[max(r for r in ranks if r is not None)]
+
+
+def modifier_timing(
+    program: IndexedExperiment, axes: Mapping[str, str | None], modifier: str
+) -> tuple[str, str]:
+    """When the modifier is measured against the exposure, and the words that say why.
+
+    The dictionary gives each column's time against the outcome, so two columns are ordered when
+    their axes differ. The timing is ``before`` (the modifier comes first), ``at`` (both are
+    concurrent with the outcome), ``after`` (the exposure comes first) or ``unknown`` (a column
+    has no axis, or both lie on the same side of the outcome and their order is not shown)."""
+    on = _axis(program, axes, [modifier])
+    exposure = _axis(program, axes, list(program.exposure))
+    if on is None or exposure is None:
+        return "unknown", "the dictionary gives no time axis for the modifier or the exposure"
+    said = (
+        f"the dictionary places {modifier} {_AXIS_WORDS[on]} the outcome and "
+        f"{', '.join(program.exposure)} {_AXIS_WORDS[exposure]} it"
+    )
+    if _AXIS_RANK[on] > _AXIS_RANK[exposure]:
+        return "after", said
+    if _AXIS_RANK[on] < _AXIS_RANK[exposure]:
+        return "before", said
+    if on == "concurrent":
+        return "at", said
+    return "unknown", f"{said}, so the table does not show which was measured first"
+
+
+def _refusal(
+    program: IndexedExperiment,
+    card: DataCard,
+    modifiers: list[str],
+    axes: Mapping[str, str | None],
+) -> str | None:
     if program.family not in LINEAR_FAMILIES:
         family = program.family.value if program.family else "none"
         return (
@@ -229,6 +295,13 @@ def _refusal(program: IndexedExperiment, card: DataCard, modifiers: list[str]) -
             return f"the modifier {name} is not a variable of the card"
         if described.measure == "scale":
             return f"the modifier {name} is a number; it has no levels to compare"
+        timing, said = modifier_timing(program, axes, name)
+        if timing == "after":
+            return (
+                f"the modifier {name} is measured after the exposure ({said}): the exposure may "
+                "have changed it, so its interaction is not a modification of the exposure's "
+                "effect"
+            )
     return None
 
 
@@ -243,8 +316,11 @@ def interaction_scan(
 ) -> Scan:
     """The exposure-by-level interaction of every level of ``modifier`` that has at least
     ``min_cell`` rows in each exposure arm, on the complete cases of the program and the modifier.
-    A program that does not compute on the rows gives no cell. When the table repeats a unit
-    (``unit_column``) the standard errors are clustered by unit."""
+    A program that does not compute on the rows gives no cell. When the card names a survey design
+    the cells are weighted fits with the design's linearized standard errors and degrees of
+    freedom, on a design that keeps every row of the table (the part and the complete cases are
+    subsets of it). Otherwise, when the table repeats a unit (``unit_column``), the standard errors
+    are clustered by unit."""
     widened = program.model_copy(
         update={"covariates": list(dict.fromkeys([*program.covariates, modifier]))}
     )
@@ -256,7 +332,8 @@ def interaction_scan(
     outcome = analysis.frame[program.outcome[0]]
     if codes is None or not pd.api.types.is_numeric_dtype(outcome):
         return Scan([], [], np.empty(0), rows)
-    repeated = unit_codes(frame, analysis.frame.index)
+    designed = analysis.design is not None
+    repeated = None if designed else unit_codes(frame, analysis.frame.index)
     units = None if repeated is None else repeated[1]
     unit_name = None if repeated is None else repeated[0]
     if units is not None and units.max() < 1:
@@ -280,13 +357,18 @@ def interaction_scan(
         try:
             if np.abs(np.diag(np.linalg.qr(x, mode="r"))).min() < _FULL_RANK:
                 continue
-            fit = Fit(x, 3, units)
-        except np.linalg.LinAlgError:
+            if analysis.design is not None:
+                estimate, se, df = linear_coefficient(x, y, analysis.design, 3)
+                z = estimate / se if se > 0 else 0.0
+            else:
+                fit = Fit(x, 3, units)
+                estimate, z = fit.interaction(y)
+                df = fit.df
+                fits.append(fit)
+        except (np.linalg.LinAlgError, NotComputedError):
             continue
-        estimate, z = fit.interaction(y)
-        cells.append(Cell(modifier, level, int(inside.sum()), estimate, z, fit.df))
-        fits.append(fit)
-    return Scan(cells, fits, y, rows, units, unit_name)
+        cells.append(Cell(modifier, level, int(inside.sum()), estimate, z, df))
+    return Scan(cells, fits, y, rows, units, unit_name, designed)
 
 
 def subgroup_scan(
@@ -300,21 +382,27 @@ def subgroup_scan(
     seed: int,
     *,
     max_failed_share: float,
+    axes: Mapping[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """The tried-ledger entry of a subgroup scan over ``modifiers`` on the rows ``keep`` selects.
 
     Signal is the largest absolute z of an exposure-by-level interaction. The noise bar is the
     95th percentile of that largest value over ``permutations`` permutations of the outcome. The
-    scan is a surprise when the signal exceeds the bar. When the table repeats a unit, z uses
+    scan is a surprise when the signal exceeds the bar. When the card names a survey design, z
+    uses the design's linearized standard error, there is no permutation and no noise bar, the
+    scan is no surprise and ``gaps`` says why. Otherwise, when the table repeats a unit, z uses
     standard errors clustered by unit and a permutation moves whole units of the same size;
     ``units`` then names the column, the units and the share of rows that can move. A program
     of another family, or a modifier that is the exposure, the outcome, a population filter
-    column, a number or not in the card, gives ``{"refused": reason}``.
+    column, a number, not in the card or measured after the exposure (``axes``, the time axis of
+    each dictionary column) gives ``{"refused": reason}``. The entry's ``timing`` gives each
+    modifier's time against the exposure: ``before``, ``at`` or ``unknown``.
 
     A permuted fit that gives no z is counted apart in ``permutation_fits`` and adds nothing to
     the noise bar. When their share of all permuted fits is above ``max_failed_share``, the bar
     is not trusted: the scan is no surprise and ``gaps`` says so."""
-    reason = _refusal(program, card, modifiers)
+    axes = axes or {}
+    reason = _refusal(program, card, modifiers, axes)
     if reason is not None:
         return {"refused": reason}
     entry: dict[str, Any] = {
@@ -326,6 +414,7 @@ def subgroup_scan(
             "permutations": permutations,
             "seed": seed,
         },
+        "timing": {m: modifier_timing(program, axes, m)[0] for m in modifiers},
         "rows_used": 0,
         "levels_tried": 0,
         "signal": None,
@@ -348,6 +437,17 @@ def subgroup_scan(
         entry["note"] = "no modifier level has min_cell rows in each exposure arm"
         return entry
     best = max(cells, key=lambda c: abs(c.z))
+    entry["signal"] = significant(abs(best.z))
+    entry["best_cell"] = {
+        "modifier": best.modifier,
+        "level": best.level,
+        "n": best.n,
+        "interaction": significant(best.estimate),
+        "z": significant(best.z),
+    }
+    if any(s.designed for s in scans):
+        entry["gaps"] = [NO_BAR_UNDER_DESIGN]
+        return entry
     rng = np.random.default_rng(seed)
     peaks = []
     fitted = failed = 0
@@ -382,15 +482,7 @@ def subgroup_scan(
         ]
     bar = float(np.quantile(peaks, NOISE_QUANTILE)) if peaks else None
     entry |= {
-        "signal": significant(abs(best.z)),
         "noise_bar": None if bar is None else significant(bar),
         "surprise": bar is not None and not untrusted and abs(best.z) > bar,
-        "best_cell": {
-            "modifier": best.modifier,
-            "level": best.level,
-            "n": best.n,
-            "interaction": significant(best.estimate),
-            "z": significant(best.z),
-        },
     }
     return entry

@@ -15,11 +15,17 @@ _FLAG_REASONS = {
 
 
 def grade(
-    verdict: str, flags: Sequence[str], observational: bool, exploratory: bool
+    verdict: str,
+    flags: Sequence[str],
+    observational: bool,
+    exploratory: bool,
+    limitations: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The grade, its points and one reason for every point lost. A flag costs a point except
-    ``fallback_used``, which is a declared, planned step. A verdict that is not computed has no
-    result to rest on and is grade D."""
+    ``fallback_used``, which is a declared, planned step. Each recorded limitation (a tipping
+    point of the missing-data sensitivity analysis, or an imputation that failed) costs a point
+    and its reason is the limitation's own text. A verdict that is not computed has no result to
+    rest on and is grade D."""
     if verdict == "not_computed":
         return {
             "grade": "D",
@@ -39,5 +45,8 @@ def grade(
             continue
         points -= 1
         reasons.append(_FLAG_REASONS.get(flag, f"flag raised: {flag}"))
+    for limitation in limitations:
+        points -= 1
+        reasons.append(f"missing-data sensitivity: {limitation}")
     points = max(points, 0)
     return {"grade": _GRADES.get(points, "D"), "points": points, "reasons": reasons}
