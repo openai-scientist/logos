@@ -147,6 +147,7 @@ def prelude_dry_runs(ctx: RunContext, ws: Workspace) -> None:
             programs.seed_of(ws, slot),
             limits.min_cell,
             planned,
+            limits.differential_missing_flag,
         )
         runs[slot.entry_id] = run
         if run["drift"] is not None and abs(run["drift"]) > limits.drift_tolerance:

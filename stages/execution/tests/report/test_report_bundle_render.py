@@ -225,3 +225,18 @@ def test_a_replicator_that_did_not_run_is_not_presented_as_a_run():
     section = text.split("## Replicator", 1)[1]
     assert section.lstrip().startswith("The replicator did not run.")
     assert "| Entry |" not in section
+
+
+def test_a_flagged_missingness_enters_the_diagnostics_and_the_report():
+    p = scenario.parts()
+    flagged = {
+        "experiment_id": "H1-main",
+        "flag": "differential_missingness",
+        "sentence": "In H1-main, the outcome is missing more often in the arm 'b' than in 'a'.",
+    }
+    dry_runs = {**p["dry_runs"], "H1-main": {**p["dry_runs"]["H1-main"], "missingness": flagged}}
+    bundle, _ = scenario.bundle(dry_runs=dry_runs)
+    EvidenceBundle.model_validate(bundle.model_dump(by_alias=True, mode="json"))
+    assert bundle.diagnostics == [{"kind": "missingness_by_arm", **flagged}]
+    assert flagged["sentence"] in results_md(bundle, s.plan())
+    assert all(d.get("kind") != "missingness_by_arm" for d in scenario.bundle()[0].diagnostics)

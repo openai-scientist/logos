@@ -134,6 +134,11 @@ def build_bundle(
             for eid, result in sorted(results.items())
             if result.get("kind") in ("main", "fork")
             for d in result.get("diagnostics") or []
+        ]
+        + [
+            {"kind": "missingness_by_arm", **found}
+            for eid in sorted(main_ids)
+            if (found := (dry_runs.get(eid) or {}).get("missingness"))
         ],
         robustness=_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
         deviation_log=deviations,

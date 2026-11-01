@@ -318,11 +318,14 @@ def build_analysis(
     keep: np.ndarray,
     seed: int,
     steps: list[dict] | None = None,
+    prepared: list[pd.DataFrame] | None = None,
 ) -> Analysis:
     """The complete-case frame of ``row`` on the rows ``keep`` selects.
 
     A list given as ``steps`` receives the row counts of each stage in order: the part, each
     population filter (cumulative) and the complete cases, with the cells missing per variable.
+    A list given as ``prepared`` receives the frame of the row's variables before the incomplete
+    rows are dropped.
 
     Raises ``NotComputedError``: ``missing_variable`` when the card or the file lacks a variable
     the row names, ``unsupported`` for a date variable."""
@@ -367,6 +370,8 @@ def build_analysis(
         raise NotComputedError("missing_variable")
     frame = pd.DataFrame({n: columns.series[n] for n in names})
     missing = {n: int(frame[n].isna().sum()) for n in names}
+    if prepared is not None:
+        prepared.append(frame.copy())
     frame = frame.dropna(how="any")
     design = None
     if card.design is not None and any(

@@ -211,6 +211,9 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
         lines += ["", "Missing cells among the rows each program kept after its filters:", ""]
         lines += _table(["Program", "Variable", "Kind", "Missing"], missing)
         lines.append("")
+    for d in bundle.diagnostics:
+        if d.get("kind") == "missingness_by_arm" and d.get("sentence"):
+            lines.append(f"- Missing data by exposure arm: {d['sentence']}")
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
         lines.append(f"- Post hoc (not part of the plan): {_pairs(e)}")
     return [*lines, ""]

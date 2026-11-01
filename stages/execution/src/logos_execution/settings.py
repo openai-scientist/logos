@@ -7,6 +7,7 @@ class ExecutionSettings(BaseModel):
     min_cell: int = Field(5, ge=1)  # a count below it is never shown
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     drift_tolerance: float = Field(0.2, ge=0)  # share by which the rows may differ from the plan
+    differential_missing_flag: float = Field(0.10, ge=0, le=1)  # gap in missing shares that flags
     explore_min_procedures: int = Field(3, ge=0)  # procedures that make the exploration complete
     explore_max_procedures: int = Field(12, ge=1)  # most procedures of the exploration
     explore_permutations: int = Field(100, ge=1)  # outcome permutations behind a noise bar
