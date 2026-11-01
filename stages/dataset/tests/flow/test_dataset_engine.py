@@ -79,21 +79,36 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
         ],
     ],
     "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
+    # The recipe is repaired twice: first for the anomalies of the table, then for the one that the
+    # range check of the data_checks item adds (check:range:Pay), which is a plan requirement.
     "cleaning_recipe": [
         [
-            [
-                (
-                    "write_recipe_step",
-                    {"kind": "select_rows", "column": "Pay", "cites": "check:range:Pay"},
-                )
-            ],
             [
                 (
                     "write_recipe_step",
                     {"kind": "normalise_text", "column": "Education", "cites": "text:Education"},
                 )
             ],
-        ]
+            [
+                (
+                    "write_recipe_step",
+                    {
+                        "kind": "set_missing_codes",
+                        "column": "Pay",
+                        "codes": ["2000000"],
+                        "cites": "code:Pay:2000000",
+                    },
+                )
+            ],
+        ],
+        [
+            [
+                (
+                    "write_recipe_step",
+                    {"kind": "select_rows", "column": "Pay", "cites": "check:range:Pay"},
+                )
+            ]
+        ],
     ],
     "data_checks": [
         [
@@ -343,6 +358,10 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "self-reported answers",
         "one cross-section",
         "self-selected sample",
+        # WorkExp is YearsCode minus one in most rows of the fixture: a true near-copy
+        "these columns move almost together: YearsCode and WorkExp; one may be derived from the "
+        "other or recorded after it, so it may be leakage; check how each is made before you use "
+        "both",
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "two_way" and len(snapshot.split["mask_digest"]) == 64
@@ -452,7 +471,8 @@ async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tm
     } <= ids
     recipe = snapshot.cleaning_recipe
     assert [(s["kind"], s["column"], s["cites"]) for s in recipe["steps"]] == [
-        ("normalise_text", "Education", "text:Education")
+        ("normalise_text", "Education", "text:Education"),
+        ("set_missing_codes", "Pay", "code:Pay:2000000"),
     ]
     assert recipe["hash"] == recipe["replayed_hash"]
     assert [(p["column"], p["anomaly_id"]) for p in recipe["plan_requirements"]] == [
