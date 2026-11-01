@@ -30,6 +30,7 @@ _HYPOTHESIS_FIELDS = (
     "draft_estimand",
     "confounders",
     "sesoi_suggestion",
+    "evidence_trail",
     "prior_effect_range",
     "falsification",
 )

@@ -102,6 +102,21 @@ _ESTIMATE_HEADER = [
 ]
 
 
+def _sensitivity_lines(verdict: dict[str, Any], item: dict[str, Any]) -> list[str]:
+    """The sentence that says the verdict depends on the SESOI, with the values and verdicts; none
+    when the verdict holds at half and at double the SESOI (or none was computed)."""
+    moved = verdict.get("sesoi_sensitivity")
+    sesoi = (item.get("decision_rule") or {}).get("sesoi")
+    if not moved or moved["stable"] or sesoi is None:
+        return []
+    return [
+        "",
+        f"The verdict depends on the threshold: it is {verdict['verdict']} at the SESOI "
+        f"{sesoi:.3g}, {moved['half']} at half of it ({moved['half_sesoi']:.3g}) and "
+        f"{moved['double']} at double ({moved['double_sesoi']:.3g}).",
+    ]
+
+
 def _hypothesis_lines(
     verdict: dict[str, Any],
     result: dict[str, Any],
@@ -125,6 +140,7 @@ def _hypothesis_lines(
         _ESTIMATE_HEADER,
         [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])],
     )
+    lines += _sensitivity_lines(verdict, item)
     if result.get("not_computed"):
         lines += ["", f"Not computed: {result['not_computed']}"]
     if result.get("fallback") is not None:

@@ -125,7 +125,17 @@ with read_object only the objects the item at hand needs; contract_status tells 
   units, not for a log odds ratio). A bounded metric has bounds no data reaches, and the SESOI lies
   strictly inside them: a12_minus_half in (-0.5, 0.5), pearson_r, spearman_rho and
   difference_of_proportions in (-1, 1), cramers_v, eta_squared and epsilon_squared in (0, 1). The
-  SESOI is above zero and states its source; the direction equals the
+  SESOI is above zero and states its source. sesoi_source_kind is one of literature, instrument,
+  researcher or convention; sesoi_source says why in words. The kind literature needs a
+  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). The kind
+  instrument needs an outcome that is an ordered or bounded numeric scale in outcome units
+  (mean_difference or linear_coefficient, no transform of the outcome), where the scale itself
+  gives the meaning, as one point of a 0 to 10 scale. The kind researcher needs a recorded reply:
+  code asks the researcher to confirm your value, and a reply that code applied by itself does not
+  count. The kind convention takes no sesoi: code computes a generic small effect (0.2 times the
+  released spread of the outcome in outcome units, or the conventional small effect of the metric)
+  and refuses a number you pass, and a metric without a defensible convention; it says nothing
+  about the field. The SESOI is above zero; the direction equals the
   hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The
   label is exploratory exactly when the diagnosed power at the SESOI is below min_power;
   run_diagnosis tells which label each hypothesis must have. A new SESOI, a new direction or a new

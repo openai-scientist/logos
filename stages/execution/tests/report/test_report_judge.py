@@ -9,6 +9,7 @@ from logos_execution.report.judge import (
     fork_verdict,
     judge,
     main_adjustment,
+    sesoi_sensitivity,
 )
 from tests.report import support as s
 
@@ -277,3 +278,74 @@ def test_a_fork_of_a_main_without_a_p_is_judged_under_the_gate_of_its_main():
         adjustment=main_adjustment(verdicts["H2"]),
     )
     assert fork["gate"] == "open" and fork["reason"] == GATE_OPEN and fork["p_adjusted"] == 0.03
+
+
+NEAR = s.estimate(0.5, 0.3, 0.8, 0.001)
+FAR = s.estimate(3.0, 2.8, 3.2, 0.001)
+
+
+def judged_with_sensitivity(monkeypatch, h1, plan=None):
+    results = results_with(h1)
+    stored = {}
+    monkeypatch.setattr(judging, "plan_of", lambda _ws: plan or s.plan())
+    monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
+    monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
+    judging.judge_results(None)
+    return by_id(stored["verdicts"])
+
+
+def test_an_estimate_near_the_threshold_has_a_verdict_that_depends_on_it(monkeypatch):
+    verdicts = judged_with_sensitivity(monkeypatch, NEAR)
+    moved = verdicts["H1"]["sesoi_sensitivity"]
+    # margin 0.5 -> 0.25 and 1.0: the interval [0.3, 0.8] is inside the doubled margin only
+    assert moved == {
+        "half": "supported",
+        "double": "trivial",
+        "half_sesoi": 0.25,
+        "double_sesoi": 1.0,
+        "stable": False,
+    }
+    assert verdicts["H1"]["verdict"] == "supported"
+    assert verdicts["H1"]["verdict"] == by_id(judge(s.plan(), results_with(NEAR)))["H1"]["verdict"]
+
+
+def test_an_estimate_far_from_the_threshold_has_a_stable_verdict(monkeypatch):
+    verdicts = judged_with_sensitivity(monkeypatch, FAR)
+    assert verdicts["H1"]["sesoi_sensitivity"] == {
+        "half": "supported",
+        "double": "supported",
+        "half_sesoi": verdicts["H1"]["sesoi_sensitivity"]["half_sesoi"],
+        "double_sesoi": verdicts["H1"]["sesoi_sensitivity"]["double_sesoi"],
+        "stable": True,
+    }
+    moved = verdicts["H1"]["sesoi_sensitivity"]
+    assert moved["double_sesoi"] == 4 * moved["half_sesoi"] > 0
+    assert verdicts["H1"]["verdict"] == "supported"
+
+
+def test_the_sensitivity_leaves_the_plan_and_every_other_verdict_as_they_are(monkeypatch):
+    plan = s.plan()
+    before = plan.model_dump_json()
+    h2 = s.estimate(0.1, 0.06, 0.14, 0.03)
+    results = results_with(s.SUPPORTED, h2, s.estimate(0.9, 0.6, 1.2, 0.04))
+    judged = judge(plan, results)
+    sesoi_sensitivity(plan, results, judged)
+    assert plan.model_dump_json() == before
+    assert judge(plan, results) == judged
+
+
+def test_an_exploratory_or_not_computed_hypothesis_has_no_sensitivity(monkeypatch):
+    verdicts = judged_with_sensitivity(monkeypatch, None)
+    assert verdicts["H1"]["verdict"] == "not_computed"
+    assert all("sesoi_sensitivity" not in v for v in verdicts.values())
+    body = s.plan_json()
+    body["hypotheses"][0]["label"] = "exploratory"
+    verdicts = judged_with_sensitivity(monkeypatch, s.SUPPORTED, AnalysisPlan.model_validate(body))
+    assert "sesoi_sensitivity" not in verdicts["H1"]
+
+
+def test_a_plan_without_a_source_kind_still_runs(monkeypatch):
+    rule = s.plan().hypotheses[0]["decision_rule"]
+    assert "sesoi_source_kind" not in rule
+    verdicts = judged_with_sensitivity(monkeypatch, s.SUPPORTED)
+    assert verdicts["H1"]["verdict"] == "supported"

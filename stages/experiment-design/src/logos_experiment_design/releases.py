@@ -164,6 +164,32 @@ def sha256_of(value: Any) -> str:
     ).hexdigest()
 
 
+def spread_args(ws: Workspace, name: str) -> dict[str, Any]:
+    """The arguments of the ``relations`` call that releases the spread of one numeric column: its
+    own marginal over the rows every release reads, no population, no related column."""
+    return {**levels_args(ws, name), "columns": [_numeric_column(ws, name)]}
+
+
+def _numeric_column(ws: Workspace, name: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "kind": "numeric",
+        "levels": [],
+        "missing": list(variables_of(ws)[name].get("missing_values") or []),
+    }
+
+
+def released_sd(ws: Workspace, name: str) -> float | None:
+    """The standard deviation of ``name`` that the marginal release of its spread holds; None when
+    that release was not made or the column had too few rows to show one."""
+    entry = find_release(ws, spread_args(ws, name))
+    if entry is None:
+        return None
+    column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
+    spread = (column or {}).get("sd")
+    return float(spread) if spread is not None and spread > 0 else None
+
+
 def find_release(ws: Workspace, args: dict[str, Any]) -> dict[str, Any] | None:
     """An earlier release with identical arguments."""
     wanted = sha256_of(args)

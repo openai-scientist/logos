@@ -81,6 +81,23 @@ ENGINE = (
     ),
     Rule("the SESOI lies strictly inside them", "tools.decision:rule_problems"),
     Rule("The SESOI is above zero and states its source", "tools.decision:rule_problems"),
+    Rule(
+        "sesoi_source_kind is one of literature, instrument, researcher or convention",
+        "tools.decision:_kind_problems",
+    ),
+    Rule(
+        "The kind literature needs a sesoi_card_id of a card the hypothesis cites",
+        "tools.decision:_kind_problems",
+    ),
+    Rule(
+        "The kind instrument needs an outcome that is an ordered or bounded numeric scale",
+        "tools.decision:instrument_problem",
+    ),
+    Rule("The kind researcher needs a recorded reply", "tools.decision:_kind_problems"),
+    Rule(
+        "The kind convention takes no sesoi: code computes a generic small effect",
+        "tools.decision:convention_value",
+    ),
     Rule("the direction equals the hypothesis's prediction", "tools.decision:rule_problems"),
     Rule(
         "The label is exploratory exactly when the diagnosed power at the SESOI is below min_power",

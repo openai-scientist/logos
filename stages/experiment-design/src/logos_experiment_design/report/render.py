@@ -201,6 +201,8 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
     return [
         f"- Alpha: {fmt(rule.get('alpha'))}",
         f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",
+        f"- SESOI source kind: {fmt(rule.get('sesoi_source_kind'))}"
+        + (f" (card {rule['sesoi_card_id']})" if rule.get("sesoi_card_id") else ""),
         f"- Direction: {fmt(rule.get('direction'))}",
         f"- Metric: {fmt(rule.get('metric'))}",
     ]

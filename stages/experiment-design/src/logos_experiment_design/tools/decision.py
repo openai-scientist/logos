@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
+from logos_engine import AskLimitReached, AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import HarnessTool, Workspace, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
+from logos_experiment_design import releases
 from logos_experiment_design.families import BOUNDS, metric_of, metric_words
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
@@ -20,19 +22,62 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     put,
+    variables_of,
 )
 
 SET_DECISION_RULE = ActionType(
     name="experiment_design.set_decision_rule", group=ActionGroup.content_judgment
 )
 
+#: Where a SESOI can come from: a card of the hypothesis's evidence, the scale of the instrument,
+#: a recorded reply of the researcher, or a generic convention that code computes.
+SOURCE_KINDS = ("literature", "instrument", "researcher", "convention")
+#: The metrics in the units of the outcome: an instrument scale gives them a meaning, and a
+#: convention scales them by the spread of the outcome.
+OUTCOME_UNITS = ("mean_difference", "linear_coefficient")
+#: The standardized small effect times the spread of the outcome.
+SMALL_STANDARDIZED = 0.2
+#: The conventional small effect of the metrics that carry no units: Cohen's small r, V and
+#: eta-squared, the small A of Vargha and Delaney (0.56) minus one half, and Cohen's small d turned
+#: into a log odds ratio (d times pi over the square root of three).
+SMALL_BY_METRIC: dict[str, float] = {
+    "pearson_r": 0.1,
+    "spearman_rho": 0.1,
+    "cramers_v": 0.1,
+    "a12_minus_half": 0.06,
+    "eta_squared": 0.01,
+    "epsilon_squared": 0.01,
+    "log_odds_ratio": round(SMALL_STANDARDIZED * math.pi / math.sqrt(3), 3),
+}
+#: The option ids of the question to the researcher; they are the ids every approval gate uses.
+ACCEPT, DECLINE = "approve", "reject"
+CONVENTION_NOTE = (
+    "This SESOI is a generic convention (a standardized small effect), not a judgment about the "
+    "field or about what matters for the question; the researcher can replace it with a source "
+    "kind that says more."
+)
+
 
 class RuleArgs(BaseModel):
     hypothesis_id: str
-    sesoi: float = Field(
-        gt=0, description="Smallest effect worth acting on, on the metric's scale."
+    sesoi: float | None = Field(
+        default=None,
+        gt=0,
+        description="Smallest effect worth acting on, on the metric's scale. Omit it for the "
+        "kind convention: code computes it, and a number you pass is refused.",
     )
-    sesoi_source: str = Field(description="Where the SESOI comes from (a source or a reason).")
+    sesoi_source_kind: Literal["literature", "instrument", "researcher", "convention"] = Field(
+        description="literature: sesoi_card_id names a card the hypothesis cites. instrument: "
+        "the scale of the outcome gives the meaning (a point of a 0 to 10 scale). researcher: "
+        "the researcher confirms your value when asked. convention: code computes a generic "
+        "small effect from the released spread of the outcome."
+    )
+    sesoi_card_id: str | None = Field(
+        default=None, description="The id of the card, for the kind literature only."
+    )
+    sesoi_source: str = Field(
+        description="In words, why this value is the smallest effect worth acting on."
+    )
     direction: Literal["> 0", "< 0", "!= 0", "≈ 0"] = Field(
         description="The prediction of the hypothesis (a sign, a difference of either sign, or "
         "no effect beyond the SESOI); it must equal the prediction."
@@ -57,6 +102,103 @@ def _metric(ws: Workspace, hid: str) -> str | None:
     return metric_of(program["family"]) if program else None
 
 
+def cited_cards(ws: Workspace, hid: str) -> set[str]:
+    """The ids of the cards the hypothesis's evidence trail cites: the cards of the literature the
+    plan can name (the hand-off holds no card text)."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    return {
+        str(card)
+        for step in hypothesis.get("evidence_trail") or []
+        for card in step.get("card_ids") or []
+    }
+
+
+def _outcome_changed(ws: Workspace, hid: str) -> bool:
+    """Whether the estimand or the program rewrites the outcome, so its units are not the
+    dictionary's."""
+    outcome = (hypothesis_of(ws, hid) or {}).get("outcome") or []
+    estimand = mapping(ws, "estimands").get(hid) or {}
+    if (estimand.get("outcome") or {}).get("transform"):
+        return True
+    program = mapping(ws, "programs").get(hid) or {}
+    if program and list(program.get("outcome") or []) != list(outcome):
+        return True
+    return any(set(outcome) & set(t["variables"]) for t in (program.get("transforms") or []))
+
+
+def instrument_problem(ws: Workspace, hid: str) -> str | None:
+    """Why the scale of the instrument cannot give the SESOI of ``hid`` a meaning, or None."""
+    metric = _metric(ws, hid)
+    if metric not in OUTCOME_UNITS:
+        return (
+            f"{hid}: the kind instrument needs a SESOI in outcome units (mean_difference or "
+            f"linear_coefficient), but it is read on {metric}"
+        )
+    outcome = ((hypothesis_of(ws, hid) or {}).get("outcome") or [None])[0]
+    row = variables_of(ws).get(outcome) or {}
+    if row.get("type") != "numeric" or row.get("measure") not in ("ordinal", "scale"):
+        return (
+            f"{hid}: the kind instrument needs an outcome that is an ordered or bounded numeric "
+            f"scale in the dictionary, and {outcome} is not"
+        )
+    if _outcome_changed(ws, hid):
+        return (
+            f"{hid}: the outcome is transformed, so its scale no longer gives the SESOI a meaning"
+        )
+    return None
+
+
+def convention_value(ws: Workspace, hid: str) -> tuple[float | None, str]:
+    """The SESOI of the kind convention, computed from the metric and, in outcome units, from the
+    released spread of the outcome; else None with the reason it cannot be computed."""
+    metric = _metric(ws, hid)
+    others = "literature, instrument or researcher"
+    if metric in SMALL_BY_METRIC:
+        return SMALL_BY_METRIC[metric], ""
+    if metric not in OUTCOME_UNITS:
+        return None, (f"{hid}: no generic convention fits {metric}; use the kind {others} instead")
+    outcome = ((hypothesis_of(ws, hid) or {}).get("outcome") or [None])[0]
+    if variables_of(ws).get(outcome, {}).get("type") != "numeric" or _outcome_changed(ws, hid):
+        return None, (
+            f"{hid}: the convention scales a numeric outcome as the dictionary lists it, and "
+            f"{outcome} is transformed or not numeric; use the kind {others} instead"
+        )
+    spread = releases.released_sd(ws, outcome)
+    if spread is None:
+        return None, f"{hid}: the data host has released no spread of {outcome} yet"
+    return float(f"{SMALL_STANDARDIZED * spread:.4g}"), ""
+
+
+def _kind_problems(ws: Workspace, hid: str, rule: dict[str, Any]) -> list[str]:
+    """What the source kind of the rule claims and the plan cannot back."""
+    kind = rule.get("sesoi_source_kind")
+    if kind not in SOURCE_KINDS:
+        return [f"{hid}: decision_rule.sesoi_source_kind must be one of {', '.join(SOURCE_KINDS)}"]
+    if kind == "literature":
+        cited = cited_cards(ws, hid)
+        if rule.get("sesoi_card_id") not in cited:
+            return [
+                f"{hid}: sesoi_card_id {rule.get('sesoi_card_id')!r} is not a card the hypothesis "
+                f"cites; the cards it cites are {', '.join(sorted(cited)) or 'none'}"
+                + ("" if cited else " (use the kind instrument, researcher or convention)")
+            ]
+    elif kind == "instrument":
+        return [p] if (p := instrument_problem(ws, hid)) else []
+    elif kind == "researcher":
+        stated = (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi")
+        if stated is None or stated != rule.get("sesoi"):
+            return [
+                f"{hid}: no recorded reply of the researcher states the SESOI {rule.get('sesoi')}"
+            ]
+    else:
+        value, why = convention_value(ws, hid)
+        if value is None:
+            return [why]
+        if rule.get("sesoi") != value:
+            return [f"{hid}: the convention SESOI is {value}, which code computes; it is not typed"]
+    return []
+
+
 def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[str]:
     hypothesis = hypothesis_of(ws, hid)
     if hypothesis is None:
@@ -77,6 +219,7 @@ def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[
             )
     if not str(rule.get("sesoi_source") or "").strip():
         found.append(f"{hid}: decision_rule.sesoi_source is empty; say where the SESOI comes from")
+    found += _kind_problems(ws, hid, rule)
     direction = rule.get("direction")
     prediction = hypothesis["prediction"]
     if direction not in DIRECTIONS:
@@ -108,15 +251,79 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
     hid = args.hypothesis_id
     if reason := unknown_hypothesis(ws, hid):
         return refuse(reason)
-    rule = args.model_dump(mode="json", exclude={"hypothesis_id"})
+    kind = args.sesoi_source_kind
+    sesoi = args.sesoi
+    if kind == "convention":
+        if sesoi is not None:
+            return refuse(
+                f"{hid}: the kind convention takes no sesoi: code computes it; omit the number"
+            )
+        if reason := _release_spread(ctx, ws, hid):
+            return refuse(reason)
+        sesoi, why = convention_value(ws, hid)
+        if sesoi is None:
+            return refuse(why)
+    elif sesoi is None:
+        return refuse(f"{hid}: the kind {kind} needs the sesoi you propose")
+    elif kind == "researcher" and (reason := _ask_researcher(ctx, ws, hid, sesoi)):
+        return refuse(reason)
+    rule = args.model_dump(mode="json", exclude={"hypothesis_id", "sesoi_card_id"})
+    rule["sesoi"] = sesoi
+    if args.sesoi_card_id is not None:
+        rule["sesoi_card_id"] = args.sesoi_card_id
     if found := rule_problems(ws, hid, rule):
         return refuse(first(found))
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule})
     result: dict[str, Any] = {"ok": True, "hypothesis_id": hid}
+    if kind == "convention":
+        result["sesoi"] = sesoi
+        result["note"] = CONVENTION_NOTE
     program = mapping(ws, "programs").get(hid)
     if program is not None:
         result["sesoi_scale"] = metric_words(program["family"])
     return result
+
+
+def _release_spread(ctx: RunContext, ws: Workspace, hid: str) -> str | None:
+    """Release the spread of the outcome when the convention of ``hid`` needs it; the reason it
+    failed, or None."""
+    if _metric(ws, hid) not in OUTCOME_UNITS:
+        return None
+    outcome = ((hypothesis_of(ws, hid) or {}).get("outcome") or [None])[0]
+    if variables_of(ws).get(outcome, {}).get("type") != "numeric" or _outcome_changed(ws, hid):
+        return None
+    return releases.release_missing(ctx, ws, [releases.spread_args(ws, outcome)])
+
+
+def _ask_researcher(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> str | None:
+    """Ask the researcher to state ``sesoi`` and record the reply; the reason it was not stated,
+    or None. An answer the run applied on its own (no researcher present) is not a reply."""
+    metric = _metric(ws, hid) or "the metric of the program"
+    options = [
+        AskOption(id=ACCEPT, label=f"Yes, {sesoi} is the smallest effect worth acting on"),
+        AskOption(id=DECLINE, label="No, I will give another value"),
+    ]
+    try:
+        answer = ctx.ask(
+            f"For {hid}, is {sesoi} on {metric} the smallest effect worth acting on?",
+            options,
+            ACCEPT,
+            "The SESOI decides every verdict of the hypothesis and only you can judge it.",
+        )
+    except AskLimitReached:
+        return f"{hid}: no more questions may be asked in this step; use another source kind"
+    if answer.by != "researcher":
+        return f"{hid}: no researcher answered; use the kind literature, instrument or convention"
+    if answer.option_id != ACCEPT:
+        said = f" and wrote: {answer.text}" if answer.text else ""
+        return f"{hid}: the researcher did not accept {sesoi}{said}; propose their value"
+    put(
+        ws,
+        "sesoi_statements",
+        {**mapping(ws, "sesoi_statements"), hid: {"sesoi": sesoi, "label": answer.label}},
+        Actor.code,
+    )
+    return None
 
 
 def decision_tools() -> list[HarnessTool]:
@@ -124,7 +331,10 @@ def decision_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "set_decision_rule",
-                "Set the decision rule of one hypothesis: the SESOI with its source, the "
+                "Set the decision rule of one hypothesis: the SESOI with its source kind "
+                "(literature with a card the hypothesis cites; instrument for the scale of the "
+                "outcome; researcher, whom code asks to confirm your value; convention, a generic "
+                "small effect that code computes, so you pass no number), the "
                 "direction (it must agree with the hypothesis's prediction) and the label. "
                 "The label is exploratory exactly when the diagnosed power at the SESOI is below "
                 "min_power; a new SESOI needs a new diagnosis. The SESOI is read on the estimand's "

@@ -207,6 +207,52 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     return [verdicts[hid] for hid in order]
 
 
+def _with_sesoi(plan: AnalysisPlan, hypothesis_id: str, factor: float) -> AnalysisPlan:
+    """The plan with the SESOI of one hypothesis times ``factor`` and everything else as it is."""
+    changed = [
+        {
+            **h,
+            "decision_rule": {**h["decision_rule"], "sesoi": h["decision_rule"]["sesoi"] * factor},
+        }
+        if h["id"] == hypothesis_id
+        else h
+        for h in plan.hypotheses
+    ]
+    return plan.model_copy(update={"hypotheses": changed})
+
+
+def sesoi_sensitivity(
+    plan: AnalysisPlan,
+    results: Mapping[str, Mapping[str, Any]],
+    verdicts: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """For each confirmatory hypothesis with a SESOI and an estimate, the verdict the same judge
+    gives at half and at double its SESOI, with every other input fixed. ``stable`` is whether both
+    equal the verdict at the planned SESOI. It never changes that verdict."""
+    found: dict[str, dict[str, Any]] = {}
+    hypotheses = _hypotheses(plan)
+    for verdict in verdicts:
+        hid = verdict["hypothesis_id"]
+        rule = hypotheses[hid]["decision_rule"]
+        if (
+            hypotheses[hid].get("label") == "exploratory"
+            or rule.get("sesoi") is None
+            or verdict["verdict"] == "not_computed"
+        ):
+            continue
+        moved = {}
+        for name, factor in (("half", 0.5), ("double", 2.0)):
+            judged = judge(_with_sesoi(plan, hid, factor), results)
+            moved[name] = next(v["verdict"] for v in judged if v["hypothesis_id"] == hid)
+        found[hid] = {
+            **moved,
+            "half_sesoi": rule["sesoi"] * 0.5,
+            "double_sesoi": rule["sesoi"] * 2.0,
+            "stable": all(v == verdict["verdict"] for v in moved.values()),
+        }
+    return found
+
+
 def fork_verdict(
     plan: AnalysisPlan,
     result: Mapping[str, Any],

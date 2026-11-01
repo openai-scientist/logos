@@ -240,3 +240,21 @@ def test_a_flagged_missingness_enters_the_diagnostics_and_the_report():
     assert bundle.diagnostics == [{"kind": "missingness_by_arm", **flagged}]
     assert flagged["sentence"] in results_md(bundle, s.plan())
     assert all(d.get("kind") != "missingness_by_arm" for d in scenario.bundle()[0].diagnostics)
+
+
+def test_a_verdict_that_depends_on_the_threshold_says_so_with_its_values():
+    bundle, _ = scenario.bundle()
+    first = bundle.verdicts[0]
+    first["sesoi_sensitivity"] = {
+        "half": "supported",
+        "double": "inconclusive",
+        "half_sesoi": 0.25,
+        "double_sesoi": 1.0,
+        "stable": False,
+    }
+    text = results_md(bundle, s.plan())
+    assert "The verdict depends on the threshold" in text
+    assert f"it is {first['verdict']} at the SESOI 0.5, supported at half of it (0.25)" in text
+    assert "inconclusive at double (1)" in text
+    first["sesoi_sensitivity"] = {**first["sesoi_sensitivity"], "stable": True}
+    assert "depends on the threshold" not in results_md(bundle, s.plan())

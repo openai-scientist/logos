@@ -61,13 +61,17 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     if rule is None:
         return None
     diagnosis = current_diagnosis(ws, hid)
-    return {
+    shown = {
         "alpha": limits_of(ws).alpha,
         "sesoi": rule["sesoi"],
         "sesoi_source": rule["sesoi_source"],
+        "sesoi_source_kind": rule["sesoi_source_kind"],
         "direction": rule["direction"],
         "metric": (diagnosis or {}).get("metric", ""),
     }
+    if rule.get("sesoi_card_id") is not None:
+        shown["sesoi_card_id"] = rule["sesoi_card_id"]
+    return shown
 
 
 def _label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:

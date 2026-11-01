@@ -16,7 +16,13 @@ from logos_execution.data.results import program_result
 from logos_execution.data.validation import validation_program
 from logos_execution.report.evalue import confounding_evalue
 from logos_execution.report.grade import grade
-from logos_execution.report.judge import flags, fork_verdict, judge, main_adjustment
+from logos_execution.report.judge import (
+    flags,
+    fork_verdict,
+    judge,
+    main_adjustment,
+    sesoi_sensitivity,
+)
 from logos_execution.report.package import replicator_report
 from logos_execution.validation import prepared, renames, validation_card
 from logos_execution.workspace import (
@@ -162,6 +168,10 @@ def judge_results(ws: Workspace) -> None:
             verdict["alpha"],
         )
         raised[hid] = verdict["flags"]
+    sensitivity = sesoi_sensitivity(plan, results, verdicts)
+    for verdict in verdicts:
+        if verdict["hypothesis_id"] in sensitivity:
+            verdict["sesoi_sensitivity"] = sensitivity[verdict["hypothesis_id"]]
     mains = {v["experiment_id"] for v in verdicts}
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:

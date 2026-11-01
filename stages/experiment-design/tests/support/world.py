@@ -18,7 +18,7 @@ import pandas as pd
 from logos_contract import PLATFORM_DATASET, JobRequest, JobResult
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
-from logos_engine import InputFile
+from logos_engine import Answer, InputFile
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.store import encode
 from logos_tables import ops
@@ -218,6 +218,15 @@ class StubCtx:
         self.files: dict[str, bytes] = {}
         self.jobs: Callable[[JobRequest], JobResult] | None = None
         self.sent: list[JobRequest] = []
+        self.asked: list[str] = []
+        #: What the researcher answers a question with: ``by`` and the chosen option id.
+        self.reply: tuple[str, str, str] = ("researcher", "approve", "")
+
+    def ask(self, question: str, options: list[Any], recommended: str, why: str) -> Answer:
+        self.asked.append(question)
+        by, option_id, text = self.reply
+        label = next((o.label for o in options if o.id == option_id), "other")
+        return Answer(option_id=option_id, label=label, text=text, by=by)  # type: ignore[arg-type]
 
     def run_job_blocking(
         self, request: JobRequest, *, timeout_seconds: float, fresh: bool = False
@@ -394,6 +403,7 @@ RULES = [
     {
         "hypothesis_id": "H1",
         "sesoi": 0.5,
+        "sesoi_source_kind": "instrument",
         "sesoi_source": "half a point on the satisfaction scale",
         "direction": "> 0",
         "label": "confirmatory",
@@ -402,6 +412,7 @@ RULES = [
     {
         "hypothesis_id": "H2",
         "sesoi": 0.1,
+        "sesoi_source_kind": "researcher",
         "sesoi_source": "a tenth of a log point of pay",
         "direction": "> 0",
         "label": "confirmatory",
@@ -410,6 +421,7 @@ RULES = [
     {
         "hypothesis_id": "H3",
         "sesoi": 0.3,
+        "sesoi_source_kind": "researcher",
         "sesoi_source": "a third of a point on the satisfaction scale",
         "direction": "!= 0",
         "label": "confirmatory",

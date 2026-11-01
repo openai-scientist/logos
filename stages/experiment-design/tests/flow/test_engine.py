@@ -147,7 +147,8 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     async with h:
         state, asked = await drive(h, PRESENT)
     assert state["phase"] == "published", state
-    assert asked == 2  # the estimands and the lock
+    # the estimands, the SESOI of the two hypotheses whose source is the researcher, the lock
+    assert asked == 4
     states = last_states(h)
     assert len(states) == 9 and set(states.values()) == {"green"}, states
     files = uploaded(h)
