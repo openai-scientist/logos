@@ -24,6 +24,7 @@ from logos_experiment_design.report.structure import structure_problems
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.estimands import estimand_problems
+from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
 from logos_experiment_design.tools.protocol import protocol_problems
 from logos_experiment_design.tools.robustness import entry_problems
@@ -328,6 +329,8 @@ def check_lock(ws: Workspace) -> CheckResult:
             return CheckResult(False, "it waits for " + "; ".join(others[:_SHOWN]))
         if found := build_problems(ws):
             return _red(found)
+        if pending := prior_pending(ws):
+            return CheckResult(False, pending)
         return CheckResult(
             False, "the plan is ready; lock_plan locks it with the researcher's approval"
         )

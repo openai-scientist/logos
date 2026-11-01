@@ -103,6 +103,21 @@ def split_kind(ws: Workspace) -> str:
     return str(split_of(ws).get("kind") or "none")
 
 
+#: What the researcher said of the data they have seen. ``recorded`` holds their words,
+#: ``none_seen`` their statement that they saw nothing, ``not_recorded`` that no reply exists.
+PRIOR_STATUSES = ("recorded", "none_seen", "not_recorded")
+NOT_ASKED = "the researcher was not asked, or did not reply"
+
+
+def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
+    """The researcher's reply about the data they have already seen. Without a reply the plan
+    says the knowledge is not recorded; an agent's text is never a reply."""
+    stored = ws.get("prior_knowledge")
+    if stored is None:
+        return {"status": "not_recorded", "text": "", "reason": NOT_ASKED}
+    return dict(stored)
+
+
 def validation_sources_of(ws: Workspace) -> list[dict[str, Any]]:
     return list(ws.get("validation_sources") or [])
 

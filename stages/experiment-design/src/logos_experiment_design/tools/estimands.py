@@ -23,6 +23,16 @@ from logos_experiment_design.workspace import (
 
 DEFINE_ESTIMAND = "experiment_design.define_estimand"
 PER_UNIT = "per unit"
+#: The five strategies of ICH E9 R1 for an event after the exposure, and the value for a table that
+#: records none (a single-wave table seldom does); its note gives the reason.
+STRATEGIES = (
+    "treatment_policy",
+    "hypothetical",
+    "composite_variable",
+    "while_on_treatment",
+    "principal_stratum",
+)
+NO_EVENT = "no_event_recorded"
 
 
 class ExposureArgs(BaseModel):
@@ -41,8 +51,11 @@ class OutcomeArgs(BaseModel):
 
 
 class IntercurrentArgs(BaseModel):
-    strategy: str = Field(description="How events after the exposure are handled, in words.")
-    note: str = Field(description="Which events are meant, in words.")
+    strategy: str = Field(
+        description=f"One of: {', '.join(STRATEGIES)}; or {NO_EVENT} when the table records no "
+        "event after the exposure (the note then gives the reason)."
+    )
+    note: str = Field(description="Which events are meant, in words; the reason for no_event.")
 
 
 class EstimandArgs(BaseModel):
@@ -81,7 +94,8 @@ def describe_estimands(args: DefineArgs) -> str:
         lines.append(
             f"{e.hypothesis_id}: the effect of {e.exposure.variable} ({contrast}) on {outcome} "
             f"in {e.population}, measured as {e.effect_measure} ({meaning}), the smallest "
-            f"effect that would matter is on this scale; {e.summary_measure}"
+            f"effect that would matter is on this scale; {e.summary_measure}; events after the "
+            f"exposure: {e.intercurrent.strategy.replace('_', ' ')}"
         )
     return "\n".join(lines)
 
@@ -134,9 +148,14 @@ def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) 
     for field in ("population", "summary_measure"):
         if not str(estimand.get(field) or "").strip():
             found.append(f"{hid}: estimand.{field} is empty")
-    for field in ("strategy", "note"):
-        if not str((estimand.get("intercurrent") or {}).get(field) or "").strip():
-            found.append(f"{hid}: estimand.intercurrent.{field} is empty")
+    intercurrent = estimand.get("intercurrent") or {}
+    if not str(intercurrent.get("note") or "").strip():
+        found.append(f"{hid}: estimand.intercurrent.note is empty")
+    if intercurrent.get("strategy") not in (*STRATEGIES, NO_EVENT):
+        found.append(
+            f"{hid}: estimand.intercurrent.strategy {intercurrent.get('strategy')!r} is not one "
+            f"of {', '.join(STRATEGIES)}, or {NO_EVENT} with the reason in the note"
+        )
     measure = estimand.get("effect_measure")
     if measure not in EFFECT_MEASURES:
         found.append(
@@ -213,7 +232,8 @@ def estimand_tools() -> list[HarnessTool]:
                 "define_estimands",
                 "Define the estimand of every hypothesis in one call: population, the exposure "
                 "and its contrast (the levels must be labels show_levels released), the outcome "
-                "and its transform, the handling of intercurrent events, the effect measure (the "
+                "and its transform, the strategy for events after the exposure (one of the five "
+                "named strategies, or no_event_recorded with the reason), the effect measure (the "
                 "metric of the effect and the scale of the SESOI) and the summary measure in "
                 "words. The researcher approves the call and sees the effect measure.",
                 DefineArgs,

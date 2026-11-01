@@ -16,6 +16,13 @@ PREREGISTRATION_TEMPLATE = (
     "Van den Akker et al., Preregistration of secondary data analysis: "
     "A template and tutorial, Meta-Psychology 2021"
 )
+#: The missing-data handling beyond the complete cases. The limit is the execution stage's own
+#: setting, named in words so this stage reads no value from it.
+MISSING_DATA_SENSITIVITY = (
+    "- Missing-data sensitivity analysis: the main analysis uses the complete cases; when the "
+    "share of incomplete rows passes the limit of the execution stage's missing-data setting, a "
+    "sensitivity analysis on the missingness mechanism runs as well."
+)
 _SIGNIFICANT_DIGITS = 4
 
 
@@ -115,6 +122,8 @@ def _condition_words(condition: dict[str, Any]) -> str:
         parts.append("interval entirely outside the SESOI margin")
     if condition.get("equivalence_interval_within_sesoi"):
         parts.append("equivalence interval inside the SESOI margin")
+    if condition.get("equivalence_interval_outside_sesoi"):
+        parts.append("equivalence interval entirely outside the SESOI margin")
     return "; ".join(parts) if parts else fmt(condition)
 
 
@@ -250,6 +259,7 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
         f"- Missing data: {fmt(missing.get('strategy'))}. {fmt(missing.get('mechanism_note'))}"
         f" Anomalies: {fmt(missing.get('anomaly_ids'))}"
     )
+    lines.append(MISSING_DATA_SENSITIVITY)
     return lines
 
 
@@ -389,6 +399,23 @@ def _release_lines(plan: AnalysisPlan) -> list[str]:
     return lines
 
 
+def _prior_lines(plan: AnalysisPlan) -> list[str]:
+    """What the researcher said they have already seen of the data; every hypothesis item holds
+    the same reply."""
+    items = _hypotheses(plan)
+    prior = (items[0].get("prior_knowledge") if items else None) or {}
+    status = prior.get("status")
+    if status == "recorded":
+        return [f"The researcher states what they have already seen of this data: {prior['text']}"]
+    if status == "none_seen":
+        return ["The researcher states that they have seen none of the data values."]
+    why = prior.get("reason") or "no reply exists"
+    return [
+        "Prior knowledge of the researcher is not recorded: the plan has no statement of what "
+        f"they have already seen of this data ({why})."
+    ]
+
+
 def _pins(plan: AnalysisPlan) -> list[str]:
     return [f"- {key}: {value}" for key, value in sorted(plan.pinned.items())] or ["- none"]
 
@@ -423,6 +450,7 @@ def render_sap(plan: AnalysisPlan) -> str:
             ]
         )
     out += _table(["Hypothesis", "Rows used", "Split kind", "Confirmation rows"], rows)
+    out += ["", *_prior_lines(plan)]
     out += ["", "## Hypotheses", ""]
     for item in _hypotheses(plan):
         hid = item["id"]
@@ -530,6 +558,8 @@ def render_preregistration(plan: AnalysisPlan) -> str:
     out += [
         "",
         "## Prior knowledge of the data",
+        "",
+        *_prior_lines(plan),
         "",
         "No aggregate relating a variable to an outcome was released before the lock. "
         "These releases were made:",

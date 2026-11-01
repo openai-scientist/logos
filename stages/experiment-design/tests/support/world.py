@@ -338,7 +338,7 @@ ESTIMANDS = {
             "population": "employed professional developers",
             "exposure": {"variable": "RemoteWork", "contrast": ["In-person", "Remote"]},
             "outcome": {"variable": "JobSat", "transform": None},
-            "intercurrent": {"strategy": "while on treatment", "note": "no change of setting"},
+            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of setting"},
             "summary_measure": "adjusted difference in mean job satisfaction",
         },
         {
@@ -347,7 +347,7 @@ ESTIMANDS = {
             "population": "employed professional developers",
             "exposure": {"variable": "RemoteWork", "contrast": ["In-person", "Remote"]},
             "outcome": {"variable": "ConvertedCompYearly", "transform": "log"},
-            "intercurrent": {"strategy": "while on treatment", "note": "no change of setting"},
+            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of setting"},
             "summary_measure": "difference in mean log yearly pay",
         },
         {
@@ -356,7 +356,7 @@ ESTIMANDS = {
             "population": "employed professional developers",
             "exposure": {"variable": "AISelect", "contrast": ["No", "Daily"]},
             "outcome": {"variable": "JobSat", "transform": None},
-            "intercurrent": {"strategy": "while on treatment", "note": "no change of use"},
+            "intercurrent": {"strategy": "while_on_treatment", "note": "no change of use"},
             "summary_measure": "difference in mean job satisfaction between groups",
         },
     ]
@@ -506,6 +506,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         ("robustness", ROBUSTNESS),
         ("design_diagnosis", [{}]),
         ("external_validation", VALIDATION),
+        ("prior_knowledge", [{}]),
     ]
     tool = {
         "estimands": "define_estimands",
@@ -517,10 +518,13 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         "robustness": "set_robustness",
         "design_diagnosis": "run_diagnosis",
         "external_validation": "set_external_validation",
+        "prior_knowledge": "record_prior_knowledge",
     }
     for item, calls in steps:
         if item == until:
             return
         for args in calls:
+            if item == "prior_knowledge":
+                ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
             result = call(ctx, ws, tool[item], **args)
             assert "error" not in result, (item, result)

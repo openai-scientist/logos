@@ -76,9 +76,12 @@ def test_problems_name_missing_verdict_digit_and_bad_next_step() -> None:
 def test_a_no_effect_prediction_is_supported_by_an_interval_inside_the_margin() -> None:
     rows = _by_verdict(interpretation("H1", {**RULE, "direction": "≈ 0"}, "confirmatory"))
     assert list(rows) == list(VERDICTS)
-    assert rows["supported"]["condition"] == {"interval_within_sesoi": True}
+    assert rows["supported"]["condition"] == {"equivalence_interval_within_sesoi": True}
     assert "inside the margin" in rows["supported"]["statement"]
-    assert rows["contradicted"]["condition"] == {"interval_outside_sesoi": True}
+    assert rows["contradicted"]["condition"] == {"equivalence_interval_outside_sesoi": True}
+    for verdict in ("supported", "contradicted", "inconclusive"):
+        assert "{{ref:H1.interval90}}" in rows[verdict]["statement"]
+        assert "{{ref:H1.interval}}" not in rows[verdict]["statement"]
     assert "outside the margin" in rows["contradicted"]["statement"]
     assert rows["trivial"]["condition"] == rows["equivalent"]["condition"] == {"never": True}
     assert rows["inconclusive"]["condition"] == {"otherwise": True}

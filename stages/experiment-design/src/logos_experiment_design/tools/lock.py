@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from logos_experiment_design import items
 from logos_experiment_design.plan import assemble, lock_for
 from logos_experiment_design.tools.common import first, refuse
+from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.workspace import put
 
 LOCK_PLAN = "experiment_design.lock_plan"
@@ -25,15 +26,16 @@ class LockArgs(BaseModel):
 
 
 def lock_refusal(ws: Workspace) -> str | None:
-    """Why the plan cannot be locked yet: another item is not met, or code found a problem with
-    the figure slots, the renders or the rehearsal."""
+    """Why the plan cannot be locked yet: another item is not met, code found a problem with the
+    figure slots, the renders or the rehearsal, or the researcher has not yet been asked what they
+    have already seen of the data."""
     if ws.get("lock") is not None:
         return "the plan is locked already"
     if others := items.unmet(ws):
         return "these items are not met: " + first(others)
     if found := items.build_problems(ws):
         return first(found)
-    return None
+    return prior_pending(ws)
 
 
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
