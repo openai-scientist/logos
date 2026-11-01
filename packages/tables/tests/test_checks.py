@@ -22,6 +22,14 @@ def test_not_greater_coerces_text_codes():
     assert (run.rows_checked, run.failing) == (2, 1)
 
 
+def test_a_level_written_as_a_float_is_the_listed_whole_number():
+    frame = pd.DataFrame({"s": [1.0, 2.0, 7.0, None], "t": ["1", "2.0", "x", "2.5"]})
+    numbers = DataCheck(id="l", kind="levels", columns=["s"], params={"allowed": ["1", "2"]})
+    assert run_check(frame, numbers).failing == 1  # 7.0 alone; a missing cell is no failure
+    words = DataCheck(id="w", kind="levels", columns=["t"], params={"allowed": [1, 2, "x"]})
+    assert run_check(frame, words).failing == 1  # 2.5 is no whole number
+
+
 def test_levels_unique_not_missing():
     frame = pd.DataFrame({"s": ["a", "b", "z", None], "k": [1, 1, 2, None]})
     levels = DataCheck(id="l", kind="levels", columns=["s"], params={"allowed": ["a", "b"]})
