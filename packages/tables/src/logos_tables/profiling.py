@@ -40,6 +40,8 @@ _FLAG_ORDER = (
     "many_levels",
     "near_unique",
     "possible_pii",
+    "outside_scope",
+    "measure_assumed",
     "numeric_with_text_codes",
     "possible_missing_code",
     "possible_weight",
@@ -53,6 +55,19 @@ _WEIGHT_NAME = re.compile(r"(?i)(^|_)(w|wt|wgt|weight|pweight|finalwt|perwt)\d*(
 _CLUSTER_NAME = re.compile(r"(?i)(psu|cluster|clust|school|village|household|hh_?id)")
 _STRATA_NAME = re.compile(r"(?i)strat")
 _STRATA_MAX_LEVELS = 100
+# A text column with more levels than a list can show is open-ended when this share of its cells
+# lies beyond the listable levels, the typical level there has fewer than ``min_cell`` rows, and
+# those cells average this many words.
+_OPEN_TAIL_SHARE = 0.2
+_OPEN_WORDS = 2
+_MEASURE_ASSUMED_MIN_LEVELS = 3  # two levels are the same on every scale
+
+
+def summary_floor(min_cell: int) -> int:
+    """Fewest valid rows for which statistics leave the profile. Below it the mean, quartiles and
+    extremes are one or two rows each. Twice ``min_cell``: the usual rule of ten units for a cell,
+    where ``min_cell`` is the provider's own, smaller choice."""
+    return 2 * min_cell
 
 
 def merged_value(k: int) -> str:
@@ -94,14 +109,14 @@ def _possible_weight(name: str, cells: Cells) -> bool:
     return bool(_WEIGHT_NAME.search(name) and (numbers > 0).all())
 
 
-def _summary(cells: Cells, n_rows: int, n_distinct: int | None) -> Summary:
+def _summary(cells: Cells, n_rows: int, n_distinct: int | None, floor: int) -> Summary:
     base: dict[str, Any] = {
         "n_valid": cells.n_valid,
         "n_missing": n_rows - cells.n_valid,
         "n_distinct": n_distinct,
     }
     numbers = cells.numbers
-    if numbers is None or numbers.empty:
+    if numbers is None or numbers.empty or len(numbers) < floor:
         return Summary(**base)
     q25, median, q75 = np.percentile(numbers.to_numpy(), [25, 50, 75])
     sd = float(numbers.std(ddof=1)) if len(numbers) > 1 else None
@@ -130,7 +145,7 @@ def summarize(column: pd.Series, v: Variable, loaded: Loaded, settings: ProfileO
         else int(sum(p.nunique() for p in (numbers, text) if p is not None))
     )
     chosen = Cells(cells.vtype, int(settled.sum()), numbers=numbers, text=text)
-    return _summary(chosen, len(column), distinct)
+    return _summary(chosen, len(column), distinct, summary_floor(settings.min_cell))
 
 
 def _ranked(counts: pd.Series) -> pd.Series:
@@ -161,6 +176,22 @@ def _is_identifier(name: str, cells: Cells, n_rows: int, n_distinct: int) -> boo
     return bool((numbers % 1 == 0).all() and numbers.max() - numbers.min() + 1 == n_rows)
 
 
+def _open_ended(cells: Cells, n_distinct: int, settings: ProfileOptions) -> bool:
+    """A text column too wide to list whose answers mostly stand alone: a large share of the cells
+    lies beyond the ``max_levels`` most frequent levels, those levels are mostly held by fewer than
+    ``min_cell`` rows each, and the cells are several words long. Common answers such as "none" do
+    not hide it behind a low share of distinct values; a wide category of short labels has levels
+    with many rows each."""
+    text = cells.text
+    if text is None or n_distinct <= settings.max_levels:
+        return False
+    tail = text.value_counts().iloc[settings.max_levels :]
+    if tail.sum() < _OPEN_TAIL_SHARE * cells.n_valid or tail.median() >= settings.min_cell:
+        return False
+    words = tail.index.to_series().str.count(r"\s+") + 1
+    return bool((words * tail).sum() / tail.sum() >= _OPEN_WORDS)
+
+
 def _pii(name: str, cells: Cells) -> bool:
     if _PII_NAME.search(name):
         return True
@@ -179,12 +210,23 @@ def _pii(name: str, cells: Cells) -> bool:
 def _value_labels(
     counts: pd.Series, labels: dict[str, str], settings: ProfileOptions, numeric: bool
 ) -> list[ValueLabel]:
-    """The levels with at least ``min_cell`` rows, by text; the rarer ones as one merged entry."""
+    """The levels with at least ``min_cell`` rows, by text; the rarer ones as one merged entry.
+
+    The merged entry stands for at least ``min_cell`` rows: when the rare levels hold fewer, the
+    smallest listed level joins them, so no rare level's size is the total less the listed
+    counts."""
+    shown = counts[counts >= settings.min_cell].head(settings.max_levels)
+    rare = int((counts < settings.min_cell).sum())
+    rare_rows = int(counts[counts < settings.min_cell].sum())
+    while 0 < rare_rows < settings.min_cell and not shown.empty:
+        smallest = shown[shown == shown.min()].index[-1]
+        rare_rows += int(shown[smallest])
+        rare += 1
+        shown = shown.drop(smallest)
     values = []
-    for key, count in counts[counts >= settings.min_cell].head(settings.max_levels).items():
+    for key, count in shown.items():
         value = number_text(key) if numeric else str(key)
         values.append(ValueLabel(value=value, label=labels.get(value), count=int(count)))
-    rare = int((counts < settings.min_cell).sum())
     if rare:
         values.append(ValueLabel(value=merged_value(rare), count=None))
     return values
@@ -240,8 +282,9 @@ def _variable(
             values_listed = True
             if n_distinct > settings.max_levels:
                 flags.append("many_levels")
-        elif n_distinct > max(50, 0.5 * cells.n_valid):
+        elif n_distinct > max(50, 0.5 * cells.n_valid) or _open_ended(cells, n_distinct, settings):
             kind = "free_text"
+            flags.append("outside_scope")
 
     near_unique = bool(
         kind == "single"
@@ -253,8 +296,16 @@ def _variable(
     )
     if near_unique:
         kind = "free_text"  # nearly every answer is its own: the text may be a person's words
+        flags.append("outside_scope")
 
     measure, measure_source = _measure(name, cells, kind, n_distinct, loaded, settings)
+    if (
+        kind == "single"
+        and measure == "ordinal"
+        and measure_source == "code"
+        and (n_distinct or 0) >= _MEASURE_ASSUMED_MIN_LEVELS
+    ):
+        flags.append("measure_assumed")  # whole-number levels may be codes of a nominal scale
 
     if kind == "single" and cells.vtype != "date":
         if cells.text_codes:
@@ -304,7 +355,7 @@ def _variable(
     if _STRATA_NAME.search(name) and 2 <= (n_distinct or 0) <= _STRATA_MAX_LEVELS:
         flags.append("possible_strata")
     flags = [f for f in _FLAG_ORDER if f in flags]
-    summary = _summary(cells, n_rows, n_distinct)
+    summary = _summary(cells, n_rows, n_distinct, summary_floor(settings.min_cell))
     if "possible_pii" in flags:
         # A model reads the card: a personal-data column shows no value and no statistic.
         values = []
