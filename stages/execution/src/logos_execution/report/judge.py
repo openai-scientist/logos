@@ -14,6 +14,8 @@ from typing import Any
 from logos_analysis.multiplicity import holm
 from logos_contract.handoff import AnalysisPlan
 
+from logos_execution.report.claims import FailedMust
+
 _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
 # Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 # row of a result without an estimate.
@@ -517,3 +519,20 @@ def next_step_after_flags(verdict: dict[str, Any]) -> None:
             )
             verdict["next_step"] = step
             return
+
+
+def next_step_after_failed_musts(verdict: dict[str, Any], failed: Sequence[FailedMust]) -> None:
+    """Change ``next_step`` of a main verdict when a requirement of an earlier stage failed.
+
+    Only a ``write_paper`` step changes, to ``replicate``: a step that the flags already changed
+    stays. ``next_step_note`` names the kinds that failed. The verdict word, the statement and
+    the gate do not change, and the run still ends."""
+    if not failed or verdict.get("next_step") != "write_paper":
+        return
+    kinds = ", ".join(must.kind for must in failed)
+    verdict["next_step_note"] = (
+        f"the table of the hypothesis gives write_paper; the failed requirement {kinds} changes "
+        "it to replicate: the claim rests on a requirement of an earlier stage that was not met, "
+        "so only a new test that meets it can settle the claim"
+    )
+    verdict["next_step"] = "replicate"

@@ -20,6 +20,7 @@ from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
+from logos_execution.report.claims import failed_musts
 from logos_execution.report.evalue import Contrast, confounding_evalue
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import (
@@ -27,6 +28,7 @@ from logos_execution.report.judge import (
     fork_verdict,
     judge,
     main_adjustment,
+    next_step_after_failed_musts,
     next_step_after_flags,
     sesoi_sensitivity,
 )
@@ -217,6 +219,11 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         if r.get("kind") == programs.FORK
     ]
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
+    snapshot = snapshot_of(ws)
+    unmet = {
+        v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
+        for v in verdicts
+    }
     raised: dict[str, list[str]] = {}
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
@@ -238,6 +245,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         )
         raised[hid] = verdict["flags"]
         next_step_after_flags(verdict)
+        next_step_after_failed_musts(verdict, unmet[hid])
     sensitivity = sesoi_sensitivity(plan, results, verdicts)
     for verdict in verdicts:
         if verdict["hypothesis_id"] in sensitivity:
@@ -260,6 +268,9 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             True,
             exploratory,
             limitations=[limitation] if limitation else (),
+            failed_musts=unmet[verdict["hypothesis_id"]]
+            if verdict["experiment_id"] in mains
+            else (),
         )
     evalues = {}
     for hypothesis in plan.hypotheses:
