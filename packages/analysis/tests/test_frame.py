@@ -12,6 +12,7 @@ from logos_contract.artifacts import (
 from logos_tables.split import exploration_mask, mask_sha256
 
 from logos_analysis.frame import SplitMismatch, build_analysis, rebuild_split
+from logos_analysis.program import estimate_program
 from logos_analysis.registry import NotComputedError
 from tests.helpers import N_ROWS, experiment, make_card, survey
 
@@ -439,3 +440,49 @@ def test_kruskal_interval_is_the_percentile_of_the_per_resample_scipy_loop():
     low, high = np.percentile(draws, [2.5, 97.5])
     assert got.ci_low == pytest.approx(low, abs=1e-9)
     assert got.ci_high == pytest.approx(high, abs=1e-9)
+
+
+def test_a_part_and_a_filter_leave_the_analysis_but_keep_their_design_rows(frame):
+    card = design_card(SurveyDesign(weight="wt", cluster="psu", strata="stratum"))
+    frame = design_frame(frame)
+    row = experiment(population=[RowFilter(variable="group", levels=["a"])])
+    keep = rebuild_split(N_ROWS, card).keep("confirmation")
+    analysis = build_analysis(frame, card, row, keep, 1)
+    left = N_ROWS - len(analysis.frame)
+    assert 0 < len(analysis.frame) < keep.sum()
+    assert len(analysis.design.outside_cluster) == len(analysis.design.outside_strata) == left
+    outside = frame.loc[~frame.index.isin(analysis.frame.index)]
+    assert analysis.design.outside_cluster.tolist() == outside["psu"].tolist()
+    assert analysis.design.outside_strata.tolist() == outside["stratum"].tolist()
+
+
+def test_an_incomplete_row_scores_zero_but_a_row_without_a_cluster_is_not_a_design_row(frame):
+    card = design_card(SurveyDesign(weight="wt", cluster="psu"))
+    frame = design_frame(frame)
+    frame.loc[[0, 1], "y"] = "-99"
+    frame.loc[[2, 3], "psu"] = ""
+    frame.loc[[4], "wt"] = ""
+    analysis = build_analysis(frame, card, experiment(), keep_all(), 1)
+    assert {0, 1, 2, 3, 4} & set(analysis.frame.index) == set()
+    # every row that left the analysis stays, except rows 2 and 3, which have no cluster
+    assert len(analysis.design.outside_cluster) == N_ROWS - len(analysis.frame) - 2
+
+
+def test_without_a_cluster_each_design_row_is_its_own_cluster_inside_and_outside(frame):
+    card = design_card(SurveyDesign(weight="wt"))
+    row = experiment(population=[RowFilter(variable="group", levels=["a"])])
+    analysis = build_analysis(design_frame(frame), card, row, keep_all(), 1)
+    labels = [*analysis.design.cluster.tolist(), *analysis.design.outside_cluster.tolist()]
+    assert len(labels) == len(set(labels)) == N_ROWS
+
+
+def test_a_subset_that_empties_clusters_still_computes_under_the_design(frame):
+    # stratum 1 holds the clusters 1, 3, 5 and 7; only cluster 1 keeps outcome values
+    card = design_card(SurveyDesign(weight="wt", cluster="psu", strata="stratum"))
+    frame = design_frame(frame)
+    frame.loc[frame["psu"].isin(["3", "5", "7"]), "y"] = "-99"
+    analysis = build_analysis(frame, card, experiment(), keep_all(), 1)
+    assert set(analysis.design.strata) == {"0", "1"}
+    assert set(analysis.design.cluster[analysis.design.strata == "1"]) == {"1"}
+    result = estimate_program(analysis)
+    assert result.residual_df is not None and result.residual_df >= 1

@@ -14,6 +14,7 @@ import pytest
 from logos_contract.artifacts import IndexedExperiment
 
 from logos_analysis.registry import Analysis, Design, NotComputedError, estimate
+from logos_analysis.registry.survey import DomainDesign
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 REFERENCE = json.loads((FIXTURES / "survey_reference.json").read_text())
@@ -77,6 +78,77 @@ def test_estimate_matches_r(name, kind):
         assert getattr(result, field) == pytest.approx(expected[field], rel=1e-6), field
     assert result.residual_df == expected["df"]
     assert result.n_used == expected["n_used"]
+
+
+def _domain_analysis(name: str, kind: str) -> Analysis:
+    """The rows with ``dom`` = 1, with the design rows outside the domain kept in the design."""
+    inside = (DATA["dom"].astype(int) == 1).to_numpy()
+    whole = _analysis(name, kind)
+    design = whole.design
+    return Analysis(
+        row=whole.row,
+        frame=whole.frame.loc[inside].reset_index(drop=True),
+        levels=whole.levels,
+        seed=1,
+        design=DomainDesign(
+            weight=design.weight[inside],
+            cluster=design.cluster[inside],
+            strata=design.strata[inside],
+            outside_cluster=design.cluster[~inside],
+            outside_strata=design.strata[~inside],
+        ),
+    )
+
+
+@pytest.mark.parametrize("kind", DESIGNS)
+@pytest.mark.parametrize("name", FAMILIES)
+def test_a_domain_estimate_matches_r_subset(name, kind):
+    expected = REFERENCE["domain_expected"][name][kind]
+    result = estimate(_domain_analysis(name, kind))
+    assert result.value == pytest.approx(expected["estimate"], rel=1e-6)
+    for field in ("ci_low", "ci_high", "ci90_low", "ci90_high", "p_value"):
+        assert getattr(result, field) == pytest.approx(expected[field], rel=1e-6), field
+    assert result.residual_df == expected["df"]
+    assert result.n_used == expected["n_used"]
+
+
+def test_the_domain_fixture_has_clusters_without_a_domain_row():
+    inside = DATA["dom"].astype(int) == 1
+    clusters = DATA["stratum"] + "/" + DATA["psu"]
+    assert clusters.nunique() > clusters[inside].nunique()
+
+
+def test_a_stratum_left_with_one_cluster_in_the_domain_still_computes():
+    # the same rows as a deleted subset would give design_invalid for
+    analysis = _domain_analysis("linear_regression", "weight_cluster_strata")
+    strata = np.asarray(analysis.design.strata)
+    cluster = np.asarray(analysis.design.cluster)
+    keep = (strata != "1") | (cluster == "1")
+    thinned = Analysis(
+        row=analysis.row,
+        frame=analysis.frame.loc[keep].reset_index(drop=True),
+        levels=analysis.levels,
+        seed=1,
+        design=DomainDesign(
+            weight=analysis.design.weight[keep],
+            cluster=cluster[keep],
+            strata=strata[keep],
+            outside_cluster=np.concatenate([analysis.design.outside_cluster, cluster[~keep]]),
+            outside_strata=np.concatenate([analysis.design.outside_strata, strata[~keep]]),
+        ),
+    )
+    assert estimate(thinned).metric == "linear_coefficient"
+    with pytest.raises(NotComputedError) as error:
+        estimate(
+            Analysis(
+                row=thinned.row,
+                frame=thinned.frame,
+                levels=thinned.levels,
+                seed=1,
+                design=Design(thinned.design.weight, thinned.design.cluster, thinned.design.strata),
+            )
+        )
+    assert error.value.reason == "design_invalid"
 
 
 def test_the_design_widens_the_interval_that_clusters_and_strata_imply():

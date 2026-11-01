@@ -8,7 +8,7 @@
 # It writes survey_reference.csv (one seeded table: about 2000 rows, 6 strata, 10 clusters in each
 # stratum with cluster numbers repeated across strata, unequal weights) and survey_reference.json
 # (the spec of each scenario and the expected values). Every value comes from svyglm on
-# svydesign(): the estimate, the standard error, the residual degrees of freedom, the 95% and 90%
+# svydesign() (and from subset() of it for domain_expected, the rows with dom = 1): the estimate, the standard error, the residual degrees of freedom, the 95% and 90%
 # intervals (Student t with those degrees of freedom) and the p-value.
 
 library(jsonlite)
@@ -37,8 +37,13 @@ y <- round(1 + 0.8 * (g == "trt") + 0.5 * x + 0.3 * c1 + 0.4 * (c2 == "w") + clu
 p <- plogis(-0.6 + 0.5 * (g == "trt") + 0.4 * x + 0.3 * c1 + cluster_effect)
 b <- ifelse(runif(n) < p, "yes", "no")
 
+# A domain of about half the rows, with a quarter of the clusters holding no domain row at all. It
+# is drawn after every other column, so the columns above do not change.
+empty <- sample(seq_len(n_strata * n_psu), (n_strata * n_psu) %/% 4)
+dom <- as.integer(runif(n) < 0.5 & !(cluster_id %in% empty))
+
 data <- data.frame(w = w, psu = psu, stratum = stratum, g = g, x = round(x, 6), c1 = round(c1, 6),
-  c2 = c2, y = y, b = b)
+  c2 = c2, y = y, b = b, dom = dom)
 write.csv(data, "tests/fixtures/survey_reference.csv", row.names = FALSE, quote = FALSE)
 data <- read.csv("tests/fixtures/survey_reference.csv", stringsAsFactors = FALSE)
 
@@ -64,12 +69,15 @@ designs <- list(
   }
 )
 
-fit_one <- function(spec, design_name) {
+# domain = TRUE fits the model on the rows of the domain with survey::subset, which keeps every
+# row of the design and gives the rows outside the domain a zero score.
+fit_one <- function(spec, design_name, domain = FALSE) {
   d <- data
   d$g <- factor(d$g, levels = c("ctl", "trt"))
   d$c2 <- factor(d$c2, levels = c("u", "v", "w"))
   d$b <- as.numeric(d$b == "yes")
   design <- designs[[design_name]](d)
+  if (domain) design <- subset(design, dom == 1)
   rhs <- paste(c(spec$exposure, spec$covariates), collapse = " + ")
   formula <- as.formula(paste(spec$outcome, "~", rhs))
   family <- if (spec$family == "logistic_regression") quasibinomial() else gaussian()
@@ -84,14 +92,17 @@ fit_one <- function(spec, design_name) {
   q <- function(level) qt(1 - (1 - level) / 2, df)
   list(estimate = est, se = se, df = df, ci_low = est - q(conf) * se, ci_high = est + q(conf) * se,
     ci90_low = est - q(conf90) * se, ci90_high = est + q(conf90) * se,
-    p_value = table[term, 4], n_used = nrow(d))
+    p_value = table[term, 4], n_used = if (domain) sum(d$dom) else nrow(d))
 }
 
 expected <- list()
+domain_expected <- list()
 for (name in names(specs)) {
   expected[[name]] <- list()
+  domain_expected[[name]] <- list()
   for (design_name in names(designs)) {
     expected[[name]][[design_name]] <- fit_one(specs[[name]], design_name)
+    domain_expected[[name]][[design_name]] <- fit_one(specs[[name]], design_name, domain = TRUE)
   }
 }
 
@@ -99,7 +110,8 @@ out <- list(
   provenance = list(r_version = R.version.string,
     survey_version = as.character(packageVersion("survey")), generator_sha256 = ""),
   specs = specs,
-  expected = expected
+  expected = expected,
+  domain_expected = domain_expected
 )
 write(toJSON(out, auto_unbox = TRUE, digits = NA, pretty = TRUE),
   "tests/fixtures/survey_reference.json")
