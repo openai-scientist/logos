@@ -20,9 +20,15 @@ from pydantic import BaseModel, Field
 from logos_tables.blind import leakage_flags
 from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.harmonise import is_numeric, level_set, overlap_share
+from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
 from logos_tables.masks import as_missing
-from logos_tables.numeric_anomalies import near_copies, scale_shifts, suspect_codes
+from logos_tables.numeric_anomalies import (
+    extreme_values,
+    near_copies,
+    scale_shifts,
+    suspect_codes,
+)
 from logos_tables.quality import missingness_patterns, profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
 from logos_tables.relations import UNKNOWN_COLUMN, relations
@@ -73,6 +79,8 @@ class _Missingness(BaseModel):
     identifiers: list[str] = []
     missing_codes: dict[str, list[str]] = {}  # declared missing codes per column
     max_columns: int = Field(200, ge=2)  # numeric columns compared for near-copies and scales
+    outlier_distance: float = Field(10.0, gt=0)  # robust spreads from the median
+    skew_max: float = Field(0.5, gt=0, le=1)  # quartile skewness that counts as lopsided
 
 
 class _Checks(BaseModel):
@@ -106,6 +114,18 @@ class _Leakage(BaseModel):
     outcome: str
     threshold: float
     columns: list[str] | None = None  # the columns to screen; none screens every other column
+
+
+class _Impute(BaseModel):
+    outcome: str
+    exposure: str
+    covariates: list[str] = []
+    reference_level: str | None = None  # the level a two-level categorical exposure is against
+    seed: int
+    imputations: int = Field(ge=2)
+    deltas: list[float]  # shifts of the imputed outcome, in standard deviations of the outcome
+    sesoi: float | None = Field(None, gt=0)
+    min_cell: int = Field(ge=1)
 
 
 class _Overlap(BaseModel):
@@ -147,6 +167,15 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         "suspect_codes": suspect_codes(typed, a.numeric, a.missing_codes, a.min_cell),
         "near_copies": near_copies(typed, a.numeric, a.identifiers, a.max_columns),
         "scale_shifts": scale_shifts(typed, a.numeric, a.max_columns),
+        "extremes": extreme_values(
+            typed,
+            a.numeric,
+            a.missing_codes,
+            a.outlier_distance,
+            a.skew_max,
+            a.min_cell,
+            a.max_columns,
+        ),
     }
 
 
@@ -211,6 +240,63 @@ def _leakage(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     wanted = a.columns if a.columns is not None else [str(c) for c in frame.columns]
     others = [c for c in wanted if c != a.outcome and c in frame.columns]
     return {"flags": leakage_flags(frame, a.outcome, others, a.threshold)}
+
+
+def _signed(x: float) -> Answer:
+    """A number that may be negative as a size and a sign: an answer holds no negative number."""
+    return {"abs": abs(x), "negative": x < 0}
+
+
+def impute_sensitivity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``impute_sensitivity``. It is not in ``OPS`` yet: a runner can call only the
+    operations named by ``TableOp`` in the contract, which does not list this one, so the engine
+    calls it here for a table it holds.
+
+    The pooled coefficient of ``exposure`` on ``outcome`` (least squares, HC3) over
+    ``imputations`` tables completed under missing at random, and under each shift of the imputed
+    outcome. Every size of an estimate is a size with a sign (``_signed``); a table that cannot be
+    served answers ``status`` ``fail`` with a fixed ``reason``."""
+    a = _Impute.model_validate(args)
+    try:
+        found = sensitivity(
+            frame,
+            outcome=a.outcome,
+            exposure=a.exposure,
+            covariates=a.covariates,
+            reference_level=a.reference_level,
+            seed=a.seed,
+            imputations=a.imputations,
+            deltas=a.deltas,
+            sesoi=a.sesoi,
+            min_rows=a.min_cell,
+        )
+    except ImputationError as error:
+        return {"imputed": {"status": "fail", "reason": error.reason}}
+
+    def row(shift: float | None, pooled) -> Answer:
+        low, high = pooled.interval()
+        return {
+            **({} if shift is None else {"delta": _signed(shift)}),
+            "estimate": _signed(pooled.value),
+            "ci_low": _signed(low),
+            "ci_high": _signed(high),
+            "p_value": pooled.p_value,
+            "df": pooled.df,
+            "fmi": pooled.fmi,
+        }
+
+    return {
+        "imputed": {
+            "status": "pass",
+            "imputations": a.imputations,
+            "rows": found["rows"],
+            "outcome_sd": found["outcome_sd"],
+            "complete_case": row(None, found["complete_case"]),
+            "grid": [row(shift, pooled) for shift, pooled in found["grid"].items()],
+            "reaches": found["reaches"],
+            "tipping": None if found["tipping"] is None else _signed(found["tipping"]),
+        }
+    }
 
 
 def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:

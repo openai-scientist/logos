@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from logos_contract import JobRequest, JobResult
 from logos_contract.jobs import TableAsk, TableCall, TableRecipe
-from logos_tables.ops import answer
+from logos_tables.ops import answer, impute_sensitivity
 from logos_tables.reading import read_dataset
 
 from logos_runner import __version__
@@ -335,6 +335,9 @@ ODD = {
     "suspect_codes": [{"column": "age", "value": 999.0, "negative": True, "n_rows": None}],
     "near_copies": {"pairs": [["age", "age"]], "compared": 2, "limited": False},
     "scale_shifts": [{"column": "age", "by": "age", "levels": ["yes"], "power": 10}],
+    "extremes": [
+        {"column": "age", "n_beyond": None, "skew": 0.6, "negative": True, "lopsided": True}
+    ],
 }
 
 
@@ -343,14 +346,22 @@ def test_the_firewall_passes_the_numeric_oddities_of_the_missingness_answer():
     assert check(result, one_call_request(), NAMES) == result
 
 
-@pytest.mark.parametrize("key", ["suspect_codes", "near_copies", "scale_shifts"])
+@pytest.mark.parametrize("key", ["suspect_codes", "near_copies", "scale_shifts", "extremes"])
 def test_the_firewall_refuses_a_foreign_word_in_the_numeric_oddities(key):
     planted = {"suspect_codes": [{"column": SECRET, "value": 1.0}]}
+    if key == "extremes":
+        planted = {"extremes": [{"column": SECRET, "n_beyond": 9, "skew": 0.6}]}
     if key == "near_copies":
         planted = {"near_copies": {"pairs": [["age", SECRET]]}}
     if key == "scale_shifts":
         planted = {"scale_shifts": [{"column": "age", "by": "age", "levels": [SECRET]}]}
     with pytest.raises(FirewallError, match="not allowed"):
+        check(fake({"patterns": [], "n_missing": {}, **planted}), one_call_request(), NAMES)
+
+
+def test_the_firewall_refuses_a_negative_skew_in_the_extremes():
+    planted = {"extremes": [{"column": "age", "n_beyond": 9, "skew": -0.6}]}
+    with pytest.raises(FirewallError, match="negative"):
         check(fake({"patterns": [], "n_missing": {}, **planted}), one_call_request(), NAMES)
 
 
@@ -403,3 +414,47 @@ def test_the_parts_of_a_split_by_unit_pass_the_firewall(dataset):
     (found,) = result.table
     assert set(found) == {"rows", "complete", "parts", "mask_digest"}
     assert check(result, request, names) == result
+
+
+def _sensitivity_answer() -> dict:
+    rows = 60
+    frame = pd.DataFrame(
+        {
+            "age": [float(i % 7) for i in range(rows)],
+            "y": [None if i % 5 == 0 else float((i * 7) % 11) for i in range(rows)],
+        }
+    )
+    args = {
+        "outcome": "y",
+        "exposure": "age",
+        "seed": 3,
+        "imputations": 3,
+        "deltas": [-1.0, 1.0],
+        "sesoi": 0.1,
+        "min_cell": 5,
+    }
+    return impute_sensitivity(frame, args)
+
+
+NAMES_Y = TableNames(frozenset({"age", "y"}), frozenset())
+
+
+def test_the_firewall_passes_a_sensitivity_answer_and_refuses_a_signed_number_in_it():
+    answer_ = _sensitivity_answer()
+    assert answer_["imputed"]["status"] == "pass"
+    assert check(fake(answer_), one_call_request(), NAMES_Y).table == [answer_]
+    answer_["imputed"]["grid"][0]["estimate"] = -0.2
+    with pytest.raises(FirewallError, match="negative"):
+        check(fake(answer_), one_call_request(), NAMES_Y)
+
+
+def test_the_firewall_refuses_a_foreign_word_in_a_sensitivity_answer():
+    answer_ = _sensitivity_answer()
+    answer_["imputed"]["grid"][0][SECRET] = 1.0
+    with pytest.raises(FirewallError, match="not allowed"):
+        check(fake(answer_), one_call_request(), NAMES_Y)
+
+
+def test_the_firewall_passes_the_fixed_reason_of_a_sensitivity_answer_that_failed():
+    failed = {"imputed": {"status": "fail", "reason": "categorical_missing"}}
+    assert check(fake(failed), one_call_request(), NAMES_Y).table == [failed]
