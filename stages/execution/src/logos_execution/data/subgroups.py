@@ -5,18 +5,94 @@ gets when the outcome carries no signal, so that a finding is read against its n
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from logos_analysis.program import prepare, significant
 from logos_analysis.registry import Analysis
-from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
+from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment, Summary, Variable
+from logos_tables.profiling import repeated_units
 
 PROCEDURE = "subgroup_scan"
 LINEAR_FAMILIES = (AnalysisFamily.linear_regression, AnalysisFamily.mean_difference)
 NOISE_QUANTILE = 0.95
 _FULL_RANK = 1e-9
+_KEPT_FRAMES = 8
+# The tables whose unit column was looked for (kept, so that an id is not reused) and the answer.
+_unit_columns: dict[int, tuple[pd.DataFrame, str | None]] = {}
+
+
+def unit_column(frame: pd.DataFrame) -> str | None:
+    """The column that names the units of a table whose rows repeat them, or None.
+
+    The columns are described as the dataset stage describes them and ``repeated_units`` names
+    those that look like an id and repeat. The coarsest one (fewest units) is the cluster."""
+    kept = _unit_columns.get(id(frame))
+    if kept is not None and kept[0] is frame:
+        return kept[1]
+    variables = [
+        Variable(
+            name=str(name),
+            position=position,
+            type="string",
+            measure="nominal",
+            measure_source="code",
+            summary=Summary(
+                n_valid=int(column.notna().sum()),
+                n_missing=int(column.isna().sum()),
+                n_distinct=int(column.nunique()),
+            ),
+        )
+        for position, (name, column) in enumerate(frame.items())
+    ]
+    found = repeated_units(variables)
+    name = str(min(found, key=lambda u: int(u["n_units"]))["column"]) if found else None
+    while len(_unit_columns) >= _KEPT_FRAMES:
+        _unit_columns.pop(next(iter(_unit_columns)))
+    _unit_columns[id(frame)] = (frame, name)
+    return name
+
+
+def unit_codes(frame: pd.DataFrame, index: pd.Index) -> tuple[str, np.ndarray] | None:
+    """The unit column of ``frame`` and, for the rows ``index``, the number of each unit (0 up to
+    the units - 1; a row without a unit is a unit of its own). None when the table has no unit
+    column or no unit repeats among these rows."""
+    name = unit_column(frame)
+    if name is None:
+        return None
+    codes, _ = pd.factorize(frame[name].loc[index])
+    missing = codes < 0
+    top = int(codes.max()) + 1 if len(codes) else 0
+    codes = np.where(missing, top + np.cumsum(missing) - 1, codes)
+    if len(np.unique(codes)) == len(codes):
+        return None
+    return name, codes
+
+
+def unit_order(units: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Row positions that move whole units: the rows of a unit are replaced by the rows of another
+    unit of the same size, in their order (the block permutation of the R package ``permute``,
+    whole plots within groups of equal plots). A unit whose size no other unit has stays."""
+    order = np.arange(len(units))
+    sequence = np.argsort(units, kind="stable")
+    sizes = np.bincount(units)
+    starts = np.cumsum(sizes) - sizes
+    for size in np.unique(sizes):
+        members = np.flatnonzero(sizes == size)
+        if len(members) < 2:
+            continue
+        rows = sequence[starts[members][:, None] + np.arange(size)]
+        order[rows] = rows[rng.permutation(len(members))]
+    return order
+
+
+def movable_share(units: np.ndarray) -> float:
+    """The share of rows that sit in a unit of which another unit has the same size."""
+    sizes = np.bincount(units)
+    counts = np.bincount(sizes)
+    return float(sizes[counts[sizes] > 1].sum() / len(units))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -32,9 +108,12 @@ class Cell:
 
 
 class Fit:
-    """The least-squares fit of one level's model, for any outcome vector on the same rows."""
+    """The least-squares fit of one level's model, for any outcome vector on the same rows.
 
-    def __init__(self, x: np.ndarray, column: int) -> None:
+    Rows are independent unless ``units`` numbers the unit of each row (0 up to the units - 1):
+    the standard error is then clustered by unit and ``df`` is the units - 1."""
+
+    def __init__(self, x: np.ndarray, column: int, units: np.ndarray | None = None) -> None:
         self.q, self.r = np.linalg.qr(x)
         self.leverage = np.minimum((self.q**2).sum(axis=1), 1 - 1e-9)
         pivot = np.zeros(x.shape[1])
@@ -42,27 +121,59 @@ class Fit:
         # X (X'X)^-1 e_k, so that the sandwich variance of coefficient k is a sum of squares
         self.direction = self.q @ np.linalg.solve(self.r.T, pivot)
         self.column = column
-        self.df = x.shape[0] - x.shape[1]
+        self.units = units
+        if units is None:
+            self.df = x.shape[0] - x.shape[1]
+            self.scale = 1.0
+        else:
+            count = int(units.max()) + 1
+            self.df = count - 1
+            # the small-sample factor of Cameron and Miller (2015), as statsmodels applies it
+            self.scale = count / max(count - 1, 1) * (x.shape[0] - 1) / (x.shape[0] - x.shape[1])
 
-    def interaction(self, y: np.ndarray) -> tuple[float, float]:
-        """The coefficient of the interaction and its z with HC3 standard errors."""
+    def _fit(self, y: np.ndarray) -> tuple[float, float]:
+        """The coefficient of the interaction and its standard error: HC3 for independent rows,
+        clustered by unit for rows of repeated units."""
         projected = self.q.T @ y
         beta = np.linalg.solve(self.r, projected)
         residual = y - self.q @ projected
-        weight = residual / (1 - self.leverage)
-        se = float(np.sqrt(np.sum((self.direction * weight) ** 2)))
-        coefficient = float(beta[self.column])
+        if self.units is None:
+            weight = residual / (1 - self.leverage)
+            se = float(np.sqrt(np.sum((self.direction * weight) ** 2)))
+        else:
+            totals = np.bincount(self.units, weights=self.direction * residual)
+            se = float(np.sqrt(self.scale * np.sum(totals**2)))
+        return float(beta[self.column]), se
+
+    def interaction(self, y: np.ndarray) -> tuple[float, float]:
+        """The coefficient of the interaction and its z: HC3 standard errors for independent
+        rows, standard errors clustered by unit for rows of repeated units."""
+        coefficient, se = self._fit(y)
         return coefficient, (coefficient / se if se > 0 else 0.0)
+
+    def permuted_z(self, y: np.ndarray) -> float | None:
+        """The z of the interaction for an outcome vector, or None when the fit gives no z: a
+        standard error of zero, a value that is not finite, or a matrix that cannot be solved."""
+        try:
+            coefficient, se = self._fit(y)
+        except np.linalg.LinAlgError:
+            return None
+        z = coefficient / se if se > 0 else math.nan
+        return z if math.isfinite(z) else None
 
 
 @dataclasses.dataclass(frozen=True)
 class Scan:
-    """The cells of one modifier with the fits behind them, the outcome and the rows analysed."""
+    """The cells of one modifier with the fits behind them, the outcome and the rows analysed.
+    ``units`` numbers the unit of each row and ``unit_column`` names its column when units repeat;
+    both are None for independent rows."""
 
     cells: list[Cell]
     fits: list[Fit]
     outcome: np.ndarray
     rows: int
+    units: np.ndarray | None = None
+    unit_column: str | None = None
 
 
 def _exposure_codes(analysis: Analysis) -> np.ndarray | None:
@@ -122,7 +233,8 @@ def interaction_scan(
 ) -> Scan:
     """The exposure-by-level interaction of every level of ``modifier`` that has at least
     ``min_cell`` rows in each exposure arm, on the complete cases of the program and the modifier.
-    A program that does not compute on the rows gives no cell."""
+    A program that does not compute on the rows gives no cell. When the table repeats a unit
+    (``unit_column``) the standard errors are clustered by unit."""
     widened = program.model_copy(
         update={"covariates": list(dict.fromkeys([*program.covariates, modifier]))}
     )
@@ -134,6 +246,11 @@ def interaction_scan(
     outcome = analysis.frame[program.outcome[0]]
     if codes is None or not pd.api.types.is_numeric_dtype(outcome):
         return Scan([], [], np.empty(0), rows)
+    repeated = unit_codes(frame, analysis.frame.index)
+    units = None if repeated is None else repeated[1]
+    unit_name = None if repeated is None else repeated[0]
+    if units is not None and units.max() < 1:
+        return Scan([], [], np.empty(0), rows, units, unit_name)
     y = outcome.to_numpy(dtype=float)
     binary = set(np.unique(codes)) <= {0.0, 1.0}
     others = _covariates(analysis, modifier)
@@ -153,13 +270,13 @@ def interaction_scan(
         try:
             if np.abs(np.diag(np.linalg.qr(x, mode="r"))).min() < _FULL_RANK:
                 continue
-            fit = Fit(x, 3)
+            fit = Fit(x, 3, units)
         except np.linalg.LinAlgError:
             continue
         estimate, z = fit.interaction(y)
         cells.append(Cell(modifier, level, int(inside.sum()), estimate, z, fit.df))
         fits.append(fit)
-    return Scan(cells, fits, y, rows)
+    return Scan(cells, fits, y, rows, units, unit_name)
 
 
 def subgroup_scan(
@@ -171,14 +288,22 @@ def subgroup_scan(
     min_cell: int,
     permutations: int,
     seed: int,
+    *,
+    max_failed_share: float,
 ) -> dict[str, Any]:
     """The tried-ledger entry of a subgroup scan over ``modifiers`` on the rows ``keep`` selects.
 
     Signal is the largest absolute z of an exposure-by-level interaction. The noise bar is the
     95th percentile of that largest value over ``permutations`` permutations of the outcome. The
-    scan is a surprise when the signal exceeds the bar. A program of another family, or a
-    modifier that is the exposure, the outcome, a population filter column, a number or not in
-    the card, gives ``{"refused": reason}``."""
+    scan is a surprise when the signal exceeds the bar. When the table repeats a unit, z uses
+    standard errors clustered by unit and a permutation moves whole units of the same size;
+    ``units`` then names the column, the units and the share of rows that can move. A program
+    of another family, or a modifier that is the exposure, the outcome, a population filter
+    column, a number or not in the card, gives ``{"refused": reason}``.
+
+    A permuted fit that gives no z is counted apart in ``permutation_fits`` and adds nothing to
+    the noise bar. When their share of all permuted fits is above ``max_failed_share``, the bar
+    is not trusted: the scan is no surprise and ``gaps`` says so."""
     reason = _refusal(program, card, modifiers)
     if reason is not None:
         return {"refused": reason}
@@ -202,24 +327,54 @@ def subgroup_scan(
     entry["rows_used"] = max((s.rows for s in scans), default=0)
     cells = [c for s in scans for c in s.cells]
     entry["levels_tried"] = len(cells)
+    repeated = next((s for s in scans if s.units is not None), None)
+    if repeated is not None and repeated.units is not None:
+        entry["units"] = {
+            "column": repeated.unit_column,
+            "n_units": int(repeated.units.max()) + 1,
+            "movable_share": significant(movable_share(repeated.units)),
+        }
     if not cells:
         entry["note"] = "no modifier level has min_cell rows in each exposure arm"
         return entry
     best = max(cells, key=lambda c: abs(c.z))
     rng = np.random.default_rng(seed)
     peaks = []
+    fitted = failed = 0
     for _ in range(permutations):
         peak = 0.0
         for scan in scans:
             if scan.cells:
-                shuffled = rng.permutation(scan.outcome)
-                peak = max(peak, *(abs(f.interaction(shuffled)[1]) for f in scan.fits))
+                shuffled = (
+                    rng.permutation(scan.outcome)
+                    if scan.units is None
+                    else scan.outcome[unit_order(scan.units, rng)]
+                )
+                for fit in scan.fits:
+                    z = fit.permuted_z(shuffled)
+                    fitted += 1
+                    if z is None:
+                        failed += 1
+                    else:
+                        peak = max(peak, abs(z))
         peaks.append(peak)
+    failed_share = failed / fitted if fitted else 0.0
+    entry["permutation_fits"] = {
+        "failed": failed,
+        "of": fitted,
+        "share": significant(failed_share),
+    }
+    untrusted = failed_share > max_failed_share
+    if untrusted:
+        entry["gaps"] = [
+            f"{failed} of {fitted} permuted fits gave no z, more than the {max_failed_share:.0%} "
+            "the settings allow: the noise bar is not trusted, so this scan gives no candidate"
+        ]
     bar = float(np.quantile(peaks, NOISE_QUANTILE)) if peaks else None
     entry |= {
         "signal": significant(abs(best.z)),
         "noise_bar": None if bar is None else significant(bar),
-        "surprise": bar is not None and abs(best.z) > bar,
+        "surprise": bar is not None and not untrusted and abs(best.z) > bar,
         "best_cell": {
             "modifier": best.modifier,
             "level": best.level,

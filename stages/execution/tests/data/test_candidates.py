@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 
 from logos_execution.data.candidates import confirm, replicate, untouched
-from tests.data.builders import program, survey, survey_card
+from logos_execution.data.subgroups import interaction_scan
+from tests.data.builders import clustered, program, survey, survey_card
 
 ALPHA = 0.05
 MOST = 3
@@ -61,6 +62,25 @@ def test_a_fake_candidate_is_rarely_confirmed():
         for seed in range(40)
     )
     assert hits <= 6
+
+
+def test_a_fake_candidate_of_clustered_rows_is_rarely_confirmed_and_is_tested_by_units():
+    hits = 0
+    for seed in range(100):
+        frame = clustered(seed, clusters=60, size=20)
+        labels = np.random.default_rng(seed).random(len(frame)) < 0.5  # a split by row
+        scan = interaction_scan(
+            program(covariates=["age"]), survey_card(), frame, labels, "site", 5, seed
+        )
+        if not scan.cells:
+            continue
+        best = max(scan.cells, key=lambda c: abs(c.z))
+        candidate = _candidate(level=best.level, estimate=best.estimate)
+        test = confirm([candidate], frame, ~labels, ALPHA, seed, MOST)[0]
+        hits += test["tier"] == "reserve"
+    assert hits <= 15  # the same units in both parts keep it above 5%; by row it was above 40%
+    assert scan.unit_column == "school_id"
+    assert test["computed"] and test["z"] != 0
 
 
 def test_a_sign_that_disagrees_is_not_confirmed():

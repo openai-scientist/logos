@@ -103,10 +103,13 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
         limits.min_cell,
         limits.explore_permutations,
         base_seed(lock_of(ws)) + LEDGER_OFFSET + index,
+        max_failed_share=limits.explore_max_failed_share,
     )
     if "refused" in entry:
         return refuse(entry["refused"])
     entry |= {"index": index, "part": part}
+    if gap := exploration.crossing_gap(found.primary, found.labels):
+        entry["gaps"] = [*entry.get("gaps", []), gap]
     put(ws, "ledger", [*ledger, entry])
     return entry
 
@@ -367,6 +370,7 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
         *[e for e in listing(ws, "envelope_log") if e.get("kind") == "release"],
     ]
     done: dict[str, Any] = {}
+    gaps = [g] if (g := exploration.crossing_gap(data.primary, data.labels)) else []
     for candidate, test in zip(built, tests, strict=True):
         tier, replication = test.pop("tier"), None
         if not has_reserve:
@@ -383,6 +387,7 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
                 "seed": seed,
                 "test": test,
                 "replication": replication,
+                **({"gaps": gaps} if gaps else {}),
                 "outcome": f"tier {tier}" if tier else f"not confirmed on the {part} rows",
             },
         }
