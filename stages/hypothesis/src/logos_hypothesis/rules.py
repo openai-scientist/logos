@@ -276,8 +276,8 @@ METHOD_CARDS = (
             Requirement(
                 "Each of the four elements has content.",
                 "must",
-                "missing",
-                "the four fields are required, but an empty string is accepted for each of them",
+                "check",
+                "evidence.protocol:_refusal",
             ),
         ),
     ),

@@ -48,6 +48,14 @@ def _snapshot_columns(snapshot: dict[str, Any]) -> set[str]:
 
 
 def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | None:
+    empty = [name for name, text in args.peco.model_dump().items() if not text.strip()]
+    if empty:
+        return (
+            "these PECO elements are empty: "
+            + ", ".join(empty)
+            + "; write a phrase for each (who is studied, what exposes them, what they are "
+            "compared with, what is measured)"
+        )
     concepts = [*args.exposures, *args.outcomes]
     keys = [c.key for c in concepts]
     repeated = sorted({k for k in keys if keys.count(k) > 1})

@@ -81,7 +81,9 @@ protocol, search, screening, evidence cards, appraisal, evidence map, hypotheses
 Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
 "snapshot" (its dictionary lists the columns) with read_object before you write the protocol.
 
-- Protocol: write it, then lock it. Search and screening use only a locked protocol. A concept
+- Protocol: write it, then lock it. Each of the four PECO elements (population, exposure,
+  comparator, outcome) needs a phrase; an empty or blank one is refused. Search and screening
+  use only a locked protocol. A concept
   lists dataset columns only when a snapshot is given, and only columns of its dictionary.
   Rapid reviews draw on indirect evidence: the population criterion admits the target population
   and comparable ones (for example other occupations or a general workforce when the target is
