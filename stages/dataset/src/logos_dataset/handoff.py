@@ -75,6 +75,11 @@ def _card(ws: Workspace) -> DataCard:
     ]
     gaps += [f"plan: {p['what']}: {p['reason']}" for p in ws.get("plan_requirements") or []]
     gaps += [f"{f['column']}: {f['flag']}" for f in (ws.get("leakage") or {}).get("flags", [])]
+    if (attributes := ws.get("source_attributes")) and not attributes.get("confirmed"):
+        gaps.append(
+            "source attributes: measurement, design and sampling are the agent's reading and the "
+            "researcher has not confirmed them"
+        )
     card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
     for record in (ws.get("questions") or {}).get("access", []):
         access = AccessRecord.model_validate(record)
@@ -88,7 +93,18 @@ def build_data_card(ws: Workspace) -> dict[str, Any]:
 
 
 def build_data_card_markdown(ws: Workspace) -> str:
-    return render_markdown(_card(ws))
+    stored = ws.get("fitness")
+    shown = (
+        (Fitness(stored["verdict"]), stored["reasons"], stored["rules"])
+        if stored is not None
+        else verdict(ws)
+    )
+    return render_markdown(
+        _card(ws),
+        fitness=shown,
+        accepted=bool(stored and stored.get("accepted")),
+        attributes=ws.get("source_attributes") or {},
+    )
 
 
 # -- dataset_snapshot.json --------------------------------------------------------------------

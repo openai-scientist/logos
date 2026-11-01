@@ -96,9 +96,18 @@ ENGINE = (
         "data.recipe:recipe_refusal",
     ),
     Rule(
+        "A missing-code step (set_missing_codes), a failed-check step (set_invalid_missing) and a "
+        "cast on a question variable are all such steps.",
+        "data.recipe:recipe_refusal",
+    ),
+    Rule(
         "Every validity anomaly and every suspect_code anomaly has a recipe step or a plan "
         "requirement.",
         "items:check_cleaning_recipe",
+    ),
+    Rule(
+        "For a question column it is a limit in the fitness reasons and needs no recipe step.",
+        "data.fitness:fitness",
     ),
     Rule("A gap has no column.", "tools.question:_map_refusal"),
     Rule(

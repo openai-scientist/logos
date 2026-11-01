@@ -314,7 +314,31 @@ def _primary(
         for p in missing["patterns"]
     ]
     put(ws, "anomalies", [], Actor.code)
-    put_anomalies(ws, found + oddities + variants["variants"])
+    put_anomalies(ws, found + oddities + variants["variants"] + column_anomalies(read.variables))
+
+
+_COLUMN_REASONS = {
+    "outside_scope": "{name} holds free text, which is outside the supported scope: the stage "
+    "reads categorical and numeric columns, so do not use it as a variable of the analysis",
+    "measure_assumed": "{name} holds whole numbers, read as an ordered scale: they may be codes "
+    "of a nominal scale (for example region 1, 2, 3), so confirm the measure before you use it",
+}
+
+
+def column_anomalies(variables: list[Variable]) -> list[dict[str, Any]]:
+    """One anomaly per column that the profile flagged as free text or as an assumed measure."""
+    return [
+        {
+            "id": f"{kind}:{v.name}",
+            "kind": kind,
+            "columns": [v.name],
+            "text": reason.format(name=v.name),
+            "source": "code",
+        }
+        for v in variables
+        for kind, reason in _COLUMN_REASONS.items()
+        if kind in v.flags
+    ]
 
 
 def _value_text(item: dict[str, Any]) -> str:

@@ -107,6 +107,20 @@ def test_source_attributes_refuse_a_codebook_that_was_not_read(state):
     assert call(ctx, ws, "set_source_attributes", source="file", **args)["ok"]
 
 
+def test_source_attributes_stay_unconfirmed_until_the_researcher_confirms(state):
+    ctx, ws = state
+    refused(call(ctx, ws, "confirm_source_attributes"), "set_source_attributes")
+    args = {"measurement": "instrument", "design": "panel", "sampling": "census", "source": "model"}
+    call(ctx, ws, "set_source_attributes", **args)
+    assert ws.get("source_attributes")["confirmed"] is False
+    assert call(ctx, ws, "confirm_source_attributes")["ok"]
+    stored = ws.get("source_attributes")
+    assert stored["confirmed"] is True and stored["sampling"] == "census"
+    assert set(stored["source_marks"].values()) == {"researcher"}
+    call(ctx, ws, "set_source_attributes", **{**args, "sampling": "probability"})
+    assert ws.get("source_attributes")["confirmed"] is False
+
+
 # -- checks and recipe --------------------------------------------------------------------------
 
 
@@ -424,3 +438,21 @@ def test_no_bound_is_refused_for_a_question_variable(state):
         "plausible range",
     )
     assert not ws.get("check_waivers")
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"kind": "set_missing_codes", "codes": ["2000000"]},
+        {"kind": "cast", "type": "int"},
+    ],
+    ids=["missing_code", "cast"],
+)
+def test_a_missing_code_or_cast_on_the_outcome_is_a_plan_requirement_not_a_step(state, step):
+    ctx, ws = state
+    rows = [{**r, "role": "outcome"} if r["column"] == "Pay" else r for r in dictionary_of(ws)]
+    put(ws, "dictionary", rows)
+    result = call(ctx, ws, "write_recipe_step", column="Pay", cites="code:Pay:2000000", **step)
+    refused(result, "recorded as a plan requirement")
+    assert ws.get("plan_requirements")[0]["anomaly_id"] == "code:Pay:2000000"
+    assert ws.get("cleaning_recipe")["steps"] == []

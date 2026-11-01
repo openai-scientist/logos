@@ -10,6 +10,7 @@ from logos_dataset.tools.cleaning import (
 )
 from logos_dataset.tools.dictionary import (
     CONFIRM_KEY_MEANING,
+    CONFIRM_SOURCE_ATTRIBUTES,
     DESCRIBE_COLUMNS,
     SET_DICTIONARY_ROW,
     SET_SOURCE_ATTRIBUTES,
@@ -27,6 +28,7 @@ ACTIONS = {
         SET_DICTIONARY_ROW,
         CONFIRM_KEY_MEANING,
         SET_SOURCE_ATTRIBUTES,
+        CONFIRM_SOURCE_ATTRIBUTES,
         PROPOSE_CHECK,
         RECORD_NO_RULE,
         WRITE_RECIPE_STEP,

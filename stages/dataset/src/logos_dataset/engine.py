@@ -76,8 +76,10 @@ min_cell minus 1 is never shown.
   plan requirement, not a cleaning step.
 - Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly. It never cuts
   or selects rows and never sets a value of a question variable (exposure or outcome) to missing:
-  such a step is refused and kept as a requirement for the analysis plan. To write a plan
-  requirement, write that step anyway (set_invalid_missing citing the anomaly and its check): code
+  such a step is refused and kept as a requirement for the analysis plan. A missing-code step
+  (set_missing_codes), a failed-check step (set_invalid_missing) and a cast on a question variable
+  are all such steps. To write a plan requirement, write that step anyway (set_invalid_missing
+  citing the anomaly and its check, or set_missing_codes citing a suspect_code anomaly): code
   refuses it and records the requirement. Every validity anomaly and every suspect_code anomaly
   has a recipe step or a plan requirement. Cleaning never looks at the outcome.
 - Numeric oddities: code reports three more anomalies. A suspect_code is one value that many rows
@@ -85,6 +87,11 @@ min_cell minus 1 is never shown.
   it is a code for a missing answer). A near_copy is a pair of columns that move almost together,
   and a scale_shift is a column that looks recorded in another unit in some rows; both appear in
   the fitness reasons and need no recipe step.
+- Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
+  categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
+  whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
+  plain reason. For a question column it is a limit in the fitness reasons and needs no recipe
+  step. For a measure_assumed column, confirm or change the measure in the dictionary.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
   has no column. The map has at least one exposure and one outcome requirement.
@@ -104,7 +111,9 @@ min_cell minus 1 is never shown.
 - Fitness: state the source attributes with set_source_attributes (measurement, design and
   sampling, with a source mark). Code computes the verdict (fit, fit_with_limits or not_fit), its
   reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit goes to the
-  researcher.
+  researcher. Your statements are a guess until the researcher confirms them with
+  confirm_source_attributes; ask once and go on when they are away: the data card then marks them
+  as not confirmed.
 
 - Public data: search_public_data searches repositories for a reason the contract names. With no
   dataset (reason no_dataset), search, then import the open candidate that best serves the

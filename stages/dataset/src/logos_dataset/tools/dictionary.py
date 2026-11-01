@@ -1,5 +1,6 @@
 """The dictionary tools: meanings from a model, attributes the agent states, the researcher's
-confirmation of a key, and the source attributes the fitness verdict reads.
+confirmation of a key, the source attributes the fitness verdict reads and the researcher's
+confirmation of them.
 
 A column starts with the type and the label that code and the file gave. Every attribute that
 the agent writes carries the source mark ``model``; the researcher's confirmation of a key
@@ -35,6 +36,12 @@ CONFIRM_KEY_MEANING = ActionType(
 )
 SET_SOURCE_ATTRIBUTES = ActionType(
     name="dataset.set_source_attributes", group=ActionGroup.content_judgment
+)
+
+CONFIRM_SOURCE_ATTRIBUTES = ActionType(
+    name="dataset.confirm_source_attributes",
+    group=ActionGroup.content_judgment,
+    floor=Level.must_ask,
 )
 
 _MEANING_MAX = 300
@@ -259,9 +266,32 @@ def _set_source_attributes(ctx: RunContext, args: AttributesArgs) -> dict[str, A
             "design": args.design,
             "sampling": args.sampling,
             "source_marks": {k: args.source for k in ("measurement", "design", "sampling")},
+            "confirmed": False,  # new statements are confirmed again
         },
     )
     return {"ok": True}
+
+
+# -- confirm_source_attributes -----------------------------------------------------------------
+
+
+class ConfirmAttributesArgs(BaseModel):
+    pass
+
+
+def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    stored = ws.get("source_attributes")
+    if stored is None:
+        return refuse("no source attributes are stated yet; call set_source_attributes first")
+    confirmed = {
+        **stored,
+        "confirmed": True,
+        "source_marks": {k: "researcher" for k in ("measurement", "design", "sampling")},
+    }
+    # The researcher approved this call, so the new version is theirs.
+    put(ws, "source_attributes", confirmed, Actor.user)
+    return {"ok": True, **{k: confirmed[k] for k in ("measurement", "design", "sampling")}}
 
 
 def dictionary_tools() -> list[HarnessTool]:
@@ -312,5 +342,17 @@ def dictionary_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             SET_SOURCE_ATTRIBUTES.name,
+        ),
+        HarnessTool(
+            Tool(
+                "confirm_source_attributes",
+                "Ask the researcher to confirm the measurement, design and sampling you stated "
+                "with set_source_attributes. Until they confirm, the data card marks the "
+                "statements as not confirmed.",
+                ConfirmAttributesArgs,
+                _confirm_source_attributes,
+                mutates=True,
+            ),
+            CONFIRM_SOURCE_ATTRIBUTES.name,
         ),
     ]

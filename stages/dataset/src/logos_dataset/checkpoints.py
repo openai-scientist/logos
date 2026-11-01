@@ -37,6 +37,15 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "reads it.",
         risk="A statement that is too favourable makes the data look fitter than it is.",
     ),
+    "dataset.confirm_source_attributes": Checkpoint(
+        decides="Confirm how your data was collected: how it was measured, its design and how "
+        "the sample was drawn.",
+        why="An assistant read these from the data and cannot know them. The sample decides how "
+        "far results reach beyond these people.",
+        if_approved="The statements are marked as confirmed by you and the data card shows them "
+        "as facts.",
+        risk="If you confirm a wrong statement, the data looks more representative than it is.",
+    ),
     "dataset.propose_check": Checkpoint(
         decides="Add a check that the data must pass.",
         why="Checks find values that cannot be right, such as impossible or missing values.",
