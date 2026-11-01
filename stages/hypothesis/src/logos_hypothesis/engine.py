@@ -36,6 +36,7 @@ from logos_engine.harness import (
 )
 
 from logos_hypothesis import __version__, names
+from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.appraisal import APPRAISE, appraisal_tools, check_appraisal
 from logos_hypothesis.evidence.cards import EXTRACT, card_tools, check_cards
 from logos_hypothesis.evidence.evidence_map import BUILD_MAP, check_map, map_tools
@@ -208,6 +209,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
             *hypothesis_tools(literature),
         ],
         actions=ACTIONS,
+        checkpoints=CHECKPOINTS,
         guards=[],
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,

@@ -33,6 +33,7 @@ from logos_engine import EngineSpec
 from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
 from logos_experiment_design import handoff, names
+from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.prelude import PRELUDE
@@ -193,6 +194,7 @@ def harness_spec() -> HarnessSpec:
         prelude=PRELUDE,
         tools=design_tools(),
         actions=ACTIONS,
+        checkpoints=CHECKPOINTS,
         guards=GUARDS,
         reviewers=[METHODOLOGIST],
         system_prompt=SYSTEM_PROMPT,

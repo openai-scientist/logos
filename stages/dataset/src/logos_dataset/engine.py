@@ -28,6 +28,7 @@ from logos_engine import EngineSpec
 from logos_engine.harness import ContractItem, HarnessSpec, agent_fix, to_engine_spec
 
 from logos_dataset import handoff, items, names
+from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
@@ -154,6 +155,7 @@ def build_spec() -> EngineSpec:
         prelude=PRELUDE,
         tools=dataset_tools(),
         actions=ACTIONS,
+        checkpoints=CHECKPOINTS,
         guards=GUARDS,
         reviewers=[AUDITOR],
         system_prompt=SYSTEM_PROMPT,

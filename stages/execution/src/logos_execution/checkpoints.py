@@ -1,0 +1,61 @@
+"""The words of each question the researcher meets in the execution stage."""
+
+from logos_engine.harness import Checkpoint
+
+CHECKPOINTS: dict[str, Checkpoint] = {
+    "execution.unseal": Checkpoint(
+        decides="Open the results of the locked analysis.",
+        why="Code has already computed every result from the locked plan and kept them sealed, so "
+        "no one chose the analysis after seeing a number.",
+        if_approved="Code judges each hypothesis by the rules of the plan, grades it and runs the "
+        "check on the validation source. After this the agent may explore.",
+        risk="Once the results are open, you cannot go back to not having seen them.",
+    ),
+    "execution.rerun": Checkpoint(
+        decides="Compute again an analysis that failed before the results were opened.",
+        why="A program that failed has no result, and the plan expects one.",
+        if_approved="Code runs the program again from the locked plan and posts the result.",
+        risk="A program that fails again leaves a gap. A result that was already posted is never "
+        "replaced.",
+    ),
+    "execution.explore": Checkpoint(
+        decides="Look for subgroups where the effect differs.",
+        why="An effect can differ between groups, and a surprise can point to a new question.",
+        if_approved="Code fits the effect in each group and compares it with the noise it would "
+        "show by chance. The result is only a lead, never a verdict.",
+        risk="The more groups you look at, the more likely one looks special by chance alone.",
+    ),
+    "execution.propose_candidate": Checkpoint(
+        decides="Decide what to do with a surprising subgroup finding: put it forward as a "
+        "candidate or set it aside.",
+        why="A candidate is a finding that is worth a stricter test.",
+        if_approved="The decision and the reason are recorded. A candidate is tested later on "
+        "rows that were kept in reserve, or on the validation source.",
+        risk="Setting aside a real finding loses it, and a candidate can still be chance.",
+    ),
+    "execution.confirm_candidate": Checkpoint(
+        decides="Test the candidate findings that have not been tested.",
+        why="A subgroup finding counts only if it survives a test on data that did not suggest it.",
+        if_approved="Code tests each candidate on the reserve rows, then on the validation "
+        "source, and corrects the result for the many candidates a run may have. Code sets "
+        "the tier.",
+        risk="A candidate that fails stays a lead. One that passes is still a finding from "
+        "exploring, not a confirmed result.",
+    ),
+    "execution.post_hoc": Checkpoint(
+        decides="Run a variant of a main analysis after the results are open.",
+        why="You may want to see how the result changes with other covariates or another "
+        "population.",
+        if_approved="Code runs the variant on the confirmation rows. It is labelled post hoc, "
+        "which means chosen after seeing results, and it never changes a verdict.",
+        risk="A variant picked after seeing the results can be bent toward a wanted answer. Read "
+        "it as a lead only.",
+    ),
+    "execution.deviate": Checkpoint(
+        decides="Record a departure from the locked plan.",
+        why="A plan that changes silently cannot be trusted. A recorded departure keeps the "
+        "study honest.",
+        if_approved="The departure and its reason are recorded and kept with the results.",
+        risk="A departure made after the results are open can favour a wanted answer.",
+    ),
+}

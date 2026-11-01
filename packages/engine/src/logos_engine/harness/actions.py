@@ -3,7 +3,7 @@ a decision log entry and, when the researcher should look at it, an inbox item."
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -12,6 +12,7 @@ from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
 from ..context import Answer, AskOption, RunContext
+from .checkpoint import Checkpoint, render, words
 from .contract import Actor, Workspace
 from .permissions import effective_level, floor_note
 
@@ -94,8 +95,11 @@ class ActionPipeline:
         guards: Sequence[Guard],
         recheck: Callable[[], None],
         journal: "Journal | None" = None,
+        checkpoints: Mapping[str, Checkpoint] | None = None,
     ):
-        """With a journal, the decision log and the inbox live in it and survive a rerun."""
+        """With a journal, the decision log and the inbox live in it and survive a rerun.
+        ``checkpoints`` (action name to words) turns a question about that action into plain
+        sentences; an action without one is shown as its name and arguments."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
@@ -103,6 +107,7 @@ class ActionPipeline:
         self._guards = list(guards)
         self._recheck = recheck
         self._journal = journal
+        self._checkpoints = checkpoints or {}
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
 
@@ -142,11 +147,15 @@ class ActionPipeline:
                 self._add_item(InboxKind.question, action, args, blocks, text)
                 return self._finish(action, level, args, actor, Outcome.queued, note)
             answer = await self._ctx.ask_async(
-                f"Allow {text or describe(action, args)}?",
+                self._question(action, args, text, asking=True),
                 _OPTIONS,
                 APPROVE,
-                f"your permission settings ask before every {action.name} "
-                f"({action.group.value} action).",
+                (
+                    "your permission settings ask before every action of this kind."
+                    if action.name in self._checkpoints
+                    else f"your permission settings ask before every {action.name} "
+                    f"({action.group.value} action)."
+                ),
                 counted=False,
             )
             if answer.option_id != APPROVE:
@@ -201,13 +210,12 @@ class ActionPipeline:
         text: str | None = None,
     ) -> None:
         asking = kind is InboxKind.question
-        shown = text or describe(action, args)
         item = InboxItem(
             id=self._next_id(),
             kind=kind,
             action=action.name,
             object_ref=str(args.get("object_ref", "")),
-            question=(f"Allow {shown}?" if asking else f"Review {shown}"),
+            question=self._question(action, args, text, asking),
             options=list(_OPTIONS),
             recommended=APPROVE,
             why=(
@@ -218,6 +226,15 @@ class ActionPipeline:
             blocks=list(blocks),
         )
         self._publish(item)
+
+    def _question(
+        self, action: ActionType, args: dict[str, Any], text: str | None, asking: bool
+    ) -> str:
+        checkpoint = self._checkpoints.get(action.name)
+        if checkpoint is not None:
+            return render(checkpoint, text or words(args), reviewing=not asking)
+        shown = text or describe(action, args)
+        return f"Allow {shown}?" if asking else f"Review {shown}"
 
     def add_needs_you(self, item_key: str, reason: str, cause: str, tried: Sequence[str]) -> None:
         """Ask the researcher about a contract item the run could not repair; ``cause`` says why

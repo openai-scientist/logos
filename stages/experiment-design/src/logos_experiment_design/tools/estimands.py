@@ -80,8 +80,8 @@ def describe_estimands(args: DefineArgs) -> str:
         meaning = measure_words(e.effect_measure) or "an unknown measure"
         lines.append(
             f"{e.hypothesis_id}: the effect of {e.exposure.variable} ({contrast}) on {outcome} "
-            f"in {e.population}, measured as {e.effect_measure} ({meaning}), the SESOI is on "
-            f"this scale; {e.summary_measure}"
+            f"in {e.population}, measured as {e.effect_measure} ({meaning}), the smallest "
+            f"effect that would matter is on this scale; {e.summary_measure}"
         )
     return "\n".join(lines)
 

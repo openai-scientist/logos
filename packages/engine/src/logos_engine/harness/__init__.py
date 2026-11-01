@@ -9,6 +9,7 @@ from .actions import (
     InboxKind,
     Outcome,
 )
+from .checkpoint import Checkpoint
 from .contract import (
     Actor,
     CheckResult,
@@ -45,6 +46,7 @@ __all__ = [
     "ActionPipeline",
     "Actor",
     "CheckResult",
+    "Checkpoint",
     "ContractItem",
     "DecisionEntry",
     "Guard",

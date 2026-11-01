@@ -27,6 +27,7 @@ from logos_engine import EngineSpec
 from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
 from logos_execution import handoff, names
+from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
@@ -107,6 +108,7 @@ def build_spec() -> EngineSpec:
         prelude=PRELUDE,
         tools=engineer_tools(),
         actions=ACTIONS,
+        checkpoints=CHECKPOINTS,
         guards=GUARDS,
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,

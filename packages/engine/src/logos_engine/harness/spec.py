@@ -2,7 +2,7 @@
 repairs the contract and a ``review`` step that reviews the result and writes the hand-off."""
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from logos_contract import Phase
@@ -14,6 +14,7 @@ from ..budget import StageCapReached
 from ..context import RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from .actions import ActionPipeline, Guard, Outcome
+from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ItemState, Workspace
 from .journal import SNAPSHOT, HarnessState, Journal
 from .loop import BUILTIN_TOOLS, HarnessTool, bound_tools, bound_workspace, refresh, work
@@ -64,6 +65,9 @@ class HarnessSpec:
     #: A builder that returns ``None`` writes nothing: that artifact does not exist for this run.
     #: A builder returns a contract model, or text, bytes, a dict or a list written as they are.
     outputs: Sequence[tuple[str, str, Callable[[Workspace], Any]]] = ()
+    #: The words of each question about an action (action name to checkpoint). An action without
+    #: one is shown as its name and arguments.
+    checkpoints: Mapping[str, Checkpoint] = field(default_factory=dict)
 
 
 def _check(h: HarnessSpec) -> None:
@@ -77,6 +81,9 @@ def _check(h: HarnessSpec) -> None:
     for name, action in h.actions.items():
         if not name.startswith(prefix) or not action.name.startswith(prefix):
             raise SpecError(f"engine action {name!r} must start with {prefix!r}")
+    for name in h.checkpoints:
+        if name not in h.actions and name not in CATALOGUE:
+            raise SpecError(f"checkpoint for unknown action {name!r}")
     for ht in h.tools:
         if ht.tool.name in BUILTIN_TOOLS:
             raise SpecError(f"tool name {ht.tool.name!r} is reserved for the harness")
@@ -174,7 +181,14 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ws = Workspace(ctx, journal)
         # work() re-checks the contract after every repair, so the pipeline needs no callback.
         pipeline = ActionPipeline(
-            ctx, ws, policy_for(ctx.request), h.engine_key, h.guards, lambda: None, journal
+            ctx,
+            ws,
+            policy_for(ctx.request),
+            h.engine_key,
+            h.guards,
+            lambda: None,
+            journal,
+            h.checkpoints,
         )
         result = StepResult()
         try:
@@ -211,7 +225,14 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 return await fix(ctx, ws, findings)
 
             pipeline = ActionPipeline(
-                ctx, ws, policy_for(ctx.request), h.engine_key, h.guards, lambda: None, journal
+                ctx,
+                ws,
+                policy_for(ctx.request),
+                h.engine_key,
+                h.guards,
+                lambda: None,
+                journal,
+                h.checkpoints,
             )
             # reviewers and the fix reach the workspace and the tools as the work step's do,
             # every tool call under the run's permission policy
