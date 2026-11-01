@@ -114,9 +114,9 @@ STATUSES = ("check", "guidance", "different", "missing")
 # Dmitrienko and Tamhane 2007, which state them. Schandelmaier 2020 (the paper; full text not
 # reached): the ICEMAN form version 1.1 was read in full and the card follows the form.
 #
-# Present state. The split into exploration, reserve and confirmation rows is made per row, so
-# the rows of one unit can sit in two parts. The scan clusters its standard errors by unit and
-# permutes whole units of the same size.
+# Present state. When a table repeats a unit, the split keeps each unit in one part, the scan
+# clusters its standard errors by unit and it permutes whole units of the same size. A snapshot
+# written before the split by unit records as a gap how many units cross the parts.
 
 _BLIND = "Blind analysis (Klein and Roodman 2005; Roodman 2003), adapted from particle physics"
 _BLIND_SOURCE = "doi:10.1146/annurev.nucl.55.090704.151521; arXiv:physics/0312102"
@@ -414,12 +414,11 @@ METHOD_CARDS = (
             ),
             # (level assigned) Without a valid test, the tier can state a wrong conclusion.
             Requirement(
-                "The rows that test a candidate are independent of the rows that chose it.",
+                "The rows that test a candidate are other rows than those that chose it, and a "
+                "split by unit keeps all rows of a unit in one part.",
                 "must",
-                "different",
-                "The reserve rows are other rows than the exploration rows, but the split is "
-                "made per row: a unit can have rows in both parts. The test clusters its "
-                "standard errors by unit, which does not make the parts independent.",
+                "check",
+                "data.tables:part_labels",
             ),
             # Item 4.
             Requirement(
