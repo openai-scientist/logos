@@ -417,7 +417,7 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         assert h.platform.types().count("run.gate_opened") == 1
 
 
-async def test_the_skeptic_reviews_the_set_with_its_cards_and_a_quoted_finding_is_confirmed(
+async def test_the_skeptic_reviews_the_candidates_once_and_a_quoted_finding_is_confirmed(
     tmp_path,
 ):
     h, model = await start(tmp_path)
@@ -426,7 +426,7 @@ async def test_the_skeptic_reviews_the_set_with_its_cards_and_a_quoted_finding_i
             {
                 "category": "overclaim",
                 "severity": "major",
-                "anchor": "[hypotheses.0.statement]",
+                "anchor": "[candidates.0.statement]",
                 "evidence": "Remote developers are more satisfied.",
                 "failure_scenario": "the cards report an association, not a cause",
                 "fix": "say 'report higher satisfaction'",
@@ -434,7 +434,7 @@ async def test_the_skeptic_reviews_the_set_with_its_cards_and_a_quoted_finding_i
             {
                 "category": "testability",
                 "severity": "minor",
-                "anchor": "hypotheses.1.falsification",
+                "anchor": "candidates.1.falsify.text",
                 "evidence": "a quote the text does not hold",
                 "failure_scenario": "the zone cannot fail",
                 "fix": "narrow the zone",
@@ -446,11 +446,11 @@ async def test_the_skeptic_reviews_the_set_with_its_cards_and_a_quoted_finding_i
     [path] = list(h.runs_root.rglob("review.json"))
     review = json.loads(path.read_text(encoding="utf-8"))
     assert [(f["anchor"], f["verification"]) for f in review["findings"]] == [
-        ("hypothesis_set.hypotheses.0.statement", "confirmed"),
-        ("hypothesis_set.hypotheses.1.falsification", "plausible"),
+        ("hypotheses.candidates.0.statement", "confirmed"),
+        ("hypotheses.candidates.1.falsify.text", "plausible"),
     ]
     [shown] = model.reviewed
-    assert "[evidence_cards.0.card_id] " in shown and "[hypotheses.0.statement] " in shown
+    assert "[evidence_cards.0.card_id] " in shown and "[candidates.0.statement] " in shown
 
 
 async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path):
@@ -473,3 +473,39 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         artifact = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
         assert [x.id for x in artifact.hypotheses] == ["H1", "H2"]  # all proposed ones
         assert h.platform.types().count("run.gate_opened") == 0
+
+
+async def test_candidates_are_reviewed_before_the_question_and_a_blocking_finding_reaches_it(
+    tmp_path,
+):
+    h, model = await start(tmp_path)
+    model.review = {
+        "findings": [
+            {
+                "category": "overclaim",
+                "severity": "blocking",
+                "anchor": "candidates.0.statement",
+                "evidence": "Remote developers are more satisfied.",
+                "failure_scenario": "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY",
+                "fix": "say 'report higher satisfaction'",
+            }
+        ]
+    }
+    async with h:
+        run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
+        gate = (await h.wait_phase(run, "awaiting_researcher", timeout=60))["open_gate"]
+        assert "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY" in gate["prompt"]
+        types = h.platform.types()
+        assert types.index("hypothesis.review") < types.index("run.gate_opened")
+        [event] = h.platform.of_type("hypothesis.review")
+        assert event.payload["object"] == "hypotheses" and event.payload["blocking"] == 1
+        await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        gaps = uploaded(h)["hypotheses.json"][0].metadata["gaps"]
+        assert gaps == [
+            "known risk at hypotheses.candidates.0.statement: THE-CARDS-REPORT-AN-ASSOCIATION-ONLY"
+        ]
+        assert (
+            len(model.reviewed) == 1
+        )  # the final review step does not read the same version again

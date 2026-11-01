@@ -57,6 +57,7 @@ from logos_hypothesis.handoff import (
 from logos_hypothesis.hypotheses import (
     CHECK_PRIOR_ART,
     PROPOSE,
+    SELECT_SET,
     check_hypotheses,
     check_selected_set,
     hypothesis_tools,
@@ -228,6 +229,8 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         ],
         settings_model=HypothesisSettings,
         review_object=OBJECT,
+        # the candidates are reviewed before the researcher picks the set from them
+        reviewed_actions={SELECT_SET: OBJECT},
         fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS),
         repair_turns=REPAIR_TURNS,
         outputs=[
