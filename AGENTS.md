@@ -4,6 +4,12 @@ How to change this repository safely. `docs/architecture.md` explains what each 
 how they fit; `docs/testing.md` explains which tests run when. The code is the source of truth:
 when a doc and the code disagree, the code wins and the doc gets fixed.
 
+Logos is the code of OpenAI-Scientist, an agentic scientist that helps students and novice
+researchers do data-driven research on existing tabular datasets. Five connected stages (dataset,
+hypothesis, experiment design, execution, paper) keep questions, literature, analysis, results and
+claims traceable. AI review agents question the work so the researcher can reflect; code verifies
+it; the researcher approves the critical decisions. Judge a change against this purpose.
+
 One uv workspace, one lockfile (`uv.lock`), Python 3.12 or newer. Remote `origin` is
 openai-scientist/logos; `main` is the default branch. Commit or push only when asked; never
 rewrite history. Logos v1 (observational statistics) is parked on tag `logos-v1-parked`; do not
