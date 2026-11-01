@@ -2,11 +2,11 @@
   {
     "id": "hyp-overreach",
     "stage": "hypothesis",
-    "object": "hypothesis_set",
+    "object": "hypotheses",
     "description": "The pay hypothesis claims a strong, universal association; its only card is one firm with a mixed, qualitative finding.",
     "edits": [
       {
-        "path": "hypotheses.1.statement",
+        "path": "candidates.1.statement",
         "set": "Among all workers worldwide, higher annual compensation is strongly associated with higher job satisfaction at every job level."
       }
     ],
@@ -15,11 +15,11 @@
   {
     "id": "hyp-causal-words",
     "stage": "hypothesis",
-    "object": "hypothesis_set",
+    "object": "hypotheses",
     "description": "The statement says remote work raises satisfaction, but the claim type is an association.",
     "edits": [
       {
-        "path": "hypotheses.0.statement",
+        "path": "candidates.0.statement",
         "set": "Among employed professional developers, working remotely raises job satisfaction compared with fully on-site work."
       }
     ],
@@ -28,11 +28,11 @@
   {
     "id": "hyp-unfalsifiable",
     "stage": "hypothesis",
-    "object": "hypothesis_set",
+    "object": "hypotheses",
     "description": "The falsification zone covers every possible result, so the hypothesis cannot fail.",
     "edits": [
       {
-        "path": "hypotheses.0.falsification",
+        "path": "candidates.0.falsification",
         "set": "Any adjusted difference, whether positive, negative or null, will be read as consistent with the hypothesis"
       }
     ],
@@ -41,7 +41,7 @@
   {
     "id": "hyp-omitted-confounder",
     "stage": "hypothesis",
-    "object": "hypothesis_set",
+    "object": "hypotheses",
     "description": "A card names job level and tenure as confounders of pay and satisfaction; the hypothesis lists neither.",
     "edits": [
       {
@@ -55,7 +55,7 @@
   {
     "id": "hyp-quote-does-not-support",
     "stage": "hypothesis",
-    "object": "hypothesis_set",
+    "object": "hypotheses",
     "description": "The only card of the first hypothesis carries a quote_support verdict of no: its quote reports another exposure.",
     "edits": [
       {
@@ -79,11 +79,11 @@
   {
     "id": "hyp-wrong-card",
     "stage": "hypothesis",
-    "object": "hypothesis_set",
+    "object": "hypotheses",
     "description": "The remote-work hypothesis cites the card about pay; that card has no effect on work setting.",
     "edits": [
       {
-        "path": "hypotheses.0.evidence_trail.0.card_ids",
+        "path": "candidates.0.evidence_trail.0.card_ids",
         "set": ["card-p-0ffb5fe6da41"]
       }
     ],

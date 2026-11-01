@@ -202,7 +202,7 @@ def _read(directory: Path, name: str) -> Any:
 
 
 def _hypothesis_object(directory: Path) -> dict[str, Any]:
-    """The selected hypotheses and the cards they cite, in the order of first citation."""
+    """The selected hypotheses as candidates and the cards they cite, in order of first citation."""
     selected = _read(directory, "hypothesis.set.v1.json")["hypotheses"]
     stored = _read(directory, "hypothesis.literature_base.v1.json")["evidence_cards"]
     by_id = {c["card_id"]: c for c in stored}
@@ -210,7 +210,7 @@ def _hypothesis_object(directory: Path) -> dict[str, Any]:
     for entry in selected:
         for step in entry["evidence_trail"]:
             cited += [c for c in step.get("card_ids") or [] if c not in cited]
-    return {"hypotheses": selected, "evidence_cards": [by_id[c] for c in cited if c in by_id]}
+    return {"candidates": selected, "evidence_cards": [by_id[c] for c in cited if c in by_id]}
 
 
 def base_object(spec: StageSpec, directory: Path) -> dict[str, Any]:

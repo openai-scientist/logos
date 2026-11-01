@@ -35,7 +35,7 @@ REAL_OBJECTS = (
 )
 
 OBJECT = {
-    "hypotheses": [
+    "candidates": [
         {
             "statement": "Remote work is associated with higher job satisfaction among developers.",
             "falsification": "A difference at or below zero would contradict the prediction.",
@@ -49,10 +49,10 @@ OBJECT = {
 RAISES = Flaw(
     "raises",
     "hypothesis",
-    "hypothesis_set",
+    "hypotheses",
     (
         {
-            "path": "hypotheses.0.statement",
+            "path": "candidates.0.statement",
             "set": "Remote work raises job satisfaction among developers.",
         },
     ),
@@ -62,10 +62,10 @@ RAISES = Flaw(
 NO_FAIL = Flaw(
     "no-fail",
     "hypothesis",
-    "hypothesis_set",
+    "hypotheses",
     (
         {
-            "path": "hypotheses.0.falsification",
+            "path": "candidates.0.falsification",
             "set": "Any result at all will be read as consistent with the claim.",
         },
     ),
@@ -188,10 +188,10 @@ def test_edits_set_replace_and_fail_on_a_missing_path():
 
 def test_the_matcher_tells_a_catch_from_noise():
     lines = flatten(apply_edits(OBJECT, RAISES))
-    on_field = Found("overclaim", "major", "hypotheses.0.statement", "Remote work raises", "x", "y")
-    prefix = Found("overclaim", "major", "hypotheses.0", "raises job satisfaction", "x", "y")
+    on_field = Found("overclaim", "major", "candidates.0.statement", "Remote work raises", "x", "y")
+    prefix = Found("overclaim", "major", "candidates.0", "raises job satisfaction", "x", "y")
     by_terms = Found(
-        "overclaim", "major", "hypotheses.0.falsification", "A difference", "It raises it", "y"
+        "overclaim", "major", "candidates.0.falsification", "A difference", "It raises it", "y"
     )
     other = Found(
         "overclaim", "major", "evidence_cards.0.note", "A cross-sectional survey", "x", "y"
@@ -235,7 +235,7 @@ async def test_a_finding_that_fails_the_harness_checks_is_dropped_not_scored():
     def answer(task: str, _call: int):
         lines = _lines(task)
         return [
-            _finding("hypotheses.0.statement", lines["hypotheses.0.statement"], "not_a_category"),
+            _finding("candidates.0.statement", lines["candidates.0.statement"], "not_a_category"),
             _finding("no.such.path", "anything", "overclaim"),
         ]
 
