@@ -2,6 +2,7 @@ from logos_contract.handoff import Fitness, SplitKind
 
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.split import SplitDecision
+from logos_dataset.derived import repeated_of
 
 OK = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=786, reason="ok")
 FEW = SplitDecision(
@@ -41,6 +42,57 @@ def test_limits_one_reason_each():
     assert verdict == Fitness.fit_with_limits
     assert len(reasons) == 6 == len(rules)
     assert reasons[:3] == ["self-reported answers", "one cross-section", "self-selected sample"]
+
+
+WAVES = {
+    "units": [{"column": "user_id", "n_units": 5, "n_rows": 20}],
+    "time_columns": ["wave_date"],
+}
+
+
+def test_a_repeating_id_with_a_date_is_a_limit_that_names_the_column_and_the_consequence():
+    verdict, reasons, rules = fitness(qmap(), {}, [], OK, WAVES)
+    assert verdict == Fitness.fit_with_limits and rules == ["repeated_units"]
+    (reason,) = reasons
+    assert "user_id (5 units in 20 rows)" in reason and "longitudinal" in reason
+    assert "independent" in reason and "too narrow" in reason
+
+
+def test_a_repeating_id_without_a_time_column_is_still_a_limit():
+    repeated = {**WAVES, "time_columns": []}
+    verdict, reasons, rules = fitness(qmap(), {}, [], OK, repeated)
+    assert verdict == Fitness.fit_with_limits and rules == ["repeated_units"]
+    assert "longitudinal" not in reasons[0] and "long or panel format" in reasons[0]
+
+
+def test_no_repeating_id_is_no_limit_even_with_a_date_column():
+    nothing = {"units": [], "time_columns": ["wave_date"]}
+    assert fitness(qmap(), {}, [], OK, nothing) == (Fitness.fit, [], [])
+    assert fitness(qmap(), {}, [], OK, None) == (Fitness.fit, [], [])
+
+
+def test_a_repeat_never_makes_the_verdict_not_fit():
+    verdict, _, rules = fitness(qmap(), {}, [], OK, WAVES)
+    assert verdict != Fitness.not_fit
+    verdict, _, rules = fitness(qmap(exposure="gap"), {}, [], OK, WAVES)
+    assert verdict == Fitness.not_fit and "repeated_units" not in rules
+
+
+def test_a_declared_panel_or_repeated_cross_section_is_a_limit():
+    for design in ("panel", "repeated_cross_section"):
+        verdict, reasons, rules = fitness(qmap(), {"design": design}, [], OK)
+        assert verdict == Fitness.fit_with_limits and rules == ["not_independent_rows"]
+        assert "independent" in reasons[0] and "too narrow" in reasons[0]
+
+
+def test_time_columns_are_date_columns_and_columns_ordered_by_time():
+    dictionary = [
+        {"column": "when", "type": "date", "time_axis": None},
+        {"column": "pre", "type": "numeric", "time_axis": "before"},
+        {"column": "same", "type": "numeric", "time_axis": "concurrent"},
+        {"column": "age", "type": "numeric", "time_axis": None},
+    ]
+    assert repeated_of(None, dictionary) == {"units": [], "time_columns": ["when", "pre"]}
 
 
 def test_plan_requirement_off_question_columns_is_no_limit():

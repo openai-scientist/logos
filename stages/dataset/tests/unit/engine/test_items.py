@@ -417,7 +417,7 @@ def test_fitness_waits_for_its_inputs_then_must_be_accepted_and_current(state):
     )
     assert "not accepted" in red(items.check_fitness, ws)
     call(ctx, ws, "accept_fitness")
-    assert items.check_fitness(ws).ok and ws.get("fitness")["verdict"] == "fit"
+    assert items.check_fitness(ws).ok and ws.get("fitness")["verdict"] == "fit_with_limits"
     call(
         ctx,
         ws,

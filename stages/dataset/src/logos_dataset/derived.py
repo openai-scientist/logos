@@ -255,4 +255,22 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
     ]
     if not rows or split is None or attributes is None:
         return None
-    return fitness(rows, attributes, ws.get("plan_requirements") or [], decision_of(split))
+    return fitness(
+        rows,
+        attributes,
+        ws.get("plan_requirements") or [],
+        decision_of(split),
+        repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
+    )
+
+
+def repeated_of(
+    units: list[dict[str, Any]] | None, dictionary: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Which columns repeat a unit, and which columns carry time: column names and counts only."""
+    time_columns = [
+        r["column"]
+        for r in dictionary
+        if r.get("type") == "date" or r.get("time_axis") in ("before", "after")
+    ]
+    return {"units": list(units or []), "time_columns": time_columns}

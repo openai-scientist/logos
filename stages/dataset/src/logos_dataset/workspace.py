@@ -2,9 +2,9 @@
 
 The objects: ``intent``, ``limits``, ``sources``, ``columns``, ``identifiers``, ``profile``,
 ``table_model``, ``anomalies``, ``data_card``, ``dictionary``, ``source_attributes``,
-``data_checks``, ``cleaning_recipe``, ``plan_requirements``, ``questions``, ``question_map``,
-``outcome``, ``leakage``, ``split``, ``harmonisation``, ``fitness`` and ``public_data``. Every
-value is JSON-able aggregates; no row of a table is ever in one."""
+``repeated_units``, ``data_checks``, ``cleaning_recipe``, ``plan_requirements``, ``questions``,
+``question_map``, ``outcome``, ``leakage``, ``split``, ``harmonisation``, ``fitness`` and
+``public_data``. Every value is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
 

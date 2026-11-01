@@ -367,14 +367,29 @@ def profile(frame: pd.DataFrame, loaded: Loaded, settings: ProfileOptions) -> li
     ]
 
 
-def repeat_gaps(variables: list[Variable]) -> list[str]:
-    """A column named like an id whose values repeat means rows may not be independent."""
+def _repeating_ids(variables: list[Variable]) -> list[Variable]:
     return [
-        f"{v.name} repeats: rows may not be independent (long or panel format); "
-        "this version treats rows as independent"
+        v
         for v in variables
         if _ID_NAME.search(v.name)
         and v.kind in ("single", "free_text")
         and v.summary.n_distinct is not None
         and v.summary.n_distinct < v.summary.n_valid
+    ]
+
+
+def repeat_gaps(variables: list[Variable]) -> list[str]:
+    """A column named like an id whose values repeat means rows may not be independent."""
+    return [
+        f"{v.name} repeats: rows may not be independent (long or panel format); "
+        "this version treats rows as independent"
+        for v in _repeating_ids(variables)
+    ]
+
+
+def repeated_units(variables: list[Variable]) -> list[dict[str, int | str]]:
+    """Each id-named column whose values repeat, with its number of units and valid rows."""
+    return [
+        {"column": v.name, "n_units": int(v.summary.n_distinct or 0), "n_rows": v.summary.n_valid}
+        for v in _repeating_ids(variables)
     ]

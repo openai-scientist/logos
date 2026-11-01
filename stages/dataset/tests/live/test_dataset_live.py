@@ -32,7 +32,7 @@ from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
 from logos_dataset.data.sources import SourceInfo, read_source
 from logos_dataset.data.split import decide_split
 from logos_dataset.data.table_model import evaluate_join
-from logos_dataset.derived import PART_LABELS, decision_of
+from logos_dataset.derived import PART_LABELS, decision_of, repeated_of
 from logos_dataset.engine import build_spec
 from logos_dataset.settings import DatasetSettings
 from tests.fakes import case_params
@@ -348,7 +348,14 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
             snapshot.fitness_reasons
         )
         again = fitness(
-            snapshot.question_map, infos["primary"]["attributes"], plan, decision_of(split)
+            snapshot.question_map,
+            infos["primary"]["attributes"],
+            plan,
+            decision_of(split),
+            repeated_of(
+                _last_version(h, run_id, "repeated_units"),
+                _last_version(h, run_id, "dictionary") or [],
+            ),
         )
         assert again == (snapshot.fitness, snapshot.fitness_reasons, snapshot.fitness_rules)
 

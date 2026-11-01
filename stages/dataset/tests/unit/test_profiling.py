@@ -1,8 +1,12 @@
 import numpy as np
 import pandas as pd
 import pytest
-from logos_tables.profiling import profile, repeat_gaps
+from logos_contract.handoff import Fitness, SplitKind
+from logos_tables.profiling import profile, repeat_gaps, repeated_units
 
+from logos_dataset.data.fitness import fitness
+from logos_dataset.data.split import SplitDecision
+from logos_dataset.derived import repeated_of
 from logos_dataset.reading import Loaded, read_dataset
 from tests.support import source_frame
 
@@ -120,6 +124,38 @@ def test_repeating_id_column_adds_a_gap(settings):
         "user_id repeats: rows may not be independent (long or panel format); "
         "this version treats rows as independent"
     ]
+
+
+def test_repeated_units_count_units_and_rows_and_skip_a_unique_id(settings):
+    frame = pd.DataFrame(
+        {
+            "user_id": ["a", "b"] * 10,
+            "ResponseId": [f"r{i}" for i in range(20)],
+            "wave": [f"2024-0{1 + i % 2}-01" for i in range(20)],
+        }
+    )
+    variables = profile(frame, Loaded(frame=frame, source=source_frame()), settings)
+    assert repeated_units(variables) == [{"column": "user_id", "n_units": 2, "n_rows": 20}]
+
+
+def test_the_repeat_verdict_names_the_column_and_holds_no_id_value(settings):
+    planted = "zz-secret-id-17"
+    frame = pd.DataFrame({"user_id": [planted, "b"] * 10, "x": ["1", "2"] * 10})
+    variables = profile(frame, Loaded(frame=frame, source=source_frame()), settings)
+    repeated = repeated_of(repeated_units(variables), [])
+    ok = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=1, reason="ok")
+    verdict, reasons, rules = fitness([], {}, [], ok, repeated)
+    assert verdict == Fitness.fit_with_limits and rules == ["repeated_units"]
+    assert "user_id" in reasons[0] and planted not in reasons[0]
+    # Positive control: the matcher finds the planted value where it is present.
+    assert planted in str(frame.to_dict()) and planted in f"{reasons[0]} {planted}"
+
+
+def test_a_survey_with_a_unique_respondent_id_stays_fit(settings):
+    frame = pd.DataFrame({"ResponseId": [f"r{i}" for i in range(20)], "x": ["1", "2"] * 10})
+    variables = profile(frame, Loaded(frame=frame, source=source_frame()), settings)
+    ok = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=1, reason="ok")
+    assert fitness([], {}, [], ok, repeated_of(repeated_units(variables), []))[0] == Fitness.fit
 
 
 def test_ordinal_values_follow_the_scale_not_the_frequency(settings):

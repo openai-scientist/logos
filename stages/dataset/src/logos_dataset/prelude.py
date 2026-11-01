@@ -20,7 +20,7 @@ from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
-from logos_tables.profiling import profile, repeat_gaps
+from logos_tables.profiling import profile, repeat_gaps, repeated_units
 from logos_tables.reading import Loaded
 from pydantic import ValidationError
 
@@ -286,6 +286,7 @@ def _primary(
     )
     put(ws, "data_card", card, Actor.code)
     put(ws, "dictionary", [_row(v) for v in read.variables], Actor.code)
+    put(ws, "repeated_units", repeated_units(read.variables), Actor.code)
     put(ws, "plan_requirements", [], Actor.code)
     put(ws, "data_checks", {"checks": [], "runs": {}}, Actor.code)
     recipe = {
