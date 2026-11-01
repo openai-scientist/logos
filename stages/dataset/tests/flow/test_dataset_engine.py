@@ -149,6 +149,8 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                         "measurement": "self_report",
                         "design": "cross_section",
                         "sampling": "self_selected",
+                        "larger_set": "all developers who answer the survey",
+                        "represents": "no",
                         "source": MODEL,
                     },
                 )
@@ -471,7 +473,11 @@ async def test_anomalies_plan_requirements_and_the_recipe_are_in_the_snapshot(tm
         "text:Education",
         "check:range:Pay",
         "check:not_greater:WorkExp+YearsCode",
+        "extreme:Bonus",
     } <= ids
+    (extreme,) = [a for a in snapshot.profile["anomalies"] if a["id"] == "extreme:Bonus"]
+    assert extreme["kind"] == "extreme_values"
+    assert "Bonus" in extreme["text"] and "Bonus" in extreme["columns"]
     recipe = snapshot.cleaning_recipe
     assert [(s["kind"], s["column"], s["cites"]) for s in recipe["steps"]] == [
         ("normalise_text", "Education", "text:Education"),

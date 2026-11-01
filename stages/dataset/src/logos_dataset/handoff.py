@@ -8,7 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.artifacts import AccessRecord, Chosen, DataCard, DatasetBrief, Question
+from logos_contract.artifacts import (
+    AccessRecord,
+    Chosen,
+    DataCard,
+    DatasetBrief,
+    Question,
+    SurveyDesign,
+)
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import StepError
 from logos_engine.harness import Workspace
@@ -19,6 +26,7 @@ from logos_dataset.card import render_markdown
 from logos_dataset.derived import verdict
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.workspace import (
+    DESIGN_FLAGS,
     EXPLANATORY,
     PRIMARY,
     anomalies_of,
@@ -28,6 +36,8 @@ from logos_dataset.workspace import (
     outcome_column,
     question_rows,
     sources_of,
+    survey_answers,
+    survey_design,
 )
 
 SNAPSHOT_ID = "dataset-snapshot"
@@ -77,9 +87,19 @@ def _card(ws: Workspace) -> DataCard:
     gaps += [f"{f['column']}: {f['flag']}" for f in (ws.get("leakage") or {}).get("flags", [])]
     if (attributes := ws.get("source_attributes")) and not attributes.get("confirmed"):
         gaps.append(
-            "source attributes: measurement, design and sampling are the agent's reading and the "
-            "researcher has not confirmed them"
+            "source attributes: measurement, design, sampling, the larger set and whether the "
+            "sample represents it are the agent's reading; the researcher has not confirmed them"
         )
+    answers = survey_answers(ws)
+    for v in card.variables:
+        roles = [DESIGN_FLAGS[f].replace("strata", "stratum") for f in v.flags if f in DESIGN_FLAGS]
+        if roles and v.name not in answers:
+            gaps.append(
+                f"survey design: {v.name} may be a {' or '.join(roles)} of the sample and the "
+                "researcher has not said; analyses assume a simple random sample"
+            )
+    if design := survey_design(ws):
+        card.design = SurveyDesign(**design)
     card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
     for record in (ws.get("questions") or {}).get("access", []):
         access = AccessRecord.model_validate(record)

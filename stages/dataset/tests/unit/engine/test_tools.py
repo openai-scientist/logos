@@ -11,7 +11,7 @@ from logos_dataset.guards import join_guard, outcome_guard
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.question import DEFINE_OUTCOME
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
-from logos_dataset.workspace import dictionary_of, put
+from logos_dataset.workspace import dictionary_of, put, survey_design
 from tests.support import call, mapped, meanings, prepared
 
 
@@ -119,6 +119,82 @@ def test_source_attributes_stay_unconfirmed_until_the_researcher_confirms(state)
     assert set(stored["source_marks"].values()) == {"researcher"}
     call(ctx, ws, "set_source_attributes", **{**args, "sampling": "probability"})
     assert ws.get("source_attributes")["confirmed"] is False
+
+
+def test_source_attributes_keep_the_larger_set_and_whether_the_sample_represents_it(state):
+    ctx, ws = state
+    args = {"measurement": "self_report", "design": "cross_section", "source": "model"}
+    call(ctx, ws, "set_source_attributes", sampling="probability", **args)
+    assert ws.get("source_attributes")["represents"] == "unknown"
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        sampling="probability",
+        larger_set="all adults in the country",
+        represents="yes",
+        **args,
+    )
+    stored = ws.get("source_attributes")
+    assert (stored["larger_set"], stored["represents"]) == ("all adults in the country", "yes")
+    call(ctx, ws, "confirm_source_attributes")
+    stored = ws.get("source_attributes")
+    assert stored["source_marks"]["larger_set"] == "researcher"
+    assert stored["source_marks"]["represents"] == "researcher"
+
+
+def test_a_self_selected_sample_is_refused_when_it_is_said_to_represent_the_larger_set(state):
+    ctx, ws = state
+    args = {
+        "measurement": "self_report",
+        "design": "cross_section",
+        "sampling": "self_selected",
+        "larger_set": "all developers",
+        "source": "model",
+    }
+    refused(call(ctx, ws, "set_source_attributes", represents="yes", **args), "cannot be said")
+    assert ws.get("source_attributes") is None
+    assert call(ctx, ws, "set_source_attributes", represents="unknown", **args)["ok"]
+
+
+def test_the_survey_design_is_the_researchers_recorded_reply(state):
+    ctx, ws = state
+    assert ws.get("survey_design") is None
+    assert call(ctx, ws, "set_survey_design", column="Pay", role="weight")["ok"]
+    assert call(ctx, ws, "set_survey_design", column="Education", role="cluster")["ok"]
+    assert ws.get("survey_design")["answers"] == {"Pay": "weight", "Education": "cluster"}
+    assert survey_design(ws) == {"weight": "Pay", "cluster": "Education"}
+    call(ctx, ws, "set_survey_design", column="Pay", role="none")
+    assert survey_design(ws) == {"cluster": "Education"}
+
+
+@pytest.mark.parametrize(
+    ("args", "fragment"),
+    [
+        ({"column": "Nope", "role": "weight"}, "not in the dictionary"),
+        ({"column": "RemoteWork", "role": "weight"}, "not a scale variable"),
+    ],
+)
+def test_set_survey_design_refusals_leave_no_design(state, args, fragment):
+    ctx, ws = state
+    refused(call(ctx, ws, "set_survey_design", **args), fragment)
+    assert ws.get("survey_design") is None
+
+
+def test_two_columns_cannot_hold_the_same_design_role(state):
+    ctx, ws = state
+    call(ctx, ws, "set_survey_design", column="Education", role="strata")
+    refused(call(ctx, ws, "set_survey_design", column="Employment", role="strata"), "already has")
+    assert survey_design(ws) == {"strata": "Education"}
+
+
+def test_the_survey_design_is_a_pinned_question_the_agent_cannot_answer_alone():
+    from logos_dataset.checkpoints import CHECKPOINTS
+    from logos_dataset.tools import ACTIONS
+
+    action = ACTIONS["dataset.set_survey_design"]
+    assert action.floor is Level.must_ask
+    assert "dataset.set_survey_design" in CHECKPOINTS
 
 
 # -- checks and recipe --------------------------------------------------------------------------

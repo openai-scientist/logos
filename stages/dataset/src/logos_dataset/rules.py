@@ -75,6 +75,18 @@ ENGINE = (
         "Every numeric column except a key has a unit with a source mark", "items:check_dictionary"
     ),
     Rule(
+        "The larger set is named unless the sampling is census.",
+        "items:check_fitness",
+    ),
+    Rule(
+        "A self-selected sample is never said to represent the larger set.",
+        "tools.dictionary:_attributes_refusal",
+    ),
+    Rule(
+        "ask the researcher with set_survey_design; only their reply fills the survey design",
+        "tools.design:_set_survey_design",
+    ),
+    Rule(
         "A column that only numbers the rows (1..N) is not a key across sources.",
         "tools.dictionary:_refusal",
     ),
@@ -251,6 +263,13 @@ METHOD_CARDS = (
         _SCHMIDT_SOURCE,
         (
             Requirement(
+                "Check duplicates: the same record appears more than once, above a share set "
+                "in the settings.",
+                "should",
+                "check",
+                "prelude:duplicate_anomalies",
+            ),
+            Requirement(
                 "Describe each column on the dimensions integrity, completeness, consistency "
                 "and accuracy.",
                 "should",
@@ -414,12 +433,20 @@ METHOD_CARDS = (
                 "writes it; no check requires any check across columns",
             ),
             Requirement(
-                "Check unexpected distributions and associations, including associations with "
-                "process variables such as examiner or time.",
+                "Check unexpected distributions of one numeric column: values far from its "
+                "median and a lopsided middle, by robust measures.",
+                "should",
+                "check",
+                "prelude:numeric_anomalies",
+            ),
+            Requirement(
+                "Check unexpected associations, including associations with process variables "
+                "such as examiner or time, and distributions against an expectation.",
                 "should",
                 "missing",
                 "no step compares a distribution with an expectation or looks for an effect of "
-                "a process variable",
+                "a process variable; statistical graphics are outside the scope of this stage, "
+                "which publishes no figure",
             ),
         ),
     ),
@@ -441,9 +468,8 @@ METHOD_CARDS = (
             Requirement(
                 "Name the larger set and say whether the sample represents it.",
                 "must",
-                "missing",
-                "the sampling kind is recorded and a self-selected sample becomes a limit, but "
-                "no step names the larger set or states whether the sample represents it",
+                "check",
+                "items:check_fitness",
             ),
         ),
     ),

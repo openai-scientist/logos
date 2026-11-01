@@ -2,10 +2,10 @@
 
 The primary file (2025, 600 rows) holds: a 1..N ``ResponseId``; ``RemoteWork`` that is empty by
 skip logic for everyone who is not employed; ``WorkExp`` above ``YearsCode`` in every seventh row;
-``Pay`` under 1000 in 12 rows and over 1,000,000 in 6; ``Education`` spelled with a curly
-apostrophe in some rows; and ``Comment``, free text with one distinct value per row. The
-validation file (2026, 400 rows) renames ``RemoteWork`` to ``WorkSetting`` and spells
-``Education`` with a straight apostrophe."""
+``Pay`` under 1000 in 12 rows and over 1,000,000 in 6; ``Bonus``, with a long right tail;
+``Education`` spelled with a curly apostrophe in some rows; and ``Comment``, free text with one
+distinct value per row. The validation file (2026, 400 rows) renames ``RemoteWork`` to
+``WorkSetting`` and spells ``Education`` with a straight apostrophe."""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ def primary_frame() -> pd.DataFrame:
                 "YearsCode": str(years),
                 "WorkExp": str(years + 3 if i % 7 == 0 else years - 1),
                 "Pay": pay,
+                "Bonus": str(int(2000 * 1.015 ** (i % 400))),
                 "Education": [
                     "Bachelor’s degree",
                     "Bachelor's degree",

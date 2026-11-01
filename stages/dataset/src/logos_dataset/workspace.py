@@ -29,6 +29,8 @@ ATTRIBUTE_CHOICES = {
     "design": ("cross_section", "panel", "repeated_cross_section"),
     "sampling": ("probability", "self_selected", "census", "unknown"),
 }
+#: The statements of the source attributes; each has a source mark.
+ATTRIBUTE_KEYS = ("measurement", "design", "sampling", "larger_set", "represents")
 LIMIT_FIELDS = (
     "min_cell",
     "max_levels",
@@ -85,6 +87,25 @@ def row_of(ws: Workspace, column: str) -> dict[str, Any] | None:
 
 def roles_of(ws: Workspace) -> dict[str, str]:
     return {r["column"]: r.get("role") or "other" for r in dictionary_of(ws)}
+
+
+DESIGN_ROLES = ("weight", "cluster", "strata")
+#: The profile flag that makes a column a candidate for each design role.
+DESIGN_FLAGS = {
+    "possible_weight": "weight",
+    "possible_cluster": "cluster",
+    "possible_strata": "strata",
+}
+
+
+def survey_answers(ws: Workspace) -> dict[str, str]:
+    """What the researcher said each column is: a design role, or ``none``. No answer, no entry."""
+    return dict((ws.get("survey_design") or {}).get("answers", {}))
+
+
+def survey_design(ws: Workspace) -> dict[str, str]:
+    """The survey design the researcher's answers describe: role -> column."""
+    return {role: c for c, role in survey_answers(ws).items() if role in DESIGN_ROLES}
 
 
 def anomalies_of(ws: Workspace) -> list[dict[str, Any]]:
