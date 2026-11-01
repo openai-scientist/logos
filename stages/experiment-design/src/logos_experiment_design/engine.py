@@ -134,7 +134,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   gives the meaning, as one point of a 0 to 10 scale. The kind researcher needs a recorded reply:
   code asks the researcher to confirm your value, and a reply that code applied by itself does not
   count. The kind convention takes no sesoi: code computes a generic small effect (0.2 times the
-  released spread of the outcome in outcome units, or the conventional small effect of the metric)
+  released spread of the outcome in outcome units, over the released spread of a numeric exposure
+  for a slope, or the conventional small effect of the metric)
   and refuses a number you pass, and a metric without a defensible convention; it says nothing
   about the field. The SESOI is above zero; the direction equals the
   hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The

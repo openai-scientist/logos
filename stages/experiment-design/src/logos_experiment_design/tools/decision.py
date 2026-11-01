@@ -35,7 +35,9 @@ SOURCE_KINDS = ("literature", "instrument", "researcher", "convention")
 #: The metrics in the units of the outcome: an instrument scale gives them a meaning, and a
 #: convention scales them by the spread of the outcome.
 OUTCOME_UNITS = ("mean_difference", "linear_coefficient")
-#: The standardized small effect times the spread of the outcome.
+#: The standardized small effect times the spread of the outcome; for the slope of a numeric
+#: exposure, divided by the spread of the exposure, so that the margin does not depend on the unit
+#: the exposure is recorded in.
 SMALL_STANDARDIZED = 0.2
 #: The conventional small effect of the metrics that carry no units: Cohen's small r, V and
 #: eta-squared, the small A of Vargha and Delaney (0.56) minus one half, and Cohen's small d turned
@@ -148,9 +150,26 @@ def instrument_problem(ws: Workspace, hid: str) -> str | None:
     return None
 
 
+def _numeric_exposure(ws: Workspace, hid: str) -> str | None:
+    """The exposure of ``hid`` when the model enters it as a number: a slope is per unit of it."""
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    if len(exposure) != 1:
+        return None
+    row = variables_of(ws).get(exposure[0]) or {}
+    return exposure[0] if row.get("type") == "numeric" and row.get("measure") == "scale" else None
+
+
+def _exposure_changed(ws: Workspace, hid: str, exposure: str) -> bool:
+    program = mapping(ws, "programs").get(hid) or {}
+    if program and list(program.get("exposure") or []) != [exposure]:
+        return True
+    return any(exposure in t["variables"] for t in (program.get("transforms") or []))
+
+
 def convention_value(ws: Workspace, hid: str) -> tuple[float | None, str]:
     """The SESOI of the kind convention, computed from the metric and, in outcome units, from the
-    released spread of the outcome; else None with the reason it cannot be computed."""
+    released spread of the outcome and, for a slope, of the exposure; else None with the reason
+    it cannot be computed."""
     metric = _metric(ws, hid)
     others = "literature, instrument or researcher"
     if metric in SMALL_BY_METRIC:
@@ -166,7 +185,18 @@ def convention_value(ws: Workspace, hid: str) -> tuple[float | None, str]:
     spread = releases.released_sd(ws, outcome)
     if spread is None:
         return None, f"{hid}: the data host has released no spread of {outcome} yet"
-    return float(f"{SMALL_STANDARDIZED * spread:.4g}"), ""
+    exposure = _numeric_exposure(ws, hid) if metric == "linear_coefficient" else None
+    if exposure is None:
+        return float(f"{SMALL_STANDARDIZED * spread:.4g}"), ""
+    if _exposure_changed(ws, hid, exposure):
+        return None, (
+            f"{hid}: the convention divides by the spread of the exposure as the dictionary lists "
+            f"it, and {exposure} is transformed; use the kind {others} instead"
+        )
+    per = releases.released_sd(ws, exposure)
+    if not per:
+        return None, f"{hid}: the data host has released no spread of {exposure} yet"
+    return float(f"{SMALL_STANDARDIZED * spread / per:.4g}"), ""
 
 
 def _kind_problems(ws: Workspace, hid: str, rule: dict[str, Any]) -> list[str]:

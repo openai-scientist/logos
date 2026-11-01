@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from logos_experiment_design import releases
 from logos_experiment_design.plan import _rule, assemble
 from logos_experiment_design.report.render import _decision_lines
+from logos_experiment_design.tools import decision
 from logos_experiment_design.tools.decision import CONVENTION_NOTE, SMALL_BY_METRIC, rule_problems
 from logos_experiment_design.workspace import mapping, put
 from tests.support import world
@@ -133,6 +134,46 @@ def test_convention_follows_the_released_spread(tmp_path):
         values.append(call(ctx, ws, "set_decision_rule", **asked)["sesoi"])
     assert values[1] == pytest.approx(2 * values[0], rel=1e-2)
     assert values[0] != values[1]
+
+
+def _slope_world(monkeypatch, spreads, *, measure="scale", transforms=()):
+    program = {"exposure": ["pay"], "outcome": ["sat"], "transforms": list(transforms)}
+    rows = {
+        "pay": {"type": "numeric", "measure": measure},
+        "sat": {"type": "numeric", "measure": "ordinal"},
+    }
+    monkeypatch.setattr(decision, "_metric", lambda _ws, _hid: "linear_coefficient")
+    monkeypatch.setattr(
+        decision, "hypothesis_of", lambda _ws, _hid: {"exposure": ["pay"], "outcome": ["sat"]}
+    )
+    monkeypatch.setattr(decision, "variables_of", lambda _ws: rows)
+    monkeypatch.setattr(
+        decision, "mapping", lambda _ws, key: {"H1": program} if key == "programs" else {}
+    )
+    monkeypatch.setattr(releases, "released_sd", lambda _ws, column: spreads.get(column))
+
+
+def test_the_convention_of_a_slope_does_not_depend_on_the_unit_of_the_exposure(monkeypatch):
+    _slope_world(monkeypatch, {"sat": 2.0, "pay": 50_000.0})
+    dollars = decision.convention_value(None, "H1")[0]
+    _slope_world(monkeypatch, {"sat": 2.0, "pay": 50.0})
+    thousands = decision.convention_value(None, "H1")[0]
+    assert dollars == pytest.approx(0.2 * 2.0 / 50_000.0)
+    assert thousands == pytest.approx(dollars * 1000.0)
+
+
+def test_the_convention_of_a_coded_exposure_stays_in_outcome_units(monkeypatch):
+    _slope_world(monkeypatch, {"sat": 2.0, "pay": 50.0}, measure="ordinal")
+    assert decision.convention_value(None, "H1")[0] == pytest.approx(0.4)
+
+
+def test_the_convention_of_a_slope_refuses_a_transformed_or_unreleased_exposure(monkeypatch):
+    _slope_world(monkeypatch, {"sat": 2.0, "pay": 50.0}, transforms=[{"variables": ["pay"]}])
+    value, why = decision.convention_value(None, "H1")
+    assert value is None and "pay is transformed" in why
+    _slope_world(monkeypatch, {"sat": 2.0})
+    value, why = decision.convention_value(None, "H1")
+    assert value is None and "no spread of pay" in why
 
 
 def test_convention_refuses_a_number_the_model_passes(tmp_path):
