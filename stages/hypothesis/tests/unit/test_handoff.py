@@ -19,6 +19,7 @@ from logos_hypothesis.evidence.models import (
     Concept,
     Design,
     Effect,
+    EvidenceMap,
     ExclusionReason,
     Peco,
     Prisma,
@@ -266,6 +267,50 @@ def test_the_literature_base_carries_the_review_and_its_prisma_adds_up():
     assert check_prisma(Prisma.model_validate(base.prisma_flow), len(RECORDS)) == []
     assert [c["card_id"] for c in base.evidence_cards] == ["card-p-1", "card-p-2"]
     assert len(base.screening) == 3 and len(base.evidence_map["cells"]) == 2
+
+
+def test_the_published_map_states_that_the_review_is_restricted_and_which_sources_it_used():
+    ws = workspace()
+    ws.put(
+        "search_log",
+        [
+            SearchEntry(
+                round=1, query="q", source="openalex", date="2026-01-01", hits=4, limit=20
+            ).model_dump(mode="json"),
+            SearchEntry(
+                round=1,
+                query="q",
+                source="arxiv",
+                date="2026-01-01",
+                hits=0,
+                limit=20,
+                error="'q': timeout",
+            ).model_dump(mode="json"),
+        ],
+        Actor.code,
+    )
+    base = build_literature_base(ws)
+    EvidenceMap.model_validate(base.evidence_map)
+    text = " ".join(base.evidence_map["restrictions"])
+    assert "Rapid review" in text and "Abstracts only: 2 of 2" in text
+    assert "openalex returned 4 records for 1 queries" in text
+    assert "arxiv returned 0 records for 1 queries, 1 of them failed" in text
+    assert base.prisma_flow["identified_by_source"] == {"openalex": 4, "arxiv": 0}
+    assert base.pooled_priors == []
+
+
+def test_the_restrictions_name_a_protocol_source_that_was_never_searched():
+    ws = workspace()  # the protocol names openalex only; the log holds openalex
+    protocol = PROTOCOL.model_copy(update={"sources": ["openalex", "semantic_scholar"]})
+    ws.put("protocol", protocol.model_dump(mode="json"), Actor.code)
+    text = " ".join(build_literature_base(ws).evidence_map["restrictions"])
+    assert "not searched: semantic_scholar" in text
+
+
+def test_a_review_without_a_map_still_states_its_restrictions():
+    ws = Workspace(_Ctx())  # type: ignore[arg-type]
+    base = build_literature_base(ws)
+    assert base.evidence_map["cells"] == [] and len(base.evidence_map["restrictions"]) == 3
 
 
 def test_the_literature_base_keeps_every_protocol_version_and_the_screening_agreement():

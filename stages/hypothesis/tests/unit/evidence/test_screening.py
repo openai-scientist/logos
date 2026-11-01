@@ -494,3 +494,81 @@ async def test_a_sampled_record_gets_a_second_screener_even_when_the_first_is_su
     assert [len(s["decisions"]) for s in stored] == [2, 2]
     assert not any(s["near_threshold"] for s in stored)
     assert check_screening(ws).ok
+
+
+# -- low agreement --------------------------------------------------------------------------------
+
+
+def _low_agreement_ctx(**settings: Any) -> Ctx:
+    # r1 and r2 are sampled for the second screener and disagree, so kappa is negative. r3 and r4
+    # are sure to the first screener and were not sampled.
+    first = answer(
+        ("r1", True, 0.9, None),
+        ("r2", False, 0.1, "wrong_design"),
+        ("r3", True, 0.95, None),
+        ("r4", False, 0.05, "wrong_design"),
+    )
+    return Ctx(
+        [first],
+        [
+            answer(("r1", False, 0.1, "wrong_design"), ("r2", True, 0.9, None)),
+            answer(("r3", True, 0.9, None), ("r4", False, 0.1, "wrong_design")),
+            answer(("r1", True, 0.9, None)),
+            answer(("r2", False, 0.1, "wrong_design")),
+        ],
+        screening_band=0.0,
+        **settings,
+    )
+
+
+def _sample_only(monkeypatch: pytest.MonkeyPatch, ids: set[str]) -> None:
+    monkeypatch.setattr(
+        "logos_hypothesis.evidence.screening.sampled", lambda record_id, share: record_id in ids
+    )
+
+
+async def test_kappa_below_the_target_has_the_second_screener_decide_every_record(monkeypatch):
+    _sample_only(monkeypatch, {"r1", "r2"})
+    ctx = _low_agreement_ctx(screening_kappa_target=0.8)
+    ws = workspace(ctx, [record(f"r{i}") for i in range(1, 5)])
+    got = await run(ctx, ws)
+    stored = {s["record_id"]: s for s in ws.get("screening")}
+    assert got["dual_screened_all"] is True and got["kappa_target"] == 0.8
+    assert [d["screener"] for d in stored["r3"]["decisions"]] == ["first", "second"]
+    assert [d["screener"] for d in stored["r4"]["decisions"]] == ["first", "second"]
+
+
+async def test_kappa_at_the_target_leaves_the_other_records_to_one_screener(monkeypatch):
+    _sample_only(monkeypatch, {"r1", "r2"})
+    ctx = _low_agreement_ctx(screening_kappa_target=-1.0)
+    ws = workspace(ctx, [record(f"r{i}") for i in range(1, 5)])
+    got = await run(ctx, ws)
+    stored = {s["record_id"]: s for s in ws.get("screening")}
+    assert got["dual_screened_all"] is False
+    assert len(stored["r3"]["decisions"]) == 1 and len(stored["r4"]["decisions"]) == 1
+
+
+async def test_kappa_still_below_the_target_after_dual_screening_is_a_red_check_for_a_gap(
+    monkeypatch,
+):
+    _sample_only(monkeypatch, {"r1", "r2"})
+    ctx = _low_agreement_ctx(screening_kappa_target=0.8)
+    ws = workspace(ctx, [record(f"r{i}") for i in range(1, 5)])
+    await run(ctx, ws)
+    assert ws.get("kappa") < 0.8
+    got = check_screening(ws)
+    assert got.ok is False
+    assert "below the target 0.80" in got.reason and "cannot_repair" in got.reason
+    assert "decided every record" not in got.reason
+
+
+async def test_kappa_at_or_above_the_target_keeps_the_check_green():
+    ctx = Ctx(
+        [answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design"))],
+        [answer(("r1", True, 0.9, None), ("r2", False, 0.1, "wrong_design"))],
+        screening_sample=1.0,
+    )
+    ws = workspace(ctx, [record("r1"), record("r2")])
+    got = await run(ctx, ws)
+    assert got["dual_screened_all"] is False
+    assert check_screening(ws).ok

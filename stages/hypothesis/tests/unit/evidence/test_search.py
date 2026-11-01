@@ -72,13 +72,20 @@ def test_two_rounds_dedup_across_rounds_and_count_prisma() -> None:
     ws, literature, call = _setup([round_one, round_two])
 
     first = call(queries=["q one"])
-    assert first == {"round": 1, "hits": 3, "new_records": 2, "provider_errors": []}
+    assert first == {
+        "round": 1,
+        "hits": 3,
+        "new_records": 2,
+        "hits_by_source": {"openalex": 2, "arxiv": 1},
+        "provider_errors": [],
+    }
     second = call(queries=["q two"])
     assert second["round"] == 2
     assert second["new_records"] == 1
 
     assert literature.calls[0] == {"queries": ["q one"], "limit": 7, "year_min": 2010}
     log = ws.get("search_log")
+    assert {e["limit"] for e in log} == {7}
     assert [(e["round"], e["query"], e["source"], e["hits"]) for e in log] == [
         (1, "q one", "openalex", 2),
         (1, "q one", "arxiv", 1),
@@ -92,6 +99,7 @@ def test_two_rounds_dedup_across_rounds_and_count_prisma() -> None:
     ]
     prisma = Prisma(**ws.get("prisma"))
     assert (prisma.identified, prisma.duplicates_removed, prisma.screened) == (6, 3, 0)
+    assert prisma.identified_by_source == {"openalex": 5, "arxiv": 1}
     assert check_search_log(ws).ok
 
 
@@ -130,7 +138,7 @@ def _screen(record_id: str, include: bool, reason: ExclusionReason | None = None
 
 
 def test_build_prisma_counts_from_the_stored_objects() -> None:
-    log = [{"hits": 4}, {"hits": 3}]
+    log = [{"source": "openalex", "hits": 4}, {"source": "arxiv", "hits": 3}]
     records = [{"record_id": f"r{i}"} for i in range(5)]
     screening = [
         _screen("r0", True),
@@ -140,6 +148,7 @@ def test_build_prisma_counts_from_the_stored_objects() -> None:
     ]
     prisma = build_prisma(log, records, screening)
     assert prisma.identified == 7
+    assert prisma.identified_by_source == {"openalex": 4, "arxiv": 3}
     assert prisma.duplicates_removed == 2
     assert (prisma.screened, prisma.excluded, prisma.included) == (4, 3, 1)
     assert prisma.excluded_by_reason == {
@@ -150,7 +159,7 @@ def test_build_prisma_counts_from_the_stored_objects() -> None:
 
 
 def test_duplicates_removed_never_goes_below_zero() -> None:
-    assert build_prisma([{"hits": 1}], [{}, {}], []).duplicates_removed == 0
+    assert build_prisma([{"source": "openalex", "hits": 1}], [{}, {}], []).duplicates_removed == 0
 
 
 def _good() -> Prisma:
@@ -269,3 +278,63 @@ def test_a_round_past_the_limit_is_refused_without_a_search() -> None:
     refused = call(queries=["q one"])
     assert f"limit of {limit} rounds" in refused["error"]
     assert len(literature.calls) == limit
+
+
+# -- provider errors ------------------------------------------------------------------------------
+
+
+def _failed_arxiv() -> SearchReport:
+    from logos_hypothesis.literature.models import SourceStats
+
+    return SearchReport(
+        papers=[_paper("Alpha study")],
+        per_query={"q one": {"openalex": 1, "arxiv": 0}},
+        per_source={
+            "openalex": SourceStats(),
+            "arxiv": SourceStats(errors=["'q one': timeout"]),
+        },
+    )
+
+
+def test_a_source_error_is_stored_on_the_entry_of_its_query_and_source() -> None:
+    ws, _, call = _setup([_failed_arxiv()])
+    call(queries=["q one"])
+    errors = {(e["source"], e["query"]): e["error"] for e in ws.get("search_log")}
+    assert errors == {("openalex", "q one"): "", ("arxiv", "q one"): "'q one': timeout"}
+
+
+def test_an_error_that_names_no_query_is_kept_on_its_own_entry() -> None:
+    from logos_hypothesis.literature.models import SourceStats
+
+    report = SearchReport(
+        per_query={"q one": {"openalex": 0}},
+        per_source={"arxiv": SourceStats(errors=["timeout"])},
+    )
+    ws, _, call = _setup([report])
+    call(queries=["q one"])
+    (failed,) = [e for e in ws.get("search_log") if e["error"]]
+    assert (failed["source"], failed["query"], failed["error"], failed["hits"]) == (
+        "arxiv",
+        "",
+        "timeout",
+        0,
+    )
+
+
+def test_a_source_that_failed_makes_the_search_log_red_and_a_clean_rerun_clears_it() -> None:
+    clean = SearchReport(
+        papers=[_paper("Alpha study")], per_query={"q one": {"openalex": 1, "arxiv": 2}}
+    )
+    ws, _, call = _setup([_failed_arxiv(), clean])
+    call(queries=["q one"])
+    got = check_search_log(ws)
+    assert got.ok is False and "arxiv failed for 1 query" in got.reason
+    call(queries=["q one"])
+    assert check_search_log(ws).ok
+
+
+def test_a_true_zero_without_an_error_keeps_the_search_log_green() -> None:
+    report = SearchReport(per_query={"q one": {"openalex": 0, "arxiv": 0}})
+    ws, _, call = _setup([report])
+    call(queries=["q one"])
+    assert check_search_log(ws).ok

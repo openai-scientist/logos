@@ -26,6 +26,8 @@ ENGINE = (
         "run_search takes only search strings of the protocol.",
         "evidence.search:_run_search",
     ),
+    Rule("A source that failed has no finding", "evidence.search:check_search_log"),
+    Rule("If kappa stays below the target", "evidence.screening:check_screening"),
     Rule("After max_search_rounds rounds no round runs", "evidence.search:_run_search"),
     Rule("The PRISMA counts come from code.", "evidence.search:build_prisma"),
     Rule(

@@ -147,7 +147,7 @@ class _Literature:
         return SearchReport(papers=self.papers)
 
 
-def workspace(snapshot: dict | None = SNAPSHOT, priors: list[dict] | None = None) -> Workspace:
+def workspace(snapshot: dict | None = SNAPSHOT) -> Workspace:
     ws = Workspace(_Ctx())  # type: ignore[arg-type]
     ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.code)
     if snapshot is not None:
@@ -155,7 +155,6 @@ def workspace(snapshot: dict | None = SNAPSHOT, priors: list[dict] | None = None
     ws.put("cards", [c.model_dump(mode="json") for c in CARDS], Actor.code)
     evidence_map = build_map(PROTOCOL, CARDS, APPRAISALS, snapshot)
     ws.put("evidence_map", evidence_map.model_dump(mode="json"), Actor.code)
-    ws.put("pooled_priors", priors or [], Actor.code)
     return ws
 
 
@@ -227,29 +226,6 @@ def test_code_sets_the_id_the_claim_key_and_the_contribution_from_the_cell():
     ]
     assert h["prior_effect_range"] is None
     assert second(ws)["id"] == "H2"
-
-
-def test_the_prior_effect_range_is_the_pooled_prior_of_the_cell():
-    prior = {
-        "exposure": "remote",
-        "outcome": "satisfaction",
-        "measure": "correlation",
-        "k": 3,
-        "estimate": 0.2,
-        "ci_low": 0.1,
-        "ci_high": 0.3,
-        "card_ids": ["c1"],
-        "label": "exploratory",
-    }
-    ws = workspace(priors=[prior])
-    propose(ws)
-    assert ws.get("hypotheses")[0]["prior_effect_range"] == {
-        "measure": "correlation",
-        "estimate": 0.2,
-        "ci_low": 0.1,
-        "ci_high": 0.3,
-        "k": 3,
-    }
 
 
 def test_a_hypothesis_of_the_user_is_user_defined():

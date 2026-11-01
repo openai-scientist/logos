@@ -33,7 +33,6 @@ SELECT_SET = "hypothesis.select_set"
 MIN_SET = 2
 _SHOWN_PROBLEMS = 6
 _PRIOR_ART_PAPERS = 8
-_PRIOR_ART_FIELDS = ("measure", "estimate", "ci_low", "ci_high", "k")
 
 PRIOR_ART_SYSTEM = f"""\
 You check one hypothesis for prior art. The task gives the hypothesis, its exposure and outcome,
@@ -184,18 +183,6 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
     return CheckResult(False, shown)
 
 
-def _prior(ws: Workspace, exposure: str, outcome: str) -> dict[str, Any] | None:
-    found = next(
-        (
-            p
-            for p in ws.get("pooled_priors") or []
-            if p["exposure"] == exposure and p["outcome"] == outcome
-        ),
-        None,
-    )
-    return {k: found[k] for k in _PRIOR_ART_FIELDS} if found else None
-
-
 def record_hypothesis(
     ws: Workspace, args: ProposeArgs, actor: Actor = Actor.agent
 ) -> dict[str, Any]:
@@ -226,7 +213,7 @@ def record_hypothesis(
             ContributionType.user_defined if user else contribution_type(cell)
         ).value,
         "claim_key": claim_key([args.exposure], [args.outcome], args.prediction),
-        "prior_effect_range": _prior(ws, args.exposure, args.outcome),
+        "prior_effect_range": None,
         "evidence_trail": [
             {
                 "cell": {"exposure": args.exposure, "outcome": args.outcome},

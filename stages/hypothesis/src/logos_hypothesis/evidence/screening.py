@@ -4,7 +4,9 @@ The first screener decides every record that has an abstract. A record whose sco
 threshold, and a fixed share of the others picked by record id, gets a second, independent
 decision from a different model; when the two disagree a third screener settles it. Code computes
 Cohen's kappa over the pairs of first and second decisions, so the agreement is measured even
-when the first screener is sure of every record."""
+when the first screener is sure of every record. When kappa is below the target of the settings,
+the second screener decides every other record of the call too; kappa still below the target
+afterwards is a gap of the review."""
 
 from __future__ import annotations
 
@@ -224,14 +226,18 @@ def sampled(record_id: str, share: float) -> bool:
     return int.from_bytes(digest[:8], "big") / 2**64 < share
 
 
-def _kappa_of(screenings: list[Screening]) -> float | None:
+def _pairs(decision_lists: list[list[ScreeningDecision]]) -> list[tuple[bool, bool]]:
     pairs = []
-    for s in screenings:
-        first = next((d for d in s.decisions if d.screener == "first"), None)
-        second = next((d for d in s.decisions if d.screener == "second"), None)
+    for decisions in decision_lists:
+        first = next((d for d in decisions if d.screener == "first"), None)
+        second = next((d for d in decisions if d.screener == "second"), None)
         if first and second:
             pairs.append((first.include, second.include))
-    return cohen_kappa(pairs)
+    return pairs
+
+
+def _kappa_of(screenings: list[Screening]) -> float | None:
+    return cohen_kappa(_pairs([s.decisions for s in screenings]))
 
 
 async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
@@ -297,15 +303,36 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
     by_id = {r.record_id: r for r in judged}
     share = ctx.settings.screening_sample
     checked = near | {r.record_id for r in judged if sampled(r.record_id, share)}
-    second_records = [r for r in judged if r.record_id in checked]
-    for n, batch in enumerate(_batches(second_records, size), start=1):
-        got = await _decide(
-            ctx, f"screen-second-{n}", "review", SECOND_SYSTEM, protocol, batch, "second"
-        )
-        if isinstance(got, str):
-            return {"error": got}
-        for d in got:
-            decisions[d.record_id].append(d)
+    target = ctx.settings.screening_kappa_target
+    ws.put("screening_kappa_target", target, Actor.code)
+
+    async def second_screen(records: list[Record]) -> str | None:
+        for n, batch in enumerate(_batches(records, size), start=1):
+            got = await _decide(
+                ctx, f"screen-second-{n}", "review", SECOND_SYSTEM, protocol, batch, "second"
+            )
+            if isinstance(got, str):
+                return got
+            for d in got:
+                decisions[d.record_id].append(d)
+        return None
+
+    failure = await second_screen([r for r in judged if r.record_id in checked])
+    if failure:
+        return {"error": failure}
+    # Low agreement: the guidance asks for dual screening until the agreement is good, so the
+    # second screener decides every other record of this call too.
+    redone = {r.record_id for r in todo}
+    kept = [s.decisions for s in screened if s.record_id not in redone]
+    agreement = cohen_kappa(_pairs([*kept, *decisions.values()]))
+    escalated = False
+    if agreement is not None and agreement < target:
+        rest = [r for r in judged if r.record_id not in checked]
+        failure = await second_screen(rest)
+        if failure:
+            return {"error": failure}
+        checked |= {r.record_id for r in rest}
+        escalated = bool(rest)
 
     for record_id in sorted(checked, key=list(by_id).index):
         first, second = decisions[record_id][:2]
@@ -357,6 +384,8 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
         "near_threshold": len(near),
         "third_screener": sum(1 for s in added if len(s.decisions) == 3),
         "kappa": kappa,
+        "kappa_target": target,
+        "dual_screened_all": escalated,
     }
 
 
@@ -404,4 +433,12 @@ def check_screening(ws: Workspace) -> CheckResult:
         return CheckResult(False, "the agreement between the screeners (kappa) is not computed")
     if ws.get("kappa") is None and _kappa_of(screenings) is not None:
         return CheckResult(False, "kappa is empty although at least two records have two decisions")
+    target = ws.get("screening_kappa_target")
+    kappa = ws.get("kappa")
+    if kappa is not None and target is not None and kappa < target:
+        return CheckResult(
+            False,
+            f"the screeners agree at kappa {kappa:.2f}, below the target {target:.2f}; call "
+            "cannot_repair to keep the low agreement as a gap of the review",
+        )
     return CheckResult(True)
