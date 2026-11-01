@@ -40,6 +40,8 @@ from statsmodels.stats.proportion import confint_proportions_2indep
 
 MATCH, MISMATCH, UNPROVEN = "match", "mismatch", "unproven"
 
+#: A nominal or ordinal column of whole numbers with a range under this is read as a category.
+CODED_RANGE = 50
 #: Strings a survey file uses for "no answer". The snapshot does not state them.
 MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
 
@@ -234,11 +236,22 @@ def shown_levels(counts: pd.Series, given: list[str], min_cell: int, max_levels:
     return shown
 
 
+def _coded(rows: pd.Series) -> bool:
+    """Whether a numeric column holds whole-number codes of a short range, which the data card
+    reads as a category when the dictionary calls its measure nominal or ordinal."""
+    numbers = pd.to_numeric(_cells(rows), errors="coerce").dropna()
+    if numbers.empty or (numbers != numbers.round()).any():
+        return False
+    return bool(numbers.max() - numbers.min() < CODED_RANGE)
+
+
 class Release:
     """What the plan's logged release of a hypothesis says about each of its columns: numeric or
     categorical, and for a categorical column the levels shown, the rest being one merged group."""
 
-    def __init__(self, frame: pd.DataFrame, args: dict[str, Any]) -> None:
+    def __init__(
+        self, frame: pd.DataFrame, args: dict[str, Any], measures: dict[str, str] | None = None
+    ) -> None:
         self.kind: dict[str, str] = {}
         self.shown: dict[str, list[str]] = {}
         self.merged: dict[str, bool] = {}
@@ -261,13 +274,22 @@ class Release:
                     f"the release lists missing codes for {name}; the plan does not say whether "
                     "the analysis applies them"
                 )
-            self.kind[name] = column["kind"]
-            if column["kind"] != "categorical":
+            coded = (
+                column["kind"] == "numeric"
+                and (measures or {}).get(name) in ("nominal", "ordinal")
+                and _coded(rows[name])
+            )
+            self.kind[name] = "categorical" if coded else column["kind"]
+            if self.kind[name] != "categorical":
                 continue
             text = _cells(rows[name]).dropna().map(_alias)
             counts = text.value_counts()
             given = [_alias(str(v).strip()) for v in column.get("levels") or []]
-            shown = shown_levels(counts, given, int(args["min_cell"]), int(args["max_levels"]))
+            shown = (
+                list(counts.index)
+                if coded
+                else shown_levels(counts, given, int(args["min_cell"]), int(args["max_levels"]))
+            )
             self.shown[name] = shown
             self.merged[name] = bool((~counts.index.isin(shown)).any())
 
@@ -728,6 +750,7 @@ def recompute_program(
     table: pd.DataFrame,
     labels: np.ndarray,
     releases: dict[str, Release | Unproven],
+    measures: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The report entry of one program."""
     entry: dict[str, Any] = {
@@ -754,7 +777,7 @@ def recompute_program(
             raise Unproven(f"the family {family} is not covered by this script")
         hid = entry["hypothesis_id"]
         if hid not in releases:
-            releases[hid] = _build_release(plan, hid, table)
+            releases[hid] = _build_release(plan, hid, table, measures)
         release = releases[hid]
         if isinstance(release, Unproven):
             raise release
@@ -782,10 +805,10 @@ def recompute_program(
 
 
 def _build_release(
-    plan: dict[str, Any], hypothesis_id: str, table: pd.DataFrame
+    plan: dict[str, Any], hypothesis_id: str, table: pd.DataFrame, measures: dict[str, str]
 ) -> Release | Unproven:
     try:
-        return Release(table, _release_args(plan, hypothesis_id))
+        return Release(table, _release_args(plan, hypothesis_id), measures)
     except Unproven as reason:
         return reason
 
@@ -803,6 +826,10 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
         "by fewer than min_cell rows of the rows the release read join one group. A release that "
         "logs a rows argument read only the named parts of the split (never the confirmation "
         "part); one without it read every row of the table.",
+        "The plan does not state how a whole-number column of a short range with a nominal or "
+        "ordinal measure enters a model. The release calls it numeric; the analysis reads it as "
+        "a category, one dummy column for each level but the first. This script applies the same "
+        f"rule, a range under {CODED_RANGE}, to the values of the rows the release read.",
     ]
     families = {e.get("family") for e in entries}
     if "linear_regression" in families:
@@ -852,8 +879,11 @@ def run(csv: Path, snapshot: dict, plan: dict, lock: dict, bundle: dict) -> dict
     records = {r.get("experiment_id"): r for r in bundle.get("confirmatory_results") or []}
     programs = [h["program"] for h in plan.get("hypotheses") or []]
     releases: dict[str, Release | Unproven] = {}
+    measures = {d["column"]: d.get("measure") for d in snapshot.get("dictionary") or []}
     entries = [
-        recompute_program(p, records.get(p["experiment_id"]), plan, table, labels, releases)
+        recompute_program(
+            p, records.get(p["experiment_id"]), plan, table, labels, releases, measures
+        )
         for p in programs
     ]
     planned = {p["experiment_id"] for p in programs}

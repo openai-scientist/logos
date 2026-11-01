@@ -584,6 +584,21 @@ def test_a_release_with_rows_reads_only_the_named_parts():
     assert (labels == recompute.RESERVE).sum() > 0
 
 
+def test_a_coded_ordinal_column_is_a_category_and_a_scale_one_stays_a_number():
+    frame = pd.DataFrame({"year": ["1", "2", "3", "4"] * 10, "grade": ["1.5", "2", "3", "4"] * 10})
+    args = {
+        "columns": [{"name": "year", "kind": "numeric"}, {"name": "grade", "kind": "numeric"}],
+        "min_cell": 5,
+        "max_levels": 30,
+    }
+    measures = {"year": "ordinal", "grade": "ordinal"}
+    release = recompute.Release(frame, args, measures)
+    assert release.kind == {"year": "categorical", "grade": "numeric"}
+    assert sorted(release.column(frame, "year").unique()) == ["1", "2", "3", "4"]
+    as_scale = recompute.Release(frame, args, {"year": "scale"})
+    assert as_scale.kind["year"] == "numeric"
+
+
 def test_a_changed_split_digest_fails_the_check(tmp_path, world):
     changed = copy.deepcopy(world)
     changed["lock"]["split_digest"] = "0" * 64

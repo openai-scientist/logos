@@ -41,7 +41,8 @@ The report lists the facts the objects do not state and the script had to assume
 tokens of the file, how the split is drawn and digested, the rule that merges rare levels of a
 categorical column (applied to the rows the release read: a release that logs a `rows` argument
 read only the named parts of the split, never the confirmation part, and the script applies the
-same rows with its own split code), and the standard error variants. Each one is a traceability gap in the
+same rows with its own split code), the rule that reads a nominal or ordinal column of whole
+numbers with a short range as a category, and the standard error variants. Each one is a traceability gap in the
 objects, not a failure of the script.
 
 ## On a saved end-to-end run
