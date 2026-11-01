@@ -273,6 +273,8 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
         rule["sesoi_card_id"] = args.sesoi_card_id
     if found := rule_problems(ws, hid, rule):
         return refuse(first(found))
+    if revisions := _revisions(ws, hid, sesoi):
+        rule["sesoi_revisions"] = revisions
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule})
     result: dict[str, Any] = {"ok": True, "hypothesis_id": hid}
     if kind == "convention":
@@ -282,6 +284,20 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
     if program is not None:
         result["sesoi_scale"] = metric_words(program["family"])
     return result
+
+
+def _revisions(ws: Workspace, hid: str, sesoi: float) -> list[dict[str, Any]]:
+    """Every change of the SESOI of ``hid``, with the power of the last diagnosis when one had
+    run, so that a bar moved after its power was seen stays visible in the plan."""
+    previous = mapping(ws, "decision_rules").get(hid)
+    if previous is None:
+        return []
+    revisions = list(previous.get("sesoi_revisions") or [])
+    if previous["sesoi"] != sesoi:
+        diagnosis = mapping(ws, "diagnosis").get(hid)
+        power = diagnosis["power"]["value"] if diagnosis else None
+        revisions.append({"from": previous["sesoi"], "to": sesoi, "power_seen": power})
+    return revisions
 
 
 def _release_spread(ctx: RunContext, ws: Workspace, hid: str) -> str | None:

@@ -71,6 +71,8 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     }
     if rule.get("sesoi_card_id") is not None:
         shown["sesoi_card_id"] = rule["sesoi_card_id"]
+    if rule.get("sesoi_revisions"):
+        shown["sesoi_revisions"] = rule["sesoi_revisions"]
     return shown
 
 

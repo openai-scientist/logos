@@ -205,6 +205,15 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
         + (f" (card {rule['sesoi_card_id']})" if rule.get("sesoi_card_id") else ""),
         f"- Direction: {fmt(rule.get('direction'))}",
         f"- Metric: {fmt(rule.get('metric'))}",
+        *(
+            f"- SESOI changed from {fmt(r['from'])} to {fmt(r['to'])}"
+            + (
+                f" after a design diagnosis showed power {fmt(r['power_seen'])}"
+                if r.get("power_seen") is not None
+                else " before any design diagnosis"
+            )
+            for r in rule.get("sesoi_revisions") or []
+        ),
     ]
 
 

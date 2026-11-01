@@ -6,9 +6,10 @@ from logos_engine.harness import Actor
 from pydantic import ValidationError
 
 from logos_experiment_design import releases
-from logos_experiment_design.plan import assemble
+from logos_experiment_design.plan import _rule, assemble
+from logos_experiment_design.report.render import _decision_lines
 from logos_experiment_design.tools.decision import CONVENTION_NOTE, SMALL_BY_METRIC, rule_problems
-from logos_experiment_design.workspace import put
+from logos_experiment_design.workspace import mapping, put
 from tests.support import world
 from tests.support.world import call
 
@@ -194,3 +195,30 @@ def test_the_plan_states_the_kind_and_the_card(tmp_path):
         and shown["H1"]["sesoi_card_id"] == "card-7"
     )
     assert shown["H2"]["sesoi_source_kind"] == "researcher" and "sesoi_card_id" not in shown["H2"]
+
+
+def test_a_sesoi_changed_after_a_diagnosis_stays_visible_in_the_plan(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="design_diagnosis")
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H1"])
+    before = world.RULES[0]
+    assert "error" not in call(ctx, ws, "set_decision_rule", **before)
+    assert "sesoi_revisions" not in mapping(ws, "decision_rules")["H1"]  # the same bar: no change
+    power = mapping(ws, "diagnosis")["H1"]["power"]["value"]
+    moved = {**before, "sesoi": before["sesoi"] * 1.5}
+    assert "error" not in call(ctx, ws, "set_decision_rule", **moved)
+    stated = {"from": before["sesoi"], "to": moved["sesoi"], "power_seen": power}
+    assert mapping(ws, "decision_rules")["H1"]["sesoi_revisions"] == [stated]
+    assert _rule(ws, "H1")["sesoi_revisions"] == [stated]
+    line = _decision_lines({"decision_rule": _rule(ws, "H1")})[-1]
+    assert "SESOI changed from" in line and "after a design diagnosis showed power" in line
+
+
+def test_a_sesoi_changed_before_any_diagnosis_says_so(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="design_diagnosis")
+    first = world.RULES[0]
+    moved = {**first, "sesoi": first["sesoi"] * 1.5}
+    assert "error" not in call(ctx, ws, "set_decision_rule", **moved)
+    line = _decision_lines({"decision_rule": _rule(ws, "H1")})[-1]
+    assert "before any design diagnosis" in line
