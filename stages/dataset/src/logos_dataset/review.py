@@ -11,7 +11,8 @@ from logos_dataset.handoff import build_snapshot
 
 OBJECT = "snapshot"
 #: The most characters of the snapshot the reviewer is shown; the parts it judges come first.
-MAX_CHARS = 60_000
+#: A survey of 172 columns needs about 85,000 for its dictionary.
+MAX_CHARS = 100_000
 DUTY = (
     "Check that every meaning, unit and role in the dictionary is supported by its source mark "
     "(a codebook, a file attribute or the researcher), not guessed; that the split is free of "
@@ -19,18 +20,19 @@ DUTY = (
     "fitness verdict states its limits (fitness_reasons) so that a later stage does not read "
     "'fit' as 'fit for any question'."
 )
-# the parts the reviewer judges come first, so a cut at MAX_CHARS drops the profile, not them
+# the parts the reviewer judges come first, so a cut at MAX_CHARS drops the profile, not them;
+# the short parts come before the dictionary, which grows with the width of the table
 _ORDER = (
-    "dictionary",
     "split",
     "fitness",
     "fitness_reasons",
     "fitness_rules",
+    "source_roles",
+    "sources",
+    "dictionary",
     "data_checks",
     "cleaning_recipe",
     "question_map",
-    "source_roles",
-    "sources",
     "table_model",
     "profile",
 )
