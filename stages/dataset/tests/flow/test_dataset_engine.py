@@ -378,9 +378,9 @@ async def test_the_data_auditor_reviews_the_snapshot_and_a_quoted_finding_is_con
     assert finding["anchor"] == "snapshot.dictionary" and finding["verification"] == "confirmed"
     assert review["known_risks"] == []
     [shown] = model.reviewed
-    assert shown.startswith("OBJECT snapshot\n[dictionary.0.")
+    assert shown.startswith("OBJECT snapshot\n[split.")
     assert "What RemoteWork holds" in shown
-    assert shown.index("[dictionary.") < shown.index("[split.") < shown.index("[profile.")
+    assert shown.index("[split.") < shown.index("[dictionary.") < shown.index("[profile.")
 
 
 def finding(severity: str, anchor: str, evidence: str) -> dict[str, str]:
