@@ -47,7 +47,7 @@ class FakePlatform:
     def _open_stage(self) -> None:
         key = KEYS[self.stage_index]
         gate = {
-            "gate_id": f"ask-{self.stage_index}",
+            "gate_id": "ask_user-1",  # the engine numbers gates per stage, so stages share ids
             "kind": "question",
             "prompt": "Allow hypothesis.select_set {...}?" if key == "hypothesis" else "Go on?",
             "options": [
@@ -142,7 +142,7 @@ class FakePlatform:
         if path == f"{base}/events":
             after = int(request.url.params["after"])
             return self._ok([e for e in self.events if e["seq"] > after])
-        if path.endswith(f"/gates/ask-{self.stage_index}") and method == "POST":
+        if path.endswith("/gates/ask_user-1") and method == "POST":
             self.state = "done"
             self.events.append(
                 {"seq": len(self.events) + 1, "type": "run.published", "stage_key": key,

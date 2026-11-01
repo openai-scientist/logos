@@ -287,7 +287,7 @@ def drive(
     assert record.project_id and record.run_id
     project_id, run_id = record.project_id, record.run_id
     deadline = clock() + config.limit_seconds
-    answered: set[str] = set()
+    answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
     accepted: set[str] = set()
     selections: dict[str, dict[str, Any]] = {}
     seq = 0
@@ -322,10 +322,10 @@ def drive(
         for stage in record.stages:
             sid, key = stage["stage_run_id"], stage["stage_key"]
             gate = stage.get("open_gate")
-            if gate and gate["gate_id"] not in answered:
+            if gate and (sid, gate["gate_id"]) not in answered:
                 body, rule = decide(gate)
                 platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
-                answered.add(gate["gate_id"])
+                answered.add((sid, gate["gate_id"]))
                 record.answers.append(
                     {
                         "stage": key,
