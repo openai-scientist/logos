@@ -136,7 +136,13 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
             )
     cards = {c["card_id"] for c in ws.get("cards") or []}
     if not h["confounders"]:
-        problems.append("name at least one confounder")
+        problems.append(
+            "a causal claim holds only as an effect under stated assumptions: name at least one "
+            "confounder, a cause of both exposure and outcome that the claim assumes away or "
+            "adjusts for"
+            if h["claim_type"] == "causal"
+            else "name at least one confounder"
+        )
     for confounder in h["confounders"]:
         missing = [i for i in confounder["card_ids"] if i not in cards]
         if not confounder["card_ids"] or missing:
@@ -147,6 +153,8 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     falsify = h["falsify"]
     if not falsify["text"].strip():
         problems.append("the falsification text is empty")
+    if not falsify["unit"].strip():
+        problems.append("the falsification unit is empty")
     if len(falsify["zone"]) != 2:
         problems.append("the falsification zone must have two values")
     empty = [k for k, v in h["draft_estimand"].items() if not str(v).strip()]

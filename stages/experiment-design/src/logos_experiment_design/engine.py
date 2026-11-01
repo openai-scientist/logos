@@ -102,7 +102,7 @@ with read_object only the objects the item at hand needs; contract_status tells 
   reference level and the estimand's contrast levels. Never binarize the exposure, or collapse its
   contrast levels, when the estimand's contrast names two levels: the transform renames them and the
   program no longer computes. Ordinal regression with many covariate levels is slow and may not
-  finish inside the diagnosis time cap: keep the covariates few. Code takes the exposure and outcome
+  finish inside the diagnosis time cap: prefer few covariates. Code takes the exposure and outcome
   from the estimand. Every plan requirement of the snapshot on a program variable that is no outcome
   becomes a population filter; a requirement on an outcome is never a filter (code records it in the
   plan as a limitation). Every population requirement of the snapshot's question map
@@ -121,7 +121,7 @@ with read_object only the objects the item at hand needs; contract_status tells 
   coefficient in outcome units; logistic and ordinal regression in log odds ratio; rank
   difference as a probability minus one half; anova and kruskal as shares of variance;
   correlations as r), so state it on that scale. set_decision_rule names the metric. sesoi_source
-  must describe the value on that metric (half a point is 0.5 only for a difference in outcome
+  should describe the value on that metric (half a point is 0.5 only for a difference in outcome
   units, not for a log odds ratio). A bounded metric has bounds no data reaches, and the SESOI lies
   strictly inside them: a12_minus_half in (-0.5, 0.5), pearson_r, spearman_rho and
   difference_of_proportions in (-1, 1), cramers_v, eta_squared and epsilon_squared in (0, 1). The

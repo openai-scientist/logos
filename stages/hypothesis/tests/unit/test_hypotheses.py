@@ -324,6 +324,25 @@ def test_each_rule_names_its_problem(path, value, expected):
     assert any(expected in p for p in problems), problems
 
 
+def test_a_causal_claim_without_a_confounder_is_refused_with_the_fix():
+    ws = workspace()
+    refused = propose(ws, claim_type="causal", confounders=[])
+    assert "causal claim" in refused["error"] and "name at least one confounder" in refused["error"]
+    assert ws.get("hypotheses") is None
+
+
+def test_a_causal_claim_with_a_confounder_is_stored():
+    ws = workspace()
+    assert "id" in propose(ws, claim_type="causal")
+    assert ws.get("hypotheses")[0]["claim_type"] == "causal"
+
+
+def test_an_empty_falsification_unit_is_a_problem():
+    ws = workspace()
+    problems = hypothesis_problems(changed(good(ws), "falsify.unit", " "), ws)
+    assert any("falsification unit is empty" in p for p in problems), problems
+
+
 def test_a_cell_the_dataset_cannot_test_is_a_problem():
     ws = workspace()
     h = changed(good(ws), "outcome", "hours")

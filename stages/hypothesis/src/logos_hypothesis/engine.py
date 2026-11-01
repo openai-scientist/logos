@@ -101,7 +101,9 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
 - Hypotheses: propose at least two with propose_hypothesis. Each one:
   - sits on one cell of the evidence map, and every card it cites is in that cell;
   - makes a claim (exposure, outcome, prediction) that no other hypothesis makes;
-  - names at least one confounder, and every confounder cites cards that exist;
+  - names at least one confounder, and every confounder cites cards that exist. A claim_type
+    "causal" is an effect under stated assumptions, because the data are observational: it needs
+    its confounders, and code refuses it without them;
   - has a draft estimand with population, exposure contrast, outcome and summary measure, none
     empty;
   - has a falsification with a text and a zone of two values (an open end is null) and a unit;
