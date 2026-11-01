@@ -179,6 +179,30 @@ async def test_fourth_ask_in_a_step_is_refused(tmp_path):
         assert h.platform.types().count("run.gate_opened") == 3
 
 
+async def test_a_permission_ask_is_not_limited_and_does_not_spend_the_limit(tmp_path):
+    async def run(ctx):
+        got = []
+        for i in range(4):
+            got.append((await ctx.ask_async(f"P{i}", OPTS, "a", "w", counted=False)).option_id)
+        for i in range(4):
+            try:
+                got.append((await ctx.ask_async(f"Q{i}", OPTS, "a", "w")).option_id)
+            except AskLimitReached:
+                got.append("limit")
+        return StepResult(outputs={"out.md": json.dumps(got)})
+
+    async with EngineHarness(spec(run), tmp_path / "runs") as h:
+        run_id = await h.create("light")
+        previous = None
+        for _ in range(7):
+            gate = await next_gate(h, run_id, previous)
+            previous = gate["gate_id"]
+            await h.answer(run_id, previous, action="answer", option_id="b")
+        await finished(h, run_id)
+        assert output(h) == ["b"] * 7 + ["limit"]
+        assert h.platform.types().count("run.gate_opened") == 7
+
+
 async def test_bad_options_are_returned_to_the_agent(tmp_path):
     def ask(**changes):
         return ("ask_user", {**ASK[1], **changes})

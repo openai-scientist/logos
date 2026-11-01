@@ -147,6 +147,7 @@ class ActionPipeline:
                 APPROVE,
                 f"your permission settings ask before every {action.name} "
                 f"({action.group.value} action).",
+                counted=False,
             )
             if answer.option_id != APPROVE:
                 return self._finish(action, level, args, actor, Outcome.refused, "not approved")

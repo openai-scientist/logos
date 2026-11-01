@@ -267,6 +267,12 @@ class ToyCtx:
         self.events.append({"type": activity_type, **payload})
 
     async def ask_async(
-        self, question: str, options: list[AskOption], recommended: str, why: str
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
     ) -> Answer:
         return Answer(option_id=recommended, label=recommended, text="", by="researcher")
