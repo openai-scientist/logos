@@ -264,7 +264,7 @@ def _shown_in(snapshot: Mapping[str, Any], artefact: Mapping[str, Any]) -> list[
         if anomaly.get("kind") not in OTHER_FACTS or _words(str(anomaly), terms):
             add(f"profile.anomalies[{index}]", str(anomaly.get("id")))
     for index, reason in enumerate(snapshot.get("fitness_reasons") or []):
-        if _words(str(reason), [column, *terms]):
+        if _words(str(reason), [column]):
             add(f"fitness_reasons[{index}]", str(reason))
     recipe = snapshot.get("cleaning_recipe") or {}
     for index, need in enumerate(recipe.get("plan_requirements") or []):

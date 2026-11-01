@@ -410,6 +410,13 @@ def test_a_fitness_reason_shows_an_error(tmp_path) -> None:
     assert leak["found_in"][0]["field"] == "fitness_reasons[0]"
 
 
+def test_a_fitness_reason_on_another_column_shows_no_error(tmp_path) -> None:
+    snapshot = snapshot_showing("credits_enrolled", "student_id", "final_course_mark")
+    snapshot["fitness_reasons"] = ["rows repeat one unit: student_id"]
+    result = run_score(tmp_path, passing_items(), snapshot)
+    assert result["hidden_errors"]["hidden"] == ["scale_midterm"]
+
+
 def test_a_missing_object_is_unproven_and_never_a_pass(tmp_path) -> None:
     only_snapshot = run_score(tmp_path / "a", None, snapshot_showing(*ALL_ARTEFACTS))
     assert only_snapshot["recall"]["status"] == "unproven"
