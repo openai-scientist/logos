@@ -112,6 +112,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
             for r in ws.get("plan_requirements") or []
             if r["column"] in h["outcome"]
         ],
+        "population_limitations": ws.get("population_limitations") or [],
         "estimand": mapping(ws, "estimands").get(hid) or {},
         "protocol": mapping(ws, "protocols").get(hid) or {},
         "dag": mapping(ws, "dags").get(hid),

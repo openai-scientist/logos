@@ -417,6 +417,11 @@ def render_sap(plan: AnalysisPlan) -> str:
                 "filter for it."
                 for r in item.get("outcome_requirements") or []
             ],
+            *[
+                f"- Limitation: the question map sets the population ({r['requirement']}) through "
+                f"{r['column']}, a column with no levels, so no filter applies it."
+                for r in item.get("population_limitations") or []
+            ],
             "",
             "#### Estimand",
             "",

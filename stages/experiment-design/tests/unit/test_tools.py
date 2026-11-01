@@ -9,6 +9,7 @@ from logos_engine.harness import Actor
 from pydantic import ValidationError
 
 from logos_experiment_design import items
+from logos_experiment_design.plan import _hypothesis
 from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workspace import put
 from tests.support import world
@@ -227,6 +228,28 @@ def test_set_program_makes_a_population_requirement_of_the_question_map_a_filter
         ],
     }
     assert call(ctx, ws, "set_program", **filtered)["ok"]
+
+
+def test_a_population_requirement_on_a_column_with_no_levels_is_a_limitation(tmp_path):
+    snapshot = world.snapshot_dict()
+    identifier = {**snapshot["dictionary"][0], "column": "student_id", "measure": "scale"}
+    snapshot["dictionary"] = [*snapshot["dictionary"], identifier]
+    snapshot["question_map"] = [
+        {"column": "student_id", "kind": "population", "requirement": "Population"},
+        {"column": "Country", "kind": "population", "requirement": "Developers in US"},
+    ]
+    ctx, ws = world.world(tmp_path, snapshot=snapshot)
+    wanted = {"column": "student_id", "requirement": "Population"}
+    assert ws.get("population_limitations") == [wanted]
+    # positive control: a column with levels stays a filter the program must carry
+    assert ws.get("population_requirements") == [
+        {"column": "Country", "requirement": "Developers in US"}
+    ]
+    estimated(ctx, ws)
+    refused = call(ctx, ws, "set_program", **world.PROGRAMS[0])["error"]
+    assert "add a population filter on Country" in refused and "student_id" not in refused
+    stated = _hypothesis(ws, ws.get("hypotheses")[0])
+    assert stated["population_limitations"] == [wanted]
 
 
 def test_a_plan_requirement_on_an_outcome_is_not_a_filter_and_a_filter_on_it_is_refused(fresh):

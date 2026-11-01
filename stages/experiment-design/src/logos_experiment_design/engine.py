@@ -107,7 +107,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   becomes a population filter; a requirement on an outcome is never a filter (code records it in the
   plan as a limitation). Every population requirement of the snapshot's question map
   ("population_requirements") becomes a population filter on its column in every program, with
-  the levels the population names. Logistic, ordinal and multinomial regression, which may not
+  the levels the population names; one on a column with no levels is a limitation code states in
+  the plan. Logistic, ordinal and multinomial regression, which may not
   converge, declare a not_converged fallback. A family that needs a number as the outcome refuses a
   column whose measure is ordinal: add the transform {"kind": "scale_mean", "variables": ["X"],
   "into":
