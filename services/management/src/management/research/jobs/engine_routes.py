@@ -1,7 +1,17 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_contract import BundleSeal, BundleSealed, JobRequest, JobState, paths
+from logos_contract import (
+    BundleSeal,
+    BundleSealed,
+    EnvelopeEntry,
+    EnvelopeReceipt,
+    JobRequest,
+    JobState,
+    UnsealRequest,
+    UnsealResult,
+    paths,
+)
 from logos_contract.artifacts import (
     DATASET_DATA_CARD,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
@@ -15,7 +25,7 @@ from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.research.case import load
-from management.research.jobs import service
+from management.research.jobs import envelope, service
 from management.research.jobs.models import ResearchBundleSeal, ResearchSeal, RunnerJob
 from management.research.models import ResearchRun, StageRun
 from management.research.seal import seal_of_run, sealed_artifact
@@ -236,3 +246,34 @@ async def seal_bundles(
             )
         ids.append(str(row.id))
     return BundleSealed(bundle_seal_ids=ids)
+
+
+async def _open_stage(db, engine_key: str, stage_run_id: UUID):
+    stage = await db.scalar(
+        select(StageRun).where(StageRun.id == stage_run_id, StageRun.engine_key == engine_key)
+    )
+    if stage is None:
+        raise APIError(404, "NOT_FOUND", "Stage run was not found")
+    if stage.status in CLOSED_STAGE_STATUSES:
+        raise APIError(409, "STAGE_CLOSED", "Stage run is closed")
+    return stage
+
+
+@bundle_router.post(paths.CALLBACK_ENVELOPE)
+async def post_envelope(
+    engine_key: str, stage_run_id: UUID, body: EnvelopeEntry, request: Request, db=Depends(get_db)
+) -> EnvelopeReceipt:
+    """Hold one program result in the envelope. The same result again returns the same receipt."""
+    stage = await _open_stage(db, engine_key, stage_run_id)
+    run = await envelope.lock_run(db, stage)
+    return await envelope.post_entry(db, request.app.state, run, body)
+
+
+@bundle_router.post(paths.CALLBACK_UNSEAL)
+async def unseal_envelope(
+    engine_key: str, stage_run_id: UUID, body: UnsealRequest, request: Request, db=Depends(get_db)
+) -> UnsealResult:
+    """Release every result of a lock at once. A second unseal returns the first answer."""
+    stage = await _open_stage(db, engine_key, stage_run_id)
+    run = await envelope.lock_run(db, stage)
+    return await envelope.unseal(db, request.app.state, run, body)

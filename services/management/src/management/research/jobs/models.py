@@ -17,6 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from management.db.base import Base
+from management.research.jobs import envelope_models  # noqa: F401  # registers the envelope tables
 
 
 class RunnerJob(Base):
