@@ -110,7 +110,7 @@ def build_spec() -> EngineSpec:
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.BUNDLE_FILE, names.BUNDLE),
         build_handoff=handoff.build_bundle,
-        input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK, names.DATASET_FILE],
+        input_schemas=[names.SNAPSHOT, names.PLAN, names.LOCK, names.EXP_PLAN, names.DATASET_FILE],
         settings_model=ExecutionSettings,
         review_object=OBJECT,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk

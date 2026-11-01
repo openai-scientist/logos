@@ -1,6 +1,10 @@
 """Wire names of the engine, in one place. The engine key is also the Platform's stage key."""
 
-from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN, EXPERIMENT_DESIGN_EXPERIMENT_INDEX
+from logos_contract import (
+    EXPERIMENT_DESIGN_EXP_PLAN,
+    EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
+    HYPOTHESIS_HYPOTHESES,
+)
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,
@@ -14,6 +18,9 @@ ENGINE_KEY = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
 #: The schemas of the two inputs.
 SNAPSHOT = HANDOFF_SCHEMAS[DatasetSnapshot]
 HYPOTHESIS_SET = HANDOFF_SCHEMAS[HypothesisSet]
+#: The previous stage's primary artifact. The Platform sends a stage's primary to the next engine
+#: and refuses the hand-over unless that engine accepts it; this stage reads only the two above.
+HYPOTHESES = HYPOTHESIS_HYPOTHESES
 
 EXP_PLAN = EXPERIMENT_DESIGN_EXP_PLAN
 EXPERIMENT_INDEX = EXPERIMENT_DESIGN_EXPERIMENT_INDEX
