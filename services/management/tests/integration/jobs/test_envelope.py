@@ -178,13 +178,21 @@ async def test_an_unseal_without_a_confirmatory_entry_is_refused(envelope):
     assert refused.status_code == 409 and refused.json()["code"] == "ENTRIES_MISSING"
 
 
-async def test_an_unseal_the_user_approves_is_refused_until_the_platform_records_answers(envelope):
-    harness, _, _, stage = envelope
+async def test_an_unseal_the_user_approves_releases_the_results_and_records_who_approved(envelope):
+    harness, db, _, stage = envelope
+    marker = repr(MARKER)
     async with harness.client() as client:
-        await post_all(client, stage)
-        refused = await unseal(client, stage, unseal_body(approved_by="user"))
-    assert refused.status_code == 409
-    assert refused.json()["code"] == "UNSEAL_APPROVAL_UNSUPPORTED"
+        posted = await post_all(client, stage)
+        released = await unseal(client, stage, unseal_body(approved_by="user"))
+        again = await unseal(client, stage)
+    assert released.status_code == 200, released.text
+    assert released.json()["approved_by"] == "user"
+    # the first answer stands: a later request does not change who approved
+    assert again.json() == released.json()
+    assert (await db.scalars(select(EnvelopeUnseal))).one().approved_by == "user"
+    # nothing showed the value before the approval, and the release does
+    assert not any(marker in response.text for response in posted)
+    assert marker in released.text
 
 
 async def test_no_response_or_event_shows_a_result_before_the_unseal_and_the_unseal_does(envelope):

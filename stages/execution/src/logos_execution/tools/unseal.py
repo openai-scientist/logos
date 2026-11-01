@@ -8,17 +8,11 @@ from logos_contract.actions import CATALOGUE, Level
 from logos_contract.envelope import UnsealRequest
 from logos_engine import EnvelopeRefused, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import (
-    HarnessTool,
-    Workspace,
-    current_workspace,
-    effective_level,
-    policy_for,
-)
+from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from logos_engine.harness.loop import peek
 from pydantic import BaseModel, Field
 
-from logos_execution import items, judging, names, programs
+from logos_execution import items, judging, programs
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
 
@@ -40,9 +34,9 @@ class NoArgs(BaseModel):
     pass
 
 
-def _approved_by(ctx: RunContext) -> str:
-    level = effective_level(UNSEAL, policy_for(ctx.request), names.ENGINE_KEY)
-    return "user" if level is Level.must_ask else "auto"
+def _must_ask(_args: BaseModel) -> Level:
+    """The results open only on the researcher's answer, whatever the preset."""
+    return Level.must_ask
 
 
 def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
@@ -55,7 +49,7 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
             lock_id=lock.id,
             spec_hash=lock.spec_hash,
             entry_ids=sorted(programs.receipts(ws)),
-            approved_by=_approved_by(ctx),  # type: ignore[arg-type]  # "auto" or "user"
+            approved_by="user",  # the action pipeline runs this only after the researcher approves
             contract_status={row["key"]: row["state"] for row in peek(items.CONTRACT, ws)},
         )
         try:
@@ -120,6 +114,7 @@ def unseal_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             UNSEAL.name,
+            hint=_must_ask,
         ),
         HarnessTool(
             Tool(

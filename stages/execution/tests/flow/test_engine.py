@@ -125,12 +125,26 @@ def create_inputs(h: EngineHarness, made: world.World) -> dict[str, Any]:
     return {"params": {}, "artifacts": refs}
 
 
-async def drive(h: EngineHarness, made: world.World) -> dict[str, Any]:
-    run = await h.create("light", inputs=create_inputs(h, made), permission_policy=POLICY)
+async def drive(
+    h: EngineHarness,
+    made: world.World,
+    policy: dict[str, Any] | None = None,
+    answer: str = "approve",
+    asked: list[str] | None = None,
+) -> dict[str, Any]:
+    """Answer every question the run asks with ``answer`` until it ends; ``asked`` collects the
+    prompts."""
+    run = await h.create("light", inputs=create_inputs(h, made), permission_policy=policy or POLICY)
     for _ in range(900):
         state = await h.state(run)
         if state["phase"] in ("published", "failed", "cancelled"):
             break
+        if state["phase"] == "awaiting_researcher":
+            gate = state["open_gate"]
+            if asked is not None:
+                asked.append(gate["prompt"])
+            reply = await h.answer(run, gate["gate_id"], action="answer", option_id=answer)
+            assert reply.status_code == 200, reply.text
         await asyncio.sleep(0.02)
     else:
         pytest.fail("the run did not end")
@@ -165,7 +179,7 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         }
         assert {e.kind for e in h.platform.envelope.values()} == {"confirmatory", "robustness"}
         assert len(h.platform.unseal_log) == 1
-        assert h.platform.unseal_log[0].approved_by == "auto"
+        assert h.platform.unseal_log[0].approved_by == "user"
         states = last_states(h)
         assert len(states) == 11 and set(states.values()) == {"green"}, states
         files = uploaded(h)
@@ -254,12 +268,78 @@ async def test_no_workspace_object_before_the_unseal_holds_an_estimate(tmp_path)
     saved = list((tmp_path / "runs").rglob("*.v*.json"))
     objects = {re.match(r"(.+)\.v\d+\.json", p.name).group(1) for p in saved}
     assert {"envelope", "dry_runs", "rehearsal", "lock_check"} <= objects
+    # positive control: the same matcher finds an estimate in the objects written after the unseal
+    assert any(
+        set(world.keys(json.loads(p.read_text(encoding="utf-8")))) & ESTIMATE_KEYS
+        for p in saved
+        if re.match(r"(.+)\.v\d+\.json", p.name).group(1) in AFTER_THE_UNSEAL
+    )
     for path in saved:
         name = re.match(r"(.+)\.v\d+\.json", path.name).group(1)
         if name in AFTER_THE_UNSEAL:
             continue
         found = set(world.keys(json.loads(path.read_text(encoding="utf-8"))))
         assert not found & ESTIMATE_KEYS, (path.name, found & ESTIMATE_KEYS)
+
+
+def assert_no_estimate_saved(runs: Path) -> None:
+    """No saved object of a run that never unsealed holds an estimate (the plan holds the
+    design's own twin estimates)."""
+    for path in runs.rglob("*.v*.json"):
+        if re.match(r"(.+)\.v\d+\.json", path.name).group(1) in AFTER_THE_UNSEAL:
+            continue
+        found = set(world.keys(json.loads(path.read_text(encoding="utf-8"))))
+        assert not found & ESTIMATE_KEYS, (path.name, found & ESTIMATE_KEYS)
+
+
+async def test_the_unseal_asks_the_present_researcher_at_every_preset(tmp_path):
+    for preset in ("co_work", "milestones", "autopilot"):
+        asked: list[str] = []
+        h, _, made = await start(tmp_path / preset)
+        async with h:
+            state = await drive(
+                h, made, {"presets": {"execution": preset}, "presence": "present"}, asked=asked
+            )
+            assert state["phase"] == "published", state
+            assert [a for a in asked if "Open the results" in a], (preset, asked)
+            assert len(h.platform.unseal_log) == 1
+            assert h.platform.unseal_log[0].approved_by == "user"
+
+
+async def test_a_refused_unseal_opens_nothing_and_the_run_ends_with_the_gap(tmp_path):
+    asked: list[str] = []
+    h, _, made = await start(tmp_path)
+    async with h:
+        state = await drive(h, made, answer="reject", asked=asked)
+        assert state["phase"] == "published", state
+        assert [a for a in asked if "Open the results" in a]
+        assert h.platform.unseal_log == []
+        meta, _ = uploaded(h)["evidence_bundle.json"]
+        gaps = meta.metadata["gaps"]
+        assert any(g.startswith("unseal: ") for g in gaps), gaps
+        assert "ready_to_unseal" not in gaps
+        actions = [e.payload for e in h.platform.of_type("execution.action")]
+        assert any(a["action"] == "execution.unseal" and a["outcome"] == "refused" for a in actions)
+    # nothing opened, so no saved object holds an estimate
+    assert_no_estimate_saved(tmp_path / "runs")
+
+
+async def test_an_away_researcher_leaves_the_unseal_queued_and_the_run_ends_with_the_gap(tmp_path):
+    asked: list[str] = []
+    h, _, made = await start(tmp_path)
+    away = {"presets": {"execution": "autopilot"}, "presence": "away"}
+    async with h:
+        state = await drive(h, made, away, asked=asked)
+        assert state["phase"] == "published", state
+        assert asked == []
+        assert h.platform.unseal_log == []
+        meta, _ = uploaded(h)["evidence_bundle.json"]
+        assert "ready_to_unseal" in meta.metadata["gaps"]
+        actions = [e.payload for e in h.platform.of_type("execution.action")]
+        assert any(a["action"] == "execution.unseal" and a["outcome"] == "queued" for a in actions)
+        items = [e.payload for e in h.platform.of_type("execution.inbox_item")]
+        assert any(i["action"] == "execution.unseal" and i["kind"] == "question" for i in items)
+    assert_no_estimate_saved(tmp_path / "runs")
 
 
 async def test_a_plan_that_does_not_match_its_lock_posts_nothing_and_ends_with_the_gap(tmp_path):
