@@ -113,7 +113,12 @@ def _fitness(ws: Workspace) -> tuple[Fitness, list[str], list[str]]:
     if stored is not None:
         return Fitness(stored["verdict"]), stored["reasons"], stored["rules"]
     computed = verdict(ws)
-    return computed if computed is not None else (Fitness.not_fit, [], [])
+    if computed is not None:
+        return computed
+    missing = (
+        "the verdict was not computed: the question map, split or source attributes are missing"
+    )
+    return Fitness.not_fit, [missing], []
 
 
 def _data_checks(ws: Workspace) -> list[dict]:
