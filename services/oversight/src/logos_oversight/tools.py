@@ -11,13 +11,20 @@ from logos_contract import ConsultationRequest, NoteDraft, TraceStep
 from logos_engine import Finish
 
 from logos_oversight.agent import PiTool, ToolError, pi_tool
-from logos_oversight.guards import Draft, GuardError, check
+from logos_oversight.guards import (
+    MAX_NOTES,
+    NOTE_KINDS,
+    Draft,
+    GuardError,
+    check,
+    note_limit_message,
+    note_problem,
+)
 from logos_oversight.llm import Meter
 from logos_oversight.workspace import ArtifactError, Workspace
 
 OPENALEX = "https://api.openalex.org/works"
 HF_DATASETS = "https://huggingface.co/api/datasets"
-NOTE_KINDS = ["lesson", "risk", "observation", "question"]
 #: Words a model adds to a dataset query that make the Hub's name search match nothing.
 _QUERY_NOISE = re.compile(r"\b(hugging\s*face|hf|hub|datasets?|benchmarks?)\b", re.IGNORECASE)
 #: Seconds before the one retry of a lookup that hit a rate limit or a transient failure.
@@ -269,11 +276,11 @@ EXTERNAL_TOOLS = ("search_literature", "check_dataset")
 def pi_tools(s: Session) -> list[PiTool]:
     async def write_note(args: dict) -> str:
         kind, text = args.get("kind"), str(args.get("text") or "").strip()
-        if kind not in NOTE_KINDS or not text:
-            raise ToolError(f"kind must be one of {NOTE_KINDS} and text nonempty")
-        if len(s.notes) >= 6:
-            raise ToolError("at most 6 notes per consultation; keep only what helps later")
-        s.notes.append(NoteDraft(kind=kind, text=text[:600]))
+        if problem := note_problem(kind, text):
+            raise ToolError(problem)
+        if len(s.notes) >= MAX_NOTES:
+            raise ToolError(note_limit_message())
+        s.notes.append(NoteDraft(kind=kind, text=text))
         return "noted"
 
     # After the charter the engines have verified sources and datasets; live v2 runs showed the
@@ -308,7 +315,7 @@ def pi_finish(s: Session) -> Finish[Draft]:
             if key in decision and key not in args:
                 args[key] = _object(decision.pop(key))
         try:
-            return await check(args, s.req, s.ws), []
+            return await check(args, s.req, s.ws, noted=len(s.notes)), []
         except GuardError as exc:
             return None, [f"decision rejected: {exc}"]
         except ArtifactError as exc:

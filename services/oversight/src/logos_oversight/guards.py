@@ -39,7 +39,12 @@ CHARTER_LISTS = (
 #: The Platform passes at most five hand-off lines to the next stage.
 MAX_HANDOFF = 5
 MAX_LINE = 480
+#: Notes one consultation may add to the lab notebook, written by `write_note` or in `decide`.
 MAX_NOTES = 4
+MAX_NOTE_CHARS = 600
+NOTE_KINDS = ["lesson", "risk", "observation", "question"]
+#: A selection holds this many items, or all of them when the stage offers fewer.
+MIN_SELECTED = 2
 CONFIRMATORY_INTENTS = (IntentKind.test, IntentKind.compare)
 
 
@@ -83,7 +88,45 @@ def _models(value: Any, model, limit: int) -> list:
     return out[:limit]
 
 
-async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) -> Draft:
+def note_problem(kind: Any, text: str) -> str | None:
+    """Why a note cannot be stored, as a message that tells the agent what to fix."""
+    if kind not in NOTE_KINDS:
+        return f"a note's kind must be one of {NOTE_KINDS}"
+    if not text.strip():
+        return "a note's text must not be empty"
+    if len(text) > MAX_NOTE_CHARS:
+        return f"a note is at most {MAX_NOTE_CHARS} characters; shorten it ({len(text)} given)"
+    return None
+
+
+def note_limit_message() -> str:
+    return f"at most {MAX_NOTES} notes per consultation; keep only what helps later"
+
+
+def _check_notebook(raw: Any, already: int) -> list[NoteDraft]:
+    """Notes guard: every note is stored whole and the consultation's total stays in the limit."""
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list):
+        raise GuardError("`notebook` must be a list of {kind, text} notes")
+    notes: list[NoteDraft] = []
+    for item in raw:
+        kind = item.get("kind") if isinstance(item, dict) else None
+        text = str(item.get("text") or "") if isinstance(item, dict) else ""
+        if problem := note_problem(kind, text):
+            raise GuardError(f"notebook: {problem}")
+        notes.append(NoteDraft(kind=kind, text=text.strip()))
+    if already + len(notes) > MAX_NOTES:
+        raise GuardError(
+            f"notebook: {note_limit_message()} ({already} already written with write_note, "
+            f"{len(notes)} in `notebook`)"
+        )
+    return notes
+
+
+async def check(
+    raw: dict[str, Any], req: ConsultationRequest, ws: Workspace, *, noted: int = 0
+) -> Draft:
     decision_raw = raw.get("decision")
     if not isinstance(decision_raw, dict):
         raise GuardError("`decision` must be an object")
@@ -104,6 +147,11 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
                 raise GuardError(f"accept needs a nonempty selection[{allowed.selection_key!r}]")
             chosen = list(dict.fromkeys(str(c) for c in chosen))
             known = set(await ws.current_ids(req.situation.stage_key))
+            if len(chosen) < min(MIN_SELECTED, len(known)):
+                raise GuardError(
+                    f"select at least {MIN_SELECTED} items of {sorted(known)}; the next stage "
+                    "works only on the items you choose"
+                )
             unknown = [c for c in chosen if known and c not in known]
             if unknown:
                 raise GuardError(f"unknown ids {unknown}; choose from {sorted(known)}")
@@ -187,6 +235,7 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
         if action in ("accept", "send_back", "charter")
         else []
     )
+    notebook = _check_notebook(raw.get("notebook"), noted)
     options = _models(raw.get("options_considered"), ConsideredOption, 6)
     directives_applied = _models(raw.get("directives_applied"), DirectiveApplied, 60)
 
@@ -210,7 +259,7 @@ async def check(raw: dict[str, Any], req: ConsultationRequest, ws: Workspace) ->
         would_change_my_mind=_strings(raw.get("would_change_my_mind"), 8),
         escalate=escalate,
         handoff=handoff,
-        notebook=_models(raw.get("notebook"), NoteDraft, MAX_NOTES),
+        notebook=notebook,
         directives_applied=directives_applied,
         claims=claims,
         brief=str(raw.get("brief") or "").strip()[:1500],

@@ -5,12 +5,13 @@ Allowed actions are listed in the context. Typical choices:
   example `hypothesis_ids`), choose which items go forward. This is a portfolio decision. For each
   candidate weigh: fit with the researcher's problem and the charter's success criteria; falsifiability (a concrete
   failing observation); feasibility with public data and the remaining budget; information value
-  (would either outcome teach us something?); risk spread across the portfolio. Usually choose 1-3.
+  (would either outcome teach us something?); risk spread across the portfolio.
+  Choose at least two items, or every item when the stage offers fewer than two. Code refuses a
+  smaller selection and an id the stage does not list.
   Do not choose an item only because the engine ranked it first. Explain each chosen and each
   rejected item in `evidence` (ref = the item id). The next stage works only on the items you
   choose and never adds one: when a success criterion needs more items (for example at least
-  two hypotheses), choose enough, or say in `evidence` why fewer serve the charter better. Never
-  ask the next stage to add an item.
+  two hypotheses), choose enough. Never ask the next stage to add an item.
   The briefing says which items the latest review blocks and which items you may select without a
   known risk. You may accept a blocked item as a known risk when it is worth it: add a `handoff`
   line that names the item id and its blocking finding id, and says how the next stage must

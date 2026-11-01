@@ -49,7 +49,7 @@ async def _drain(jobs):
 async def test_consultation_runs_in_background_and_calls_back(tmp_path):
     content = blob(HYPOTHESES)
     req = request(artifacts=[ref("a1", content, schema="hypothesis.hypotheses/v1", role="primary")])
-    accept = decision("accept", selection={"hypothesis_ids": ["H1"]})
+    accept = decision("accept", selection={"hypothesis_ids": ["H1", "H3"]})
     platform, jobs, client = _setup(tmp_path, {"a1": content}, [call("decide", **accept)])
     body = json.loads(req.model_dump_json(by_alias=True))
     body["models"]["lead"]["api_key"] = "secret-key-value"
@@ -65,7 +65,7 @@ async def test_consultation_runs_in_background_and_calls_back(tmp_path):
         state = await client.get("/consultations/c-0001", headers=headers)
 
     assert state.json()["status"] == "decided"
-    assert platform.results[0]["decision"]["selection"] == {"hypothesis_ids": ["H1"]}
+    assert platform.results[0]["decision"]["selection"] == {"hypothesis_ids": ["H1", "H3"]}
     assert [t["tool"] for t in platform.results[0]["trace"]] == ["decide"]
     assert set(platform.seen_keys) == {KEY}
     stored = (tmp_path / "store" / "c-0001.json").read_text(encoding="utf-8")
@@ -141,7 +141,7 @@ async def test_llm_timeout_comes_from_the_request_settings(tmp_path):
     content = blob(HYPOTHESES)
     req = request(artifacts=[ref("a1", content, schema="hypothesis.hypotheses/v1", role="primary")])
     req = req.model_copy(update={"settings": OversightSettings(llm_timeout_seconds=42)})
-    accept = decision("accept", selection={"hypothesis_ids": ["H1"]})
+    accept = decision("accept", selection={"hypothesis_ids": ["H1", "H3"]})
     platform = FakePlatform({"a1": content})
     timeouts = []
 

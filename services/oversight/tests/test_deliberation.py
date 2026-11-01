@@ -139,10 +139,10 @@ async def test_only_the_charter_verifies_against_the_literature_and_the_hub():
 
 async def test_guard_rejections_come_back_as_observations_the_agent_fixes():
     req, artifacts = _hypothesis_request()
-    bad = decision("accept", selection={"hypothesis_ids": ["H9"]})
-    good = decision("accept", selection={"hypothesis_ids": ["H1"]})
+    bad = decision("accept", selection={"hypothesis_ids": ["H1", "H9"]})
+    good = decision("accept", selection={"hypothesis_ids": ["H1", "H3"]})
     result, lead = await _run(req, [call("decide", **bad), call("decide", **good)], artifacts)
-    assert result.decision.selection["hypothesis_ids"] == ["H1"]
+    assert result.decision.selection["hypothesis_ids"] == ["H1", "H3"]
     assert "unknown ids ['H9']" in lead.observations()[0]
 
 
@@ -187,11 +187,11 @@ async def test_unreadable_artifact_is_an_observation_not_a_crash():
 
 async def test_accept_refuses_hypotheses_with_blocking_findings():
     req, artifacts = _blocked_request()
-    without = decision("accept", selection={"hypothesis_ids": ["H3"]})
+    without = decision("accept", selection={"hypothesis_ids": ["H2", "H3"]})
     result, lead = await _run(
         req, [call("decide", **ACCEPT_13), call("decide", **without)], artifacts
     )
-    assert result.decision.selection == {"hypothesis_ids": ["H3"]}
+    assert result.decision.selection == {"hypothesis_ids": ["H2", "H3"]}
     assert "['H1'] still have blocking review findings" in lead.observations()[0]
 
 
@@ -1033,3 +1033,122 @@ def test_the_stage_outcome_prompt_states_the_evidence_rules():
     assert "must say why you depart from the suggested step" in text
     assert "follows the suggested step acts on that evidence" in text
     assert "counts as `rerun`" in text
+
+
+# -- Notes and selection size -------------------------------------------------------------------
+
+
+def _note(n: int):
+    return call("write_note", kind="lesson", text=f"Lesson {n} for later.")
+
+
+async def test_a_fifth_note_is_refused_with_the_limit_and_the_first_four_are_kept():
+    req, artifacts = _hypothesis_request()
+    notes = [_note(n) for n in range(1, 6)]
+    result, lead = await _run(
+        req, [*notes, call("decide", **(ACCEPT_13 | {"notebook": []}))], artifacts
+    )
+    assert lead.observations()[4].endswith(
+        "at most 4 notes per consultation; keep only what helps later"
+    )
+    texts = [n.text for n in result.notebook]
+    assert [f"Lesson {n} for later." for n in range(1, 5)] == texts[:4]
+    assert "Lesson 5 for later." not in texts
+
+
+async def test_notes_in_the_decision_that_pass_the_limit_are_refused_not_cut():
+    req, artifacts = _hypothesis_request()
+    five = [{"kind": "lesson", "text": f"Lesson {n}."} for n in range(5)]
+    four = five[:4]
+    result, lead = await _run(
+        req,
+        [
+            call("decide", **(ACCEPT_13 | {"notebook": five})),
+            call("decide", **(ACCEPT_13 | {"notebook": four})),
+        ],
+        artifacts,
+    )
+    assert "at most 4 notes per consultation" in lead.observations()[0]
+    assert len(result.notebook) == 4
+
+
+async def test_notes_written_before_decide_count_toward_the_limit():
+    req, artifacts = _hypothesis_request()
+    three = [{"kind": "lesson", "text": f"Lesson {n}."} for n in range(3)]
+    ok = [three[0]]
+    result, lead = await _run(
+        req,
+        [
+            _note(1),
+            _note(2),
+            call("decide", **(ACCEPT_13 | {"notebook": three})),
+            call("decide", **(ACCEPT_13 | {"notebook": ok})),
+        ],
+        artifacts,
+    )
+    assert "2 already written" in lead.observations()[2]
+    assert len(result.notebook) == 3
+
+
+@pytest.mark.parametrize("text", ["", "   \n"])
+async def test_an_empty_note_is_refused(text):
+    req, artifacts = _hypothesis_request()
+    result, lead = await _run(
+        req,
+        [call("write_note", kind="risk", text=text), call("decide", **ACCEPT_13)],
+        artifacts,
+    )
+    assert "must not be empty" in lead.observations()[0]
+    assert [n.text for n in result.notebook] == ["H2 too risky"]
+
+
+async def test_an_empty_or_long_note_in_the_decision_is_refused():
+    req, artifacts = _hypothesis_request()
+    empty = ACCEPT_13 | {"notebook": [{"kind": "lesson", "text": " "}]}
+    long = ACCEPT_13 | {"notebook": [{"kind": "lesson", "text": "x" * 601}]}
+    _, lead = await _run(
+        req,
+        [call("decide", **empty), call("decide", **long), call("decide", **ACCEPT_13)],
+        artifacts,
+    )
+    assert "must not be empty" in lead.observations()[0]
+    assert "at most 600 characters" in lead.observations()[1]
+
+
+async def test_a_note_above_the_length_limit_is_refused_not_cut():
+    req, artifacts = _hypothesis_request()
+    result, lead = await _run(
+        req,
+        [call("write_note", kind="risk", text="x" * 601), call("decide", **ACCEPT_13)],
+        artifacts,
+    )
+    assert "at most 600 characters" in lead.observations()[0]
+    assert all(len(n.text) <= 600 for n in result.notebook)
+    assert not any(n.text.startswith("xxx") for n in result.notebook)
+
+
+async def test_a_note_never_enters_the_trace_summary():
+    req, artifacts = _hypothesis_request()
+    secret = "ROW-17 has value 4242\nsecond line"
+    result, _ = await _run(
+        req, [call("write_note", kind="risk", text=secret), call("decide", **ACCEPT_13)], artifacts
+    )
+    assert [t.summary for t in result.trace if t.tool == "write_note"] == ["noted a risk"]
+
+
+async def test_a_selection_of_one_out_of_several_is_refused_and_two_pass():
+    req, artifacts = _hypothesis_request()
+    one = decision("accept", selection={"hypothesis_ids": ["H1"]})
+    two = decision("accept", selection={"hypothesis_ids": ["H1", "H2"]})
+    result, lead = await _run(req, [call("decide", **one), call("decide", **two)], artifacts)
+    assert "select at least 2 items of ['H1', 'H2', 'H3']" in lead.observations()[0]
+    assert result.decision.selection == {"hypothesis_ids": ["H1", "H2"]}
+
+
+async def test_a_stage_that_offers_one_item_may_have_that_one_selected():
+    content = blob({"hypotheses": HYPOTHESES["hypotheses"][:1]})
+    req = request(artifacts=[ref("a1", content, schema="hypothesis.hypotheses/v1", role="primary")])
+    one = decision("accept", selection={"hypothesis_ids": ["H1"]})
+    result, lead = await _run(req, [call("decide", **one)], {"a1": content})
+    assert lead.observations() == []
+    assert result.decision.selection == {"hypothesis_ids": ["H1"]}

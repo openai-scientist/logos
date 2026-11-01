@@ -16,6 +16,8 @@ Arguments of the `decide` tool:
   "directives_applied": [{"entry_id": "<id of a researcher directive>", "how": "<how this decision follows it>"}]
 }
 
+`notebook`, when set, is a list of {"kind", "text"} notes under the limits of `write_note`.
+
 `directives_applied` is required for every researcher directive in the context (charter and stage
 outcome).
 
