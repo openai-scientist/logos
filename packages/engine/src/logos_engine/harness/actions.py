@@ -96,10 +96,13 @@ class ActionPipeline:
         recheck: Callable[[], None],
         journal: "Journal | None" = None,
         checkpoints: Mapping[str, Checkpoint] | None = None,
+        before_ask: Callable[[ActionType], Awaitable[str]] | None = None,
     ):
         """With a journal, the decision log and the inbox live in it and survive a rerun.
         ``checkpoints`` (action name to words) turns a question about that action into plain
-        sentences; an action without one is shown as its name and arguments."""
+        sentences; an action without one is shown as its name and arguments. ``before_ask`` runs
+        before a question about an action is put or queued and returns words (the findings of a
+        review) that join the question. It reports its own failures in its words."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
@@ -108,6 +111,7 @@ class ActionPipeline:
         self._recheck = recheck
         self._journal = journal
         self._checkpoints = checkpoints or {}
+        self._before_ask = before_ask
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
 
@@ -143,11 +147,12 @@ class ActionPipeline:
             if reason:
                 return self._finish(action, level, args, actor, Outcome.refused, reason)
         if level is Level.must_ask and actor is not Actor.user:
+            notes = await self._before_ask(action) if self._before_ask is not None else ""
             if self._policy.presence is Presence.away:
-                self._add_item(InboxKind.question, action, args, blocks, text)
+                self._add_item(InboxKind.question, action, args, blocks, text, notes)
                 return self._finish(action, level, args, actor, Outcome.queued, note)
             answer = await self._ctx.ask_async(
-                self._question(action, args, text, asking=True),
+                self._question(action, args, text, asking=True, notes=notes),
                 _OPTIONS,
                 APPROVE,
                 (
@@ -208,6 +213,7 @@ class ActionPipeline:
         args: dict[str, Any],
         blocks: Sequence[str],
         text: str | None = None,
+        notes: str = "",
     ) -> None:
         asking = kind is InboxKind.question
         item = InboxItem(
@@ -215,7 +221,7 @@ class ActionPipeline:
             kind=kind,
             action=action.name,
             object_ref=str(args.get("object_ref", "")),
-            question=self._question(action, args, text, asking),
+            question=self._question(action, args, text, asking, notes),
             options=list(_OPTIONS),
             recommended=APPROVE,
             why=(
@@ -228,13 +234,22 @@ class ActionPipeline:
         self._publish(item)
 
     def _question(
-        self, action: ActionType, args: dict[str, Any], text: str | None, asking: bool
+        self,
+        action: ActionType,
+        args: dict[str, Any],
+        text: str | None,
+        asking: bool,
+        notes: str = "",
     ) -> str:
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
-            return render(checkpoint, text or words(args), reviewing=not asking)
+            content = text or words(args)
+            if notes:
+                content = f"{content}\n{notes}"
+            return render(checkpoint, content, reviewing=not asking)
         shown = text or describe(action, args)
-        return f"Allow {shown}?" if asking else f"Review {shown}"
+        question = f"Allow {shown}?" if asking else f"Review {shown}"
+        return f"{question}\n{notes}" if notes else question
 
     def add_needs_you(self, item_key: str, reason: str, cause: str, tried: Sequence[str]) -> None:
         """Ask the researcher about a contract item the run could not repair; ``cause`` says why
