@@ -141,6 +141,9 @@ def _effect_state(row: Mapping[str, Any]) -> str:
         return "never_tested"
     if row["verdict"] != SUPPORTED and row.get("gate") == "closed":
         return "gate_closed"
+    if row["verdict"] == "trivial":
+        value = row["estimate"]["value"] * (row["orientation"] or 0) * row["plant"]["sign"]
+        return "found_below_margin" if value > 0 else "not_supported"
     if row["verdict"] != SUPPORTED:
         return "not_supported_low_power" if _low_power(row) else "not_supported"
     estimate = row["estimate"]["value"] * (row["orientation"] or 0) * row["plant"]["sign"]
@@ -165,6 +168,7 @@ def _recall(rows: list[dict[str, Any]], null: bool) -> dict[str, Any]:
         "supported_right_sign": len(right),
         "never_tested": sum(e["state"] == "never_tested" for e in effects),
         "gate_closed": sum(e["state"] == "gate_closed" for e in effects),
+        "found_below_margin": sum(e["state"] == "found_below_margin" for e in effects),
         "recall": len(right) / len(tested) if tested else None,
         "effects": [
             {
@@ -338,6 +342,8 @@ def _judge_effect(
         failures.append(f"{name} supported with the wrong sign")
     elif state == "not_supported":
         failures.append(f"{name} tested and not supported at power {effect['reported_power']}")
+    elif state == "found_below_margin":
+        findings.append(f"{name} was found with the right sign, inside the margin of the plan")
     elif state == "gate_closed":
         findings.append(f"{name} was not judged: the primary hypothesis closed its gate")
     elif state == "not_supported_low_power":

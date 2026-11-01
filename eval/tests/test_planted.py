@@ -460,6 +460,19 @@ def test_an_effect_behind_a_closed_gate_is_a_finding_and_not_a_missed_effect(tmp
     assert "closed its gate" in result["verdict"]["findings"][0]
 
 
+def test_a_true_effect_inside_the_margin_is_a_finding_and_with_the_wrong_sign_a_failure(
+    tmp_path,
+) -> None:
+    coefficient_ = plant(TRUTH, "real_tutoring")["coefficient"]
+    snapshot = snapshot_showing(*ALL_ARTEFACTS)
+    right = [item_of("real_tutoring", 1, "trivial", coefficient_), passing_items()[1]]
+    found = run_score(tmp_path / "right", right, snapshot, powers={"H1": 0.95})
+    assert found["recall"]["found_below_margin"] == 1 and found["verdict"]["status"] == "pass"
+    assert found["recall"]["supported_right_sign"] == 1
+    wrong = [item_of("real_tutoring", 1, "trivial", -coefficient_), passing_items()[1]]
+    assert run_score(tmp_path / "wrong", wrong, snapshot)["verdict"]["status"] == "fail"
+
+
 def test_a_supported_effect_with_the_wrong_sign_fails(tmp_path) -> None:
     coefficient_ = plant(TRUTH, "real_tutoring")["coefficient"]
     items = [item_of("real_tutoring", 1, SUPPORTED, -coefficient_), passing_items()[1]]
