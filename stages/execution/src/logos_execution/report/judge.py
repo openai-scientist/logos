@@ -105,6 +105,7 @@ def _facts(estimate: Mapping[str, Any], rule: Mapping[str, Any], p_below: bool) 
         "interval_within_sesoi": has_margin and -sesoi < low and high < sesoi,
         "equivalence_interval_within_sesoi": has_margin and -sesoi < low90 and high90 < sesoi,
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
+        "equivalence_interval_outside_sesoi": has_margin and (low90 > sesoi or high90 < -sesoi),
     }
 
 
@@ -145,6 +146,8 @@ def _fill(
             return f"{estimate['value']:.3g}"
         if field == "interval":
             return f"[{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}]"
+        if field == "interval90":
+            return f"[{estimate['ci90_low']:.3g}, {estimate['ci90_high']:.3g}]"
         if field == "p_value":
             return f"{estimate['p_value']:.3g}"
         return None

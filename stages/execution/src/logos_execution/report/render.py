@@ -177,6 +177,44 @@ def _by_name(variables: Any) -> list[tuple[str, dict[str, Any]]]:
     return sorted((row["name"], row) for row in variables)
 
 
+def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
+    """The missing-data sensitivity analysis of one hypothesis: what ran, the pooled estimates
+    beside the complete-case one, and the tipping point or why there is no analysis."""
+    hid = e["hypothesis_id"]
+    share = fmt(e.get("incomplete_share"))
+    if e.get("status") == "not_needed":
+        return [
+            f"- Missing-data sensitivity for {hid}: not run; the share of incomplete rows "
+            f"({share}) is not above the limit ({fmt(e.get('share_at'))})."
+        ]
+    if e.get("status") != "done":
+        return [f"- Missing-data sensitivity for {hid}: not available, gap: {fmt(e.get('gap'))}."]
+    case = e["complete_case"]
+    lines = [
+        f"- Missing-data sensitivity for {hid}: the share of incomplete rows is {share}. The "
+        f"complete-case estimate {fmt(case['estimate'])} stays the result. Below, "
+        f"{fmt(e['imputations'])} tables completed under missing at random, with the imputed "
+        "outcome shifted by the given number of standard deviations of the outcome "
+        f"({fmt(e['outcome_sd'])}), pooled with Rubin's rules:",
+        "",
+    ]
+    lines += _table(
+        ["Shift (sd)", "Estimate", "CI low", "CI high", "p"],
+        [
+            [row["delta_sd"], row["estimate"], row["ci_low"], row["ci_high"], row["p_value"]]
+            for row in e["grid"]
+        ],
+    )
+    lines.append("")
+    if e.get("tipping_point_sd") is not None:
+        lines.append(f"  Tipping point: {e['limitation']}.")
+    elif e.get("sesoi") is not None:
+        lines.append("  Tipping point: none in the grid.")
+    else:
+        lines.append(f"  Tipping point: none; gap: {fmt(e.get('gap'))}.")
+    return lines
+
+
 def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
     lines = ["## Robustness", ""]
     entries = bundle.robustness
@@ -240,6 +278,10 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
     for d in bundle.diagnostics:
         if d.get("kind") == "missingness_by_arm" and d.get("sentence"):
             lines.append(f"- Missing data by exposure arm: {d['sentence']}")
+        if d.get("kind") == "missingness_by_arm" and d.get("covariate_sentence"):
+            lines.append(f"- Complete rows against incomplete rows: {d['covariate_sentence']}")
+    for e in (e for e in entries if e.get("kind") == "missing_data_sensitivity"):
+        lines += _sensitivity_entry_lines(e)
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
         lines.append(f"- Post hoc (not part of the plan): {_pairs(e)}")
     return [*lines, ""]
@@ -261,6 +303,33 @@ def _candidate_cell(entry: dict[str, Any]) -> str:
         return "none"
     outcome = entry.get("candidate_outcome") or "not confirmed yet"
     return f"{entry['candidate']}: {outcome}"
+
+
+_ICEMAN_ITEMS = (
+    ("timing", "When the modifier was measured"),
+    ("direction", "Direction hypothesised beforehand"),
+    ("prior_evidence", "Prior evidence"),
+    ("chance", "Chance"),
+    ("number_of_modifiers", "Number of modifiers"),
+    ("cut_points", "Cut points"),
+)
+
+
+def _iceman_lines(record: dict[str, Any] | None) -> list[str]:
+    """The credibility rating of a candidate in plain words, labelled as an adaptation."""
+    if not record:
+        return []
+    overall = record.get("overall")
+    lines = [
+        "  - Credibility of the modification, highest rating the form allows: "
+        f"{overall or 'not rated'}. {record['note']} {record['adaptation']}"
+    ]
+    lines += [
+        f"    - {label}: {item['rating']} ({item['comment']})"
+        for key, label in _ICEMAN_ITEMS
+        if (item := (record.get("items") or {}).get(key))
+    ]
+    return lines
 
 
 def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
@@ -329,6 +398,7 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
                 f"{fmt(test.get('estimate'))}, one-sided p {fmt(test.get('p_one_sided'))}, "
                 f"adjusted p {fmt(test.get('p_adjusted'))}."
             )
+        lines += _iceman_lines(card.get("iceman"))
         replication = (card.get("confirmation") or {}).get("replication") or {}
         if replication.get("reason"):
             lines.append(f"  - Not replicated: {replication['reason']}.")

@@ -440,13 +440,13 @@ def equivalence_plan():
     h2["interpretation"] = [
         {
             "verdict": "supported",
-            "condition": {"interval_within_sesoi": True},
+            "condition": {"equivalence_interval_within_sesoi": True},
             "statement": "The effect is equivalent to none.",
             "next_step": "write_paper",
         },
         {
             "verdict": "contradicted",
-            "condition": {"interval_outside_sesoi": True},
+            "condition": {"equivalence_interval_outside_sesoi": True},
             "statement": "The effect is beyond the margin.",
             "next_step": "write_paper",
         },
@@ -487,6 +487,27 @@ def test_a_contradicted_equivalence_behind_a_closed_gate_is_outside_the_family_t
         "replicate",
         True,
     )
+
+
+def test_a_no_effect_hypothesis_reads_the_interval_of_level_one_minus_two_alpha():
+    # the wider interval crosses the margin of 0.05 in both cases; the narrower one decides
+    within = s.estimate(0.0, -0.06, 0.06, 0.9, low90=-0.04, high90=0.04)
+    beyond = s.estimate(0.08, 0.04, 0.12, 0.001, low90=0.06, high90=0.10)
+    for estimate, verdict in ((within, "supported"), (beyond, "contradicted")):
+        h2 = by_id(judge(equivalence_plan(), results_with(s.SUPPORTED, estimate)))["H2"]
+        assert h2["verdict"] == verdict
+    crossing = s.estimate(0.08, 0.02, 0.14, 0.001, low90=0.04, high90=0.12)
+    h2 = by_id(judge(equivalence_plan(), results_with(s.SUPPORTED, crossing)))["H2"]
+    assert h2["verdict"] == "inconclusive"
+
+
+def test_the_statement_of_a_row_can_name_the_equivalence_interval():
+    raw = equivalence_plan().model_dump(mode="json", by_alias=True)
+    h2 = next(h for h in raw["hypotheses"] if h["id"] == "H2")
+    h2["interpretation"][0]["statement"] = "The interval is {{ref:H2.interval90}}."
+    within = s.estimate(0.0, -0.06, 0.06, 0.9, low90=-0.04, high90=0.04)
+    verdict = by_id(judge(AnalysisPlan.model_validate(raw), results_with(s.SUPPORTED, within)))
+    assert "[-0.04, 0.04]" in verdict["H2"]["statement"]
 
 
 def test_an_equivalence_verdict_behind_an_open_gate_is_unchanged():
@@ -554,3 +575,29 @@ def test_judge_results_gives_a_flagged_supported_primary_a_next_step_other_than_
     h1 = by_id(stored["verdicts"])["H1"]
     assert h1["verdict"] == "supported" and "negative_control_associated" in h1["flags"]
     assert h1["next_step"] == "revise_plan"
+
+
+def test_a_sensitivity_limitation_costs_the_main_grade_one_point(monkeypatch):
+    def grades(results):
+        stored = {}
+        monkeypatch.setattr(judging, "plan_of", lambda _ws: s.plan())
+        monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
+        monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
+        judging.judge_results(None)
+        return stored["verdicts"], stored["grades"]
+
+    plain = results_with(s.SUPPORTED, s.estimate(0.1, 0.06, 0.14, 0.001))
+    limited = {
+        **plain,
+        "H1-sensitivity": {
+            "experiment_id": "H1-sensitivity",
+            "hypothesis_id": "H1",
+            "kind": "sensitivity",
+            "sensitivity": {"status": "done", "limitation": "the tipping point is in the grid"},
+        },
+    }
+    verdicts, before = grades(plain)
+    verdicts_after, after = grades(limited)
+    assert [v["verdict"] for v in verdicts] == [v["verdict"] for v in verdicts_after]
+    assert after["H1-main"]["points"] == before["H1-main"]["points"] - 1
+    assert after["H2-main"] == before["H2-main"]

@@ -6,9 +6,10 @@ from logos_contract.artifacts import RowFilter
 from logos_engine.harness import no_unreferenced_digits
 
 from logos_execution import programs
+from logos_execution.handoff import candidates_of
 from logos_execution.tools import exploration as exploration_tools
 from logos_execution.tools.exploration import _categorical_covariates, _from_entry
-from logos_execution.workspace import card_for, mapping, plan_of
+from logos_execution.workspace import card_for, mapping, plan_of, put
 from tests.support import world
 
 
@@ -292,6 +293,70 @@ def test_confirm_needs_a_candidate_and_sets_the_tier_from_the_reserve_and_the_va
     assert card["confirmation"]["part"] == "reserve"
     assert card["confirmation"]["test"]["p_adjusted"] < 0.05
     assert ws.get("ledger")[0]["candidate_outcome"] == "tier replicated"
+
+
+def _axes(ws, **axes):
+    """Set the time axis of columns in the dictionary of the snapshot."""
+    snapshot = dict(ws.get("snapshot"))
+    snapshot["dictionary"] = [
+        {**row, "time_axis": axes.get(row["column"], row.get("time_axis"))}
+        for row in snapshot["dictionary"]
+    ]
+    put(ws, "snapshot", snapshot)
+
+
+def test_a_modifier_the_dictionary_places_after_the_exposure_is_refused_with_the_reason(unsealed):
+    ctx, ws = unsealed
+    _axes(ws, group="before", site="after")
+    refused = world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])["error"]
+    assert "site is measured after the exposure" in refused and "may have changed it" in refused
+    assert ws.get("ledger") == []
+    # positive control: a modifier measured before the exposure is scanned
+    _axes(ws, group="concurrent", site="before")
+    assert world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])["timing"] == {
+        "site": "before"
+    }
+
+
+def test_the_default_scan_leaves_out_a_covariate_measured_after_the_exposure(w):
+    ctx, ws = world.prepared(w)
+    main = programs.main_program(plan_of(ws), "H1")
+    widened = main.model_copy(update={"covariates": ["age", "site"]})
+    card = card_for(ctx, ws, "H1", ["site"])
+    axes = {"group": "before", "site": "after"}
+    assert _categorical_covariates(widened, card, 8, axes) == []
+    assert _categorical_covariates(widened, card, 8, {**axes, "site": "before"}) == ["site"]
+    assert _categorical_covariates(widened, card, 8, {}) == ["site"]
+
+
+def test_an_unknown_timing_is_kept_on_the_candidate_and_read_by_its_rating(unsealed):
+    ctx, ws = unsealed
+    entry = world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    assert entry["timing"] == {"site": "unknown"}
+    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
+    assert mapping(ws, "candidates")["cards"][0]["timing"] == "unknown"
+    # the rating changes no tier: the tier is the one the reserve rows and the validation set
+    assert world.call(ctx, ws, "confirm_candidates") == {"candidates": {"C1": "replicated"}}
+    card = mapping(ws, "candidates")["cards"][0]
+    record = card["iceman"]
+    assert record["items"]["timing"]["effect"] == "probably reduces"
+    assert record["items"]["direction"]["rating"] == "Definitely no"
+    assert record["items"]["chance"]["rating"] == "Chance an unlikely explanation"
+    assert record["overall"] in {"very low", "low", "moderate"}
+    assert "randomised trials" in record["adaptation"]
+    (lane,), _ = candidates_of(ws)
+    assert lane.details["card"]["iceman"] == record
+
+
+def test_a_modifier_measured_before_the_exposure_does_not_lower_the_rating(unsealed):
+    ctx, ws = unsealed
+    _axes(ws, group="concurrent", site="before")
+    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
+    world.call(ctx, ws, "confirm_candidates")
+    record = mapping(ws, "candidates")["cards"][0]["iceman"]
+    assert record["items"]["timing"]["effect"] == "does not reduce"
+    assert record["overall"] == "moderate"
 
 
 def test_a_candidate_the_reserve_rows_do_not_show_gets_no_tier(unsealed):

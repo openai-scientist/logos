@@ -169,3 +169,12 @@ def test_no_evalue_for_a_claim_that_is_not_causal_or_has_no_estimate():
 def test_a_causal_estimate_with_no_evalue_gives_a_recorded_gap(estimate, sd, contrast, word):
     got = confounding_evalue(estimate, sd, contrast=contrast)
     assert set(got) == {"gap"} and word in got["gap"]
+
+
+def test_a_recorded_limitation_costs_one_point_and_names_itself():
+    text = "the estimate no longer reaches the smallest effect of interest at a shift of -1"
+    got = grade("supported", [], False, False, [text])
+    assert got["grade"] == "B" and got["points"] == 3
+    assert got["reasons"] == [f"missing-data sensitivity: {text}"]
+    assert grade("supported", ["not_robust"], False, False, [text])["grade"] == "C"
+    assert grade("supported", [], False, False, [])["grade"] == "A"

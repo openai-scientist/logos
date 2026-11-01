@@ -16,6 +16,7 @@ from logos_engine import RunContext
 from logos_engine.harness import Workspace
 
 from logos_execution import handoff, names, programs
+from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
@@ -248,8 +249,17 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         exploratory = (
             verdict["experiment_id"] not in mains or hypothesis.get("label") == "exploratory"
         )
+        limitation = (
+            limitation_of(results.get(f"{verdict['hypothesis_id']}-sensitivity"))
+            if verdict["experiment_id"] in mains
+            else None
+        )
         grades[verdict["experiment_id"]] = grade(
-            verdict["verdict"], verdict.get("flags") or [], True, exploratory
+            verdict["verdict"],
+            verdict.get("flags") or [],
+            True,
+            exploratory,
+            limitations=[limitation] if limitation else (),
         )
     evalues = {}
     for hypothesis in plan.hypotheses:
@@ -271,7 +281,7 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
     plan, reruns = plan_of(ws), {}
     receipts = programs.receipts(ws)
     posted = mapping(ws, "results")
-    for slot in programs.slots(plan):
+    for slot in programs.slots(plan, sensitivity=True):
         if slot.entry_id not in receipts:
             continue
         try:

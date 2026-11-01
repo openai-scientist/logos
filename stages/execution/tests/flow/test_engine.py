@@ -152,13 +152,16 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
     async with h:
         state = await drive(h, made)
         assert state["phase"] == "published", state
-        # five programs reached the envelope before the agent did anything
+        # five programs and the two missing-data sensitivity analyses reached the envelope
+        # before the agent did anything
         assert set(h.platform.envelope) == {
             "H1-main",
             "H2-main",
             "H1-fork-1",
             "H1-negative-control",
             "H2-fork-1",
+            "H1-sensitivity",
+            "H2-sensitivity",
         }
         assert {e.kind for e in h.platform.envelope.values()} == {"confirmatory", "robustness"}
         assert len(h.platform.unseal_log) == 1
