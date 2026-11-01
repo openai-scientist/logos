@@ -34,7 +34,12 @@ THETA_TOLERANCE = 0.01
 #: often the interval falls inside the SESOI band.
 EQUIVALENCE = "≈ 0"
 _POWER_CALCULATOR = "power_two_groups"
+#: The multiples of the SESOI at which the sensitivity of the power is shown.
+SENSITIVITY_FACTORS = (0.5, 1.0, 2.0)
 _NO_INTERVAL = "no interval: coverage and bias not diagnosed"
+_NO_SENSITIVITY = (
+    "no closed form for this program: the power at half and double the SESOI is not shown"
+)
 _TWO_GROUP_FAMILIES = (AnalysisFamily.mean_difference, AnalysisFamily.linear_regression)
 # the streams of seeds a diagnosis derives from its golden seed
 _BIG, _REPLICATE, _NULL_TWIN, _PLANT, _PERMUTE = 1, 2, 3, 4, 5
@@ -132,10 +137,9 @@ def plant(analysis: Analysis, gamma: float, seed: int) -> Analysis:
 # -- closed form --------------------------------------------------------------------------------
 
 
-def _closed_form(analysis: Analysis, sesoi: float, alpha: float) -> dict | None:
-    """The power of the pooled two-sample t test at the SESOI, for a two-group comparison of a
-    numeric outcome (family mean difference or linear regression), with the outcome's standard
-    deviation and the group sizes of the twin, from the ``power_two_groups`` calculator."""
+def _two_group_inputs(analysis: Analysis) -> tuple[float, list[int]] | None:
+    """The outcome's standard deviation and the group sizes of the twin, for a two-group
+    comparison of a numeric outcome (family mean difference or linear regression)."""
     row = analysis.row
     if row.family not in _TWO_GROUP_FAMILIES or len(row.exposure) != 1 or len(row.outcome) != 1:
         return None
@@ -154,18 +158,55 @@ def _closed_form(analysis: Analysis, sesoi: float, alpha: float) -> dict | None:
     spread = float(numbers.std(ddof=1))
     if not spread > 0:
         return None
+    return spread, [int(n) for n in sizes]
+
+
+def _power_at(effect: float, spread: float, sizes: list[int], alpha: float) -> float | None:
+    """The power the ``power_two_groups`` calculator gives for ``effect``, or None."""
     request = CalculationRequest(
         calculator_id=_POWER_CALCULATOR,
-        effect=Quantity(value=sesoi, provenance="assumption"),
+        effect=Quantity(value=effect, provenance="assumption"),
         sd=Quantity(value=spread, provenance="assumption"),
-        n_groups=[int(n) for n in sizes],
+        n_groups=sizes,
         alpha=alpha,
         sidedness="two_sided",
     )
     result = calculate(request, frozenset({_POWER_CALCULATOR}))
-    if result.status != "computed" or result.power is None:
+    return result.power if result.status == "computed" else None
+
+
+def _closed_form(analysis: Analysis, sesoi: float, alpha: float) -> dict | None:
+    """The power of the pooled two-sample t test at the SESOI, for a two-group comparison of a
+    numeric outcome, with the outcome's standard deviation and the group sizes of the twin."""
+    inputs = _two_group_inputs(analysis)
+    if inputs is None:
         return None
-    return {"calculator": _POWER_CALCULATOR, "power": result.power}
+    power = _power_at(sesoi, inputs[0], inputs[1], alpha)
+    return None if power is None else {"calculator": _POWER_CALCULATOR, "power": power}
+
+
+def _sensitivity(analysis: Analysis, sesoi: float, alpha: float) -> dict | None:
+    """How the power moves with the SESOI at half, as planned and double: each SESOI, the SESOI
+    in units of the outcome's standard deviation, and the power of the ``power_two_groups``
+    calculator. It holds the twin's group sizes and spread only, never an estimate of the data."""
+    inputs = _two_group_inputs(analysis)
+    if inputs is None:
+        return None
+    spread, sizes = inputs
+    points = []
+    for factor in SENSITIVITY_FACTORS:
+        power = _power_at(sesoi * factor, spread, sizes, alpha)
+        if power is None:
+            return None
+        points.append(
+            {
+                "factor": factor,
+                "sesoi": sesoi * factor,
+                "standardized_sesoi": sesoi * factor / spread,
+                "power": power,
+            }
+        )
+    return {"calculator": _POWER_CALCULATOR, "sd": spread, "points": points}
 
 
 # -- the diagnosis ------------------------------------------------------------------------------
@@ -385,11 +426,12 @@ def diagnose(
     golden_seed = settings.golden_seed
     golden_frame = draw(n, golden_seed)
     reference = prepare(program, card, golden_frame, golden_seed)
-    closed = (
-        None
-        if equivalence or isinstance(reference, str)
-        else _closed_form(reference, sesoi, settings.alpha)
-    )
+    closed = sensitivity = None
+    if not equivalence and not isinstance(reference, str):
+        closed = _closed_form(reference, sesoi, settings.alpha)
+        sensitivity = _sensitivity(reference, sesoi, settings.alpha)
+    if sensitivity is None:
+        notes.append(_NO_SENSITIVITY)
     return {
         "program_sha256": program_sha256(program),
         "sesoi": sesoi,
@@ -416,6 +458,7 @@ def diagnose(
         },
         "null": {"permutations": permutations, "false_positive_rate": false_positive_rate},
         "closed_form": closed,
+        "sesoi_sensitivity": sensitivity,
         "notes": notes,
         "fit_seconds": fit_seconds,
         "big_n": big_n,

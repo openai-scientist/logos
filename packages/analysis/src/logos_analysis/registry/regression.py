@@ -35,6 +35,24 @@ _MAX_ITER = 200
 _EXPOSURE = "exposure"
 
 
+class ConstantCovariateError(NotComputedError):
+    """A covariate has one value in the rows of the analysis, so it adjusts for nothing while the
+    plan says it is adjusted for. ``columns`` names every such covariate."""
+
+    def __init__(self, columns: list[str]) -> None:
+        super().__init__("design_invalid")
+        self.columns = columns
+
+
+def constant_covariates(analysis: Analysis) -> list[str]:
+    """The covariates of the row that hold one value in the rows of the analysis."""
+    return [
+        name
+        for name in analysis.row.covariates
+        if name in analysis.frame.columns and analysis.frame[name].nunique() < 2
+    ]
+
+
 @dataclass(frozen=True)
 class _Design:
     """The predictors of one analysis: the exposure columns first, then the covariates."""
@@ -87,13 +105,19 @@ def _design(analysis: Analysis, *, multi_level_exposure: bool = False) -> _Desig
             raise NotComputedError("levels")
         columns = pd.DataFrame({_EXPOSURE: (exposure != row.reference_level).astype(float)})
     parts = [columns]
+    constant: list[str] = []
     for name in row.covariates:
         covariate = _column(analysis, name)
+        if covariate.nunique() < 2:
+            constant.append(name)
+            continue
         if _is_numeric(covariate):
             part = pd.DataFrame({f"cov:{name}": covariate.astype(float)})
         else:
             part = _dummies(analysis, name, covariate, f"cov:{name}")
-        parts.append(part.loc[:, part.nunique() > 1])
+        parts.append(part)
+    if constant:
+        raise ConstantCovariateError(constant)
     return _Design(pd.concat(parts, axis=1), list(columns.columns))
 
 

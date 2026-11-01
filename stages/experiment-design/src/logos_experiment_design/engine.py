@@ -85,7 +85,13 @@ with read_object only the objects the item at hand needs; contract_status tells 
 - Causal diagrams: every causal claim has a diagram (set_dag). The adjustment set is measured,
   holds no descendant of the exposure and blocks every backdoor path from the exposure to the
   outcome; code checks it by d-separation. The covariates of the program are exactly the
-  adjustment set.
+  adjustment set. The diagram draws every confounder the hypothesis names, with an edge into the
+  exposure and a path to the outcome that does not go through the exposure, and the outcome
+  descends from the exposure. A confounder the dataset lacks stays a node with measured false:
+  name it in residual_confounders and code states the residual confounding in the plan. Code
+  warns of an instrument in the adjustment set and states when the data cannot show time zero. A
+  variable that a population filter holds at one value is not a covariate: the adjustment set
+  keeps it and the program leaves it out.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a
@@ -103,10 +109,12 @@ with read_object only the objects the item at hand needs; contract_status tells 
   reference level and the estimand's contrast levels. Never binarize the exposure, or collapse its
   contrast levels, when the estimand's contrast names two levels: the transform renames them and the
   program no longer computes. Ordinal regression with many covariate levels is slow and may not
-  finish inside the diagnosis time cap: prefer few covariates. Code takes the exposure and outcome
-  from the estimand. Every plan requirement of the snapshot on a program variable that is no outcome
-  becomes a population filter; a requirement on an outcome is never a filter (code records it in the
-  plan as a limitation). Every population requirement of the snapshot's question map
+  finish inside the diagnosis time cap: prefer few covariates. A heavy-tailed numeric exposure or
+  outcome needs a log transform or a tail_choices entry of set_program that says why it stays on
+  its raw scale. Code takes the exposure and outcome from the estimand. Every plan requirement of
+  the snapshot on a program variable that is no outcome becomes a population filter; a requirement
+  on an outcome is never a filter (code records it in the plan as a limitation). Every population
+  requirement of the snapshot's question map
   ("population_requirements") becomes a population filter on its column in every program, with
   the levels the population names; one on a column with no levels is a limitation code states in
   the plan. Logistic, ordinal and multinomial regression, which may not
@@ -140,8 +148,12 @@ with read_object only the objects the item at hand needs; contract_status tells 
   and refuses a number you pass, and a metric without a defensible convention; it says nothing
   about the field. The SESOI is above zero; the direction equals the
   hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The
-  label is exploratory exactly when the diagnosed power at the SESOI is below min_power;
-  run_diagnosis tells which label each hypothesis must have. A new SESOI, a new direction or a new
+  label is exploratory exactly when run_diagnosis names a label limit: the diagnosed power at the
+  SESOI is below min_power, it clears min_power by less than power_mcse_factor Monte Carlo errors,
+  or a numeric column of the twin has a spread that differs from the release by more than
+  twin_sd_max. The label speaks of power only: the twin holds no confounding. run_diagnosis
+  tells which label each hypothesis must have, and shows the power at half and double the SESOI
+  for a two-group comparison. A new SESOI, a new direction or a new
   program needs a new diagnosis.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the

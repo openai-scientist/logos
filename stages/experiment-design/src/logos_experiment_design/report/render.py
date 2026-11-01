@@ -8,6 +8,10 @@ from logos_contract.handoff import AnalysisPlan
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
 
 NOT_DIAGNOSED = "not diagnosed"
+LABEL_SCOPE = (
+    "The label speaks of power only: the twin it was measured on holds no confounding and no "
+    "relation of the outcome to any variable, so it says nothing about whether the claim is true."
+)
 PREREGISTRATION_TEMPLATE = (
     "Van den Akker et al., Preregistration of secondary data analysis: "
     "A template and tutorial, Meta-Psychology 2021"
@@ -148,6 +152,7 @@ def _dag_lines(dag: dict[str, Any] | None) -> list[str]:
         f"- Nodes: {', '.join(nodes) if nodes else 'none'}",
         f"- Edges: {', '.join(edges) if edges else 'none'}",
         f"- Adjustment set: {fmt(sorted(dag.get('adjustment_set') or []))}",
+        *[f"- Limitation: {limit['text']}" for limit in dag.get("limitations") or []],
     ]
 
 
@@ -248,6 +253,11 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
     return lines
 
 
+def _label_limits(plan: AnalysisPlan, hid: str) -> list[str]:
+    """The limits the diagnosis recorded on the label, in words."""
+    return list((_diagnosis(plan, hid) or {}).get("label_limits") or [])
+
+
 def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
     if not diagnosis:
         return [NOT_DIAGNOSED]
@@ -262,7 +272,8 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
         f"- Twin: built from releases {fmt(twin.get('releases'))}, {fmt(twin.get('n'))} rows, "
         f"seed {fmt(twin.get('seed'))}",
         f"- Fidelity: largest marginal total variation {fmt(fidelity.get('marginal_max_tv'))}, "
-        f"largest correlation difference {fmt(fidelity.get('correlation_max_abs_diff'))}",
+        f"largest correlation difference {fmt(fidelity.get('correlation_max_abs_diff'))}, "
+        f"largest relative gap of a spread {fmt(fidelity.get('sd_max_rel_diff'))}",
         f"- Planted effect recovery: planted {fmt(planted.get('theta'))} "
         f"(strength {fmt(planted.get('gamma'))}), "
         f"mean estimate {fmt(planted.get('mean_estimate'))}, bias {fmt(planted.get('bias'))} "
@@ -279,6 +290,17 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
         lines.append(
             f"- Closed-form cross-check: {fmt(closed.get('calculator'))} gives power "
             f"{fmt(closed.get('power'))}"
+        )
+    sensitivity = diagnosis.get("sesoi_sensitivity")
+    if sensitivity:
+        lines.append(
+            f"- Sensitivity of the power to the SESOI ({fmt(sensitivity.get('calculator'))}, "
+            f"outcome spread {fmt(sensitivity.get('sd'))}): "
+            + "; ".join(
+                f"{fmt(p.get('sesoi'))} ({fmt(p.get('standardized_sesoi'))} standard deviations) "
+                f"gives power {fmt(p.get('power'))}"
+                for p in sensitivity.get("points") or []
+            )
         )
     lines.append(f"- Golden output hash: {fmt(golden.get('sha256'))}")
     split = diagnosis.get("split") or {}
@@ -410,7 +432,12 @@ def render_sap(plan: AnalysisPlan) -> str:
             "",
             f"- Claim type: {fmt(item.get('claim_type'))}",
             f"- Role: {fmt(item.get('role'))}",
-            f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))}",
+            f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))} {LABEL_SCOPE}",
+            *[f"- Label limit: {limit}." for limit in _label_limits(plan, hid)],
+            *[
+                f"- Tail choice: {name} stays on its raw scale: {reason}."
+                for name, reason in sorted((item.get("tail_choices") or {}).items())
+            ],
             *[
                 f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "
                 "A filter on an outcome selects rows by the outcome, so the plan applies no "
@@ -475,7 +502,8 @@ def render_preregistration(plan: AnalysisPlan) -> str:
     out: list[str] = [
         "# Preregistration of a secondary data analysis",
         "",
-        f"Plan {plan.id}, version {plan.version}. Sections follow {PREREGISTRATION_TEMPLATE}.",
+        f"Plan {plan.id}, version {plan.version}. Sections adapt {PREREGISTRATION_TEMPLATE}; "
+        "the method cards of the experiment design stage record where they differ from it.",
         "",
         "## Pinned inputs",
         "",

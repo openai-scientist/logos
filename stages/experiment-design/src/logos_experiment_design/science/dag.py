@@ -9,9 +9,12 @@ exposure, the outcome and the set."""
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 from typing import Any
 
 _MAX_PATHS = 20_000
+#: How many open paths the residual check reads.
+_MAX_SHOWN_PATHS = 50
 
 
 def _parse(dag: Any) -> tuple[dict[str, bool], list[tuple[str, str]], list[str]]:
@@ -138,24 +141,28 @@ def _connected(
     return False
 
 
-def _open_path(
-    edges: list[tuple[str, str]], given: set[str], start: str, goal: str
-) -> list[str] | None:
-    """One open path from ``start`` to ``goal`` given ``given``, drawn with arrows."""
+def _open_paths(
+    edges: list[tuple[str, str]], given: set[str], start: str, goal: str, limit: int
+) -> list[list[str]]:
+    """Up to ``limit`` open paths from ``start`` to ``goal`` given ``given``, drawn with arrows."""
     with_given = _ancestors(edges, given)  # a collider opens when it or a descendant is given
     steps: dict[str, list[tuple[str, str]]] = {}
     for source, target in edges:
         steps.setdefault(source, []).append((target, "->"))
         steps.setdefault(target, []).append((source, "<-"))
     budget = [_MAX_PATHS]
+    found: list[list[str]] = []
 
-    def walk(node: str, arrow_in: str | None, trail: list[str]) -> list[str] | None:
+    def walk(node: str, arrow_in: str | None, trail: list[str]) -> None:
         if node == goal:
-            return trail
+            found.append(trail)
+            return
         budget[0] -= 1
         if budget[0] < 0:
-            return None
+            return
         for other, arrow in steps.get(node, []):
+            if len(found) >= limit:
+                return
             if other in trail[0::2]:
                 continue
             if arrow_in is not None:
@@ -164,17 +171,115 @@ def _open_path(
                     continue
                 if not collider and node in given:
                     continue
-            found = walk(other, arrow, [*trail, arrow, other])
-            if found:
-                return found
-        return None
+            walk(other, arrow, [*trail, arrow, other])
 
-    return walk(start, None, [start])
+    walk(start, None, [start])
+    return found
 
 
-def backdoor_problems(dag: dict, exposure: str, outcome: str, adjustment: list[str]) -> list[str]:
+def _open_path(
+    edges: list[tuple[str, str]], given: set[str], start: str, goal: str
+) -> list[str] | None:
+    """One open path from ``start`` to ``goal`` given ``given``, drawn with arrows."""
+    paths = _open_paths(edges, given, start, goal, 1)
+    return paths[0] if paths else None
+
+
+def _has_collider(path: list[str]) -> bool:
+    arrows = path[1::2]
+    return any(a == "->" and b == "<-" for a, b in zip(arrows, arrows[1:], strict=False))
+
+
+def _plain(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def effect_problems(dag: dict, exposure: str, outcome: str) -> list[str]:
+    """The diagram of a causal claim draws a directed path from the exposure to the outcome."""
+    nodes, edges, problems = _parse(dag)
+    if problems or exposure not in nodes or outcome not in nodes:
+        return problems or ["the exposure and the outcome must be nodes of the diagram"]
+    if outcome in _descendants(edges, exposure):
+        return []
+    return [
+        f"the outcome {outcome!r} does not descend from the exposure {exposure!r}: the diagram "
+        "has no directed path between them, so it draws no effect to estimate. Draw the edge, or "
+        "the chain of edges, through which the exposure is thought to act on the outcome"
+    ]
+
+
+def confounder_problems(
+    dag: dict, exposure: str, outcome: str, confounders: Sequence[str]
+) -> list[str]:
+    """Each confounder the hypothesis names is a node that causes the exposure and causes the
+    outcome by a path that does not run through the exposure. A node matches a name when the two
+    agree in letters and digits, whatever the case or the separators."""
+    nodes, edges, problems = _parse(dag)
+    if problems or exposure not in nodes or outcome not in nodes:
+        return problems or ["the exposure and the outcome must be nodes of the diagram"]
+    by_name = {_plain(n): n for n in nodes}
+    causes_exposure = _ancestors(edges, {exposure}) - {exposure}
+    causes_outcome = _ancestors([(s, t) for s, t in edges if s != exposure], {outcome})
+    found: list[str] = []
+    for name in confounders:
+        node = by_name.get(_plain(name))
+        if node is None:
+            found.append(
+                f"the hypothesis names the confounder {name!r} and the diagram does not draw it. "
+                "Add it as a node (measured false when the dataset lacks it) with an edge into "
+                f"{exposure!r} and a path to {outcome!r}"
+            )
+        elif node in (exposure, outcome):
+            continue
+        elif node not in causes_exposure or node not in causes_outcome:
+            lacking = []
+            if node not in causes_exposure:
+                lacking.append(f"a path into {exposure!r}")
+            if node not in causes_outcome:
+                lacking.append(f"a path to {outcome!r} that does not go through {exposure!r}")
+            found.append(
+                f"the hypothesis names {name!r} as a confounder and the diagram does not draw it "
+                f"as one: node {node!r} lacks {' and '.join(lacking)}. Draw the missing edges"
+            )
+    return found
+
+
+def instrument_warnings(
+    dag: dict, exposure: str, outcome: str, adjustment: Sequence[str]
+) -> list[str]:
+    """The adjustment nodes that cause the exposure and reach the outcome only through it.
+    Adjusting for such an instrument adds bias, and amplifies the bias of any confounder left
+    unblocked (VanderWeele 2019, principles of confounder selection)."""
+    nodes, edges, problems = _parse(dag)
+    if problems or exposure not in nodes or outcome not in nodes:
+        return []
+    causes_exposure = _ancestors(edges, {exposure}) - {exposure}
+    causes_outcome = _ancestors([(s, t) for s, t in edges if s != exposure], {outcome})
+    return [
+        f"adjustment node {name!r} causes the exposure {exposure!r} and reaches the outcome "
+        f"{outcome!r} only through it, so it is an instrument; adjusting for an instrument can "
+        "add bias (VanderWeele 2019). Leave it out of the adjustment set unless you can defend it"
+        for name in adjustment
+        if name in causes_exposure and name not in causes_outcome
+    ]
+
+
+def backdoor_problems(
+    dag: dict,
+    exposure: str,
+    outcome: str,
+    adjustment: list[str],
+    *,
+    confounders: Sequence[str] = (),
+    residual: Sequence[str] = (),
+) -> list[str]:
     """Why ``adjustment`` is not a valid backdoor adjustment set for the effect of the exposure on
-    the outcome; an empty list when it is valid. Assumes ``dag_problems`` found nothing."""
+    the outcome; an empty list when it is valid. Assumes ``dag_problems`` found nothing.
+
+    The outcome must descend from the exposure, and each of ``confounders`` (the names the
+    hypothesis gives) must be drawn as a common cause. ``residual`` names unmeasured nodes the
+    researcher declares as confounding the set cannot block: the backdoor check runs without them,
+    and they must be what keeps a path open."""
     nodes, edges, problems = _parse(dag)
     if problems or exposure not in nodes or outcome not in nodes:
         return problems or ["the exposure and the outcome must be nodes of the diagram"]
@@ -192,12 +297,55 @@ def backdoor_problems(dag: dict, exposure: str, outcome: str, adjustment: list[s
                 f"adjustment node {name!r} is a descendant of the exposure {exposure!r}; "
                 "adjusting for it blocks part of the effect or opens a path"
             )
+    for name in residual:
+        if name not in nodes:
+            problems.append(f"residual confounder {name!r} is not a node of the diagram")
+        elif name in (exposure, outcome) or name in chosen:
+            problems.append(
+                f"residual confounder {name!r} cannot be the exposure, the outcome or adjusted for"
+            )
+        elif nodes[name]:
+            problems.append(
+                f"residual confounder {name!r} is measured; put it in the adjustment set instead"
+            )
+    if problems:
+        return problems
+    problems = effect_problems(dag, exposure, outcome)
+    problems += confounder_problems(dag, exposure, outcome, confounders)
     if problems:
         return problems
     backdoor = [(s, t) for s, t in edges if s != exposure]
     keep = _ancestors(backdoor, {exposure, outcome, *chosen})
-    if _connected(backdoor, keep, chosen, exposure, outcome):
-        path = _open_path(backdoor, chosen, exposure, outcome)
-        shown = " ".join(path) if path else f"{exposure} ... {outcome}"
-        problems.append(f"the backdoor path {shown} is open given the adjustment set")
-    return problems
+    if not _connected(backdoor, keep, chosen, exposure, outcome):
+        if residual:
+            return [
+                "the adjustment set already blocks every backdoor path, so there is no residual "
+                f"confounding to declare ({', '.join(sorted(residual))}); leave "
+                "residual_confounders empty"
+            ]
+        return []
+    declared = set(residual)
+    if declared:
+        # residual confounding is a fork the set cannot block; a path the adjustment itself opens
+        # (through a collider) is not that, and neither is a path that avoids the declared nodes
+        for path in _open_paths(backdoor, chosen, exposure, outcome, _MAX_SHOWN_PATHS):
+            if _has_collider(path):
+                return [
+                    f"the adjustment set opens the backdoor path {' '.join(path)} through a "
+                    "collider; remove that node from the adjustment set"
+                ]
+            if not declared & set(path[0::2]):
+                return [
+                    f"the backdoor path {' '.join(path)} stays open outside the declared "
+                    "residual confounders; adjust for a measured node on it or declare its "
+                    "unmeasured cause"
+                ]
+        return []
+    path = _open_path(backdoor, chosen, exposure, outcome) or [exposure, "...", outcome]
+    hint = (
+        "; if an unmeasured common cause on it cannot be adjusted for, name it in "
+        "residual_confounders and the plan states the residual confounding"
+        if not _has_collider(path) and any(not nodes[n] for n in path[::2])
+        else ""
+    )
+    return [f"the backdoor path {' '.join(path)} is open given the adjustment set{hint}"]

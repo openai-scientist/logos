@@ -2,7 +2,9 @@
 
 import copy
 
+import numpy as np
 from logos_engine.harness import Actor
+from scipy.stats import norm
 
 from logos_experiment_design import items
 from logos_experiment_design.items import CONTRACT
@@ -379,3 +381,54 @@ def test_a_power_that_rounds_to_min_power_prints_more_digits_and_keeps_its_side(
             assert reason == f"The diagnosed power at the SESOI is {power}, {side} min_power 0.9."
     finally:
         put(ws, "limits", limits)
+
+
+def _released_numeric(ws, column, sigma):
+    """A release of ``column`` whose quantiles are those of a lognormal with this sigma (a normal
+    variable when sigma is None)."""
+    levels = [round(i / 100, 2) for i in range(1, 100)]
+    z = norm.ppf(levels)
+    values = z if sigma is None else np.exp(sigma * z)
+    answers = {"TAIL": {"columns": {column: {"kind": "numeric", "integer": False, "quantiles": {
+        "levels": levels, "values": [float(v) for v in values]}}}}}  # fmt: skip
+    ws.put("release_answers", {**ws.get("release_answers"), **answers}, Actor.code)
+    return {"twin": {"releases": ["TAIL"]}}
+
+
+def _tail_world(fresh, **program):
+    ctx, ws = fresh
+    call(ctx, ws, "show_levels", **world.LEVELS)
+    call(ctx, ws, "define_estimands", **world.ESTIMANDS)
+    return ctx, ws, {**world.PROGRAMS[0], **program}
+
+
+def test_a_heavy_tailed_outcome_needs_a_recorded_choice_and_no_forced_transform(fresh):
+    ctx, ws, program = _tail_world(fresh)
+    assert call(ctx, ws, "set_program", **program)["ok"]
+    current = items.programs.current(ws, "H1")
+    entry = _released_numeric(ws, "JobSat", sigma=1.5)
+    (problem,) = items.tail_problems(ws, "H1", entry, current)
+    assert problem.startswith("H1: JobSat has heavy tails") and "tail_choices" in problem
+    # a normal variable needs nothing: the matcher is silent when the tail is light
+    quiet = _released_numeric(ws, "JobSat", sigma=None)
+    assert items.tail_problems(ws, "H1", quiet, current) == []
+    assert items.tail_ratio({"kind": "categorical"}) is None
+    # the choice to keep the raw scale is recorded with a reason, and nothing transforms it
+    kept = {"variable": "JobSat", "reason": "the mean is the quantity the claim is about"}
+    result = call(ctx, ws, "set_program", **program, tail_choices=[kept])
+    assert result.get("ok"), result
+    assert ws.get("tail_choices") == {"H1": {"JobSat": kept["reason"]}}
+    entry = _released_numeric(ws, "JobSat", sigma=1.5)
+    assert items.tail_problems(ws, "H1", entry, items.programs.current(ws, "H1")) == []
+    assert items.programs.current(ws, "H1").transforms == []
+
+
+def test_a_log_transform_of_a_heavy_tailed_variable_is_a_recorded_choice(fresh):
+    ctx, ws, _ = _tail_world(fresh)
+    assert call(ctx, ws, "set_program", **world.PROGRAMS[1])["ok"]
+    current = items.programs.current(ws, "H2")
+    entry = _released_numeric(ws, "ConvertedCompYearly", sigma=2.0)
+    assert items.tail_problems(ws, "H2", entry, current) == []
+    bare = current.model_copy(update={"transforms": []})
+    (problem,) = items.tail_problems(ws, "H2", entry, bare)
+    assert "ConvertedCompYearly has heavy tails" in problem and "log transform" in problem

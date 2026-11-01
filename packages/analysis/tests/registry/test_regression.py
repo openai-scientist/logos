@@ -18,7 +18,13 @@ import pytest
 from logos_contract.artifacts import IndexedExperiment
 
 from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
-from logos_analysis.registry.regression import _Design, _fit_cumulative_logit, _vif
+from logos_analysis.registry.regression import (
+    ConstantCovariateError,
+    _Design,
+    _fit_cumulative_logit,
+    _vif,
+    constant_covariates,
+)
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 REFERENCE = json.loads((FIXTURES / "regression_reference.json").read_text())
@@ -273,3 +279,25 @@ def test_perfectly_collinear_predictors_have_a_bad_variance_inflation():
     x["c"] = x["a"] + x["b"]
     (check,) = _vif(_Design(x, ["a"]))
     assert check.bad
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("linear_numeric", 3.0), ("logistic_numeric", "one level")]
+)
+def test_a_constant_covariate_is_refused_and_named(name, value):
+    base = _analysis(name)
+    covariate = base.row.covariates[0]
+    constant = base.frame.assign(**{covariate: value})
+    analysis = _with_frame(base, constant)
+    assert constant_covariates(analysis) == [covariate]
+    with pytest.raises(ConstantCovariateError) as caught:
+        estimate(analysis)
+    assert caught.value.reason == "design_invalid"
+    assert caught.value.columns == [covariate]
+    # the error is a not-computed error, so every caller that handles one handles this
+    assert isinstance(caught.value, NotComputedError)
+
+
+def test_a_varying_covariate_is_not_reported_as_constant():
+    analysis = _analysis("linear_numeric")
+    assert constant_covariates(analysis) == []

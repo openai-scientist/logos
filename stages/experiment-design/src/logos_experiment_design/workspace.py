@@ -46,6 +46,7 @@ LIMIT_FIELDS = (
     "bias_tolerance",
     "twin_tv_max",
     "twin_corr_max",
+    "tail_ratio_limit",
     "min_main_figures",
     "max_levels",
     "min_cell",
