@@ -80,10 +80,10 @@ min_cell minus 1 is never shown.
   refuses it and records the requirement. Every validity anomaly and every suspect_code anomaly
   has a recipe step or a plan requirement. Cleaning never looks at the outcome.
 - Numeric oddities: code reports three more anomalies. A suspect_code is one value that many rows
-  share at an end of the column, far from every other value (set_missing_codes citing it, when it is a code for a
-  missing answer). A near_copy is a pair of columns that move almost together, and a scale_shift
-  is a column that looks recorded in another unit in some rows; both appear in the fitness
-  reasons and need no recipe step.
+  share at an end of the column, far from every other value (set_missing_codes citing it, when
+  it is a code for a missing answer). A near_copy is a pair of columns that move almost together,
+  and a scale_shift is a column that looks recorded in another unit in some rows; both appear in
+  the fitness reasons and need no recipe step.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
   has no column. The map has at least one exposure and one outcome requirement.
