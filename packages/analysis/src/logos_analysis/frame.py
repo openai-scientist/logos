@@ -152,7 +152,11 @@ def _rated_levels(variable: Variable, text: pd.Series) -> list[str]:
     return sorted(found, key=lambda v: _whole(v) or 0)
 
 
-def _categorical_column(series: pd.Series, variable: Variable) -> pd.Series:
+def _categorical_column(
+    series: pd.Series, variable: Variable, *, place_unlisted: bool = True
+) -> pd.Series:
+    """The cells as text, with missing codes removed and number aliases of a level resolved.
+    ``place_unlisted`` then gives each level the card does not list its place in the analysis."""
     text = _texts(series)
     blank = text.isna() | (text == "")
     text = text.mask(blank)
@@ -179,6 +183,8 @@ def _categorical_column(series: pd.Series, variable: Variable) -> pd.Series:
                 mapping[value] = alias
         if mapping:
             text = text.replace(mapping)
+        if not place_unlisted:
+            return text
         # A level the card does not list was merged into the card's rare-levels entry (when it
         # has one); without that entry the row cannot be placed and is dropped. A whole number of
         # a rated column is a score outside the released range, not an unknown level.
@@ -411,7 +417,11 @@ def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variab
         if variable.measure == "scale":
             text = _texts(_numeric_column(kept[name], variable))
         else:
+            # A plan's population names real levels, and the release behind the card may have
+            # hidden some of them as rare; those rows stay in the stated population.
             text = _categorical_column(kept[name], variable)
+            named = _categorical_column(kept[name], variable, place_unlisted=False)
+            return text.isin(condition.levels) | named.isin(condition.levels)
         return text.isin(condition.levels)
     numbers = _numeric_column(kept[name], variable)
     inside = numbers.notna()

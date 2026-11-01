@@ -141,6 +141,26 @@ def test_a_level_the_card_does_not_list_is_dropped_when_it_has_no_merged_label(f
     assert not analysis.frame.index.isin(range(5)).any()
 
 
+def test_a_population_keeps_a_named_level_the_release_hid_as_rare(frame):
+    frame.loc[:4, "group"] = "rare"
+    card = rare_level_card(merged=True)
+    row = experiment(population=[RowFilter(variable="group", levels=["a", "rare"])])
+    kept = build_analysis(frame, card, row, keep_all(), 1).frame
+    assert kept.index.isin(range(5)).any()  # the population names it, so its rows are in
+    assert set(kept["group"]) <= {"a", "<2 levels below min_cell>"}  # and it stays merged as data
+    # positive control: a population without that level leaves those rows out
+    without = experiment(population=[RowFilter(variable="group", levels=["a"])])
+    assert not build_analysis(frame, card, without, keep_all(), 1).frame.index.isin(range(5)).any()
+
+
+def test_a_population_may_still_name_the_merged_label(frame):
+    frame.loc[:4, "group"] = "rare"
+    card = rare_level_card(merged=True)
+    row = experiment(population=[RowFilter(variable="group", levels=["<2 levels below min_cell>"])])
+    kept = build_analysis(frame, card, row, keep_all(), 1).frame
+    assert len(kept) and kept.index.isin(range(5)).all()
+
+
 def design_card(design: SurveyDesign):
     card = make_card("0" * 64)
     extra = [
