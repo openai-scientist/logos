@@ -22,6 +22,7 @@ from logos_dataset.data.fitness import fitness
 from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.workspace import (
     PRIMARY,
+    anomalies_of,
     dictionary_of,
     is_exploring,
     limits_of,
@@ -261,6 +262,7 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         ws.get("plan_requirements") or [],
         decision_of(split),
         repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
+        anomalies_of(ws),
     )
 
 

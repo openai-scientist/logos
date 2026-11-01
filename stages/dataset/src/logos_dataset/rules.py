@@ -96,7 +96,8 @@ ENGINE = (
         "data.recipe:recipe_refusal",
     ),
     Rule(
-        "Every validity anomaly has a recipe step or a plan requirement.",
+        "Every validity anomaly and every suspect_code anomaly has a recipe step or a plan "
+        "requirement.",
         "items:check_cleaning_recipe",
     ),
     Rule("A gap has no column.", "tools.question:_map_refusal"),

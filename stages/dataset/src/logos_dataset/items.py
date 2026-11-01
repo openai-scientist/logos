@@ -41,6 +41,9 @@ from logos_dataset.workspace import (
 )
 
 _SHA = re.compile(r"[a-f0-9]{64}")
+#: The anomaly kinds that need a recipe step or a plan requirement. A near_copy or a scale_shift
+#: has none: it is stated in the fitness reasons instead.
+ANSWERED_KINDS = ("validity", "suspect_code")
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")
 _SHOWN_PROBLEMS = 3
@@ -212,18 +215,21 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     answered = {s["cites"] for s in steps} | {
         p["anomaly_id"] for p in ws.get("plan_requirements") or []
     }
-    open_validity = [a for a in anomalies if a["kind"] == "validity" and a["id"] not in answered]
+    open_validity = [
+        a for a in anomalies if a["kind"] in ANSWERED_KINDS and a["id"] not in answered
+    ]
     asked = [a["id"] for a in open_validity if _on_question_variable(a, roles)]
     problems.append(
         _named(
-            "a recipe step or a plan requirement must answer these validity anomalies",
+            "a recipe step or a plan requirement must answer these validity and suspect_code "
+            "anomalies",
             [a["id"] for a in open_validity if a["id"] not in asked],
         )
         or ""
     )
     problems.append(
         _named(
-            "a plan requirement must answer these validity anomalies of a question variable "
+            "a plan requirement must answer these anomalies of a question variable "
             "(write it with write_recipe_step, kind set_invalid_missing, citing the anomaly and "
             "its check: code refuses the step and records the plan requirement)",
             asked,

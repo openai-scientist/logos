@@ -229,7 +229,8 @@ def _survey(
     variables: list[Variable],
 ) -> list[dict[str, Any]]:
     """Quality and candidate keys of every source; for the primary also its hash, the
-    structured missingness and the text variants. One job when the table is on a runner."""
+    structured missingness, the numeric oddities and the text variants. One job when the table is
+    on a runner."""
     s = ctx.settings
     calls = [tables.call("quality", min_cell=s.min_cell), tables.call("keys", columns=identifiers)]
     if source_id == PRIMARY:
@@ -243,6 +244,9 @@ def _survey(
                 low=s.missing_pattern_low,
                 min_cell=s.min_cell,
                 max_levels=s.max_levels,
+                identifiers=identifiers,
+                missing_codes={v.name: v.missing_values for v in variables if v.missing_values},
+                max_columns=s.numeric_compare_max,
             ),
             tables.call("text_variants"),
         ]
@@ -270,7 +274,8 @@ def _primary(
     params = ctx.params
     if planned.title and not local.dataset_info(ctx).get("name"):
         params = {**ctx.params, "dataset": {**local.dataset_info(ctx), "name": planned.title}}
-    gaps = [*loaded.gaps, *repeat_gaps(read.variables)]
+    oddities, limit_gaps = numeric_anomalies(missing)
+    gaps = [*loaded.gaps, *repeat_gaps(read.variables), *limit_gaps]
     card = build_card(
         loaded,
         read.variables,
@@ -309,7 +314,68 @@ def _primary(
         for p in missing["patterns"]
     ]
     put(ws, "anomalies", [], Actor.code)
-    put_anomalies(ws, found + variants["variants"])
+    put_anomalies(ws, found + oddities + variants["variants"])
+
+
+def _value_text(item: dict[str, Any]) -> str:
+    value = float(item["value"])
+    shown = str(int(value)) if value == int(value) else repr(value)
+    return f"-{shown}" if item.get("negative") else shown
+
+
+def numeric_anomalies(answer: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The anomalies of the suspect codes, near-copies and unit shifts that the table op found,
+    and the gap to record when the comparison of columns was limited. An older runner answers
+    none of them."""
+    found: list[dict[str, Any]] = []
+    for item in answer.get("suspect_codes", []):
+        column, value, rows = item["column"], _value_text(item), item["n_rows"]
+        held = f"{rows} rows" if rows is not None else "some rows"
+        found.append(
+            {
+                "id": f"code:{column}:{value}",
+                "kind": "suspect_code",
+                "columns": [column],
+                "value": value,
+                "counts": {"n_rows": rows},
+                "text": f"{column} holds the value {value} in {held}, far from the rest of the "
+                "column: it may be a code for a missing or invalid answer",
+                "source": "code",
+            }
+        )
+    copies = answer.get("near_copies", {})
+    for first, second in copies.get("pairs", []):
+        found.append(
+            {
+                "id": f"near_copy:{first}+{second}",
+                "kind": "near_copy",
+                "columns": [first, second],
+                "text": f"{first} and {second} move almost together: one may be derived from the "
+                "other or recorded after it, so it may be leakage",
+                "source": "code",
+            }
+        )
+    for item in answer.get("scale_shifts", []):
+        column, by, levels = item["column"], item["by"], item["levels"]
+        found.append(
+            {
+                "id": f"scale:{column}:by:{by}",
+                "kind": "scale_shift",
+                "columns": [column, by],
+                "levels": levels,
+                "power": item["power"],
+                "text": f"{column} looks recorded in another unit where {by} is "
+                f"{', '.join(levels)}: the groups differ by about a power of ten ({item['power']})",
+                "source": "code",
+            }
+        )
+    gaps = []
+    if copies.get("limited"):
+        gaps.append(
+            f"near-copies and unit shifts were compared in the first {copies['compared']} "
+            "numeric columns only"
+        )
+    return found, gaps
 
 
 def _harmonisation(ws: Workspace, done: dict[str, _Read]) -> None:

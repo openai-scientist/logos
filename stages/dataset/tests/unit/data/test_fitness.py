@@ -97,3 +97,22 @@ def test_time_columns_are_date_columns_and_columns_ordered_by_time():
 
 def test_plan_requirement_off_question_columns_is_no_limit():
     assert fitness(qmap(), {}, [{"column": "other"}], OK)[0] == Fitness.fit
+
+
+def test_a_near_copy_and_a_scale_shift_are_limits_that_name_their_columns():
+    copy = {"kind": "near_copy", "columns": ["final", "exam"]}
+    shift = {"kind": "scale_shift", "columns": ["midterm", "batch"], "levels": ["b2"]}
+    other = {"kind": "validity", "columns": ["x"]}
+    verdict, reasons, rules = fitness(qmap(), {}, [], OK, None, [copy, shift, other])
+    assert verdict == Fitness.fit_with_limits and rules == ["near_copy", "scale_shift"]
+    assert "final and exam" in reasons[0] and "may be leakage" in reasons[0]
+    assert "midterm where batch is b2" in reasons[1] and "another unit" in reasons[1]
+    assert fitness(qmap(), {}, [], OK, None, [other]) == (Fitness.fit, [], [])
+
+
+def test_a_near_copy_never_rejects_a_source_and_many_pairs_are_counted():
+    pairs = [{"kind": "near_copy", "columns": [f"a{i}", f"b{i}"]} for i in range(6)]
+    verdict, reasons, _ = fitness(qmap(), {}, [], OK, None, pairs)
+    assert verdict == Fitness.fit_with_limits and "and 2 more pairs" in reasons[0]
+    verdict, _, rules = fitness(qmap(exposure="gap"), {}, [], OK, None, pairs)
+    assert verdict == Fitness.not_fit and "near_copy" not in rules

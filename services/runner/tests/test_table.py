@@ -329,3 +329,59 @@ def test_the_fixed_relations_errors_pass_and_any_other_error_text_is_refused(tmp
     result.table[0]["error"] = f"column {SECRET} is not in the table"
     with pytest.raises(FirewallError):
         check(result, request, names)
+
+
+ODD = {
+    "suspect_codes": [{"column": "age", "value": 999.0, "negative": True, "n_rows": None}],
+    "near_copies": {"pairs": [["age", "age"]], "compared": 2, "limited": False},
+    "scale_shifts": [{"column": "age", "by": "age", "levels": ["yes"], "power": 10}],
+}
+
+
+def test_the_firewall_passes_the_numeric_oddities_of_the_missingness_answer():
+    result = fake({"patterns": [], "n_missing": {}, **ODD})
+    assert check(result, one_call_request(), NAMES) == result
+
+
+@pytest.mark.parametrize("key", ["suspect_codes", "near_copies", "scale_shifts"])
+def test_the_firewall_refuses_a_foreign_word_in_the_numeric_oddities(key):
+    planted = {"suspect_codes": [{"column": SECRET, "value": 1.0}]}
+    if key == "near_copies":
+        planted = {"near_copies": {"pairs": [["age", SECRET]]}}
+    if key == "scale_shifts":
+        planted = {"scale_shifts": [{"column": "age", "by": "age", "levels": [SECRET]}]}
+    with pytest.raises(FirewallError, match="not allowed"):
+        check(fake({"patterns": [], "n_missing": {}, **planted}), one_call_request(), NAMES)
+
+
+def test_the_firewall_refuses_a_key_the_oddities_do_not_write():
+    planted = {"near_copies": {"pairs": [], "correlation_of_pair": 0.99}}
+    with pytest.raises(FirewallError, match="not allowed"):
+        check(fake(planted), one_call_request(), NAMES)
+
+
+def test_a_table_job_with_a_planted_error_passes_the_firewall(tmp_path):
+    rng = pd.Series(range(200), dtype=float)
+    frame = pd.DataFrame(
+        {
+            "x": rng,
+            "copy": rng * 2 + 1,
+            "credits": [999.0 if i < 10 else 12.0 + i % 5 for i in range(200)],
+        }
+    )
+    path, sha256 = write_csv(frame, tmp_path)
+    args = {
+        "numeric": ["x", "copy", "credits"],
+        "high": 0.5,
+        "low": 0.1,
+        "min_cell": 5,
+        "max_levels": 5,
+    }
+    ask = TableAsk(filename=FILENAME, calls=[TableCall(op="missingness", args=args)])
+    request = make_request(sha256, ask)
+    result, names = table(request, path)
+    assert result.status == "done"
+    (found,) = result.table
+    assert found["suspect_codes"][0]["column"] == "credits"
+    assert ["x", "copy"] in found["near_copies"]["pairs"]
+    assert check(result, request, names) == result

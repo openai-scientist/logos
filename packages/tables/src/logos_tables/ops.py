@@ -22,6 +22,7 @@ from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.harmonise import is_numeric, level_set, overlap_share
 from logos_tables.keys import key_report
 from logos_tables.masks import as_missing
+from logos_tables.numeric_anomalies import near_copies, scale_shifts, suspect_codes
 from logos_tables.quality import missingness_patterns, profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
 from logos_tables.relations import relations
@@ -67,6 +68,10 @@ class _Missingness(BaseModel):
     low: float
     min_cell: int = Field(ge=1)
     max_levels: int = Field(ge=2)
+    # for the numeric oddities that the same call reports
+    identifiers: list[str] = []
+    missing_codes: dict[str, list[str]] = {}  # declared missing codes per column
+    max_columns: int = Field(200, ge=2)  # numeric columns compared for near-copies and scales
 
 
 class _Checks(BaseModel):
@@ -119,6 +124,8 @@ def _hash(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 
 def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """Structured missingness, and with it the numeric oddities of the same typed table: suspect
+    codes, near-copies and columns recorded in another unit in some groups."""
     a = _Missingness.model_validate(args)
     typed = frame.copy()
     for column in a.numeric:
@@ -126,7 +133,13 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             typed[column] = pd.to_numeric(typed[column], errors="coerce")
     patterns = missingness_patterns(typed, a.high, a.low, a.min_cell, a.max_levels)
     n_missing = {p["column"]: int(frame[p["column"]].isna().sum()) for p in patterns}
-    return {"patterns": patterns, "n_missing": n_missing}
+    return {
+        "patterns": patterns,
+        "n_missing": n_missing,
+        "suspect_codes": suspect_codes(typed, a.numeric, a.missing_codes, a.min_cell),
+        "near_copies": near_copies(typed, a.numeric, a.identifiers, a.max_columns),
+        "scale_shifts": scale_shifts(typed, a.numeric, a.max_columns),
+    }
 
 
 def _text_variants(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:

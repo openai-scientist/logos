@@ -44,8 +44,9 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 #: The keys and words that the operations of ``logos_tables.ops`` write into an answer on their
 #: own: the keys of ``ops.py``, ``quality.py`` (``profile_quality``, ``missingness_patterns``,
-#: ``text_variants``), ``keys.py``, ``checks.py`` (``CheckRun``, ``order_candidates``) and
-#: ``blind.py`` and ``relations.py``, and their fixed values (the ``pass`` and ``fail`` status, a
+#: ``text_variants``), ``numeric_anomalies.py``, ``keys.py``, ``checks.py`` (``CheckRun``,
+#: ``order_candidates``) and ``blind.py`` and
+#: ``relations.py``, and their fixed values (the ``pass`` and ``fail`` status, a
 #: kind, a reason, the ``numeric`` and ``categorical`` kinds, the ``spearman`` method).
 TABLE_WORDS = frozenset(
     {
@@ -56,6 +57,8 @@ TABLE_WORDS = frozenset(
         "n_changed", "source", "runs", "check_id", "rows_checked", "failing", "below",
         "above", "status", "candidates", "lo", "hi", "violations", "complete", "flags",
         "flag", "overlap", "error",
+        "suspect_codes", "near_copies", "scale_shifts", "negative", "n_rows", "pairs",
+        "compared", "limited", "power",
         "structured_missingness", "text_variants", "code", "pass", "fail", "no check yet",
         "not measured from the rows", FLAG,
         "n", "quantiles", "values", "mean", "sd", "integer", "label", "count", "merged",

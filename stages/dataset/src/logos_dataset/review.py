@@ -18,7 +18,9 @@ DUTY = (
     "(a codebook, a file attribute or the researcher), not guessed; that the split is free of "
     "leakage (a column that stands for the outcome, a duplicate across parts); and that the "
     "fitness verdict states its limits (fitness_reasons) so that a later stage does not read "
-    "'fit' as 'fit for any question'."
+    "'fit' as 'fit for any question'. Read the anomalies that code found (a code many rows share, "
+    "columns that move almost together, a column in another unit in some rows) and check that "
+    "each is answered or stated."
 )
 # the parts the reviewer judges come first, so a cut at MAX_CHARS drops the profile, not them;
 # the short parts come before the dictionary, which grows with the width of the table
@@ -29,6 +31,7 @@ _ORDER = (
     "fitness_rules",
     "source_roles",
     "sources",
+    "anomalies",
     "dictionary",
     "data_checks",
     "cleaning_recipe",
@@ -43,6 +46,7 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     if ws.get("data_card") is None:
         return None
     built = build_snapshot(ws).model_dump(mode="json")
+    built["anomalies"] = built["profile"]["anomalies"]
     return {key: built[key] for key in _ORDER}
 
 

@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
 from logos_contract.jobs import TableAsk, TableCall, TableRecipe
@@ -132,3 +133,157 @@ def test_the_engine_and_a_runner_hash_the_same_table_alike(raw):
     (there,) = answer(raw, TableAsk(filename="t.csv", calls=[TableCall(op="hash", args={})]))
     assert here == there
     assert frame_hash(as_missing(stored(raw))) == here["hash"]
+
+
+# -- numeric oddities of the missingness operation -----------------------------------------------
+
+
+def _oddities(frame, numeric=None, **args):
+    """The answer of the missingness operation over a typed table."""
+    given = {
+        "numeric": list(frame.columns) if numeric is None else numeric,
+        "high": 0.8,
+        "low": 0.2,
+        "min_cell": 5,
+        "max_levels": 5,
+        **args,
+    }
+    (found,) = answer_calls(frame, [TableCall(op="missingness", args=given)])
+    return found
+
+
+def _normal(n=2000, seed=1):
+    return pd.Series(np.random.default_rng(seed).normal(15, 3, n).round(1))
+
+
+def test_an_impossible_code_that_many_rows_share_is_a_suspect_code():
+    x = _normal()
+    x[:30] = 999  # 1.5% of the rows
+    found = _oddities(pd.DataFrame({"credits": x}))["suspect_codes"]
+    assert found == [{"column": "credits", "value": 999.0, "negative": False, "n_rows": 30}]
+
+
+def test_the_suspect_code_check_finds_a_negative_code_by_its_magnitude():
+    x = _normal()
+    x[:30] = -999
+    (found,) = _oddities(pd.DataFrame({"credits": x}))["suspect_codes"]
+    assert (found["value"], found["negative"]) == (999.0, True)
+
+
+def test_a_heavy_tailed_column_with_no_repeated_value_has_no_suspect_code():
+    x = pd.Series(np.random.default_rng(2).standard_cauchy(2000))
+    assert _oddities(pd.DataFrame({"x": x}))["suspect_codes"] == []
+
+
+def test_a_declared_missing_code_is_not_a_suspect_code():
+    x = _normal()
+    x[:30] = 999
+    frame = pd.DataFrame({"credits": x})
+    assert _oddities(frame, missing_codes={"credits": ["999"]})["suspect_codes"] == []
+
+
+def test_a_column_whose_other_rows_are_constant_has_no_suspect_code():
+    x = pd.Series([3.0] * 1970 + [999.0] * 30)
+    assert _oddities(pd.DataFrame({"x": x}))["suspect_codes"] == []
+
+
+def test_a_rounded_value_with_higher_values_above_it_is_not_a_suspect_code():
+    rng = np.random.default_rng(3)
+    pay = np.round(rng.lognormal(11, 1, 5000), -3)
+    pay[:60], pay[60:90], pay[90:100] = 1_000_000.0, 2_000_000.0, 9_000_000.0
+    pay[100] = 40_000_000.0
+    assert _oddities(pd.DataFrame({"pay": pay}))["suspect_codes"] == []
+
+
+def test_a_column_of_mostly_zeros_has_no_suspect_code():
+    x = np.zeros(5000)
+    x[:300], x[300:400] = 1.0, 2.0
+    assert _oddities(pd.DataFrame({"x": x}))["suspect_codes"] == []
+
+
+def test_a_code_under_the_row_floor_is_not_a_suspect_code():
+    x = _normal()
+    x[:4] = 999
+    assert _oddities(pd.DataFrame({"x": x}))["suspect_codes"] == []
+
+
+def test_a_suspect_code_under_min_cell_leaves_no_count():
+    x = _normal(400)
+    x[:6] = 999
+    (found,) = _oddities(pd.DataFrame({"x": x}), min_cell=10)["suspect_codes"]
+    assert found["n_rows"] is None
+
+
+def test_a_column_that_follows_another_closely_is_a_near_copy():
+    rng = np.random.default_rng(3)
+    exam = pd.Series(rng.normal(60, 15, 500))
+    frame = pd.DataFrame(
+        {
+            "exam": exam,
+            "final": exam + rng.normal(0, 1.5, 500),
+            "other": pd.Series(rng.normal(0, 1, 500)),
+            "honest": exam * 0.7 + rng.normal(0, 15, 500),
+        }
+    )
+    found = _oddities(frame)["near_copies"]
+    assert found == {"pairs": [["exam", "final"]], "compared": 4, "limited": False}
+
+
+def test_a_pair_of_identifiers_is_not_a_near_copy():
+    ids = pd.Series(range(500), dtype=float)
+    frame = pd.DataFrame({"a": ids, "b": ids * 2 + 1})
+    assert _oddities(frame, identifiers=["a", "b"])["near_copies"]["pairs"] == []
+    assert _oddities(frame)["near_copies"]["pairs"] == [["a", "b"]]
+
+
+def test_a_pair_with_fewer_than_thirty_complete_rows_is_not_compared():
+    x = pd.Series(np.arange(40, dtype=float))
+    y = x.copy()
+    y[:20] = np.nan
+    assert _oddities(pd.DataFrame({"x": x, "y": y}))["near_copies"]["pairs"] == []
+
+
+def test_more_numeric_columns_than_the_cap_record_the_limit():
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({f"c{i}": rng.normal(size=100) for i in range(205)})
+    found = _oddities(frame, max_columns=200)["near_copies"]
+    assert (found["compared"], found["limited"]) == (200, True)
+
+
+def _scales(factor, noise=2.0, n=60, seed=5):
+    rng = np.random.default_rng(seed)
+    base = rng.normal(70, noise * 5, 2 * n).clip(1)
+    batch = ["old"] * n + ["new"] * n
+    base[n:] = base[:n] / factor  # the same values in another unit
+    return pd.DataFrame({"mid": base, "batch": batch})
+
+
+def test_a_column_ten_times_smaller_in_one_group_is_a_scale_shift():
+    (found,) = _oddities(_scales(10), numeric=["mid"])["scale_shifts"]
+    assert found == {"column": "mid", "by": "batch", "levels": ["new"], "power": 10}
+
+
+def test_an_honest_group_difference_in_location_is_not_a_scale_shift():
+    rng = np.random.default_rng(6)
+    frame = pd.DataFrame(
+        {
+            "x": np.r_[rng.normal(100, 5, 60), rng.normal(10, 5, 60)],
+            "g": ["a"] * 60 + ["b"] * 60,
+        }
+    )
+    assert _oddities(frame, numeric=["x"])["scale_shifts"] == []
+
+
+def test_a_group_under_thirty_rows_is_not_compared_for_scale():
+    assert _oddities(_scales(10, n=25), numeric=["mid"])["scale_shifts"] == []
+
+
+def test_a_ratio_of_five_is_not_a_scale_shift():
+    assert _oddities(_scales(5), numeric=["mid"])["scale_shifts"] == []
+
+
+def test_a_code_in_a_column_where_half_the_rows_share_a_value_is_still_a_suspect_code():
+    """The median absolute deviation is zero here, so the mean deviation tells the spread."""
+    x = pd.Series([15.0] * 1000 + [18.0] * 600 + [12.0] * 300 + [21.0] * 70 + [999.0] * 30)
+    found = _oddities(pd.DataFrame({"credits": x}))["suspect_codes"]
+    assert [(f["column"], f["value"]) for f in found] == [("credits", 999.0)]

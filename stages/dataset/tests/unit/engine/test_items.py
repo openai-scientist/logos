@@ -120,8 +120,10 @@ def test_row_numbering_is_not_a_key_across_sources(state):
 # -- cleaning recipe ----------------------------------------------------------------------------
 
 
-def test_an_empty_recipe_is_green(state):
-    assert items.check_cleaning_recipe(state[1]).ok
+def test_an_empty_recipe_is_red_only_for_the_code_the_table_plants(state):
+    """Six rows of Pay hold 2000000 far from the rest: the one anomaly that needs an answer."""
+    reason = red(items.check_cleaning_recipe, state[1])
+    assert reason.endswith("code:Pay:2000000")
 
 
 def test_a_step_that_cites_no_anomaly_is_red(state):
@@ -151,7 +153,7 @@ def test_a_validity_anomaly_needs_a_step_or_a_plan_requirement(state):
     call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
     assert "check:range:Pay" in red(items.check_cleaning_recipe, ws)
     call(ctx, ws, "write_recipe_step", kind="select_rows", column="Pay", cites="check:range:Pay")
-    assert items.check_cleaning_recipe(ws).ok
+    assert "check:range:Pay" not in red(items.check_cleaning_recipe, ws)
 
 
 def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_requirement(state):
@@ -514,3 +516,66 @@ def test_a_numeric_column_needs_a_unit_with_a_mark_or_a_recorded_reason(state):
 
 def row_marks(ws, column):
     return next(r for r in ws.get("dictionary") if r["column"] == column)["source_marks"]
+
+
+# -- numeric oddities found by code ---------------------------------------------------------------
+
+CODE = {
+    "id": "code:Pay:999",
+    "kind": "suspect_code",
+    "columns": ["Pay"],
+    "value": "999",
+    "counts": {"n_rows": 30},
+    "source": "code",
+}
+COPY = {
+    "id": "near_copy:Pay+WorkExp",
+    "kind": "near_copy",
+    "columns": ["Pay", "WorkExp"],
+    "source": "code",
+}
+
+
+def test_a_suspect_code_needs_a_step_or_a_plan_requirement_and_a_near_copy_does_not(state):
+    ctx, ws = state
+    planted = "code:Pay:2000000"  # the fixture's own suspect code
+    put_anomalies(ws, [COPY])
+    assert COPY["id"] not in red(items.check_cleaning_recipe, ws)
+    put_anomalies(ws, [CODE])
+    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
+    for cites in (CODE["id"], planted):
+        step = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999", "2000000"]}
+        found = call(ctx, ws, "write_recipe_step", cites=cites, **step)
+        assert found.get("ok"), found
+    assert items.check_cleaning_recipe(ws).ok
+
+
+def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
+    from logos_dataset.prelude import numeric_anomalies
+
+    found, gaps = numeric_anomalies(
+        {
+            "suspect_codes": [{"column": "Pay", "value": 999.0, "negative": True, "n_rows": None}],
+            "near_copies": {"pairs": [["Pay", "WorkExp"]], "compared": 2, "limited": True},
+            "scale_shifts": [{"column": "Pay", "by": "Set", "levels": ["b"], "power": 10}],
+        }
+    )
+    by_kind = {a["kind"]: a for a in found}
+    assert (
+        by_kind["suspect_code"]["id"] == "code:Pay:-999"
+        and by_kind["suspect_code"]["value"] == "-999"
+    )
+    assert by_kind["suspect_code"]["counts"] == {"n_rows": None}
+    assert "move almost together" in by_kind["near_copy"]["text"]
+    assert not any(ch.isdigit() for ch in by_kind["near_copy"]["text"])
+    assert (
+        by_kind["scale_shift"]["levels"] == ["b"]
+        and "another unit" in by_kind["scale_shift"]["text"]
+    )
+    assert gaps and "first 2 numeric columns" in gaps[0]
+
+
+def test_an_older_runner_answer_without_the_oddities_states_none():
+    from logos_dataset.prelude import numeric_anomalies
+
+    assert numeric_anomalies({"patterns": [], "n_missing": {}}) == ([], [])

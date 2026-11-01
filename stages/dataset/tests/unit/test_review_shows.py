@@ -24,3 +24,8 @@ def test_a_wide_dictionary_does_not_push_out_the_split_or_the_fitness():
 def test_a_survey_of_172_columns_is_shown_whole():
     shown = shown_with(172)
     assert "col-171" in shown and "more lines were cut" not in shown.split("part-table_model")[0]
+
+
+def test_the_anomalies_come_before_the_dictionary_so_a_wide_table_does_not_cut_them():
+    shown = shown_with(5000)
+    assert "part-anomalies" in shown and "col-4999" not in shown
