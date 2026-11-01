@@ -197,3 +197,24 @@ def test_settings_need_the_token_and_the_home():
         Settings.from_environment({**base, "RUNNER_TOKEN": "t"})
     with pytest.raises(SettingsError):
         Settings.from_environment({**base, "RUNNER_HOME": "h"})
+
+
+def test_profile_splits_a_repeated_unit_whole(tmp_path):
+    import numpy as np
+    import pandas as pd
+    from logos_tables.split import exploration_mask
+
+    from tests.helpers import survey, write_csv
+
+    ids = np.repeat([f"u{i}" for i in range(N_ROWS // 2)], 2)
+    path, sha256 = write_csv(survey().assign(user_id=ids), tmp_path)
+    result, _ = profile(ask_request(sha256), path)
+    split = result.profile.split
+    assert (split.method, split.unit_column) == ("by_unit", "user_id")
+    mask = exploration_mask(N_ROWS, split, pd.Series(ids))
+    assert pd.Series(mask).groupby(ids).nunique().max() == 1
+    assert int(mask.sum()) == split.n_exploration
+    (tmp_path / "plain").mkdir()
+    plain_path, plain_sha = write_csv(survey(), tmp_path / "plain")
+    plain, _ = profile(ask_request(plain_sha), plain_path)
+    assert (plain.profile.split.method, plain.profile.split.unit_column) == ("random_rows", None)

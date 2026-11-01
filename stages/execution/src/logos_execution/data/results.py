@@ -16,6 +16,8 @@ from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.envelope import result_sha256
 from logos_contract.jobs import Estimate
 
+from logos_execution.data.subgroups import unit_codes
+
 
 def rounded(value: Any) -> Any:
     """``value`` with every float in it rounded to 10 significant digits."""
@@ -55,23 +57,57 @@ def fallback_used(analysis: Analysis) -> str | None:
     return None
 
 
-def _permutation_p(analysis: Analysis, observed: Estimate, k: int, seed: int) -> float | None:
-    """(1 + the permutations at least as significant as the observed fit) / (1 + k), with the
-    exposure permuted across the analysed rows."""
-    if k < 1:
-        return None
-    rng = np.random.default_rng(seed)
-    exposure = analysis.row.exposure
-    as_extreme = 0
-    for _ in range(k):
-        order = rng.permutation(len(analysis.frame))
-        permuted = analysis.frame.copy()
+def _permuted(
+    analysis: Analysis, units: np.ndarray | None, constant: bool, rng: np.random.Generator
+) -> pd.DataFrame:
+    """The analysed rows with the exposure permuted. Independent rows: across all rows. Repeated
+    units: a value fixed inside every unit moves between whole units; otherwise it moves between
+    the rows of its own unit (the whole-plot and within-plot schemes of the R package
+    ``permute``)."""
+    frame, exposure = analysis.frame, analysis.row.exposure
+    permuted = frame.copy()
+    if units is None:
+        order = rng.permutation(len(frame))
         for column in exposure:
-            permuted[column] = analysis.frame[column].to_numpy()[order]
+            permuted[column] = frame[column].to_numpy()[order]
+    elif constant:
+        first = np.unique(units, return_index=True)[1]
+        donor = rng.permutation(len(first))
+        for column in exposure:
+            permuted[column] = frame[column].to_numpy()[first][donor][units]
+    else:
+        home = np.argsort(units, kind="stable")
+        moved = np.lexsort((rng.random(len(units)), units))
+        order = np.empty(len(units), dtype=int)
+        order[home] = moved
+        for column in exposure:
+            permuted[column] = frame[column].to_numpy()[order]
+    return permuted
+
+
+def _permutation_p(
+    analysis: Analysis, observed: Estimate, k: int, seed: int, units: np.ndarray | None = None
+) -> tuple[float | None, int]:
+    """(1 + the permutations at least as significant as the observed fit) / (1 + the permutations
+    that fitted), with the exposure permuted across the analysed rows, or between whole units when
+    ``units`` numbers the unit of each row, and the number of permutations that did not fit: a
+    failed fit says nothing about how extreme the observed fit is. No p when none fitted."""
+    if k < 1:
+        return None, 0
+    rng = np.random.default_rng(seed)
+    constant = units is not None and all(
+        int(analysis.frame[column].groupby(units).nunique().max()) <= 1
+        for column in analysis.row.exposure
+    )
+    as_extreme = failed = 0
+    for _ in range(k):
+        permuted = _permuted(analysis, units, constant, rng)
         result = estimate_program(dataclasses.replace(analysis, frame=permuted))
-        if not isinstance(result, str) and result.p_value <= observed.p_value:
+        if isinstance(result, str):
+            failed += 1
+        elif result.p_value <= observed.p_value:
             as_extreme += 1
-    return (1 + as_extreme) / (1 + k)
+    return ((1 + as_extreme) / (1 + k - failed) if failed < k else None), failed
 
 
 def _outcome_sd(analysis: Analysis) -> float | None:
@@ -93,7 +129,9 @@ def program_result(
 ) -> dict[str, Any]:
     """The result of ``program`` on the rows ``keep`` selects. ``not_computed`` holds the plain
     reason when there is no estimate; the permutation p-value is then None too.
-    ``permutation_floor`` is the smallest p that ``permutation_k`` draws can give."""
+    ``permutation_floor`` is the smallest p that ``permutation_k`` draws can give. When the table
+    repeats a unit, the permutation moves the exposure between whole units and
+    ``permutation_units`` names the unit column and the units."""
     started = time.monotonic()
     result: dict[str, Any] = {
         "experiment_id": program.experiment_id,
@@ -120,9 +158,16 @@ def program_result(
         else:
             result["estimate"] = rounded(found.model_dump(mode="json"))
             result["fallback"] = fallback_used(analysis)
-            result["permutation_p"] = significant(
-                _permutation_p(analysis, found, permutation_k, seed)
+            repeated = unit_codes(frame, analysis.frame.index)
+            if repeated is not None:
+                result["permutation_units"] = {
+                    "column": repeated[0],
+                    "n_units": int(repeated[1].max()) + 1,
+                }
+            permutation_p, result["permutation_failed"] = _permutation_p(
+                analysis, found, permutation_k, seed, None if repeated is None else repeated[1]
             )
+            result["permutation_p"] = None if permutation_p is None else significant(permutation_p)
             result["permutation_floor"] = significant(1 / (permutation_k + 1))
             result["n_used"] = found.n_used
         used = AnalysisFamily(result["fallback"]) if result["fallback"] else None

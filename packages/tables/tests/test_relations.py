@@ -369,3 +369,16 @@ def test_rows_name_only_the_parts_of_the_split():
     frame, _ = parts_frame()
     with pytest.raises(ValueError):
         relations(frame, {**args([num("x")]), "rows": rows("everything")})
+
+
+def test_rows_of_a_split_by_unit_keep_every_unit_in_one_part():
+    n = 2000
+    frame = pd.DataFrame({"id": np.repeat(np.arange(n // 2), 2), "x": np.arange(n).astype(str)})
+    labels = split_labels(n, SHA, FRACTIONS, frame["id"])
+    asked = args([num("x")], min_cell=2)
+    by_row = relations(frame, {**asked, "rows": rows("exploration")})  # no unit: the row draw
+    kept = relations(frame, {**asked, "rows": {**rows("exploration"), "unit_column": "id"}})
+    assert kept["n"] == int((labels == EXPLORATION).sum())
+    assert kept["n"] != by_row["n"]  # positive control: the unit changes which rows are read
+    with pytest.raises(ValueError, match="by unit"):
+        relations(frame, {**asked, "rows": {**rows("exploration"), "unit_column": "school"}})

@@ -47,15 +47,21 @@ class Split:
         return ~self.exploration
 
 
-def rebuild_split(n_rows: int, card: DataCard) -> Split:
-    """The split of a table of ``n_rows``; ``SplitMismatch`` when it differs from the card's."""
+def rebuild_split(n_rows: int, card: DataCard, table: pd.DataFrame | None = None) -> Split:
+    """The split of a table of ``n_rows``; ``SplitMismatch`` when it differs from the card's. A
+    split by unit is drawn from the unit column, so ``table`` must hold it."""
     if card.split is None:
         raise SplitMismatch("the card has no split")
+    units = None
+    if card.split.method == "by_unit":
+        if table is None or card.split.unit_column not in table.columns:
+            raise SplitMismatch("the file lacks the unit column of the card's split")
+        units = table[card.split.unit_column]
     # a strict card shows its row count rounded; the digest below checks the true split
     rounded = card.disclosure == "strict" and round_count(n_rows) == card.n_rows
     if n_rows != card.n_rows and not rounded:
         raise SplitMismatch("the file has a different number of rows than the card")
-    mask = exploration_mask(n_rows, card.split)
+    mask = exploration_mask(n_rows, card.split, units)
     digest = mask_sha256(mask)
     if card.split.mask_sha256 is not None and card.split.mask_sha256 != digest:
         raise SplitMismatch("the rebuilt split differs from the card's split")

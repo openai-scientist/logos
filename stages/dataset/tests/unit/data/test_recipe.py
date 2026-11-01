@@ -1,3 +1,4 @@
+import pytest
 from logos_tables.recipe import RecipeStep
 
 from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
@@ -29,4 +30,25 @@ def test_question_variable_is_never_cut():
     assert "never cuts values of a question variable" in reason
     assert refusal_requirement(s, reason) is not None
     assert recipe_refusal(s, {"A1"}, {"x": "covariate"}) is None
-    assert recipe_refusal(step("cast", type="float"), {"A1"}, {"x": "outcome"}) is None
+
+
+@pytest.mark.parametrize(
+    "s",
+    [
+        step("set_missing_codes", codes=["5"]),
+        step("cast", type="int"),
+        step("set_invalid_missing", check_id="c"),
+    ],
+    ids=lambda s: s.kind,
+)
+@pytest.mark.parametrize("role", ["outcome", "exposure"])
+def test_a_step_that_can_make_a_question_value_missing_becomes_a_plan_requirement(s, role):
+    reason = recipe_refusal(s, {"A1"}, {"x": role})
+    assert reason is not None
+    requirement = refusal_requirement(s, reason)
+    assert (requirement.column, requirement.anomaly_id) == ("x", "A1")
+    assert recipe_refusal(s, {"A1"}, {"x": "covariate"}) is None
+
+
+def test_a_text_clean_up_of_a_question_variable_is_allowed():
+    assert recipe_refusal(step("normalise_text"), {"A1"}, {"x": "outcome"}) is None

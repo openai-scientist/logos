@@ -31,3 +31,15 @@ def test_apply_recipe_steps_and_replay_hash():
 def test_set_invalid_missing_needs_a_matching_check():
     with pytest.raises(ValueError):
         apply_recipe(pd.DataFrame({"x": [1]}), [step("set_invalid_missing", check_id="nope")])
+
+
+def test_a_missing_code_is_set_missing_in_a_float_column():
+    frame = pd.DataFrame({"a": [1.0, 2.0, -99.0, -99.0, 3.0]})
+    out = apply_recipe(frame, [step("set_missing_codes", column="a", codes=["-99"])])
+    assert out["a"].isna().tolist() == [False, False, True, True, False]
+
+
+def test_a_missing_code_with_a_decimal_point_matches_a_whole_number_column():
+    frame = pd.DataFrame({"a": pd.array([1, -99, 3], dtype="Int64")})
+    out = apply_recipe(frame, [step("set_missing_codes", column="a", codes=["-99.0"])])
+    assert out["a"].isna().tolist() == [False, True, False]

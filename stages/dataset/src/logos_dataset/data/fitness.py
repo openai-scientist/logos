@@ -67,6 +67,10 @@ def _scale_shift_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
     )
 
 
+def _column_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
+    return "; ".join(a["text"] for a in anomalies[:_SHOWN])
+
+
 def _get(row: Any, key: str) -> Any:
     return row.get(key) if isinstance(row, Mapping) else getattr(row, key, None)
 
@@ -85,7 +89,8 @@ def fitness(
     and ``column``. A plan requirement carries the ``column`` it concerns. ``repeated`` lists the
     ``units`` (``column``, ``n_units``, ``n_rows``) whose values repeat and the ``time_columns``;
     a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``
-    or ``scale_shift`` (``columns``, and for a shift the ``levels``) is a limit too.
+    or ``scale_shift`` (``columns``, and for a shift the ``levels``) is a limit too, and so is an
+    ``outside_scope`` or ``measure_assumed`` anomaly of a question column.
     """
     reasons: list[str] = []
     rules: list[str] = []
@@ -113,6 +118,16 @@ def fitness(
         if found := [a for a in anomalies if a.get("kind") == kind]:
             rules.append(kind)
             reasons.append(reason(found))
+    in_question = {r.get("column") for r in question_map} - {None}
+    for kind in ("outside_scope", "measure_assumed"):
+        found = [
+            a
+            for a in anomalies
+            if a.get("kind") == kind and set(a.get("columns", [])) & in_question
+        ]
+        if found:
+            rules.append(kind)
+            reasons.append(_column_reason(found))
     if any(r["kind"] in ("exposure", "outcome") and r["coverage"] == "proxy" for r in question_map):
         rules.append("proxy")
         reasons.append("a proxy stands for the exposure or outcome")

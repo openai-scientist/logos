@@ -210,13 +210,23 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
                 f"{'associated with the exposure' if e['associated'] else 'not associated'}."
             )
     for e in (e for e in entries if e.get("kind") == "confounding_evalue"):
+        scale = (
+            f"the contrast is {fmt(e['d'])} standard deviations of the outcome"
+            if e.get("d") is not None
+            else fmt(e.get("conversion"))
+        )
         lines.append(
             f"- Confounding E-value for {e['hypothesis_id']}: {fmt(e['point'])} for the estimate, "
-            f"{fmt(e['interval'])} for the interval limit nearest zero (the estimate is "
-            f"{fmt(e['d'])} standard deviations of the outcome). An unmeasured confounder would "
+            f"{fmt(e['interval'])} for the interval limit nearest zero. Contrast: "
+            f"{fmt(e.get('contrast'))} ({scale}). An unmeasured confounder would "
             "need a risk ratio at least this large with both the exposure and the outcome, "
             "beyond the measured covariates, to explain the estimate away."
         )
+    lines += [
+        f"- No confounding E-value for {e['hypothesis_id']}: {fmt(e['reason'])}."
+        for e in entries
+        if e.get("kind") == "confounding_evalue_gap"
+    ]
     missing = [
         [e["experiment_id"], name, cell.get("kind"), cell.get("missing")]
         for e in entries
@@ -419,6 +429,9 @@ def _next_step_words(bundle: EvidenceBundle) -> str:
     if bundle.next_step is None:
         return "none; the primary hypothesis names no next step and the deviations list the reason."
     words = _NEXT_STEP_WORDS.get(bundle.next_step.value, bundle.next_step.value)
+    primary = next((v for v in bundle.verdicts if v.get("gate") == "primary"), {})
+    if primary.get("next_step_note"):
+        return f"{words} ({bundle.next_step.value}); {primary['next_step_note']}."
     return (
         f"{words} ({bundle.next_step.value}), the step the locked interpretation table gives "
         "the verdict of the primary hypothesis."

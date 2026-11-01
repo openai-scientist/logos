@@ -281,7 +281,7 @@ def test_levels_below_min_cell_are_merged_and_their_text_is_not_listed(settings)
 
 
 def test_spss_value_labels_of_rare_levels_are_dropped(settings):
-    frame = pd.DataFrame({"q": ["1"] * 20 + ["2"] * 20 + ["3"] * 2})
+    frame = pd.DataFrame({"q": ["1"] * 20 + ["2"] * 20 + ["3"] * 2 + ["4"] * 3})
     labels = {"q": {"1": "yes", "2": "no", "3": "secret label"}}
     v = _profile_one(frame, settings, value_labels=labels)
     assert [x.label for x in v.values] == ["yes", "no", None]
@@ -296,10 +296,12 @@ def test_missing_codes_stay_listed_with_their_counts(settings):
 
 
 def test_multi_response_tokens_below_min_cell_are_merged(settings):
-    frame = pd.DataFrame({"q": ["Python;SQL"] * 20 + ["Python;Rust"] * 20 + ["Python;Zig"] * 2})
+    frame = pd.DataFrame(
+        {"q": ["Python;SQL"] * 20 + ["Python;Rust"] * 20 + ["Python;Zig"] * 2 + ["Python;Go"] * 3}
+    )
     v = _profile_one(frame, settings)
     assert v.kind == "multi_response"
-    assert [x.value for x in v.values] == ["Python", "Rust", "SQL", "<1 levels below min_cell>"]
+    assert [x.value for x in v.values] == ["Python", "Rust", "SQL", "<2 levels below min_cell>"]
     assert "Zig" not in v.model_dump_json()
 
 
@@ -396,3 +398,112 @@ def test_the_card_markdown_states_the_survey_design_or_its_absence(so_csv, setti
     text = render_markdown(card)
     assert f"Survey design: weight {names[0]}, cluster {names[1]}" in text
     assert "none recorded" not in text
+
+
+def test_one_rare_level_is_not_the_total_less_the_listed_counts(settings):
+    frame = pd.DataFrame({"g": ["a"] * 50 + ["b"] * 40 + ["rare"] * 2})
+    v = _profile_one(frame, settings)
+    listed = sum(x.count for x in v.values if x.count is not None)
+    # the smallest listed level joins the rare one: the leftover rows are no single level's size
+    assert [(x.value, x.count) for x in v.values] == [
+        ("a", 50),
+        ("<2 levels below min_cell>", None),
+    ]
+    assert v.summary.n_valid - listed == 42
+    assert "rare" not in v.model_dump_json() and '"b"' not in v.model_dump_json()
+
+
+def test_rare_levels_that_already_hold_min_cell_rows_hide_no_listed_level(settings):
+    frame = pd.DataFrame({"g": ["a"] * 50 + ["b"] * 40 + ["r1"] * 3 + ["r2"] * 2})
+    v = _profile_one(frame, settings)
+    assert [x.value for x in v.values] == ["a", "b", "<2 levels below min_cell>"]
+
+
+def test_a_column_of_few_rows_publishes_no_statistic(settings):
+    few = pd.DataFrame({"n": [1.5, 2.5, 9.0, 40.0]})
+    v = _profile_one(few, settings)
+    assert v.summary.n_valid == 4 and v.summary.n_distinct == 4
+    assert {v.summary.mean, v.summary.sd, v.summary.min, v.summary.median, v.summary.max} == {None}
+
+
+def test_a_column_at_the_floor_publishes_its_statistics(settings):
+    v = _profile_one(
+        pd.DataFrame({"n": [float(i) for i in range(2 * settings.min_cell)]}), settings
+    )
+    assert v.summary.mean is not None and v.summary.median is not None
+
+
+def test_integer_codes_with_several_levels_are_flagged_as_an_assumed_measure(settings):
+    rng = np.random.default_rng(0)
+    region = pd.DataFrame({"region": rng.integers(1, 8, 300)})
+    v = _profile_one(region, settings)
+    assert (v.measure, v.measure_source) == ("ordinal", "code")
+    assert "measure_assumed" in v.flags
+
+
+def test_a_two_level_code_and_a_file_measure_are_not_flagged(settings):
+    rng = np.random.default_rng(0)
+    binary = _profile_one(pd.DataFrame({"female": rng.integers(0, 2, 300)}), settings)
+    assert "measure_assumed" not in binary.flags
+    sat = pd.DataFrame({"sat": rng.integers(1, 6, 300)})
+    from_file = _profile_one(sat, settings, measures={"sat": "ordinal"})
+    assert (from_file.measure_source, "measure_assumed" in from_file.flags) == ("file", False)
+
+
+def test_open_answers_with_common_replies_are_free_text_outside_the_scope(settings):
+    rng = np.random.default_rng(1)
+    answers = np.array(["none", "n/a", "good"] + [f"my reason {i} for it" for i in range(400)])
+    column = rng.choice(answers, 5000, p=np.r_[[0.25, 0.25, 0.2], np.full(400, 0.3 / 400)])
+    v = _profile_one(pd.DataFrame({"why": column}), settings)
+    assert (v.kind, v.role, v.values) == ("free_text", "none", [])
+    assert "outside_scope" in v.flags
+    assert "my reason" not in v.model_dump_json()
+
+
+def test_a_wide_category_of_short_labels_stays_a_category(settings):
+    rng = np.random.default_rng(2)
+    labels = [f"country{i}" for i in range(60)]
+    column = rng.choice(labels, 5000, p=np.r_[np.full(40, 0.024), np.full(20, 0.002)])
+    v = _profile_one(pd.DataFrame({"country": column}), settings)
+    assert v.kind == "single" and "outside_scope" not in v.flags
+
+
+def test_flagged_columns_become_anomalies_with_a_plain_reason(settings):
+    from logos_dataset.prelude import column_anomalies
+
+    rng = np.random.default_rng(0)
+    codes = _profile_one(pd.DataFrame({"region": rng.integers(1, 8, 300)}), settings)
+    plain = _profile_one(pd.DataFrame({"kind": rng.choice(["a", "b", "c"], 300)}), settings)
+    found = column_anomalies([codes, plain])
+    assert [(a["id"], a["kind"], a["columns"]) for a in found] == [
+        ("measure_assumed:region", "measure_assumed", ["region"])
+    ]
+    assert "nominal" in found[0]["text"]
+
+
+def test_the_card_splits_a_repeated_unit_whole_and_says_so(settings):
+    from logos_tables.split import exploration_mask
+
+    from logos_dataset.card import build_card, render_markdown
+
+    ids = np.repeat([f"u{i}" for i in range(300)], 2)
+    frame = pd.DataFrame({"user_id": ids, "x": np.arange(600).astype(str)})
+    loaded = Loaded(frame=frame, source=source_frame())
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(frame))
+    assert (card.split.method, card.split.unit_column) == ("by_unit", "user_id")
+    mask = exploration_mask(len(frame), card.split, frame["user_id"])
+    assert pd.Series(mask).groupby(ids).nunique().max() == 1
+    assert "by unit of user_id" in render_markdown(card)
+    # Positive control: without the unit the same seed splits most pairs.
+    by_row = card.split.model_copy(update={"method": "random_rows"})
+    assert pd.Series(exploration_mask(len(frame), by_row)).groupby(ids).nunique().max() == 2
+
+
+def test_the_card_of_a_table_without_a_repeated_unit_splits_by_row(settings):
+    from logos_dataset.card import build_card, render_markdown
+
+    frame = pd.DataFrame({"ResponseId": [f"r{i}" for i in range(600)], "x": ["1", "2"] * 300})
+    loaded = Loaded(frame=frame, source=source_frame())
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(frame))
+    assert (card.split.method, card.split.unit_column) == ("random_rows", None)
+    assert "by unit" not in render_markdown(card)

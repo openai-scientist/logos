@@ -9,6 +9,8 @@ from pydantic import BaseModel
 
 STEP_KINDS = ("set_missing_codes", "normalise_text", "cast", "set_invalid_missing")
 _QUESTION_ROLES = ("outcome", "exposure")
+# Steps that can turn a value into missing: a code, a failed check, or a cast that cannot parse.
+_VALUE_CUTS = ("set_missing_codes", "set_invalid_missing", "cast")
 _PLAN_CHOICE = "selecting rows or cutting values is a plan choice, recorded as a plan requirement"
 _QUESTION_CUT = "cleaning never cuts values of a question variable; recorded as a plan requirement"
 
@@ -28,7 +30,7 @@ def recipe_refusal(
         return _PLAN_CHOICE
     if step.cites not in anomaly_ids:
         return f"anomaly {step.cites} does not exist"
-    if step.kind == "set_invalid_missing" and roles.get(step.column) in _QUESTION_ROLES:
+    if step.kind in _VALUE_CUTS and roles.get(step.column) in _QUESTION_ROLES:
         return _QUESTION_CUT
     return None
 

@@ -60,10 +60,12 @@ class Filter(BaseModel):
 
 class Rows(BaseModel):
     """The parts of the exploration split the answer reads: the rows whose label (from
-    ``split_labels`` of the table's length, the file's sha256 and the fractions) is in ``parts``."""
+    ``split_labels`` of the table's length, the file's sha256, the fractions and, for a split by
+    unit, the ``unit_column``) is in ``parts``."""
 
     seed_sha256: str
     fractions: dict[str, float]
+    unit_column: str | None = None  # absent: the split drew every row on its own
     parts: list[Literal["exploration", "confirmation", "reserve"]]
 
 
@@ -124,7 +126,10 @@ def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
     """The rows of the named parts; every row when none are named."""
     if rows is None:
         return frame
-    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions)
+    if rows.unit_column is not None and rows.unit_column not in frame.columns:
+        raise ValueError(f"the split is by unit {rows.unit_column}, a column the table lacks")
+    units = None if rows.unit_column is None else frame[rows.unit_column]
+    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units)
     wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]
     return frame[np.isin(labels, wanted)]
 

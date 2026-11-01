@@ -4,7 +4,15 @@ import pytest
 from logos_contract import DatasetSnapshot
 from logos_tables.split import CONFIRMATION, RESERVE, mask_digest, split_labels
 
-from logos_execution.data.tables import load_primary, load_validation, part_labels, part_rows
+from logos_execution.data.subgroups import unit_column
+from logos_execution.data.tables import (
+    load_primary,
+    load_validation,
+    part_labels,
+    part_rows,
+    split_unit,
+)
+from logos_execution.exploration import crossing_gap
 
 SHA = "ab" * 32
 
@@ -70,3 +78,45 @@ def test_a_snapshot_without_a_primary_source_is_refused():
     bare = DatasetSnapshot(id="snap", version=1, fitness="fit", split={"fractions": {}})
     with pytest.raises(ValueError, match="primary"):
         part_labels(pd.DataFrame({"a": [1]}), bare)
+
+
+def _by_unit(unit: str | None = "site") -> DatasetSnapshot:
+    snapshot = _snapshot([])
+    return snapshot.model_copy(
+        update={"split": {**snapshot.split, "method": "by_unit", "unit_column": unit}}
+    )
+
+
+@pytest.fixture
+def clustered_csv(tmp_path):
+    path = tmp_path / "clustered.csv"
+    rows = [f"{i},s{i // 2},{i % 7}" for i in range(400)]
+    path.write_text("id,site,score\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    return path
+
+
+def test_the_labels_of_a_split_by_unit_keep_every_unit_in_one_part(clustered_csv):
+    snapshot = _by_unit()
+    frame = load_primary(clustered_csv, "clustered.csv", snapshot)
+    labels = part_labels(frame, snapshot)
+    expected = split_labels(400, SHA, snapshot.split["fractions"], frame["site"])
+    assert mask_digest(labels) == mask_digest(expected)
+    assert pd.Series(labels).groupby(frame["site"].to_numpy()).nunique().max() == 1
+    by_row = part_labels(frame, _snapshot([]))  # positive control: the row draw splits units
+    assert pd.Series(by_row).groupby(frame["site"].to_numpy()).nunique().max() == 2
+    assert split_unit(snapshot) == "site" and split_unit(_snapshot([])) is None
+    assert crossing_gap(frame, labels) is None
+    assert crossing_gap(frame, by_row) is not None
+
+
+def test_the_scan_reads_the_unit_column_the_split_named(clustered_csv):
+    frame = load_primary(clustered_csv, "clustered.csv", _snapshot([]))
+    assert unit_column(frame) is None  # found as before: no column is named like an id and repeats
+    part_labels(frame, _by_unit("site"))
+    assert unit_column(frame) == "site"
+
+
+def test_a_split_by_a_column_the_table_lacks_is_refused(clustered_csv):
+    frame = load_primary(clustered_csv, "clustered.csv", _snapshot([]))
+    with pytest.raises(ValueError, match="school"):
+        part_labels(frame, _by_unit("school"))

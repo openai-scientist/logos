@@ -282,6 +282,11 @@ def check_split(ws: Workspace) -> CheckResult:
     decision = decide(ws, split["n_rows"], split["n_complete"])
     if (decision.kind.value, decision.sizes) != (split["kind"], split["sizes"]):
         return CheckResult(False, stale)
+    if (decision.method, decision.unit_column) != (
+        split.get("method", "random_rows"),
+        split.get("unit_column"),
+    ):
+        return CheckResult(False, stale)
     if not _SHA.fullmatch(str(split.get("mask_digest", ""))):
         return CheckResult(False, "the split has no mask digest")
     return CheckResult(True)

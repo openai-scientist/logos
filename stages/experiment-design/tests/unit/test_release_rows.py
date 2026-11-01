@@ -5,7 +5,7 @@ import pytest
 from logos_engine.harness import Actor
 from logos_engine.harness.loop import _builtins, _ReadArgs
 from logos_tables.relations import relations
-from logos_tables.split import CONFIRMATION, split_labels
+from logos_tables.split import CONFIRMATION, RESERVE, split_labels
 
 from logos_experiment_design import releases
 from logos_experiment_design.engine import harness_spec
@@ -153,3 +153,24 @@ def test_the_answers_of_the_releases_are_hidden_from_the_agent(tmp_path):
     assert "args_sha256" in log["value"] and "answer_sha256" in log["value"]
     shown = call(ctx, ws, "show_levels", variables=["RemoteWork"])
     assert shown["variables"]["RemoteWork"]["levels"]
+
+
+def test_a_split_by_unit_reaches_the_release_and_the_release_reads_the_units_whole(tmp_path):
+    snapshot = world.snapshot_dict()
+    snapshot["split"] = {**snapshot["split"], "method": "by_unit", "unit_column": "Country"}
+    ctx, ws = world.world(tmp_path, snapshot=snapshot)
+    assert (ws.get("split")["method"], ws.get("split")["unit_column"]) == ("by_unit", "Country")
+    assert releases.rows_arg(ws)["unit_column"] == "Country"
+    frame = world.make_frame()
+    labels = split_labels(len(frame), world.FILE_SHA, FRACTIONS, frame["Country"])
+    result = call(ctx, ws, "show_levels", variables=["RemoteWork"])
+    shown = result["variables"]["RemoteWork"]["levels"]
+    assert sum(level["count"] for level in shown) == int((labels == RESERVE).sum())
+    # positive control: the draw by row keeps a different set of rows
+    by_row = split_labels(len(frame), world.FILE_SHA, FRACTIONS)
+    assert int((by_row == RESERVE).sum()) != int((labels == RESERVE).sum())
+
+
+def test_a_split_by_row_names_no_unit_in_the_release(tmp_path):
+    _, ws = world.world(tmp_path)
+    assert "unit_column" not in releases.rows_arg(ws)

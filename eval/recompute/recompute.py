@@ -156,22 +156,72 @@ def clean(
 # -- the split ---------------------------------------------------------------------------------
 
 
-def part_labels(n_rows: int, sha256: str, fractions: dict[str, float]) -> np.ndarray:
+def _unit_ids(units: pd.Series) -> tuple[np.ndarray, int]:
+    """The unit of each row as a number, and how many units there are. A unit is the cell as
+    stripped text with a number written ``7.0`` as ``7``; the distinct units are numbered in the
+    sorted order of that text. A row with an empty or missing cell is a unit of its own, numbered
+    after the others in row order."""
+    texts: list[str | None] = []
+    for cell in units:
+        text = None if pd.isna(cell) else str(cell).strip()
+        if text:
+            try:
+                number = float(text)
+            except ValueError:
+                number = math.nan
+            if math.isfinite(number):
+                text = str(int(number)) if number.is_integer() else repr(number)
+        texts.append(text or None)
+    order = {text: i for i, text in enumerate(sorted({t for t in texts if t is not None}))}
+    ids = np.empty(len(texts), dtype=np.int64)
+    count = len(order)
+    for row, text in enumerate(texts):
+        if text is None:
+            ids[row] = count
+            count += 1
+        else:
+            ids[row] = order[text]
+    return ids, count
+
+
+def part_labels(
+    n_rows: int, sha256: str, fractions: dict[str, float], units: pd.Series | None = None
+) -> np.ndarray:
     """A part per row (0 exploration, 1 confirmation, 2 reserve), drawn from the file's digest:
     the first eight hex digits seed a generator; the exploration rows are the first draw; the
-    reserve rows are a second draw, seeded with the pair (seed, 1), among the rest."""
+    reserve rows are a second draw, seeded with the pair (seed, 1), among the rest. With ``units``
+    (the unit column of every row) each unit is drawn once, in the sorted order of its text, and
+    every row of the unit gets its part."""
     seed = int(sha256[:8], 16)
     explore = float(fractions.get("exploration", 0.0))
     reserve = float(fractions.get("reserve", 0.0))
-    labels = np.full(n_rows, CONFIRMATION, dtype=np.int8)
-    is_exploration = np.zeros(n_rows, dtype=bool)
+    if units is None:
+        draws, ids = n_rows, None
+    else:
+        ids, draws = _unit_ids(units)
+    labels = np.full(draws, CONFIRMATION, dtype=np.int8)
+    is_exploration = np.zeros(draws, dtype=bool)
     if explore:
-        is_exploration = np.random.default_rng(seed).random(n_rows) < explore
+        is_exploration = np.random.default_rng(seed).random(draws) < explore
         labels[is_exploration] = EXPLORATION
     if reserve:
-        draw = np.random.default_rng([seed, 1]).random(n_rows) < reserve / (1 - explore)
+        draw = np.random.default_rng([seed, 1]).random(draws) < reserve / (1 - explore)
         labels[draw & ~is_exploration] = RESERVE
-    return labels
+    return labels if ids is None else labels[ids]
+
+
+def _units_of(frame: pd.DataFrame, column: str | None) -> pd.Series | None:
+    """The unit column a split by unit names; None for a split by row."""
+    if column is None:
+        return None
+    if column not in frame.columns:
+        raise Unproven(f"the split is by unit {column}, a column the file lacks")
+    return frame[column]
+
+
+def _snapshot_unit(split: dict[str, Any]) -> str | None:
+    """The unit column of a snapshot's split; None when it is by row or states no method."""
+    return split.get("unit_column") if split.get("method") == "by_unit" else None
 
 
 def labels_digest(labels: np.ndarray) -> str:
@@ -267,7 +317,12 @@ class Release:
             codes = {"exploration": EXPLORATION, "confirmation": CONFIRMATION, "reserve": RESERVE}
             if not set(asked["parts"]) <= set(codes):
                 raise Unproven("the release names a part of the split this script does not know")
-            labels = part_labels(len(frame), str(asked["seed_sha256"]), asked["fractions"])
+            labels = part_labels(
+                len(frame),
+                str(asked["seed_sha256"]),
+                asked["fractions"],
+                _units_of(frame, asked.get("unit_column")),
+            )
             read = frame[np.isin(labels, [codes[p] for p in asked["parts"]])]
         rows = read[_in_population(read, args.get("population") or [])]
         for column in args["columns"]:
@@ -872,7 +927,12 @@ def run(csv: Path, snapshot: dict, plan: dict, lock: dict, bundle: dict) -> dict
     fractions = (snapshot.get("split") or {}).get("fractions")
     if not fractions:
         raise Unproven("the snapshot states no split fractions")
-    labels = part_labels(len(table), str(stated_sha), fractions)
+    labels = part_labels(
+        len(table),
+        str(stated_sha),
+        fractions,
+        _units_of(table, _snapshot_unit(snapshot.get("split") or {})),
+    )
     checks.append(_check("split_digest", lock.get("split_digest"), labels_digest(labels)))
     parts = (snapshot.get("split") or {}).get("parts") or {}
     for part, code in (

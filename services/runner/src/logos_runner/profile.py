@@ -15,9 +15,9 @@ from logos_contract.jobs import IngestReport, ProfileResult, Recomputed
 from logos_tables.counting import complete_cases
 from logos_tables.masks import column_cells, occurs, settled_mask, valid_mask
 from logos_tables.profiling import profile as profile_columns
-from logos_tables.profiling import summarize
+from logos_tables.profiling import repeated_units, summarize
 from logos_tables.reading import Loaded, read_dataset
-from logos_tables.split import make_split
+from logos_tables.split import coarsest_unit, make_split
 
 from logos_runner import __version__
 from logos_runner.execute import file_sha256
@@ -55,11 +55,14 @@ def profile(request: JobRequest, path: Path) -> tuple[JobResult, Tails]:
         cells = column_cells(frame.iloc[:, position], v.name, loaded, ask.options)
         if (found := _tails(cells.numbers)) is not None:
             tails[v.name] = found
+    unit = coarsest_unit(repeated_units(variables))
     profiled = ProfileResult(
         report=IngestReport.model_validate(loaded.to_report()),
         variables=variables,
         n_rows=len(frame),
-        split=make_split(loaded.source.sha256, len(frame), ask.options),
+        split=make_split(
+            loaded.source.sha256, len(frame), ask.options, None if unit is None else frame[unit]
+        ),
         disclosure=request.disclosure,
     )
     return JobResult(status="done", profile=profiled, runner_version=__version__), tails

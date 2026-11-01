@@ -92,13 +92,17 @@ def _primary_source(ws: Workspace) -> dict[str, Any]:
 def rows_arg(ws: Workspace) -> dict[str, Any] | None:
     """The ``rows`` argument that keeps a release off the confirmation rows: the split of the
     primary file (its sha256 is the seed the dataset stage split with) and the parts to read.
-    ``None`` when the run has no split: such a release reads every row."""
+    A split by unit adds the ``unit_column`` it kept whole. ``None`` when the run has no split:
+    such a release reads every row."""
     if split_kind(ws) == "none":
         return None
+    split = split_of(ws)
+    unit = split.get("unit_column") if split.get("method") == "by_unit" else None
     return {
         "seed_sha256": _primary_source(ws).get("sha256"),
-        "fractions": dict(split_of(ws)["fractions"]),
+        "fractions": dict(split["fractions"]),
         "parts": released_parts(ws),
+        **({"unit_column": unit} if unit else {}),
     }
 
 

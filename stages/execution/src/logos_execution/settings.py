@@ -11,6 +11,7 @@ class ExecutionSettings(BaseModel):
     explore_min_procedures: int = Field(3, ge=0)  # procedures that make the exploration complete
     explore_max_procedures: int = Field(12, ge=1)  # most procedures of the exploration
     explore_permutations: int = Field(100, ge=1)  # outcome permutations behind a noise bar
+    explore_max_failed_share: float = Field(0.2, ge=0, le=1)  # failed permuted fits that void a bar
     explore_noise_streak: int = Field(3, ge=1)  # procedures in a row under their bar end it
     explore_max_candidates: int = Field(5, ge=0)  # most candidate cards of a run
     explore_max_modifiers: int = Field(8, ge=1)  # most modifiers of one procedure

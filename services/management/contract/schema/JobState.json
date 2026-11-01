@@ -755,7 +755,7 @@
       "type": "object"
     },
     "Split": {
-      "description": "Rows split once, before anyone looks at relations between variables.",
+      "description": "Rows split once, before anyone looks at relations between variables. A split by unit draws\nonce per unit of ``unit_column``, so no unit has rows in two parts.",
       "properties": {
         "exploration_fraction": {
           "exclusiveMaximum": 1,
@@ -776,8 +776,11 @@
           "title": "Mask Sha256"
         },
         "method": {
-          "const": "random_rows",
           "default": "random_rows",
+          "enum": [
+            "random_rows",
+            "by_unit"
+          ],
           "title": "Method",
           "type": "string"
         },
@@ -794,6 +797,18 @@
         "seed": {
           "title": "Seed",
           "type": "integer"
+        },
+        "unit_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit Column"
         }
       },
       "required": [

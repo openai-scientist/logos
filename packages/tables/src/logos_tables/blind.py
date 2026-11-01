@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_tables.harmonise import is_numeric
+
 _MAX_LEVELS = 50
 FLAG = "near-perfect prediction: leakage suspect"
 
@@ -27,7 +29,9 @@ def _cramers_v(a: pd.Series, b: pd.Series) -> float | None:
 def _association(frame: pd.DataFrame, outcome: str, column: str) -> float | None:
     a, b = frame[outcome], frame[column]
     if pd.api.types.is_numeric_dtype(a) and pd.api.types.is_numeric_dtype(b):
-        value = a.corr(b, method="spearman")
+        # Spearman is the Pearson correlation of the ranks, so no extra library is needed
+        both = pd.concat([a, b], axis=1).dropna()
+        value = both.iloc[:, 0].rank().corr(both.iloc[:, 1].rank())
         return None if pd.isna(value) else abs(float(value))
     if a.nunique() > _MAX_LEVELS or b.nunique() > _MAX_LEVELS:
         return None
@@ -39,13 +43,17 @@ def leakage_flags(
 ) -> list[dict[str, Any]]:
     """Flag each column whose association with the outcome reaches ``threshold``.
 
-    The association itself is never returned.
+    The association itself is never returned. A table read from a text file holds every cell as
+    text, so a column of which every present cell is a number is typed as numbers first.
     """
+    screened = [c for c in columns if c != outcome]
+    typed = frame[[outcome, *screened]].copy()
+    for name in typed.columns:
+        if not pd.api.types.is_numeric_dtype(typed[name]) and is_numeric(typed[name]):
+            typed[name] = pd.to_numeric(typed[name])
     flags = []
-    for column in columns:
-        if column == outcome:
-            continue
-        value = _association(frame, outcome, column)
+    for column in screened:
+        value = _association(typed, outcome, column)
         if value is not None and value >= threshold:
             flags.append({"column": column, "flag": FLAG})
     return flags

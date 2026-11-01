@@ -5,7 +5,7 @@ from typing import Any
 from logos_contract.handoff import ConfirmationTier, LaneCandidate
 
 from logos_execution.report.bundle import build_bundle
-from logos_execution.report.evalue import confounding_evalue
+from logos_execution.report.evalue import Contrast, confounding_evalue
 from logos_execution.report.figures import figure_data
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import flags, fork_verdict, judge
@@ -106,7 +106,9 @@ def parts() -> dict[str, Any]:
         "entries": entries,
         "dry_runs": dry_runs,
         "evalues": {
-            "H1": confounding_evalue(s.SUPPORTED, 2.0, "causal"),
+            "H1": confounding_evalue(
+                s.SUPPORTED, 2.0, "causal", Contrast("one standard deviation of RemoteWork", 1.0)
+            ),
             "H2": None,
         },
         "figures": figure_data(plan, results, dry_runs),

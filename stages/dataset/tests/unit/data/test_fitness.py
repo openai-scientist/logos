@@ -2,7 +2,26 @@ from logos_contract.handoff import Fitness, SplitKind
 
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.split import SplitDecision
-from logos_dataset.derived import repeated_of
+from logos_dataset.derived import open_anomalies, repeated_of
+
+
+def test_a_documented_measure_clears_the_assumed_measure_and_a_model_guess_does_not():
+    anomalies = [
+        {"kind": "measure_assumed", "columns": ["a"]},
+        {"kind": "measure_assumed", "columns": ["b"]},
+        {"kind": "measure_assumed", "columns": ["c"]},
+        {"kind": "outside_scope", "columns": ["a"]},
+    ]
+    dictionary = [
+        {"column": "a", "source_marks": {"measure": "codebook"}},
+        {"column": "b", "source_marks": {"measure": "model"}},
+        {"column": "c", "source_marks": {"measure": "file"}},
+    ]
+    assert open_anomalies(anomalies, dictionary) == [
+        {"kind": "measure_assumed", "columns": ["b"]},
+        {"kind": "outside_scope", "columns": ["a"]},
+    ]
+
 
 OK = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=786, reason="ok")
 FEW = SplitDecision(
@@ -116,3 +135,13 @@ def test_a_near_copy_never_rejects_a_source_and_many_pairs_are_counted():
     assert verdict == Fitness.fit_with_limits and "and 2 more pairs" in reasons[0]
     verdict, _, rules = fitness(qmap(exposure="gap"), {}, [], OK, None, pairs)
     assert verdict == Fitness.not_fit and "near_copy" not in rules
+
+
+def test_a_free_text_or_assumed_measure_anomaly_limits_only_a_question_column():
+    text = {"kind": "outside_scope", "columns": ["e"], "text": "e holds free text"}
+    codes = {"kind": "measure_assumed", "columns": ["c"], "text": "c may be nominal codes"}
+    off = {"kind": "outside_scope", "columns": ["other"], "text": "other holds free text"}
+    verdict, reasons, rules = fitness(qmap(), {}, [], OK, None, [text, codes, off])
+    assert verdict == Fitness.fit_with_limits and rules == ["outside_scope", "measure_assumed"]
+    assert reasons == ["e holds free text", "c may be nominal codes"]
+    assert fitness(qmap(), {}, [], OK, None, [off]) == (Fitness.fit, [], [])

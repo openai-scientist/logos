@@ -145,7 +145,7 @@ def explore(request: JobRequest, path: Path) -> JobResult:
         return JobResult(status="snapshot_changed", runner_version=__version__)
     table = read_table(path, request.card.source.filename)
     try:
-        split = rebuild_split(len(table.frame), request.card)
+        split = rebuild_split(len(table.frame), request.card, table.frame)
     except SplitMismatch:
         return JobResult(status="not_computed", runner_version=__version__)
     done = _screen(table.frame, split, request)

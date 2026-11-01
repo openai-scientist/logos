@@ -96,9 +96,18 @@ ENGINE = (
         "data.recipe:recipe_refusal",
     ),
     Rule(
+        "A missing-code step (set_missing_codes), a failed-check step (set_invalid_missing) and a "
+        "cast on a question variable are all such steps.",
+        "data.recipe:recipe_refusal",
+    ),
+    Rule(
         "Every validity anomaly and every suspect_code anomaly has a recipe step or a plan "
         "requirement.",
         "items:check_cleaning_recipe",
+    ),
+    Rule(
+        "For a question column it is a limit in the fitness reasons and needs no recipe step.",
+        "data.fitness:fitness",
     ),
     Rule("A gap has no column.", "tools.question:_map_refusal"),
     Rule(
@@ -144,5 +153,344 @@ ENGINE = (
     Rule(
         "one without an open licence needs the researcher",
         "tools.public:import_hint",
+    ),
+)
+
+
+class Requirement(NamedTuple):
+    text: str  # what the standard asks, in our words
+    level: str  # "must" | "should"
+    status: str  # "check" | "guidance" | "different" | "missing"
+    detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+
+
+class MethodCard(NamedTuple):
+    step: str  # the contract item
+    standard: str
+    source: str  # DOI or URL
+    requirements: tuple[Requirement, ...]
+
+
+LEVELS = ("must", "should")
+STATUSES = ("check", "guidance", "different", "missing")
+
+# Levels. STRATOS IDA and TARMOS word what they ask with "should": that is their own level and
+# it is "should" here. Schmidt 2021 (an indicator list) and Datasheets for Datasets (a question
+# list) give no level. For those two a requirement is "must" when breaking it can change a
+# conclusion, and "should" otherwise; both levels are assigned by us, not the standard's. Each
+# assigned "must" is marked "(level assigned)" in the comment above it.
+#
+# Fit. Every standard was written for another field: STRATOS IDA and TARMOS for observational
+# health studies, Schmidt 2021 for health cohort data collections, Datasheets for machine-learning
+# datasets. Each card is an adaptation to a survey-style table in a student's research; a
+# requirement that does not carry over says so in its status.
+
+_STRATOS = "STRATOS IDA (Baillie 2022), adapted"
+_STRATOS_SOURCE = "https://pmc.ncbi.nlm.nih.gov/articles/PMC8870512/"
+_SCHMIDT = "Data quality framework (Schmidt 2021), adapted"
+_SCHMIDT_SOURCE = "https://doi.org/10.1186/s12874-021-01252-7"
+_TARMOS = "TARMOS (Lee 2021), adapted"
+_TARMOS_SOURCE = "https://arxiv.org/abs/2004.14066"
+_DATASHEETS = "Datasheets for Datasets (Gebru 2021), adapted"
+_DATASHEETS_SOURCE = "https://arxiv.org/abs/1803.09010"
+
+METHOD_CARDS = (
+    # Datasheets: "Dataset creators should read through these questions prior to any data
+    # collection" speaks of reading them; the questions themselves carry no level.
+    # Composition question of the datasheet: restrictions on external resources.
+    MethodCard(
+        "sources",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "State the licence of every external resource the dataset relies on: each "
+                "source other than the researcher's own primary table.",
+                "should",
+                "check",
+                "items:check_sources",
+            ),
+        ),
+    ),
+    # Schmidt: "Deficits at the integrity level may invalidate any findings at subsequent
+    # stages". Integrity covers structure, the relation between data sets and value format.
+    MethodCard(
+        "table_model",
+        _SCHMIDT,
+        _SCHMIDT_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "Check that multiple data sets correspond: each join has a known cardinality, "
+                "match rate and orphan count.",
+                "must",
+                "check",
+                "items:check_table_model",
+            ),
+            # (level assigned)
+            Requirement(
+                "Check that every data set has the expected structure: one recorded table for "
+                "every source.",
+                "must",
+                "check",
+                "items:check_table_model",
+            ),
+            Requirement(
+                "Check that each data value has the expected format: the observed type matches "
+                "the declared type.",
+                "should",
+                "missing",
+                "the dictionary check needs a type and its source mark but never compares the "
+                "declared type with the observed values",
+            ),
+        ),
+    ),
+    MethodCard(
+        "profile_quality",
+        _SCHMIDT,
+        _SCHMIDT_SOURCE,
+        (
+            Requirement(
+                "Describe each column on the dimensions integrity, completeness, consistency "
+                "and accuracy.",
+                "should",
+                "different",
+                "the profile covers completeness, validity, consistency, uniqueness and "
+                "timeliness per column (items:check_profile_quality); its dimensions and names "
+                "differ from the four of the framework",
+            ),
+        ),
+    ),
+    # TARMOS Step 2a: the exploration of the data should include three things. Patterns of missing
+    # data are part of the first and are worded more weakly: "It can also be useful".
+    MethodCard(
+        "profile_quality",
+        _TARMOS,
+        _TARMOS_SOURCE,
+        (
+            Requirement(
+                "Tabulate the proportion of missing data of every variable.",
+                "should",
+                "check",
+                "items:check_profile_quality",
+            ),
+            Requirement(
+                "Explore the patterns of missing data, such as which variables are missing "
+                "together.",
+                "should",
+                "different",
+                "code finds a column whose missing cells concentrate in one level of another "
+                "column and records an anomaly; no contract item has to answer it, and joint "
+                "missingness of several variables is not tabulated",
+            ),
+            Requirement(
+                "Compare the observed characteristics of complete and incomplete records.",
+                "should",
+                "missing",
+                "the stage counts complete rows of the question variables only",
+            ),
+            Requirement(
+                "Assess the predictors of missingness.",
+                "should",
+                "missing",
+                "no step models whether a record is complete",
+            ),
+        ),
+    ),
+    # STRATOS, metadata setup: labels, plausibility limits, missing-value codes and units.
+    MethodCard(
+        "dictionary",
+        _STRATOS,
+        _STRATOS_SOURCE,
+        (
+            Requirement(
+                "Record the metadata of every variable: label, plausibility limits, "
+                "missing-value codes and unit.",
+                "should",
+                "check",
+                "items:check_dictionary",
+            ),
+        ),
+    ),
+    # STRATOS, data cleaning: keep source and derived data apart and document every rule. Its
+    # one quote: "All changes to the SAP should be well motivated, and well documented".
+    MethodCard(
+        "cleaning_recipe",
+        _STRATOS,
+        _STRATOS_SOURCE,
+        (
+            Requirement(
+                "Implement every cleaning rule as code, never as a manual edit.",
+                "should",
+                "check",
+                "items:check_cleaning_recipe",
+            ),
+            Requirement(
+                "Document every derivation from the source data with its reason: each step "
+                "cites the anomaly it answers.",
+                "should",
+                "check",
+                "data.recipe:recipe_refusal",
+            ),
+            Requirement(
+                "Keep the source data unaltered and separate from the derived data.",
+                "should",
+                "missing",
+                "the cleaned table is rebuilt from the recipe and its replay hash is compared, "
+                "but no check compares the source file with its recorded hash after cleaning",
+            ),
+            Requirement(
+                "Document every change that a screening finding forces on the analysis plan: "
+                "a cleaning choice that cuts a question variable becomes a plan requirement "
+                "instead of a step.",
+                "should",
+                "check",
+                "items:check_cleaning_recipe",
+            ),
+        ),
+    ),
+    # TARMOS Step 1a: the research question "should (generally) be done without consideration
+    # of the missing data".
+    MethodCard(
+        "question_map",
+        _TARMOS,
+        _TARMOS_SOURCE,
+        (
+            Requirement(
+                "Identify the exposure and the outcome of the research question.",
+                "should",
+                "check",
+                "items:check_question_map",
+            ),
+            Requirement(
+                "Identify them without consideration of the missing data.",
+                "should",
+                "missing",
+                "the check requires both in the map but no check orders the map before the "
+                "profile or the cleaning, and the agent can read the missing shares first",
+            ),
+            Requirement(
+                "Identify the confounders of the research question.",
+                "should",
+                "different",
+                "the map may list covariates but no check requires one; confounder selection "
+                "belongs to the experiment design stage",
+            ),
+        ),
+    ),
+    # Datasheets, Composition: recommended data splits and the rationale behind them.
+    MethodCard(
+        "split",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "State the recommended data splits and the rationale behind them.",
+                "should",
+                "check",
+                "items:check_split",
+            ),
+        ),
+    ),
+    MethodCard(
+        "data_checks",
+        _SCHMIDT,
+        _SCHMIDT_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "Check inadmissible values: every question column has a check, every numeric "
+                "exposure and outcome has a two-sided range with a source mark (a covariate may "
+                "record a reason instead), and a failing check becomes an anomaly.",
+                "must",
+                "check",
+                "items:check_data_checks",
+            ),
+            Requirement(
+                "Check contradictions: impossible combinations of several variables.",
+                "should",
+                "different",
+                "the not_greater check can state one order between two columns when the agent "
+                "writes it; no check requires any check across columns",
+            ),
+            Requirement(
+                "Check unexpected distributions and associations, including associations with "
+                "process variables such as examiner or time.",
+                "should",
+                "missing",
+                "no step compares a distribution with an expectation or looks for an effect of "
+                "a process variable",
+            ),
+        ),
+    ),
+    # Datasheets, Composition: whether the dataset is a sample and represents a larger set.
+    MethodCard(
+        "fitness",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "State whether the dataset is all possible instances or a sample, and how it "
+                "was drawn; unknown is an allowed answer.",
+                "must",
+                "check",
+                "items:check_fitness",
+            ),
+            # (level assigned)
+            Requirement(
+                "Name the larger set and say whether the sample represents it.",
+                "must",
+                "missing",
+                "the sampling kind is recorded and a self-selected sample becomes a limit, but "
+                "no step names the larger set or states whether the sample represents it",
+            ),
+        ),
+    ),
+    MethodCard(
+        "disclosure",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Say whether individuals can be identified, directly or in combination with "
+                "other data.",
+                "should",
+                "different",
+                "the data card hides counts below min_cell (items:check_disclosure) and the "
+                "questions step avoids possible-PII variables; the stage writes no statement "
+                "on identifiability",
+            ),
+        ),
+    ),
+    # Schmidt, integrity: the correspondence between multiple data sets.
+    MethodCard(
+        "harmonisation",
+        _SCHMIDT,
+        _SCHMIDT_SOURCE,
+        (
+            # (level assigned)
+            Requirement(
+                "Check that a second data set corresponds to the first for every question "
+                "column: a paired column or a recorded absence, and enough overlap of levels.",
+                "must",
+                "check",
+                "items:check_harmonisation",
+            ),
+        ),
+    ),
+    MethodCard(
+        "gap_search",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Name the restrictions (licence, fees) of an external resource before relying "
+                "on it: only an open-access candidate is imported.",
+                "should",
+                "check",
+                "tools.public:_not_importable",
+            ),
+        ),
     ),
 )

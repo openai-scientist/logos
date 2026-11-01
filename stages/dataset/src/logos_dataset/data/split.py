@@ -19,6 +19,8 @@ class SplitDecision(BaseModel):
     required_n: int  # rows the confirmation part needs
     reason: str
     code: SplitCode | None = None
+    method: Literal["random_rows", "by_unit"] = "random_rows"
+    unit_column: str | None = None  # the column whose units the split keeps whole (by_unit)
 
 
 def required_n(effect_size: float, alpha: float, power: float) -> int:
@@ -42,13 +44,22 @@ def decide_split(
     effect_size: float,
     alpha: float,
     power: float,
+    unit: str | None = None,
 ) -> SplitDecision:
+    """The split of the rows. With ``unit`` (the column whose values repeat across rows) the parts
+    are drawn once per unit, so no unit has rows in two parts."""
     need = required_n(effect_size, alpha, power)
     e, r = exploration_fraction, reserve_fraction
 
     def decision(
         kind: SplitKind, fractions: dict[str, float], reason: str, code: SplitCode | None = None
     ) -> SplitDecision:
+        by_unit = unit is not None and kind != SplitKind.none
+        if by_unit:
+            reason += (
+                f"; the parts are drawn once per unit of {unit}, so no unit has rows in two "
+                "parts, and a part holds about its share of the rows, not exactly"
+            )
         return SplitDecision(
             kind=kind,
             fractions=fractions,
@@ -56,6 +67,8 @@ def decide_split(
             required_n=need,
             reason=reason,
             code=code,
+            method="by_unit" if by_unit else "random_rows",
+            unit_column=unit if by_unit else None,
         )
 
     if n_complete < min_rows:

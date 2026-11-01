@@ -40,6 +40,15 @@ def _cast(series: pd.Series, type_: str | None) -> pd.Series:
     raise RecipeError(f"unknown cast type {type_!r}")
 
 
+def _code_cells(series: pd.Series, codes: list[str]) -> pd.Series:
+    """The cells that hold one of ``codes``. A number column matches by value, so the code ``-99``
+    finds ``-99.0``; any other column matches by text."""
+    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        numbers = pd.to_numeric(pd.Series(codes, dtype="object"), errors="coerce").dropna()
+        return series.isin(numbers.to_numpy(dtype=float))
+    return series.astype(str).isin(set(codes))
+
+
 def apply_recipe(
     frame: pd.DataFrame,
     steps: list[RecipeStep],
@@ -49,8 +58,7 @@ def apply_recipe(
     out = frame.copy()
     for step in steps:
         if step.kind == "set_missing_codes":
-            codes = set(step.codes)
-            out[step.column] = out[step.column].mask(out[step.column].astype(str).isin(codes))
+            out[step.column] = out[step.column].mask(_code_cells(out[step.column], step.codes))
         elif step.kind == "normalise_text":
             out[step.column] = out[step.column].map(
                 lambda v: normalise_text(v) if isinstance(v, str) else v

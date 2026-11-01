@@ -195,6 +195,12 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
 }
 
 
+def unframed(text: str) -> str:
+    """The text between the markers that frame text from outside (a title, an abstract)."""
+    found = re.fullmatch(r"<<outside:(\w+)>>\n(.*)\n<<end:\1>>", text, re.DOTALL)
+    return found.group(2) if found else text
+
+
 class ScriptedReview:
     """One model for both roles. A repair task follows ``SCRIPT``; a structured call is answered
     from the task it is shown."""
@@ -258,7 +264,7 @@ class ScriptedReview:
         self.structured[stage] += 1
         decisions = []
         for record in shown["records"]:
-            include, score, reason = SCREENERS[record["title"]][stage]
+            include, score, reason = SCREENERS[unframed(record["title"])][stage]
             decisions.append(
                 {
                     "record_id": record["record_id"],
@@ -271,7 +277,7 @@ class ScriptedReview:
 
     @staticmethod
     def _card(shown: dict[str, Any]) -> dict[str, Any]:
-        _, effects, size_quote = STUDIES[shown["title"]]
+        _, effects, size_quote = STUDIES[unframed(shown["title"])]
         empty = {"value": None, "quote": None}
         return {
             "sample_size": {"value": size_quote.split()[2], "quote": size_quote}

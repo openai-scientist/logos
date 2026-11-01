@@ -13,7 +13,7 @@ from logos_engine import StepError
 from logos_engine.harness import bound_workspace
 from logos_engine.store import encode
 
-from logos_dataset import handoff
+from logos_dataset import derived, handoff
 from logos_dataset.prelude import prelude_sources
 from logos_dataset.workspace import put
 from tests.support import StubCtx, call, mapped, prepared
@@ -135,3 +135,45 @@ def test_binding_is_not_needed_to_build_the_card(tmp_path):
     ctx, ws = prepared(tmp_path)
     with bound_workspace(ws):
         assert handoff.build_data_card(ws)["variables"]
+
+
+def _attributes(ctx, ws, sampling="self_selected"):
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="self_report",
+        design="cross_section",
+        sampling=sampling,
+        source="model",
+    )
+
+
+def test_the_card_shows_the_verdict_its_reasons_and_its_rules(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    assert "not computed yet" in handoff.build_data_card_markdown(ws)
+    _attributes(ctx, ws)
+    text = handoff.build_data_card_markdown(ws)
+    kind, reasons, rules = derived.verdict(ws)
+    assert f"Verdict: {kind.value}" in text
+    assert kind.value != "fit" and reasons and rules
+    for line in [*reasons, *rules]:
+        assert line in text
+    assert "not accepted" in text
+    call(ctx, ws, "accept_fitness")
+    assert "accepted by the researcher" in handoff.build_data_card_markdown(ws)
+
+
+def test_unconfirmed_source_attributes_read_as_the_agents_guess_with_a_gap(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _attributes(ctx, ws, sampling="census")
+    text = handoff.build_data_card_markdown(ws)
+    assert "Sampling: not confirmed" in text and "Sampling: census" not in text
+    assert any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
+    call(ctx, ws, "confirm_source_attributes")
+    text = handoff.build_data_card_markdown(ws)
+    assert "Sampling: census (confirmed by the researcher)" in text
+    assert not any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
+    assert "not confirmed" not in text
