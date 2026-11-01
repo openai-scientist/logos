@@ -16,6 +16,7 @@ from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from .actions import ActionPipeline, Guard, Outcome
 from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ItemState, Workspace
+from .guard import no_fix
 from .journal import SNAPSHOT, HarnessState, Journal
 from .loop import BUILTIN_TOOLS, HarnessTool, bound_tools, bound_workspace, refresh, work
 from .permissions import policy_for
@@ -31,6 +32,7 @@ from .review import (
 
 WORK = "work"
 REVIEW = "review"
+REVIEW_OFF = "the independent review was switched off for this run"
 
 
 class HarnessSettings(BaseModel):
@@ -43,6 +45,11 @@ class HarnessSettings(BaseModel):
     item_max_attempts: int = Field(3, ge=1)
     #: The most rounds of the independent review.
     review_max_rounds: int = Field(2, ge=1)
+    #: Whether the independent review runs. Off, the run records that it was not reviewed.
+    review_enabled: bool = True
+    #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
+    #: stays as the prelude and the tools left it and the hand-off names the gap.
+    repair_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -200,6 +207,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         obj_name = h.reviewed_actions.get(action.name)
         if obj_name is None:
             return ""
+        if not ctx.settings.review_enabled:
+            return "The independent review is switched off for this run: nothing here was reviewed."
         with bound_workspace(ws), bound_tools(h, pipeline):
             return await review_before(
                 ctx, obj_name, ws, h.reviewers, ctx.settings.review_max_rounds
@@ -247,6 +256,10 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         journal = Journal.open(ctx, seed)
         state = journal.state
         ws = Workspace(ctx, journal)
+        if h.reviewers and state.review is None and not ctx.settings.review_enabled:
+            # an empty review that says why, so no reader takes it for a clean one
+            state.review = {"rounds": 0, "findings": [], "known_risks": [], "stopped": REVIEW_OFF}
+            journal.save()
         if h.reviewers and state.review is None and h.review_object:
             if done := reviewed_record(ws, h.review_object):
                 # this version was reviewed before a pinned action: it is not reviewed twice
@@ -254,7 +267,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 journal.save()
         if h.reviewers and state.review is None:
             assert h.fix is not None  # checked by _check
-            fix = h.fix
+            # with repair off a blocking finding is not repaired: it stays a known risk
+            fix = h.fix if ctx.settings.repair_enabled else no_fix
 
             async def repair(findings: list[HarnessFinding]) -> set[str]:
                 return await fix(ctx, ws, findings)
