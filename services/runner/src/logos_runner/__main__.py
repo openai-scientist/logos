@@ -39,7 +39,9 @@ def _run(settings: Settings) -> int:
     )
     with make_client(settings) as client:
         try:
-            Worker(client, DatasetList(settings.home), sandbox).run_forever()
+            Worker(
+                client, DatasetList(settings.home), sandbox, settings.sandbox_image
+            ).run_forever()
         except KeyboardInterrupt:
             return 0
     return 0

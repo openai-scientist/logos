@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from logos_runner import __version__
 from logos_runner.datasets import DatasetList
 from logos_runner.disclosure import disclose
+from logos_runner.environment import ran_in_sandbox, recorded, sandbox_digest
 from logos_runner.execute import agent_trial, dry_run, execute
 from logos_runner.explore import explore
 from logos_runner.firewall import TableNames, check
@@ -60,10 +61,19 @@ class Worker:
         client: httpx.Client,
         datasets: DatasetList,
         sandbox: Sandbox | None = None,
+        sandbox_image: str | None = None,
     ) -> None:
         self.client = client
         self.datasets = datasets
         self.sandbox = sandbox
+        self.sandbox_image = sandbox_image
+        self._digest: str | None = None
+
+    def _sandbox_digest(self) -> str | None:
+        """The digest of the sandbox image, asked of Docker once and only when a result needs it."""
+        if self._digest is None and self.sandbox_image is not None:
+            self._digest = sandbox_digest(self.sandbox_image)
+        return self._digest
 
     def run_once(self) -> bool:
         """Claim and finish one job; False when the Platform had none."""
@@ -125,7 +135,7 @@ class Worker:
             else:
                 result = execute(request, path, self.sandbox)
             phase = "firewall"
-            result = check(result, request, names)
+            result = check(self._with_environment(result), request, names)
             phase = "disclosure"
             return disclose(result, request, tails)
         except Exception as error:  # the job ends with a technical failure, the loop goes on
@@ -137,9 +147,13 @@ class Worker:
         try:
             result = compute()
             phase = "firewall"
-            return check(result, request)
+            return check(self._with_environment(result), request)
         except Exception as error:  # the job ends with a technical failure, the loop goes on
             return _phase_error(error, phase)
+
+    def _with_environment(self, result: JobResult) -> JobResult:
+        digest = self._sandbox_digest() if ran_in_sandbox(result) else None
+        return recorded(result, digest)
 
     def _post(self, job_id: str, result: JobResult) -> None:
         response = self.client.post(

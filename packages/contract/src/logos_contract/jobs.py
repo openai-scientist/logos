@@ -315,6 +315,9 @@ class JobResult(ContractModel):
     counts: list[int] | None = None  # "count": complete cases per variable set
     patterns: list[Pattern] | None = None  # "explore": the pairs that passed the screen
     table: list[dict[str, Any]] | None = None  # "table": one answer per call, in order
+    # What computed the job: the runner build, the Python and library versions it imported and,
+    # when a sandbox ran, the digest of the sandbox image. Absent on results of older runners.
+    environment: dict[str, str] | None = None
 
 
 class JobState(ContractModel):

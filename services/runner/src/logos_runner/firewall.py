@@ -20,6 +20,7 @@ from logos_tables.relations import TOO_FEW_ROWS, UNKNOWN_COLUMN
 from pydantic import ValidationError
 
 from logos_runner import __version__
+from logos_runner.environment import SANDBOX, SANDBOX_DIGEST, runtime
 
 #: The metric names the registry gives to an estimate.
 METRICS = frozenset(
@@ -164,6 +165,7 @@ def _check_strings(result: JobResult, metrics: dict[str, str | None]) -> None:
         raise FirewallError("the runner version is not this runner's version")
     if result.split_mask_sha256 is not None and not _DIGEST.match(result.split_mask_sha256):
         raise FirewallError("the split digest is not a sha256")
+    _check_environment(result.environment)
     for row in result.rows:
         if row.experiment_id not in metrics:
             raise FirewallError("a row names an experiment that is not in the request")
@@ -174,6 +176,20 @@ def _check_strings(result: JobResult, metrics: dict[str, str | None]) -> None:
         for estimate in (row.estimate, *(v.estimate for v in row.variants)):
             if estimate is not None and estimate.metric not in allowed:
                 raise FirewallError("an estimate names a metric that is not a registry metric")
+
+
+def _check_environment(environment: dict[str, str] | None) -> None:
+    """The environment names this runner's own build and versions, or a sandbox image id."""
+    if environment is None:
+        return
+    own = runtime()
+    for key, value in environment.items():
+        if key == SANDBOX:
+            allowed = SANDBOX_DIGEST.match(value) is not None
+        else:
+            allowed = key in own and own[key] == value
+        if not allowed:
+            raise FirewallError("the environment holds a key or a value that is not allowed")
 
 
 def _check_patterns(result: JobResult, request: JobRequest) -> JobResult:

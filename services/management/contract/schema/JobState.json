@@ -382,6 +382,21 @@
           "default": null,
           "title": "Counts"
         },
+        "environment": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Environment"
+        },
         "error": {
           "anyOf": [
             {
