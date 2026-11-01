@@ -19,6 +19,9 @@ def policy_for(request: RunCreateRequest) -> PermissionPolicy:
     asks as ``co_work`` with the researcher present, ``auto`` assumes as ``autopilot`` while the
     researcher is away."""
     if request.permission_policy is not None:
+        if request.interaction_mode is InteractionMode.auto:
+            # auto mode opens no gate, so an ask would apply the agent's own pick as the reply
+            return request.permission_policy.model_copy(update={"presence": Presence.away})
         return request.permission_policy
     if request.interaction_mode is InteractionMode.light:
         preset, presence = Preset.co_work, Presence.present

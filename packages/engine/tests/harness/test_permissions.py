@@ -112,3 +112,9 @@ def test_the_researcher_may_raise_unseal_to_must_ask():
     unseal = ActionType(name="x.unseal", group="unseal")
     policy = PermissionPolicy(overrides={"x.unseal": "must_ask"})
     assert effective_level(unseal, policy, "x") is Level.must_ask
+
+
+def test_auto_mode_means_away_even_when_the_policy_says_present():
+    present = {"presets": {"hypothesis": "co_work"}, "presence": "present"}
+    assert policy_for(_request("auto", "hypothesis", present)).presence is Presence.away
+    assert policy_for(_request("light", "hypothesis", present)).presence is Presence.present

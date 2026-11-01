@@ -322,10 +322,10 @@ METHOD_CARDS = (
                 "The decision to open the result is taken with a wider group and not by the "
                 "analysts alone.",
                 "should",
-                "missing",
-                "The unseal is auto at the three presets of the action catalogue. A tool call "
-                "under must_ask would send approved_by user, and the Platform answers 409 "
-                "UNSEAL_APPROVAL_UNSUPPORTED.",
+                "different",
+                "The researcher decides, at every preset, through a floor on the tool: nobody "
+                "else is asked. A researcher who is away leaves the gap ready_to_unseal. The "
+                "action catalogue still lists the unseal group as auto.",
             ),
             # (level assigned) Opening early is the failure that blinding exists to prevent.
             Requirement(
