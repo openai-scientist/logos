@@ -362,6 +362,9 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "these columns move almost together: YearsCode and WorkExp; one may be derived from the "
         "other or recorded after it, so it may be leakage; check how each is made before you use "
         "both",
+        # the outcome of the fixture is a whole-number scale that no file or codebook describes
+        "JobSat holds whole numbers, read as an ordered scale: they may be codes of a nominal "
+        "scale (for example region 1, 2, 3), so confirm the measure before you use it",
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "two_way" and len(snapshot.split["mask_digest"]) == 64

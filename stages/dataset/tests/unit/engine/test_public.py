@@ -108,7 +108,9 @@ def test_a_gap_search_names_gaps_of_the_question_map(tmp_path):
 def test_a_representativeness_search_needs_a_self_selected_or_unknown_sample(tmp_path):
     ctx, ws = prepared(tmp_path)
     assert "not recorded" in search_refusal(ws, {"reason": "representativeness"})
-    put(ws, "source_attributes", {"sampling": {"value": "self_selected", "source": "model"}})
+    put(ws, "source_attributes", {"sampling": "probability", "source_marks": {}})
+    assert "not recorded" in search_refusal(ws, {"reason": "representativeness"})
+    put(ws, "source_attributes", {"sampling": "self_selected", "source_marks": {}})
     assert search_refusal(ws, {"reason": "representativeness"}) is None
 
 

@@ -2,7 +2,26 @@ from logos_contract.handoff import Fitness, SplitKind
 
 from logos_dataset.data.fitness import fitness
 from logos_dataset.data.split import SplitDecision
-from logos_dataset.derived import repeated_of
+from logos_dataset.derived import open_anomalies, repeated_of
+
+
+def test_a_documented_measure_clears_the_assumed_measure_and_a_model_guess_does_not():
+    anomalies = [
+        {"kind": "measure_assumed", "columns": ["a"]},
+        {"kind": "measure_assumed", "columns": ["b"]},
+        {"kind": "measure_assumed", "columns": ["c"]},
+        {"kind": "outside_scope", "columns": ["a"]},
+    ]
+    dictionary = [
+        {"column": "a", "source_marks": {"measure": "codebook"}},
+        {"column": "b", "source_marks": {"measure": "model"}},
+        {"column": "c", "source_marks": {"measure": "file"}},
+    ]
+    assert open_anomalies(anomalies, dictionary) == [
+        {"kind": "measure_assumed", "columns": ["b"]},
+        {"kind": "outside_scope", "columns": ["a"]},
+    ]
+
 
 OK = SplitDecision(kind=SplitKind.three_way, fractions={}, sizes={}, required_n=786, reason="ok")
 FEW = SplitDecision(

@@ -262,8 +262,25 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         ws.get("plan_requirements") or [],
         decision_of(split),
         repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
-        anomalies_of(ws),
+        open_anomalies(anomalies_of(ws), dictionary_of(ws)),
     )
+
+
+def open_anomalies(
+    anomalies: list[dict[str, Any]], dictionary: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The anomalies that still limit the verdict: a measure stated by the file or a codebook is
+    no longer assumed; a measure the model chose still is."""
+    documented = {
+        r["column"]
+        for r in dictionary
+        if (r.get("source_marks") or {}).get("measure") in ("file", "codebook")
+    }
+    return [
+        a
+        for a in anomalies
+        if a.get("kind") != "measure_assumed" or not set(a.get("columns", [])) <= documented
+    ]
 
 
 def repeated_of(
