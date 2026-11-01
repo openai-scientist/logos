@@ -131,3 +131,8 @@ tasks:
     desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
     cmds:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
+
+  e2e:run:
+    desc: "Drive one real run through the Platform API to the end of execution and write a proof (spends model quota): task e2e:run -- --file data.csv --out runs/e2e"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.e2e {{.CLI_ARGS}}
