@@ -346,10 +346,12 @@ def _release_lines(plan: AnalysisPlan) -> list[str]:
     lines: list[str] = []
     for release in releases:
         population = [_filter_words(item) for item in release.get("population") or []]
+        parts = ((release.get("args") or {}).get("rows") or {}).get("parts")
         lines.append(
             f"- {release.get('id')}: operation {fmt(release.get('op'))}, "
             f"columns {fmt(release.get('columns'))}, "
             f"population {'; '.join(population) if population else 'all rows'}"
+            + (f", read from the {' and '.join(parts)} part only" if parts else "")
         )
     return lines
 

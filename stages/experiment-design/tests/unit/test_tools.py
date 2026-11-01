@@ -453,7 +453,9 @@ def test_run_diagnosis_asks_the_data_host_once_and_never_for_an_outcome_relation
     assert [r["id"] for r in log] == ["release-1", "release-2", "release-3"]
     assert log[2]["op"] == "relations"
     entry = ws.get("diagnosis")["H3"]
-    assert entry["twin"]["releases"] == ["release-3"] and entry["twin"]["n"] == 2400
+    complete = ws.get("release_answers")["release-3"]["complete"]
+    assert complete < 700  # the release read the reserve rows only
+    assert entry["twin"]["releases"] == ["release-3"] and entry["twin"]["n"] == round(4 * complete)
     assert entry["split"]["agrees"] and entry["program_sha256"]
 
 

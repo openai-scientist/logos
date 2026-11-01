@@ -2,8 +2,8 @@
 
 The dictionary lists no levels, so a program that names a reference level, an event level or a
 population level would guess its spelling. The labels and counts come from the same ``relations``
-operation as the diagnosis, with no population and no related column, so they pass the same
-disclosure limits."""
+operation and read the same rows as the diagnosis (those outside the confirmation part), with no
+population and no related column, so they pass the same disclosure limits."""
 
 from __future__ import annotations
 
@@ -74,8 +74,9 @@ def levels_tools() -> list[HarnessTool]:
                 "show_levels",
                 "Release the level labels, with counts, of categorical variables (the "
                 "dictionary lists none). Call it before a program names a reference level, an "
-                "event level or a population level. Levels held by fewer rows than min_cell are "
-                "merged and not shown.",
+                "event level or a population level. The counts are of the rows outside the "
+                "confirmation part (every row when the run has no split). Levels held by fewer "
+                "rows than min_cell are merged and not shown.",
                 LevelsArgs,
                 _show,
                 memo=False,

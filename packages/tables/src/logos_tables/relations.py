@@ -12,7 +12,11 @@ total to find a rare level. A cell is read as the analysis reads it: stripped, a
 ``1.0`` equal to ``1``, and a missing code of the column spec counted as missing. A correlation
 leaves as a rounded rank coefficient, and as nothing when fewer than ``min_cell`` rows hold both
 columns. No row, no cell of a single row and no relation to any column outside ``related`` leaves. A
-population or a complete-case set with fewer than ``min_cell`` rows answers with an error."""
+population or a complete-case set with fewer than ``min_cell`` rows answers with an error.
+
+Which rows. With ``rows`` the answer reads only the rows of the named parts of the exploration
+split, chosen before the population filter, so a release can leave the confirmation rows out;
+without it every row of the table is read."""
 
 from __future__ import annotations
 
@@ -23,6 +27,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 
 from logos_tables.masks import number_text
+from logos_tables.split import PART_NAMES, split_labels
 
 Answer = dict[str, Any]
 
@@ -53,12 +58,22 @@ class Filter(BaseModel):
     max: float | None = None
 
 
+class Rows(BaseModel):
+    """The parts of the exploration split the answer reads: the rows whose label (from
+    ``split_labels`` of the table's length, the file's sha256 and the fractions) is in ``parts``."""
+
+    seed_sha256: str
+    fractions: dict[str, float]
+    parts: list[Literal["exploration", "confirmation", "reserve"]]
+
+
 class RelationsArgs(BaseModel):
     columns: list[Column]
     related: list[str] = []
     population: list[Filter] = []
     min_cell: int = Field(ge=1)
     max_levels: int = Field(ge=2)
+    rows: Rows | None = None  # absent: every row of the table
 
 
 def _code_text(code: str | int | float) -> str:
@@ -103,6 +118,15 @@ def _texts(series: pd.Series, missing: list[str | int | float]) -> pd.Series:
 def _numbers(series: pd.Series, missing: list[str | int | float]) -> pd.Series:
     numbers = pd.to_numeric(_texts(series, missing), errors="coerce").astype(float)
     return numbers.mask(~np.isfinite(numbers))
+
+
+def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
+    """The rows of the named parts; every row when none are named."""
+    if rows is None:
+        return frame
+    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions)
+    wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]
+    return frame[np.isin(labels, wanted)]
 
 
 def _population(frame: pd.DataFrame, a: RelationsArgs) -> pd.DataFrame:
@@ -231,7 +255,7 @@ def relations(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     wanted = {*names, *a.related, *(f.variable for f in a.population)}
     if not wanted <= {str(c) for c in frame.columns} or not set(a.related) <= set(names):
         return {"error": UNKNOWN_COLUMN}
-    rows = _population(frame, a)
+    rows = _population(_part_rows(frame, a.rows), a)
     if len(rows) < a.min_cell:
         return {"error": TOO_FEW_ROWS}
     columns: Answer = {}

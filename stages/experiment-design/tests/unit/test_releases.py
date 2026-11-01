@@ -28,7 +28,9 @@ def test_a_platform_file_is_answered_in_the_engine_like_a_runner_job(tmp_path):
     ctx, ws = world.world(tmp_path / "held", platform_frame=frame)
     other, other_ws = world.world(tmp_path / "remote", frame=frame)
     assert releases.release_missing(ctx, ws, [releases.relations_args(ws, PROGRAM)]) is None
-    args = releases.relations_args(other_ws, PROGRAM)
+    # the held file has its own sha256, so its split differs from the remote world's: ask the
+    # remote host the very question the held file answered
+    args = releases.relations_args(ws, PROGRAM)
     assert releases.release_missing(other, other_ws, [args]) is None
     assert ctx.sent == [] and len(other.sent) == 1
     (held,), (sent,) = ws.get("releases"), other_ws.get("releases")

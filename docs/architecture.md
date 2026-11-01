@@ -451,7 +451,9 @@ validation not computed, with the reason recorded.
    sha256 is the snapshot's, and the split rebuilt from the file has the lock's digest.
 2. Rehearsal (`data/rehearsal.py`): each hypothesis's logged release is asked again with its
    logged arguments, its answer digest must be the logged one, and the twin rebuilt from it must
-   give the plan's golden output. The card rebuilt here is the card every analysis of that
+   give the plan's golden output. A release logged with a `rows` argument read only the named
+   parts of the split (design reads every part but the confirmation part), and the rehearsal
+   asks with the same rows. The card rebuilt here is the card every analysis of that
    hypothesis uses; a column it lacks (a negative-control outcome, a modifier) gets its description
    from one more release over that column alone (`extend_card`). A released card lists a whole-
    number rating only from its 1st to its 99th percentile; on the table every whole number of

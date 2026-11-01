@@ -561,6 +561,29 @@ def test_a_plan_without_a_release_leaves_categorical_programs_unproven(tmp_path,
     assert code == 1
 
 
+def test_a_release_with_rows_reads_only_the_named_parts():
+    """A level held only by confirmation rows is shown by a release of every row and hidden by a
+    release that names the reserve part."""
+    sha = "ab" * 32
+    fractions = {"confirmation": 0.8, "reserve": 0.2}
+    labels = recompute.part_labels(2000, sha, fractions)
+    column = np.full(2000, "A", dtype=object)
+    column[np.flatnonzero(labels == recompute.CONFIRMATION)[:20]] = "B"
+    frame = pd.DataFrame({"Col": column})
+    args = {
+        "columns": [{"name": "Col", "kind": "categorical", "levels": [], "missing": []}],
+        "max_levels": 30,
+        "min_cell": MIN_CELL,
+        "population": [],
+        "related": [],
+    }
+    rows = {"seed_sha256": sha, "fractions": fractions, "parts": ["reserve"]}
+    assert recompute.Release(frame, args).shown["Col"] == ["A", "B"]  # positive control
+    only_reserve = recompute.Release(frame, {**args, "rows": rows})
+    assert only_reserve.shown["Col"] == ["A"] and only_reserve.merged["Col"] is False
+    assert (labels == recompute.RESERVE).sum() > 0
+
+
 def test_a_changed_split_digest_fails_the_check(tmp_path, world):
     changed = copy.deepcopy(world)
     changed["lock"]["split_digest"] = "0" * 64

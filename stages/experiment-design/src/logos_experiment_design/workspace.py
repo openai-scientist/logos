@@ -112,7 +112,8 @@ def release_log(ws: Workspace) -> list[dict[str, Any]]:
 
 def shown_levels(ws: Workspace, name: str) -> dict[str, Any] | None:
     """The released column of ``name`` (``levels`` with counts, ``merged``) from a release of that
-    column alone over all rows; None when no such release exists."""
+    column alone (over the rows the releases read: every row outside the confirmation part, or
+    every row when the run has no split); None when no such release exists."""
     for entry in release_log(ws):
         if entry["columns"] == [name] and not entry["population"]:
             column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {})

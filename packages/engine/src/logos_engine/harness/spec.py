@@ -53,6 +53,9 @@ class HarnessSpec:
     settings_model: type[BaseModel] | None = None
     #: The most turns of one repair task of a contract item.
     repair_turns: int = 12
+    #: Workspace objects an agent cannot read: ``read_object`` answers as if they did not exist and
+    #: no list of object names shows them. Code reads them with ``Workspace.get``.
+    hidden: frozenset[str] = frozenset()
     #: The workspace object the reviewers judge, and how a blocking finding is repaired (it
     #: returns the fields it changed). Both are needed when ``reviewers`` is not empty.
     review_object: str = ""

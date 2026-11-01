@@ -242,7 +242,16 @@ class Release:
         self.kind: dict[str, str] = {}
         self.shown: dict[str, list[str]] = {}
         self.merged: dict[str, bool] = {}
-        rows = frame[_in_population(frame, args.get("population") or [])]
+        read = frame
+        if args.get("rows"):
+            # the release read only the named parts of the split, chosen before the population
+            asked = args["rows"]
+            codes = {"exploration": EXPLORATION, "confirmation": CONFIRMATION, "reserve": RESERVE}
+            if not set(asked["parts"]) <= set(codes):
+                raise Unproven("the release names a part of the split this script does not know")
+            labels = part_labels(len(frame), str(asked["seed_sha256"]), asked["fractions"])
+            read = frame[np.isin(labels, [codes[p] for p in asked["parts"]])]
+        rows = read[_in_population(read, args.get("population") or [])]
         for column in args["columns"]:
             name = column["name"]
             if name not in frame.columns:
@@ -791,7 +800,9 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
         "draw) or how the digest is formed; this script assumes the method it implements.",
         "The plan does not state the levels of a categorical column. They come only from the "
         "logged release (its min_cell and max_levels) and an unstated merge rule: levels held "
-        "by fewer than min_cell rows of the whole table join one group.",
+        "by fewer than min_cell rows of the rows the release read join one group. A release that "
+        "logs a rows argument read only the named parts of the split (never the confirmation "
+        "part); one without it read every row of the table.",
     ]
     families = {e.get("family") for e in entries}
     if "linear_regression" in families:

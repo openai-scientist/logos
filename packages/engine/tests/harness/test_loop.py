@@ -290,6 +290,29 @@ def test_reading_a_contract_object_not_yet_written_is_not_an_error(toy_ctx):
     assert "error" in read.run(toy_ctx, _ReadArgs(name="nothing"))
 
 
+def test_a_hidden_object_cannot_be_read_and_is_not_listed(toy_ctx):
+    from logos_engine.harness.contract import ItemStatus
+    from logos_engine.harness.loop import _builtins, _ReadArgs, _task
+
+    spec = replace(TOY, hidden=frozenset({"secret"}))
+    ws = Workspace(toy_ctx)
+    ws.put("secret", {"answer": 42}, Actor.code)
+    ws.put("greeting", {"text": "Hello"}, Actor.code)
+    # positive control: without the declaration the object reads
+    open_read = next(t for t in _builtins(TOY, ws, []) if t.name == "read_object")
+    assert "42" in open_read.run(toy_ctx, _ReadArgs(name="secret"))["value"]
+    read = next(t for t in _builtins(spec, ws, []) if t.name == "read_object")
+    refused = read.run(toy_ctx, _ReadArgs(name="secret"))
+    assert "value" not in refused and "secret" not in refused["objects"]
+    assert "greeting" in refused["objects"]
+    assert "Hello" in read.run(toy_ctx, _ReadArgs(name="greeting"))["value"]
+    assert ws.get("secret") == {"answer": 42}  # code still reads it
+    item = spec.contract[0]
+    status = ItemStatus(key=item.key, state=ItemState.red, reason="x")
+    assert "secret" in _task(TOY, item, status, ws)
+    assert "secret" not in _task(spec, item, status, ws)
+
+
 class _PutArgs(BaseModel):
     name: str
 

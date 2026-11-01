@@ -14,6 +14,7 @@ from logos_tables.relations import (
     _numeric,
     relations,
 )
+from logos_tables.split import CONFIRMATION, EXPLORATION, PART_NAMES, RESERVE, split_labels
 
 
 @pytest.fixture(autouse=True)
@@ -324,3 +325,47 @@ def test_at_the_threshold_the_minimum_cannot_be_solved_from_the_quantiles_and_th
     released = [*column["quantiles"]["values"], column["mean"]]
     solved = np.linalg.lstsq(np.array(rows), np.array(released), rcond=None)[0]
     assert abs(solved.min() - values.min()) > 0.01
+
+
+SHA = "ab" * 32
+FRACTIONS = {"exploration": 0.2, "confirmation": 0.6, "reserve": 0.2}
+
+
+def parts_frame(n=2000):
+    """A column whose cell tells the part of the split its row belongs to."""
+    labels = split_labels(n, SHA, FRACTIONS)
+    names = np.array([PART_NAMES[c] for c in labels], dtype=object)
+    return pd.DataFrame({"part": names, "x": np.arange(n).astype(str)}), labels
+
+
+def rows(*parts):
+    return {"seed_sha256": SHA, "fractions": FRACTIONS, "parts": list(parts)}
+
+
+def test_rows_limit_the_answer_to_the_named_parts():
+    frame, labels = parts_frame()
+    asked = args([cat("part"), num("x")], min_cell=2)
+    everything = relations(frame, asked)
+    assert everything["n"] == len(frame)  # positive control: without rows every row counts
+    kept = relations(frame, {**asked, "rows": rows("exploration", "reserve")})
+    assert kept["n"] == int((labels != CONFIRMATION).sum())
+    shown = {x["label"]: x["count"] for x in kept["columns"]["part"]["levels"]}
+    assert shown == {
+        "exploration": int((labels == EXPLORATION).sum()),
+        "reserve": int((labels == RESERVE).sum()),
+    }
+    assert "merged" in kept["columns"]["part"] and kept["columns"]["part"]["merged"] is None
+
+
+def test_rows_are_chosen_before_the_population_filter():
+    frame, labels = parts_frame()
+    population = [{"variable": "part", "levels": ["confirmation"]}]
+    asked = args([num("x")], min_cell=2, population=population)
+    assert relations(frame, asked)["n"] == int((labels == CONFIRMATION).sum())
+    assert relations(frame, {**asked, "rows": rows("reserve")}) == {"error": TOO_FEW_ROWS}
+
+
+def test_rows_name_only_the_parts_of_the_split():
+    frame, _ = parts_frame()
+    with pytest.raises(ValueError):
+        relations(frame, {**args([num("x")]), "rows": rows("everything")})

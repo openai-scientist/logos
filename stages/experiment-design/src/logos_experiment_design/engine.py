@@ -144,7 +144,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   exceed fpr_high. A program whose estimate has no interval (multinomial regression) is diagnosed
   on power and false-positive rate only. The twin is outcome-blind: you never ask for a relation
   with an outcome, and the tool never does. run_diagnosis returns the stored diagnosis, computing
-  nothing, when the program and the decision rule have not changed. A diagnosis stopped at its
+  nothing, when the program and the decision rule have not changed. Releases read only the rows
+  outside the confirmation part; when the run has no split they read every row, and then
+  run_diagnosis refuses a second population of an outcome that was already released over another
+  one: keep the population of the earlier release. A diagnosis stopped at its
   time cap or below the counts the limits name is not met; make the program cheaper (fewer
   covariates or levels, or a cheaper family).
 - External validation: with a validation source, each hypothesis maps the variables of its
@@ -167,10 +170,12 @@ def _version() -> str:
         return "0+unknown"
 
 
-def build_spec() -> EngineSpec:
-    harness = HarnessSpec(
+def harness_spec() -> HarnessSpec:
+    return HarnessSpec(
         engine_key=ENGINE_KEY,
         repair_turns=20,
+        # the answers of the releases: read by code only, so no agent reads an aggregate directly
+        hidden=frozenset({"release_answers"}),
         version=_version(),
         contract=CONTRACT,
         prelude=PRELUDE,
@@ -197,4 +202,7 @@ def build_spec() -> EngineSpec:
             (names.DESIGN_DIAGNOSIS_FILE, names.DESIGN_DIAGNOSIS, handoff.build_design_diagnosis),
         ],
     )
-    return to_engine_spec(harness)
+
+
+def build_spec() -> EngineSpec:
+    return to_engine_spec(harness_spec())

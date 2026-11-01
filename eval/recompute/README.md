@@ -39,5 +39,7 @@ only: no row and no cell value.
 
 The report lists the facts the objects do not state and the script had to assume: the missing
 tokens of the file, how the split is drawn and digested, the rule that merges rare levels of a
-categorical column, and the standard error variants. Each one is a traceability gap in the
+categorical column (applied to the rows the release read: a release that logs a `rows` argument
+read only the named parts of the split, never the confirmation part, and the script applies the
+same rows with its own split code), and the standard error variants. Each one is a traceability gap in the
 objects, not a failure of the script.

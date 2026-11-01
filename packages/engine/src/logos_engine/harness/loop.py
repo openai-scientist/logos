@@ -173,6 +173,11 @@ class _GiveUpArgs(BaseModel):
     reason: str
 
 
+def _readable(spec: "HarnessSpec", ws: Workspace) -> list[str]:
+    """The names of the workspace objects an agent may read: all but the spec's hidden ones."""
+    return [name for name in ws.names() if name not in spec.hidden]
+
+
 def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[Tool[Any]]:
     """Read-only looks at the run, and the way to hand an item to the researcher. They change no
     research object, so they do not pass the action pipeline."""
@@ -180,11 +185,11 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
     contract_objects = {item.covers.partition(".")[0] for item in spec.contract}
 
     def read_object(ctx: Any, args: _ReadArgs) -> dict[str, Any]:
-        value = ws.get(args.name)
+        value = None if args.name in spec.hidden else ws.get(args.name)
         if value is None and args.name in contract_objects:
             return {"name": args.name, "version": 0, "value": None, "note": "not written yet"}
         if value is None:
-            return {"error": f"no object named {args.name!r}", "objects": ws.names()}
+            return {"error": f"no object named {args.name!r}", "objects": _readable(spec, ws)}
         return {
             "name": args.name,
             "version": ws.history(args.name)[-1],
@@ -267,7 +272,7 @@ def _task(
         f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
         f"Current value of {obj}: {shown}\n"
-        f"Objects in the workspace: {', '.join(ws.names()) or 'none yet'}\n"
+        f"Objects in the workspace: {', '.join(_readable(spec, ws)) or 'none yet'}\n"
         f"Contract status:\n{rows}\n"
         f"{_earlier_attempts(notes)}"
         "Use read_object and contract_status to look before you change anything. The answer is "
