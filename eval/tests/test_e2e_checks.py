@@ -12,10 +12,12 @@ from logos_contract.handoff import (
     DatasetSnapshot,
     EvidenceBundle,
     HypothesisSet,
+    LiteratureBase,
     Lock,
 )
 
 from logos_eval import e2e_checks as checks
+from logos_eval import e2e_recompute
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "so2025"
 FILES = {
@@ -24,7 +26,9 @@ FILES = {
     AnalysisPlan: "analysis_plan.json",
     Lock: "lock.json",
     EvidenceBundle: "evidence_bundle.json",
+    LiteratureBase: "literature_base.json",
 }
+PROGRAM_MATCH = {"experiment_id": "H1-main", "status": "match"}
 RARE = [f"zq-rare-respondent-{i:03d}" for i in range(5)]
 
 
@@ -100,6 +104,8 @@ def write_out(
         path = out / checks.OBJECTS_DIR / checks.schema_filename(schema_id)
         path.write_text(json.dumps(body), encoding="utf-8")
     (out / checks.RUN_FILE).write_text(json.dumps(run or run_file()), encoding="utf-8")
+    report = {"ok": True, "summary": {"match": 1}, "checks": [], "programs": [PROGRAM_MATCH]}
+    (out / checks.RECOMPUTE_REPORT).write_text(json.dumps(report), encoding="utf-8")
     lines = [json.dumps(e) for e in (timeline(objects) if events is None else events)]
     (out / checks.EVENTS_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
@@ -305,3 +311,127 @@ def test_e2e_one_failed_check_makes_the_exit_code_one(tmp_path: Path) -> None:
 @pytest.mark.parametrize("statuses_", [["pass", "unproven"], ["pass", "fail", "unproven"]])
 def test_e2e_rollup_never_turns_unproven_into_pass(statuses_: list[str]) -> None:
     assert checks.rollup(statuses_) != checks.PASS
+
+
+def write_report(out: Path, report: dict[str, Any] | None) -> checks.Check:
+    path = out / checks.RECOMPUTE_REPORT
+    if report is None:
+        path.unlink()
+    else:
+        path.write_text(json.dumps(report), encoding="utf-8")
+    return checks.check_recompute(out)
+
+
+def test_e2e_recompute_passes_when_the_report_is_ok(tmp_path: Path) -> None:
+    assert write_report(write_out(tmp_path), None).status == checks.UNPROVEN
+    ok = {"ok": True, "programs": [PROGRAM_MATCH], "checks": [{"name": "file", "status": "match"}]}
+    assert write_report(write_out(tmp_path / "a"), ok).status == checks.PASS
+
+
+def test_e2e_recompute_mismatch_in_a_program_or_an_input_fails(tmp_path: Path) -> None:
+    bad = {"experiment_id": "H1-main", "status": "mismatch"}
+    report = {"ok": False, "programs": [bad], "checks": []}
+    result = write_report(write_out(tmp_path), report)
+    assert result.status == checks.FAIL and "H1-main" in result.reason
+    report = {"ok": False, "programs": [], "checks": [{"name": "split", "status": "mismatch"}]}
+    result = write_report(write_out(tmp_path / "b"), report)
+    assert result.status == checks.FAIL and "split" in result.reason
+
+
+def test_e2e_recompute_unproven_programs_are_named_and_never_pass(tmp_path: Path) -> None:
+    open_ = {"experiment_id": "H2-main", "status": "unproven", "reason": "family not covered"}
+    report = {"ok": False, "programs": [PROGRAM_MATCH, open_], "checks": []}
+    result = write_report(write_out(tmp_path), report)
+    assert result.status == checks.UNPROVEN
+    assert "1 of 2" in result.reason and "family not covered" in result.reason
+
+
+def test_e2e_recompute_absent_report_is_unproven_and_names_the_command(tmp_path: Path) -> None:
+    result = write_report(write_out(tmp_path), None)
+    assert result.status == checks.UNPROVEN and "e2e_recompute" in result.reason
+
+
+def test_e2e_contract_valid_set_passes_and_names_the_version(tmp_path: Path) -> None:
+    saved = checks.load_saved(write_out(tmp_path))
+    result = checks.check_contract(saved.objects, saved.run)
+    assert result.status == checks.PASS and checks.CONTRACT_VERSION in result.reason
+    assert HANDOFF_SCHEMAS[LiteratureBase] in result.detail["paper_reads"]
+
+
+def test_e2e_contract_corrupted_object_fails(tmp_path: Path) -> None:
+    objects = fixture_objects()
+    objects[HANDOFF_SCHEMAS[Lock]]["unknown_field_for_the_test"] = 1
+    objects[HANDOFF_SCHEMAS[Lock]].pop("id", None)
+    saved = checks.load_saved(write_out(tmp_path, objects=objects))
+    result = checks.check_contract(saved.objects, saved.run)
+    assert result.status == checks.FAIL and HANDOFF_SCHEMAS[Lock] in result.reason
+
+
+def test_e2e_contract_missing_object_fails_once_execution_ended_and_not_before(
+    tmp_path: Path,
+) -> None:
+    objects = fixture_objects()
+    del objects[HANDOFF_SCHEMAS[LiteratureBase]]
+    saved = checks.load_saved(write_out(tmp_path, objects=objects))
+    result = checks.check_contract(saved.objects, saved.run)
+    assert result.status == checks.FAIL and HANDOFF_SCHEMAS[LiteratureBase] in result.reason
+    running = run_file()
+    running["stages"][-1]["status"] = "RUNNING"
+    assert checks.check_contract(saved.objects, running).status == checks.UNPROVEN
+
+
+def counter_events() -> list[dict[str, Any]]:
+    def done(seq: int, agent: str, reason: str, **more: Any) -> dict[str, Any]:
+        return event(
+            seq, "dataset", "dataset.agent.done", {"agent": agent, "reason": reason, **more}
+        )
+
+    return [
+        event(1, "dataset", "dataset.item", {"key": "a", "state": "red"}),
+        done(2, "repair-a", "accepted", tool_errors=2, rejections=1),
+        event(3, "dataset", "dataset.item", {"key": "a", "state": "green"}),
+        event(4, "dataset", "dataset.item", {"key": "a", "state": "red"}),
+        event(5, "dataset", "dataset.item", {"key": "b", "state": "needs_you"}),
+        done(6, "repair-b", "no accepted answer within 12 turns", tool_errors="1"),
+        done(7, "profile", "accepted"),
+        event(8, "dataset", "dataset.action", {"action": "x", "outcome": "done"}),
+        event(9, "dataset", "dataset.action", {"action": "y", "outcome": "refused"}),
+        event(10, "dataset", "dataset.review", {"round": 1, "findings": 5, "blocking": 2}),
+        event(11, "dataset", "dataset.inbox_item", {"id": "i1"}),
+        event(12, "dataset", "run.gate_opened", {"gate_id": "g"}),
+        event(13, "dataset", "dataset.agent.tool", {"result": "AskLimitReached: limit reached"}),
+    ]
+
+
+def test_e2e_counters_come_from_the_events_and_count_a_regression(tmp_path: Path) -> None:
+    out = write_out(tmp_path, events=counter_events())
+    proof = checks.build_proof(out, None)
+    dataset = proof["counters"]["dataset"]
+    assert dataset["repairs_started"] == 2 and dataset["repairs_green"] == 1
+    assert dataset["repairs_not_accepted"] == 1
+    assert dataset["items_left_red"] == 1 and dataset["items_left_needs_you"] == 1
+    assert dataset["regressions"] == 1
+    assert dataset["actions"] == {"done": 1, "refused": 1}
+    assert (dataset["review_rounds"], dataset["review_findings"], dataset["review_blocking"]) == (
+        1,
+        5,
+        2,
+    )
+    assert dataset["inbox_items"] == 1 and dataset["gates_opened"] == 1
+    assert (dataset["tool_errors"], dataset["rejections"]) == (3, 1)
+    assert dataset["ask_limit_mentions"] == 1
+    assert proof["counters"]["execution"]["repairs_started"] == 0
+    assert all(c["key"] != "counters" for c in proof["checks"])
+    checks.write_proof(out, proof)
+    assert "## Counters" in (out / checks.PROOF_MD).read_text(encoding="utf-8")
+
+
+def test_e2e_recompute_command_is_isolated_and_imports_no_logos_module(tmp_path: Path) -> None:
+    argv = e2e_recompute.command(tmp_path / "out", tmp_path / "t.csv")
+    assert argv[argv.index("python") + 1] == "-I" and "--no-project" in argv
+    withs = [argv[i + 1] for i, a in enumerate(argv) if a == "--with"]
+    assert sorted(withs) == ["pandas", "scipy", "statsmodels"]
+    assert Path(argv[argv.index("-I") + 1]).name == "recompute.py"
+    assert Path(argv[argv.index("-I") + 1]).is_file()
+    assert str(tmp_path / "out" / checks.RECOMPUTE_REPORT) == argv[-1]
+    assert "-m" not in argv and "PYTHONPATH" not in " ".join(argv)

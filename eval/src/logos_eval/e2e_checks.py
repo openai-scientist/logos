@@ -20,12 +20,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from logos_contract.base import CONTRACT_VERSION
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,
     DatasetSnapshot,
     EvidenceBundle,
     HypothesisSet,
+    LiteratureBase,
     Lock,
     content_hash,
 )
@@ -36,6 +38,21 @@ STAGES = ("dataset", "hypothesis", "experiment_design", "execution")
 RUN_FILE = "run.json"
 EVENTS_FILE = "events.jsonl"
 OBJECTS_DIR = "objects"
+RECOMPUTE_REPORT = "recompute_report.json"
+#: The hand-off objects the paper engine reads: the fields of ``Inputs`` in
+#: ``stages/paper/src/logos_paper/assemble.py``. The hypothesis set is checked with them because
+#: the plan pins it.
+PAPER_INPUTS = (DatasetSnapshot, AnalysisPlan, Lock, EvidenceBundle, LiteratureBase)
+CHECKED_HANDOFF = (
+    DatasetSnapshot,
+    LiteratureBase,
+    HypothesisSet,
+    AnalysisPlan,
+    Lock,
+    EvidenceBundle,
+)
+#: Stage statuses that mean the stage ended.
+_ENDED = frozenset({"COMPLETED", "ACCEPTED", "FAILED"})
 PROOF_JSON = "proof.json"
 PROOF_MD = "proof.md"
 
@@ -548,6 +565,104 @@ def check_replicator(objects: Mapping[str, Any]) -> Check:
     return Check("replicator", title, PASS, f"all {len(entries)} hashes are equal", detail)
 
 
+# -- 5b: the independent recomputation ------------------------------------------------------------
+
+
+def check_recompute(out: Path) -> Check:
+    title = "Independent recomputation of the confirmatory estimates"
+    path = out / RECOMPUTE_REPORT
+    if not path.is_file():
+        return Check(
+            "recompute",
+            title,
+            UNPROVEN,
+            f"{RECOMPUTE_REPORT} was not written; run "
+            "python -m logos_eval.e2e_recompute --out <folder> --csv <file>",
+        )
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return Check("recompute", title, UNPROVEN, f"{RECOMPUTE_REPORT} is unreadable: {exc}")
+    if not isinstance(report, dict):
+        return Check("recompute", title, UNPROVEN, f"{RECOMPUTE_REPORT} is not a report")
+    programs = report.get("programs") or []
+    inputs = report.get("checks") or []
+    summary = report.get("summary") or {}
+    detail: dict[str, Any] = {"summary": summary, "programs": len(programs)}
+    if report.get("ok") is True:
+        return Check(
+            "recompute", title, PASS, f"all {len(programs)} programs and inputs match", detail
+        )
+    wrong = [
+        str(item.get("experiment_id") or item.get("name"))
+        for item in (*inputs, *programs)
+        if item.get("status") == "mismatch"
+    ]
+    if wrong:
+        detail["mismatch"] = wrong
+        return Check("recompute", title, FAIL, f"mismatch: {', '.join(wrong)}", detail)
+    open_ = [p for p in programs if p.get("status") != "match"]
+    reasons = sorted({str(p.get("reason")) for p in open_ if p.get("reason")})
+    findings = [str(f) for f in report.get("findings") or []]
+    why = "; ".join(reasons[:3] or findings[:1]) or "no reason given"
+    detail["unproven_reasons"] = reasons
+    return Check(
+        "recompute",
+        title,
+        UNPROVEN,
+        f"{len(open_)} of {len(programs)} programs are unproven, none mismatch: {why}",
+        detail,
+    )
+
+
+# -- 5c: the hand-off to the paper team -----------------------------------------------------------
+
+
+def _execution_ended(run: Mapping[str, Any]) -> bool:
+    return _latest_stages(run).get("execution", {}).get("status") in _ENDED
+
+
+def check_contract(objects: Mapping[str, Any], run: Mapping[str, Any]) -> Check:
+    title = "Hand-off objects match the contract and the paper's inputs are present"
+    version = f"contract version {CONTRACT_VERSION}"
+    invalid: list[str] = []
+    absent: list[str] = []
+    valid: list[str] = []
+    for cls in CHECKED_HANDOFF:
+        loaded, error = _load(objects, cls)
+        schema_id = HANDOFF_SCHEMAS[cls]
+        if loaded is not None:
+            valid.append(schema_id)
+        elif schema_id in objects:
+            invalid.append(error or schema_id)
+        else:
+            absent.append(schema_id)
+    needed = {HANDOFF_SCHEMAS[cls] for cls in (*PAPER_INPUTS, HypothesisSet)}
+    missing = sorted(needed & set(absent))
+    detail = {
+        "contract_version": CONTRACT_VERSION,
+        "valid": valid,
+        "invalid": invalid,
+        "missing": missing,
+        "paper_reads": [HANDOFF_SCHEMAS[cls] for cls in PAPER_INPUTS],
+    }
+    if invalid:
+        return Check("contract", title, FAIL, f"{'; '.join(invalid)} ({version})", detail)
+    if missing and _execution_ended(run):
+        return Check(
+            "contract", title, FAIL, f"not saved: {', '.join(missing)} ({version})", detail
+        )
+    if missing:
+        return Check(
+            "contract",
+            title,
+            UNPROVEN,
+            f"not saved: {', '.join(missing)}, and the execution stage has not ended ({version})",
+            detail,
+        )
+    return Check("contract", title, PASS, f"{len(valid)} objects validate ({version})", detail)
+
+
 # -- 6: no row in the out folder ---------------------------------------------------------------
 
 
@@ -692,6 +807,78 @@ def stage_facts(saved: Saved) -> dict[str, dict[str, Any]]:
     return facts
 
 
+def _count(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def stage_counters(saved: Saved) -> dict[str, dict[str, Any]]:
+    """Counts per stage from the events alone. A counter is information, never a pass or a fail,
+    and an event type that is not in the timeline counts as 0. The events carry no start of a
+    repair task, so a started repair is one whose agent ended; a miscorrection is not in the
+    events and is not counted."""
+    stage_ids = {s["stage_run_id"]: s["stage_key"] for s in saved.run.get("stages") or []}
+    counters: dict[str, dict[str, Any]] = {}
+    for key in STAGES:
+        events = [e for e in saved.events if _stage_of(e, stage_ids) == key]
+        states: dict[str, str] = {}
+        regressions = 0
+        actions: Counter[str] = Counter()
+        row: dict[str, Any] = {
+            "repairs_started": 0,
+            "repairs_green": 0,
+            "repairs_not_accepted": 0,
+            "items_left_red": 0,
+            "items_left_needs_you": 0,
+            "regressions": 0,
+            "gates_opened": 0,
+            "review_rounds": 0,
+            "review_findings": 0,
+            "review_blocking": 0,
+            "inbox_items": 0,
+            "tool_errors": 0,
+            "failed_calls": 0,
+            "rejections": 0,
+            "ask_limit_mentions": 0,
+        }
+        for event in events:
+            payload = event.get("payload") or {}
+            if event.get("type") == "run.gate_opened":
+                row["gates_opened"] += 1
+            elif _ends(event, ".item"):
+                item, state = payload.get("key"), payload.get("state")
+                if states.get(item) == "green" and state in ("red", "needs_you"):
+                    regressions += 1
+                states[item] = state
+            elif _ends(event, ".agent.done"):
+                row["tool_errors"] += _count(payload.get("tool_errors"))
+                row["failed_calls"] += _count(payload.get("failed_calls"))
+                row["rejections"] += _count(payload.get("rejections"))
+                if str(payload.get("agent", "")).startswith("repair-"):
+                    row["repairs_started"] += 1
+                    green = payload.get("reason") == "accepted"
+                    row["repairs_green" if green else "repairs_not_accepted"] += 1
+            elif _ends(event, ".action"):
+                actions[str(payload.get("outcome"))] += 1
+            elif _ends(event, ".review"):
+                row["review_rounds"] += 1
+                row["review_findings"] += _count(payload.get("findings"))
+                row["review_blocking"] += _count(payload.get("blocking"))
+            elif _ends(event, ".inbox_item"):
+                row["inbox_items"] += 1
+            text = json.dumps(event, default=str).lower()
+            if "asklimit" in text or "limit reached" in text:
+                row["ask_limit_mentions"] += 1
+        row["items_left_red"] = sum(1 for s in states.values() if s == "red")
+        row["items_left_needs_you"] = sum(1 for s in states.values() if s == "needs_you")
+        row["regressions"] = regressions
+        row["actions"] = dict(sorted(actions.items()))
+        counters[key] = row
+    return counters
+
+
 def verdict_rows(objects: Mapping[str, Any]) -> list[dict[str, Any]]:
     bundle, _ = _load(objects, EvidenceBundle)
     if bundle is None:
@@ -744,14 +931,18 @@ def build_proof(out: Path, csv_path: Path | None) -> dict[str, Any]:
         check_seal(saved.events, saved.objects, saved.run),
         check_verdicts(saved.objects),
         check_replicator(saved.objects),
+        check_recompute(out),
+        check_contract(saved.objects, saved.run),
         check_no_row_leak(csv_path, out),
         facts_check,
     ]
     return {
         "run_id": saved.run.get("run_id"),
+        "contract_version": CONTRACT_VERSION,
         "overall": rollup(c.status for c in checks),
         "checks": [asdict(c) for c in checks],
         "stage_facts": facts,
+        "counters": stage_counters(saved),
         "verdicts": verdicts,
         "researcher_answers": saved.run.get("answers") or [],
     }
@@ -788,7 +979,25 @@ def render_markdown(proof: Mapping[str, Any]) -> str:
             f"| {tokens} | {f['repair_attempts']} | {f['cannot_repair']} "
             f"| {f['questions_asked']} asked, {f['questions_answered']} answered | {gap_text} |"
         )
-    lines += ["", "Cost in money is not carried by the events.", "", "## Verdicts", ""]
+    lines += ["", "Cost in money is not carried by the events.", "", "## Counters", ""]
+    lines += [
+        f"Contract version: {proof.get('contract_version', 'unknown')}. Counters come from the "
+        "events only and are neither a pass nor a fail.",
+        "",
+        "| Stage | Repairs | Green | Left red | Left needs_you | Regressions | Actions | Gates "
+        "| Review rounds | Findings (blocking) | Inbox | Tool errors | Rejections | Ask limit |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for key, c in (proof.get("counters") or {}).items():
+        actions = ", ".join(f"{k} {v}" for k, v in c["actions"].items()) or "none"
+        lines.append(
+            f"| {key} | {c['repairs_started']} | {c['repairs_green']} | {c['items_left_red']} "
+            f"| {c['items_left_needs_you']} | {c['regressions']} | {actions} | {c['gates_opened']} "
+            f"| {c['review_rounds']} | {c['review_findings']} ({c['review_blocking']}) "
+            f"| {c['inbox_items']} | {c['tool_errors']} | {c['rejections']} "
+            f"| {c['ask_limit_mentions']} |"
+        )
+    lines += ["", "## Verdicts", ""]
     lines += ["| Hypothesis | Verdict | Gate | Source record |", "| --- | --- | --- | --- |"]
     for v in proof["verdicts"]:
         lines.append(
