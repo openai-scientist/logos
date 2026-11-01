@@ -341,7 +341,7 @@ async def work(
         items = {item.key: item for item in spec.contract}
         state.status = status
         journal.save()
-        while not ctx.budget.exhausted:
+        while ctx.settings.repair_enabled and not ctx.budget.exhausted:
             _release_answered(state, pipeline, status)
             pending = state.pending
             if pending is not None:
