@@ -1692,12 +1692,12 @@
       "flags": [],
       "gate": "closed",
       "hypothesis_id": "H2",
-      "next_step": "collect_more_data",
+      "next_step": "replicate",
       "p": 7.594981797e-09,
       "p_adjusted": null,
       "reason": "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted and cannot be called significant",
       "row": 4,
-      "statement": "This result is exploratory. The data do not settle the question: the estimate is 0.251 with interval [0.166, 0.337] and the p value is 7.59e-09, and none of the other verdicts holds.",
+      "statement": "This result is exploratory. The data do not settle the question: the estimate is 0.251 with interval [0.166, 0.337] and the p value is 7.59e-09, and none of the other verdicts holds. The primary hypothesis was not supported, so the gate of this hypothesis stayed closed and its p value was not judged.",
       "unresolved": [],
       "verdict": "inconclusive"
     },
@@ -1714,7 +1714,7 @@
       "p_adjusted": null,
       "reason": "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted and cannot be called significant",
       "row": 3,
-      "statement": "The data show no effect that matters: the p value 0.0434 is not below the adjusted level, and the equivalence interval lies inside the margin of 0.5 around zero (estimate 0.0969, interval [0.00287, 0.191]).",
+      "statement": "The data show no effect that matters: the p value 0.0434 is not below the adjusted level, and the equivalence interval lies inside the margin of 0.5 around zero (estimate 0.0969, interval [0.00287, 0.191]). The primary hypothesis was not supported, so the gate of this hypothesis stayed closed and its p value was not judged.",
       "unresolved": [],
       "verdict": "equivalent"
     },

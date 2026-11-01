@@ -8,8 +8,8 @@ holds one of the flaw's terms; any other finding on that case is noise. Unedited
 several times, measure the false alarms. With two passes, pass two sees the output and the findings
 of pass one; the harness's own second round shows the reviewer only the output after a repair, so
 this loop is written here. The scoring is plain counting: no model text becomes a number. The bench
-spends model quota, so run it only on purpose. It reads no environment file; the key comes from the
-model file.
+spends model quota, so run it only on purpose. The key comes from the model file or from
+deploy/.env.
 
     python -m logos_eval.review_flaws --model-file model.json --objects DIR
 
@@ -31,7 +31,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from logos_contract import ModelConfig
 from logos_engine import BudgetExhausted, StageCapReached
 from logos_engine.harness import bound_workspace, object_guard
 
@@ -40,6 +39,7 @@ from logos_engine.harness import bound_workspace, object_guard
 from logos_engine.harness.guard import _normal, _shown, flatten
 from logos_engine.harness.review import REVIEWERS_FAILED, Verification
 
+from logos_eval.env import bench_model
 from logos_eval.quote_support import build_host
 
 DEFAULT_FLAWS = Path(__file__).resolve().parents[2] / "fixtures" / "review_flaws" / "flaws.json"
@@ -220,6 +220,8 @@ def base_object(spec: StageSpec, directory: Path) -> dict[str, Any]:
         return _hypothesis_object(directory)
     module = importlib.import_module(spec.module)
     stored = _read(directory, spec.objects[0])
+    if "anomalies" in module._ORDER:
+        stored = {**stored, "anomalies": stored["profile"]["anomalies"]}
     try:
         return {key: stored[key] for key in module._ORDER}
     except KeyError as exc:
@@ -589,8 +591,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--model-file",
         type=Path,
-        required=True,
-        help="JSON file with one Platform-style model entry (provider, model, base_url, api_key)",
+        help="JSON file with one Platform-style model entry; without it, the review model of "
+        "deploy/.env, held in memory only",
     )
     parser.add_argument(
         "--objects", type=Path, required=True, help="directory with the clean outputs of one run"
@@ -624,7 +626,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"review_flaws: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     try:
-        config = ModelConfig.model_validate(json.loads(args.model_file.read_text(encoding="utf-8")))
+        config = bench_model(args.model_file)
         host, usage = build_host(config, args.budget)
     except Exception as exc:  # noqa: BLE001 - an unusable model entry is a usage error; its text may hold the key
         print(f"review_flaws: the model entry is not usable: {type(exc).__name__}", file=sys.stderr)

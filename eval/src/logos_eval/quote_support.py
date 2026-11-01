@@ -4,7 +4,7 @@ Each gold pair holds a claim, a quote and the verdict a careful reader gives (su
 no). The bench sends every pair through the stage's own prompt and parser (one call per pair) to
 the model named in a Platform-style model entry, then reports precision and recall per verdict and
 a confusion table. The scoring is plain counting: no seed, no model. The bench spends model
-quota, so run it only on purpose. It reads no environment file; the key comes from the model file.
+quota, so run it only on purpose. The key comes from the model file or from deploy/.env.
 
     python -m logos_eval.quote_support --model-file model.json
 
@@ -29,6 +29,8 @@ from logos_engine.host import StandaloneHost
 from logos_hypothesis.evidence.support import Item, judge
 from logos_hypothesis.llm.factory import client_factory
 from logos_hypothesis.settings import HypothesisSettings
+
+from logos_eval.env import EnvError, bench_model
 
 LABELS = ("supports", "partial", "no")
 #: The column of a pair the model gave no valid answer for.
@@ -141,11 +143,11 @@ def render(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _model_config(path: Path) -> ModelConfig:
+def _model_config(path: Path | None) -> ModelConfig:
     try:
-        return ModelConfig.model_validate(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError) as exc:
-        raise GoldError(f"cannot read the model entry {path.name}: {type(exc).__name__}") from exc
+        return bench_model(path)
+    except (OSError, ValueError, EnvError) as exc:
+        raise GoldError(f"cannot read the model entry: {type(exc).__name__}") from exc
 
 
 def build_host(config: ModelConfig, budget_tokens: int) -> tuple[StandaloneHost, UsageMeter]:
@@ -162,8 +164,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--model-file",
         type=Path,
-        required=True,
-        help="JSON file with one Platform-style model entry (provider, model, base_url, api_key)",
+        help="JSON file with one Platform-style model entry; without it, the review model of "
+        "deploy/.env, held in memory only",
     )
     parser.add_argument("--gold", type=Path, default=DEFAULT_GOLD, help="the gold pairs (JSONL)")
     parser.add_argument("--out", type=Path, help="write the report as JSON to this file")
