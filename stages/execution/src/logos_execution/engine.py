@@ -66,9 +66,9 @@ Order of work:
   the largest interaction of the exposure with a level of the modifiers, and the noise bar is
   what the same scan finds when the outcome carries no signal. Only a scan whose signal passes its
   bar is a surprise. Modifiers are categorical columns that are not the exposure, the outcome or a
-  population filter of the program; only linear families are scanned. Stop when the tool says to
-  stop: the settings cap the procedures and end the exploration after a streak of procedures
-  under their bar.
+  population filter of the program; only linear families are scanned. A scan takes at most
+  explore_max_modifiers modifiers. Stop when the tool says to stop: the settings cap the procedures
+  and end the exploration after a streak of procedures under their bar.
 - Propose every surprising ledger entry as a candidate: the reserve rows decide, not you. Code
   takes the modifier, level and direction from the entry; your sentence may hold no number that is
   not in the entry, and it may state a caution (a best cell that merges many small levels, a
@@ -79,8 +79,9 @@ Order of work:
   The adjusted p of a candidate is its one-sided p times explore_max_candidates (Bonferroni over
   the most candidates a run may have), in whatever round it is confirmed. Without reserve rows
   the tier says the rows were already unsealed.
-- post_hoc runs a variant of a main program after the unseal. It is labelled post hoc and is never
-  a verdict or a record. Its reason may hold no number except in a plan identifier such as H1.
+- post_hoc runs a variant of a main program after the unseal. It changes the covariates or the
+  population. It is labelled post hoc and is never a verdict or a record. Its reason may hold no
+  number except in a plan identifier such as H1.
 - Record every departure from the plan with deviate; the researcher approves it. Its text may
   hold no number except in a plan identifier such as H1: numbers come from code. The tools record
   a rerun for you.

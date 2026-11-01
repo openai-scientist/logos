@@ -111,4 +111,37 @@ ENGINE = (
     Rule("Every question column has a pair or a recorded absence", "items:check_harmonisation"),
     Rule("is at least harmonise_min_overlap", "items:check_harmonisation"),
     Rule("A verdict of not_fit goes to the researcher.", "tools.fitness:_hint"),
+    Rule(
+        "a valid range, valid levels or uniqueness comes with a source mark",
+        "items:check_dictionary",
+    ),
+    Rule(
+        "Consistency rules (one column must not exceed another) and validity rules (a range or "
+        "levels) come with a source mark.",
+        "items:check_data_checks",
+    ),
+    Rule("Record these entries with record_no_rule, only when no bound makes sense", "content"),
+    Rule("Each step cites an existing anomaly.", "data.recipe:recipe_refusal"),
+    Rule("It never cuts or selects rows", "data.recipe:recipe_refusal"),
+    Rule("Cleaning never looks at the outcome.", "content"),
+    Rule(
+        "A join with a dataset on the researcher's machine is refused.",
+        "tools.sources:join_refusal",
+    ),
+    Rule(
+        "A join of an enrichment source needs the researcher's approval.",
+        "tools:ACTIONS",
+    ),
+    Rule(
+        "every gap requirement of the question map gets one search with reason coverage_gap",
+        "items:check_gap_search",
+    ),
+    Rule(
+        "only an open-access candidate with a file under the size cap can be imported",
+        "tools.public:_not_importable",
+    ),
+    Rule(
+        "one without an open licence needs the researcher",
+        "tools.public:import_hint",
+    ),
 )

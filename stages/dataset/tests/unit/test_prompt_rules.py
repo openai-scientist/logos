@@ -38,5 +38,7 @@ def test_each_engine_rule_is_in_the_system_prompt_and_names_a_function_that_exis
     prompt = " ".join(SYSTEM_PROMPT.split())
     for rule in rules.ENGINE:
         assert " ".join(rule.phrase.split()) in prompt, rule.phrase
+        if rule.check == "content":
+            continue
         module, function = rule.check.split(":")
         assert hasattr(importlib.import_module(f"logos_dataset.{module}"), function), rule.check

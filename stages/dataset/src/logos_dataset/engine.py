@@ -92,7 +92,8 @@ min_cell minus 1 is never shown.
   differ). The object "harmonisation" lists the validation source's column names; a column may
   carry another name there, so look for it before you record an absence. Every question column
   has a pair or a recorded absence, and the overlap of levels of a pair is at least
-  harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused. A join of
+  harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused.
+  A join with a dataset on the researcher's machine is refused. A join of
   an enrichment source needs the researcher's approval.
 - Fitness: state the source attributes with set_source_attributes (measurement, design and
   sampling, with a source mark). Code computes the verdict (fit, fit_with_limits or not_fit), its
