@@ -258,3 +258,83 @@ def test_a_verdict_that_depends_on_the_threshold_says_so_with_its_values():
     assert "inconclusive at double (1)" in text
     first["sesoi_sensitivity"] = {**first["sesoi_sensitivity"], "stable": True}
     assert "depends on the threshold" not in results_md(bundle, s.plan())
+
+
+def test_a_deviation_has_its_type_the_locked_wording_and_what_code_knows_of_its_effect():
+    bundle, p = scenario.bundle(
+        deviation_log=[
+            {
+                "what": "result of H1-main",
+                "why": "the released result does not match the receipt",
+                "at": "t",
+            },
+            {"what": "H2-fork-1 used a rank test", "why": "the data are skewed", "at": "t"},
+            {"what": "the sample was narrower", "why": "a filter", "at": "t"},
+        ]
+    )
+    plan = p["plan"]
+    h1 = plan.hypotheses[0]
+    fork = plan.robustness["H2"]["forks"][0]
+    discarded, forked, unnamed = bundle.deviation_log[:3]
+    assert discarded["type"] == "result_not_used"
+    assert discarded["original"] == f"H1-main: {h1['statement']}"
+    assert "judged not computed" in discarded["impact"]
+    assert f"H1 has verdict {bundle.verdicts[0]['verdict']}" in discarded["impact"]
+    assert f"grade {bundle.grade['H1']['grade']}" in discarded["impact"]
+    assert discarded["why"] and discarded["at"] == "t"  # the reason and the time stay
+    assert forked["type"] == "reported"
+    assert forked["original"] == f"H2-fork-1: {fork['change']}"
+    assert "H2 has verdict" in forked["impact"]
+    assert "no plan id is named" in unnamed["original"]
+    assert "does not say which verdict" in unnamed["impact"]
+
+
+def test_a_rerun_deviation_is_a_technical_rerun_and_the_ids_are_matched_whole():
+    bundle, _ = scenario.bundle(
+        deviation_log=[
+            {"what": "rerun of H1-main", "why": "x", "at": "t"},
+            {"what": "H1-main-extra is no plan id", "why": "x", "at": "t"},
+        ]
+    )
+    rerun, other = bundle.deviation_log[:2]
+    assert rerun["type"] == "technical_rerun" and "computed again" in rerun["impact"]
+    assert other["original"].startswith("no plan id is named")
+
+
+def test_the_deviations_section_prints_the_type_the_original_wording_and_the_impact():
+    bundle, p = scenario.bundle(
+        deviation_log=[{"what": "result of H1-main", "why": "x", "at": "t"}]
+    )
+    text = results_md(bundle, p["plan"])
+    line = next(row for row in text.splitlines() if row.startswith("- what: result of H1-main"))
+    assert "type: result_not_used" in line and "original: H1-main:" in line and "impact:" in line
+
+
+def test_an_evalue_gap_is_a_recorded_robustness_entry_and_the_report_says_why():
+    bundle, p = scenario.bundle(evalues={"H1": {"gap": "the exposure contrast could not be read"}})
+    [entry] = [r for r in bundle.robustness if r["kind"] == "confounding_evalue_gap"]
+    assert entry["hypothesis_id"] == "H1" and "contrast" in entry["reason"]
+    assert not any(r["kind"] == "confounding_evalue" for r in bundle.robustness)
+    assert "No confounding E-value for H1: the exposure contrast could not be read." in results_md(
+        bundle, p["plan"]
+    )
+
+
+def test_the_evalue_line_names_its_contrast():
+    bundle, p = scenario.bundle()
+    line = next(
+        row for row in results_md(bundle, p["plan"]).splitlines() if "Confounding E-value" in row
+    )
+    assert "Contrast: one standard deviation of RemoteWork" in line
+
+
+def test_the_report_says_when_a_flag_changed_the_next_step():
+    verdicts = scenario.parts()["verdicts"]
+    primary = next(
+        v for v in verdicts if v["gate"] == "primary" and v["experiment_id"] == "H1-main"
+    )
+    primary["next_step"] = "revise_plan"
+    primary["next_step_note"] = "the table gives write_paper; the flag x changes it to revise_plan"
+    bundle, p = scenario.bundle(verdicts=verdicts)
+    assert bundle.next_step == NextStepKind.revise_plan
+    assert "the flag x changes it to revise_plan" in results_md(bundle, p["plan"])

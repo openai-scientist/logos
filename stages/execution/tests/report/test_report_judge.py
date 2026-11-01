@@ -9,6 +9,7 @@ from logos_execution.report.judge import (
     fork_verdict,
     judge,
     main_adjustment,
+    next_step_after_flags,
     sesoi_sensitivity,
 )
 from tests.report import support as s
@@ -429,3 +430,127 @@ def test_a_transform_of_another_column_keeps_the_margin():
 def test_a_fork_on_another_scale_is_compared_on_sign_and_p(main, estimate, raised):
     fork = fork_verdict(_plan_with_fork("H1"), _fork("H1", s.estimate(*estimate), "a12_minus_half"))
     assert ("not_robust" in flags("H1", main, None, [fork], None, 0.05)) is raised
+
+
+def equivalence_plan():
+    """The plan whose H2 predicts no effect beyond its margin: its supported row reads no p."""
+    raw = s.plan_json()
+    h2 = next(h for h in raw["hypotheses"] if h["id"] == "H2")
+    h2["decision_rule"]["direction"] = "≈ 0"
+    h2["interpretation"] = [
+        {
+            "verdict": "supported",
+            "condition": {"interval_within_sesoi": True},
+            "statement": "The effect is equivalent to none.",
+            "next_step": "write_paper",
+        },
+        {
+            "verdict": "contradicted",
+            "condition": {"interval_outside_sesoi": True},
+            "statement": "The effect is beyond the margin.",
+            "next_step": "write_paper",
+        },
+        {
+            "verdict": "inconclusive",
+            "condition": {"otherwise": True},
+            "statement": "The data do not settle it.",
+            "next_step": "collect_more_data",
+        },
+        {
+            "verdict": "not_computed",
+            "condition": {"estimate_available": False},
+            "statement": "No estimate.",
+            "next_step": "revise_plan",
+        },
+    ]
+    return AnalysisPlan.model_validate(raw)
+
+
+INSIDE = s.estimate(0.0, -0.03, 0.03, 0.9)  # margin of H2 is 0.05
+BEYOND = s.estimate(0.2, 0.15, 0.25, 0.0001)
+
+
+def test_an_equivalence_verdict_behind_a_closed_gate_says_it_is_outside_the_family():
+    verdicts = by_id(judge(equivalence_plan(), results_with(s.INCONCLUSIVE, INSIDE)))
+    h2 = verdicts["H2"]
+    assert verdicts["H1"]["verdict"] == "inconclusive" and h2["gate"] == "closed"
+    assert h2["verdict"] == "supported"  # the word stays
+    assert h2["p_adjusted"] is None and h2["outside_family"] is True
+    assert "outside the family" in h2["reason"] and "outside the family" in h2["statement"]
+    assert h2["next_step"] == "replicate"
+
+
+def test_a_contradicted_equivalence_behind_a_closed_gate_is_outside_the_family_too():
+    h2 = by_id(judge(equivalence_plan(), results_with(s.INCONCLUSIVE, BEYOND)))["H2"]
+    assert (h2["verdict"], h2["next_step"], h2["outside_family"]) == (
+        "contradicted",
+        "replicate",
+        True,
+    )
+
+
+def test_an_equivalence_verdict_behind_an_open_gate_is_unchanged():
+    h2 = by_id(judge(equivalence_plan(), results_with(s.SUPPORTED, INSIDE)))["H2"]
+    assert h2["gate"] == "open" and h2["next_step"] == "write_paper"
+    assert "outside_family" not in h2
+
+
+def test_a_verdict_that_reads_a_p_value_is_not_outside_the_family():
+    h2 = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, s.estimate(0.1, 0.06, 0.14, 0.001))))[
+        "H2"
+    ]
+    assert "outside_family" not in h2 and "outside the family" not in h2["statement"]
+
+
+def flagged(flag_names, step="write_paper"):
+    verdict = {"hypothesis_id": "H1", "next_step": step, "flags": flag_names}
+    next_step_after_flags(verdict)
+    return verdict
+
+
+def test_a_negative_control_flag_changes_write_paper_to_revise_plan():
+    got = flagged(["negative_control_associated"])
+    assert got["next_step"] == "revise_plan"
+    assert "negative_control_associated" in got["next_step_note"]
+    assert "bias" in got["next_step_note"]
+
+
+def test_a_not_robust_flag_changes_write_paper_to_replicate():
+    got = flagged(["not_robust"])
+    assert got["next_step"] == "replicate" and "not_robust" in got["next_step_note"]
+
+
+def test_the_negative_control_wins_over_not_robust():
+    assert flagged(["not_robust", "negative_control_associated"])["next_step"] == "revise_plan"
+
+
+@pytest.mark.parametrize("flag_names", [[], ["bad_diagnostic"], ["permutation_disagrees"]])
+def test_other_flags_leave_the_next_step(flag_names):
+    got = flagged(flag_names)
+    assert got["next_step"] == "write_paper" and "next_step_note" not in got
+
+
+@pytest.mark.parametrize("step", ["collect_more_data", "replicate", "revise_plan"])
+def test_a_step_other_than_write_paper_is_kept(step):
+    got = flagged(["negative_control_associated", "not_robust"], step)
+    assert got["next_step"] == step and "next_step_note" not in got
+
+
+def test_judge_results_gives_a_flagged_supported_primary_a_next_step_other_than_the_paper(
+    monkeypatch,
+):
+    results = results_with(s.SUPPORTED)
+    results["H1-negative-control"] = s.result(
+        "H1-negative-control",
+        "H1",
+        s.estimate(0.3, 0.1, 0.5, 0.001),
+        kind="negative_control",
+    )
+    stored = {}
+    monkeypatch.setattr(judging, "plan_of", lambda _ws: s.plan())
+    monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
+    monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
+    judging.judge_results(None)
+    h1 = by_id(stored["verdicts"])["H1"]
+    assert h1["verdict"] == "supported" and "negative_control_associated" in h1["flags"]
+    assert h1["next_step"] == "revise_plan"

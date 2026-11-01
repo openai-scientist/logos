@@ -29,6 +29,36 @@ BEHIND_GATE = (
     "its p value was not judged."
 )
 NO_GATE = "judged by its own p value, with no gate"
+OUTSIDE_FAMILY = (
+    "This verdict rests on the interval and the margin, not on a p value, so the closed gate does "
+    "not change it and Holm does not adjust it: it stands outside the family of adjusted tests. "
+    "The primary hypothesis was not supported, so it is not confirmed within that family."
+)
+OUTSIDE_FAMILY_REASON = (
+    "gate closed, but the verdict rests on the interval and the margin: outside the family, "
+    "with no adjusted p value"
+)
+#: Verdicts that a row without a p value condition can give.
+_FROM_THE_INTERVAL = ("supported", "contradicted")
+#: A flag that changes a ``write_paper`` next step, strongest first, with the step and the reason.
+#: A negative control outcome that the exposure should not touch is associated with it, so the
+#: design carries a bias that a new test of the same design would repeat: the plan changes. A fork
+#: that reaches another verdict shows that the answer depends on an analysis choice; choosing the
+#: choice by its result would add a path, so the locked plan is tested again on new rows.
+_FLAG_NEXT_STEP = (
+    (
+        "negative_control_associated",
+        "revise_plan",
+        "the negative control outcome is associated with the exposure, so the design carries a "
+        "bias that a new test of the same design would repeat",
+    ),
+    (
+        "not_robust",
+        "replicate",
+        "a robustness fork reaches another verdict, so the answer depends on an analysis choice "
+        "that only a new test of the locked plan on new rows can settle",
+    ),
+)
 
 
 #: A fork on another scale: the sentence code writes, as no margin can be named in it.
@@ -178,11 +208,24 @@ def _verdict(
     }
 
 
-def _behind_gate(verdict: dict[str, Any]) -> dict[str, Any]:
+def _behind_gate(verdict: dict[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
     """A verdict behind a closed gate says so. When its own p is below alpha, the question is
-    open because of the gate and not for lack of data, so the next step is a new test of it."""
+    open because of the gate and not for lack of data, so the next step is a new test of it.
+    A verdict from a row that reads no p value (an equivalence test) is not held by the gate: it
+    keeps its word, says that it is outside the family and has no adjusted p, and its next step is
+    a new test, as the primary hypothesis that opens the gate was not supported."""
     if verdict["p"] is None:
         return verdict
+    if verdict["verdict"] in _FROM_THE_INTERVAL and "p_below_adjusted_alpha" not in (
+        row.get("condition") or {}
+    ):
+        return {
+            **verdict,
+            "next_step": "replicate",
+            "outside_family": True,
+            "reason": OUTSIDE_FAMILY_REASON,
+            "statement": f"{verdict['statement']} {OUTSIDE_FAMILY}",
+        }
     if verdict["verdict"] == "inconclusive" and verdict["p"] < verdict["alpha"]:
         verdict["next_step"] = "replicate"
     return {**verdict, "statement": f"{verdict['statement']} {BEHIND_GATE}"}
@@ -236,7 +279,9 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             gate="open" if gate_open else "closed",
             reason=GATE_OPEN if gate_open else GATE_CLOSED,
         )
-        verdicts[hid] = verdict if gate_open else _behind_gate(verdict)
+        table = hypotheses[hid].get("interpretation") or []
+        row = table[verdict["row"]] if verdict["row"] is not None else {}
+        verdicts[hid] = verdict if gate_open else _behind_gate(verdict, row)
     return [verdicts[hid] for hid in order]
 
 
@@ -451,3 +496,21 @@ def flags(
     if (main_result or {}).get("fallback") is not None:
         raised.append("fallback_used")
     return raised
+
+
+def next_step_after_flags(verdict: dict[str, Any]) -> None:
+    """Change ``next_step`` of a main verdict whose flags say that the paper is not the next step.
+
+    Only a ``write_paper`` step changes: the first flag of ``_FLAG_NEXT_STEP`` that the verdict
+    carries sets the step, and ``next_step_note`` keeps the table's step and the reason. The
+    verdict, the flags and the grade do not change, and the run still ends."""
+    if verdict.get("next_step") != "write_paper":
+        return
+    for flag, step, why in _FLAG_NEXT_STEP:
+        if flag in (verdict.get("flags") or []):
+            verdict["next_step_note"] = (
+                f"the table of the hypothesis gives write_paper; the flag {flag} changes it to "
+                f"{step}: {why}"
+            )
+            verdict["next_step"] = step
+            return
