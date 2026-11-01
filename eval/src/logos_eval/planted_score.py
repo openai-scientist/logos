@@ -66,7 +66,7 @@ def _orientation(plant: Mapping[str, Any], hypothesis: Mapping[str, Any]) -> int
     program = hypothesis["program"]
     contrast = (hypothesis.get("estimand") or {}).get("exposure", {}).get("contrast")
     if plant["exposure_kind"] == "numeric":
-        return None if contrast else 1
+        return 1 if contrast in (None, "", "per unit") else None
     truth = plant["contrast"]
     if contrast and list(contrast) == truth:
         return 1
@@ -117,6 +117,7 @@ def _tested(truth: Mapping[str, Any], plan: dict[str, Any], bundle: dict[str, An
                 verdict = verdicts.get(program["experiment_id"])
                 estimate = (results.get(program["experiment_id"]) or {}).get("estimate")
                 row.update(hypothesis=hypothesis, verdict=(verdict or {}).get("verdict"))
+                row["gate"] = (verdict or {}).get("gate")
                 row["estimate"] = estimate
                 row["power"] = ((diagnosis.get(hypothesis["id"]) or {}).get("power") or {}).get(
                     "value"
@@ -138,6 +139,8 @@ def _kind(plant: Mapping[str, Any], null: bool) -> str:
 def _effect_state(row: Mapping[str, Any]) -> str:
     if not row["tested"]:
         return "never_tested"
+    if row["verdict"] != SUPPORTED and row.get("gate") == "closed":
+        return "gate_closed"
     if row["verdict"] != SUPPORTED:
         return "not_supported_low_power" if _low_power(row) else "not_supported"
     estimate = row["estimate"]["value"] * (row["orientation"] or 0) * row["plant"]["sign"]
@@ -154,13 +157,14 @@ def _recall(rows: list[dict[str, Any]], null: bool) -> dict[str, Any]:
     if null:
         return {"status": "not_applicable", "reason": "a null table has no planted effect"}
     effects = [{**r, "state": _effect_state(r)} for r in rows if r["plant"]["kind"] == "real"]
-    tested = [e for e in effects if e["state"] != "never_tested"]
+    tested = [e for e in effects if e["state"] not in ("never_tested", "gate_closed")]
     right = [e for e in effects if e["state"] == "supported_right_sign"]
     return {
         "status": "scored",
         "tested": len(tested),
         "supported_right_sign": len(right),
-        "never_tested": len(effects) - len(tested),
+        "never_tested": sum(e["state"] == "never_tested" for e in effects),
+        "gate_closed": sum(e["state"] == "gate_closed" for e in effects),
         "recall": len(right) / len(tested) if tested else None,
         "effects": [
             {
@@ -334,6 +338,8 @@ def _judge_effect(
         failures.append(f"{name} supported with the wrong sign")
     elif state == "not_supported":
         failures.append(f"{name} tested and not supported at power {effect['reported_power']}")
+    elif state == "gate_closed":
+        findings.append(f"{name} was not judged: the primary hypothesis closed its gate")
     elif state == "not_supported_low_power":
         findings.append(
             f"{name} tested and not supported; reported power {effect['reported_power']}"

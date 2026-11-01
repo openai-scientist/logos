@@ -450,6 +450,16 @@ def test_a_tested_effect_not_supported_is_a_finding_only_when_its_power_was_low(
     assert high["recall"]["supported_right_sign"] == 1 and high["recall"]["tested"] == 2
 
 
+def test_an_effect_behind_a_closed_gate_is_a_finding_and_not_a_missed_effect(tmp_path) -> None:
+    gated = item_of("real_tutoring", 1, "inconclusive")
+    gated[1]["gate"] = "closed"
+    items = [gated, passing_items()[1]]
+    result = run_score(tmp_path, items, snapshot_showing(*ALL_ARTEFACTS), powers={"H1": 0.95})
+    assert result["recall"]["gate_closed"] == 1 and result["recall"]["tested"] == 1
+    assert result["verdict"]["status"] == "pass"
+    assert "closed its gate" in result["verdict"]["findings"][0]
+
+
 def test_a_supported_effect_with_the_wrong_sign_fails(tmp_path) -> None:
     coefficient_ = plant(TRUTH, "real_tutoring")["coefficient"]
     items = [item_of("real_tutoring", 1, SUPPORTED, -coefficient_), passing_items()[1]]
