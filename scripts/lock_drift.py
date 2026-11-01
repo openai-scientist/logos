@@ -36,9 +36,7 @@ def main() -> int:
             if new.get(name, "absent") != ver and name in new
         ]
         dropped = sorted(n for n in old if n not in new)
-        print(
-            f"## {prefix} ({tag}): {len(diffs)} changed, {len(dropped)} not in workspace lock"
-        )
+        print(f"## {prefix} ({tag}): {len(diffs)} changed, {len(dropped)} not in workspace lock")
         for name, a, b in diffs:
             print(f"- {name}: {a} -> {b}")
         if dropped:
