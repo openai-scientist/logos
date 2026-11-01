@@ -165,6 +165,12 @@ def _hypothesis_lines(
         )
     lines += ["", "Points lost:"]
     lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]
+    if grade.get("failed_musts"):
+        lines += ["", "Requirements of earlier stages not met:"]
+        lines += [
+            f"- {must['kind']} ({must['source']}): {must['reason']}"
+            for must in grade["failed_musts"]
+        ]
     if verdict.get("unresolved"):
         lines += ["", f"Unresolved references in the statement: {fmt(verdict['unresolved'])}"]
     return [*lines, ""]

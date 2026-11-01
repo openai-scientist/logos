@@ -15,6 +15,13 @@ from logos_execution.report.judge import (
 from tests.report import support as s
 
 
+@pytest.fixture(autouse=True)
+def _fit_snapshot(monkeypatch):
+    """The judging of these tests rests on a snapshot whose data are fit."""
+    fit = s.snapshot().model_copy(update={"fitness": "fit", "fitness_reasons": []})
+    monkeypatch.setattr(judging, "snapshot_of", lambda _ws: fit)
+
+
 def results_with(h1, h2=None, h3=None):
     return {
         "H1-main": s.result("H1-main", "H1", h1),
