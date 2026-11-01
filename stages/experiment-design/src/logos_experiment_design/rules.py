@@ -42,6 +42,27 @@ ENGINE = (
         "The covariates of the program are exactly the adjustment set.",
         "items:check_adjustment",
     ),
+    Rule(
+        "The diagram draws every confounder the hypothesis names",
+        "science.dag:confounder_problems",
+    ),
+    Rule("the outcome descends from the exposure", "science.dag:effect_problems"),
+    Rule(
+        "name it in residual_confounders and code states the residual confounding in the plan",
+        "science.dag:backdoor_problems",
+    ),
+    Rule(
+        "Code warns of an instrument in the adjustment set",
+        "science.dag:instrument_warnings",
+    ),
+    Rule(
+        "A variable that a population filter holds at one value is not a covariate",
+        "tools.program:constant_covariate_problems",
+    ),
+    Rule(
+        "needs a log transform or a tail_choices entry of set_program",
+        "items:tail_problems",
+    ),
     Rule("only registry families exist", "programs:problems"),
     Rule(
         "call show_levels for a categorical variable before you name a reference level",
@@ -100,8 +121,17 @@ ENGINE = (
     ),
     Rule("the direction equals the hypothesis's prediction", "tools.decision:rule_problems"),
     Rule(
-        "The label is exploratory exactly when the diagnosed power at the SESOI is below min_power",
+        "The label is exploratory exactly when run_diagnosis names a label limit: the diagnosed "
+        "power at the SESOI is below min_power",
         "tools.decision:rule_problems",
+    ),
+    Rule(
+        "it clears min_power by less than power_mcse_factor Monte Carlo errors",
+        "science.label:label_limits",
+    ),
+    Rule(
+        "has a spread that differs from the release by more than twin_sd_max",
+        "science.label:label_limits",
     ),
     Rule(
         "A new SESOI, a new direction or a new program needs a new diagnosis.",

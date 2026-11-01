@@ -48,13 +48,52 @@ class Choice(BaseModel):
     )
 
 
+class TailChoice(BaseModel):
+    """How the plan handles a heavy-tailed numeric variable it keeps on its raw scale."""
+
+    variable: str = Field(min_length=1)
+    reason: str = Field(
+        min_length=1,
+        description="Why the variable stays on its raw scale and what that means for the "
+        "estimate (for example, the mean difference is dominated by the largest values).",
+    )
+
+
 class ProgramArgs(Choice):
     hypothesis_id: str
+    tail_choices: list[TailChoice] = Field(
+        default_factory=list,
+        description="One entry for each heavy-tailed numeric exposure or outcome that no log "
+        "transform changes. Code names such a variable when the diagnosis shows its tail.",
+    )
     outcome: str | None = Field(
         None,
         description="Only for a score a transform makes from the estimand's outcome (for "
         "example JobSat_score from JobSat with scale_mean); default the estimand's outcome.",
     )
+
+
+def fixed_variables(program: dict[str, Any]) -> set[str]:
+    """The variables a population filter holds at one value: one level, or a range of one point."""
+    return {
+        item["variable"]
+        for item in program.get("population") or []
+        if len(item.get("levels") or []) == 1
+        or (item.get("min") is not None and item.get("min") == item.get("max"))
+    }
+
+
+def constant_covariate_problems(hid: str, program: dict[str, Any]) -> list[str]:
+    """A covariate that a population filter holds at one value adjusts for nothing, while the plan
+    says the estimate is adjusted for it. The restriction itself conditions on the variable, so
+    the covariate leaves the program and the adjustment set keeps the node."""
+    constant = sorted(fixed_variables(program) & set(program.get("covariates") or []))
+    return [
+        f"{hid}: covariate {name} has one value after the population filter on {name}, so it "
+        "adjusts for nothing. Remove it from the covariates: the filter already holds it fixed, "
+        "and the adjustment set of a causal claim may keep it"
+        for name in constant
+    ]
 
 
 def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
@@ -64,15 +103,19 @@ def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
         return refuse(reason)
     if hid not in mapping(ws, "estimands"):
         return refuse("define the estimands first; the program takes its variables from them")
-    choice = args.model_dump(mode="json", exclude={"hypothesis_id"})
+    choice = args.model_dump(mode="json", exclude={"hypothesis_id", "tail_choices"})
     row = programs.build(ws, hid, choice)
     if found := (
         releases.level_problems(ws, hid, row)
         or programs.problems(ws, hid, row)
         or programs.measure_problems(ws, hid, row)
+        or constant_covariate_problems(hid, row)
     ):
         return refuse(first(found))
     put(ws, "programs", {**mapping(ws, "programs"), hid: row})
+    if args.tail_choices:
+        kept = {c.variable: c.reason for c in args.tail_choices}
+        put(ws, "tail_choices", {**mapping(ws, "tail_choices"), hid: kept})
     return {"ok": True, "program": row["experiment_id"], "rows": row["rows"]}
 
 

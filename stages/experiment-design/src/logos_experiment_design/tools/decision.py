@@ -85,13 +85,18 @@ class RuleArgs(BaseModel):
         "no effect beyond the SESOI); it must equal the prediction."
     )
     label: Literal["confirmatory", "exploratory"] = Field(
-        description="exploratory when the diagnosed power at the SESOI is below min_power."
+        description="exploratory exactly when run_diagnosis names a label limit for the "
+        "hypothesis (label_must_be tells the label)."
     )
     label_reason: str
 
 
-def label_for(ws: Workspace, power: float) -> str:
-    return "exploratory" if power < limits_of(ws).min_power else "confirmatory"
+def label_for(ws: Workspace, entry: dict[str, Any]) -> str:
+    """The label a diagnosis allows: exploratory when its power is below min_power or when the
+    diagnosis recorded a limit (power within its Monte Carlo error of min_power, a twin whose
+    spread falls short of the release)."""
+    below = entry["power"]["value"] < limits_of(ws).min_power
+    return "exploratory" if below or entry.get("label_limits") else "confirmatory"
 
 
 def _metric(ws: Workspace, hid: str) -> str | None:
@@ -266,13 +271,22 @@ def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[
     diagnosis = current_diagnosis(ws, hid)
     if diagnosis is not None and rule.get("label") in LABELS:
         power = diagnosis["power"]["value"]
-        must = label_for(ws, power)
+        must = label_for(ws, diagnosis)
         if rule["label"] != must:
-            found.append(
-                f"{hid}: the label must be {must}: the diagnosed power {power:.3f} at the SESOI "
-                f"is {'below' if must == 'exploratory' else 'not below'} "
-                f"min_power {limits_of(ws).min_power}"
-            )
+            min_power = limits_of(ws).min_power
+            if must == "confirmatory":
+                why = (
+                    f"the diagnosed power {power:.3f} at the SESOI is not below min_power "
+                    f"{min_power} and the diagnosis records no limit"
+                )
+            else:
+                below = [
+                    f"the diagnosed power {power:.3f} at the SESOI is below min_power {min_power}"
+                ]
+                why = "; ".join(
+                    (below if power < min_power else []) + (diagnosis.get("label_limits") or [])
+                )
+            found.append(f"{hid}: the label must be {must}: {why}")
     return found
 
 
@@ -382,8 +396,10 @@ def decision_tools() -> list[HarnessTool]:
                 "outcome; researcher, whom code asks to confirm your value; convention, a generic "
                 "small effect that code computes, so you pass no number), the "
                 "direction (it must agree with the hypothesis's prediction) and the label. "
-                "The label is exploratory exactly when the diagnosed power at the SESOI is below "
-                "min_power; a new SESOI needs a new diagnosis. The SESOI is read on the estimand's "
+                "The label is exploratory exactly when run_diagnosis names a label limit (power "
+                "below min_power, power within its Monte Carlo error of it, or a twin whose "
+                "spread differs from the release); a new SESOI needs a new diagnosis. The SESOI "
+                "is read on the estimand's "
                 "effect measure, which is the metric of the program's family (the result names "
                 "it); sesoi_source describes the value on that measure, and a bounded metric "
                 "refuses a SESOI at or beyond its bounds. Code derives the interpretation "

@@ -77,8 +77,8 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
 
 
 def _label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
-    """Why the label holds: the diagnosed power against min_power, written by code; without a
-    current diagnosis, the sentence that says it has not run."""
+    """Why the label holds: the diagnosed power against min_power and any limit of the diagnosis,
+    written by code; without a current diagnosis, the sentence that says it has not run."""
     if rule is None:
         return ""
     diagnosis = current_diagnosis(ws, hid)
@@ -90,7 +90,11 @@ def _label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     digits = 3
     while digits < 8 and power != needed and float(f"{power:.{digits}f}") == needed:
         digits += 1
-    return f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}."
+    reason = f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}"
+    limits = diagnosis.get("label_limits") or []
+    if limits:
+        return f"{reason}, but a limit keeps the label exploratory: {'; '.join(limits)}."
+    return f"{reason}."
 
 
 def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
@@ -116,6 +120,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "estimand": mapping(ws, "estimands").get(hid) or {},
         "protocol": mapping(ws, "protocols").get(hid) or {},
         "dag": mapping(ws, "dags").get(hid),
+        "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
         "interpretation": interpretation(hid, shown, rule["label"]) if shown and rule else [],

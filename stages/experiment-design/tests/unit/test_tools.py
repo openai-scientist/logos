@@ -116,6 +116,100 @@ def test_set_dag_stores_a_sound_diagram(fresh):
     assert ws.get("dags")["H1"]["adjustment_set"] == world.COVARIATES
 
 
+def test_set_dag_refuses_a_diagram_that_drops_the_confounders_the_hypothesis_names(fresh):
+    ctx, ws = fresh
+    bare = {**world.DAG, "edges": [["RemoteWork", "JobSat"]], "adjustment_set": []}
+    refused = call(ctx, ws, "set_dag", **bare)["error"]
+    assert refused.startswith("H1: the hypothesis names") and "does not draw it as one" in refused
+    assert ws.get("dags") is None
+    unknown = {**bare, "nodes": bare["nodes"][:2]}
+    assert "does not draw it" in call(ctx, ws, "set_dag", **unknown)["error"]
+
+
+def test_set_dag_refuses_a_diagram_with_no_effect_to_estimate(fresh):
+    ctx, ws = fresh
+    no_effect = {**world.DAG, "edges": [], "adjustment_set": []}
+    assert "does not descend from the exposure" in call(ctx, ws, "set_dag", **no_effect)["error"]
+
+
+def _with_unmeasured_confounder(ws):
+    """H1 names SocialStatus as a confounder; the dataset does not have it."""
+    hypotheses = copy.deepcopy(ws.get("hypotheses"))
+    hypotheses[0]["confounders"].append({"name": "SocialStatus", "card_ids": ["C1"]})
+    ws.put("hypotheses", hypotheses, Actor.code)
+    return {
+        **world.DAG,
+        "nodes": [*world.DAG["nodes"], {"name": "SocialStatus", "measured": False}],
+        "edges": [*world.DAG["edges"], ["SocialStatus", "RemoteWork"], ["SocialStatus", "JobSat"]],
+    }
+
+
+def test_an_unmeasured_confounder_locks_as_a_stated_partial_adjustment(fresh):
+    ctx, ws = fresh
+    dag = _with_unmeasured_confounder(ws)
+    refused = call(ctx, ws, "set_dag", **dag)["error"]
+    assert "backdoor path" in refused and "residual_confounders" in refused
+    result = call(ctx, ws, "set_dag", **dag, residual_confounders=["SocialStatus"])
+    assert result["ok"] and result["residual_confounders"] == ["SocialStatus"]
+    stored = ws.get("dags")["H1"]
+    (residual,) = [i for i in stored["limitations"] if i["kind"] == "residual_confounding"]
+    assert "SocialStatus" in residual["text"] and "not measured" in residual["text"]
+    call(ctx, ws, "set_program", **world.PROGRAMS[0])
+    assert items.check_adjustment(ws).ok
+
+
+def test_a_declared_residual_that_does_not_cause_the_outcome_is_not_a_named_confounder(fresh):
+    ctx, ws = fresh
+    dag = _with_unmeasured_confounder(ws)
+    dag["edges"] = [e for e in dag["edges"] if e != ["SocialStatus", "JobSat"]]
+    dag["edges"].append(["SocialStatus", "RemoteWork"])
+    refused = call(ctx, ws, "set_dag", **dag, residual_confounders=["SocialStatus"])["error"]
+    assert "does not draw it as one" in refused
+
+
+def test_set_dag_warns_of_an_instrument_in_the_adjustment_set(fresh):
+    ctx, ws = fresh
+    dag = {
+        **world.DAG,
+        "nodes": [*world.DAG["nodes"], {"name": "AISelect", "measured": True}],
+        "edges": [*world.DAG["edges"], ["AISelect", "RemoteWork"]],
+        "adjustment_set": [*world.COVARIATES, "AISelect"],
+    }
+    result = call(ctx, ws, "set_dag", **dag)
+    assert result["ok"]
+    (warning,) = [t for t in result["limitations"] if "instrument" in t]
+    assert "'AISelect'" in warning and "VanderWeele 2019" in warning
+    assert call(ctx, ws, "set_dag", **world.DAG)["ok"]
+    kinds = [i["kind"] for i in ws.get("dags")["H1"]["limitations"]]
+    assert "instrument_adjusted" not in kinds
+
+
+def _time_axis(ws, column, axis):
+    variables = copy.deepcopy(ws.get("variables"))
+    for row in variables:
+        if row["column"] == column:
+            row["time_axis"] = axis
+    ws.put("variables", variables, Actor.code)
+
+
+def test_the_plan_states_a_time_zero_the_data_cannot_show(fresh):
+    ctx, ws = fresh
+    assert call(ctx, ws, "set_dag", **world.DAG)["ok"]
+    # the exposure is recorded before the outcome: time zero can be shown
+    assert ws.get("dags")["H1"]["limitations"] == []
+    _time_axis(ws, "RemoteWork", "concurrent")
+    assert items.check_adjustment(ws).reason.endswith("call set_dag again")
+    result = call(ctx, ws, "set_dag", **world.DAG)
+    (zero,) = [i for i in ws.get("dags")["H1"]["limitations"] if i["kind"] == "time_zero_not_shown"]
+    assert (
+        "the exposure RemoteWork is recorded at the same time as the outcome JobSat" in zero["text"]
+    )
+    assert "Time zero cannot be shown" in zero["text"] and zero["text"] in result["limitations"]
+    _time_axis(ws, "RemoteWork", "unknown")
+    call(ctx, ws, "set_dag", **world.DAG)
+    assert "has no known time order with" in ws.get("dags")["H1"]["limitations"][0]["text"]
+
+
 def test_set_dag_checks_the_estimands_exposure_not_the_first_variable_of_the_hypothesis(fresh):
     ctx, ws = fresh
     hypotheses = copy.deepcopy(ws.get("hypotheses"))
@@ -227,7 +321,15 @@ def test_set_program_makes_a_population_requirement_of_the_question_map_a_filter
             {"variable": "Country", "levels": ["US"]},
         ],
     }
-    assert call(ctx, ws, "set_program", **filtered)["ok"]
+    # Country is now held at one value, so it adjusts for nothing and leaves the covariates
+    refused = call(ctx, ws, "set_program", **filtered)["error"]
+    assert "H1: covariate Country has one value after the population filter" in refused
+    assert "Remove it from the covariates" in refused and ws.get("programs") is None
+    covariates = [c for c in world.COVARIATES if c != "Country"]
+    assert call(ctx, ws, "set_program", **{**filtered, "covariates": covariates})["ok"]
+    # the adjustment set keeps Country: the restriction conditions on it
+    assert call(ctx, ws, "set_dag", **world.DAG)["ok"]
+    assert items.check_adjustment(ws).ok
 
 
 def test_a_population_requirement_on_a_column_with_no_levels_is_a_limitation(tmp_path):
@@ -541,6 +643,41 @@ def test_a_program_that_does_not_compute_on_the_twin_is_named(tmp_path):
     assert not red.ok and "H3: family mean_difference compares two exposure levels" in red.reason
     red = items.check_design_diagnosis(ws)
     assert not red.ok and "H3: the program does not compute on the twin" in red.reason
+
+
+def _constant_country_program(ctx, ws):
+    """H1 with a Country filter at one level and Country back among the covariates, as if a
+    stored program slipped past set_program."""
+    estimated(ctx, ws)
+    call(ctx, ws, "show_levels", variables=["Country"])
+    covariates = [c for c in world.COVARIATES if c != "Country"]
+    program = {
+        **world.PROGRAMS[0],
+        "covariates": covariates,
+        "population": [{"variable": "Country", "levels": ["US"]}],
+    }
+    assert call(ctx, ws, "set_program", **program)["ok"]
+    row = ws.get("programs")["H1"]
+    ws.put(
+        "programs",
+        {**ws.get("programs"), "H1": {**row, "covariates": world.COVARIATES}},
+        Actor.agent,
+    )
+    call(ctx, ws, "set_decision_rule", **world.RULES[0])
+
+
+def test_a_constant_covariate_reads_red_and_the_twin_names_it(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    _constant_country_program(ctx, ws)
+    red = items.check_programs(ws)
+    assert not red.ok and "H1: covariate Country has one value after the population filter" in (
+        red.reason
+    )
+    result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H1"])
+    assert result["error"].startswith("H1: the program does not compute on the twin")
+    assert "(design_invalid)" in result["error"]
+    assert "The covariates Country hold one value" in result["error"]
+    assert "diagnosis" not in ws.names()
 
 
 def test_lock_plan_is_refused_while_an_item_is_open(fresh):
