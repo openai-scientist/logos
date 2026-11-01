@@ -110,8 +110,11 @@ def create_inputs(h: EngineHarness, snapshot: dict[str, Any] | None = None) -> d
     return {"params": params, "artifacts": refs}
 
 
-async def drive(h: EngineHarness, policy: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    """Approve every question the run asks until it ends; its last state and the question count."""
+async def drive(
+    h: EngineHarness, policy: dict[str, Any], questions: list[tuple[str, int]] | None = None
+) -> tuple[dict[str, Any], int]:
+    """Approve every question the run asks until it ends; its last state and the question count.
+    ``questions`` collects each question's text and the number of review events before it."""
     run = await h.create("light", inputs=create_inputs(h), permission_policy=policy)
     asked = 0
     for _ in range(900):
@@ -119,6 +122,9 @@ async def drive(h: EngineHarness, policy: dict[str, Any]) -> tuple[dict[str, Any
         if state["phase"] in ("published", "failed", "cancelled"):
             break
         if state["phase"] == "awaiting_researcher":
+            if questions is not None:
+                reviews = len(h.platform.of_type("experiment_design.review"))
+                questions.append((state["open_gate"]["prompt"], reviews))
             answered = await h.answer(
                 run, state["open_gate"]["gate_id"], action="answer", option_id="approve"
             )
@@ -176,7 +182,7 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
 
 
-async def test_the_methodologist_reviews_the_plan_and_a_blocking_finding_is_a_known_risk(
+async def test_the_plan_is_reviewed_before_the_lock_question_and_a_blocking_finding_is_kept(
     tmp_path,
 ):
     h, model = await start(tmp_path)
@@ -193,10 +199,18 @@ async def test_the_methodologist_reviews_the_plan_and_a_blocking_finding_is_a_kn
             }
         ]
     }
+    questions: list[tuple[str, int]] = []
     async with h:
-        state, _ = await drive(h, PRESENT)
+        state, _ = await drive(h, PRESENT, questions)
         assert state["phase"] == "published", state
         gaps = uploaded(h)["exp_plan.md"][0].metadata["gaps"]
+    # the lock question is the last one; the review event and the finding came before it
+    lock_prompt, reviews_before = questions[-1]
+    assert reviews_before == 1
+    assert "the estimand answers another question" in lock_prompt
+    assert all("the estimand answers another question" not in p for p, _ in questions[:-1])
+    # one review only: the final step skips the version the question covered
+    assert len(model.reviewed) == 1
     [path] = list(h.runs_root.rglob("review.json"))
     review = json.loads(path.read_text(encoding="utf-8"))
     [finding] = review["findings"]
