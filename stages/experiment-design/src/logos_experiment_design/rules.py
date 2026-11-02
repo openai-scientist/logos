@@ -187,6 +187,11 @@ ENGINE = (
     ),
     Rule("a complete-case note", "tools.robustness:entry_problems"),
     Rule("a fork cannot widen the population", "tools.robustness:_widened"),
+    Rule(
+        "Code adds two comparison forks, no_adjustment and wide_adjustment, to every hypothesis "
+        "whose family adjusts for covariates",
+        "adjustment:comparison_forks",
+    ),
     Rule("refuses a second population of an outcome", "tools.diagnosis:_second_population"),
     Rule("is not met; make the program cheaper", "items:check_design_diagnosis"),
     Rule(

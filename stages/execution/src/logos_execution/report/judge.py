@@ -43,6 +43,13 @@ _FLAG_NEXT_STEP = (
 )
 
 
+#: The flag for a result that moves with the adjustment set. It is a comparison, never the
+#: verdict: a fork with no covariates differs by design when the adjustment matters, so the flag
+#: changes neither the next step nor the grade.
+ADJUSTMENT_DEPENDENT = "adjustment_dependent"
+#: The key code gives a comparison fork in the plan (see the experiment design stage).
+COMPARISON = "comparison"
+
 #: A fork on another scale: the sentence code writes, as no margin can be named in it.
 OWN_SCALE = (
     "On its own scale ({metric}) this robustness check gives {value} with interval [{low}, "
@@ -315,6 +322,8 @@ def fork_verdict(
         gate="open" if adjusts else "none",
         reason=HOLM.format(n=_family_size(plan)) if adjusts else NO_ADJUSTMENT,
     )
+    if _is_comparison(plan, result):
+        verdict[COMPARISON] = True
     if own_scale:
         verdict["own_scale"] = True
         verdict["unresolved"] = []
@@ -326,6 +335,52 @@ def fork_verdict(
             p=f"{estimate['p_value']:.3g}",
         )
     return verdict
+
+
+def _plan_fork(plan: AnalysisPlan, hid: str, experiment_id: str) -> Mapping[str, Any] | None:
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    return next(
+        (f for f in forks if (f.get("program") or {}).get("experiment_id") == experiment_id), None
+    )
+
+
+def _is_comparison(plan: AnalysisPlan, result: Mapping[str, Any]) -> bool:
+    fork = _plan_fork(plan, result["hypothesis_id"], result["experiment_id"])
+    return bool(fork and fork.get(COMPARISON))
+
+
+def adjustment_comparisons(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> list[tuple[str, Mapping[str, Any]]]:
+    """The comparison forks of ``hid`` that have a result, as (name, result) in plan order."""
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    return [
+        (f["name"], results[f["program"]["experiment_id"]])
+        for f in forks
+        if f.get(COMPARISON) and f["program"]["experiment_id"] in results
+    ]
+
+
+def depends_on_adjustment(
+    main_result: Mapping[str, Any] | None,
+    comparisons: Sequence[tuple[str, Mapping[str, Any]]],
+) -> bool:
+    """Whether a computed comparison fork has the other sign than the planned set, or an estimate
+    outside the interval of the planned set. A fork or a main program without an estimate is no
+    evidence either way."""
+    main = (main_result or {}).get("estimate")
+    if main is None:
+        return False
+    for _, result in comparisons:
+        other = result.get("estimate")
+        if other is None:
+            continue
+        if (
+            other["value"] * main["value"] < 0
+            or not main["ci_low"] <= other["value"] <= main["ci_high"]
+        ):
+            return True
+    return False
 
 
 def _on_another_scale(
@@ -409,13 +464,15 @@ def flags(
 ) -> list[str]:
     """The flags of one hypothesis. ``forks`` are verdicts from ``fork_verdict`` and
     ``negative_control`` is the control program's result; entries of another hypothesis are
-    ignored. A flag never changes the verdict. A fork that was not computed is no evidence either
-    way, so it does not raise ``not_robust``. The permutation p cannot be below the result's
-    ``permutation_floor``; when that is not below alpha, the two p values cannot be compared and
-    ``permutation_disagrees`` is not raised."""
+    ignored. A flag never changes the verdict. A comparison fork (a set of covariates that code
+    adds) raises no ``not_robust``; ``depends_on_adjustment`` reads it. A fork that was not
+    computed is no evidence either way, so it does not raise ``not_robust``. The permutation p
+    cannot be below the result's ``permutation_floor``; when that is not below alpha, the two p
+    values cannot be compared and ``permutation_disagrees`` is not raised."""
     raised: list[str] = []
     if any(
         f["hypothesis_id"] == hypothesis_id
+        and not f.get(COMPARISON)
         and f["verdict"] != "not_computed"
         and _disagrees(f, main_verdict)
         for f in forks

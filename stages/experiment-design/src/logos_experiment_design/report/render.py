@@ -5,6 +5,7 @@ from typing import Any
 
 from logos_contract.handoff import AnalysisPlan
 
+from logos_experiment_design import adjustment
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
 
 NOT_DIAGNOSED = "not diagnosed"
@@ -258,6 +259,8 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
                 for fork in forks
             ],
         )
+        if any(fork.get(adjustment.COMPARISON) for fork in forks):
+            lines += ["", adjustment.SENTENCE, ""]
     else:
         lines.append("No forks.")
     control = entry.get("negative_control") or {}

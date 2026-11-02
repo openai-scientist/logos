@@ -195,8 +195,10 @@ def _file(folder: Path, name: str, content: bytes) -> InputFile:
     return InputFile(ref=_ref(names.DATASET_FILE, name, content), path=folder / name)
 
 
-def build(folder: Path, *, reserve: float = 0.3) -> World:
-    """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve)."""
+def build(folder: Path, *, reserve: float = 0.3, comparison: bool = False) -> World:
+    """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve).
+    With ``comparison`` the plan holds the two adjustment-set forks that the design stage adds to
+    H1."""
     folder.mkdir(parents=True, exist_ok=True)
     frame = make_frame()
     primary_csv = frame.to_csv(index=False).encode()
@@ -343,6 +345,23 @@ def build(folder: Path, *, reserve: float = 0.3) -> World:
         for hid in mains
     }
     robustness["H1"]["negative_control"] = {"variable": "w", "reason": "noise"}
+    if comparison:
+        for name, covariates in (("no_adjustment", []), ("wide_adjustment", ["age", "site"])):
+            fork = make_program(
+                f"H1-fork-{name}",
+                hypothesis_ids=["H1"],
+                covariates=covariates,
+                role="exploratory",
+                rows="confirmation",
+            )
+            robustness["H1"]["forks"].append(
+                {
+                    "name": name,
+                    "change": "comparison added by code",
+                    "program": fork.model_dump(mode="json"),
+                    "comparison": "adjustment_set",
+                }
+            )
     plan = AnalysisPlan(
         id="analysis-plan",
         version=1,

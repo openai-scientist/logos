@@ -42,6 +42,7 @@ _FLAG_WORDS = {
     "negative_control_associated": "the negative control outcome is associated with the exposure",
     "permutation_disagrees": "the permutation p value and the model p value disagree",
     "fallback_used": "a declared fallback was used",
+    "adjustment_dependent": "this result depends on the adjustment set",
 }
 
 
@@ -141,6 +142,7 @@ def _hypothesis_lines(
     result: dict[str, Any],
     grade: dict[str, Any],
     item: dict[str, Any],
+    comparisons: list[str] | None = None,
 ) -> list[str]:
     hid = verdict["hypothesis_id"]
     flags = verdict.get("flags") or []
@@ -159,6 +161,7 @@ def _hypothesis_lines(
         _ESTIMATE_HEADER,
         [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])],
     )
+    lines += comparisons or []
     lines += _sensitivity_lines(verdict, item)
     lines += _not_fresh_lines(verdict)
     if result.get("not_computed"):
@@ -194,6 +197,43 @@ def _hypothesis_lines(
     if verdict.get("unresolved"):
         lines += ["", f"Unresolved references in the statement: {fmt(verdict['unresolved'])}"]
     return [*lines, ""]
+
+
+def _set_line(label: str, covariates: list[str], estimate: dict[str, Any] | None) -> str:
+    size = f"{len(covariates)} covariate{'' if len(covariates) == 1 else 's'}"
+    if estimate is None:
+        return f"- {label} ({size}): not computed"
+    return (
+        f"- {label} ({size}): estimate {fmt(estimate['value'])}, {_LEVEL} interval "
+        f"[{fmt(estimate['ci_low'])}, {fmt(estimate['ci_high'])}]"
+    )
+
+
+def _adjustment_lines(
+    item: dict[str, Any], main: dict[str, Any], plan: AnalysisPlan, bundle: EvidenceBundle
+) -> list[str]:
+    """How the estimate moves under the adjustment sets code compared: one line for the planned set
+    and one for each comparison fork. Empty when the hypothesis has no comparison fork."""
+    forks = [
+        f
+        for f in (plan.robustness.get(item.get("id")) or {}).get("forks") or []
+        if f.get("comparison")
+    ]
+    if not forks:
+        return []
+    found = {e["experiment_id"]: e for e in bundle.robustness if e.get("kind") == "fork"}
+    lines = [
+        "",
+        "Adjustment sets (comparisons, never the verdict; a wide set may hold a mediator or a "
+        "collider):",
+        _set_line("Planned set", item["program"].get("covariates") or [], main.get("estimate")),
+    ]
+    for fork in forks:
+        entry = found.get(fork["program"]["experiment_id"]) or {}
+        lines.append(
+            _set_line(fork["name"], fork["program"].get("covariates") or [], entry.get("estimate"))
+        )
+    return lines
 
 
 def _by_name(variables: Any) -> list[tuple[str, dict[str, Any]]]:
@@ -586,6 +626,12 @@ def results_md(bundle: EvidenceBundle, plan: AnalysisPlan) -> str:
             results.get(verdict["experiment_id"]) or {},
             bundle.grade[verdict["hypothesis_id"]],
             plan_items.get(verdict["hypothesis_id"]) or {},
+            _adjustment_lines(
+                plan_items.get(verdict["hypothesis_id"]) or {},
+                results.get(verdict["experiment_id"]) or {},
+                plan,
+                bundle,
+            ),
         )
     out += _robustness_lines(bundle)
     out += ["## Deviations", ""]
