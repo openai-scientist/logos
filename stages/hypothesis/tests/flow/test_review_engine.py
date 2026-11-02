@@ -147,6 +147,17 @@ PROTOCOL = {
 VARIABLES = {"exposure": ["RemoteWork"], "covariates": ["WorkExp"]}
 
 
+def set_aside(outcome_column: str) -> list[dict[str, str]]:
+    """Every dictionary column that is not the exposure, the outcome or the covariate."""
+    named = {"RemoteWork", "WorkExp", outcome_column}
+    dictionary = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))["dictionary"]
+    return [
+        {"column": row["column"], "reason": "no_cause"}
+        for row in dictionary
+        if row["column"] not in named
+    ]
+
+
 def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) -> dict[str, Any]:
     cards = [card_id(t) for t in title_ids]
     return {
@@ -156,6 +167,7 @@ def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) 
         "outcome": outcome,
         "card_ids": cards,
         "variables": {**VARIABLES, "outcome": [column]},
+        "covariates_set_aside": set_aside(column),
         "draft_estimand": {
             "population": "employed professional developers",
             "exposure_contrast": "remote versus on site",
@@ -509,3 +521,37 @@ async def test_candidates_are_reviewed_before_the_question_and_a_blocking_findin
         assert (
             len(model.reviewed) == 1
         )  # the final review step does not read the same version again
+
+
+async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair_it(
+    tmp_path, monkeypatch
+):
+    wide = {
+        **PROTOCOL,
+        "outcomes": [
+            *PROTOCOL["outcomes"],
+            {"key": "country", "label": "Country of work", "columns": ["Country"]},
+        ],
+    }
+    monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
+    monkeypatch.setitem(
+        SCRIPT,
+        "hypotheses",
+        [
+            [("propose_hypothesis", H1)],
+            [("propose_hypothesis", H2)],
+            [("cannot_repair", {"reason": "the question names remote work and two outcomes"})],
+        ],
+    )
+    monkeypatch.setitem(
+        SCRIPT, "selected_set", [[("select_set", {"ids": ["H1", "H2"], "primary": "H1"})]]
+    )
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        gaps = files["hypotheses.json"][0].metadata["gaps"]
+        assert gaps == ["hypotheses: the question names remote work and two outcomes"]
+        assert last_states(h)["hypotheses"] == "needs_you"
+        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+        assert len(selected.hypotheses) == 2

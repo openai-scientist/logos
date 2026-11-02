@@ -341,7 +341,7 @@ def test_a_record_rejects_an_unknown_grade():
 
 
 def test_the_contract_version_is_6_16_0():
-    assert CONTRACT_VERSION == "6.22.0"
+    assert CONTRACT_VERSION == "6.23.0"
 
 
 def test_a_record_defaults_to_round_one():

@@ -261,6 +261,7 @@ def _entry(h: dict[str, Any], primary: str) -> HypothesisEntry:
         exposure=list(variables["exposure"]),
         outcome=list(variables["outcome"]),
         covariates=list(variables["covariates"]),
+        covariates_set_aside=list(h.get("covariates_set_aside") or []),
         prediction=h["prediction"],
         constructs=[c["concept"] for c in h["constructs"]],
         confounders=h["confounders"],

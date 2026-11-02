@@ -206,8 +206,9 @@ def decide(gate: dict[str, Any]) -> tuple[dict[str, Any], str]:
 
 
 def offered_ids(selection: dict[str, Any]) -> dict[str, list[str]]:
-    """The first two ids a gate offers, under the key the accept route expects."""
-    return {selection["key"]: list(selection["valid_ids"])[:2]}
+    """Every id a gate offers, under the key the accept route expects: a researcher who drops
+    nothing."""
+    return {selection["key"]: list(selection["valid_ids"])}
 
 
 # -- the driver ---------------------------------------------------------------------------------

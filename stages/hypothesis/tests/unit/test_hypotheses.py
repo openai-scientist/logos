@@ -158,6 +158,16 @@ def workspace(snapshot: dict | None = SNAPSHOT) -> Workspace:
     return ws
 
 
+def rest(variables: dict[str, list[str]], snapshot: dict = SNAPSHOT) -> list[dict[str, str]]:
+    """Every dictionary column that is neither exposure, outcome nor covariate, set aside."""
+    named = {c for key in ("exposure", "outcome", "covariates") for c in variables[key]}
+    return [
+        {"column": row["column"], "reason": "no_cause"}
+        for row in snapshot["dictionary"]
+        if row["column"] not in named
+    ]
+
+
 def args(**over: Any) -> ProposeArgs:
     base: dict[str, Any] = {
         "statement": "Remote developers report higher job satisfaction.",
@@ -177,7 +187,10 @@ def args(**over: Any) -> ProposeArgs:
         "confounders": [{"name": "age", "card_ids": ["c1"]}],
         "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
     }
-    return ProposeArgs.model_validate({**base, **over})
+    merged = {**base, **over}
+    if "covariates_set_aside" not in merged:
+        merged["covariates_set_aside"] = rest(merged["variables"])
+    return ProposeArgs.model_validate(merged)
 
 
 def propose(ws: Workspace, **over: Any) -> dict[str, Any]:
@@ -525,3 +538,194 @@ async def test_prior_art_shows_the_papers_framed_and_still_checks_the_original_a
     assert shown["abstract"].count("<<outside:") == 1 and shown["abstract"].count("<<end:") == 1
     assert "<<end:feedbeef>>" not in shown["abstract"]
     assert shown["title"].startswith("<<outside:")
+
+
+# -- covariate accounting -------------------------------------------------------------------------
+
+
+def test_the_set_aside_columns_reach_the_stored_hypothesis():
+    ws = workspace()
+    propose(ws)
+    assert ws.get("hypotheses")[0]["covariates_set_aside"] == [
+        {"column": "OrgSize", "reason": "no_cause"}
+    ]
+
+
+def test_a_proposal_missing_a_column_is_refused_and_names_it():
+    ws = workspace()
+    refused = propose(ws, covariates_set_aside=[])
+    assert "OrgSize" in refused["error"] and "covariates_set_aside" in refused["error"]
+    assert ws.get("hypotheses") is None
+
+
+def test_a_column_in_both_lists_is_refused():
+    ws = workspace()
+    refused = propose(ws, covariates_set_aside=[{"column": "Age", "reason": "no_cause"}])
+    assert "more than once: ['Age']" in refused["error"]
+    assert "OrgSize" in refused["error"]
+
+
+def test_a_column_set_aside_twice_is_refused():
+    ws = workspace()
+    twice = [{"column": "OrgSize", "reason": "no_cause"}] * 2
+    assert "more than once: ['OrgSize']" in propose(ws, covariates_set_aside=twice)["error"]
+
+
+def test_the_exposure_is_neither_a_covariate_nor_set_aside():
+    ws = workspace()
+    aside = [{"column": c, "reason": "no_cause"} for c in ("OrgSize", "RemoteWork")]
+    assert (
+        "neither covariates nor set aside: ['RemoteWork']"
+        in (propose(ws, covariates_set_aside=aside)["error"])
+    )
+
+
+def test_a_column_measured_after_the_outcome_is_never_a_covariate():
+    snapshot = {
+        **SNAPSHOT,
+        "dictionary": [
+            {"column": "RemoteWork"},
+            {"column": "OrgSize"},
+            {"column": "JobSat"},
+            {"column": "Age", "time_axis": "after"},
+        ],
+    }
+    ws = workspace(snapshot)
+    refused = propose(ws)
+    assert "measured after the outcome" in refused["error"] and "['Age']" in refused["error"]
+    aside = [
+        {"column": "OrgSize", "reason": "no_cause"},
+        {"column": "Age", "reason": "after_outcome"},
+    ]
+    variables = {"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []}
+    assert "id" in propose(ws, variables=variables, covariates_set_aside=aside)
+
+
+def test_a_reason_outside_the_closed_set_is_refused():
+    with pytest.raises(ValueError, match="reason"):
+        args(covariates_set_aside=[{"column": "OrgSize", "reason": "because"}])
+
+
+def test_without_a_dataset_nothing_is_accounted_for():
+    ws = workspace(snapshot=None)
+    assert "id" in propose(ws, covariates_set_aside=[])
+
+
+# -- the breadth of the pool ----------------------------------------------------------------------
+
+WIDE_PROTOCOL = PROTOCOL.model_copy(
+    update={
+        "exposures": [
+            Concept(key="remote", label="Remote work", columns=["RemoteWork"]),
+            Concept(key="size", label="Organisation size", columns=["OrgSize"]),
+            Concept(key="age", label="Age", columns=["Age"]),
+        ],
+        "outcomes": [
+            Concept(key="satisfaction", label="Job satisfaction", columns=["JobSat"]),
+            Concept(key="pay", label="Pay", columns=["Pay"]),
+        ],
+    }
+)
+WIDE_SNAPSHOT = {
+    **SNAPSHOT,
+    "dictionary": [{"column": c} for c in ("RemoteWork", "OrgSize", "Age", "JobSat", "Pay")],
+}
+COLUMNS = {"remote": "RemoteWork", "size": "OrgSize", "age": "Age", "satisfaction": "JobSat"}
+COLUMNS["pay"] = "Pay"
+
+
+def wide_workspace(wanted: int | None = None) -> Workspace:
+    """Six testable pairs; ``wanted`` is the ``hypotheses_min`` of the run when given."""
+    ws = Workspace(_Ctx())  # type: ignore[arg-type]
+    ws.put("protocol", WIDE_PROTOCOL.model_dump(mode="json"), Actor.code)
+    ws.put("snapshot", WIDE_SNAPSHOT, Actor.code)
+    ws.put("cards", [c.model_dump(mode="json") for c in CARDS], Actor.code)
+    evidence_map = build_map(WIDE_PROTOCOL, [], [], WIDE_SNAPSHOT)
+    ws.put("evidence_map", evidence_map.model_dump(mode="json"), Actor.code)
+    if wanted is not None:
+        ws.put("limits", {"hypotheses_min": wanted}, Actor.code)
+    return ws
+
+
+def propose_pair(ws: Workspace, exposure: str, outcome: str, prediction: str = "> 0") -> None:
+    variables = {
+        "exposure": [COLUMNS[exposure]],
+        "outcome": [COLUMNS[outcome]],
+        "covariates": [],
+    }
+    made = record_hypothesis(
+        ws,
+        args(
+            statement=f"{exposure} relates to {outcome} ({prediction}).",
+            exposure=exposure,
+            outcome=outcome,
+            card_ids=[],
+            prediction=prediction,
+            variables=variables,
+            covariates_set_aside=rest(variables, WIDE_SNAPSHOT),
+            constructs=[],
+        ),
+    )
+    assert "id" in made, made
+
+
+PAIRS = [("remote", "satisfaction"), ("remote", "pay"), ("size", "satisfaction"), ("age", "pay")]
+
+
+def test_a_pool_of_two_is_red_when_the_dictionary_offers_more_and_names_the_floor():
+    ws = wide_workspace()
+    for pair in PAIRS[:2]:
+        propose_pair(ws, *pair)
+    result = check_hypotheses(ws)
+    assert not result.ok
+    assert "2 distinct exposure-outcome pairs" in result.reason
+    assert "at least 4" in result.reason and "6 pairs" in result.reason
+    assert "cannot_repair" in result.reason
+
+
+def test_two_claims_on_one_pair_count_as_one_pair():
+    ws = wide_workspace(wanted=2)
+    propose_pair(ws, "remote", "satisfaction", "> 0")
+    propose_pair(ws, "remote", "satisfaction", "< 0")
+    assert "1 distinct exposure-outcome pairs" in check_hypotheses(ws).reason
+
+
+def test_a_pool_of_the_floor_is_green():
+    ws = wide_workspace()
+    for pair in PAIRS:
+        propose_pair(ws, *pair)
+    assert check_hypotheses(ws).ok
+
+
+def test_the_floor_comes_from_the_run_setting():
+    ws = wide_workspace(wanted=2)
+    for pair in PAIRS[:2]:
+        propose_pair(ws, *pair)
+    assert check_hypotheses(ws).ok
+    ws.put("limits", {"hypotheses_min": 3}, Actor.code)
+    assert "at least 3" in check_hypotheses(ws).reason
+
+
+def test_a_narrow_dictionary_caps_the_floor():
+    ws = wide_workspace(wanted=10)
+    for pair in PAIRS:
+        propose_pair(ws, *pair)
+    assert "at least 6" in check_hypotheses(ws).reason
+    narrow = two_hypotheses()  # two testable pairs only, and the default floor is 4
+    assert check_hypotheses(narrow).ok
+
+
+def test_the_selection_holds_the_floor_capped_by_the_pool():
+    ws = wide_workspace()
+    for pair in PAIRS:
+        propose_pair(ws, *pair)
+    refused = select(ws, ["H1", "H2"], "H1")
+    assert (
+        "2 distinct exposure-outcome pairs" in refused["error"] and "at least 4" in refused["error"]
+    )
+    assert ws.get("selected_set") is None
+    assert select(ws, ["H1", "H2", "H3", "H4"], "H1")["ok"]
+    short = wide_workspace()
+    for pair in PAIRS[:2]:
+        propose_pair(short, *pair)
+    assert select(short, ["H1", "H2"], "H1")["ok"]  # the pool holds two pairs, so two suffice

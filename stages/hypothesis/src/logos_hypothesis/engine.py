@@ -105,7 +105,11 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
   quote is copied from the abstract and each number is in its quote.
 - Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
   testability come from code, never from your text.
-- Hypotheses: propose at least two with propose_hypothesis. Each one:
+- Hypotheses: propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs (an
+  object "limits"), fewer only when the dictionary offers fewer testable pairs. Search the
+  literature for each candidate exposure among the dictionary columns, not only the first idea.
+  Call cannot_repair when the question names one exposure and one outcome and no other pair
+  fits. Use propose_hypothesis; each one:
   - sits on one cell of the evidence map, and every card it cites is in that cell;
   - makes a claim (exposure, outcome, prediction) that no other hypothesis makes;
   - names at least one confounder, and every confounder cites cards that exist. A claim_type
@@ -114,13 +118,21 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
   - has a draft estimand with population, exposure contrast, outcome and summary measure, none
     empty;
   - has a falsification with a text and a zone of two values (an open end is null) and a unit;
-  - with a dataset, lists exposure and outcome columns of the dictionary (covariates too), and
-    its cell is testable with the dataset.
+  - with a dataset, lists exposure and outcome columns of the dictionary, and its cell is
+    testable with the dataset;
+  - with a dataset, accounts for every other dictionary column exactly once: a covariate, or
+    in covariates_set_aside with a reason (instrument, mediator, collider, after_outcome,
+    no_cause, same_as_included, identifier). Adjust for each cause of the exposure, the outcome
+    or both that is measured before the outcome; leave out a known instrument; a column measured
+    after the outcome is never a covariate. Code refuses the proposal and names the columns
+    still missing.
   Code sets the id, the claim key, the contribution type and the prior effect range. Run
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.
 - Selection: select_set with at least two known hypotheses that make distinct claims, and one
-  of them as the primary. The researcher may be asked to approve it.
+  of them as the primary. Include every distinct proposed pair unless the researcher drops one;
+  the selection holds at least hypotheses_min distinct pairs, or all pairs proposed when there
+  are fewer. The researcher may be asked to approve it.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
 say so with cannot_repair. Finish when the item you were given is met."""
@@ -140,6 +152,7 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
             "saturation_k": ctx.settings.saturation_k,
             "min_screened": ctx.settings.min_screened,
             "max_search_rounds": ctx.settings.max_search_rounds,
+            "hypotheses_min": ctx.settings.hypotheses_min,
         },
         Actor.code,
     )

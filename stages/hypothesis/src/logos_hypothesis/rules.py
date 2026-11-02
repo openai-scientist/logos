@@ -96,9 +96,25 @@ ENGINE = (
         "hypotheses:hypothesis_problems",
     ),
     Rule(
-        "lists exposure and outcome columns of the dictionary (covariates too), and its cell is "
-        "testable with the dataset",
+        "lists exposure and outcome columns of the dictionary, and its cell is testable with the "
+        "dataset",
         "hypotheses:hypothesis_problems",
+    ),
+    Rule(
+        "accounts for every other dictionary column exactly once",
+        "hypotheses:hypothesis_problems",
+    ),
+    Rule(
+        "a column measured after the outcome is never a covariate",
+        "hypotheses:hypothesis_problems",
+    ),
+    Rule(
+        "propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs",
+        "hypotheses:check_hypotheses",
+    ),
+    Rule(
+        "the selection holds at least hypotheses_min distinct pairs",
+        "hypotheses:_set_problems",
     ),
     Rule(
         "select_set with at least two known hypotheses that make distinct claims",
@@ -727,7 +743,8 @@ BOUNDARIES = (
     Boundary("version", "derive", "handoff:build_hypothesis_set"),
     Boundary("pinned", "derive", "handoff:_pinned"),
     # The agent picks the ids and the primary one. Code requires at least two known hypotheses
-    # with distinct claims and a primary among them; it does not rank them. The Skeptic reads
+    # with distinct claims, as many distinct exposure-outcome pairs as the floor asks (capped by
+    # the pool), and a primary among them; it does not rank them. The Skeptic reads
     # the candidates before the set is selected.
     Boundary("hypotheses", "check", "hypotheses:check_selected_set"),
     Boundary("hypotheses", "judge", "the Skeptic: overclaim"),
@@ -749,7 +766,11 @@ BOUNDARIES = (
     # construct of the cell is not tested; the card of the cell does not name columns.
     Boundary("hypotheses.exposure", "check", "hypotheses:hypothesis_problems"),
     Boundary("hypotheses.outcome", "check", "hypotheses:hypothesis_problems"),
+    # Covariates and the columns set aside together cover every other dictionary column exactly
+    # once, and no column measured after the outcome is a covariate. That a covariate is a cause
+    # of the exposure or the outcome, and that a reason fits its column, is not tested.
     Boundary("hypotheses.covariates", "check", "hypotheses:hypothesis_problems"),
+    Boundary("hypotheses.covariates_set_aside", "check", "hypotheses:hypothesis_problems"),
     # A closed set. Nothing tests the direction against the cards.
     Boundary("hypotheses.prediction", "bound", "hypotheses:record_hypothesis"),
     # The shape of a construct (fit is a closed set, unmeasured exactly without a variable) is

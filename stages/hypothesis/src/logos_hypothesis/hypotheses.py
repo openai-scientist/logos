@@ -25,6 +25,7 @@ from logos_hypothesis.evidence.evidence_map import contribution_type
 from logos_hypothesis.evidence.models import MapCell, Protocol
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort, make_paper_id
+from logos_hypothesis.settings import HypothesisSettings
 
 PROPOSE = ActionType(name="hypothesis.propose", group=ActionGroup.object_drafting)
 CHECK_PRIOR_ART = ActionType(name="hypothesis.check_prior_art", group=ActionGroup.read_compute)
@@ -62,6 +63,29 @@ class Estimand(BaseModel):
     summary_measure: str
 
 
+SetAsideReason = Literal[
+    "instrument",
+    "mediator",
+    "collider",
+    "after_outcome",
+    "no_cause",
+    "same_as_included",
+    "identifier",
+]
+
+
+class SetAside(BaseModel):
+    column: str
+    reason: SetAsideReason = Field(
+        description=(
+            "instrument: affects only the exposure; mediator: lies on the path from exposure to "
+            "outcome; collider: caused by both; after_outcome: measured after the outcome; "
+            "no_cause: no cause of the exposure or the outcome; same_as_included: repeats a "
+            "covariate already included; identifier: a key or free text."
+        )
+    )
+
+
 class ProposeArgs(BaseModel):
     statement: str
     claim_type: Literal["association", "causal", "prediction"]
@@ -70,6 +94,14 @@ class ProposeArgs(BaseModel):
     card_ids: list[str] = Field(default_factory=list, description="Cards of that cell it rests on.")
     variables: HypothesisVariables = Field(
         description="Dataset columns for the exposure, the outcome and the covariates."
+    )
+    covariates_set_aside: list[SetAside] = Field(
+        default_factory=list,
+        description=(
+            "With a dataset: every dictionary column that is neither the exposure, the outcome "
+            "nor a covariate, each with the reason it is not adjusted for. Covariates plus this "
+            "list cover every other column exactly once."
+        ),
     )
     draft_estimand: Estimand
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
@@ -105,8 +137,67 @@ def _cell(ws: Workspace, exposure: str, outcome: str) -> MapCell | None:
     return MapCell.model_validate(found) if found else None
 
 
-def _columns(snapshot: dict[str, Any]) -> set[str]:
-    return {str(row["column"]) for row in snapshot.get("dictionary") or [] if "column" in row}
+def _dictionary(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The dictionary rows by column name, in dictionary order."""
+    return {str(row["column"]): row for row in snapshot.get("dictionary") or [] if "column" in row}
+
+
+def _pair(h: dict[str, Any]) -> tuple[str, str]:
+    return h["exposure"], h["outcome"]
+
+
+def _offered_pairs(ws: Workspace) -> int:
+    """How many exposure-outcome pairs of the map the dataset can test (all of them without a
+    dataset)."""
+    cells = (ws.get("evidence_map") or {}).get("cells") or []
+    return sum(1 for c in cells if c.get("testable") is not False)
+
+
+def _wanted_pairs(ws: Workspace) -> int:
+    limits = ws.get("limits") or {}
+    return limits.get("hypotheses_min", HypothesisSettings().hypotheses_min)
+
+
+def _pool_floor(ws: Workspace) -> int:
+    """The least number of distinct pairs the pool holds: ``hypotheses_min``, capped by the pairs
+    the dictionary offers."""
+    return min(_wanted_pairs(ws), _offered_pairs(ws))
+
+
+def _selection_floor(ws: Workspace) -> int:
+    """The least number of distinct pairs a selection holds: ``hypotheses_min``, capped by the
+    pairs of the pool."""
+    return min(_wanted_pairs(ws), len({_pair(h) for h in _hypotheses(ws)}))
+
+
+def _accounting_problems(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:
+    """Every dictionary column other than the exposure and the outcome is a covariate or is set
+    aside with a reason, exactly once, and none measured after the outcome is a covariate."""
+    variables = h["variables"]
+    used = [*variables["exposure"], *variables["outcome"]]
+    covariates = list(variables["covariates"])
+    listed = [*covariates, *(s["column"] for s in h.get("covariates_set_aside") or [])]
+    problems: list[str] = []
+    if repeated := sorted({c for c in listed if listed.count(c) > 1}):
+        problems.append(
+            f"these columns are in covariates or covariates_set_aside more than once: {repeated}"
+        )
+    if taken := sorted(set(listed) & set(used)):
+        problems.append(
+            f"the exposure and outcome columns are neither covariates nor set aside: {taken}"
+        )
+    if missing := [c for c in dictionary if c not in used and c not in listed]:
+        problems.append(
+            f"{len(missing)} dictionary columns are in neither covariates nor "
+            f"covariates_set_aside; put each in one of them, with a reason when set aside: "
+            f"{missing}"
+        )
+    if after := [c for c in covariates if dictionary.get(c, {}).get("time_axis") == "after"]:
+        problems.append(
+            f"these columns are measured after the outcome, so they cannot be covariates; set "
+            f"them aside with the reason after_outcome: {after}"
+        )
+    return problems
 
 
 def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
@@ -123,13 +214,13 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
         )
     snapshot = ws.get("snapshot")
     if snapshot is not None:
-        known = _columns(snapshot)
+        dictionary = _dictionary(snapshot)
         variables = h["variables"]
-        unknown = sorted(
-            {c for key in ("exposure", "outcome", "covariates") for c in variables[key]} - known
-        )
-        if unknown:
+        named = {c for key in ("exposure", "outcome", "covariates") for c in variables[key]}
+        named |= {s["column"] for s in h.get("covariates_set_aside") or []}
+        if unknown := sorted(named - set(dictionary)):
             problems.append(f"these variables are not in the dataset dictionary: {unknown}")
+        problems += _accounting_problems(h, dictionary)
         if not variables["exposure"] or not variables["outcome"]:
             problems.append("list the dataset columns of the exposure and of the outcome")
         if not cell.testable:
@@ -166,11 +257,19 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
 
 
 def check_hypotheses(ws: Workspace) -> CheckResult:
-    """At least two hypotheses, each backed, with distinct claims."""
+    """At least two hypotheses, on as many distinct exposure-outcome pairs as the floor asks,
+    each backed, with distinct claims."""
     found = _hypotheses(ws)
     if len(found) < MIN_SET:
         return CheckResult(False, f"{len(found)} hypotheses; propose at least {MIN_SET}")
     problems: list[str] = []
+    pairs = {_pair(h) for h in found}
+    if len(pairs) < (floor := _pool_floor(ws)):
+        problems.append(
+            f"{len(pairs)} distinct exposure-outcome pairs; propose hypotheses on at least "
+            f"{floor} (hypotheses_min {_wanted_pairs(ws)}, {_offered_pairs(ws)} pairs the "
+            "dictionary can test), or call cannot_repair when the question names one exposure"
+        )
     keys = [h["claim_key"] for h in found]
     if repeated := sorted({k for k in keys if keys.count(k) > 1}):
         problems.append(f"claim keys are not distinct: {repeated}")
@@ -204,6 +303,7 @@ def record_hypothesis(
         "outcome": args.outcome,
         "card_ids": list(args.card_ids),
         "variables": args.variables.model_dump(mode="json"),
+        "covariates_set_aside": [s.model_dump(mode="json") for s in args.covariates_set_aside],
         "draft_estimand": args.draft_estimand.model_dump(mode="json"),
         "prediction": args.prediction,
         "falsify": args.falsify.model_dump(mode="json"),
@@ -346,6 +446,12 @@ def _set_problems(ws: Workspace, ids: list[str], primary: str) -> list[str]:
     keys = [by_id[i]["claim_key"] for i in dict.fromkeys(ids) if i in by_id]
     if len(set(keys)) != len(keys):
         problems.append("the selected hypotheses must make distinct claims")
+    pairs = {_pair(by_id[i]) for i in ids if i in by_id}
+    if len(pairs) < (floor := _selection_floor(ws)):
+        problems.append(
+            f"the selection holds {len(pairs)} distinct exposure-outcome pairs; select "
+            f"hypotheses on at least {floor} (every pair proposed, unless the researcher drops one)"
+        )
     if primary not in ids:
         problems.append(f"the primary hypothesis {primary!r} must be one of the selected ones")
     return problems
@@ -372,7 +478,11 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "propose_hypothesis",
         "Propose a hypothesis on one cell of the evidence map. Code sets the id, the claim key, "
         "the contribution type and the prior effect range. It is refused when the cell, the "
-        "cards, the dataset columns, the confounders or the falsification do not hold.",
+        "cards, the dataset columns, the confounders or the falsification do not hold. With a "
+        "dataset, every dictionary column other than the exposure and the outcome is either a "
+        "covariate (a cause of the exposure, the outcome or both, measured before the outcome) "
+        "or in covariates_set_aside with a reason, exactly once; the refusal names the missing "
+        "columns.",
         ProposeArgs,
         _propose,
         mutates=True,
@@ -388,7 +498,9 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
     )
     select = Tool(
         "select_set",
-        "Select the hypotheses to hand to experiment design and name the primary one.",
+        "Select the hypotheses to hand to experiment design and name the primary one. The "
+        "selection holds at least hypotheses_min distinct exposure-outcome pairs, or every pair "
+        "proposed when there are fewer.",
         SelectArgs,
         _select_set,
         mutates=True,
