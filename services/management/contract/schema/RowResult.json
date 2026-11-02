@@ -32,7 +32,8 @@
             "separation",
             "not_converged",
             "vif_above_10",
-            "heteroscedasticity"
+            "heteroscedasticity",
+            "few_clusters"
           ],
           "title": "Check",
           "type": "string"

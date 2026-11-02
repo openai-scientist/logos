@@ -9,6 +9,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -219,7 +220,10 @@ def wald(metric, value, se, p, n, df, min_cell, quantile) -> dict[str, Any]:
     )
 
 
-def expected_linear(frame, outcome, covariates) -> dict[str, Any]:
+def expected_linear(frame, outcome, covariates, unit=None) -> dict[str, Any]:
+    """The coefficient of the group with HC3 standard errors, or with ``unit`` (a column) the
+    standard errors clustered by it: the CR1 factor G / (G - 1) * (n - 1) / (n - k) and a t
+    reference on G - 1 degrees of freedom."""
     d = frame.dropna(subset=[outcome, *covariates]).copy()
     y = d[outcome].to_numpy(float)
     columns = [np.ones(len(d)), (d.Group == "Remote").to_numpy(float)]
@@ -235,8 +239,15 @@ def expected_linear(frame, outcome, covariates) -> dict[str, Any]:
     resid = y - x @ beta
     leverage = np.einsum("ij,jk,ik->i", x, inverse, x)
     scaled = x * (resid / (1 - leverage))[:, None]
-    cov = inverse @ (scaled.T @ scaled) @ inverse
-    se, df = float(np.sqrt(cov[1, 1])), len(y) - x.shape[1]
+    df = len(y) - x.shape[1]
+    if unit is None:
+        cov = inverse @ (scaled.T @ scaled) @ inverse
+    else:
+        sums = pd.DataFrame(x * resid[:, None]).groupby(d[unit].to_numpy()).sum().to_numpy()
+        g, k = len(sums), x.shape[1]
+        cov = inverse @ (sums.T @ sums) @ inverse * (g / (g - 1) * (len(y) - 1) / (len(y) - k))
+        df = g - 1
+    se = float(np.sqrt(cov[1, 1]))
     p = 2 * stats.t.sf(abs(beta[1] / se), df)
     return wald(
         "linear_coefficient",
@@ -743,3 +754,39 @@ def test_a_release_with_a_unit_column_reads_the_units_whole():
     assert by_row.shown["Col"] != ["A"]  # positive control: the row draw reads other rows
     with pytest.raises(recompute.Unproven, match="lacks"):
         recompute.Release(frame.drop(columns="Unit"), {**args, "rows": rows})
+
+
+def test_a_result_clustered_by_a_unit_is_recomputed_with_the_same_standard_errors(
+    tmp_path, monkeypatch
+):
+    plain = make_table()
+    table = plain.assign(Unit=(np.arange(N_ROWS) // 6).astype(str))
+    monkeypatch.setattr(sys.modules[__name__], "make_table", lambda: table)
+    world = make_world()
+    draw = split_draw(hashlib.sha256(world["raw"]).hexdigest())
+    frame = analysed(table, ~draw)
+    clustered = expected_linear(frame, "Sat", ["Exp", "Size2"], "Unit")
+    hc3 = record_of(world, "H1-main")["estimate"]
+    used = frame.dropna(subset=["Sat", "Exp", "Size2"])
+    assert clustered["residual_df"] == used.Unit.nunique() - 1
+    assert clustered["ci_high"] - clustered["ci_low"] != pytest.approx(
+        hc3["ci_high"] - hc3["ci_low"]
+    )
+    record = record_of(world, "H1-main")
+    record |= {
+        "estimate": clustered,
+        "se_method": "cluster_cr1",
+        "permutation_units": {"column": "Unit", "n_units": int(used.Unit.nunique())},
+    }
+    _, report = execute(tmp_path, world)
+    assert status_of(report, "H1-main") == "match"
+    # positive control: the same result read as HC3 (a saved result without the field) mismatches
+    (tmp_path / "hc3").mkdir()
+    del record["se_method"]
+    _, read_as_hc3 = execute(tmp_path / "hc3", world)
+    assert status_of(read_as_hc3, "H1-main") == "mismatch"
+    (tmp_path / "lost").mkdir()
+    record["se_method"] = "cluster_cr1"
+    record["permutation_units"] = {"column": "Absent", "n_units": 3}
+    _, lost = execute(tmp_path / "lost", world)
+    assert status_of(lost, "H1-main") == "unproven"

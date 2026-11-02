@@ -1,0 +1,89 @@
+{
+  "provenance": {
+    "generator_sha256": "da1b9c0c29739da57d9024f44e46a7ed5d7ed7de525c62fa7f33202ebc880de3",
+    "r_version": "R version 4.6.1 (2026-06-24 ucrt)",
+    "seed": 20261103
+  },
+  "specs": {
+    "linear_clustered": {
+      "family": "linear_regression",
+      "outcome": "y",
+      "exposure": "x",
+      "covariates": ["c1", "c2"],
+      "numeric": ["y", "x", "c1"]
+    },
+    "linear_few_clusters": {
+      "family": "linear_regression",
+      "outcome": "y",
+      "exposure": "x",
+      "covariates": ["c1", "c2"],
+      "numeric": ["y", "x", "c1"]
+    },
+    "logistic_clustered": {
+      "family": "logistic_regression",
+      "outcome": "y",
+      "exposure": "x",
+      "covariates": ["c1", "c2"],
+      "numeric": ["x", "c1"],
+      "event_level": "yes"
+    },
+    "logistic_few_clusters": {
+      "family": "logistic_regression",
+      "outcome": "y",
+      "exposure": "x",
+      "covariates": ["c1", "c2"],
+      "numeric": ["x", "c1"],
+      "event_level": "yes"
+    }
+  },
+  "expected": {
+    "linear_clustered": {
+      "estimate": 1.00422580256423,
+      "se": 0.106262214132592,
+      "p": 3.70761441416771e-12,
+      "ci_low": 0.790068381812799,
+      "ci_high": 1.21838322331565,
+      "ci90_low": 0.825680845001718,
+      "ci90_high": 1.18277076012673,
+      "n": 250,
+      "clusters": 45,
+      "residual_df": 44
+    },
+    "linear_few_clusters": {
+      "estimate": 0.979935703733477,
+      "se": 0.200270617180287,
+      "p": 0.000476859705157015,
+      "ci_low": 0.539143047317272,
+      "ci_high": 1.42072836014968,
+      "ci90_low": 0.620272742706911,
+      "ci90_high": 1.33959866476004,
+      "n": 60,
+      "clusters": 12,
+      "residual_df": 11
+    },
+    "logistic_clustered": {
+      "estimate": 1.00159337674435,
+      "se": 0.14632716075814,
+      "p": 7.65344479040522e-12,
+      "ci_low": 0.714797411698396,
+      "ci_high": 1.28838934179031,
+      "ci90_low": 0.760906615649815,
+      "ci90_high": 1.24228013783889,
+      "n": 338,
+      "clusters": 60,
+      "residual_df": {}
+    },
+    "logistic_few_clusters": {
+      "estimate": 1.36515634698406,
+      "se": 0.355157062460353,
+      "p": 0.000121138697537839,
+      "ci_low": 0.66906129570672,
+      "ci_high": 2.06125139826139,
+      "ci90_low": 0.780974964658713,
+      "ci90_high": 1.9493377293094,
+      "n": 80,
+      "clusters": 15,
+      "residual_df": {}
+    }
+  }
+}

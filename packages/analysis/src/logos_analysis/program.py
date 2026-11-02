@@ -65,12 +65,13 @@ def prepare(
     frame: pd.DataFrame,
     seed: int,
     keep: np.ndarray | None = None,
+    unit_column: str | None = None,
 ) -> Analysis | str:
     """The analysis of ``program`` on the rows ``keep`` selects (all rows by default), or the
-    reason it cannot be built."""
+    reason it cannot be built. ``unit_column`` names the column that repeats a unit."""
     rows = np.ones(len(frame), dtype=bool) if keep is None else keep
     try:
-        return build_analysis(frame, card, program, rows, seed)
+        return build_analysis(frame, card, program, rows, seed, unit_column=unit_column)
     except NotComputedError as error:
         return error.reason
     except Exception:  # a library failure on this data is a program that cannot be computed

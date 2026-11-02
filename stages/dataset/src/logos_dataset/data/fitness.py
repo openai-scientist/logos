@@ -9,9 +9,15 @@ from logos_contract.handoff import Fitness
 
 from logos_dataset.data.split import SplitDecision
 
+_CLUSTERED = (
+    "the linear and logistic regressions cluster their standard errors by the unit, so those "
+    "intervals allow for the repeat; the other families treat rows as independent, so their "
+    "intervals may be too narrow, and a column that varies within a unit is not modelled as a "
+    "change over time; keep one row per unit or read those results with care"
+)
 _DECLARED_REPEATS = (
-    "the source is {}: rows of one unit are treated as independent, so intervals may be too "
-    "narrow; keep one row per unit or read the intervals with care"
+    "the source is {}: rows of one unit are not independent; when the table has an id column "
+    "that repeats, " + _CLUSTERED
 )
 _ATTRIBUTE_LIMITS = (
     ("measurement", "self_report", "self_report", "self-reported answers"),
@@ -36,10 +42,7 @@ def _repeat_reason(repeated: Mapping[str, Any]) -> str:
         if repeated.get("time_columns")
         else "so the table is in long or panel format"
     )
-    return (
-        f"rows repeat one unit: {named}, {shape}; every analysis treats rows as independent, "
-        "so intervals may be too narrow; keep one row per unit or read the intervals with care"
-    )
+    return f"rows repeat one unit: {named}, {shape}; {_CLUSTERED}"
 
 
 _SHOWN = 4  # pairs or columns named in one reason

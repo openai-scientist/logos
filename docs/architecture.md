@@ -564,6 +564,11 @@ validation not computed, with the reason recorded.
    confirmation part, with a permutation p-value, and posts each result to the Platform
    (`CALLBACK_ENVELOPE`, `EnvelopeEntry`). The workspace keeps only the receipt and the result's
    sha256. Nothing is posted when the lock check or the rehearsal fails.
+   When the table repeats a unit (an id column with several rows), the linear and logistic
+   regression families cluster their standard errors by that unit (CR1, and for the linear model a
+   t reference on the units less one). A result with fewer than 30 units carries a bad
+   `few_clusters` diagnostic, and `se_method` in the result and `results.md` names the method;
+   the other families keep their own standard error.
    For each main program code also posts a missing-data sensitivity entry (`data/missingness.py`).
    When the share of rows with a missing cell on the program's variables is above
    `missing_data_sensitivity_at`, the table operation `impute_sensitivity` (called in process; the
@@ -642,8 +647,8 @@ a fork is judged at the same Holm factor as its main program, so
 the result moves under another adjustment set, loses no point of the grade, and never changes the
 verdict; `permutation_disagrees` is not raised
 when `1 / (permutation_k + 1)` is not below alpha. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
-the estimate already allows for (unequal variance under HC3 standard errors) is reported and costs
-nothing (`grade/2`: four points, minus one for
+the estimate already allows for (unequal variance under HC3 or clustered standard errors) is
+reported and costs nothing (`grade/2`: four points, minus one for
 observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). A causal claim gets
 a `confounding_evalue` (`report/evalue.py`) for a coefficient, a mean difference or a log odds
 ratio; any other metric gets a gap with the reason. The E-value is stated on a named contrast:

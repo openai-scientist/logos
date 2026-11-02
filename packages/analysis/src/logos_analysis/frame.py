@@ -333,13 +333,16 @@ def build_analysis(
     seed: int,
     steps: list[dict] | None = None,
     prepared: list[pd.DataFrame] | None = None,
+    unit_column: str | None = None,
 ) -> Analysis:
     """The complete-case frame of ``row`` on the rows ``keep`` selects.
 
     A list given as ``steps`` receives the row counts of each stage in order: the part, each
     population filter (cumulative) and the complete cases, with the cells missing per variable.
     A list given as ``prepared`` receives the frame of the row's variables before the incomplete
-    rows are dropped.
+    rows are dropped. ``unit_column`` names the column of the table whose values repeat a unit;
+    the analysis then numbers the unit of each row it keeps (``Analysis.units``) when at least one
+    unit has two rows among them.
 
     Raises ``NotComputedError``: ``missing_variable`` when the card or the file lacks a variable
     the row names, ``unsupported`` for a date variable."""
@@ -401,13 +404,28 @@ def build_analysis(
         if not pd.api.types.is_numeric_dtype(frame[name]):
             frame[name] = frame[name].astype(str).astype(object)
     levels = {n: columns.levels_of(n) for n in names if not _is_numeric(frame[n])}
+    units = None
+    if unit_column is not None and unit_column in table.columns:
+        units = repeated_unit_codes(table[unit_column].loc[frame.index])
     return Analysis(
         row=_with_binary_defaults(row, binarized),
         frame=frame,
         levels=levels,
         seed=seed,
         design=design,
+        units=units,
+        unit_column=None if units is None else unit_column,
     )
+
+
+def repeated_unit_codes(values: pd.Series) -> np.ndarray | None:
+    """The number of the unit of each row (0 up to the units - 1; a row without a unit is a unit
+    of its own), or None when no unit has two rows."""
+    codes, _ = pd.factorize(values)
+    missing = codes < 0
+    top = int(codes.max()) + 1 if len(codes) else 0
+    codes = np.where(missing, top + np.cumsum(missing) - 1, codes)
+    return None if len(np.unique(codes)) == len(codes) else codes
 
 
 def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variable]) -> pd.Series:

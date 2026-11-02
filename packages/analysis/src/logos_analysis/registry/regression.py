@@ -33,6 +33,13 @@ _SEPARATION_SE = 100.0
 _SEPARATION_COEF = 20.0
 _MAX_ITER = 200
 _EXPOSURE = "exposure"
+_CR1 = {"use_correction": True, "df_correction": True}
+#: Fewer units than this make a cluster-robust interval unreliable (Cameron and Miller 2015).
+FEW_CLUSTERS = 30
+#: The families that cluster their standard errors by a repeated unit.
+CLUSTER_FAMILIES = frozenset({AnalysisFamily.linear_regression, AnalysisFamily.logistic_regression})
+#: The name of the clustered method: the CR1 factor G / (G - 1) * (n - 1) / (n - k).
+CLUSTER_METHOD = "cluster_cr1"
 
 
 class ConstantCovariateError(NotComputedError):
@@ -231,6 +238,48 @@ def _convergence(fit_result_or_error: NotComputedError | None) -> DiagnosticResu
     return DiagnosticResult(check="not_converged", bad=bad)
 
 
+# cluster-robust standard errors by a repeated unit
+
+
+def cluster_groups(analysis: Analysis) -> np.ndarray | None:
+    """The number of the unit of each row when the standard errors are clustered by unit: the
+    analysis names a unit and at least one unit has two rows among the rows used (no survey
+    design applies). None for independent rows. ``too_few_rows`` when all rows are one unit."""
+    units = analysis.units
+    if units is None or analysis.design is not None or len(units) != len(analysis.frame):
+        return None
+    if len(np.unique(units)) < 2:
+        raise NotComputedError("too_few_rows")
+    return units
+
+
+def se_method(analysis: Analysis, name: AnalysisFamily | None = None) -> str:
+    """How the family's standard errors are computed on this analysis: ``cluster_cr1`` for a
+    regression family on rows of a repeated unit, ``hc3`` for a linear regression on independent
+    rows, ``design`` under a survey design, ``model`` for the other families (their own standard
+    error or test)."""
+    chosen = name or analysis.row.family
+    if analysis.design is not None:
+        return "design"
+    if chosen not in CLUSTER_FAMILIES:
+        return "model"
+    try:
+        clustered = cluster_groups(analysis) is not None
+    except NotComputedError:
+        clustered = True
+    if clustered:
+        return CLUSTER_METHOD
+    return "hc3" if chosen == AnalysisFamily.linear_regression else "model"
+
+
+def _few_clusters(groups: np.ndarray | None) -> list[DiagnosticResult]:
+    """The count of units when the interval is clustered; bad when it is below ``FEW_CLUSTERS``."""
+    if groups is None:
+        return []
+    count = len(np.unique(groups))
+    return [DiagnosticResult(check="few_clusters", value=float(count), bad=count < FEW_CLUSTERS)]
+
+
 # linear_regression
 
 
@@ -242,9 +291,18 @@ def _ols(analysis: Analysis):
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
     if len(outcome) - np.linalg.matrix_rank(exog) < 1:
         raise NotComputedError("too_few_rows")
-    result = _fit_quietly(
-        lambda: OLS(outcome.astype(float).to_numpy(), exog).fit(cov_type="HC3", use_t=True)
-    )
+    groups = cluster_groups(analysis)
+    model = OLS(outcome.astype(float).to_numpy(), exog)
+    if groups is None:
+        result = _fit_quietly(lambda: model.fit(cov_type="HC3", use_t=True))
+    else:
+        result = _fit_quietly(
+            lambda: model.fit(
+                cov_type="cluster",
+                cov_kwds={"groups": groups, **_CR1},
+                use_t=True,
+            )
+        )
     return design, exog, result
 
 
@@ -259,13 +317,17 @@ def _diagnose_linear(analysis: Analysis) -> list[DiagnosticResult]:
             check="heteroscedasticity", value=p_value, bad=p_value < _HETEROSCEDASTICITY_P
         )
     ]
-    return checks + _vif(design)
+    return checks + _vif(design) + _few_clusters(cluster_groups(analysis))
 
 
 @family(AnalysisFamily.linear_regression, p_kind="symmetric", diagnose=_diagnose_linear)
 def linear_regression(analysis: Analysis) -> Estimate:
-    """The OLS coefficient of the exposure with HC3 standard errors and a t reference."""
+    """The OLS coefficient of the exposure with HC3 standard errors and a t reference. Rows of a
+    repeated unit use standard errors clustered by unit (CR1) and a t reference on the units - 1
+    degrees of freedom (Cameron and Miller 2015)."""
     _, _, result = _ols(analysis)
+    groups = cluster_groups(analysis)
+    df = float(result.df_resid) if groups is None else float(len(np.unique(groups)) - 1)
     return _wald_estimate(
         "linear_coefficient",
         float(result.params[1]),
@@ -273,7 +335,7 @@ def linear_regression(analysis: Analysis) -> Estimate:
         float(result.pvalues[1]),
         analysis,
         int(result.nobs),
-        df=float(result.df_resid),
+        df=df,
         min_cell=_smallest_cell(analysis, by_outcome=False),
     )
 
@@ -285,8 +347,10 @@ def _logit(analysis: Analysis):
     design = _design(analysis)
     event = _event(analysis, _outcome(analysis))
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
+    groups = cluster_groups(analysis)
+    cov = {} if groups is None else {"cov_type": "cluster", "cov_kwds": {"groups": groups, **_CR1}}
     result = _fit_quietly(
-        lambda: Logit(event.to_numpy(), exog).fit(method="newton", maxiter=_MAX_ITER, disp=0)
+        lambda: Logit(event.to_numpy(), exog).fit(method="newton", maxiter=_MAX_ITER, disp=0, **cov)
     )
     largest_coefficient = float(np.max(np.abs(result.params)))
     if float(np.max(result.bse)) > _SEPARATION_SE or largest_coefficient > _SEPARATION_COEF:
@@ -311,12 +375,14 @@ def _diagnose_logistic(analysis: Analysis) -> list[DiagnosticResult]:
         DiagnosticResult(check="separation", value=float(np.max(result.bse)), bad=False),
         _convergence(None),
         *_vif(design),
+        *_few_clusters(cluster_groups(analysis)),
     ]
 
 
 @family(AnalysisFamily.logistic_regression, p_kind="symmetric", diagnose=_diagnose_logistic)
 def logistic_regression(analysis: Analysis) -> Estimate:
-    """The log odds ratio of the event level per exposure step, with Wald interval and test."""
+    """The log odds ratio of the event level per exposure step, with Wald interval and test. Rows
+    of a repeated unit use standard errors clustered by unit (CR1)."""
     _, result = _logit(analysis)
     return _wald_estimate(
         "log_odds_ratio",

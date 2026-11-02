@@ -12,11 +12,12 @@ import numpy as np
 import pandas as pd
 from logos_analysis.program import estimate_program, prepare, significant
 from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
+from logos_analysis.registry.regression import se_method
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.envelope import result_sha256
 from logos_contract.jobs import Estimate
 
-from logos_execution.data.subgroups import unit_codes
+from logos_execution.data.subgroups import unit_codes, unit_column
 
 
 def rounded(value: Any) -> Any:
@@ -131,7 +132,9 @@ def program_result(
     reason when there is no estimate; the permutation p-value is then None too.
     ``permutation_floor`` is the smallest p that ``permutation_k`` draws can give. When the table
     repeats a unit, the permutation moves the exposure between whole units and
-    ``permutation_units`` names the unit column and the units."""
+    ``permutation_units`` names the unit column and the units. The regression families then
+    cluster their standard errors by that unit; ``se_method`` names how the standard errors of the
+    estimate were computed."""
     started = time.monotonic()
     result: dict[str, Any] = {
         "experiment_id": program.experiment_id,
@@ -141,13 +144,14 @@ def program_result(
         "not_computed": None,
         "fallback": None,
         "diagnostics": [],
+        "se_method": None,
         "permutation_p": None,
         "permutation_floor": None,
         "outcome_sd": None,
         "n_used": 0,
         "seconds": 0.0,
     }
-    analysis = prepare(program, card, frame, seed, keep)
+    analysis = prepare(program, card, frame, seed, keep, unit_column=unit_column(frame))
     if isinstance(analysis, str):
         result["not_computed"] = analysis
     else:
@@ -158,6 +162,9 @@ def program_result(
         else:
             result["estimate"] = rounded(found.model_dump(mode="json"))
             result["fallback"] = fallback_used(analysis)
+            result["se_method"] = se_method(
+                analysis, AnalysisFamily(result["fallback"]) if result["fallback"] else None
+            )
             repeated = unit_codes(frame, analysis.frame.index)
             if repeated is not None:
                 result["permutation_units"] = {

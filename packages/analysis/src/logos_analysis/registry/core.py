@@ -42,13 +42,17 @@ class Analysis:
     ``frame`` holds the row's variables only: numeric columns as float, categorical columns as
     str, no missing cell. ``levels`` gives the data card's level order of each categorical
     column. ``seed`` drives any resampling. ``design`` is the survey design of the card, or None
-    for a simple random sample."""
+    for a simple random sample. ``units`` numbers the repeated unit of each row of ``frame`` (0 up
+    to the units - 1) and ``unit_column`` names its column; both are None when the analysis names
+    no unit or no unit has two rows among the rows used."""
 
     row: IndexedExperiment
     frame: pd.DataFrame
     levels: dict[str, list[str]]
     seed: int
     design: Design | None = None
+    units: np.ndarray | None = None
+    unit_column: str | None = None
 
 
 Estimator = Callable[[Analysis], Estimate]

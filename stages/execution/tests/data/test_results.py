@@ -166,3 +166,46 @@ def test_an_exposure_that_changes_inside_a_unit_moves_between_rows_of_the_unit()
     )
     assert result["permutation_units"]["n_units"] == 20
     assert result["permutation_p"] <= 0.05
+
+
+def _width(result):
+    return result["estimate"]["ci_high"] - result["estimate"]["ci_low"]
+
+
+def test_rows_of_a_repeated_unit_get_standard_errors_clustered_by_the_unit():
+    frame = clustered(4, clusters=40, icc=0.5)
+    keep = np.ones(len(frame), dtype=bool)
+    named = program_result(program(), survey_card(), frame, keep, seed=4, permutation_k=5)
+    alone = program_result(
+        program(), survey_card(), frame.drop(columns="school_id"), keep, seed=4, permutation_k=5
+    )
+    assert named["se_method"] == "cluster_cr1" and alone["se_method"] == "hc3"
+    assert named["estimate"]["value"] == pytest.approx(alone["estimate"]["value"])
+    assert named["estimate"]["residual_df"] == 39
+    assert _width(named) > 1.3 * _width(alone)
+    (count,) = [d for d in named["diagnostics"] if d["check"] == "few_clusters"]
+    assert count["value"] == 40 and not count["bad"]
+    assert all(d["check"] != "few_clusters" for d in alone["diagnostics"])
+
+
+def test_few_units_still_compute_and_the_result_says_the_interval_is_unreliable():
+    frame = clustered(5, clusters=12, icc=0.5)
+    result = program_result(
+        program(), survey_card(), frame, np.ones(len(frame), dtype=bool), seed=5, permutation_k=5
+    )
+    assert result["se_method"] == "cluster_cr1" and result["estimate"] is not None
+    (count,) = [d for d in result["diagnostics"] if d["check"] == "few_clusters"]
+    assert count["value"] == 12 and count["bad"]
+
+
+def test_a_family_without_clustering_states_its_own_method():
+    frame = clustered(6, clusters=30)
+    result = program_result(
+        program(family="mean_difference"),
+        survey_card(),
+        frame,
+        np.ones(len(frame), dtype=bool),
+        seed=6,
+        permutation_k=5,
+    )
+    assert result["se_method"] == "model" and result["permutation_units"]["n_units"] == 30
