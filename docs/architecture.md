@@ -57,7 +57,7 @@ One uv workspace, one lockfile. Python 3.12 or newer.
 | `stages/dataset` | `logos-dataset` | `logos_dataset` | `DATASET_` | `dataset-api` |
 | `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` | `python -m logos_hypothesis.main` |
 | `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` | `experiment-design-api` |
-| `stages/execution` | `logos-execution` | `logos_execution` | `EXECUTION_` | `python -m logos_execution.main` |
+| `stages/execution` | `logos-execution` | `logos_execution` | `EXECUTION_` | `execution-api` |
 | `stages/paper` | `logos-paper` | `logos_paper` | `PAPER_` | `paper-api` |
 | `services/runner` | `logos-runner` | `logos_runner` | `RUNNER_` | `runner` |
 | `services/oversight` | `logos-oversight` | `logos_oversight` | `OVERSIGHT_` | `oversight-api` |
@@ -104,12 +104,13 @@ Share code only when two live copies exist: align their behaviour first, then mo
    PI's charter. Each stage reads it from `inputs.params.case`; nothing else carries the aim. A
    settled case changes only through a researcher amendment (its `version` rises); engines and
    the PI never change it.
-2. **The pipeline.** A case with a dataset runs `dataset_first`: `dataset` → `hypothesis` →
-   `experiment_design` (the plan is a statistical analysis plan). A case without one runs
-   `default`: `hypothesis` → `experiment_design`. Pipelines are routing, not different inputs;
-   they are the `PIPELINES` setting (`management.core.config`). In `dataset_first`,
-   `experiment_design` may loop back to `hypothesis`, and `execution` to `hypothesis` or
-   `experiment_design`. A run may also name a second dataset version of the project
+2. **The pipeline.** A run that names none starts the pipeline of the `dataset_pipeline` setting
+   when it has a dataset and of the `default_pipeline` setting when it has none; both default to
+   `dataset_first`: `dataset` → `hypothesis` → `experiment_design` → `execution` (the plan is a
+   statistical analysis plan). The deployed `default` pipeline is `hypothesis` →
+   `experiment_design`. Pipelines are routing, not different inputs; they are the `PIPELINES`
+   setting (`management.core.config`). In `dataset_first`, `experiment_design` may loop back to
+   `hypothesis`, and `execution` to `hypothesis` or `experiment_design`. A run may also name a second dataset version of the project
    (`validation_dataset_version_id`, with a dataset version): the dataset stage gets it as a
    validation source (`ExtraSource`, role `validation`), and the run's engines may download that
    file, so a candidate can be replicated on it.
@@ -133,6 +134,8 @@ decides. These are the only two modes. Without a `permission_policy` in the requ
 the `milestones` preset with the researcher present: content and drafting actions run and join a
 review item (`<engine_key>.inbox_item` event and `inbox.json`), while pinned actions, spending and
 every action that records a statement as the researcher's own (a floor of `must_ask`) ask first.
+Such a question (a `Checkpoint`) says what is decided, why, what approval does and the risk, and,
+when an established method stands behind the decision, that idea with its source.
 In a stage that sets `stage_review` (dataset and hypothesis, where a note can revise the output),
 near its end (in the review step, after the independent review) a present researcher
 at `milestones` gets one question that lists, in plain words, what the agent did for them and the
@@ -376,8 +379,8 @@ event `dataset.imported` (dataset id, version id, source, record id, filename, s
 is the run's dataset input, as the stage would have received it.
 
 **In the pipeline.** A run without a dataset starts its dataset stage (`dataset_first` is the
-default pipeline). The stage's own flow (discover, the `dataset_choice` gate, fetch) is described
-in `stages/dataset/src/logos_dataset/engine.py`.
+default pipeline). The stage's own flow is described in
+`stages/dataset/src/logos_dataset/engine.py`.
 
 ## The stages
 
@@ -426,7 +429,7 @@ copied into a published artifact.
 - **Tools** (`tools/`): `describe_columns`, `set_dictionary_row`, `confirm_key_meaning`,
   `propose_check`, `record_no_rule`, `write_recipe_step`, `map_question`, `define_outcome`,
   `propose_questions` (explore runs), `propose_join`, `harmonise_pair`, `set_source_attributes`,
-  `accept_fitness`, `search_public_data` and `import_public_dataset`. Guards (`guards.py`) refuse
+  `confirm_source_attributes`, `set_survey_design`, `accept_fitness`, `search_public_data` and `import_public_dataset`. Guards (`guards.py`) refuse
   what code can decide before anyone is asked. `set_dictionary_row` (`rows`), `propose_check`
   (`checks`) and `record_no_rule` (`entries`) take a list. Each entry is checked on its own, the
   good ones are stored, and the answer lists `accepted` and `refused` with the reason of each
@@ -467,7 +470,7 @@ contract, the tools and the system prompt).
 | `screening` | `evidence/screening.py` | a first screener per record, a second one near the threshold and on a sample, Cohen's kappa from code, a fixed set of exclusion reasons |
 | `cards`, `appraisal` | `evidence/cards.py`, `evidence/appraisal.py` | abstract-level evidence cards (quotes and effect numbers checked against the abstract) and an appraisal of each card |
 | `evidence_map` | `evidence/evidence_map.py` | exposure by outcome cells with study counts, gaps and testability, built by code |
-| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column the dictionary places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the pool and the selection each hold at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the dictionary offers fewer testable pairs; an unmet floor is a gap); `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
+| `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range, and the hand-off keeps the id (`HypothesisEntry.id`) so a later stage names the hypothesis the same way; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column the dictionary places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the pool and the selection each hold at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the dictionary offers fewer testable pairs; an unmet floor is a gap); `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
 
 A dataset snapshot (`dataset.snapshot/v1`, optional) lets the protocol and the hypotheses name
 columns of its dictionary. A snapshot that is `not_fit` with an empty split (the dataset stage ended
@@ -679,7 +682,9 @@ replication package, the replicator report, the envelope log and the next step),
 (`evidence.records/v1`, rule `verdict/3` and `grade/2`, one record per main program, fork,
 replication and candidate; the bundle verdict maps onto the record verdict: `contradicted` and
 `equivalent` are `not_supported`, `inconclusive` is `insufficient`, `not_computed` is
-`not_tested`) and `results.md`. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
+`not_tested`) and `results.md` (besides the results, it teaches the researcher from fixed words
+and the facts of the run: "How this study was done", "How to read these results" and "What you
+can do next"). Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
 `drift_tolerance`, `differential_missing_flag`, the missing-data sensitivity knobs
 (`missing_data_sensitivity_at`, `sensitivity_imputations`, `sensitivity_deltas`) and the
 `explore_*` limits (`explore_max_failed_share` among them).
@@ -768,16 +773,15 @@ the job fails technically.
 
 **Survey design.** The data card may record a survey design (`SurveyDesign`: a weight column, a
 cluster column, strata columns). The profiler only flags possible weight, cluster and strata
-variables (`possible_weight`, `possible_cluster`, `possible_strata`); only a researcher edit at the
-card gate (the `design` field) sets the design. The card Markdown states the design, or the simple
+variables (`possible_weight`, `possible_cluster`, `possible_strata`); only the researcher's reply
+to the `set_survey_design` question sets the design. The card Markdown states the design, or the simple
 random sample it assumes. With a design, four families (`SURVEY_FAMILIES` in
 `logos_contract.artifacts`: mean difference, two proportions, linear and logistic regression) are
 estimated by `registry/survey.py`: a weighted model with linearization variance over strata and
 clusters, matched to R `survey` (`svyglm`). Any other family under a design is `not_computed` with
 reason `design_unsupported` (`design_invalid` when the design columns do not fit the data).
 Experiment design keeps a design run on those families: a validator and one prompt sentence are
-both built from `SURVEY_FAMILIES`. The execution run records `sampling` (`survey` or
-`simple_random`) and `results.md` opens with a line that says which one was assumed.
+both built from `SURVEY_FAMILIES`.
 
 **Dry run.** A `JobRequest` of kind `dry_run` tries the analysis spec before the seal. The Platform
 needs no seal for it, takes the card and snapshot of the case, and never serves the dataset file
@@ -865,7 +869,7 @@ plan, the experiment index, the case and the case's dataset block. The seal reco
 spec hashes, the case version, the dataset snapshot and card hashes and the split mask digest.
 
 The case's `dataset` block (`CaseDataset`) binds a case to one dataset version: version id,
-snapshot hash, data card hash, `storage: platform`. A run without it gets no seal.
+snapshot hash, data card hash, `storage` (`platform` or `local`). A run without it gets no seal.
 
 A seal is `confirmatory` until a confirmatory seal on the same logical dataset has a finished
 `execute` job that is `done`: the confirmation rows are used up by the first analysis that was
@@ -878,7 +882,7 @@ through Resend. Swagger UI at `/docs` is the reference for every public route.
 
 **Features.** Passwordless sign-in (emailed code or link; optional Google), cookie sessions with
 CSRF tokens; projects with fixed roles (Project Manager, Researcher, Reviewer; Platform Admin
-above), invitations, archive and restore; versioned datasets (CSV or XLSX upload, or import from
+above), invitations, archive and restore; versioned datasets (upload of csv, tsv, xlsx, sav, zsav, dta or zip, or import from
 a data connection: PostgreSQL, MySQL, BigQuery, Google Sheets and Drive, Prometheus, InfluxDB);
 project files; runs with gates, results and comments; notifications and run events over SSE; an
 audit log of every change; admin pages for usage, settings, models and log monitoring.
@@ -901,7 +905,7 @@ Each feature is a package `src/management/<feature>/` with `router`, `schemas`, 
 
 ```text
 research | monitoring
-datasets
+datasets | runners
 connections
 projects
 integrations
