@@ -340,8 +340,8 @@ def test_a_record_rejects_an_unknown_grade():
         EvidenceRecord(**_record(grade="E"))
 
 
-def test_the_contract_version_is_6_16_0():
-    assert CONTRACT_VERSION == "6.24.0"
+def test_the_contract_version_is_1_0_0():
+    assert CONTRACT_VERSION == "1.0.0"
 
 
 def test_a_record_defaults_to_round_one():
