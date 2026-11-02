@@ -428,7 +428,9 @@ def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> s
                 f"on {exposure['variable']}"
             )
         else:
-            change = f"a change of {sesoi} in {outcome} for each one more {exposure['variable']}"
+            change = (
+                f"a change of {sesoi} in {outcome} for each extra unit of {exposure['variable']}"
+            )
         lines = [f"For {hid}: {change}. Is this the smallest change worth acting on?"]
         lines += _scale_lines(ctx, ws, hid, sesoi)
         small, _ = convention_value(ws, hid)

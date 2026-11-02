@@ -407,6 +407,11 @@ def _set_problems(ws: Workspace, ids: list[str], primary: str) -> list[str]:
     return problems
 
 
+def describe_selection(args: SelectArgs) -> str:
+    """The selection in plain words for the researcher who approves it."""
+    return f"Hypotheses {', '.join(args.ids)}, with {args.primary} as the primary one."
+
+
 def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws = current_workspace()
     if problems := _set_problems(ws, args.ids, args.primary):
@@ -482,5 +487,5 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         HarnessTool(columns, DICTIONARY_COLUMNS.name),
         HarnessTool(propose, PROPOSE.name),
         HarnessTool(prior_art, CHECK_PRIOR_ART.name),
-        HarnessTool(select, SELECT_SET),
+        HarnessTool(select, SELECT_SET, describe=describe_selection),
     ]

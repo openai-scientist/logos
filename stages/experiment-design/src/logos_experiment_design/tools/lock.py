@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -39,24 +40,33 @@ def lock_refusal(ws: Workspace) -> str | None:
     return prior_pending(ws)
 
 
+def claim_words(key: str) -> str:
+    """The exposure and the outcome of a claim key in plain words, without its direction."""
+    parts = [p for p in re.split(r"\||->", key) if any(c.isalpha() for c in p)]
+    return " and ".join(p.replace("+", " and ").replace("_", " ") for p in parts[:2])
+
+
+def _runs(count: int) -> str:
+    return f"{count} earlier run" + ("" if count == 1 else "s")
+
+
 def not_fresh_note(ws: Workspace) -> str:
-    """The claims of the plan that earlier runs on this dataset file already unsealed, and the
-    runs that did, in words for the lock question. Empty on a first run. It labels the plan and
-    refuses nothing."""
+    """Which planned claims earlier runs on this dataset file already unsealed, with the number of
+    runs and not their ids, in words for the lock question. Empty on a first run. It labels the
+    plan and refuses nothing."""
     prior = Inputs(prior_unseals=ws.get("prior_unseals") or [])
     lines = []
     for h in hypotheses_of(ws):
         if earlier := prior.earlier_runs(h["claim_key"]):
-            lines.append(
-                f"Not fresh: {h['id']} ({h['claim_key']}) was already unsealed by "
-                f"{earlier.count} earlier run(s) on this dataset file: "
-                f"{', '.join(earlier.run_ids)}."
-            )
+            lines.append(f"{h['id']} ({claim_words(h['claim_key'])}): {_runs(earlier.count)}.")
+    if lines:
+        lines.insert(
+            0, "Not fresh: earlier runs already saw this result on this file. Hypotheses affected:"
+        )
     if unreadable := prior.earlier_runs(""):
         lines.append(
-            f"{unreadable.count} earlier run(s) on this dataset file unsealed results whose claims "
-            f"could not be read ({', '.join(unreadable.run_ids)}), so any claim here may not be "
-            "fresh."
+            f"{_runs(unreadable.count)} on this dataset file unsealed results whose claims could "
+            "not be read, so any claim here may not be fresh."
         )
     return "\n".join(lines)
 
