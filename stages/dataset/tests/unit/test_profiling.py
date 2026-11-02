@@ -122,7 +122,8 @@ def test_repeating_id_column_adds_a_gap(settings):
     variables = profile(frame, Loaded(frame=frame, source=source_frame()), settings)
     assert repeat_gaps(variables) == [
         "user_id repeats: rows may not be independent (long or panel format); "
-        "this version treats rows as independent"
+        "the linear and logistic regressions cluster their standard errors by it; the other "
+        "families treat rows as independent"
     ]
 
 

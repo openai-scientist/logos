@@ -433,7 +433,8 @@ def repeat_gaps(variables: list[Variable]) -> list[str]:
     """A column named like an id whose values repeat means rows may not be independent."""
     return [
         f"{v.name} repeats: rows may not be independent (long or panel format); "
-        "this version treats rows as independent"
+        "the linear and logistic regressions cluster their standard errors by it; the other "
+        "families treat rows as independent"
         for v in _repeating_ids(variables)
     ]
 
