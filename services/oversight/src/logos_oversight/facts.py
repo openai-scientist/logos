@@ -141,7 +141,7 @@ async def hypothesis_set_line(ws: Workspace) -> str | None:
     if found is None:
         return None
     items = [
-        f"H{i} {h.claim_key}" + (" (primary)" if h.primary else "")
+        f"{h.id or f'H{i}'} {h.claim_key}" + (" (primary)" if h.primary else "")
         for i, h in enumerate(found.hypotheses, start=1)
     ]
     return (

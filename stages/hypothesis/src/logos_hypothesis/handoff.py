@@ -252,6 +252,7 @@ def _entry(h: dict[str, Any], primary: str) -> HypothesisEntry:
     variables = h["variables"]
     columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
     return HypothesisEntry(
+        id=h["id"],
         statement=h["statement"],
         claim_key=h["claim_key"],
         claim_type=h["claim_type"],

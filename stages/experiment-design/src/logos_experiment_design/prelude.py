@@ -53,7 +53,7 @@ def _read[M: (DatasetSnapshot, HypothesisSet)](
 
 
 def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
-    hid = f"H{position}"
+    hid = entry.get("id") or f"H{position}"
     if entry["claim_type"] not in CLAIM_TYPES:
         raise StepError(
             INVALID_PARAMS,

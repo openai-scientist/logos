@@ -55,6 +55,25 @@ def test_hypothesis_set_needs_two_distinct_claims_and_one_primary():
     assert len(HypothesisSet.model_validate(_set(claim_keys=["a", "b"])).hypotheses) == 2
 
 
+def test_hypothesis_ids_are_all_given_or_none_and_distinct():
+    def with_ids(*ids):
+        body = _set(claim_keys=["a", "b"])
+        for entry, hid in zip(body["hypotheses"], ids, strict=True):
+            if hid:
+                entry["id"] = hid
+        return body
+
+    assert [h.id for h in HypothesisSet.model_validate(with_ids("H1", "H4")).hypotheses] == [
+        "H1",
+        "H4",
+    ]
+    assert HypothesisSet.model_validate(with_ids(None, None)).hypotheses[0].id is None
+    with pytest.raises(ValidationError):
+        HypothesisSet.model_validate(with_ids("H1", "H1"))
+    with pytest.raises(ValidationError):
+        HypothesisSet.model_validate(with_ids("H1", None))
+
+
 def test_content_hash_is_stable_across_key_order():
     assert content_hash(_snapshot(order="ab")) == content_hash(_snapshot(order="ba"))
     assert len(content_hash(_snapshot())) == 64

@@ -107,6 +107,7 @@ class LiteratureBase(HandoffObject):
 
 class HypothesisEntry(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    id: str | None = None
     statement: str
     claim_key: str
     claim_type: str
@@ -138,6 +139,11 @@ class HypothesisSet(HandoffObject):
         keys = [item.claim_key for item in self.hypotheses]
         if len(set(keys)) != len(keys):
             raise ValueError("claim keys must be distinct")
+        ids = [item.id for item in self.hypotheses if item.id is not None]
+        if ids and len(ids) != len(self.hypotheses):
+            raise ValueError("give every hypothesis an id or none")
+        if len(set(ids)) != len(ids):
+            raise ValueError("hypothesis ids must be distinct")
         if sum(item.primary for item in self.hypotheses) != 1:
             raise ValueError("exactly one hypothesis must be primary")
         return self
