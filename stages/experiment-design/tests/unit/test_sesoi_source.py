@@ -503,7 +503,8 @@ def test_without_a_researcher_the_convention_is_kept_and_the_plan_says_nobody_co
     shown = _rule(ws, "H1")
     assert shown["sesoi_unconfirmed"] is True and shown["sesoi"] == result["sesoi"]
     assert any(
-        "Limitation: nobody confirmed" in line for line in _decision_lines({"decision_rule": shown})
+        "Limitation: nobody confirmed" in line and "a generic small effect" in line
+        for line in _decision_lines({"decision_rule": shown})
     )
     # a run never stops here, and the typed kinds stay closed: nobody declined the convention
     assert "kind convention first" in call(ctx, ws, "set_decision_rule", **world.RULES[0])["error"]

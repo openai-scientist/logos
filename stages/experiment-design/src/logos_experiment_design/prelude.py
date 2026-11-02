@@ -43,7 +43,8 @@ def _read[M: (DatasetSnapshot, HypothesisSet)](
     if file is None:
         raise StepError(
             INVALID_PARAMS,
-            f"The run needs {what} as an input ({schema}). Run the {stage} stage first.",
+            f"The run needs {what} as an input ({schema}). Run the {stage} stage first, or "
+            "finish it if it ended without this object.",
         )
     try:
         return model.model_validate(json.loads(file.path.read_bytes()))

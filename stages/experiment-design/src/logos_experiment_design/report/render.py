@@ -221,8 +221,13 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
         f"- Metric: {fmt(rule.get('metric'))}",
         *(
             [
-                f"- Limitation: nobody confirmed the SESOI {fmt(rule.get('sesoi'))}; its source, "
-                "the scale of the outcome, was not checked against a reply of the researcher."
+                f"- Limitation: nobody confirmed the SESOI {fmt(rule.get('sesoi'))}; "
+                + (
+                    "it is a generic small effect, not a value a researcher chose."
+                    if rule.get("sesoi_source_kind") == "convention"
+                    else "its source, the scale of the outcome, was not checked against a reply "
+                    "of the researcher."
+                )
             ]
             if rule.get("sesoi_unconfirmed")
             else []
