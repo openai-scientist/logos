@@ -48,6 +48,11 @@ ENGINE = (
         "items:check_adjustment",
     ),
     Rule(
+        "For a claim that is not causal, the covariates of the program are exactly the covariates "
+        "the hypothesis names",
+        "items:check_adjustment",
+    ),
+    Rule(
         "The diagram draws every confounder the hypothesis names",
         "science.dag:confounder_problems",
     ),

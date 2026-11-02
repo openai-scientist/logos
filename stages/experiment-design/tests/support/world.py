@@ -189,7 +189,13 @@ def snapshot_dict(
 
 
 def set_dict() -> dict[str, Any]:
-    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+    """The hypothesis set of the Stack Overflow fixture. Its programs are the ones in ``PROGRAMS``,
+    which adjust only the causal claim, so the claims that are not causal name no covariate."""
+    body = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    for h in body["hypotheses"]:
+        if h["claim_type"] != "causal":
+            h["covariates"] = []
+    return body
 
 
 def host(frame: pd.DataFrame) -> Callable[[JobRequest], JobResult]:
