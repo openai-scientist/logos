@@ -18,7 +18,9 @@ DUTY = (
     "(a codebook, a file attribute or the researcher), not guessed; that the split is free of "
     "leakage (a column that stands for the outcome, a duplicate across parts); and that the "
     "fitness verdict states its limits (fitness_reasons) so that a later stage does not read "
-    "'fit' as 'fit for any question'. Read the anomalies that code found (a code many rows share, "
+    "'fit' as 'fit for any question'. The field split.inputs.columns lists the columns whose "
+    "completeness decides which rows count in the split, so the outcome named there is not a "
+    "model input and is not leakage. Read the anomalies that code found (a code many rows share, "
     "columns that move almost together, a column in another unit in some rows) and check that "
     "each is answered or stated."
 )

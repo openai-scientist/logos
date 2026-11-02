@@ -56,7 +56,7 @@ def test_the_researcher_sees_the_strategy_when_asked_to_approve():
     from logos_experiment_design.tools.estimands import DefineArgs, describe_estimands
 
     text = describe_estimands(DefineArgs.model_validate(with_strategy("while_on_treatment")))
-    assert "events after the exposure: while on treatment" in text
+    assert "Events after the exposure: while on treatment." in text
 
 
 def _time_axis(ws, column, axis):

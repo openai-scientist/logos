@@ -145,6 +145,13 @@ def test_placeholders_are_filled_with_three_significant_digits():
     assert "{{" not in h1["statement"] and h1["unresolved"] == []
 
 
+def test_a_p_value_below_one_in_a_thousand_reads_as_a_bound_in_the_statement():
+    est = s.estimate(0.81234, 0.61234, 1.01234, 0.0)
+    [h1, *_] = judge(s.plan(), results_with(est))
+    assert "< 0.001" in h1["statement"] and "p value 0 " not in h1["statement"]
+    assert h1["p"] == 0.0
+
+
 def test_an_unknown_placeholder_stays_as_written_and_is_listed():
     raw = s.plan_json()
     raw["hypotheses"][0]["interpretation"][0]["statement"] = "est {{ref:H1.estimate}} {{ref:H9.x}}"

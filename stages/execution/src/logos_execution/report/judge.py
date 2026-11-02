@@ -20,6 +20,15 @@ _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
 # Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 # row of a result without an estimate.
 _UNMATCHED_KEYS = ("never", "otherwise", "estimate_available")
+#: A p value below this reads as "< 0.001" wherever a person reads it; the stored number is kept.
+P_FLOOR = 0.001
+
+
+def p_text(p: float) -> str:
+    """A p value as a person reads it: ``< 0.001`` below the floor, else three digits."""
+    return f"< {P_FLOOR}" if p < P_FLOOR else f"{p:.3g}"
+
+
 HOLM = "Holm across the family of {n} hypotheses adjusts this p value"
 NO_ADJUSTMENT = "judged by its own p value, with no Holm adjustment"
 #: A flag that changes a ``write_paper`` next step, strongest first, with the step and the reason.
@@ -142,7 +151,7 @@ def _fill(
         if field == "interval90":
             return f"[{estimate['ci90_low']:.3g}, {estimate['ci90_high']:.3g}]"
         if field == "p_value":
-            return f"{estimate['p_value']:.3g}"
+            return p_text(estimate["p_value"])
         return None
 
     def replace(match: re.Match[str]) -> str:
@@ -339,7 +348,7 @@ def fork_verdict(
             value=f"{estimate['value']:.3g}",
             low=f"{estimate['ci_low']:.3g}",
             high=f"{estimate['ci_high']:.3g}",
-            p=f"{estimate['p_value']:.3g}",
+            p=p_text(estimate["p_value"]),
         )
     return verdict
 
