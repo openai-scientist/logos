@@ -46,19 +46,3 @@ def structure_problems(structure: dict[str, Any], hypotheses: list[dict[str, Any
     if structure.get("secondary_correction") != SECONDARY_CORRECTION:
         problems.append("the correction across the family must be holm")
     return problems
-
-
-def adjusted_alphas(structure: dict[str, Any]) -> dict[str, str]:
-    """A plain description of the level each hypothesis is tested at."""
-    alpha = structure.get("alpha")
-    primary = structure.get("primary")
-    order = structure.get("order", [])
-    result: dict[str, str] = {}
-    for hid in order:
-        first = "reported first; " if hid == primary else ""
-        result[hid] = (
-            f"{first}tested with the Holm correction at alpha {alpha} across the family of "
-            f"{len(order)} hypotheses; its power is diagnosed at alpha "
-            f"{structure.get('secondary_power_alpha', alpha)}"
-        )
-    return result

@@ -181,40 +181,6 @@ class MultiSourceSearch:
             self._cache.put(name, key, limit, year_min, papers, before)
         return papers
 
-    async def expand(self, seeds: Sequence[Paper], *, per_seed: int) -> SearchReport:
-        """The references and citing works of ``seeds`` (at most ``per_seed`` of each).
-
-        A seed is looked up in OpenAlex by its OpenAlex id or DOI, else in Semantic Scholar by its
-        id or DOI; a seed with neither (an arXiv-only paper) is skipped. A failed request is a
-        gap in ``per_source[...].errors``."""
-        before = self._published_before
-        by_name = {p.name: p for p in self._providers}
-        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
-        collected: list[Paper] = []
-        calls = 0
-        for seed in seeds:
-            target = _seed_target(seed, by_name)
-            if target is None:
-                report.skipped.append(seed.paper_id or seed.title)
-                continue
-            provider, ref = target
-            for edge in ("references", "citations"):
-                if calls > 0 and self._delay > 0:
-                    await self._sleep(self._delay)
-                calls += 1
-                fetch = _edge_call(provider, edge, ref, per_seed, before)
-                key = f"{edge}:{ref}"
-                papers = await self._guarded(provider.name, key, fetch, per_seed, 0, before, report)
-                report.per_query.setdefault(key, {})[provider.name] = len(papers)
-                collected.extend(papers)
-        report.raw_count = len(collected)
-        titled = [p for p in collected if p.title.strip()]
-        report.dropped_without_title = len(collected) - len(titled)
-        unique = deduplicate(titled)
-        unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
-        report.papers = unique
-        return report
-
     async def lookup(self, dois: Sequence[str]) -> SearchReport:
         """The papers with these DOIs. Each DOI is asked of the providers in order until one has
         a record. A DOI no provider could give is in ``skipped``; why is in ``per_source`` errors
@@ -264,8 +230,9 @@ class MultiSourceSearch:
         self, seed: Paper, edge: Literal["references", "citations"], *, limit: int
     ) -> SearchReport:
         """One link direction of ``seed`` (at most ``limit`` works): what it cites, or what cites
-        it. Resolves the seed like :meth:`expand`; a seed no provider can look up is in
-        ``skipped``."""
+        it. The seed is looked up in OpenAlex by its OpenAlex id or DOI, else in Semantic Scholar
+        by its id or DOI; a seed no provider can look up (an arXiv-only paper) is in ``skipped``.
+        A failed request is a gap in ``per_source[...].errors``."""
         before = self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
         target = _seed_target(seed, {p.name: p for p in self._providers})

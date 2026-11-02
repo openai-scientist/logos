@@ -15,12 +15,6 @@ def normalise_text(value: str) -> str:
     return re.sub(r"\s+", " ", value.translate(_QUOTES)).strip()
 
 
-def same_name_pairs(primary: pd.DataFrame, validation: pd.DataFrame) -> list[str]:
-    """Column names that both tables carry, in the order of the primary."""
-    other = set(validation.columns)
-    return [str(c) for c in primary.columns if c in other]
-
-
 def level_set(series: pd.Series, value_map: Mapping[str, str] | None = None) -> set[str]:
     """The normalised levels of a column, each part of a ``;``-separated cell counted as a level,
     mapped through ``value_map`` (keys and values normalised first)."""
