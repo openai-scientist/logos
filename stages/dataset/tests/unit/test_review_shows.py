@@ -31,6 +31,12 @@ def test_the_anomalies_come_before_the_dictionary_so_a_wide_table_does_not_cut_t
     assert "part-anomalies" in shown and "col-4999" not in shown
 
 
+def test_the_duty_says_what_the_split_inputs_are_so_the_outcome_there_is_not_leakage():
+    duty = " ".join(review.DUTY.split())
+    assert "split.inputs.columns lists the columns whose completeness decides which rows" in duty
+    assert "not a model input and is not leakage" in duty
+
+
 def test_the_auditor_can_read_the_profile_the_output_cuts(monkeypatch):
     class Built:
         def model_dump(self, mode):
