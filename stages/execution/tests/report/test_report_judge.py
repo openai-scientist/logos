@@ -608,3 +608,16 @@ def test_a_sensitivity_limitation_costs_the_main_grade_one_point(monkeypatch):
     assert [v["verdict"] for v in verdicts] == [v["verdict"] for v in verdicts_after]
     assert after["H1-main"]["points"] == before["H1-main"]["points"] - 1
     assert after["H2-main"] == before["H2-main"]
+
+
+def test_an_equivalent_verdict_that_a_closed_gate_gives_a_low_p_says_the_p_is_low():
+    low = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, s.estimate(0.01, 0.002, 0.018, 1e-9))))
+    assert low["H2"]["verdict"] == "equivalent" and low["H2"]["gate"] == "closed"
+    assert low["H2"]["next_step"] == "replicate"
+    assert "is below alpha" in low["H2"]["statement"] and "not below" not in low["H2"]["statement"]
+    assert "1e-09" in low["H2"]["statement"]
+    high = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, s.estimate(0.01, -0.01, 0.03, 0.4))))
+    assert high["H2"]["verdict"] == "equivalent"
+    assert high["H2"]["next_step"] == "write_paper"
+    assert "is below alpha" not in high["H2"]["statement"]
+    assert high["H2"]["statement"].endswith("its p value was not judged.")

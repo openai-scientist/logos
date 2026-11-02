@@ -36,6 +36,12 @@ OUTSIDE_FAMILY = (
     "not change it and Holm does not adjust it: it stands outside the family of adjusted tests. "
     "The primary hypothesis was not supported, so it is not confirmed within that family."
 )
+EQUIVALENT_WITH_A_LOW_P = (
+    "The equivalence interval [{low}, {high}] lies inside the margin of {sesoi} around zero "
+    "(estimate {value}), so the data show no effect that matters. Its own p value {p} is below "
+    "alpha, so an effect smaller than the margin may exist; the primary hypothesis was not "
+    "supported, so the gate of this hypothesis stayed closed and that p value was not judged."
+)
 OUTSIDE_FAMILY_REASON = (
     "gate closed, but the verdict rests on the interval and the margin: outside the family, "
     "with no adjusted p value"
@@ -213,14 +219,27 @@ def _verdict(
     }
 
 
-def _behind_gate(verdict: dict[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
+def _behind_gate(
+    verdict: dict[str, Any], row: Mapping[str, Any], estimate: Mapping[str, Any] | None, sesoi: Any
+) -> dict[str, Any]:
     """A verdict behind a closed gate says so. When its own p is below alpha, the question is
     open because of the gate and not for lack of data, so the next step is a new test of it.
     A verdict from a row that reads no p value (an equivalence test) is not held by the gate: it
     keeps its word, says that it is outside the family and has no adjusted p, and its next step is
-    a new test, as the primary hypothesis that opens the gate was not supported."""
+    a new test, as the primary hypothesis that opens the gate was not supported. An equivalent
+    verdict reached only because the gate hides a low p keeps its word, but the plan's sentence
+    says the p is not below the level, so code writes the sentence."""
     if verdict["p"] is None:
         return verdict
+    if verdict["verdict"] == "equivalent" and verdict["p"] < verdict["alpha"] and estimate:
+        statement = EQUIVALENT_WITH_A_LOW_P.format(
+            low=f"{estimate['ci90_low']:.3g}",
+            high=f"{estimate['ci90_high']:.3g}",
+            sesoi=f"{sesoi:.3g}",
+            value=f"{estimate['value']:.3g}",
+            p=f"{estimate['p_value']:.3g}",
+        )
+        return {**verdict, "next_step": "replicate", "statement": statement}
     if verdict["verdict"] in _FROM_THE_INTERVAL and "p_below_adjusted_alpha" not in (
         row.get("condition") or {}
     ):
@@ -286,7 +305,16 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
         )
         table = hypotheses[hid].get("interpretation") or []
         row = table[verdict["row"]] if verdict["row"] is not None else {}
-        verdicts[hid] = verdict if gate_open else _behind_gate(verdict, row)
+        verdicts[hid] = (
+            verdict
+            if gate_open
+            else _behind_gate(
+                verdict,
+                row,
+                (result_of(hid) or {}).get("estimate"),
+                hypotheses[hid]["decision_rule"].get("sesoi"),
+            )
+        )
     return [verdicts[hid] for hid in order]
 
 
