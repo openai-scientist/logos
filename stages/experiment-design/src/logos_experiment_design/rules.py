@@ -666,8 +666,8 @@ METHOD_CARDS = (
             ),
             Requirement(
                 "Describe the adjustment for multiplicity and how the type 1 error is "
-                "controlled (item 17): one primary hypothesis, fixed-sequence gatekeeping, the "
-                "Holm correction for the secondaries.",
+                "controlled (item 17): one primary hypothesis, reported first, and the Holm "
+                "correction (Holm 1979) across all hypotheses of the family, whatever their order.",
                 "should",
                 "check",
                 "report.structure:structure_problems",
@@ -676,8 +676,8 @@ METHOD_CARDS = (
                 "Give the rationale for the adjustment for multiplicity (item 17).",
                 "should",
                 "missing",
-                "the plan prints the rule and the conservative power level of the secondaries "
-                "but not why a fixed sequence with the Holm correction was chosen",
+                "the plan prints the rule and the power level of every hypothesis (alpha divided "
+                "by the family size) but not why the Holm correction was chosen",
             ),
         ),
     ),

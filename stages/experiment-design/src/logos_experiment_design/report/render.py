@@ -380,12 +380,12 @@ def _family_lines(plan: AnalysisPlan) -> list[str]:
         return ["No family structure."]
     return [
         f"- Alpha: {fmt(structure.get('alpha'))}",
-        f"- Alpha of the power diagnosis of a secondary hypothesis: "
+        f"- Alpha of the power diagnosis of every hypothesis: "
         f"{fmt(structure.get('secondary_power_alpha'))}",
         f"- Primary hypothesis: {fmt(structure.get('primary'))}",
         f"- Order: {fmt(structure.get('order'))}",
         f"- Gatekeeping: {fmt(structure.get('gatekeeping'))}",
-        f"- Secondary correction: {fmt(structure.get('secondary_correction'))}",
+        f"- Correction across the family: {fmt(structure.get('secondary_correction'))}",
         f"- Rule: {fmt(structure.get('rule'))}",
     ]
 

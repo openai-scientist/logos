@@ -15,7 +15,7 @@ def test_primary_comes_first_and_secondaries_keep_set_order() -> None:
     structure = family_structure(HYPOTHESES, 0.05)
     assert structure["primary"] == "H2"
     assert structure["order"] == ["H2", "H1", "H3"]
-    assert structure["gatekeeping"] == "fixed_sequence"
+    assert structure["gatekeeping"] == "none"
     assert structure["secondary_correction"] == "holm"
     assert structure["alpha"] == 0.05
     assert structure["rule"].endswith(".")
@@ -43,15 +43,21 @@ def test_primary_not_first_is_a_problem() -> None:
 def test_adjusted_alphas_describe_each_hypothesis() -> None:
     levels = adjusted_alphas(family_structure(HYPOTHESES, 0.05))
     assert set(levels) == {"H1", "H2", "H3"}
-    assert "Holm" not in levels["H2"]
-    assert "Holm" in levels["H1"]
-    assert "after the primary hypothesis is supported" in levels["H3"]
+    assert all("Holm correction" in level and "family of 3" in level for level in levels.values())
+    assert "reported first" in levels["H2"] and "reported first" not in levels["H1"]
+    assert not any("only after" in level for level in levels.values())
 
 
-def test_the_power_level_of_a_secondary_is_alpha_divided_by_the_secondaries() -> None:
-    secondaries = [item for item in HYPOTHESES if item.get("role") != "primary"]
+def test_the_power_level_of_every_hypothesis_is_alpha_divided_by_the_family_size() -> None:
     structure = family_structure(HYPOTHESES, 0.05)
-    assert structure["secondary_power_alpha"] == 0.05 / len(secondaries)
-    assert "divided by the number of secondary" in structure["rule"]
+    assert structure["secondary_power_alpha"] == 0.05 / len(HYPOTHESES)
+    assert "divided by the number of hypotheses" in structure["rule"]
+    assert "Holm" in structure["rule"] and "only when" not in structure["rule"]
     levels = adjusted_alphas(structure)
-    assert all(str(0.05 / len(secondaries)) in levels[item["id"]] for item in secondaries)
+    assert all(str(0.05 / len(HYPOTHESES)) in level for level in levels.values())
+    assert family_structure(HYPOTHESES[:1], 0.05)["secondary_power_alpha"] == 0.05
+
+
+def test_a_structure_that_gates_the_family_is_a_problem() -> None:
+    structure = {**family_structure(HYPOTHESES, 0.05), "gatekeeping": "fixed_sequence"}
+    assert any("no gatekeeping" in problem for problem in structure_problems(structure, HYPOTHESES))

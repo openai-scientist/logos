@@ -30,7 +30,7 @@ DUTY = (
     "outcome is counted, given the time order of the exposure the dictionary records (see "
     "time_zero); that the decision rule matches the SESOI (its metric, its direction, its "
     "source); that the family structure "
-    "handles multiplicity for the primary and the secondary hypotheses; and that the power "
+    "handles multiplicity across the whole family of hypotheses; and that the power "
     "assumptions behind each label (exploratory or confirmatory) are stated."
 )
 _ORDER = (

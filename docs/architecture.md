@@ -492,15 +492,15 @@ the tier is `unsealed_untouched` or `unsealed_touched` by whether a release of t
 related the modifier to the exposure or the outcome. `post_hoc` computes a labelled variant of a
 main program that is never judged; `deviate` (pinned) records a deviation.
 
-**Judging (code, `report/`).** The plan's family structure decides the gate: the primary
-hypothesis is tested at alpha; the secondaries are Holm-adjusted only when the primary is
-`supported`, and judged as not significant ("gate closed") otherwise. The verdict, its wording and
+**Judging (code, `report/`).** Holm adjusts the p values of every hypothesis of the
+family, the primary included, so no verdict depends on the order of the family; the primary is
+the one reported first (gate `primary`, the others `open`). The verdict, its wording and
 its next step are the first row of the hypothesis's locked interpretation table whose conditions
 all hold (`p_below_adjusted_alpha`, `sign`, `interval_within_sesoi`,
 `equivalence_interval_within_sesoi`, `interval_outside_sesoi`), else its `otherwise` row; a
 program with no estimate takes its `not_computed` row. Flags (`not_robust`, `bad_diagnostic`,
 `negative_control_associated`, `permutation_disagrees`, `fallback_used`) never change a verdict;
-a fork is judged behind the same gate and at the same Holm factor as its main program, so
+a fork is judged at the same Holm factor as its main program, so
 `not_robust` sees only the analysis choice the fork varies; `permutation_disagrees` is not raised
 when `1 / (permutation_k + 1)` is not below alpha. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
 the estimate already allows for (unequal variance under HC3 standard errors) is reported and costs
@@ -688,7 +688,7 @@ does not match its digest.
 
 **Recovery bench** (`stages/execution/tests/bench`). A test, not a service: it runs the registry
 and the judge (`report/judge.py`) on simulated analyses of three hypotheses (the target as the
-primary, two true nulls as Holm-adjusted secondaries behind its gate), per family and scenario (`null`, `positive`, `reverse`; `confounded` and `confounded_unadjusted` for
+primary, two true nulls, all three adjusted by Holm), per family and scenario (`null`, `positive`, `reverse`; `confounded` and `confounded_unadjusted` for
 linear regression; `equivalence` and `survey` for mean difference), and gates the error rates with
 one-sided binomial tests. Seeds are `zlib.crc32("<family>:<scenario>:<i>")`. It is marked `bench`,
 left out of every test tier, and run with `task bench:recovery` (see `docs/testing.md`).

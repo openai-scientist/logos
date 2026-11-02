@@ -216,16 +216,16 @@ def _shifted(family, scenario, slope):
     return replace(case, analyses=(replace(target, frame=frame), *case.analyses[1:]))
 
 
-def test_a_strong_effect_is_supported_and_opens_the_gate_of_the_nulls():
+def test_a_strong_effect_is_supported_and_holm_adjusts_the_nulls_with_it():
     verdicts, _ = run_case(_shifted(AnalysisFamily.pearson, "positive", 3))
     assert [v["gate"] for v in verdicts] == ["primary", "open", "open"]
     assert verdicts[0]["verdict"] == "supported"
 
 
-def test_a_reversed_effect_is_contradicted_and_closes_the_gate_of_the_nulls():
+def test_a_reversed_effect_is_contradicted_and_the_nulls_stay_in_the_holm_family():
     verdicts, _ = run_case(_shifted(AnalysisFamily.pearson, "reverse", -3))
     assert verdicts[0]["verdict"] == "contradicted"
-    assert {v["gate"] for v in verdicts[1:]} == {"closed"}
+    assert {v["gate"] for v in verdicts[1:]} == {"open"}
     assert not any(v["verdict"] == "supported" for v in verdicts)
 
 
