@@ -149,11 +149,15 @@ def test_the_report_says_plainly_that_an_unsealed_tier_is_weaker():
     assert "weaker" not in reserve and "weaker than a reserve or replicated" in touched
 
 
-def test_every_number_in_the_report_is_a_number_of_the_bundle():
+def test_every_number_in_the_report_is_a_number_of_the_bundle_or_the_plan():
     bundle, _ = scenario.bundle()
-    text = results_md(bundle, s.plan())
-    # the confidence level of the registry, printed in the interval headers
-    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}"}
+    plan = s.plan()
+    text = results_md(bundle, plan)
+    # the confidence level of the registry, printed in the interval headers; the margins and the
+    # size of the family, which the plan fixed before any result
+    margins = {fmt(h["decision_rule"].get("sesoi")) for h in plan.hypotheses}
+    family = {fmt(len(plan.family_structure.get("order") or []))}
+    allowed = bundle_numbers(bundle) | {f"{CI_LEVEL * 100:.0f}"} | margins | family
     stray = [n for n in NUMBER.findall(text) if n not in allowed]
     assert stray == []
     assert NUMBER.findall(text)  # the check saw numbers

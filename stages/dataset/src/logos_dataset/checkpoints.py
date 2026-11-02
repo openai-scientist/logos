@@ -30,6 +30,11 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "warning.",
     ),
     "dataset.set_source_attributes": Checkpoint(
+        idea=(
+            "External validity is how far a result reaches beyond the people measured. It "
+            "depends on how the data was collected and who the sample stands for (Shadish, "
+            "Cook and Campbell, 2002)."
+        ),
         decides="State how your data was collected and what larger group it comes from.",
         why="Whether the data comes from self-report, an instrument or records changes how far "
         "its results can be trusted, and the larger group says who the results can speak for.",
@@ -38,6 +43,11 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A statement that is too favourable makes the data look fitter than it is.",
     ),
     "dataset.confirm_source_attributes": Checkpoint(
+        idea=(
+            "External validity is how far a result reaches beyond the people measured. It "
+            "depends on how the data was collected and who the sample stands for (Shadish, "
+            "Cook and Campbell, 2002)."
+        ),
         decides="Confirm how your data was collected: how it was measured, its design, how the "
         "sample was drawn, which larger group it comes from and whether it represents that group.",
         why="An assistant read these from the data and cannot know them. The sample decides how "
@@ -97,6 +107,11 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A stand-in column that measures something else can change what the question means.",
     ),
     "dataset.define_outcome": Checkpoint(
+        idea=(
+            "A study answers one question about one outcome, so you name it before you see "
+            "results. If you pick the outcome after looking, a chance pattern can pass for a "
+            "finding (Gelman and Loken, 2013)."
+        ),
         decides="Choose the outcome column of your study.",
         why="The outcome is the result you want to explain. Every later stage builds on it.",
         if_approved=(

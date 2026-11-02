@@ -292,3 +292,15 @@ def test_reviewed_actions_need_reviewers_and_a_declared_action():
     with pytest.raises(SpecError, match="not declared"):
         to_engine_spec(replace(TOY_WITH_REVIEW, reviewed_actions={"toy.nothing": "greeting"}))
     assert "hypothesis.select_set" in CATALOGUE
+
+
+async def test_findings_are_followed_by_the_sentence_that_asks_the_researcher_to_check_them(
+    ctx, ws
+):
+    from logos_engine.harness.review import CHECK_THE_FINDINGS
+
+    ws.put("plan", {"steps": [1]}, Actor.agent)
+    words = await review_before(ctx, "plan", ws, [_reviewer([], _finding())], 2)
+    assert words.splitlines()[-1] == CHECK_THE_FINDINGS
+    ws.put("clean", {"steps": [1]}, Actor.agent)
+    assert CHECK_THE_FINDINGS not in await review_before(ctx, "clean", ws, [_reviewer([])], 2)

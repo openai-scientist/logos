@@ -244,6 +244,13 @@ def _changed_fields(old: Any, new: Any) -> set[str] | None:
     return {k for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
 
 
+#: What the researcher is asked to do with a list of findings: a reviewer can be wrong.
+CHECK_THE_FINDINGS = (
+    "A reviewer can be wrong, so check each point against your data and sources, then decide "
+    "whether it changes your answer, and say why if you send it back."
+)
+
+
 def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
     """What the researcher reads before the decision: the confirmed findings of this version, or
     why the version was not reviewed. Plain sentences, no code names."""
@@ -260,6 +267,7 @@ def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
             for f in record["found"]
         ]
         lines.append("They stay known risks unless your answer addresses them.")
+        lines.append(CHECK_THE_FINDINGS)
     elif not record.get("stopped") and not failed:
         lines.append("An independent review found no confirmed problem.")
     if record.get("stopped") and not record.get("skipped"):

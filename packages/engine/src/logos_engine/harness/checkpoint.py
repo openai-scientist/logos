@@ -10,12 +10,14 @@ _QUIET = frozenset({"id", "object_ref"})
 
 @dataclass(frozen=True)
 class Checkpoint:
-    """The four parts of a question put to the researcher. Each part is plain sentences."""
+    """The four parts of a question put to the researcher, and optionally the idea behind the
+    decision. Each part is plain sentences."""
 
     decides: str  # what is being decided
     why: str  # why it matters
     if_approved: str  # what approving does
     risk: str  # what can go wrong
+    idea: str = ""  # the established idea behind the decision, with its source; optional
 
 
 def _value(value: Any) -> str:
@@ -49,12 +51,15 @@ def words(args: dict[str, Any], limit: int = 300) -> str:
 
 
 def render(checkpoint: Checkpoint, content: str, reviewing: bool = False) -> str:
-    """The question: the decision first, the content in words, then why, what approving does and
-    the risk. ``reviewing`` is for an action that already ran."""
+    """The question: the decision first, the content in words, then why, the idea behind it when
+    the checkpoint has one, what approving does and the risk. ``reviewing`` is for an action that
+    already ran."""
     lead = f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides
     lines = [lead, content] if content else [lead]
+    lines.append(f"Why: {checkpoint.why}")
+    if checkpoint.idea:
+        lines.append(f"The idea: {checkpoint.idea}")
     lines += [
-        f"Why: {checkpoint.why}",
         f"If you approve: {checkpoint.if_approved}",
         f"Risk: {checkpoint.risk}",
     ]

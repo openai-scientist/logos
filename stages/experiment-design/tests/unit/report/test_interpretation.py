@@ -88,3 +88,14 @@ def test_a_no_effect_prediction_is_supported_by_an_interval_inside_the_margin() 
     assert interpretation_problems(list(rows.values()), "H1") == []
     for row in rows.values():
         assert no_unreferenced_digits(row["statement"], allowed=lambda _: False).ok
+
+
+def test_a_p_value_reads_as_a_value_whether_it_is_a_number_or_a_bound() -> None:
+    by = _by_verdict(interpretation("H1", RULE, "confirmatory"))
+    for word in ("supported", "contradicted"):
+        assert (
+            "the p value is {{ref:H1.p_value}}, below the adjusted level" in by[word]["statement"]
+        )
+    assert "the p value is {{ref:H1.p_value}}, not below" in by["equivalent"]["statement"]
+    for row in by.values():
+        assert "p value {{ref:H1.p_value}} is" not in row["statement"]
