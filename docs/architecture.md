@@ -478,7 +478,7 @@ at a time; each item is a check on the workspace (`items.py`):
 | `decision_rules` | SESOI with source, direction, and a label that agrees with the diagnosed power (see the margin order below) |
 | `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note |
 | `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
-| `external_validation` | each hypothesis maps its variables to the validation columns |
+| `external_validation` | each hypothesis maps its variables to the validation columns; a harmonisation with no pair and no recorded absence leaves the item open |
 | `lock` | the researcher locked the plan (pinned `lock_plan`) after the renders and the paper rehearsal passed |
 
 The twin is built only from aggregates the data host releases through one table call
