@@ -28,6 +28,8 @@ def test_a_missing_checkpoint_is_found():
 def test_each_checkpoint_has_four_plain_parts():
     for name, checkpoint in CHECKPOINTS.items():
         for part in fields(checkpoint):
+            if part.name == "idea":
+                continue  # checked in its own test: it names a source with a year
             text = getattr(checkpoint, part.name)
             assert text.strip(), f"{name}: {part.name} is empty"
             assert not any(c.isdigit() for c in text), f"{name}: {part.name} states a number"
@@ -36,3 +38,34 @@ def test_each_checkpoint_has_four_plain_parts():
 
 def test_every_checkpoint_names_an_action_of_the_stage():
     assert set(CHECKPOINTS) <= _asked()
+
+
+def test_each_named_question_holds_its_idea_with_a_source():
+    for name in [
+        "experiment_design.define_estimand",
+        "experiment_design.set_decision_rule",
+        "experiment_design.record_prior_knowledge",
+        "experiment_design.lock_plan",
+    ]:
+        idea = CHECKPOINTS[name].idea
+        assert idea.strip(), f"{name} has no idea"
+        assert len(idea.split(". ")) <= 3, f"{name}: more than three sentences"
+        assert any(
+            source in idea
+            for source in [
+                "Lundberg, Johnson and Stewart, 2021",
+                "Lakens, 2017",
+                "Kerr, 1998",
+                "Nosek et al., 2018",
+            ]
+        ), f"{name}: no source"
+        assert "—" not in idea
+
+
+def test_a_question_without_an_idea_renders_without_the_line():
+    from logos_engine.harness.checkpoint import render
+
+    plain = [c for c in CHECKPOINTS.values() if not c.idea][0]
+    assert "The idea:" not in render(plain, "content")
+    named = CHECKPOINTS["experiment_design.define_estimand"]
+    assert f"The idea: {named.idea}" in render(named, "content").splitlines()

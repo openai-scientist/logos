@@ -4,6 +4,11 @@ from logos_engine.harness import Checkpoint
 
 CHECKPOINTS: dict[str, Checkpoint] = {
     "experiment_design.define_estimand": Checkpoint(
+        idea=(
+            "An estimand is the exact quantity the study wants to know. It links the "
+            "statistical result to your theory, so say it before you choose a method "
+            "(Lundberg, Johnson and Stewart, 2021)."
+        ),
         decides="Say exactly what effect each hypothesis will measure.",
         why="The estimand is the precise question the analysis answers: who, what is compared, "
         "what outcome, and on which scale the effect is reported.",
@@ -52,6 +57,11 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A method that does not fit the data gives a number that looks sound but is not.",
     ),
     "experiment_design.set_decision_rule": Checkpoint(
+        idea=(
+            "A study can ask whether an effect is large enough to matter, not only whether it "
+            "is not zero. A result that is too small to matter can be called equivalent to no "
+            "effect (Lakens, 2017)."
+        ),
         decides="Set the rule that turns a result into a verdict for one hypothesis.",
         why="The rule rests on the smallest effect that would matter. Fixing it now, before any "
         "result, stops the verdict from being bent to fit the data.",
@@ -83,6 +93,11 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "guarantee a good result.",
     ),
     "experiment_design.record_prior_knowledge": Checkpoint(
+        idea=(
+            "Making up or tuning a hypothesis after seeing the results is called HARKing. It "
+            "makes a chance result look planned (Kerr, 1998). Saying what you have seen lets "
+            "a reader judge this."
+        ),
         decides="Say what you have already seen of this data.",
         why="What you saw before the plan can bear on the analysis. Reviewers of the study need to "
         "know it, and only you can say it.",
@@ -92,6 +107,10 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "cannot rule out that the analysis followed what you had seen.",
     ),
     "experiment_design.lock_plan": Checkpoint(
+        idea=(
+            "Preregistration means fixing the plan and the analysis before the results are "
+            "known. It separates what you planned from what you found (Nosek et al., 2018)."
+        ),
         decides="Lock the whole analysis plan.",
         why="Once locked, the plan is fixed before any result is seen. This is what makes the "
         "later verdicts honest.",

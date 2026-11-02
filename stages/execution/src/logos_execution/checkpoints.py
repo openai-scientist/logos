@@ -4,6 +4,10 @@ from logos_engine.harness import Checkpoint
 
 CHECKPOINTS: dict[str, Checkpoint] = {
     "execution.unseal": Checkpoint(
+        idea=(
+            "Analysis comes before seeing the results, so the choices cannot bend toward a "
+            "wanted answer. This is called blind analysis (MacCoun and Perlmutter, 2015)."
+        ),
         decides="Open the results of the locked analysis.",
         why="Code has already computed every result from the locked plan and kept them sealed, so "
         "no one chose the analysis after seeing a number.",
