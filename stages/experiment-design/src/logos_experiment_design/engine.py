@@ -208,7 +208,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   harmonisation does not pair (or a column only a covariate's transform reads) is left out of the
   validation (code records it). When the exposure, the outcome or a filter variable of a
   hypothesis has no counterpart in the source, the hypothesis needs no external validation, and an
-  entry for it is ignored and left out of the plan.
+  entry for it is ignored and left out of the plan. A harmonisation with no pair and no recorded
+  absence is not an answer: the item stays open, no tool of this stage can pair the columns, and you
+  say cannot_repair.
 - Lock: call record_prior_knowledge once before lock_plan: code asks the researcher what they have
   already seen of this data, you pass no text, and lock_plan is refused until it has run. The plan
   states the reply, or that none was recorded. lock_plan is the researcher's action. Code builds the

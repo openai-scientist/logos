@@ -326,8 +326,23 @@ def check_design_diagnosis(ws: Workspace) -> CheckResult:
 
 
 def check_external_validation(ws: Workspace) -> CheckResult:
-    if not validation_sources_of(ws):
+    sources = validation_sources_of(ws)
+    if not sources:
         return CheckResult(True, "no validation source", not_applicable=True)
+    # A harmonisation with no pair and no recorded absence is no answer: every column would read
+    # as having no counterpart and the plan would name no validation without saying why.
+    unanswered = [
+        s["id"]
+        for s in sources
+        if (h := s.get("harmonisation")) and not h.get("pairs") and not h.get("absent")
+    ]
+    if unanswered:
+        return CheckResult(
+            False,
+            f"the snapshot pairs no column of {', '.join(unanswered)} with the primary table and "
+            "records no absence, so no hypothesis can be validated there; the dataset stage must "
+            "harmonise it first (a tool of this stage cannot)",
+        )
     return _red(_each(ws, "external_validation", lambda hid, e: validation_problems(ws, hid, e)))
 
 
