@@ -129,7 +129,7 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
             },
             "statement": (
                 f"{lead}The data support the hypothesis: the estimate is {estimate} with interval "
-                f"{interval}, the p value {p_value} is below the adjusted level, {sign_clause}, "
+                f"{interval}, the p value is {p_value}, below the adjusted level, {sign_clause}, "
                 f"and the interval is not inside the margin of {sesoi} around zero."
             ),
             "next_step": supported_step.value,
@@ -160,7 +160,7 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
             "condition": {"p_below_adjusted_alpha": True, "sign": "opposite"},
             "statement": (
                 f"{lead}The data contradict the hypothesis: the estimate is {estimate} with "
-                f"interval {interval}, the p value {p_value} is below the adjusted level, and the "
+                f"interval {interval}, the p value is {p_value}, below the adjusted level, and the "
                 f"sign is {opposite} while the hypothesis predicted a {predicted} sign."
             ),
         }
@@ -174,8 +174,8 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
                 "equivalence_interval_within_sesoi": True,
             },
             "statement": (
-                f"{lead}The data show no effect that matters: the p value {p_value} is not below "
-                f"the adjusted level, and the equivalence interval lies inside the margin of "
+                f"{lead}The data show no effect that matters: the p value is {p_value}, not "
+                f"below the adjusted level, and the equivalence interval lies inside the margin of "
                 f"{sesoi} around zero (estimate {estimate}, equivalence interval {interval90})."
             ),
             "next_step": _NEXT_STEP["equivalent"].value,
