@@ -27,7 +27,8 @@ class Choice(BaseModel):
     family: AnalysisFamily = Field(description="A registry family that fits the variables.")
     covariates: list[str] = Field(
         default_factory=list,
-        description="Adjustment variables. For a causal claim they equal the adjustment set.",
+        description="Adjustment variables. For a causal claim they equal the adjustment set; for "
+        "any other claim they equal the covariates the hypothesis names.",
     )
     reference_level: str | None = Field(
         None, description="The exposure level the effect is measured against."

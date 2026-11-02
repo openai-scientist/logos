@@ -73,10 +73,29 @@ def _causal(ws: Workspace) -> list[dict[str, Any]]:
     return [h for h in hypotheses_of(ws) if h["claim_type"] == "causal"]
 
 
+def _adjusting_problem(
+    hid: str, program: dict[str, Any], chosen: set[str], not_empty: str, source: str, fix: str = ""
+) -> str | None:
+    """The problem when the program's covariates differ from what the claim adjusts for."""
+    if chosen and program["family"] not in {f.value for f in ADJUSTING}:
+        return (
+            f"{hid}: {not_empty} but family {program['family']} "
+            "ignores covariates; use a family that adjusts "
+            f"({', '.join(sorted(f.value for f in ADJUSTING))})"
+        )
+    if set(program["covariates"]) != chosen:
+        return (
+            f"{hid}: the program's covariates ({', '.join(program['covariates'])}) "
+            f"must equal {source} ({', '.join(sorted(chosen))}){fix}"
+        )
+    return None
+
+
 def check_adjustment(ws: Workspace) -> CheckResult:
     causal = _causal(ws)
-    if not causal:
-        return CheckResult(True, "no causal claim", not_applicable=True)
+    others = [h for h in hypotheses_of(ws) if h["claim_type"] != "causal"]
+    if not causal and not any(h.get("covariates") for h in others):
+        return CheckResult(True, "no causal claim and no covariate", not_applicable=True)
     found: list[str] = []
     for h in causal:
         dag = mapping(ws, "dags").get(h["id"])
@@ -86,18 +105,27 @@ def check_adjustment(ws: Workspace) -> CheckResult:
             # a variable the population filter holds at one value is conditioned on by the
             # restriction, so it is not a covariate of the program
             chosen = set(dag["adjustment_set"]) - fixed_variables(program)
-            if chosen and program["family"] not in {f.value for f in ADJUSTING}:
-                problems.append(
-                    f"{h['id']}: the adjustment set is not empty but family {program['family']} "
-                    "ignores covariates; use a family that adjusts "
-                    f"({', '.join(sorted(f.value for f in ADJUSTING))})"
-                )
-            elif set(program["covariates"]) != chosen:
-                problems.append(
-                    f"{h['id']}: the program's covariates ({', '.join(program['covariates'])}) "
-                    f"must equal the adjustment set ({', '.join(sorted(chosen))})"
-                )
+            problem = _adjusting_problem(
+                h["id"], program, chosen, "the adjustment set is not empty", "the adjustment set"
+            )
+            if problem:
+                problems.append(problem)
         found += problems
+    for h in others:
+        program = mapping(ws, "programs").get(h["id"])
+        if program is None:
+            continue
+        chosen = set(h.get("covariates") or []) - fixed_variables(program)
+        problem = _adjusting_problem(
+            h["id"],
+            program,
+            chosen,
+            "the hypothesis names covariates",
+            "the covariates the hypothesis names, less any a population filter holds fixed",
+            "; call set_program with those covariates",
+        )
+        if problem:
+            found.append(problem)
     return _red(found)
 
 

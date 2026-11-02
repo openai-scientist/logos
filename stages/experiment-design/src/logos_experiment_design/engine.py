@@ -101,7 +101,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   plan that the target trial emulation does not hold and that the estimate is an adjusted
   association. A
   variable that a population filter holds at one value is not a covariate: the adjustment set
-  keeps it and the program leaves it out.
+  keeps it and the program leaves it out. For a claim that is not causal, the covariates of the
+  program are exactly the covariates the hypothesis names (less a variable a population filter
+  holds at one value), and a family that adjusts is chosen when it names any; never call
+  set_program with fewer.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a
