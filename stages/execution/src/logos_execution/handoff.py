@@ -19,8 +19,9 @@ from logos_contract.handoff import (
 )
 from logos_engine.harness import Workspace
 
-from logos_execution import names, programs
+from logos_execution import names, programs, screening
 from logos_execution.data import tables
+from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.report.bundle import build_bundle as assemble_bundle
 from logos_execution.report.figures import figure_data
 from logos_execution.report.grade import grade
@@ -89,7 +90,11 @@ def candidate_result(card: dict[str, Any]) -> dict[str, Any]:
     estimate = None
     if test.get("computed"):
         estimate = {
-            "metric": "interaction_coefficient",
+            "metric": (
+                "association_coefficient"
+                if card.get("kind") == SCREEN_KIND
+                else "interaction_coefficient"
+            ),
             "value": test["estimate"],
             "ci_low": None,
             "ci_high": None,
@@ -116,9 +121,12 @@ def _lane(ws: Workspace, card: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     hypothesis = next(h for h in plan.hypotheses if h["id"] == card["hypothesis_id"])
     program = hypothesis["program"]
     direction = ">0" if card["direction"] == "positive" else "<0"
-    key = claim_key(
-        [f"{e}*{card['modifier']}" for e in program["exposure"]], program["outcome"], direction
-    )
+    if card.get("kind") == SCREEN_KIND:
+        key = claim_key([card["exposure"]], [card["outcome"]], direction)
+    else:
+        key = claim_key(
+            [f"{e}*{card['modifier']}" for e in program["exposure"]], program["outcome"], direction
+        )
     details = {
         "experiment_id": card["id"],
         "hypothesis_id": card["hypothesis_id"],
@@ -198,6 +206,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         tried_ledger=listing(ws, "ledger"),
         candidates=found,
         post_hoc=listing(ws, "post_hoc"),
+        screen=screening.summary(ws),
     )
 
 

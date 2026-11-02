@@ -22,8 +22,9 @@ from logos_tables.harmonise import normalise_text
 from logos_tables.split import RESERVE as RESERVE_PART
 from pydantic import BaseModel, Field
 
-from logos_execution import exploration, handoff, names, programs
+from logos_execution import exploration, handoff, names, programs, screening
 from logos_execution.data.candidates import confirm, replicate, untouched
+from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.data.subgroups import (
     PROCEDURE,
     modifier_timing,
@@ -350,9 +351,11 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
     if reason := sealed_refusal(ws):
         return refuse(reason)
     found = mapping(ws, "candidates")
-    waiting = [c for c in found.get("cards", []) if c.get("confirmation") is None]
-    if not waiting:
+    every = [c for c in found.get("cards", []) if c.get("confirmation") is None]
+    if not every:
         return refuse("no candidate waits for a tier; propose one first")
+    screened = [c for c in every if c.get("kind") == SCREEN_KIND]
+    waiting = [c for c in every if c.get("kind") != SCREEN_KIND]
     plan, ledger = plan_of(ws), listing(ws, "ledger")
     alpha = float(plan.family_structure.get("alpha", 0.05))
     try:
@@ -377,6 +380,7 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
     seed = base_seed(lock_of(ws)) + handoff.RESERVE_OFFSET
     has_reserve = bool((data.labels == RESERVE_PART).any())
     part = names.RESERVE if has_reserve else names.CONFIRMATION
+    prior_reserve = prior_tests(load_views(ctx), "reserve", lock_of(ws).split_digest)
     tests = confirm(
         built,
         data.primary,
@@ -384,14 +388,27 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
         alpha,
         seed,
         limits_of(ws).explore_max_candidates,
-        prior_reserve_tests=prior_tests(load_views(ctx), "reserve", lock_of(ws).split_digest),
+        prior_reserve_tests=prior_reserve,
     )
     releases = [
         *plan.design_diagnosis.get("releases", []),
         *[e for e in listing(ws, "envelope_log") if e.get("kind") == "release"],
     ]
-    done: dict[str, Any] = {}
+    done: dict[str, Any] = screening.confirm_cards(
+        ctx,
+        ws,
+        screened,
+        rows=part_rows(data.labels, part),
+        part=part,
+        has_reserve=has_reserve,
+        alpha=alpha,
+        prior_reserve_tests=prior_reserve,
+        releases=releases,
+    )
     gaps = [g] if (g := exploration.crossing_gap(data.primary, data.labels)) else []
+    for result in done.values():
+        if gaps:
+            result["confirmation"]["gaps"] = gaps
     for candidate, test in zip(built, tests, strict=True):
         tier, replication = test.pop("tier"), None
         rated = rate(timing=candidate["timing"], test=test, entry=candidate["entry"])

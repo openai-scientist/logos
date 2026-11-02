@@ -33,6 +33,7 @@ from logos_execution.report.judge import (
     sesoi_sensitivity,
 )
 from logos_execution.report.package import replicator_report
+from logos_execution.screening import screen_exposures
 from logos_execution.validation import prepared, renames, validation_card
 from logos_execution.workspace import (
     DataUnavailable,
@@ -341,3 +342,4 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     judge_results(ws, exposure_contrasts(ctx, ws))
     label_not_fresh(ctx, ws)
     rerun(ctx, ws)
+    screen_exposures(ctx, ws)

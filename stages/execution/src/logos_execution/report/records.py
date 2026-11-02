@@ -185,7 +185,11 @@ def _replication_record(
         confirmatory=False,
         grade=grade["grade"],
         grade_reasons=list(grade["reasons"]),
-        metric="interaction_coefficient",
+        metric=(
+            "association_coefficient"
+            if details["card"].get("kind") == "screen"
+            else "interaction_coefficient"
+        ),
         estimate=test["estimate"],
         n=test["n"],
         p=test["p_one_sided"],

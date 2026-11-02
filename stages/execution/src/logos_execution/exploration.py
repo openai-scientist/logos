@@ -38,9 +38,9 @@ def surprising(ledger: list[dict[str, Any]]) -> list[int]:
 def decided(ws: Workspace) -> set[int]:
     """The ledger entries that have a candidate card or a reason for setting them aside."""
     found = mapping(ws, "candidates")
-    return {c["ledger_index"] for c in found.get("cards", [])} | {
-        a["ledger_index"] for a in found.get("set_aside", [])
-    }
+    return {
+        c["ledger_index"] for c in found.get("cards", []) if c.get("ledger_index") is not None
+    } | {a["ledger_index"] for a in found.get("set_aside", [])}
 
 
 def streak(ledger: list[dict[str, Any]]) -> int:

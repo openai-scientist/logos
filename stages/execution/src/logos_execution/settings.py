@@ -21,3 +21,7 @@ class ExecutionSettings(BaseModel):
     explore_noise_streak: int = Field(3, ge=1)  # procedures in a row under their bar end it
     explore_max_candidates: int = Field(5, ge=0)  # most candidate cards of a run
     explore_max_modifiers: int = Field(8, ge=1)  # most modifiers of one procedure
+    scan_fdr: float = Field(0.05, gt=0, lt=1)  # false discovery rate of the exposure screen
+    # a screened pair is a candidate only above this effect, in standard deviations of the outcome
+    scan_margin: float = Field(0.2, ge=0)
+    scan_min_rows: int = Field(30, ge=5)  # complete rows a screened test needs
