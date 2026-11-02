@@ -402,3 +402,12 @@ def test_a_run_without_a_validation_file_sends_no_validation_field(tmp_path: Pat
     assert e2e.parse_args(["--file", "a.csv", "--out", "o"]).validation_file is None
     parsed = e2e.parse_args(["--file", "a.csv", "--out", "o", "--validation-file", "b.csv"])
     assert parsed.validation_file == Path("b.csv")
+
+
+def test_the_commit_of_the_checkout_is_saved_in_run_json_when_the_run_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(e2e.checks, "git_head", lambda: "a" * 40)
+    record, out = run_flow(FakePlatform(), tmp_path)
+    assert record.commit == "a" * 40
+    assert json.loads((out / e2e.checks.RUN_FILE).read_text(encoding="utf-8"))["commit"] == "a" * 40

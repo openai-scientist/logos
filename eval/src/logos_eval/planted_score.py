@@ -379,6 +379,6 @@ def score(truth: Mapping[str, Any], out: Path, frozen: str | Path | None = None)
         "null": null,
         **sections,
         "verdict": _verdict(sections, null),
-        "provenance": provenance(Path(__file__), frozen),
+        "provenance": provenance(Path(__file__), frozen, saved.run.get("commit")),
         "note": NOTE,
     }

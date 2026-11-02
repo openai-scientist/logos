@@ -568,7 +568,7 @@ def test_the_score_records_the_commit_and_the_scorer_hash_and_checks_the_freeze(
     run = write_run(tmp_path / "run", passing_items(), snapshot_showing(*ALL_ARTEFACTS))
     plain = score(TRUTH, run)
     info = plain["provenance"]
-    assert info["freeze"] == "not_frozen" and info["commit"] == e2e_checks._git_head()
+    assert info["freeze"] == "not_frozen" and info["commit"] == e2e_checks.git_head()
     scorer = Path(planted_score.__file__)
     assert info["scorer_sha256"] == hashlib.sha256(scorer.read_bytes()).hexdigest()
     same = score(TRUTH, run, frozen=info["commit"])
@@ -576,3 +576,23 @@ def test_the_score_records_the_commit_and_the_scorer_hash_and_checks_the_freeze(
     other = score(TRUTH, run, frozen="0" * 40)
     assert other["provenance"]["freeze"] == "fail"
     assert other["verdict"] == plain["verdict"] == same["verdict"]
+
+
+def test_a_failed_freeze_makes_the_score_command_exit_non_zero_and_a_passed_one_does_not(
+    tmp_path, monkeypatch
+) -> None:
+    truth_file = tmp_path / "truth.json"
+    truth_file.write_text(json.dumps(TRUTH), encoding="utf-8")
+    run = write_run(tmp_path / "run", passing_items(), snapshot_showing(*ALL_ARTEFACTS))
+    out = tmp_path / "score.json"
+    args = ["score", "--truth", str(truth_file), "--run", str(run), "--out", str(out)]
+    head = e2e_checks.git_head()
+    frozen_file = tmp_path / "frozen_commit"
+    monkeypatch.setattr(e2e_checks, "FROZEN_FILE", frozen_file)
+    frozen_file.write_text("0" * 40, encoding="utf-8")
+    assert planted.main(args) != 0
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["provenance"]["freeze"] == "fail" and saved["verdict"]["status"] == "pass"
+    frozen_file.write_text(head, encoding="utf-8")
+    assert planted.main(args) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["provenance"]["freeze"] == "pass"

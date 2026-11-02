@@ -968,7 +968,7 @@ def frozen_commit(value: str | Path | None = None) -> str | None:
     return path.read_text(encoding="utf-8").strip() or None if path.is_file() else None
 
 
-def _git_head() -> str | None:
+def git_head() -> str | None:
     try:
         done = subprocess.run(  # noqa: S603
             ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "HEAD"],  # noqa: S607
@@ -982,11 +982,16 @@ def _git_head() -> str | None:
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
-def provenance(scorer_file: Path, frozen: str | Path | None = None) -> dict[str, Any]:
+def provenance(
+    scorer_file: Path, frozen: str | Path | None = None, run_commit: str | None = None
+) -> dict[str, Any]:
     """The git commit, the hash of the scorer file and whether the commit is the frozen one.
 
+    The commit is the one the driver saved when the run started (``run_commit``); a saved run
+    without it falls back to the HEAD of this checkout at the time of the call.
+
     ``freeze`` is ``not_frozen`` when no frozen commit is given, else ``pass`` or ``fail``."""
-    commit = _git_head()
+    commit = run_commit or git_head()
     frozen_sha = frozen_commit(frozen)
     freeze = NOT_FROZEN if frozen_sha is None else PASS if commit == frozen_sha else FAIL
     return {
@@ -1013,7 +1018,7 @@ def build_proof(
     out: Path, csv_path: Path | None, frozen: str | Path | None = None
 ) -> dict[str, Any]:
     saved = load_saved(out)
-    info = provenance(Path(__file__), frozen)
+    info = provenance(Path(__file__), frozen, saved.run.get("commit"))
     facts_check, facts, verdicts = check_facts(saved)
     checks = [
         check_stages(saved.run),
