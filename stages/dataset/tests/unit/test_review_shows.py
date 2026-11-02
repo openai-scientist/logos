@@ -29,3 +29,12 @@ def test_a_survey_of_172_columns_is_shown_whole():
 def test_the_anomalies_come_before_the_dictionary_so_a_wide_table_does_not_cut_them():
     shown = shown_with(5000)
     assert "part-anomalies" in shown and "col-4999" not in shown
+
+
+def test_the_auditor_can_read_the_profile_the_output_cuts(monkeypatch):
+    class Built:
+        def model_dump(self, mode):
+            return {"profile": {"quality": {"rows": 10}, "anomalies": []}}
+
+    monkeypatch.setattr(review, "build_snapshot", lambda ws: Built())
+    assert review.readable(object()) == {"profile": {"quality": {"rows": 10}, "anomalies": []}}

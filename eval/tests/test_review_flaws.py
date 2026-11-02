@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from logos_engine import TokenBudget, UsageMeter
-from logos_engine.agent import Reply
+from logos_engine.agent import Reply, ToolCall
 from logos_engine.harness import flatten
 from logos_engine.host import StandaloneHost
 
@@ -19,14 +19,18 @@ from logos_eval.review_flaws import (
     Flaw,
     FlawError,
     Found,
+    Reviewed,
+    _case_records,
     apply_edits,
     base_object,
+    bench_records,
     classify,
     load_flaws,
     main,
     question_words,
     reached_question,
     render,
+    review_pass,
     reviewed_parts,
     run_bench,
     score,
@@ -569,3 +573,66 @@ async def test_the_report_names_the_flaw_count_and_says_a_small_set_is_small():
     assert "Small flaw set: hypothesis has 2 seeded flaw(s)" in table
     assert "| hypothesis | 2 (2) |" in table
     assert "no gate was run" in table
+
+
+# -- the reads --------------------------------------------------------------------------------
+
+
+class ReadingModel:
+    """Reads one record, then answers by calling finish with one finding on the object."""
+
+    max_tokens = 1
+
+    def __init__(self):
+        self.sent: list[list[dict[str, Any]]] = []
+        self.tools: list[list[str]] = []
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        self.sent.append(messages)
+        self.tools.append([t.get("function", t).get("name", "") for t in tools])
+        if not any(m["role"] == "tool" for m in messages):
+            call = ToolCall("r", "read_record", {"name": "cards", "key": "c9"})
+            return Reply(tool_calls=(call,), usage=None)
+        finding = _finding("candidates.0.statement", OBJECT["candidates"][0]["statement"])
+        return Reply(tool_calls=(ToolCall("f", "finish", {"findings": [finding]}),), usage=None)
+
+
+async def test_the_bench_runs_the_reviewer_with_its_read_tool_and_scores_the_finding():
+    reviewed = Reviewed(
+        "the Skeptic",
+        frozenset({"overclaim"}),
+        "Check.",
+        "hypotheses",
+        10_000,
+        {"cards": {"c9": {"card_id": "c9", "quote": "no difference in pay"}}},
+    )
+    model = ReadingModel()
+    result = await review_pass(_host(model), reviewed, OBJECT, None)
+    assert model.tools[0] == ["read_record", "finish"]
+    assert "no difference in pay" in str(model.sent[-1])  # positive control: the card was read
+    assert result.answered and [f.verification for f in result.findings] == ["confirmed"]
+
+
+def test_a_card_in_the_case_object_replaces_the_stored_card_so_a_seeded_flaw_is_not_undone():
+    reviewed = Reviewed("n", frozenset(), "d", "o", 1, {"cards": {"c1": {"v": "clean"}, "c2": {}}})
+    case = _case_records(reviewed, {"evidence_cards": [{"card_id": "c1", "v": "edited"}]})
+    assert case["cards"]["c1"] == {"card_id": "c1", "v": "edited"} and "c2" in case["cards"]
+    assert reviewed.records["cards"]["c1"] == {"v": "clean"}
+
+
+@pytest.mark.skipif(not PLANTED_OBJECTS.is_dir(), reason="the saved outputs of the planted chain")
+def test_the_bench_lists_the_records_of_each_stage_and_none_of_execution():
+    records = {k: bench_records(STAGES[k], PLANTED_OBJECTS) for k in STAGES}
+    assert set(records["hypothesis"]) == {"cards"} and records["hypothesis"]["cards"]
+    assert set(records["dataset"]) == {"profile"}
+    assert set(records["experiment-design"]) == {"profile", "dictionary"}
+    assert records["execution"] == {}
+    assert reviewed_parts(STAGES["dataset"], PLANTED_OBJECTS).records == records["dataset"]
+    assert reviewed_parts(STAGES["dataset"]).records == {}
+
+
+@pytest.mark.skipif(not PLANTED_OBJECTS.is_dir(), reason="the saved outputs of the planted chain")
+def test_the_plan_the_bench_shows_has_the_time_zero_part_the_duty_names():
+    shown = base_object(STAGES["experiment-design"], PLANTED_OBJECTS)
+    assert list(shown)[:2] == ["hypotheses", "time_zero"]
+    assert "time_zero" in reviewed_parts(STAGES["experiment-design"]).duty

@@ -14,6 +14,7 @@ from logos_hypothesis.handoff import cards_with_support
 OBJECT = "hypotheses"
 #: The most characters of the object the reviewer is shown.
 MAX_CHARS = 60_000
+_PAPER_FIELDS = ("title", "abstract", "year", "doi")
 DUTY = (
     "Check each candidate hypothesis against the evidence cards it cites (abstract-level quotes "
     "and effects): a hypothesis stronger than its cards support; a falsification zone that no "
@@ -36,6 +37,22 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     return {"candidates": candidates, "evidence_cards": cards}
 
 
+def readable(ws: Workspace) -> dict[str, Any]:
+    """The stored records the reviewer may read: every card with its quote support, and the title,
+    abstract, year and DOI of the paper behind each card (the source every quote is checked
+    against), both by card id."""
+    papers = {r["record_id"]: r for r in ws.get("records") or []}
+    cards = cards_with_support(ws)
+    return {
+        "cards": {c["card_id"]: c for c in cards},
+        "papers": {
+            c["card_id"]: {k: papers[c["record_id"]].get(k) for k in _PAPER_FIELDS}
+            for c in cards
+            if c["record_id"] in papers
+        },
+    }
+
+
 SKEPTIC = object_guard(
     "the Skeptic",
     {"overclaim", "testability", "confounding", "evidence_fit"},
@@ -43,4 +60,5 @@ SKEPTIC = object_guard(
     reviewed,
     object_name=OBJECT,
     max_chars=MAX_CHARS,
+    records=readable,
 )

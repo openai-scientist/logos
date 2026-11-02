@@ -80,6 +80,19 @@ def snapshot_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     return None
 
 
+def readable(ws: Workspace) -> dict[str, Any]:
+    """The stored records the reviewer may read to check the plan: the dataset's profile (aggregates
+    only) and dictionary by column, and the decision rules and SESOI statements by hypothesis id.
+    The answers of the data host's releases are hidden from every agent and are not listed."""
+    snapshot = mapping(ws, "snapshot")
+    return {
+        "profile": snapshot.get("profile") or {},
+        "dictionary": {row["column"]: row for row in snapshot.get("dictionary") or []},
+        "decision_rules": mapping(ws, "decision_rules"),
+        "sesoi_statements": mapping(ws, "sesoi_statements"),
+    }
+
+
 METHODOLOGIST = object_guard(
     "the Methodologist",
     {"estimand", "design", "multiplicity", "power", "decision_rule"},
@@ -87,4 +100,5 @@ METHODOLOGIST = object_guard(
     reviewed,
     object_name=OBJECT,
     max_chars=MAX_CHARS,
+    records=readable,
 )
