@@ -48,7 +48,7 @@ def test_each_named_question_holds_its_idea_with_a_source():
         assert any(source in idea for source in ["MacCoun and Perlmutter, 2015"]), (
             f"{name}: no source"
         )
-        assert "—" not in idea
+        assert chr(0x2014) not in idea
 
 
 def test_a_question_without_an_idea_renders_without_the_line():
