@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from logos_contract.handoff import (
     EvidenceBundle,
 )
 
-from logos_eval import planted
+from logos_eval import e2e_checks, planted, planted_score
 from logos_eval.e2e_checks import schema_filename
 from logos_eval.planted_score import SUPPORTED, score
 from logos_eval.planted_table import IMPOSSIBLE_CODE, MIN_RAW_D, generate
@@ -558,3 +559,20 @@ def test_the_score_command_writes_the_file_and_the_exit_code_follows_the_verdict
     ]
     assert planted.main(empty) == 1
     assert json.loads(out.read_text(encoding="utf-8"))["verdict"]["status"] == "unproven"
+
+
+def test_the_score_records_the_commit_and_the_scorer_hash_and_checks_the_freeze(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(e2e_checks, "FROZEN_FILE", tmp_path / "no_such_file")
+    run = write_run(tmp_path / "run", passing_items(), snapshot_showing(*ALL_ARTEFACTS))
+    plain = score(TRUTH, run)
+    info = plain["provenance"]
+    assert info["freeze"] == "not_frozen" and info["commit"] == e2e_checks._git_head()
+    scorer = Path(planted_score.__file__)
+    assert info["scorer_sha256"] == hashlib.sha256(scorer.read_bytes()).hexdigest()
+    same = score(TRUTH, run, frozen=info["commit"])
+    assert same["provenance"]["freeze"] == "pass"
+    other = score(TRUTH, run, frozen="0" * 40)
+    assert other["provenance"]["freeze"] == "fail"
+    assert other["verdict"] == plain["verdict"] == same["verdict"]

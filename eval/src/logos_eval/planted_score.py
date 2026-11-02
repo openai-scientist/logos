@@ -21,7 +21,7 @@ from logos_contract.handoff import (
     EvidenceBundle,
 )
 
-from logos_eval.e2e_checks import FAIL, PASS, UNPROVEN, Saved, load_saved
+from logos_eval.e2e_checks import FAIL, PASS, UNPROVEN, Saved, load_saved, provenance
 
 #: The verdict word the judge writes for a hypothesis the data support.
 SUPPORTED = "supported"
@@ -354,8 +354,9 @@ def _judge_effect(
         open_.append(f"{name} supported but the exposure contrast cannot be compared")
 
 
-def score(truth: Mapping[str, Any], out: Path) -> dict[str, Any]:
-    """The score of the run saved in ``out`` against ``truth``."""
+def score(truth: Mapping[str, Any], out: Path, frozen: str | Path | None = None) -> dict[str, Any]:
+    """The score of the run saved in ``out`` against ``truth``. ``provenance`` records the commit,
+    the hash of this file and the freeze state; it does not change the verdict."""
     saved = load_saved(out)
     null = bool(truth["null"])
     plan, bundle = _object(saved, AnalysisPlan), _object(saved, EvidenceBundle)
@@ -378,5 +379,6 @@ def score(truth: Mapping[str, Any], out: Path) -> dict[str, Any]:
         "null": null,
         **sections,
         "verdict": _verdict(sections, null),
+        "provenance": provenance(Path(__file__), frozen),
         "note": NOTE,
     }
