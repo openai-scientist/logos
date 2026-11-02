@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 
 import pytest
@@ -288,6 +289,23 @@ def test_reading_a_contract_object_not_yet_written_is_not_an_error(toy_ctx):
     read = next(t for t in _builtins(TOY, Workspace(toy_ctx), []) if t.name == "read_object")
     assert read.run(toy_ctx, _ReadArgs(name="greeting"))["value"] is None
     assert "error" in read.run(toy_ctx, _ReadArgs(name="nothing"))
+
+
+def test_a_long_object_is_read_whole_in_parts_and_nothing_is_lost(toy_ctx):
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    ws = Workspace(toy_ctx)
+    columns = [f"column_{i}" for i in range(2000)]
+    ws.put("long", {"columns": columns}, Actor.code)
+    read = next(t for t in _builtins(TOY, ws, []) if t.name == "read_object")
+    first = read.run(toy_ctx, _ReadArgs(name="long"))
+    assert first["truncated"] is True and "column_1999" not in first["value"]
+    text, offset, reads = first["value"], first["next_offset"], 1
+    while offset is not None:
+        part = read.run(toy_ctx, _ReadArgs(name="long", offset=offset))
+        text, offset, reads = text + part["value"], part.get("next_offset"), reads + 1
+    assert json.loads(text) == {"columns": columns}
+    assert reads > 1 and "truncated" not in part
 
 
 def test_a_hidden_object_cannot_be_read_and_is_not_listed(toy_ctx):

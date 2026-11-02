@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from logos_contract.actions import CATALOGUE, ActionType, Level
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..agent import AgentLimits, Finish, Tool, run_agent
 from ..context import RunContext
@@ -43,7 +43,7 @@ class Repaired(BaseModel):
 #: Tools every repair task has, besides the engine's own. Engine tools may not use these names.
 BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair")
 _SHOWN = 2_000  # characters of an object shown in a repair task
-_READ = 8_000  # characters of an object a read returns
+_READ = 8_000  # characters of an object one read returns
 _EARLIER = 1_500  # characters of the earlier-attempts section of a repair task
 _EARLIER_HEADER = "Earlier attempts at this item:"
 _EARLIER_RULE = (
@@ -163,6 +163,9 @@ def peek(items: Sequence[ContractItem], ws: Workspace) -> list[dict[str, str]]:
 
 class _ReadArgs(BaseModel):
     name: str
+    offset: int = Field(
+        default=0, ge=0, description="Where to start, for the next part of a long object."
+    )
 
 
 class _NoArgs(BaseModel):
@@ -190,10 +193,17 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
             return {"name": args.name, "version": 0, "value": None, "note": "not written yet"}
         if value is None:
             return {"error": f"no object named {args.name!r}", "objects": _readable(spec, ws)}
+        text = json.dumps(value, ensure_ascii=False, default=str)
+        end = args.offset + _READ
         return {
             "name": args.name,
             "version": ws.history(args.name)[-1],
-            "value": _json(value, _READ),
+            "value": text[args.offset : end],
+            **(
+                {"truncated": True, "next_offset": end, "total": len(text)}
+                if end < len(text)
+                else {}
+            ),
         }
 
     def contract_status(ctx: Any, args: _NoArgs) -> list[dict[str, str]]:
@@ -206,7 +216,8 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
     return [
         Tool(
             "read_object",
-            "Read the latest version of a workspace object by name.",
+            "Read the latest version of a workspace object by name. A long object comes in parts: "
+            "when the answer says truncated, read again with next_offset as the offset.",
             _ReadArgs,
             read_object,
             memo=False,
