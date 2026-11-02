@@ -62,8 +62,7 @@ def test_settings_default_to_empty_and_ride_the_request():
 
 
 def test_contract_version_6():
-    # 6.0.0: the Critic and the stage_review consultation left the PI wire.
-    assert is_compatible("6.0.0") and not is_compatible("5.4.0")
+    assert is_compatible("1.0.0") and not is_compatible("0.9.0")
 
 
 def test_run_request_has_token_budget_not_usd(request_data):

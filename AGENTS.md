@@ -106,8 +106,9 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
 
 - Wire models, routes and schema ids live only in `logos_contract`. No service keeps a copy;
   stages take wire names from it, never as string literals.
-- Any wire change raises `CONTRACT_VERSION` (`logos_contract/base.py`): minor for additive,
-  major for breaking, and a breaking change needs the user's decision first.
+- `CONTRACT_VERSION` (`logos_contract/base.py`) stays 1.0.0 until the product is finished: a wire
+  change does not raise it. Keep a wire change additive; a breaking change needs the user's
+  decision first.
 - After a change run `cd services/management && uv run python scripts/export_contract.py`, commit
   the JSON in `services/management/contract/`, then `task verify:contract`.
 

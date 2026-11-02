@@ -208,16 +208,16 @@ between the Platform, the engines and the PI. Its modules: `base` (version, enum
 `events`, `activity`, `review` (findings, revisions), `artifacts` (stage-to-stage files), `case`
 and `pi`.
 
-**Versioning.** `CONTRACT_VERSION` follows semantic versioning. An additive change raises the
-minor version; a breaking change needs the user's decision and a major version. The Platform
-rejects an engine of another major version (`ENGINE_CONTRACT_MISMATCH`). Receivers ignore unknown
-fields, except the models that carry secrets (`ModelConfig`, `Models`, `RunCreateRequest`),
+**Versioning.** `CONTRACT_VERSION` stays 1.0.0 until the product is finished: a wire change does
+not raise it. A wire change stays additive; a breaking change needs the user's decision. The
+Platform rejects an engine of another major version (`ENGINE_CONTRACT_MISMATCH`). Receivers ignore
+unknown fields, except the models that carry secrets (`ModelConfig`, `Models`, `RunCreateRequest`),
 which reject them.
 
 **Generated JSON.** `services/management/scripts/export_contract.py` writes a JSON Schema and an
 example for every wire model to `services/management/contract/` (`schema/`, `examples/`, `pi/`,
 `activity/`). Schema ids (`urn:research-contract:<name>`) carry no version; `manifest.json` holds
-the contract version, so a version bump changes that one file.
+the contract version.
 `tests/unit/research/contracts/test_export_is_current.py` fails when the files are
 stale. Run the export after every contract change, then `task verify:contract`.
 
