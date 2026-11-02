@@ -536,12 +536,26 @@ def _outcome_numbers(frame: pd.DataFrame, program: dict[str, Any]) -> np.ndarray
     return outcome.astype(float).to_numpy()
 
 
-def linear_regression(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str, Any]:
+#: The CR1 factor G / (G - 1) * (n - 1) / (n - k) of Liang and Zeger (1986), as Stata and
+#: ``sandwich::vcovCL(type = "HC1")`` apply it.
+CR1 = {"use_correction": True, "df_correction": True}
+#: The name a published result gives to standard errors clustered by a repeated unit.
+CLUSTERED = "cluster_cr1"
+
+
+def linear_regression(
+    frame: pd.DataFrame, program: dict[str, Any], units: np.ndarray | None = None
+) -> dict[str, Any]:
     exog, smallest = _design(frame, program)
     y = _outcome_numbers(frame, program)
     if len(y) - np.linalg.matrix_rank(exog) < 1:
         raise Unproven("too few rows for the model")
-    fit = OLS(y, exog).fit(cov_type="HC3", use_t=True)
+    if units is None:
+        fit = OLS(y, exog).fit(cov_type="HC3", use_t=True)
+        df = float(fit.df_resid)
+    else:
+        fit = OLS(y, exog).fit(cov_type="cluster", cov_kwds={"groups": units, **CR1}, use_t=True)
+        df = float(len(np.unique(units)) - 1)
     return _wald(
         "linear_coefficient",
         float(fit.params[1]),
@@ -549,12 +563,14 @@ def linear_regression(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str,
         float(fit.pvalues[1]),
         int(fit.nobs),
         program["alpha"],
-        float(fit.df_resid),
+        df,
         smallest,
     )
 
 
-def logistic_regression(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str, Any]:
+def logistic_regression(
+    frame: pd.DataFrame, program: dict[str, Any], units: np.ndarray | None = None
+) -> dict[str, Any]:
     exog, _ = _design(frame, program)
     outcome = frame[program["outcome"][0]]
     event = program.get("event_level")
@@ -564,7 +580,16 @@ def logistic_regression(frame: pd.DataFrame, program: dict[str, Any]) -> dict[st
     y = (outcome.astype(str) == event).astype(float).to_numpy()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        fit = Logit(y, exog).fit(method="newton", maxiter=200, disp=0)
+        fit = Logit(y, exog).fit(
+            method="newton",
+            maxiter=200,
+            disp=0,
+            **(
+                {}
+                if units is None
+                else {"cov_type": "cluster", "cov_kwds": {"groups": units, **CR1}}
+            ),
+        )
     if not fit.mle_retvals.get("converged", True):
         raise Unproven("the logistic fit did not converge")
     exposure = frame[program["exposure"][0]]
@@ -733,11 +758,27 @@ FAMILIES: dict[str, Callable[[pd.DataFrame, dict[str, Any]], dict[str, Any]]] = 
     "pearson": lambda f, p: _correlation(f, p, "pearson_r"),
     "spearman": lambda f, p: _correlation(f, p, "spearman_rho"),
 }
+CLUSTERED_FAMILIES = ("linear_regression", "logistic_regression")
 #: Fields a family's published record does not carry in a comparable form.
 SKIPPED_FIELDS = {"pearson": ("min_cell",), "spearman": ("min_cell",)}
 
 
 # -- comparison --------------------------------------------------------------------------------
+
+
+def _units(record: dict[str, Any], family: str, frame: pd.DataFrame, table: pd.DataFrame):
+    """The number of the repeated unit of each analysed row when the published result says its
+    standard errors are clustered by unit; None otherwise (a saved result without the field has
+    HC3 standard errors)."""
+    if record.get("se_method") != CLUSTERED:
+        return None
+    column = (record.get("permutation_units") or {}).get("column")
+    if family not in (CLUSTERED_FAMILIES) or column not in table.columns:
+        raise Unproven("the published result clusters by a unit this script cannot rebuild")
+    codes, _ = pd.factorize(table[column].loc[frame.index])
+    missing = codes < 0
+    top = int(codes.max()) + 1 if len(codes) else 0
+    return np.where(missing, top + np.cumsum(missing) - 1, codes)
 
 
 def _close(a: float, b: float, rel: float, floor: float) -> bool:
@@ -844,7 +885,12 @@ def recompute_program(
         if isinstance(release, Unproven):
             raise release
         frame, program = analysed_frame(program, table, labels, release)
-        found = FAMILIES[family](frame, program)
+        units = _units(record, family, frame, table)
+        found = (
+            FAMILIES[family](frame, program)
+            if units is None
+            else FAMILIES[family](frame, program, units)
+        )
         fields = compare(family, published, found)
         fields.append(
             {
@@ -897,7 +943,9 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
     if "linear_regression" in families:
         found.append(
             "The bundle does not state the standard error of a linear coefficient; this script "
-            "assumes HC3 with a t reference on the residual degrees of freedom. Another "
+            "assumes HC3 with a t reference on the residual degrees of freedom, or, when the "
+            "published result names se_method cluster_cr1, standard errors clustered by its unit "
+            "column with the CR1 factor and a t reference on the units less one. Another "
             "variant would show as a mismatch of the interval and the p value only."
         )
     if "rank_difference" in families:
