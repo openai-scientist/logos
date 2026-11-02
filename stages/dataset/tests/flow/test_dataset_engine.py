@@ -51,15 +51,20 @@ MAP = {
 MODEL = "model"
 
 
-def row(column: str, **fields: Any) -> tuple[str, dict[str, Any]]:
-    return ("set_dictionary_row", {"column": column, **fields})
+def row(column: str, **fields: Any) -> dict[str, Any]:
+    return {"column": column, **fields}
 
 
-def check(kind: str, columns: list[str], **params: Any) -> tuple[str, dict[str, Any]]:
-    return (
-        "propose_check",
-        {"kind": kind, "columns": columns, "params": params, "source_mark": MODEL},
-    )
+def write_rows(*rows: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return ("set_dictionary_row", {"rows": list(rows)})
+
+
+def check(kind: str, columns: list[str], **params: Any) -> dict[str, Any]:
+    return {"kind": kind, "columns": columns, "params": params, "source_mark": MODEL}
+
+
+def write_checks(*checks: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return ("propose_check", {"checks": list(checks)})
 
 
 # contract item -> for each repair task of that item, the tool calls of each turn
@@ -72,9 +77,11 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
         ],
         [
             [
-                row("RemoteWork", time_axis="before"),
-                row("WorkExp", time_axis="before"),
-                row("Pay", min=1000, max=1_000_000, rule_source=MODEL),
+                write_rows(
+                    row("RemoteWork", time_axis="before"),
+                    row("WorkExp", time_axis="before"),
+                    row("Pay", min=1000, max=1_000_000, rule_source=MODEL),
+                )
             ]
         ],
     ],
@@ -113,11 +120,13 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "data_checks": [
         [
             [
-                check("not_greater", ["WorkExp", "YearsCode"]),
-                check("range", ["JobSat"], min=1, max=10),
-                check("range", ["WorkExp"], min=0, max=60),
-                check("levels", ["RemoteWork"], allowed=pair.SETTINGS),
-                check("levels", ["Employment"], allowed=["Employed", "Not employed"]),
+                write_checks(
+                    check("not_greater", ["WorkExp", "YearsCode"]),
+                    check("range", ["JobSat"], min=1, max=10),
+                    check("range", ["WorkExp"], min=0, max=60),
+                    check("levels", ["RemoteWork"], allowed=pair.SETTINGS),
+                    check("levels", ["Employment"], allowed=["Employed", "Not employed"]),
+                )
             ]
         ]
     ],
@@ -432,7 +441,7 @@ async def test_a_confirmed_blocking_finding_is_repaired_and_round_two_sees_only_
             ]
         },
     ]
-    model.fix_steps = [[("set_dictionary_row", {"column": "RemoteWork", "meaning": meaning})]]
+    model.fix_steps = [[write_rows(row("RemoteWork", meaning=meaning))]]
     async with h:
         await run_to_end(h)
     [task] = model.fixes

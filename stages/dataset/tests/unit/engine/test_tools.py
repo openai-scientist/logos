@@ -12,7 +12,7 @@ from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.question import DEFINE_OUTCOME
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
 from logos_dataset.workspace import dictionary_of, put, survey_design
-from tests.support import call, mapped, meanings, prepared
+from tests.support import call, mapped, meanings, one_check, one_no_rule, one_row, prepared
 
 
 @pytest.fixture
@@ -44,14 +44,14 @@ def row(ws, column: str) -> dict:
 def test_set_dictionary_row_refusals(state, args, fragment):
     ctx, ws = state
     before = dictionary_of(ws)
-    refused(call(ctx, ws, "set_dictionary_row", **args), fragment)
+    refused(one_row(ctx, ws, **args), fragment)
     assert dictionary_of(ws) == before
 
 
 def test_a_rule_runs_its_check_and_marks_the_row(state):
     ctx, ws = state
-    result = call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, rule_source="file")
-    assert result["ok"] and result["checks"]
+    result = one_row(ctx, ws, column="Pay", min=1000, rule_source="file")
+    assert result["ok"] and result["accepted"][0]["checks"]
     assert row(ws, "Pay")["min"] == 1000 and row(ws, "Pay")["source_mark"] == "file"
 
 
@@ -59,17 +59,16 @@ def test_a_new_meaning_unconfirms_the_key(state):
     ctx, ws = state
     call(ctx, ws, "confirm_key_meaning", column="ResponseId")
     assert row(ws, "ResponseId")["key_confirmed"]
-    call(ctx, ws, "set_dictionary_row", column="ResponseId", meaning="the respondent number")
+    one_row(ctx, ws, column="ResponseId", meaning="the respondent number")
     assert not row(ws, "ResponseId")["key_confirmed"]
 
 
 def test_row_numbering_is_refused_as_a_key_across_sources(state):
     ctx, ws = state
     refused(
-        call(
+        one_row(
             ctx,
             ws,
-            "set_dictionary_row",
             column="ResponseId",
             role="key",
             key_scope="across_sources",
@@ -80,7 +79,7 @@ def test_row_numbering_is_refused_as_a_key_across_sources(state):
 
 def test_a_question_column_is_not_cut(state):
     ctx, ws = state
-    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
     call(
         ctx,
         ws,
@@ -90,7 +89,7 @@ def test_a_question_column_is_not_cut(state):
         cites="check:range:Pay",
         check_id="range:Pay",
     )
-    refused(call(ctx, ws, "set_dictionary_row", column="Pay", role="outcome"), "never cut")
+    refused(one_row(ctx, ws, column="Pay", role="outcome"), "never cut")
 
 
 def test_confirm_key_meaning_is_for_keys_and_signed_by_the_researcher(state):
@@ -213,38 +212,37 @@ def test_the_survey_design_is_a_pinned_question_the_agent_cannot_answer_alone():
 )
 def test_propose_check_refusals(state, args, fragment):
     ctx, ws = state
-    refused(call(ctx, ws, "propose_check", **{"source_mark": "model", **args}), fragment)
+    refused(one_check(ctx, ws, **{"source_mark": "model", **args}), fragment)
 
 
 def test_a_check_runs_once_and_its_id_is_taken(state):
     ctx, ws = state
     args = {"kind": "not_greater", "columns": ["YearsCode", "WorkExp"], "source_mark": "model"}
-    first = call(ctx, ws, "propose_check", id="order", **args)
-    assert first["ok"] and first["status"]
-    refused(call(ctx, ws, "propose_check", id="order", **args), "exists")
+    first = one_check(ctx, ws, id="order", **args)
+    assert first["ok"] and first["accepted"][0]["status"]
+    refused(one_check(ctx, ws, id="order", **args), "exists")
 
 
 def test_a_small_failing_count_is_hidden_from_the_agent(tmp_path):
     ctx, ws = prepared(tmp_path, settings={"min_cell": 10})
-    result = call(
+    result = one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["Pay"],
         params={"max": 1_000_000},
         source_mark="model",
     )
-    assert result["ok"] and result["above"] is None and result["failing"] is None
+    [kept] = result["accepted"]
+    assert result["ok"] and kept["above"] is None and kept["failing"] is None
     assert ws.get("data_checks")["runs"]["range:Pay"]["failing"] == 6
 
 
 def test_a_plan_choice_step_is_recorded_as_a_requirement_not_applied(state):
     ctx, ws = state
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["Pay"],
         params={"max": 1_000_000},
@@ -510,7 +508,7 @@ def test_no_bound_is_refused_for_a_question_variable(state):
     ctx, ws = state
     mapped(ctx, ws)
     refused(
-        call(ctx, ws, "record_no_rule", kind="no_bound", columns=["JobSat"], reason="subjective"),
+        one_no_rule(ctx, ws, kind="no_bound", columns=["JobSat"], reason="subjective"),
         "plausible range",
     )
     assert not ws.get("check_waivers")

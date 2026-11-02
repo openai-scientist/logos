@@ -17,7 +17,7 @@ from logos_engine.store import encode
 from logos_dataset import derived, handoff
 from logos_dataset.prelude import prelude_sources
 from logos_dataset.workspace import put
-from tests.support import StubCtx, call, mapped, prepared
+from tests.support import StubCtx, call, mapped, one_check, prepared
 
 
 def test_a_run_with_no_dataset_starts_with_no_source_and_hands_off_nothing():
@@ -73,10 +73,9 @@ def test_the_card_gaps_carry_plan_requirements_and_leakage(tmp_path):
 def test_the_snapshot_validates_and_hides_small_counts(tmp_path):
     ctx, ws = prepared(tmp_path, settings={"min_cell": 10})
     mapped(ctx, ws)
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["Pay"],
         params={"max": 1_000_000},

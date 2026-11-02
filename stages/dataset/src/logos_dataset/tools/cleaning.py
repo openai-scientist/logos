@@ -19,8 +19,10 @@ from pydantic import BaseModel, Field, ValidationError
 from logos_dataset import derived, tables
 from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
 from logos_dataset.tools.common import (
+    batch_outcome,
     check_entry,
     has_codebook,
+    refusal_of,
     refuse,
     small_counts_hidden,
     unknown_columns,
@@ -74,28 +76,90 @@ def _check_refusal(ctx: RunContext, args: CheckArgs) -> str | None:
     return None
 
 
-def _propose_check(ctx: RunContext, args: CheckArgs) -> dict[str, Any]:
+class ChecksArgs(BaseModel):
+    checks: list[CheckArgs] = Field(
+        min_length=1,
+        description="One entry per check. Send every check of the item in one call: each entry "
+        "is checked on its own, the good ones are added and each refused one comes back with "
+        "its reason.",
+    )
+
+
+def _check_label(args: CheckArgs) -> str:
+    return args.id or f"{args.kind}:{'+'.join(args.columns)}"
+
+
+def _propose_check(ctx: RunContext, args: ChecksArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if reason := _check_refusal(ctx, args):
-        return refuse(reason)
-    check_id = args.id or f"{args.kind}:{'+'.join(args.columns)}"
     taken = {c["id"] for c in (ws.get("data_checks") or {}).get("checks", [])}
-    if check_id in taken:
-        return refuse(f"a check named {check_id} exists; use another id")
-    try:
-        check = DataCheck(
-            id=check_id,
-            kind=args.kind,
-            columns=args.columns,
-            params=args.params,
-            source_mark=args.source_mark,
+    added: list[DataCheck] = []
+    refused: list[dict[str, Any]] = []
+    for entry in args.checks:
+        check_id = _check_label(entry)
+        if reason := _check_refusal(ctx, entry):
+            refused.append(refusal_of(check_id, reason))
+            continue
+        if check_id in taken:
+            refused.append(refusal_of(check_id, f"a check named {check_id} exists; use another id"))
+            continue
+        try:
+            check = DataCheck(
+                id=check_id,
+                kind=entry.kind,
+                columns=entry.columns,
+                params=entry.params,
+                source_mark=entry.source_mark,
+            )
+        except ValidationError as exc:
+            refused.append(
+                refusal_of(check_id, f"the check is not valid: {exc.errors()[0]['msg']}")
+            )
+            continue
+        taken.add(check_id)
+        added.append(check)
+    accepted: list[dict[str, Any]] = []
+    if added:
+        derived.run_checks(
+            ctx, ws, [*derived.proposed_checks(ws), *(check_entry(c, "proposed") for c in added)]
         )
-    except ValidationError as exc:
-        return refuse(f"the check is not valid: {exc.errors()[0]['msg']}")
-    derived.run_checks(ctx, ws, [*derived.proposed_checks(ws), check_entry(check, "proposed")])
-    run = ws.get("data_checks")["runs"][check_id]
-    shown = {k: run[k] for k in ("rows_checked", "failing", "below", "above", "status")}
-    return {"ok": True, "check_id": check_id, **small_counts_hidden(shown, limits_of(ws).min_cell)}
+        runs = ws.get("data_checks")["runs"]
+        min_cell = limits_of(ws).min_cell
+        for check in added:
+            run = runs[check.id]
+            shown = {k: run[k] for k in ("rows_checked", "failing", "below", "above", "status")}
+            accepted.append({"check_id": check.id, **small_counts_hidden(shown, min_cell)})
+    return batch_outcome(accepted, refused)
+
+
+_SOURCES = {"file": "the data file", "codebook": "the codebook", "model": "the assistant's reading"}
+
+
+def _check_line(entry: CheckArgs) -> str:
+    cols = entry.columns
+    params = entry.params
+    match entry.kind:
+        case "range":
+            lo, hi = params.get("min"), params.get("max")
+            if lo is not None and hi is not None:
+                rule = f"valid from {lo} to {hi}"
+            elif lo is not None:
+                rule = f"valid from {lo} up"
+            else:
+                rule = f"valid up to {hi}"
+        case "levels":
+            rule = f"only these values: {', '.join(str(v) for v in params.get('allowed', []))}"
+        case "not_greater":
+            rule = f"must not exceed {cols[-1]}"
+        case "unique":
+            rule = "every value occurs once" if len(cols) == 1 else "the columns identify rows"
+        case _:
+            rule = "no empty cell"
+    names = cols[0] if entry.kind != "unique" else " + ".join(cols)
+    return f"{names}: {rule} (source: {_SOURCES[entry.source_mark]})"
+
+
+def _describe_checks(args: ChecksArgs) -> str:
+    return "\n".join(_check_line(entry) for entry in args.checks)
 
 
 # -- record_no_rule ------------------------------------------------------------------------------
@@ -110,27 +174,59 @@ class NoRuleArgs(BaseModel):
     reason: str = Field(description="Why no such rule holds for the data.")
 
 
-def _record_no_rule(ctx: RunContext, args: NoRuleArgs) -> dict[str, Any]:
-    ws = current_workspace()
+class NoRulesArgs(BaseModel):
+    entries: list[NoRuleArgs] = Field(
+        min_length=1,
+        description="One entry per column. Send every column of the item in one call: each entry "
+        "is checked on its own, the good ones are recorded and each refused one comes back "
+        "with its reason.",
+    )
+
+
+def _no_rule_refusal(ws: Any, args: NoRuleArgs) -> str | None:
     if unknown := unknown_columns(ws, args.columns):
-        return refuse(f"these columns are not in the dictionary: {', '.join(unknown)}")
+        return f"these columns are not in the dictionary: {', '.join(unknown)}"
     if not args.reason.strip():
-        return refuse("say in reason why no rule holds")
+        return "say in reason why no rule holds"
     if args.kind == "no_bound":
         roles = roles_of(ws)
         if any(roles.get(c) in ("exposure", "outcome") for c in args.columns):
-            return refuse(
+            return (
                 "a question variable needs a plausible range; values outside it become a plan "
                 "requirement, not a cleaning step"
             )
-    entry = {"kind": args.kind, "columns": args.columns, "reason": args.reason.strip()}
-    kept = [
-        w
-        for w in ws.get("check_waivers") or []
-        if not (w["kind"] == args.kind and set(w["columns"]) == set(args.columns))
-    ]
-    put(ws, "check_waivers", [*kept, entry], Actor.agent)
-    return {"ok": True, "recorded": args.kind}
+    return None
+
+
+def _describe_no_rules(args: NoRulesArgs) -> str:
+    what = {"no_bound": "has no valid range", "no_unit": "has no unit"}
+    return "\n".join(
+        f"{'+'.join(e.columns)}: {what[e.kind]} ({e.reason.strip()})" for e in args.entries
+    )
+
+
+def _record_no_rule(ctx: RunContext, args: NoRulesArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    waivers = list(ws.get("check_waivers") or [])
+    accepted: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    for entry in args.entries:
+        label = f"{entry.kind}:{'+'.join(entry.columns)}"
+        if reason := _no_rule_refusal(ws, entry):
+            refused.append(refusal_of(label, reason))
+            continue
+        waivers = [
+            w
+            for w in waivers
+            if not (w["kind"] == entry.kind and set(w["columns"]) == set(entry.columns))
+        ]
+        waivers.append(
+            {"kind": entry.kind, "columns": entry.columns, "reason": entry.reason.strip()}
+        )
+        accepted.append({"recorded": entry.kind, "columns": entry.columns})
+    if accepted:
+        put(ws, "check_waivers", waivers, Actor.agent)
+    return batch_outcome(accepted, refused)
 
 
 # -- write_recipe_step -------------------------------------------------------------------------
@@ -194,26 +290,33 @@ def cleaning_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "propose_check",
-                "Add an executable data check on the primary table (validity, consistency, "
-                "uniqueness or completeness). Code runs it at once and returns the counts of "
-                "failing rows; a failing check becomes an anomaly.",
-                CheckArgs,
+                "Add executable data checks on the primary table (validity, consistency, "
+                "uniqueness or completeness), one entry per check. Send every check of the item "
+                "in one call; the contract status names the columns left. Each entry is checked "
+                "on its own: the accepted ones are added, each refused one comes back with its "
+                "reason. Code runs the checks at once and returns the counts of failing rows; a "
+                "failing check becomes an anomaly.",
+                ChecksArgs,
                 _propose_check,
                 mutates=True,
             ),
             PROPOSE_CHECK.name,
+            describe=_describe_checks,
         ),
         HarnessTool(
             Tool(
                 "record_no_rule",
                 "Record that a numeric question column has no valid range (no_bound) or that a "
-                "numeric column has no unit (no_unit), with the reason. Use it only when the "
-                "entry makes sense for the data.",
-                NoRuleArgs,
+                "numeric column has no unit (no_unit), with the reason, one entry per column. "
+                "Send every column of the item in one call. Each entry is checked on its own: "
+                "the accepted ones are recorded, each refused one comes back with its reason. "
+                "Use an entry only when it makes sense for the data.",
+                NoRulesArgs,
                 _record_no_rule,
                 mutates=True,
             ),
             RECORD_NO_RULE.name,
+            describe=_describe_no_rules,
         ),
         HarnessTool(
             Tool(
