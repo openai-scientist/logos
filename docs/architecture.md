@@ -459,7 +459,10 @@ contract, the tools and the system prompt).
 | `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column the dictionary places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the pool and the selection each hold at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the dictionary offers fewer testable pairs; an unmet floor is a gap); `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
 
 A dataset snapshot (`dataset.snapshot/v1`, optional) lets the protocol and the hypotheses name
-columns of its dictionary. `dataset.brief/v2` and the data card are read for the domains and the
+columns of its dictionary. A snapshot that is `not_fit` with an empty split (the dataset stage ended
+before it decided one; a split of kind `none` is a decision and goes on) fails the run at the
+first read with `SNAPSHOT_WITHOUT_SPLIT`, before any model call.
+`dataset.brief/v2` and the data card are read for the domains and the
 dataset rule of the question. Outputs: `hypothesis.hypotheses/v2` (primary, `hypotheses.json`),
 `hypothesis.evidence/v1` (`evidence.json`), `hypothesis.literature_base/v1`
 (`literature_base.json`: protocol versions, search log, screening, cards, evidence map) and
