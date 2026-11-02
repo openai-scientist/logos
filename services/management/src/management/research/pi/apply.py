@@ -920,7 +920,8 @@ async def endorse(
             db,
             run,
             "decision",
-            f"The researcher used the PI recommendation. {reason}",
+            f"The researcher took the PI's action {result.decision.action}. Its note is advice and "
+            f"changes no object of the run. {reason}",
             "user",
             consultation_id=consultation_id,
             stage_key=stage_run.stage_key if stage_run else None,
