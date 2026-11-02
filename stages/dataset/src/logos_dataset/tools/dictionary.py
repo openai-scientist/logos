@@ -151,13 +151,32 @@ _ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope")
 _RULES = ("min", "max", "levels", "unique")
 
 
-def _levels_refusal(ws: Workspace, args: SetRowArgs) -> str | None:
-    """Why the file contradicts a levels rule: the analysis treats a value outside the levels as
-    missing, so a wrong rule silently drops rows. A codebook may rule out most of a column."""
-    if not args.levels or args.rule_source == "codebook":
+def _range_refusal(found: dict[str, Any], args: SetRowArgs) -> str | None:
+    """Why the file contradicts a range rule: half of the column or more lies outside it."""
+    summary = found.get("summary") or {}
+    median = summary.get("median")
+    if median is None or (args.min is None and args.max is None):
+        return None
+    if (args.min is not None and args.min > median) or (args.max is not None and args.max < median):
+        return (
+            f"this range leaves out most rows of {args.column}: the file holds values from "
+            f"{summary.get('min'):g} to {summary.get('max'):g}; give a range that fits the column"
+        )
+    return None
+
+
+def _rule_refusal(ws: Workspace, args: SetRowArgs) -> str | None:
+    """Why the file contradicts a range or a levels rule. Code may later cut what a rule leaves out
+    and the analysis treats a value outside the levels as missing, so a wrong rule silently drops
+    rows. A codebook may rule out most of a column."""
+    if args.rule_source == "codebook":
         return None
     variables = (ws.get("data_card") or {}).get("variables") or []
     found = next((v for v in variables if v["name"] == args.column), {})
+    if reason := _range_refusal(found, args):
+        return reason
+    if not args.levels:
+        return None
     listed = [
         x for x in found.get("values") or [] if not x.get("missing") and not is_merged(x["value"])
     ]
@@ -191,7 +210,7 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return "no codebook was read for this dataset; use file or model as the rule_source"
     if args.min is not None and args.max is not None and args.min > args.max:
         return "min is above max"
-    if refused := _levels_refusal(ws, args):
+    if refused := _rule_refusal(ws, args):
         return refused
     if args.role in ("exposure", "outcome") and args.column in cut_columns(ws):
         return f"the recipe already cuts values of {args.column}; a question column is never cut"

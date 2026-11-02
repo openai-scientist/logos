@@ -145,9 +145,13 @@ ENGINE = (
         "items:check_dictionary",
     ),
     Rule(
-        "levels marked file list every value the file holds, and levels that leave out most rows "
-        "of a column need a codebook.",
-        "tools.dictionary:_levels_refusal",
+        "levels marked file list every value the file holds, and a range or levels that leave "
+        "out most rows of a column need a codebook.",
+        "tools.dictionary:_rule_refusal",
+    ),
+    Rule(
+        "A set_invalid_missing step on a key column, or on a check that most rows fail, is refused",
+        "tools.cleaning:_cut_refusal",
     ),
     Rule(
         "Consistency rules (one column must not exceed another) and validity rules (a range or "

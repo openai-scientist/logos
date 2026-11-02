@@ -11,7 +11,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_tables.checks import DataCheck
 from logos_tables.recipe import RecipeStep
 from pydantic import BaseModel, Field, ValidationError
@@ -247,6 +247,19 @@ class StepArgs(BaseModel):
     check_id: str | None = None
 
 
+def _cut_refusal(ws: Workspace, args: StepArgs) -> str | None:
+    """Why a cut would destroy a column: a key identifies rows, and a check that most rows fail
+    shows a wrong rule, not wrong values."""
+    if args.kind != "set_invalid_missing":
+        return None
+    if roles_of(ws).get(args.column) == "key":
+        return f"{args.column} is a key: its values are never set to missing; correct the rule"
+    run = ((ws.get("data_checks") or {}).get("runs") or {}).get(args.check_id or "") or {}
+    if (run.get("failing") or 0) * 2 > (run.get("rows_checked") or 0) > 0:
+        return f"most rows fail {args.check_id}: correct the rule instead of cutting the values"
+    return None
+
+
 def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     ws = current_workspace()
     if args.column not in columns_of(ws):
@@ -254,6 +267,8 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     known = {a["id"] for a in anomalies_of(ws)}
     if args.cites not in known:
         return refuse(f"anomaly {args.cites} does not exist; the anomalies are: {sorted(known)}")
+    if reason := _cut_refusal(ws, args):
+        return refuse(reason)
     step = RecipeStep(**args.model_dump())
     if reason := recipe_refusal(step, known, roles_of(ws)):
         requirement = refusal_requirement(step, reason)

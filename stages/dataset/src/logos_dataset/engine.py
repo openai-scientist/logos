@@ -71,7 +71,7 @@ min_cell minus 1 is never shown.
 - Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
   model). Use the mark codebook only when a codebook was read for the dataset. A value outside the
   levels counts as missing in every analysis: levels marked file list every value the file holds,
-  and levels that leave out most rows of a column need a codebook.
+  and a range or levels that leave out most rows of a column need a codebook.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
   return counts of failing rows. Every question column is covered by at least one check. A failing
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
@@ -91,6 +91,8 @@ min_cell minus 1 is never shown.
   citing the anomaly and its check, or set_missing_codes citing a suspect_code anomaly): code
   refuses it and records the requirement. Every validity anomaly and every suspect_code anomaly
   has a recipe step or a plan requirement. Cleaning never looks at the outcome.
+  A set_invalid_missing step on a key column, or on a check that most rows fail, is refused: such a
+  check shows a wrong rule, so correct the rule instead.
 - Numeric oddities: code reports three more anomalies. A suspect_code is one value that many rows
   share at an end of the column, far from every other value (set_missing_codes citing it, when
   it is a code for a missing answer). A near_copy is a pair of columns that move almost together,

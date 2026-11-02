@@ -568,3 +568,56 @@ def test_levels_that_leave_out_most_rows_are_refused_and_a_rare_value_may_be_rul
         "leave out most rows",
     )
     assert "error" not in one_row(ctx, ws, column=column, levels=others, rule_source="model")
+
+
+def _pay_summary(ws) -> dict:
+    return next(v for v in ws.get("data_card")["variables"] if v["name"] == "Pay")["summary"]
+
+
+def test_a_range_that_leaves_out_most_of_a_column_is_refused(state):
+    ctx, ws = state
+    median = _pay_summary(ws)["median"]
+    refused(
+        one_row(ctx, ws, column="Pay", max=median / 2, rule_source="model"), "leaves out most rows"
+    )
+    refused(
+        one_row(ctx, ws, column="Pay", min=median * 2, rule_source="file"), "leaves out most rows"
+    )
+    assert "max" not in row(ws, "Pay") or row(ws, "Pay")["max"] is None
+    # positive control: a range holding the middle of the column is a rule worth checking
+    assert one_row(ctx, ws, column="Pay", max=median * 2, rule_source="model")["ok"]
+
+
+def test_a_check_that_most_rows_fail_is_not_cut_and_a_rare_failure_is(state):
+    ctx, ws = state
+    summary = _pay_summary(ws)
+    wrong = {"kind": "range", "columns": ["Pay"], "params": {"max": summary["min"]}}
+    right = {"kind": "range", "columns": ["Pay"], "params": {"max": summary["max"] - 1}}
+    for name, check in (("wrong", wrong), ("right", right)):
+        call(ctx, ws, "propose_check", checks=[{**check, "id": name, "source_mark": "model"}])
+    step = {"kind": "set_invalid_missing", "column": "Pay"}
+    result = call(ctx, ws, "write_recipe_step", **step, cites="check:wrong", check_id="wrong")
+    refused(result, "correct the rule")
+    assert not ws.get("cleaning_recipe") or not ws.get("cleaning_recipe").get("steps")
+    result = call(ctx, ws, "write_recipe_step", **step, cites="check:right", check_id="right")
+    assert "correct the rule" not in str(result)
+
+
+def test_the_values_of_a_key_column_are_never_cut(state):
+    ctx, ws = state
+    high = _pay_summary(ws)["max"] - 1
+    assert one_row(ctx, ws, column="Pay", role="key", key_scope="within_source")["ok"]
+    check = {"kind": "range", "columns": ["Pay"], "params": {"max": high}, "id": "top"}
+    call(ctx, ws, "propose_check", checks=[{**check, "source_mark": "model"}])
+    refused(
+        call(
+            ctx,
+            ws,
+            "write_recipe_step",
+            kind="set_invalid_missing",
+            column="Pay",
+            cites="check:top",
+            check_id="top",
+        ),
+        "is a key",
+    )
