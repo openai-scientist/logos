@@ -183,6 +183,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
   fork is compiled on the main program's population (the twin holds only those rows), so a fork
   cannot widen the population: its filter on the exposure keeps no level the main program drops.
+  Code adds two comparison forks, no_adjustment and wide_adjustment, to every hypothesis whose
+  family adjusts for covariates: do not write them, and give your own forks other changes. They
+  show how the estimate moves under other adjustment sets and never decide the verdict.
 - Design diagnosis: run_diagnosis builds a twin from aggregates the data host releases, then
   measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias
   (which counts against the plan only past its tolerance by more than power_mcse_factor Monte Carlo

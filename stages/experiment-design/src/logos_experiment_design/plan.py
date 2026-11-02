@@ -12,7 +12,7 @@ from typing import Any
 from logos_contract.handoff import AnalysisPlan, Lock, content_hash
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import programs
+from logos_experiment_design import adjustment, programs
 from logos_experiment_design.pairing import unpaired
 from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
@@ -145,6 +145,10 @@ def _robustness(ws: Workspace) -> dict[str, Any]:
                     "program": forks[f["name"]].model_dump(mode="json"),
                 }
                 for f in entry.get("forks") or []
+            ]
+            + [
+                {**f, "program": f["program"].model_dump(mode="json")}
+                for f in adjustment.comparison_forks(ws, hid)
             ],
         }
     return result
@@ -191,6 +195,7 @@ def program_hashes(ws: Workspace) -> list[str]:
         if main is not None:
             found.append(programs.sha(main))
         found += [programs.sha(p) for _, p in programs.fork_programs(ws, h["id"])]
+        found += [programs.sha(f["program"]) for f in adjustment.comparison_forks(ws, h["id"])]
     return sorted(found)
 
 

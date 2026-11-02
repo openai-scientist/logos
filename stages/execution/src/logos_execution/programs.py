@@ -100,9 +100,18 @@ def main_program(plan: AnalysisPlan, hid: str) -> IndexedExperiment:
 
 def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperiment, DataCard]:
     """The program of the slot and the card it runs with: the card the rehearsal rebuilt for its
-    hypothesis, widened by one release for a negative control. ``NotDerived`` when a control
-    cannot be derived; ``DataUnavailable`` when the tables are not there."""
+    hypothesis, widened by one release for a negative control and for each covariate of a fork
+    that the card lacks. ``NotDerived`` when a control or a fork cannot be derived;
+    ``DataUnavailable`` when the tables are not there."""
     plan = plan_of(ws)
+    if slot.kind == FORK:
+        program = IndexedExperiment.model_validate(slot.program)
+        card = card_for(ctx, ws, slot.hypothesis_id, [])
+        try:
+            # a comparison fork may adjust for columns the hypothesis's own release left out
+            return program, card_for(ctx, ws, slot.hypothesis_id, list(program.covariates))
+        except DataUnavailable as error:
+            raise NotDerived(f"{slot.entry_id} was not derived: {error}") from None
     if slot.kind != NEGATIVE_CONTROL:
         return IndexedExperiment.model_validate(slot.program), card_for(
             ctx, ws, slot.hypothesis_id, []
