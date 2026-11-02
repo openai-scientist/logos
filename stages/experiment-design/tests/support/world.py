@@ -512,6 +512,20 @@ PROTOCOLS = [
 ]
 
 
+def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:
+    """The researcher declines the generic margin of ``hid``, as the kinds researcher and
+    instrument need while code can compute it; the reply goes back to a yes after."""
+    kept = ctx.reply
+    ctx.reply = ("researcher", "reject", "I have a value of my own")
+    asked = len(ctx.asked)
+    given = next(r for r in RULES if r["hypothesis_id"] == hid)
+    convention = {k: v for k, v in given.items() if k != "sesoi"}
+    result = call(ctx, ws, "set_decision_rule", **{**convention, "sesoi_source_kind": "convention"})
+    ctx.reply = kept
+    if len(ctx.asked) > asked:
+        assert "did not accept" in result["error"], result
+
+
 def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
     """Write every part of the plan, in the order of the contract, with the tools; stop before the
     item named by ``until``."""
@@ -543,6 +557,8 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         if item == until:
             return
         for args in calls:
+            if item == "decision_rules":
+                decline_convention(ctx, ws, args["hypothesis_id"])
             if item == "prior_knowledge":
                 ctx.reply = ("researcher", "approve", "")  # I have seen none of the data values
             result = call(ctx, ws, tool[item], **args)

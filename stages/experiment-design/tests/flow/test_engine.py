@@ -29,13 +29,22 @@ def turn(*calls: tuple[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]
     return list(calls)
 
 
+# the margin code can compute (H1, H3) is the convention the researcher keeps; the log of pay (H2)
+# has none, so the model proposes it
+CONVENTION_RULES = [
+    {k: v for k, v in r.items() if k != "sesoi"} | {"sesoi_source_kind": "convention"}
+    if r["hypothesis_id"] != "H2"
+    else r
+    for r in world.RULES
+]
+
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "estimands": [[turn(("show_levels", world.LEVELS), ("define_estimands", world.ESTIMANDS))]],
     "protocols": [[turn(*(("set_protocol", p) for p in world.PROTOCOLS))]],
     "adjustment": [[turn(("set_dag", world.DAG))]],
     "programs": [[turn(*(("set_program", p) for p in world.PROGRAMS))]],
-    "decision_rules": [[turn(*(("set_decision_rule", r) for r in world.RULES))]],
+    "decision_rules": [[turn(*(("set_decision_rule", r) for r in CONVENTION_RULES))]],
     "robustness": [[turn(*(("set_robustness", r) for r in world.ROBUSTNESS))]],
     "design_diagnosis": [[turn(("run_diagnosis", {}))]],
     "external_validation": [[turn(*(("set_external_validation", v) for v in world.VALIDATION))]],
@@ -153,8 +162,9 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     async with h:
         state, asked = await drive(h, PRESENT)
     assert state["phase"] == "published", state
-    # the estimands, the SESOI of the three hypotheses whose source is the researcher or the scale
-    # of the instrument, the permission to ask and the question of what the researcher has seen,
+    # the estimands, the margin of the three hypotheses (the computed convention of two, the
+    # researcher's own value of the one with a transformed outcome), the permission to ask and the
+    # question of what the researcher has seen,
     # the lock
     assert asked == 7
     states = last_states(h)

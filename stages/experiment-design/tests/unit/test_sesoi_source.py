@@ -2,6 +2,7 @@
 instrument, a recorded reply of the researcher, or a convention that code computes."""
 
 import pytest
+from logos_engine import AskLimitReached
 from logos_engine.harness import Actor
 from pydantic import ValidationError
 
@@ -19,6 +20,16 @@ def planned_to_rules(tmp_path, *, frame=None, hypothesis_set=None):
     """A workspace with the estimands and the programs of every hypothesis written."""
     ctx, ws = world.world(tmp_path, frame=frame, hypothesis_set=hypothesis_set)
     world.fill(ctx, ws, until="decision_rules")
+    return ctx, ws
+
+
+def declined_rules(tmp_path, *hids, frame=None):
+    """The same workspace after the researcher declined the generic margin of ``hids``, which the
+    kinds researcher and instrument need; the question that declined it is not counted."""
+    ctx, ws = planned_to_rules(tmp_path, frame=frame)
+    for hid in hids:
+        world.decline_convention(ctx, ws, hid)
+    ctx.asked.clear()
     return ctx, ws
 
 
@@ -59,7 +70,7 @@ def test_literature_is_refused_when_the_hypothesis_cites_no_card(tmp_path):
 
 
 def test_instrument_needs_a_numeric_ordered_outcome_in_outcome_units(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H1")
     assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
     # eta_squared is a share of variance: no scale gives it a meaning
     unitless = call(
@@ -84,7 +95,7 @@ def test_instrument_refuses_an_outcome_that_is_no_numeric_scale(tmp_path):
 
 
 def test_researcher_needs_a_recorded_reply(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H3")
     ctx.reply = ("agent", "approve", "")  # a run in auto mode applies the recommended option itself
     refused = call(ctx, ws, "set_decision_rule", **world.RULES[2])["error"]
     assert "no researcher answered" in refused and ws.get("decision_rules") is None
@@ -97,7 +108,7 @@ def test_researcher_needs_a_recorded_reply(tmp_path):
 
 
 def test_a_researcher_rule_without_a_matching_reply_fails_the_check(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H3")
     assert call(ctx, ws, "set_decision_rule", **world.RULES[2])["ok"]
     changed = {**ws.get("decision_rules")["H3"], "sesoi": 0.4}
     found = rule_problems(ws, "H3", changed)
@@ -273,7 +284,7 @@ def _share(sesoi, spread):
 
 
 def test_the_question_for_a_margin_says_what_changes_and_how_big_it_is(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H1")
     assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
     question = ctx.asked[-1]
     spread = releases.released_sd(ws, "JobSat")
@@ -299,7 +310,7 @@ def test_a_larger_spread_shrinks_the_printed_share(tmp_path):
     for name, frame in (("narrow", narrow), ("wide", wide)):
         folder = tmp_path / name
         folder.mkdir()
-        ctx, ws = planned_to_rules(folder, frame=frame)
+        ctx, ws = declined_rules(folder, "H1", frame=frame)
         call(ctx, ws, "set_decision_rule", **world.RULES[0])
         shares.append(ctx.asked[-1].split(" so 0.5 is about ")[1].split(" of one")[0])
     assert float(shares[1]) < float(shares[0])
@@ -350,7 +361,7 @@ def test_a_slope_of_a_numeric_exposure_also_gives_the_change_per_standard_deviat
 
 
 def test_a_metric_without_units_is_asked_in_the_words_of_its_own_metric(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H3")
     call(ctx, ws, "set_decision_rule", **world.RULES[2])
     question = ctx.asked[-1]
     assert question.startswith("For H3: a value of 0.3 on eta_squared (")
@@ -362,7 +373,7 @@ def test_a_metric_without_units_is_asked_in_the_words_of_its_own_metric(tmp_path
 
 
 def test_instrument_asks_once_for_one_value(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H1")
     assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
     assert len(ctx.asked) == 1 and mapping(ws, "sesoi_statements")["H1"]["sesoi"] == 0.5
     assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
@@ -370,7 +381,7 @@ def test_instrument_asks_once_for_one_value(tmp_path):
 
 
 def test_changing_the_kind_at_the_same_value_does_not_ask_again_and_a_new_value_does(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H1")
     asked = {**world.RULES[0], "sesoi_source_kind": "researcher"}
     assert call(ctx, ws, "set_decision_rule", **asked)["ok"]
     assert len(ctx.asked) == 1
@@ -381,7 +392,7 @@ def test_changing_the_kind_at_the_same_value_does_not_ask_again_and_a_new_value_
 
 
 def test_instrument_without_a_researcher_is_kept_with_a_limitation(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H1")
     ctx.reply = ("agent", "approve", "")
     assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
     assert "H1" not in mapping(ws, "sesoi_statements")
@@ -395,7 +406,7 @@ def test_instrument_without_a_researcher_is_kept_with_a_limitation(tmp_path):
 
 
 def test_a_confirmed_instrument_value_has_no_limitation(tmp_path):
-    ctx, ws = planned_to_rules(tmp_path)
+    ctx, ws = declined_rules(tmp_path, "H1")
     assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
     shown = _rule(ws, "H1")
     assert shown is not None and "sesoi_unconfirmed" not in shown
@@ -408,3 +419,112 @@ def test_instrument_refused_for_its_scale_does_not_ask(tmp_path):
         ctx, ws, "set_decision_rule", **{**world.RULES[2], "sesoi_source_kind": "instrument"}
     )
     assert "needs a SESOI in outcome units" in refused["error"] and not ctx.asked
+
+
+# -- the convention is the first margin the researcher is asked about --------------------------
+
+
+def test_a_convention_slope_releases_both_spreads_and_divides_by_the_exposure_spread(
+    tmp_path, monkeypatch
+):
+    ctx, ws = planned_to_rules(tmp_path)
+    monkeypatch.setattr(decision, "_numeric_exposure", lambda _ws, _hid: "WorkExp")
+    monkeypatch.setattr(decision, "_exposure_changed", lambda *_a: False)
+    assert (
+        releases.released_sd(ws, "JobSat") is None and releases.released_sd(ws, "WorkExp") is None
+    )
+    first = call(ctx, ws, "set_decision_rule", **rule(0, "convention"))
+    sd_y, sd_x = releases.released_sd(ws, "JobSat"), releases.released_sd(ws, "WorkExp")
+    assert sd_y and sd_x and first["ok"]
+    assert first["sesoi"] == float(f"{0.2 * sd_y / sd_x:.4g}")
+    sent = len(ctx.sent)
+    assert call(ctx, ws, "set_decision_rule", **rule(0, "convention"))["sesoi"] == first["sesoi"]
+    assert len(ctx.sent) == sent  # the releases are reused
+
+
+def test_researcher_and_instrument_are_refused_until_the_researcher_declines_the_convention(
+    tmp_path,
+):
+    ctx, ws = planned_to_rules(tmp_path)
+    for index, kind in ((0, "instrument"), (2, "researcher")):
+        refused = call(ctx, ws, "set_decision_rule", **world.RULES[index])["error"]
+        assert "kind convention first" in refused and f"The kind {kind} works" in refused
+    assert not ctx.asked and ws.get("decision_rules") is None
+    world.decline_convention(ctx, ws, "H1")
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
+    # H3 was never declined: the decline of H1 does not open it
+    assert "kind convention first" in call(ctx, ws, "set_decision_rule", **world.RULES[2])["error"]
+
+
+def test_a_margin_code_cannot_compute_goes_straight_to_the_researcher(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)  # H2 reads the log of pay
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[1])["ok"]
+    assert len(ctx.asked) == 1 and "0.1" in ctx.asked[0]
+
+
+def test_a_yes_keeps_the_convention_and_is_not_asked_twice(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    first = call(ctx, ws, "set_decision_rule", **rule(0, "convention"))
+    assert first["ok"] and len(ctx.asked) == 1
+    assert mapping(ws, "sesoi_statements")["H1"]["sesoi"] == first["sesoi"]
+    assert str(first["sesoi"]) in ctx.asked[0] and "smallest change worth acting on" in ctx.asked[0]
+    assert call(ctx, ws, "set_decision_rule", **rule(0, "convention"))["ok"]
+    assert len(ctx.asked) == 1
+    assert "sesoi_unconfirmed" not in _rule(ws, "H1")
+
+
+def test_a_no_is_refused_and_the_researchers_own_value_is_then_accepted(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    ctx.reply = ("researcher", "reject", "half a point")
+    refused = call(ctx, ws, "set_decision_rule", **rule(0, "convention"))["error"]
+    assert "did not accept the convention value" in refused and "half a point" in refused
+    assert "kind researcher" in refused and ws.get("decision_rules") is None
+    assert len(ctx.asked) == 1
+    # the same value is not asked again; the kind researcher is open now and asks for its own value
+    assert (
+        "did not accept the convention"
+        in call(ctx, ws, "set_decision_rule", **rule(0, "convention"))["error"]
+    )
+    assert len(ctx.asked) == 1
+    ctx.reply = ("researcher", "approve", "")
+    own = {**world.RULES[0], "sesoi_source_kind": "researcher"}
+    assert call(ctx, ws, "set_decision_rule", **own)["ok"]
+    assert len(ctx.asked) == 2 and "0.5" in ctx.asked[-1]
+    assert ws.get("decision_rules")["H1"]["sesoi"] == 0.5
+
+
+def test_without_a_researcher_the_convention_is_kept_and_the_plan_says_nobody_confirmed_it(
+    tmp_path,
+):
+    ctx, ws = planned_to_rules(tmp_path)
+    ctx.reply = ("agent", "approve", "")
+    result = call(ctx, ws, "set_decision_rule", **rule(0, "convention"))
+    assert result["ok"] and "H1" not in mapping(ws, "sesoi_statements")
+    shown = _rule(ws, "H1")
+    assert shown["sesoi_unconfirmed"] is True and shown["sesoi"] == result["sesoi"]
+    assert any(
+        "Limitation: nobody confirmed" in line for line in _decision_lines({"decision_rule": shown})
+    )
+    # a run never stops here, and the typed kinds stay closed: nobody declined the convention
+    assert "kind convention first" in call(ctx, ws, "set_decision_rule", **world.RULES[0])["error"]
+
+
+def test_margin_questions_of_a_wide_set_are_not_counted_against_the_limit(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    answer = ctx.ask
+
+    def ask(*args, counted=True, **kwargs):
+        if counted:
+            raise AskLimitReached("limit reached")
+        return answer(*args, counted=counted, **kwargs)
+
+    ctx.ask = ask
+    ctx.reply = ("researcher", "reject", "mine")
+    assert "did not accept" in call(ctx, ws, "set_decision_rule", **rule(0, "convention"))["error"]
+    assert "did not accept" in call(ctx, ws, "set_decision_rule", **rule(2, "convention"))["error"]
+    ctx.reply = ("researcher", "approve", "")
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[1])["ok"]
+    assert call(
+        ctx, ws, "set_decision_rule", **{**world.RULES[0], "sesoi_source_kind": "researcher"}
+    )["ok"]
+    assert len(ctx.asked) == 4

@@ -562,6 +562,7 @@ def small_world(tmp_path):
     ctx, ws = world.world(tmp_path)
     estimated(ctx, ws)
     call(ctx, ws, "set_program", **world.PROGRAMS[2])
+    world.decline_convention(ctx, ws, "H3")
     call(ctx, ws, "set_decision_rule", **world.RULES[2])
     return ctx, ws
 
@@ -636,6 +637,7 @@ def test_a_program_that_does_not_compute_on_the_twin_is_named(tmp_path):
     ws.put("programs", {**ws.get("programs"), "H3": row}, Actor.agent)
     same_measure = {**ws.get("estimands")["H3"], "effect_measure": "mean_difference"}
     ws.put("estimands", {**ws.get("estimands"), "H3": same_measure}, Actor.agent)
+    world.decline_convention(ctx, ws, "H3")
     call(ctx, ws, "set_decision_rule", **world.RULES[2])
     result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     assert result["error"].startswith("H3: the program does not compute on the twin")
@@ -664,6 +666,7 @@ def _constant_country_program(ctx, ws):
         {**ws.get("programs"), "H1": {**row, "covariates": world.COVARIATES}},
         Actor.agent,
     )
+    world.decline_convention(ctx, ws, "H1")
     call(ctx, ws, "set_decision_rule", **world.RULES[0])
 
 
@@ -868,6 +871,7 @@ def test_set_decision_rule_names_the_scale_of_the_sesoi(fresh):
     ctx, ws = fresh
     estimated(ctx, ws)
     call(ctx, ws, "set_program", **world.PROGRAMS[0])
+    world.decline_convention(ctx, ws, "H1")
     result = call(ctx, ws, "set_decision_rule", **world.RULES[0])
     assert result["sesoi_scale"].startswith("the SESOI is read on linear_coefficient of linear")
 
@@ -892,10 +896,12 @@ def test_set_program_refuses_a_family_whose_metric_is_not_the_effect_measure(fre
 def test_set_decision_rule_refuses_a_sesoi_beyond_the_bounds_of_the_metric(fresh):
     ctx, ws = fresh
     estimated(ctx, ws)
+    world.decline_convention(ctx, ws, "H3")
     reached = {**world.RULES[2], "sesoi": 1.0}  # eta_squared lies in (0, 1)
     refused = call(ctx, ws, "set_decision_rule", **reached)["error"]
     assert "cannot be reached on eta_squared" in refused and "strictly between" in refused
     assert call(ctx, ws, "set_decision_rule", **world.RULES[2])["ok"]
+    world.decline_convention(ctx, ws, "H1")
     unbounded = {**world.RULES[0], "sesoi": 5.0}  # linear_coefficient has no bounds
     assert call(ctx, ws, "set_decision_rule", **unbounded)["ok"]
 
