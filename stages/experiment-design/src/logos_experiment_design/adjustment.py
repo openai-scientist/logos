@@ -25,21 +25,35 @@ COMPARISON_KIND = "adjustment_set"
 SENTENCE = (
     "Code adds two comparison forks to every hypothesis whose family adjusts for covariates: "
     "no_adjustment takes every covariate out, and wide_adjustment adds every column of the "
-    "dictionary that may adjust. They show how the estimate moves under other adjustment sets "
-    "and are never the verdict; a wide set is only a comparison and may hold a mediator or a "
-    "collider."
+    "dictionary that may adjust, except a near copy of an outcome. They show how the estimate "
+    "moves under other adjustment sets and are never the verdict; a wide set is only a comparison "
+    "and may hold a mediator or a collider."
 )
+
+
+def near_copies_of(ws: Workspace, outcomes: set[str]) -> set[str]:
+    """The columns that the anomalies of the snapshot's profile (kind ``near_copy``) pair with one
+    of ``outcomes``: a column that moves almost together with an outcome."""
+    found: set[str] = set()
+    profile = (ws.get("snapshot") or {}).get("profile") or {}
+    for anomaly in profile.get("anomalies") or []:
+        pair = set(anomaly.get("columns") or []) if anomaly.get("kind") == "near_copy" else set()
+        if pair & outcomes:
+            found |= pair - outcomes
+    return found
 
 
 def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
     """The covariates of ``program``, then every other dictionary column that may adjust: not the
-    exposure, an outcome of the plan or a source of its score, a row identifier, a date, a column
+    exposure, an outcome of the plan or a source of its score, a near copy of one of them (a wide
+    set that holds the outcome's copy measures nothing), a row identifier, a date, a column
     measured after the outcome, or a column a population filter holds at one value. The
     dictionary holds no count of levels or of non-missing rows, so no column is left out for
     either."""
     own = list(program.get("covariates") or [])
     outcomes = programs.outcome_names(ws, program)
     held = programs.fixed_variables(program)
+    copies = near_copies_of(ws, outcomes)
     others = [
         name
         for name, row in variables_of(ws).items()
@@ -47,6 +61,7 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
         and name not in outcomes
         and name not in (program.get("exposure") or [])
         and name not in held
+        and name not in copies
         and row.get("role") != "key"
         and row.get("type") != "date"
         and row.get("time_axis") != "after"

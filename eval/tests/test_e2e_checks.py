@@ -506,7 +506,7 @@ def test_e2e_proof_records_the_commit_and_the_scorer_hash_and_says_not_frozen(
     out = write_out(tmp_path)
     proof = checks.build_proof(out, table(tmp_path))
     info = proof["provenance"]
-    assert info["commit"] == checks._git_head() and info["freeze"] == checks.NOT_FROZEN
+    assert info["commit"] == checks.git_head() and info["freeze"] == checks.NOT_FROZEN
     assert info["scorer_sha256"] == hashlib.sha256(Path(checks.__file__).read_bytes()).hexdigest()
     assert "freeze" not in statuses(proof) and proof["overall"] == checks.PASS
     checks.write_proof(out, proof)
@@ -518,7 +518,7 @@ def test_e2e_freeze_check_fails_when_the_commit_differs_and_passes_when_it_is_eq
     tmp_path: Path,
 ) -> None:
     out = write_out(tmp_path)
-    head = checks._git_head()
+    head = checks.git_head()
     assert head
     frozen_file = tmp_path / "frozen_commit"
     frozen_file.write_text(head, encoding="utf-8")
@@ -529,3 +529,21 @@ def test_e2e_freeze_check_fails_when_the_commit_differs_and_passes_when_it_is_eq
     assert other["overall"] == checks.FAIL and checks.exit_code(other) == 1
     checks.write_proof(out, other)
     assert "differs from the frozen" in (out / checks.PROOF_MD).read_text(encoding="utf-8")
+
+
+def test_e2e_freeze_reads_the_commit_saved_at_the_start_of_the_run_before_the_head_now(
+    tmp_path: Path,
+) -> None:
+    head = checks.git_head()
+    assert head
+    started_at = "1" * 40
+    out = write_out(tmp_path, run={**run_file(), "commit": started_at})
+    proof = checks.build_proof(out, table(tmp_path), frozen=started_at)
+    assert proof["provenance"]["commit"] == started_at
+    assert statuses(proof)["freeze"] == checks.PASS
+    # positive control: the HEAD of this checkout is not the commit of the run
+    other = checks.build_proof(out, table(tmp_path), frozen=head)
+    assert statuses(other)["freeze"] == checks.FAIL
+    # a saved run without the commit falls back to the HEAD now
+    plain = checks.build_proof(write_out(tmp_path / "old"), table(tmp_path), frozen=head)
+    assert plain["provenance"]["commit"] == head and statuses(plain)["freeze"] == checks.PASS

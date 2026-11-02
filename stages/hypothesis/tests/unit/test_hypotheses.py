@@ -6,11 +6,13 @@ import threading
 from typing import Any
 
 import pytest
+from logos_contract.actions import CATALOGUE, PermissionPolicy, Presence, Preset
 from logos_contract.handoff import ContributionType
 from logos_engine import UsageMeter
 from logos_engine.agent import Reply
 from logos_engine.budget import TokenBudget
-from logos_engine.harness import Actor, Workspace, bound_workspace
+from logos_engine.context import Answer
+from logos_engine.harness import ActionPipeline, Actor, Outcome, Workspace, bound_workspace
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
@@ -27,7 +29,9 @@ from logos_hypothesis.evidence.models import (
 from logos_hypothesis.hypotheses import (
     CHECK_PRIOR_ART,
     DICTIONARY_COLUMNS,
+    GUARDS,
     PROPOSE,
+    SELECT_SET,
     PriorArtArgs,
     ProposeArgs,
     SelectArgs,
@@ -36,6 +40,7 @@ from logos_hypothesis.hypotheses import (
     hypothesis_problems,
     hypothesis_tools,
     record_hypothesis,
+    select_guard,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
 from logos_hypothesis.settings import HypothesisSettings
@@ -728,3 +733,71 @@ def test_the_selection_holds_the_floor_capped_by_the_pool():
     for pair in PAIRS[:2]:
         propose_pair(short, *pair)
     assert select(short, ["H1", "H2"], "H1")["ok"]  # the pool holds two pairs, so two suffice
+
+
+# -- a selection that the floor refuses is never put to the researcher ----------------------------
+
+
+class _Asking:
+    engine_key = "hypothesis"
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    def emit(self, *_: Any, **__: Any) -> None:
+        pass
+
+    async def ask_async(self, question: str, options, recommended: str, why: str, **_: Any):
+        self.asked.append(question)
+        return Answer(option_id="approve", label="Approve", text="", by="researcher")
+
+
+def _four_pairs() -> Workspace:
+    ws = two_hypotheses()
+    found = copy.deepcopy(ws.get("hypotheses"))
+    for number, (exposure, outcome) in enumerate([("a", "b"), ("c", "d")], start=3):
+        extra = {
+            **copy.deepcopy(found[0]),
+            "id": f"H{number}",
+            "claim_key": f"{exposure}->{outcome}",
+            "exposure": exposure,
+            "outcome": outcome,
+        }
+        found.append(extra)
+    ws.put("hypotheses", found, Actor.user)
+    return ws
+
+
+def _select_action():
+    return CATALOGUE[SELECT_SET]
+
+
+async def _submit(ws: Workspace, ids: list[str]) -> tuple[Outcome, _Asking, list[int]]:
+    asking = _Asking()
+    policy = PermissionPolicy(presets={"hypothesis": Preset.milestones}, presence=Presence.present)
+    pipeline = ActionPipeline(asking, ws, policy, "hypothesis", GUARDS, lambda: None)  # type: ignore[arg-type]
+    ran: list[int] = []
+
+    async def run() -> None:
+        ran.append(1)
+
+    with bound_workspace(ws):
+        outcome = await pipeline.submit(
+            _select_action(), {"ids": ids, "primary": ids[0]}, Actor.agent, run
+        )
+    return outcome, asking, ran
+
+
+async def test_a_selection_below_the_floor_opens_no_question_and_gives_the_reason():
+    ws = _four_pairs()
+    outcome, asking, ran = await _submit(ws, ["H1", "H2"])
+    assert outcome is Outcome.refused and asking.asked == [] and ran == []
+    with bound_workspace(ws):
+        reason = select_guard(_select_action(), {"ids": ["H1", "H2"], "primary": "H1"})
+    ws.put("selected_set", {"ids": ["H1", "H2"], "primary": "H1"}, Actor.user)
+    assert reason == check_selected_set(ws).reason and "at least 4" in reason
+
+
+async def test_a_selection_at_the_floor_opens_the_question():
+    outcome, asking, ran = await _submit(_four_pairs(), ["H1", "H2", "H3", "H4"])
+    assert outcome is Outcome.done and len(asking.asked) == 1 and ran == [1]

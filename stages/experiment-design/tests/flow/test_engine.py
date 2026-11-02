@@ -163,10 +163,9 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
         state, asked = await drive(h, PRESENT)
     assert state["phase"] == "published", state
     # the estimands, the margin of the three hypotheses (the computed convention of two, the
-    # researcher's own value of the one with a transformed outcome), the permission to ask and the
-    # question of what the researcher has seen,
-    # the lock
-    assert asked == 7
+    # researcher's own value of the one with a transformed outcome), the one question of what the
+    # researcher has seen, the lock
+    assert asked == 6
     states = last_states(h)
     assert len(states) == 9 and set(states.values()) == {"green"}, states
     files = uploaded(h)

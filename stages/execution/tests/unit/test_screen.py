@@ -1,13 +1,16 @@
 """The exposure screen: code tests every column against each outcome of the plan right after the
 unseal, controls the false discovery rate, and makes a candidate of what stays under it."""
 
+import copy
 import json
 
+import numpy as np
 import pytest
 from logos_contract.artifacts.project import ProjectViews, TriedCount
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
 
 from logos_execution import screening
-from logos_execution.data.screen import SCREEN, level_of, reaches_margin
+from logos_execution.data.screen import SCREEN, adjustment, level_of, reaches_margin, screen
 from logos_execution.data.subgroups import PROCEDURE
 from logos_execution.workspace import lock_of, mapping, put
 from tests.support import world
@@ -93,7 +96,8 @@ def test_the_record_holds_names_numbers_and_levels_of_candidates_only(planted):
     screen = ws.get("screen")
     assert set(screen) == {
         "ran", "fdr", "prior_scans", "level", "margin", "rows", "outcomes", "adjusted_for",
-        "cluster", "exposures", "tests", "skipped", "in_plan", "candidates", "room",
+        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs", "candidates",
+        "room",
     }  # fmt: skip
     for entry in [*screen["in_plan"], *screen["candidates"]]:
         assert {"estimate", "p_value", "q_value", "n", "effect"} <= set(entry)
@@ -229,3 +233,70 @@ def test_an_effect_is_ruled_out_only_when_its_whole_interval_is_below_the_margin
     assert reaches_margin(near, 0.2)
     assert not reaches_margin({"estimate": 2.0, "se": 0.02, "effect": 0.15}, 0.2)
     assert reaches_margin({"estimate": -2.0, "se": 0.2, "effect": 0.19}, 0.2)
+
+
+def _copy_plan(w, fork_covariates):
+    """The plan of ``w`` with a comparison fork of H1 that adjusts for ``fork_covariates``."""
+    plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
+    fork = copy.deepcopy(plan.robustness["H1"]["forks"][0])
+    fork.update({"name": "wide_adjustment", "comparison": "adjustment_set"})
+    fork["program"]["covariates"] = fork_covariates
+    plan.robustness["H1"]["forks"].append(fork)
+    return plan
+
+
+def test_the_adjustment_leaves_out_the_covariates_of_a_comparison_fork(planted):
+    without = adjustment(AnalysisPlan.model_validate(planted.plan), planted.frame)
+    plan = _copy_plan(planted, ["age", "site", "w"])
+    assert adjustment(plan, planted.frame) == without == {"y": ["age"], "z": []}
+    # positive control: a fork of the agent without the key still counts
+    del plan.robustness["H1"]["forks"][-1]["comparison"]
+    assert adjustment(plan, planted.frame)["y"] == ["age", "site", "w"]
+
+
+def test_a_real_effect_is_a_candidate_although_a_comparison_fork_holds_a_copy_of_the_outcome(
+    planted,
+):
+    frame = planted.frame.copy()
+    noise = np.random.default_rng(3).normal(0, 0.02, len(frame))
+    frame["y_copy"] = (frame["y"] + noise).round(4)
+    plan = _copy_plan(planted, ["age", "y_copy"])
+    keep = np.ones(len(frame), dtype=bool)
+    snapshot = DatasetSnapshot.model_validate(planted.snapshot)
+    found = screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+    assert found["adjusted_for"]["y"] == ["age"]
+    assert any(c["exposure"] == "pilot" and c["outcome"] == "y" for c in found["candidates"])
+
+
+def _with_near_copy(w, frame):
+    snapshot = DatasetSnapshot.model_validate(
+        {
+            **w.snapshot,
+            "profile": {
+                "anomalies": [
+                    {"id": "near_copy:y+y_copy", "kind": "near_copy", "columns": ["y_copy", "y"]}
+                ]
+            },
+        }
+    )
+    plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
+    keep = np.ones(len(frame), dtype=bool)
+    return screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+
+
+def test_an_outcome_and_its_near_copy_are_listed_and_never_a_candidate(planted):
+    frame = planted.frame.copy()
+    frame["y_copy"] = (frame["y"] + np.random.default_rng(3).normal(0, 0.02, len(frame))).round(4)
+    frame["y_lookalike"] = (
+        frame["y"] + np.random.default_rng(4).normal(0, 0.02, len(frame))
+    ).round(4)
+    found = _with_near_copy(planted, frame)
+    assert [(r["exposure"], r["outcome"]) for r in found["near_copy_pairs"]] == [("y_copy", "y")]
+    pairs = {(c["exposure"], c["outcome"]) for c in found["candidates"]}
+    assert ("y_copy", "y") not in pairs
+    # positive controls: the same copy not named by the snapshot, and the planted effect, stay
+    assert ("y_lookalike", "y") in pairs and ("pilot", "y") in pairs

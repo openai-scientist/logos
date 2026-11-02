@@ -412,6 +412,19 @@ def describe_selection(args: SelectArgs) -> str:
     return f"Hypotheses {', '.join(args.ids)}, with {args.primary} as the primary one."
 
 
+def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
+    """A selection that ``check_selected_set`` would refuse is refused before the researcher is
+    asked, with the words of that check: a person never approves what code already refuses."""
+    if action.name != SELECT_SET:
+        return None
+    ids, primary = list(args.get("ids") or []), str(args.get("primary") or "")
+    problems = _set_problems(current_workspace(), ids, primary)
+    return "; ".join(problems) or None
+
+
+GUARDS = [select_guard]
+
+
 def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws = current_workspace()
     if problems := _set_problems(ws, args.ids, args.primary):

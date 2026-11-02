@@ -30,12 +30,14 @@ RESERVE_TIER = "reserve"
 REPLICATED_TIER = "replicated"
 
 
-def programs_of(plan: AnalysisPlan) -> list[IndexedExperiment]:
-    """The main program of each hypothesis and each robustness fork, in plan order."""
+def programs_of(plan: AnalysisPlan, *, comparisons: bool = True) -> list[IndexedExperiment]:
+    """The main program of each hypothesis and each robustness fork, in plan order. A comparison
+    fork (the key ``comparison``) is left out when ``comparisons`` is false."""
     found = [IndexedExperiment.model_validate(h["program"]) for h in plan.hypotheses]
     for hypothesis in plan.hypotheses:
         for fork in (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []:
-            found.append(IndexedExperiment.model_validate(fork["program"]))
+            if comparisons or "comparison" not in fork:
+                found.append(IndexedExperiment.model_validate(fork["program"]))
     return found
 
 
@@ -60,19 +62,31 @@ def plan_pairs(plan: AnalysisPlan) -> set[tuple[str, str]]:
 
 def adjustment(plan: AnalysisPlan, frame: pd.DataFrame) -> dict[str, list[str]]:
     """For each outcome column of the plan's main programs, the union of the covariates of every
-    program of the plan with that outcome, in plan order, as far as the table has them."""
+    program of the plan with that outcome, in plan order, as far as the table has them. The
+    comparison forks are left out: their wide set holds nearly every column, a copy of the
+    outcome among them, and an exposure adjusted for that loses its effect."""
     found: dict[str, list[str]] = {}
     mains = [IndexedExperiment.model_validate(h["program"]) for h in plan.hypotheses]
     for outcome in dict.fromkeys(o for p in mains for o in p.outcome):
         covariates = [
             c
-            for p in programs_of(plan)
+            for p in programs_of(plan, comparisons=False)
             if outcome in p.outcome
             for c in p.covariates
             if c in frame.columns and c != outcome
         ]
         found[outcome] = list(dict.fromkeys(covariates))
     return found
+
+
+def near_copy_pairs(snapshot: DatasetSnapshot) -> set[frozenset[str]]:
+    """The pairs of columns that the anomalies of the snapshot's profile (kind ``near_copy``) call
+    a near copy of each other: one is derived from the other or recorded after it."""
+    return {
+        frozenset(anomaly["columns"])
+        for anomaly in snapshot.profile.get("anomalies") or []
+        if anomaly.get("kind") == "near_copy" and len(anomaly.get("columns") or []) == 2
+    }
 
 
 def categorical_columns(snapshot: DatasetSnapshot) -> set[str]:
@@ -236,11 +250,12 @@ def screen(
     prior_scans: int,
 ) -> dict[str, Any]:
     """The screen on the rows ``keep`` selects: its record, with the tests run and skipped, the
-    pairs of the plan (listed, never candidates) and the candidates, strongest first. A candidate
-    is a pair outside the plan whose Benjamini-Hochberg adjusted p is at most the level and whose
-    interval reaches ``margin`` standard deviations (``reaches_margin``). A candidate's ``one`` is
-    the value of a two-valued exposure that it counts as 1 (None for a column of numbers). The
-    record names columns, signs and sizes; it holds no row."""
+    pairs of the plan (listed, never candidates), the pairs of an outcome and its near copy (listed
+    under ``near_copy_pairs``, never candidates) and the candidates, strongest first. A candidate
+    is a pair outside the plan, and not a near copy, whose Benjamini-Hochberg adjusted p is at
+    most the level and whose interval reaches ``margin`` standard deviations (``reaches_margin``).
+    A candidate's ``one`` is the value of a two-valued exposure that it counts as 1 (None for a
+    column of numbers). The record names columns, signs and sizes; it holds no row."""
     cluster = unit_column(frame)
     categorical = categorical_columns(snapshot)
     adjust = adjustment(plan, frame)
@@ -281,12 +296,20 @@ def screen(
         }
         for test, adjusted in zip(tests, q, strict=True)
     ]
+    copies = near_copy_pairs(snapshot)
     in_plan = [r for r in rows if (r["exposure"], r["outcome"]) in listed]
+    near_copies = [
+        r
+        for r in rows
+        if frozenset((r["exposure"], r["outcome"])) in copies
+        and (r["exposure"], r["outcome"]) not in listed
+    ]
     found = sorted(
         (
             {**r, "one": exposures[r["exposure"]]}
             for r in rows
             if (r["exposure"], r["outcome"]) not in listed
+            and frozenset((r["exposure"], r["outcome"])) not in copies
             and r["q_value"] <= level
             and reaches_margin(r, margin)
         ),
@@ -306,5 +329,6 @@ def screen(
         "tests": len(tests),
         "skipped": answer["skipped"],
         "in_plan": in_plan,
+        "near_copy_pairs": near_copies,
         "candidates": found,
     }

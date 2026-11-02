@@ -57,6 +57,7 @@ from logos_hypothesis.handoff import (
 from logos_hypothesis.hypotheses import (
     CHECK_PRIOR_ART,
     DICTIONARY_COLUMNS,
+    GUARDS,
     PROPOSE,
     SELECT_SET,
     check_hypotheses,
@@ -240,7 +241,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         ],
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
-        guards=[],
+        guards=GUARDS,
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
         handoff=(names.HYPOTHESES_FILE, names.HYPOTHESES),

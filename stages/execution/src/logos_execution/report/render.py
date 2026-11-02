@@ -440,6 +440,12 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
             + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in listed)
             + "."
         )
+    if copies := found.get("near_copy_pairs"):
+        lines.append(
+            "Pairs of an outcome and its near copy (listed, not candidates): "
+            + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in copies)
+            + "."
+        )
     shown = found.get("candidates") or []
     lines += ["Screen candidates:" if shown else "Screen candidates: none."]
     for c in shown:

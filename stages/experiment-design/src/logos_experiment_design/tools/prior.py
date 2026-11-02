@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.actions import ActionGroup, ActionType, Level
+from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
@@ -19,10 +19,10 @@ from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.decision import ACCEPT, DECLINE
 from logos_experiment_design.workspace import put
 
+#: The tool puts the question itself and records only a researcher's reply, so the action passes
+#: the pipeline without a question of its own: a second one would ask the same thing twice.
 RECORD_PRIOR_KNOWLEDGE = ActionType(
-    name="experiment_design.record_prior_knowledge",
-    group=ActionGroup.content_judgment,
-    floor=Level.must_ask,
+    name="experiment_design.record_prior_knowledge", group=ActionGroup.read_compute
 )
 KEY = "prior_knowledge"
 QUESTION = (

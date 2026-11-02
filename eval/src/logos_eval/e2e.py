@@ -242,6 +242,8 @@ class Record:
     stages: list[dict[str, Any]] = field(default_factory=list)
     answers: list[dict[str, Any]] = field(default_factory=list)
     failure: dict[str, Any] | None = None
+    #: The git commit of this checkout when the run started or was resumed.
+    commit: str | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
 
     def fail(self, stage: str | None, code: str, message: str) -> None:
@@ -279,6 +281,7 @@ def write_run_files(record: Record, out: Path) -> None:
         "stages": record.stages,
         "answers": record.answers,
         "failure": record.failure,
+        "commit": record.commit,
     }
     (out / checks.RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
     lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in record.events)
@@ -403,6 +406,7 @@ def start(
     tag: str,
     validation_path: Path | None = None,
 ) -> None:
+    record.commit = checks.git_head()
     platform.set_models(env)
     record.project_id = platform.create_project(f"E2E run {tag}")
     version_id = platform.upload(record.project_id, f"e2e-{csv_path.stem}-{tag}", csv_path)
@@ -423,6 +427,7 @@ def start(
 def resume(platform: Platform, record: Record, env: RunEnv, target: str) -> None:
     """Start the failed stage of an existing run again, given as ``project_id:run_id``, so a defect
     in a late stage does not pay for the stages before it again."""
+    record.commit = checks.git_head()
     platform.set_models(env)
     record.project_id, record.run_id = target.split(":", 1)
     failed = [
