@@ -183,6 +183,7 @@ def build_bundle(
     tried_ledger: Sequence[Mapping[str, Any]],
     candidates: Sequence[LaneCandidate],
     post_hoc: Sequence[Mapping[str, Any]] = (),
+    screen: Mapping[str, Any] | None = None,
 ) -> EvidenceBundle:
     """Fill every field of the bundle.
 
@@ -224,7 +225,8 @@ def build_bundle(
             {"kind": "missingness_by_arm", **found}
             for eid in sorted(main_ids)
             if (found := (dry_runs.get(eid) or {}).get("missingness"))
-        ],
+        ]
+        + ([] if screen is None else [{"kind": "exposure_screen", **screen}]),
         robustness=_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
         deviation_log=deviations,
         tried_ledger=[dict(entry) for entry in tried_ledger],

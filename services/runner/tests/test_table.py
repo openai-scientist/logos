@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from logos_contract import JobRequest, JobResult
 from logos_contract.jobs import TableAsk, TableCall, TableRecipe
-from logos_tables.ops import answer, impute_sensitivity
+from logos_tables.ops import answer, exposure_scan, impute_sensitivity
 from logos_tables.reading import read_dataset
 
 from logos_runner import __version__
@@ -458,3 +458,47 @@ def test_the_firewall_refuses_a_foreign_word_in_a_sensitivity_answer():
 def test_the_firewall_passes_the_fixed_reason_of_a_sensitivity_answer_that_failed():
     failed = {"imputed": {"status": "fail", "reason": "categorical_missing"}}
     assert check(fake(failed), one_call_request(), NAMES_Y).table == [failed]
+
+
+def _scan_answer() -> dict:
+    rows = 80
+    frame = pd.DataFrame(
+        {
+            "age": [float(i % 9) for i in range(rows)],
+            "flag": [float(i % 2) for i in range(rows)],
+            "y": [float((i * 7) % 11 - 5) for i in range(rows)],
+        }
+    )
+    args = {
+        "outcomes": ["y"],
+        "exposures": ["age", "flag"],
+        "adjust": {"y": []},
+        "min_rows": 30,
+        "min_cell": 5,
+    }
+    return exposure_scan(frame, args)
+
+
+NAMES_SCAN = TableNames(frozenset({"age", "flag", "y"}), frozenset())
+
+
+def test_the_firewall_passes_an_exposure_scan_answer_with_no_row_in_it():
+    answer_ = _scan_answer()
+    assert len(answer_["exposure_scan"]["tests"]) == 2
+    out = check(fake(answer_), one_call_request(), NAMES_SCAN)
+    assert out.table == [answer_]
+
+
+def test_the_firewall_refuses_a_negative_or_a_foreign_entry_in_an_exposure_scan_answer():
+    answer_ = _scan_answer()
+    answer_["exposure_scan"]["tests"][0]["estimate"] = -0.2
+    with pytest.raises(FirewallError, match="negative"):
+        check(fake(answer_), one_call_request(), NAMES_SCAN)
+    foreign = _scan_answer()
+    foreign["exposure_scan"]["tests"][0][SECRET] = 1.0
+    with pytest.raises(FirewallError, match="not allowed"):
+        check(fake(foreign), one_call_request(), NAMES_SCAN)
+    unnamed = _scan_answer()
+    unnamed["exposure_scan"]["tests"][0]["exposure"] = SECRET
+    with pytest.raises(FirewallError, match="not allowed"):
+        check(fake(unnamed), one_call_request(), NAMES_SCAN)

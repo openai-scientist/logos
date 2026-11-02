@@ -398,11 +398,57 @@ def _iceman_lines(record: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def _screen_lines(bundle: EvidenceBundle) -> list[str]:
+    """The exposure screen: what code tested, what stayed under the false discovery level, and
+    what became of it. The words are the exploration's: a candidate, never a verdict."""
+    found = next((d for d in bundle.diagnostics if d.get("kind") == "exposure_screen"), None)
+    if found is None:
+        return []
+    if not found.get("ran"):
+        return [
+            "Exposure screen: not run. " + "; ".join(found.get("gaps") or ["no reason recorded"]),
+            "",
+        ]
+    adjusted = "; ".join(
+        f"{outcome}: {', '.join(names) or 'nothing'}"
+        for outcome, names in (found.get("adjusted_for") or {}).items()
+    )
+    lines = [
+        "Exposure screen. After the unseal, code fitted each outcome of the plan on "
+        f"{fmt(found.get('exposures'))} other columns of the {fmt(found.get('rows'))} "
+        f"exploration rows with one fixed adjustment ({adjusted}). "
+        f"{fmt(found.get('tests'))} tests ran and {fmt(found.get('skipped'))} were skipped. "
+        "The false discovery rate was held at "
+        f"{fmt(found.get('level'))} (Benjamini-Hochberg), and a pair counted only with an effect "
+        f"above {fmt(found.get('margin'))} standard deviations of the outcome. It is post hoc: "
+        "no pair of the screen is a verdict.",
+        "",
+    ]
+    if listed := found.get("in_plan"):
+        lines.append(
+            "Pairs the plan already tests (listed, not candidates): "
+            + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in listed)
+            + "."
+        )
+    shown = found.get("candidates") or []
+    lines += ["Screen candidates:" if shown else "Screen candidates: none."]
+    for c in shown:
+        result = c.get("result") or "no candidate card: the settings left no room"
+        lines.append(
+            f"- {c.get('card') or 'no card'}: {c['exposure']} and {c['outcome']} "
+            f"(estimate {fmt(c.get('estimate'))}, adjusted p {fmt(c.get('q_value'))}, "
+            f"n {fmt(c.get('n'))}): {result}."
+        )
+    return [*lines, ""]
+
+
 def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
     lines = ["## Exploration", ""]
+    lines += _screen_lines(bundle)
     ledger = bundle.tried_ledger
     if not ledger:
-        lines += ["Nothing was tried.", ""]
+        screened = any(d.get("kind") == "exposure_screen" for d in bundle.diagnostics)
+        lines += ["No subgroup procedure was tried." if screened else "Nothing was tried.", ""]
     else:
         lines += [
             "Every procedure tried after the unseal, with its signal (the largest |z| of an "
@@ -453,6 +499,7 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
         where = (
             f"{card['modifier']} = {card['level']}" if card.get("modifier") else candidate.claim_key
         )
+        measure = "association" if card.get("kind") == "screen" else "interaction"
         if card.get("direction"):
             where += f", {card['direction']}"
         lines.append(
@@ -460,7 +507,7 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
         )
         if test.get("computed"):
             lines.append(
-                f"  - Test on held-back rows: n {fmt(test.get('n'))}, interaction "
+                f"  - Test on held-back rows: n {fmt(test.get('n'))}, {measure} "
                 f"{fmt(test.get('estimate'))}, one-sided p {fmt(test.get('p_one_sided'))}, "
                 f"adjusted p {fmt(test.get('p_adjusted'))}."
             )

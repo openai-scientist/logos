@@ -17,6 +17,7 @@ import pandas as pd
 from logos_contract.jobs import TableAsk, TableCall, TableRecipe
 from pydantic import BaseModel, Field
 
+from logos_tables.association import association_scan
 from logos_tables.blind import leakage_flags
 from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.harmonise import is_numeric, level_set, overlap_share
@@ -126,6 +127,15 @@ class _Impute(BaseModel):
     deltas: list[float]  # shifts of the imputed outcome, in standard deviations of the outcome
     sesoi: float | None = Field(None, gt=0)
     min_cell: int = Field(ge=1)
+
+
+class _ExposureScan(BaseModel):
+    outcomes: list[str]
+    exposures: list[str]  # numeric or two-valued (0 and 1) columns
+    adjust: dict[str, list[str]] = {}  # the covariates of each outcome; the same for every exposure
+    cluster: str | None = None  # standard errors are clustered by the units of this column
+    min_rows: int = Field(ge=3)  # complete rows a test needs
+    min_cell: int = Field(ge=1)  # rows an arm of a two-valued exposure needs
 
 
 class _Overlap(BaseModel):
@@ -295,6 +305,44 @@ def impute_sensitivity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             "grid": [row(shift, pooled) for shift, pooled in found["grid"].items()],
             "reaches": found["reaches"],
             "tipping": None if found["tipping"] is None else _signed(found["tipping"]),
+        }
+    }
+
+
+def exposure_scan(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
+    """The operation ``exposure_scan``. It is not in ``OPS`` yet, for the reason given at
+    ``impute_sensitivity``.
+
+    Each outcome fitted on each exposure with the covariates of that outcome (least squares,
+    robust standard errors, see ``association``). An answer holds, for each test, the exposure
+    and outcome names, the estimate as a size and a sign (``_signed``), its standard error, the
+    two-sided p, the rows used and the size of the effect in standard deviations; and the number
+    of tests skipped. No row and no cell value of one row leaves."""
+    a = _ExposureScan.model_validate(args)
+    tests, skipped = association_scan(
+        frame,
+        outcomes=a.outcomes,
+        exposures=a.exposures,
+        adjust=a.adjust,
+        cluster=a.cluster,
+        min_rows=a.min_rows,
+        min_cell=a.min_cell,
+    )
+    return {
+        "exposure_scan": {
+            "tests": [
+                {
+                    "exposure": t.exposure,
+                    "outcome": t.outcome,
+                    "estimate": _signed(t.estimate),
+                    "se": t.se,
+                    "p_value": t.p_value,
+                    "n": t.n,
+                    "effect": t.effect,
+                }
+                for t in tests
+            ],
+            "skipped": skipped,
         }
     }
 

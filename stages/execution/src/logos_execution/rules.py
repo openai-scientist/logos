@@ -16,6 +16,24 @@ class Rule(NamedTuple):
 ENGINE = (
     Rule("A scan already in the ledger is refused.", "tools.exploration:_same_scan"),
     Rule(
+        "Right after the unseal, code screens the table without a choice of yours.",
+        "screening:screen_exposures",
+    ),
+    Rule(
+        "It holds the false discovery rate at scan_fdr across all its tests (Benjamini-Hochberg)",
+        "data.screen:screen",
+    ),
+    Rule(
+        "A pair the plan already tests is listed, never a candidate.",
+        "data.screen:plan_pairs",
+    ),
+    Rule(
+        "Code proposes every other pair under that level with an effect above scan_margin "
+        "standard deviations of the outcome as a candidate while the settings leave room, and "
+        "you cannot drop one.",
+        "screening:screen_exposures",
+    ),
+    Rule(
         "an entry of the envelope with an error is repaired with rerun_program; a posted result "
         "is final.",
         "tools.unseal:_rerun",
@@ -147,6 +165,7 @@ _BLIND_SOURCE = "doi:10.1146/annurev.nucl.55.090704.151521; arXiv:physics/031210
 _HOLM = "Sequentially rejective multiple test (Holm 1979)"
 _TOST = "Equivalence by two one-sided tests (Lakens 2017; Schuirmann 1987), adapted from psychology"
 _ICEMAN = "ICEMAN v1.1 (Schandelmaier 2020), adapted from randomised trials"
+_EWAS = "Environment-wide association study (Patel, Bhattacharya and Butte 2010), adapted"
 _SURVEY = "Analysing subsets of a survey (Lumley, survey package vignette), adapted"
 _SURVEY_SOURCE = "https://cran.r-project.org/web/packages/survey/vignettes/domain.pdf"
 _TARMOS = "TARMOS (Lee 2021) and Sterne et al. 2009, adapted"
@@ -540,6 +559,41 @@ METHOD_CARDS = (
         ),
     ),
     MethodCard(
+        "exploration",
+        _EWAS,
+        "doi:10.1371/journal.pone.0010746",
+        (
+            # (level assigned) A pair that is not tested with the same adjustment as the others
+            # cannot be compared with them, so the false discovery rate would mean nothing.
+            Requirement(
+                "Every exposure is tested against each outcome with the same adjustment.",
+                "must",
+                "check",
+                "data.screen:adjustment",
+            ),
+            # (level assigned) Without control of the false discovery rate, a screen of many
+            # columns lists chance findings.
+            Requirement(
+                "The false discovery rate over all tests of the screen is controlled.",
+                "must",
+                "check",
+                "data.screen:screen",
+            ),
+            Requirement(
+                "A finding is validated on data the screen did not use.",
+                "must",
+                "check",
+                "screening:confirm_cards",
+            ),
+            Requirement(
+                "The screen runs the same way on the same table, whoever asks.",
+                "should",
+                "check",
+                "screening:screen_exposures",
+            ),
+        ),
+    ),
+    MethodCard(
         "confirmatory",
         _SURVEY,
         _SURVEY_SOURCE,
@@ -727,6 +781,9 @@ BOUNDARIES = (
     # entry; no code tests that its words fit the tier. The Skeptic looks for a candidate
     # described as confirmed without the tier.
     Boundary("candidates.details.card.statement", "check", "tools.exploration:_propose"),
+    # A screen candidate is made by code from the screen; its statement is code text.
+    Boundary("candidates.details.card.screen", "derive", "screening:screen_exposures"),
+    Boundary("diagnostics.exposure_screen", "derive", "data.screen:screen"),
     Boundary("candidates.details.card.statement", "judge", "the Skeptic: overclaim"),
     Boundary("tables_and_figures", "derive", "report.figures:figure_data"),
     Boundary("replication_package", "derive", "report.package:replication_package"),

@@ -1,0 +1,301 @@
+"""The exposure screen: after the unseal, code fits every plan outcome on every other measured
+column with one fixed adjustment, on the exploration rows, controls the false discovery rate of
+the tests with the Benjamini-Hochberg step-up, and proposes what stays under it as candidates. The
+reserve rows and the validation source then decide their tier (``tools.exploration``). The method
+is the exposure-wide association study of Patel, Bhattacharya and Butte (2010, PLoS ONE): every
+exposure gets the same test and the same adjustment, the false discovery rate is controlled, and a
+finding is validated on separate data.
+
+The screen reads no model text and needs no choice of the agent, so one table gives one result."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from logos_analysis.program import significant
+from logos_contract.artifacts import IndexedExperiment
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
+from logos_tables.harmonise import is_numeric
+from logos_tables.ops import exposure_scan
+from scipy import stats
+
+from logos_execution.data.subgroups import unit_column
+
+SCREEN = "exposure_scan"
+KIND = "screen"
+RESERVE_TIER = "reserve"
+REPLICATED_TIER = "replicated"
+
+
+def programs_of(plan: AnalysisPlan) -> list[IndexedExperiment]:
+    """The main program of each hypothesis and each robustness fork, in plan order."""
+    found = [IndexedExperiment.model_validate(h["program"]) for h in plan.hypotheses]
+    for hypothesis in plan.hypotheses:
+        for fork in (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []:
+            found.append(IndexedExperiment.model_validate(fork["program"]))
+    return found
+
+
+def _sources(program: IndexedExperiment, names: list[str]) -> set[str]:
+    """``names`` and the columns that the program's transforms made them from."""
+    found = set(names)
+    for transform in program.transforms:
+        if transform.into in found:
+            found |= set(transform.variables)
+    return found
+
+
+def plan_pairs(plan: AnalysisPlan) -> set[tuple[str, str]]:
+    """The (exposure column, outcome column) pairs that a program of the plan already tests."""
+    pairs: set[tuple[str, str]] = set()
+    for program in programs_of(plan):
+        for outcome in _sources(program, program.outcome):
+            for exposure in _sources(program, program.exposure):
+                pairs.add((exposure, outcome))
+    return pairs
+
+
+def adjustment(plan: AnalysisPlan, frame: pd.DataFrame) -> dict[str, list[str]]:
+    """For each outcome column of the plan's main programs, the union of the covariates of every
+    program of the plan with that outcome, in plan order, as far as the table has them."""
+    found: dict[str, list[str]] = {}
+    mains = [IndexedExperiment.model_validate(h["program"]) for h in plan.hypotheses]
+    for outcome in dict.fromkeys(o for p in mains for o in p.outcome):
+        covariates = [
+            c
+            for p in programs_of(plan)
+            if outcome in p.outcome
+            for c in p.covariates
+            if c in frame.columns and c != outcome
+        ]
+        found[outcome] = list(dict.fromkeys(covariates))
+    return found
+
+
+def categorical_columns(snapshot: DatasetSnapshot) -> set[str]:
+    """The columns the dictionary calls nominal: their digits are codes, not numbers."""
+    return {
+        str(r["column"])
+        for r in snapshot.dictionary
+        if r.get("column") and r.get("measure") == "nominal"
+    }
+
+
+def typed(series: pd.Series, categorical: bool) -> pd.Series:
+    """The column as the screen reads it: numbers where every present cell is a number and the
+    dictionary does not call the column nominal, otherwise as it is."""
+    if not categorical and is_numeric(series):
+        return pd.to_numeric(series, errors="coerce").astype(float)
+    return series
+
+
+def _one(series: pd.Series) -> Any:
+    """The value an exposure of two values counts as 1: the larger, by order."""
+    value = sorted(series.dropna().unique())[1]
+    return value.item() if hasattr(value, "item") else value
+
+
+def candidate_exposures(
+    snapshot: DatasetSnapshot, frame: pd.DataFrame, outcomes: list[str], cluster: str | None
+) -> dict[str, Any]:
+    """The columns that may be an exposure, each with the value it counts as 1 when it has two
+    values (None for a column of numbers): not an outcome, not the identifier or cluster column,
+    and not a column the dictionary places after the outcome."""
+    rows = {str(r["column"]): r for r in snapshot.dictionary if r.get("column")}
+    nominal = categorical_columns(snapshot)
+    found: dict[str, Any] = {}
+    for name in frame.columns:
+        row = rows.get(str(name), {})
+        if name in outcomes or name == cluster:
+            continue
+        if row.get("role") == "key" or row.get("time_axis") == "after":
+            continue
+        series = typed(frame[name], str(name) in nominal)
+        distinct = series.dropna().nunique()
+        if distinct == 2:
+            found[str(name)] = _one(series)
+        elif distinct > 2 and pd.api.types.is_numeric_dtype(series):
+            found[str(name)] = None
+    return found
+
+
+def coded(series: pd.Series, one: Any) -> pd.Series:
+    """The exposure as numbers: a column of two values as 1 where it is ``one``, 0 elsewhere and
+    missing where it is missing; a column of numbers as it is."""
+    if one is None:
+        return series
+    out = (series == one).astype(float)
+    return out.where(series.notna())
+
+
+def _frame(
+    frame: pd.DataFrame,
+    keep: np.ndarray,
+    columns: list[str],
+    exposures: Mapping[str, Any],
+    categorical: set[str],
+    cluster: str | None,
+) -> pd.DataFrame:
+    part = frame.loc[keep, list(dict.fromkeys(columns))].copy()
+    for name in part.columns:
+        if name != cluster:
+            part[name] = typed(part[name], name in categorical)
+    for name, one in exposures.items():
+        part[name] = coded(part[name], one)
+    return part
+
+
+def _signed(estimate: Mapping[str, Any]) -> float:
+    return -float(estimate["abs"]) if estimate["negative"] else float(estimate["abs"])
+
+
+def fit_pair(
+    frame: pd.DataFrame,
+    *,
+    exposure: str,
+    outcome: str,
+    one: Any,
+    adjust: list[str],
+    categorical: set[str],
+    cluster: str | None,
+    min_rows: int,
+    min_cell: int,
+) -> dict[str, Any] | None:
+    """The one test of ``outcome`` on ``exposure`` on the rows of ``frame``, or None when the
+    pair cannot be fitted on them. ``categorical`` names the columns whose digits are codes."""
+    names = list(dict.fromkeys([exposure, outcome, *adjust, *([cluster] if cluster else [])]))
+    answer = exposure_scan(
+        _frame(
+            frame, np.ones(len(frame), dtype=bool), names, {exposure: one}, categorical, cluster
+        ),
+        {
+            "outcomes": [outcome],
+            "exposures": [exposure],
+            "adjust": {outcome: adjust},
+            "cluster": cluster,
+            "min_rows": min_rows,
+            "min_cell": min_cell,
+        },
+    )["exposure_scan"]
+    if not answer["tests"]:
+        return None
+    test = answer["tests"][0]
+    return {
+        "estimate": _signed(test["estimate"]),
+        "se": test["se"],
+        "p_value": test["p_value"],
+        "n": test["n"],
+        "effect": test["effect"],
+    }
+
+
+def one_sided(test: Mapping[str, Any], direction: str) -> dict[str, Any]:
+    """``test`` read in the direction the screen saw: its sign, its z and its one-sided p."""
+    sign = 1 if direction == "positive" else -1
+    agrees = test["estimate"] * sign > 0
+    half = test["p_value"] / 2
+    return {
+        "computed": True,
+        "n": test["n"],
+        "estimate": significant(test["estimate"]),
+        "z": significant(test["estimate"] / test["se"]),
+        "sign_agrees": agrees,
+        "p_one_sided": significant(half if agrees else 1 - half),
+    }
+
+
+def level_of(fdr: float, prior_scans: int) -> float:
+    """The false discovery level of this screen. Each scan that earlier runs made on the same
+    snapshot and rows is one more family tried on the same null, so the level is shared among
+    them (Bonferroni), as the noise bar of the subgroup scan is (``bar_quantile``)."""
+    return fdr / (1 + max(prior_scans, 0))
+
+
+def screen(
+    frame: pd.DataFrame,
+    keep: np.ndarray,
+    plan: AnalysisPlan,
+    snapshot: DatasetSnapshot,
+    *,
+    fdr: float,
+    margin: float,
+    min_rows: int,
+    min_cell: int,
+    prior_scans: int,
+) -> dict[str, Any]:
+    """The screen on the rows ``keep`` selects: its record, with the tests run and skipped, the
+    pairs of the plan (listed, never candidates) and the candidates, strongest first. A candidate
+    is a pair outside the plan whose Benjamini-Hochberg adjusted p is at most the level and whose
+    effect is above ``margin`` standard deviations. A candidate's ``one`` is the value of a
+    two-valued exposure that it counts as 1 (None for a column of numbers). The record names
+    columns, signs and sizes; it holds no row."""
+    cluster = unit_column(frame)
+    categorical = categorical_columns(snapshot)
+    adjust = adjustment(plan, frame)
+    outcomes = [o for o in adjust if o in frame.columns]
+    exposures = candidate_exposures(snapshot, frame, outcomes, cluster)
+    needed = [*outcomes, *exposures, *(c for a in adjust.values() for c in a)]
+    answer = exposure_scan(
+        _frame(
+            frame, keep, [*needed, *([cluster] if cluster else [])], exposures, categorical, cluster
+        ),
+        {
+            "outcomes": outcomes,
+            "exposures": list(exposures),
+            "adjust": adjust,
+            "cluster": cluster,
+            "min_rows": min_rows,
+            "min_cell": min_cell,
+        },
+    )["exposure_scan"]
+    tests = answer["tests"]
+    level = level_of(fdr, prior_scans)
+    q = (
+        stats.false_discovery_control([t["p_value"] for t in tests], method="bh")
+        if tests
+        else np.empty(0)
+    )
+    listed = plan_pairs(plan)
+    rows = [
+        {
+            "exposure": test["exposure"],
+            "outcome": test["outcome"],
+            "estimate": significant(_signed(test["estimate"])),
+            "se": significant(test["se"]),
+            "p_value": significant(test["p_value"]),
+            "q_value": significant(float(adjusted)),
+            "n": test["n"],
+            "effect": significant(test["effect"]),
+        }
+        for test, adjusted in zip(tests, q, strict=True)
+    ]
+    in_plan = [r for r in rows if (r["exposure"], r["outcome"]) in listed]
+    found = sorted(
+        (
+            {**r, "one": exposures[r["exposure"]]}
+            for r in rows
+            if (r["exposure"], r["outcome"]) not in listed
+            and r["q_value"] <= level
+            and r["effect"] > margin
+        ),
+        key=lambda r: (r["p_value"], r["exposure"], r["outcome"]),
+    )
+    return {
+        "ran": True,
+        "fdr": fdr,
+        "prior_scans": prior_scans,
+        "level": significant(level),
+        "margin": margin,
+        "rows": int(keep.sum()),
+        "outcomes": outcomes,
+        "adjusted_for": adjust,
+        "cluster": cluster,
+        "exposures": len(exposures),
+        "tests": len(tests),
+        "skipped": answer["skipped"],
+        "in_plan": in_plan,
+        "candidates": found,
+    }

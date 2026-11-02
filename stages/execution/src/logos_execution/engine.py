@@ -49,8 +49,8 @@ The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", 
 estimate), "drift" (programs whose rows differ from the plan by more than the tolerance),
 "envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
 "unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
-"ledger", "candidates" and "post_hoc". Read with read_object only what the item at hand needs;
-contract_status tells what is missing.
+"screen", "ledger", "candidates" and "post_hoc". Read with read_object only what the item at hand
+needs; contract_status tells what is missing.
 
 Order of work:
 - Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
@@ -59,6 +59,16 @@ Order of work:
 - request_unseal opens the results once the lock, the rehearsal and every posted program are in
   order. Code then judges, validates and reruns. A flag never changes a verdict; it lowers the
   grade. Do not argue with a verdict: report it.
+- Right after the unseal, code screens the table without a choice of yours. It fits each outcome of
+  the plan on every other column of the exploration rows that is a number or has two values (not
+  an identifier, not an outcome, not a column the dictionary places after the outcome), with the
+  same adjustment for every column: the covariates of that outcome. It holds the false discovery
+  rate at scan_fdr across all its tests (Benjamini-Hochberg), shared with the screens and scans
+  that earlier runs made on the same rows. A pair the plan already tests is listed, never a
+  candidate. Code proposes every other pair under that level with an effect above scan_margin
+  standard deviations of the outcome as a candidate while the settings leave room, and you cannot
+  drop one. Read the object "screen" and its candidates first. Its candidates take the same
+  confirm_candidates test as the others, and they are post hoc: never a verdict.
 - After the unseal, explore. Scan each hypothesis once without modifiers first: code then scans
   up to explore_max_modifiers categorical covariates of its main program (not its exposure,
   outcome or population filters), and the streak rule below does not end the exploration before
