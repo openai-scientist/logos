@@ -104,9 +104,6 @@ def split_kind(ws: Workspace) -> str:
     return str(split_of(ws).get("kind") or "none")
 
 
-#: What the researcher said of the data they have seen. ``recorded`` holds their words,
-#: ``none_seen`` their statement that they saw nothing, ``not_recorded`` that no reply exists.
-PRIOR_STATUSES = ("recorded", "none_seen", "not_recorded")
 NOT_ASKED = "the researcher was not asked, or did not reply"
 
 

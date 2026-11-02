@@ -534,18 +534,6 @@ class CostLedgerStart(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-PROJECT_RECORD_KINDS = (
-    "stage_outcome",
-    "test",
-    "decision",
-    "answer",
-    "assumption",
-    "finding",
-    "note",
-)
-PROJECT_RECORD_SOURCES = ("code", "researcher", "model")
-
-
 class ProjectRecord(Base):
     """One fact of a project's research, appended when it happens and never changed or deleted
     while the project lives; removing the project removes its records.

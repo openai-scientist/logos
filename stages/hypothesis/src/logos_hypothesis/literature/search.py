@@ -17,25 +17,14 @@ import httpx
 
 from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
-from logos_hypothesis.literature.providers.arxiv import BASE_URL as ARXIV_URL
 from logos_hypothesis.literature.providers.arxiv import ArxivProvider
-from logos_hypothesis.literature.providers.doi_registry import DoiRegistry
 from logos_hypothesis.literature.providers.http import ProviderError
-from logos_hypothesis.literature.providers.openalex import BASE_URL as OPENALEX_URL
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
-from logos_hypothesis.literature.providers.semantic_scholar import BASE_URL as S2_URL
 from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
 from logos_hypothesis.settings import HypothesisSettings
 
 logger = logging.getLogger(__name__)
 
-SOURCE_INFO: dict[str, tuple[str, str]] = {
-    "openalex": ("OpenAlex", OPENALEX_URL),
-    "semantic_scholar": ("Semantic Scholar", S2_URL),
-    "arxiv": ("arXiv", ARXIV_URL),
-}
-#: Sources whose records carry no citation count: their 0 means unknown, not uncited.
-NO_CITATION_COUNTS = frozenset({"arxiv"})
 _MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provider fails
 
 
@@ -102,11 +91,9 @@ class MultiSourceSearch:
         cache: FileCache | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         published_before: date | None = None,
-        registry: DoiRegistry | None = None,
     ) -> None:
         if not providers:
             raise ValueError("at least one literature provider is required")
-        self._registry = registry
         self._providers = list(providers)
         self._delay = inter_query_delay
         self._cache = cache
@@ -254,13 +241,6 @@ class MultiSourceSearch:
         report.raw_count = len(report.papers)
         return report
 
-    async def title_of_doi(self, doi: str) -> str:
-        """The title of the work with this DOI, from the DOI registry. Raises
-        :class:`ProviderError` when it cannot be had."""
-        if self._registry is None:
-            raise ProviderError("doi_registry: not configured")
-        return await self._registry.title(doi)
-
     async def lookup_id(self, provider: str, source_id: str) -> SearchReport:
         """The paper with this id in one provider's own scheme (an OpenAlex work id or a Semantic
         Scholar paper id). A provider that is not configured, or cannot look ids up, leaves the id
@@ -399,10 +379,4 @@ def build_literature(
         cache=cache,
         sleep=sleep,
         published_before=settings.literature_published_before,
-        registry=DoiRegistry(
-            http,
-            timeout=settings.literature_timeout_sec,
-            max_retries=settings.literature_max_retries,
-            sleep=sleep,
-        ),
     )
