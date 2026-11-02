@@ -92,10 +92,11 @@ a failed or cancelled job does not.
 
 ## Analysis, runner, execution and tables
 
-`logos-analysis`, `logos-tables`, `logos-runner` and `logos-execution` have quick tests only;
-`lanes.toml` maps them like the other projects. The registry tests of `logos-analysis` compare every
-family with R reference values in `packages/analysis/tests/fixtures/<name>_reference.json`
-(`means`, `regression`, `tables`).
+`logos-analysis`, `logos-tables`, `logos-runner` and `logos-execution` have no `slow` or `db`
+tests (their `live` and `bench` tests run in no tier); `lanes.toml` maps them like the other
+projects. The registry tests of `logos-analysis` compare every family with R reference values in
+`packages/analysis/tests/fixtures/<name>_reference.json` (`means`, `regression`, `tables`,
+`survey`, `cluster`).
 
 R is a regeneration tool, never a CI dependency: CI reads the committed JSON and never runs R.
 
@@ -112,8 +113,9 @@ Regenerate a fixture only when a family changes. From `packages/analysis`:
 ```
 
 Commit the `.R`, `.csv` and `.json` files together. The JSON records the hash of its generator and
-a test fails when it does not match. The header of the `regression` and `tables` scripts gives
-the one-line command that writes the hash; the `means` script writes it itself.
+a test fails when it does not match. The header of the `regression`, `survey` and `tables` scripts
+gives the one-line command that writes the hash; the `means` and `cluster` scripts write it
+themselves.
 
 ## Recovery bench
 
