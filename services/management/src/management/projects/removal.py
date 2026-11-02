@@ -27,6 +27,7 @@ from management.research.models import (
     CostEntry,
     PiConsultation,
     PiNote,
+    ProjectRecord,
     ResearchContext,
     ResearchRun,
     RunArtifact,
@@ -60,6 +61,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         .values(prior_stage_run_id=None, origin_decision_id=None)
     )
     for statement in (
+        delete(ProjectRecord).where(ProjectRecord.project_id == project_id),
         delete(Comment).where(Comment.run_id.in_(runs)),
         delete(PiNote).where(PiNote.research_run_id.in_(runs)),
         delete(PiConsultation).where(PiConsultation.research_run_id.in_(runs)),

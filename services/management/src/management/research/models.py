@@ -543,7 +543,8 @@ PROJECT_RECORD_SOURCES = ("code", "researcher", "model")
 
 
 class ProjectRecord(Base):
-    """One fact of a project's research, appended when it happens and never changed or deleted.
+    """One fact of a project's research, appended when it happens and never changed or deleted
+    while the project lives; removing the project removes its records.
 
     A record holds ids, words and references: never an estimate, an interval or a p value. A
     newer record replaces an older one by naming it in `supersedes`; the older one stays."""
