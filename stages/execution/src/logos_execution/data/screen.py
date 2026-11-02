@@ -79,6 +79,16 @@ def adjustment(plan: AnalysisPlan, frame: pd.DataFrame) -> dict[str, list[str]]:
     return found
 
 
+def near_copy_pairs(snapshot: DatasetSnapshot) -> set[frozenset[str]]:
+    """The pairs of columns that the anomalies of the snapshot's profile (kind ``near_copy``) call
+    a near copy of each other: one is derived from the other or recorded after it."""
+    return {
+        frozenset(anomaly["columns"])
+        for anomaly in snapshot.profile.get("anomalies") or []
+        if anomaly.get("kind") == "near_copy" and len(anomaly.get("columns") or []) == 2
+    }
+
+
 def categorical_columns(snapshot: DatasetSnapshot) -> set[str]:
     """The columns the dictionary calls nominal: their digits are codes, not numbers."""
     return {
@@ -240,11 +250,12 @@ def screen(
     prior_scans: int,
 ) -> dict[str, Any]:
     """The screen on the rows ``keep`` selects: its record, with the tests run and skipped, the
-    pairs of the plan (listed, never candidates) and the candidates, strongest first. A candidate
-    is a pair outside the plan whose Benjamini-Hochberg adjusted p is at most the level and whose
-    interval reaches ``margin`` standard deviations (``reaches_margin``). A candidate's ``one`` is
-    the value of a two-valued exposure that it counts as 1 (None for a column of numbers). The
-    record names columns, signs and sizes; it holds no row."""
+    pairs of the plan (listed, never candidates), the pairs of an outcome and its near copy (listed
+    under ``near_copy_pairs``, never candidates) and the candidates, strongest first. A candidate
+    is a pair outside the plan, and not a near copy, whose Benjamini-Hochberg adjusted p is at
+    most the level and whose interval reaches ``margin`` standard deviations (``reaches_margin``).
+    A candidate's ``one`` is the value of a two-valued exposure that it counts as 1 (None for a
+    column of numbers). The record names columns, signs and sizes; it holds no row."""
     cluster = unit_column(frame)
     categorical = categorical_columns(snapshot)
     adjust = adjustment(plan, frame)
@@ -285,12 +296,20 @@ def screen(
         }
         for test, adjusted in zip(tests, q, strict=True)
     ]
+    copies = near_copy_pairs(snapshot)
     in_plan = [r for r in rows if (r["exposure"], r["outcome"]) in listed]
+    near_copies = [
+        r
+        for r in rows
+        if frozenset((r["exposure"], r["outcome"])) in copies
+        and (r["exposure"], r["outcome"]) not in listed
+    ]
     found = sorted(
         (
             {**r, "one": exposures[r["exposure"]]}
             for r in rows
             if (r["exposure"], r["outcome"]) not in listed
+            and frozenset((r["exposure"], r["outcome"])) not in copies
             and r["q_value"] <= level
             and reaches_margin(r, margin)
         ),
@@ -310,5 +329,6 @@ def screen(
         "tests": len(tests),
         "skipped": answer["skipped"],
         "in_plan": in_plan,
+        "near_copy_pairs": near_copies,
         "candidates": found,
     }

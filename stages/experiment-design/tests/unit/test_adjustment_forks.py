@@ -88,6 +88,23 @@ def test_a_column_after_the_outcome_an_identifier_and_a_date_are_not_in_the_wide
     assert {"Age", "OrgSize", "EdLevel"}.isdisjoint(wide) and "AISelect" in wide
 
 
+def test_a_near_copy_of_an_outcome_is_not_in_the_wide_set_and_another_column_is(tmp_path):
+    ws = _own_world(tmp_path)
+    _with_programs(ws, covariates=[])
+    before = adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
+    assert {"WorkExp", "Age"} <= set(before)
+    snapshot = copy.deepcopy(ws.get("snapshot"))
+    profile = snapshot.setdefault("profile", {})
+    profile["anomalies"] = [
+        *profile.get("anomalies", []),
+        {"id": "near_copy:JobSat+WorkExp", "kind": "near_copy", "columns": ["JobSat", "WorkExp"]},
+    ]
+    put(ws, "snapshot", snapshot, Actor.code)
+    wide = adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
+    assert "WorkExp" not in wide and "Age" in wide
+    assert set(before) - set(wide) == {"WorkExp"}
+
+
 def test_the_plan_hash_and_the_lock_cover_the_comparison_forks(planned):
     _, ws = planned
     full = plan.assemble(ws)

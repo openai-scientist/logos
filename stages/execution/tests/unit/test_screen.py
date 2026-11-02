@@ -96,7 +96,8 @@ def test_the_record_holds_names_numbers_and_levels_of_candidates_only(planted):
     screen = ws.get("screen")
     assert set(screen) == {
         "ran", "fdr", "prior_scans", "level", "margin", "rows", "outcomes", "adjusted_for",
-        "cluster", "exposures", "tests", "skipped", "in_plan", "candidates", "room",
+        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs", "candidates",
+        "room",
     }  # fmt: skip
     for entry in [*screen["in_plan"], *screen["candidates"]]:
         assert {"estimate", "p_value", "q_value", "n", "effect"} <= set(entry)
@@ -267,3 +268,35 @@ def test_a_real_effect_is_a_candidate_although_a_comparison_fork_holds_a_copy_of
     )
     assert found["adjusted_for"]["y"] == ["age"]
     assert any(c["exposure"] == "pilot" and c["outcome"] == "y" for c in found["candidates"])
+
+
+def _with_near_copy(w, frame):
+    snapshot = DatasetSnapshot.model_validate(
+        {
+            **w.snapshot,
+            "profile": {
+                "anomalies": [
+                    {"id": "near_copy:y+y_copy", "kind": "near_copy", "columns": ["y_copy", "y"]}
+                ]
+            },
+        }
+    )
+    plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
+    keep = np.ones(len(frame), dtype=bool)
+    return screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+
+
+def test_an_outcome_and_its_near_copy_are_listed_and_never_a_candidate(planted):
+    frame = planted.frame.copy()
+    frame["y_copy"] = (frame["y"] + np.random.default_rng(3).normal(0, 0.02, len(frame))).round(4)
+    frame["y_lookalike"] = (
+        frame["y"] + np.random.default_rng(4).normal(0, 0.02, len(frame))
+    ).round(4)
+    found = _with_near_copy(planted, frame)
+    assert [(r["exposure"], r["outcome"]) for r in found["near_copy_pairs"]] == [("y_copy", "y")]
+    pairs = {(c["exposure"], c["outcome"]) for c in found["candidates"]}
+    assert ("y_copy", "y") not in pairs
+    # positive controls: the same copy not named by the snapshot, and the planted effect, stay
+    assert ("y_lookalike", "y") in pairs and ("pilot", "y") in pairs
