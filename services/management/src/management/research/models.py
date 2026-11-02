@@ -88,6 +88,10 @@ class ResearchRun(Base):
     dataset_version_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="RESTRICT"), nullable=True
     )
+    # A second file of the project, sent to the dataset stage as its validation source.
+    validation_dataset_version_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="RESTRICT"), nullable=True
+    )
     research_context_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("research_contexts.id", ondelete="RESTRICT"), nullable=True
     )

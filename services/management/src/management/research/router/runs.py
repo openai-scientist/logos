@@ -168,7 +168,10 @@ async def list_runs(
         "Starts a research run from a research case on the configured engines. Answers "
         "503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when "
         "the case has no problem and the intent is not explore_dataset, and 422 "
-        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset."
+        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. "
+        "validation_dataset_version_id names a second uploaded file of the project as the "
+        "validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or "
+        "VALIDATION_SOURCE_NOT_UPLOADED say what to change."
     ),
     responses=RUN_ERRORS,
 )
@@ -237,6 +240,40 @@ async def create_run(
             raise APIError(404, "NOT_FOUND", "Dataset version was not found")
         dataset_version, dataset = found
 
+    validation_version = None
+    if body.validation_dataset_version_id is not None:
+        if dataset_version is None:
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_NEEDS_DATASET",
+                "Name the dataset version to analyse (dataset_version_id) as well as the "
+                "validation version.",
+            )
+        if body.validation_dataset_version_id == dataset_version.id:
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_SAME_FILE",
+                "The validation version must be another file than the dataset version. Upload "
+                "the second file as a new dataset and use its version.",
+            )
+        validation_version = await db.scalar(
+            select(DatasetVersion)
+            .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+            .where(
+                DatasetVersion.id == body.validation_dataset_version_id,
+                Dataset.project_id == project_id,
+            )
+        )
+        if validation_version is None:
+            raise APIError(404, "NOT_FOUND", "Validation dataset version was not found")
+        if validation_version.storage != "platform" or dataset_version.storage != "platform":
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_NOT_UPLOADED",
+                "Both files must be uploaded to the Platform: a file that stays on a local "
+                "runner cannot be a validation source.",
+            )
+
     interaction_mode = body.interaction_mode or InteractionMode(body.review_mode)
     run = await start_research_run(
         db,
@@ -245,6 +282,7 @@ async def create_run(
         principal=principal,
         case=case,
         dataset_version=dataset_version,
+        validation_version=validation_version,
         interaction_mode=interaction_mode,
         token_budget=budget,
     )
@@ -261,6 +299,11 @@ async def create_run(
             "intent": case.intent.kind,
             "case_status": run.research_case["status"],
             "dataset_version_id": str(run.dataset_version_id) if run.dataset_version_id else None,
+            "validation_dataset_version_id": (
+                str(run.validation_dataset_version_id)
+                if run.validation_dataset_version_id
+                else None
+            ),
             "domains": cleaned_domains,
             "interaction_mode": str(interaction_mode),
             "token_budget": budget,

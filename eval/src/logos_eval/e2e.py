@@ -28,6 +28,7 @@ from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import HANDOFF_SCHEMAS
 
 from logos_eval import e2e_checks as checks
+from logos_eval import e2e_replication as replication
 from logos_eval.env import EnvError, RunEnv, load_run_env
 
 DEFAULT_URL = "http://127.0.0.1:8080/api/v1"
@@ -125,7 +126,12 @@ class Platform:
         return envelope["meta"]["upload"]["version_id"]
 
     def start_run(
-        self, project_id: str, version_id: str, problem: str, domains: list[str]
+        self,
+        project_id: str,
+        version_id: str,
+        problem: str,
+        domains: list[str],
+        validation_version_id: str | None = None,
     ) -> dict[str, Any]:
         body = {
             "problem": problem,
@@ -134,6 +140,8 @@ class Platform:
             "domains": domains,
             "interaction_mode": "light",
         }
+        if validation_version_id is not None:
+            body["validation_dataset_version_id"] = validation_version_id
         return self.data("POST", f"/projects/{project_id}/runs", json=body)
 
     # -- one run -----------------------------------------------------------------------------
@@ -387,12 +395,25 @@ def sign_in(platform: Platform, email: str, code: str | None) -> None:
 
 
 def start(
-    platform: Platform, record: Record, env: RunEnv, csv_path: Path, config: Config, tag: str
+    platform: Platform,
+    record: Record,
+    env: RunEnv,
+    csv_path: Path,
+    config: Config,
+    tag: str,
+    validation_path: Path | None = None,
 ) -> None:
     platform.set_models(env)
     record.project_id = platform.create_project(f"E2E run {tag}")
     version_id = platform.upload(record.project_id, f"e2e-{csv_path.stem}-{tag}", csv_path)
-    run = platform.start_run(record.project_id, version_id, config.problem, config.domains)
+    validation_id = None
+    if validation_path is not None:
+        validation_id = platform.upload(
+            record.project_id, f"e2e-{validation_path.stem}-{tag}-validation", validation_path
+        )
+    run = platform.start_run(
+        record.project_id, version_id, config.problem, config.domains, validation_id
+    )
     if run.get("pipeline_key") != "dataset_first":
         raise PlatformError(0, "WRONG_PIPELINE", f"the run uses {run.get('pipeline_key')!r}")
     record.run_id = run["id"]
@@ -417,6 +438,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="logos_eval.e2e", description=__doc__.splitlines()[0])
     parser.add_argument("--file", type=Path, required=True, help="the table to upload (CSV)")
     parser.add_argument(
+        "--validation-file",
+        type=Path,
+        help="a second table (CSV) of the same project, the validation source: a candidate of "
+        "the first file is replicated on it",
+    )
+    parser.add_argument(
         "--out", type=Path, required=True, help="folder for the saved run and proof"
     )
     parser.add_argument("--url", default=DEFAULT_URL, help="the Platform API base URL")
@@ -438,6 +465,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.file.is_file():
         print(f"no such file: {args.file}", file=sys.stderr)
         return 2
+    if args.validation_file is not None and not args.validation_file.is_file():
+        print(f"no such file: {args.validation_file}", file=sys.stderr)
+        return 2
     try:
         env = load_run_env()
     except EnvError as exc:
@@ -452,7 +482,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.resume:
             resume(platform, record, env, args.resume)
         else:
-            start(platform, record, env, args.file, config, tag)
+            start(platform, record, env, args.file, config, tag, args.validation_file)
         drive(platform, record, config, args.out)
     except PlatformError as exc:
         record.fail(None, exc.code, exc.message)
@@ -461,6 +491,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         write_run_files(record, args.out)
     proof = checks.build_proof(args.out, args.file)
+    if args.validation_file is not None:
+        replication.extend_proof(proof, args.out, args.validation_file)
     checks.write_proof(args.out, proof)
     for check in proof["checks"]:
         print(f"{check['status']:9} {check['title']}: {check['reason']}")

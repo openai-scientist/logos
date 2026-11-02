@@ -579,3 +579,147 @@ async def test_a_run_without_dataset_still_needs_a_domain(env):
         headers=_headers(session),
     )
     assert response.status_code == 422
+
+
+SECOND_CSV = b"student_id,school,exam_score\n7,A,64\n8,B,90\n9,B,77\n"
+
+
+async def _second_version(client, session, project):
+    uploaded = await upload_dataset(
+        client, session, project["id"], name="Later year", content=SECOND_CSV, filename="later.csv"
+    )
+    return uploaded.json()["data"]["latest_version"]
+
+
+async def test_a_run_without_a_validation_version_sends_no_extra_source(env):
+    _, client, session, project, version, fakes = env
+    started = await _start(
+        client, session, project, dataset_version_id=version["id"], intent=EXPLORE
+    )
+    assert started.status_code == 201, started.text
+    (request,) = fakes["dataset"].requests
+    assert "extra_sources" not in request.inputs.params
+    assert [a.artifact_id for a in request.inputs.artifacts] == [version["id"]]
+
+
+async def test_a_validation_version_goes_to_the_dataset_stage_and_the_later_stages(env):
+    harness, client, session, project, version, fakes = env
+    second = await _second_version(client, session, project)
+    started = await _start(
+        client,
+        session,
+        project,
+        dataset_version_id=version["id"],
+        validation_dataset_version_id=second["id"],
+        intent=EXPLORE,
+    )
+    assert started.status_code == 201, started.text
+    run = started.json()["data"]
+    (request,) = fakes["dataset"].requests
+    assert [(a.artifact_id, a.primary) for a in request.inputs.artifacts] == [
+        (version["id"], True),
+        (second["id"], False),
+    ]
+    assert request.inputs.params["extra_sources"] == [
+        {
+            "artifact_id": second["id"],
+            "role": "validation",
+            "filename": "later.csv",
+            "licence": None,
+        }
+    ]
+    assert request.inputs.params["dataset"]["dataset_version_id"] == version["id"]
+
+    await _finish_stage(harness, client, session, project, run, fakes, "dataset")
+    (next_request,) = fakes["hypothesis"].requests
+    files = [
+        a.artifact_id for a in next_request.inputs.artifacts if a.schema_id == PLATFORM_DATASET
+    ]
+    assert files == [version["id"], second["id"]]
+    assert "extra_sources" not in next_request.inputs.params
+
+
+async def test_a_rerun_and_a_rebuilt_first_stage_keep_the_validation_source(env):
+    harness, client, session, project, version, fakes = env
+    second = await _second_version(client, session, project)
+    run = (
+        await _start(
+            client,
+            session,
+            project,
+            dataset_version_id=version["id"],
+            validation_dataset_version_id=second["id"],
+            intent=EXPLORE,
+        )
+    ).json()["data"]
+    stage = await _stage_row(harness, "dataset")
+    await fakes["dataset"].fail(stage.engine_run_id, "internal_error", "Failed")
+    rerun = await client.post(
+        f"{PROJECTS}/{project['id']}/runs/{run['id']}/stages/{stage.id}/rerun",
+        json={},
+        headers=_headers(session),
+    )
+    assert rerun.status_code == 200, rerun.text
+    first, again = fakes["dataset"].requests
+    assert again.inputs == first.inputs
+    assert again.inputs.params["extra_sources"][0]["artifact_id"] == second["id"]
+
+    async with harness.factory() as db:
+        row = await db.get(ResearchRun, UUID(run["id"]))
+        rebuilt = await first_stage_inputs(db, harness.app.state, row)
+    assert rebuilt.params["extra_sources"] == first.inputs.params["extra_sources"]
+    assert [a.artifact_id for a in rebuilt.artifacts] == [version["id"], second["id"]]
+
+
+async def test_a_validation_version_that_cannot_be_used_is_refused_with_a_code(env):
+    _, client, session, project, version, _ = env
+    other = await create_project(client, session, name="Other project")
+    foreign = (await upload_dataset(client, session, other["id"], name="Foreign")).json()["data"]
+    second = await _second_version(client, session, project)
+
+    async def refused(status, **body):
+        response = await _start(client, session, project, **body)
+        assert response.status_code == status, response.text
+        return response.json()["error"]["code"], response.json()["message"]
+
+    code, _ = await refused(
+        404,
+        dataset_version_id=version["id"],
+        validation_dataset_version_id=foreign["latest_version"]["id"],
+        intent=EXPLORE,
+    )
+    assert code == "NOT_FOUND"
+    code, message = await refused(
+        422,
+        dataset_version_id=version["id"],
+        validation_dataset_version_id=version["id"],
+        intent=EXPLORE,
+    )
+    assert code == "VALIDATION_SOURCE_SAME_FILE"
+    assert "another file" in message
+    code, _ = await refused(
+        422, validation_dataset_version_id=second["id"], problem="Does school explain scores?"
+    )
+    assert code == "VALIDATION_SOURCE_NEEDS_DATASET"
+
+
+async def test_a_dataset_used_as_a_validation_source_cannot_be_deleted(env):
+    _, client, session, project, version, _ = env
+    uploaded = await upload_dataset(
+        client, session, project["id"], name="Later year", content=SECOND_CSV, filename="later.csv"
+    )
+    second = uploaded.json()["data"]
+    started = await _start(
+        client,
+        session,
+        project,
+        dataset_version_id=version["id"],
+        validation_dataset_version_id=second["latest_version"]["id"],
+        intent=EXPLORE,
+    )
+    assert started.status_code == 201, started.text
+    deleted = await client.delete(
+        f"{PROJECTS}/{project['id']}/datasets/{second['id']}", headers=_headers(session)
+    )
+    assert deleted.status_code == 409
+    assert deleted.json()["error"]["code"] == "DATASET_IN_USE"

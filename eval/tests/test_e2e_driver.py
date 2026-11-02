@@ -377,3 +377,28 @@ def test_resume_of_a_run_with_no_failed_stage_is_refused() -> None:
     )
     with pytest.raises(e2e.PlatformError, match="no failed stage"):
         e2e.resume(platform, e2e.Record(), None, "project:run")  # type: ignore[arg-type]
+
+
+def test_a_validation_file_is_uploaded_to_the_same_project_and_its_version_is_sent(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    platform = signed_in(fake)
+    first, second = tmp_path / "a.csv", tmp_path / "b.csv"
+    first.write_text("a,b\n1,2\n", encoding="utf-8")
+    second.write_text("a,b\n3,4\n", encoding="utf-8")
+    record = e2e.Record()
+    e2e.start(platform, record, env(), first, e2e.Config(), "tag", second)
+    uploads = [call for call in fake.calls if call == ("POST", "/projects/p1/datasets")]
+    assert len(uploads) == 2
+    body = fake.bodies["POST /projects/p1/runs"]
+    assert body["dataset_version_id"] == "v1" and body["validation_dataset_version_id"] == "v1"
+
+
+def test_a_run_without_a_validation_file_sends_no_validation_field(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    run_flow(fake, tmp_path)
+    assert "validation_dataset_version_id" not in fake.bodies["POST /projects/p1/runs"]
+    assert e2e.parse_args(["--file", "a.csv", "--out", "o"]).validation_file is None
+    parsed = e2e.parse_args(["--file", "a.csv", "--out", "o", "--validation-file", "b.csv"])
+    assert parsed.validation_file == Path("b.csv")

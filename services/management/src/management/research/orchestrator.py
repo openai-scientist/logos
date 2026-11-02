@@ -5,6 +5,7 @@ from uuid import UUID
 
 from logos_contract import (
     CONTRACT_VERSION,
+    EXTRA_SOURCES_PARAM,
     FAILURE_ENGINE_RUN_LOST,
     PLATFORM_DATASET,
     REVISION_RESPONSE,
@@ -13,6 +14,7 @@ from logos_contract import (
     ArtifactRef,
     CaseDataset,
     Decisions,
+    ExtraSource,
     Finding,
     Gate,
     GateAnswer,
@@ -173,6 +175,7 @@ async def start_research_run(
     token_budget,
     pipeline_key=None,
     dataset_version=None,
+    validation_version=None,
 ):
     """Start a run from its draft research case. Without a dataset and without a PI there is
     nothing left to wait for, so the case is settled here.
@@ -207,6 +210,9 @@ async def start_research_run(
         created_by_user_id=principal.user.id,
         research_case=case.model_dump(mode="json"),
         dataset_version_id=dataset_version.id if dataset_version is not None else None,
+        validation_dataset_version_id=(
+            validation_version.id if validation_version is not None else None
+        ),
         status="running",
         pipeline_key=pipeline_key,
         interaction_mode=interaction_mode,
@@ -255,11 +261,25 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             "disclosure": version.disclosure,
         },
     }
+    validation = (
+        await db.get(DatasetVersion, run.validation_dataset_version_id)
+        if run.validation_dataset_version_id is not None
+        else None
+    )
+    if validation is not None:
+        params[EXTRA_SOURCES_PARAM] = [
+            ExtraSource(
+                artifact_id=str(validation.id),
+                role="validation",
+                filename=validation.original_filename,
+            ).model_dump(mode="json")
+        ]
     if version.storage == "local":
         return Inputs(params=params)  # the file stays on the runner's machine
-    return Inputs(
-        params=params, artifacts=[dataset_ref(app_state, engine_key, version, primary=True)]
-    )
+    refs = [dataset_ref(app_state, engine_key, version, primary=True)]
+    if validation is not None:
+        refs.append(dataset_ref(app_state, engine_key, validation, primary=False))
+    return Inputs(params=params, artifacts=refs)
 
 
 async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
@@ -1058,6 +1078,9 @@ async def _extra_input_refs(
         version = await db.get(DatasetVersion, run.dataset_version_id)
         if version.storage == "platform":
             refs.append(dataset_ref(app_state, next_config.engine, version, primary=False))
+        if run.validation_dataset_version_id is not None:
+            validation = await db.get(DatasetVersion, run.validation_dataset_version_id)
+            refs.append(dataset_ref(app_state, next_config.engine, validation, primary=False))
     return refs
 
 

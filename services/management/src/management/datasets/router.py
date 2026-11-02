@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
@@ -388,11 +388,17 @@ async def delete_dataset(
     versions = (
         await db.scalars(select(DatasetVersion).where(DatasetVersion.dataset_id == dataset.id))
     ).all()
+    version_ids = [version.id for version in versions]
     runs = int(
         await db.scalar(
             select(func.count())
             .select_from(ResearchRun)
-            .where(ResearchRun.dataset_version_id.in_([version.id for version in versions]))
+            .where(
+                or_(
+                    ResearchRun.dataset_version_id.in_(version_ids),
+                    ResearchRun.validation_dataset_version_id.in_(version_ids),
+                )
+            )
         )
         or 0
     )
