@@ -148,6 +148,26 @@ async def test_the_prelude_runs_once_across_reruns():
     assert ws.history("greeting") == [1]
 
 
+async def test_recover_runs_on_every_start_after_the_prelude_and_before_the_contract_check():
+    ctx = ToyCtx(GOOD_REPLIES)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    order: list[str] = []
+
+    def prelude(ctx, ws):
+        order.append("prelude")
+
+    def recover(ctx, ws):
+        order.append("recover")
+        ws.put("greeting", {"text": "Hello from recover"}, Actor.code)
+
+    spec = replace(TOY, prelude=[prelude], recover=recover, tools=[])
+    for _ in range(2):
+        ws = Workspace(ctx, journal)
+        status = await work(ctx, spec, ws, _pipeline(ctx, ws), journal)
+    assert order == ["prelude", "recover", "recover"]  # the prelude once, recover at each start
+    assert status["greeting"].state is ItemState.green and ctx.llm_calls == 0
+
+
 async def test_prelude_alone_can_satisfy_the_contract(toy_ctx):
     ws = Workspace(toy_ctx)
     status = await work(toy_ctx, TOY_SPEC_PRELUDE_ONLY, ws, _pipeline(toy_ctx, ws))

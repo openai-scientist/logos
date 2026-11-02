@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -13,10 +14,12 @@ from typing import Any
 import pytest
 from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.handoff import EvidenceBundle
+from logos_engine import RunInterrupted
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.harness import keys
 
-from logos_execution import names
+from logos_execution import judging, names
 from logos_execution.engine import build_spec
 from tests.support import world
 
@@ -450,3 +453,84 @@ async def test_nothing_the_model_sees_before_the_unseal_holds_an_estimate(tmp_pa
     for seen in before:
         assert not any(_has_key(seen, k) for k in ("ci_low", "ci_high", "p_value", "estimate"))
         assert not [n for n in numbers if n in seen]
+
+
+class Cut:
+    """Stops the process at a call: the call signals that it was reached and waits, so the test
+    can restart the engine while it is in the middle of the work."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    def wrap(self, original: Any) -> Any:
+        def cut_once(*args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls > 1:
+                return original(*args, **kwargs)
+            self.reached.set()
+            self.release.wait(10)
+            raise RunInterrupted("the engine stopped while it derived the results")
+
+        return cut_once
+
+
+async def drive_through_a_restart(
+    h: EngineHarness, made: world.World, cut: Cut, asked: list[str]
+) -> tuple[dict[str, Any], int]:
+    """Like ``drive``; when the run reaches ``cut`` restart the engine process and resume the
+    run. Returns the final state and the number of resumes."""
+    run = await h.create("light", inputs=create_inputs(h, made), permission_policy=POLICY)
+    resumes = 0
+    for _ in range(900):
+        if cut.reached.is_set() and not resumes:
+            await h.restart()
+            cut.release.set()  # the old process's call ends without a write
+            await h.wait_phase(run, "paused")
+            assert (await h.resume(run, keys())).status_code == 200
+            resumes += 1
+        state = await h.state(run)
+        if state["phase"] in ("published", "failed", "cancelled"):
+            break
+        if state["phase"] == "awaiting_researcher":
+            gate = state["open_gate"]
+            asked.append(gate["prompt"])
+            reply = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+            assert reply.status_code == 200, reply.text
+        await asyncio.sleep(0.02)
+    else:
+        pytest.fail("the run did not end")
+    await h.wait_delivered(run)
+    return state, resumes
+
+
+@pytest.mark.parametrize(
+    "where", ["validate_externally", "judge_results", "rerun", "screen_exposures"]
+)
+async def test_a_run_stopped_inside_the_unseal_finishes_the_derivation_on_resume(
+    tmp_path, monkeypatch, where
+):
+    """The engine stops after the Platform released the results and before the judging, the
+    replicator or the screen finished. The resume completes what is missing: the replicator ran,
+    the unseal was posted and asked once, and nothing is judged twice."""
+    cut = Cut()
+    monkeypatch.setattr(judging, where, cut.wrap(getattr(judging, where)))
+    h, _, made = await start(tmp_path)
+    asked: list[str] = []
+    try:
+        async with h:
+            state, resumes = await drive_through_a_restart(h, made, cut, asked)
+            assert resumes == 1 and state["phase"] == "published", (resumes, state)
+            assert len(h.platform.unseal_log) == 1
+            assert len([a for a in asked if "Open the results" in a]) == 1
+            meta, body = uploaded(h)["evidence_bundle.json"]
+            bundle = EvidenceBundle.model_validate(json.loads(body))
+            report = bundle.replicator_report
+            assert report["all_equal"] is True, report
+            assert report["entries"] and all(e["now"] == e["then"] for e in report["entries"])
+            assert not any(g.startswith("replicator: ") for g in meta.metadata["gaps"])
+            assert last_states(h)["replicator"] == "green"
+            assert {v["hypothesis_id"] for v in bundle.verdicts} >= {"H1", "H2"}
+    finally:
+        cut.release.set()

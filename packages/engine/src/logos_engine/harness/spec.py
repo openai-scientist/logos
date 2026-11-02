@@ -87,6 +87,12 @@ class HarnessSpec:
     #: an action, the reviewers judge the current version of that object once, with no fix, and the
     #: confirmed findings join the question. Needs ``reviewers``.
     reviewed_actions: Mapping[str, str] = field(default_factory=dict)
+    #: Finishes what a stop left half done inside a tool call. A tool call cut by a stop is never
+    #: run again (its outcome is unknown), so work that follows a point of no return inside the
+    #: call needs this. It runs at the start of every work step, on a first start and on every
+    #: resume, after the prelude and before the contract is checked. It must change nothing when
+    #: nothing is left to finish.
+    recover: Callable[[RunContext, Workspace], None] | None = None
 
 
 def _check(h: HarnessSpec) -> None:
