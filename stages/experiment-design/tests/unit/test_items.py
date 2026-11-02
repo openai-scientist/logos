@@ -280,15 +280,31 @@ def test_a_new_direction_or_level_stales_the_diagnosis(planned):
         restore()
 
 
-def test_a_secondary_is_diagnosed_at_alpha_divided_by_the_secondaries(planned):
+def test_every_hypothesis_is_diagnosed_at_alpha_divided_by_the_family_size(planned):
     _, ws = planned
-    alphas = {h["id"]: ws.get("diagnosis")[h["id"]]["alpha"] for h in ws.get("hypotheses")}
-    secondaries = [h["id"] for h in ws.get("hypotheses") if not h["primary"]]
-    primary = next(h["id"] for h in ws.get("hypotheses") if h["primary"])
-    assert alphas[primary] == ws.get("limits")["alpha"]
-    assert all(alphas[hid] == alphas[primary] / len(secondaries) for hid in secondaries)
+    hypotheses = ws.get("hypotheses")
+    alphas = {h["id"]: ws.get("diagnosis")[h["id"]]["alpha"] for h in hypotheses}
+    nominal = ws.get("limits")["alpha"]
+    assert set(alphas.values()) == {nominal / len(hypotheses)}
     structure = items.assemble(ws).family_structure
-    assert structure["secondary_power_alpha"] == alphas[primary] / len(secondaries)
+    assert structure["secondary_power_alpha"] == nominal / len(hypotheses)
+
+
+def test_the_diagnosis_of_a_family_of_four_uses_alpha_divided_by_four():
+    from logos_experiment_design.workspace import diagnosis_alpha
+
+    store = {
+        "limits": {"alpha": 0.05},
+        "hypotheses": [{"id": f"H{n}", "primary": n == 1} for n in range(1, 5)],
+    }
+
+    class Stub:
+        def get(self, name):
+            return store.get(name)
+
+    assert [diagnosis_alpha(Stub(), f"H{n}") for n in range(1, 5)] == [0.05 / 4] * 4
+    store["hypotheses"] = store["hypotheses"][:1]
+    assert diagnosis_alpha(Stub(), "H1") == 0.05
 
 
 def test_equivalence_checks_the_inside_share_and_asks_for_no_permutations(planned):
@@ -340,9 +356,9 @@ def test_the_false_positive_window_of_a_secondary_allows_its_monte_carlo_error(p
     window = {"fpr_low": 0.02, "fpr_high": 0.08, "min_permutations": 200}
     put(ws, "limits", {**limits, **window})
     try:
-        for rate, red in ((0.05, False), (0.09, True)):
+        for rate, red in ((0.035, False), (0.09, True)):
             diagnosis = copy.deepcopy(saved)
-            # tested at 0.025 over 200 permutations: 0.05 is within three standard errors
+            # tested at 0.05 / 3 over 200 permutations: 0.035 is within three standard errors
             diagnosis[secondary]["null"] = {"permutations": 200, "false_positive_rate": rate}
             put(ws, "diagnosis", diagnosis)
             reason = items.check_design_diagnosis(ws).reason

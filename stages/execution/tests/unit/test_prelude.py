@@ -110,7 +110,10 @@ def test_a_run_without_the_lock_is_refused(tmp_path):
 
     with pytest.raises(StepError) as raised:
         prelude_inputs(ctx, Workspace(ctx))
-    assert raised.value.code == "INVALID_PARAMS" and "the lock" in str(raised.value)
+    message = str(raised.value)
+    assert raised.value.code == "INVALID_PARAMS" and "the lock" in message
+    assert "ended without a locked plan" in message and "finish the items it lists" in message
+    assert "Run the experiment design stage first" not in message
 
 
 def test_a_failed_post_is_an_error_entry_and_a_rerun_repairs_it(tmp_path):

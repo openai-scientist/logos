@@ -111,8 +111,7 @@ STATUSES = ("check", "guidance", "different", "missing")
 #: rejection.
 CONTROLS = ("derive", "bound", "check", "judge")
 
-# Levels. Dmitrienko and Tamhane word the gate with "must": that is their own level and it is
-# "must" here. Willroth and Atherton word their asks with "should": their own level, "should".
+# Levels. Willroth and Atherton word their asks with "should": their own level, "should".
 # Klein and Roodman, Roodman, Lakens and ICEMAN give no shall, must or should for what a step
 # does. For those a requirement is "must" when breaking it can change a conclusion and "should"
 # otherwise; both levels are assigned by us, not the standard's. Each assigned "must" is marked
@@ -120,18 +119,18 @@ CONTROLS = ("derive", "bound", "check", "judge")
 #
 # Fit. Every standard was written for another field. Klein and Roodman and Roodman describe blind
 # analysis in nuclear and particle physics: "adapted" here means that the hidden answer is the
-# confirmatory result and the unblinding is the unseal. Dmitrienko and Tamhane wrote for
-# clinical trials with ordered endpoints. Lakens wrote for psychology t tests, correlations and
-# meta-analyses. ICEMAN is an instrument for effect modification in randomised trials and
-# meta-analyses; here it is read as a guide for the subgroup scan on an observational table, so
-# its prelim about randomisation becomes "before the exposure". Willroth and Atherton wrote a
-# deviations table for preregistered studies in psychology.
+# confirmatory result and the unblinding is the unseal. Lakens wrote for psychology t tests,
+# correlations and meta-analyses. ICEMAN is an instrument for effect modification in randomised
+# trials and meta-analyses; here it is read as a guide for the subgroup scan on an observational
+# table, so its prelim about randomisation becomes "before the exposure". Willroth and Atherton
+# wrote a deviations table for preregistered studies in psychology.
 #
 # Sources not reached. MacCoun and Perlmutter 2015 (Nature, blocked): no requirement of that
 # article is claimed; the rehearsal on a twin is only named as the analogue of a stand-in data
-# stage. Schuirmann 1987 and Holm 1979 (paywalled): their rules are taken from Lakens 2017 and
-# Dmitrienko and Tamhane 2007, which state them. Schandelmaier 2020 (the paper; full text not
-# reached): the ICEMAN form version 1.1 was read in full and the card follows the form.
+# stage. Schuirmann 1987 (paywalled): its rule is taken from Lakens 2017, which states it. Holm
+# 1979 (paywalled): the step-down rule is the one logos_analysis.multiplicity implements.
+# Schandelmaier 2020 (the paper; full text not reached): the ICEMAN form version 1.1 was read in
+# full and the card follows the form.
 #
 # Survey. Lumley wrote for R's survey package: a subset is analysed on the whole design, with a
 # zero score outside it, never on the rows left as a new survey. "Adapted" here: the part, the
@@ -145,7 +144,7 @@ CONTROLS = ("derive", "bound", "check", "judge")
 
 _BLIND = "Blind analysis (Klein and Roodman 2005; Roodman 2003), adapted from particle physics"
 _BLIND_SOURCE = "doi:10.1146/annurev.nucl.55.090704.151521; arXiv:physics/0312102"
-_GATE = "Serial gatekeeping and Holm (Dmitrienko and Tamhane 2007), adapted from clinical trials"
+_HOLM = "Sequentially rejective multiple test (Holm 1979)"
 _TOST = "Equivalence by two one-sided tests (Lakens 2017; Schuirmann 1987), adapted from psychology"
 _ICEMAN = "ICEMAN v1.1 (Schandelmaier 2020), adapted from randomised trials"
 _SURVEY = "Analysing subsets of a survey (Lumley, survey package vignette), adapted"
@@ -349,38 +348,30 @@ METHOD_CARDS = (
     ),
     MethodCard(
         "verdicts",
-        _GATE,
-        "doi:10.1002/pst.291",
+        _HOLM,
+        "https://www.jstor.org/stable/4615733",
         (
-            # Dmitrienko and Tamhane: one must reject all hypotheses in a serial gatekeeper
-            # family "to test subsequent families". The word is theirs.
+            # (level assigned) Holm: the step-down procedure controls the familywise error in the
+            # strong sense, whatever the order of the hypotheses. That every hypothesis of the
+            # family, the primary included, is adjusted is our choice.
             Requirement(
-                "A later hypothesis can pass its adjusted p value only if the primary "
-                "hypothesis is supported.",
-                "must",
-                "check",
-                "report.judge:judge",
-            ),
-            # (level assigned) Their text allows any test that controls the family-wise error
-            # for the last family, Holm as the example; the choice of Holm is ours.
-            Requirement(
-                "The p values of the later hypotheses are adjusted by Holm, and a hypothesis "
+                "The p values of all hypotheses of the family, the primary included, are adjusted "
+                "by Holm, so no verdict depends on the order of the family, and a hypothesis "
                 "without a p value stays in the family with p = 1.",
                 "must",
                 "check",
                 "report.judge:judge",
             ),
-            # The text of the gate speaks of every hypothesis of a later family.
+            # (level assigned)
             Requirement(
-                "A verdict that rests on an interval and a margin, not on a p value, is gated "
-                "and adjusted like the others.",
+                "A verdict that rests on an interval and a margin, not on a p value, is adjusted "
+                "like the others.",
                 "must",
                 "different",
                 "An equivalence verdict (the equivalent row, and the supported and contradicted "
                 "rows of a hypothesis of no effect) reads an interval and no adjusted p value. "
-                "Behind a closed gate a supported or contradicted verdict of that kind is "
-                "labelled as outside the family; the equivalent verdict keeps its word with the "
-                "note that its p value was not judged. Behind an open gate none is Holm-adjusted.",
+                "Its p value stays in the Holm family, so it counts in the adjustment of the "
+                "others, but Holm does not change its own verdict.",
             ),
         ),
     ),

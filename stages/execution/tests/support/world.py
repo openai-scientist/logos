@@ -386,12 +386,12 @@ def build(folder: Path, *, reserve: float = 0.3) -> World:
         ],
         family_structure={
             "alpha": 0.05,
-            "gatekeeping": "fixed_sequence",
+            "gatekeeping": "none",
             "order": ["H1", "H2"],
             "primary": "H1",
             "secondary_correction": "holm",
-            "secondary_power_alpha": 0.05,
-            "rule": "The primary is tested first; the secondary only when it is supported.",
+            "secondary_power_alpha": 0.025,
+            "rule": "Every hypothesis is tested with the Holm correction at the same alpha.",
         },
     )
     lock = Lock(

@@ -82,14 +82,13 @@ def hypothesis_of(ws: Workspace, hid: str) -> dict[str, Any] | None:
 
 
 def diagnosis_alpha(ws: Workspace, hid: str) -> float:
-    """The level the design diagnosis tests ``hid`` at: the primary at alpha, a secondary at alpha
-    divided by the number of secondary hypotheses (the conservative Bonferroni bound of the Holm
-    correction the secondaries are tested with)."""
+    """The level the design diagnosis tests ``hid`` at: alpha divided by the number of hypotheses
+    of the family, the level of the worst step of the Holm correction every hypothesis is tested
+    with. A rule stores the nominal alpha."""
     alpha = limits_of(ws).alpha
-    hypothesis = hypothesis_of(ws, hid)
-    if hypothesis is None or hypothesis["primary"]:
+    if hypothesis_of(ws, hid) is None:
         return alpha
-    return alpha / sum(1 for h in hypotheses_of(ws) if not h["primary"])
+    return alpha / len(hypotheses_of(ws))
 
 
 def variables_of(ws: Workspace) -> dict[str, dict[str, Any]]:

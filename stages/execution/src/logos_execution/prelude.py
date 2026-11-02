@@ -35,16 +35,22 @@ from logos_execution.workspace import (
 )
 
 INVALID_PARAMS = "INVALID_PARAMS"
+DATASET_ADVICE = "Run the dataset stage first."
+DESIGN_ADVICE = "Run the experiment design stage first."
+NO_LOCK_ADVICE = (
+    "The experiment design stage ended without a locked plan. Go back to that stage, finish the "
+    "items it lists, lock the plan, then run this stage again."
+)
 
 
 def _read[M: (DatasetSnapshot, AnalysisPlan, Lock)](
-    ctx: RunContext, schema: str, model: type[M], what: str, stage: str
+    ctx: RunContext, schema: str, model: type[M], what: str, advice: str
 ) -> M:
     file = ctx.input(schema)
     if file is None:
         raise StepError(
             INVALID_PARAMS,
-            f"The run needs {what} as an input ({schema}). Run the {stage} stage first.",
+            f"The run needs {what} as an input ({schema}). {advice}",
         )
     try:
         return model.model_validate(json.loads(file.path.read_bytes()))
@@ -54,9 +60,9 @@ def _read[M: (DatasetSnapshot, AnalysisPlan, Lock)](
 
 def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     """Read the snapshot, the plan and the lock; match the Platform's files to the sources."""
-    snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", "dataset")
-    plan = _read(ctx, names.PLAN, AnalysisPlan, "the analysis plan", "experiment design")
-    lock = _read(ctx, names.LOCK, Lock, "the lock", "experiment design")
+    snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", DATASET_ADVICE)
+    plan = _read(ctx, names.PLAN, AnalysisPlan, "the analysis plan", DESIGN_ADVICE)
+    lock = _read(ctx, names.LOCK, Lock, "the lock", NO_LOCK_ADVICE)
     if not plan.hypotheses:
         raise StepError(INVALID_PARAMS, "The analysis plan names no hypothesis.")
     put(ws, "snapshot", snapshot.model_dump(mode="json"))

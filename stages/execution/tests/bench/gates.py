@@ -48,10 +48,10 @@ def _binomial(
 
 def false_supported(successes: int, trials: int, limit: float) -> GateResult:
     """Null: the target (the primary hypothesis) has no effect and its verdict is `supported`.
-    The judge tests the primary at its own alpha, with no Holm share. A family with a signed
-    effect predicts a direction, so only the half of the null that runs that way can be
-    `supported`: its ``limit`` is alpha / 2. For the other families it is alpha. The rate may not
-    clearly exceed ``limit``."""
+    The judge adjusts the primary by Holm with the two nulls, so its rate is at most alpha.
+    A family with a signed effect predicts a direction, so only the half of the null that runs that
+    way can be `supported`: its ``limit`` is alpha / 2. For the other families it is alpha. The
+    rate may not clearly exceed ``limit``."""
     return _binomial(
         "false_supported",
         f"binomial(greater) against {limit}: p >= {P_FLOOR}",
@@ -64,8 +64,8 @@ def false_supported(successes: int, trials: int, limit: float) -> GateResult:
 
 def familywise(successes: int, trials: int, alpha: float = 0.05) -> GateResult:
     """Positive: the target has an effect and at least one of the two true null secondaries has the
-    verdict `supported`. The judge adjusts the secondaries by Holm only when the target is
-    supported, so the count is over all seeds and the rate may not clearly exceed alpha."""
+    verdict `supported`. The judge adjusts all three p values by Holm, so the count is over all
+    seeds and the rate may not clearly exceed alpha."""
     return _binomial(
         "fwer",
         f"binomial(greater) against alpha = {alpha}: p >= {P_FLOOR}",

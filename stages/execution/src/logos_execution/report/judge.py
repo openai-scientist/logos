@@ -20,34 +20,8 @@ _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
 # Rows that are never matched by their conditions: the first two are fallbacks, the third is the
 # row of a result without an estimate.
 _UNMATCHED_KEYS = ("never", "otherwise", "estimate_available")
-GATE_CLOSED = (
-    "gate closed: the primary hypothesis is not supported, so this hypothesis is not adjusted "
-    "and cannot be called significant"
-)
-GATE_OPEN = "gate open: the primary hypothesis is supported, so Holm adjusts this p value"
-PRIMARY = "primary hypothesis, tested at its own alpha"
-BEHIND_GATE = (
-    "The primary hypothesis was not supported, so the gate of this hypothesis stayed closed and "
-    "its p value was not judged."
-)
-NO_GATE = "judged by its own p value, with no gate"
-OUTSIDE_FAMILY = (
-    "This verdict rests on the interval and the margin, not on a p value, so the closed gate does "
-    "not change it and Holm does not adjust it: it stands outside the family of adjusted tests. "
-    "The primary hypothesis was not supported, so it is not confirmed within that family."
-)
-EQUIVALENT_WITH_A_LOW_P = (
-    "The equivalence interval [{low}, {high}] lies inside the margin of {sesoi} around zero "
-    "(estimate {value}), so the data show no effect that matters. Its own p value {p} is below "
-    "alpha, so an effect smaller than the margin may exist; the primary hypothesis was not "
-    "supported, so the gate of this hypothesis stayed closed and that p value was not judged."
-)
-OUTSIDE_FAMILY_REASON = (
-    "gate closed, but the verdict rests on the interval and the margin: outside the family, "
-    "with no adjusted p value"
-)
-#: Verdicts that a row without a p value condition can give.
-_FROM_THE_INTERVAL = ("supported", "contradicted")
+HOLM = "Holm across the family of {n} hypotheses adjusts this p value"
+NO_ADJUSTMENT = "judged by its own p value, with no Holm adjustment"
 #: A flag that changes a ``write_paper`` next step, strongest first, with the step and the reason.
 #: A negative control outcome that the exposure should not touch is associated with it, so the
 #: design carries a bias that a new test of the same design would repeat: the plan changes. A fork
@@ -219,48 +193,17 @@ def _verdict(
     }
 
 
-def _behind_gate(
-    verdict: dict[str, Any], row: Mapping[str, Any], estimate: Mapping[str, Any] | None, sesoi: Any
-) -> dict[str, Any]:
-    """A verdict behind a closed gate says so. When its own p is below alpha, the question is
-    open because of the gate and not for lack of data, so the next step is a new test of it.
-    A verdict from a row that reads no p value (an equivalence test) is not held by the gate: it
-    keeps its word, says that it is outside the family and has no adjusted p, and its next step is
-    a new test, as the primary hypothesis that opens the gate was not supported. An equivalent
-    verdict reached only because the gate hides a low p keeps its word, but the plan's sentence
-    says the p is not below the level, so code writes the sentence."""
-    if verdict["p"] is None:
-        return verdict
-    if verdict["verdict"] == "equivalent" and verdict["p"] < verdict["alpha"] and estimate:
-        statement = EQUIVALENT_WITH_A_LOW_P.format(
-            low=f"{estimate['ci90_low']:.3g}",
-            high=f"{estimate['ci90_high']:.3g}",
-            sesoi=f"{sesoi:.3g}",
-            value=f"{estimate['value']:.3g}",
-            p=f"{estimate['p_value']:.3g}",
-        )
-        return {**verdict, "next_step": "replicate", "statement": statement}
-    if verdict["verdict"] in _FROM_THE_INTERVAL and "p_below_adjusted_alpha" not in (
-        row.get("condition") or {}
-    ):
-        return {
-            **verdict,
-            "next_step": "replicate",
-            "outside_family": True,
-            "reason": OUTSIDE_FAMILY_REASON,
-            "statement": f"{verdict['statement']} {OUTSIDE_FAMILY}",
-        }
-    if verdict["verdict"] == "inconclusive" and verdict["p"] < verdict["alpha"]:
-        verdict["next_step"] = "replicate"
-    return {**verdict, "statement": f"{verdict['statement']} {BEHIND_GATE}"}
+def _family_size(plan: AnalysisPlan) -> int:
+    return len(plan.family_structure["order"])
 
 
 def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One verdict per hypothesis of the family, in family order.
 
-    The primary is tested at its own alpha with its own p. The secondaries are adjusted by Holm
-    only when the primary is supported; otherwise each is judged as not below alpha, with the
-    reason "gate closed". A secondary without a p keeps its place in the Holm family with p = 1.
+    Holm adjusts the p value of every hypothesis, the primary included, so no verdict depends on
+    the order of the family. The primary only carries the gate label ``primary`` and is reported
+    first; every other hypothesis carries ``open``. A hypothesis without a p keeps its place in the
+    Holm family with p = 1.
     """
     structure = plan.family_structure
     order = list(structure["order"])
@@ -274,46 +217,20 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
         estimate = (result_of(hid) or {}).get("estimate")
         return None if estimate is None else estimate["p_value"]
 
+    raw = [own_p(hid) if own_p(hid) is not None else 1.0 for hid in order]
+    adjusted = dict(zip(order, holm(raw), strict=True))
+    reason = HOLM.format(n=len(order))
     verdicts: dict[str, dict[str, Any]] = {}
-    p_primary = own_p(primary)
-    verdicts[primary] = _verdict(
-        hypotheses[primary],
-        hypotheses[primary]["program"]["experiment_id"],
-        result_of(primary),
-        p_adjusted=p_primary,
-        p_below=p_primary is not None and p_primary < hypotheses[primary]["decision_rule"]["alpha"],
-        gate="primary",
-        reason=PRIMARY,
-    )
-    gate_open = verdicts[primary]["verdict"] == "supported"
-    secondaries = [hid for hid in order if hid != primary]
-    adjusted: dict[str, float] = {}
-    if gate_open and secondaries:
-        raw = [own_p(hid) if own_p(hid) is not None else 1.0 for hid in secondaries]
-        adjusted = dict(zip(secondaries, holm(raw), strict=True))
-    for hid in secondaries:
-        alpha = hypotheses[hid]["decision_rule"]["alpha"]
-        p_adj = adjusted.get(hid) if own_p(hid) is not None else None
-        verdict = _verdict(
+    for hid in order:
+        p_adj = adjusted[hid] if own_p(hid) is not None else None
+        verdicts[hid] = _verdict(
             hypotheses[hid],
             hypotheses[hid]["program"]["experiment_id"],
             result_of(hid),
             p_adjusted=p_adj,
-            p_below=gate_open and p_adj is not None and p_adj < alpha,
-            gate="open" if gate_open else "closed",
-            reason=GATE_OPEN if gate_open else GATE_CLOSED,
-        )
-        table = hypotheses[hid].get("interpretation") or []
-        row = table[verdict["row"]] if verdict["row"] is not None else {}
-        verdicts[hid] = (
-            verdict
-            if gate_open
-            else _behind_gate(
-                verdict,
-                row,
-                (result_of(hid) or {}).get("estimate"),
-                hypotheses[hid]["decision_rule"].get("sesoi"),
-            )
+            p_below=p_adj is not None and p_adj < hypotheses[hid]["decision_rule"]["alpha"],
+            gate="primary" if hid == primary else "open",
+            reason=reason,
         )
     return [verdicts[hid] for hid in order]
 
@@ -376,17 +293,16 @@ def fork_verdict(
 
     A fork is judged by the same decision as its main program, so that it differs from it only
     through the analysis choice it varies. ``gate`` is the gate state of its main program
-    ("primary", "open", "closed" or "none"). When it is closed, the fork's p is not below alpha
-    either. The fork's p is multiplied by ``adjustment`` (the main program's adjusted p over its
-    own p, from ``main_adjustment``), capped at 1, before the comparison with alpha; the label and
-    the reason follow the gate, not the factor."""
+    ("primary", "open" or "none"). The fork's p is multiplied by ``adjustment`` (the main
+    program's adjusted p over its own p, from ``main_adjustment``), capped at 1, before the
+    comparison with alpha. A fork of a main program is labelled ``open`` and gives the Holm
+    reason; a replication result (``none``) is judged by its own p."""
     hypothesis = _hypotheses(plan)[result["hypothesis_id"]]
     estimate = result.get("estimate")
     alpha = hypothesis["decision_rule"]["alpha"]
     p = None if estimate is None else estimate["p_value"]
     adjusted = None if p is None else min(1.0, p * adjustment)
-    closed = gate == "closed"
-    label = gate if gate in ("open", "closed") else "none"
+    adjusts = gate in ("primary", "open")
     own_scale = estimate is not None and _on_another_scale(plan, hypothesis, result)
     verdict = _verdict(
         {**hypothesis, "decision_rule": {**hypothesis["decision_rule"], "sesoi": None}}
@@ -394,10 +310,10 @@ def fork_verdict(
         else hypothesis,
         result["experiment_id"],
         result,
-        p_adjusted=None if closed else adjusted,
-        p_below=not closed and adjusted is not None and adjusted < alpha,
-        gate=label,
-        reason={"closed": GATE_CLOSED, "open": GATE_OPEN}.get(label, NO_GATE),
+        p_adjusted=adjusted,
+        p_below=adjusted is not None and adjusted < alpha,
+        gate="open" if adjusts else "none",
+        reason=HOLM.format(n=_family_size(plan)) if adjusts else NO_ADJUSTMENT,
     )
     if own_scale:
         verdict["own_scale"] = True
@@ -462,10 +378,9 @@ def _disagrees(fork: Mapping[str, Any], main_verdict: str) -> bool:
 
 
 def main_adjustment(verdict: Mapping[str, Any]) -> float:
-    """The factor that took a main program's p to its adjusted p: 1 for a primary, a closed gate
-    or a program without a p."""
+    """The factor that took a main program's p to its adjusted p: 1 for a program without a p."""
     p, adjusted = verdict.get("p"), verdict.get("p_adjusted")
-    if verdict["gate"] != "open" or not p or adjusted is None:
+    if not p or adjusted is None:
         return 1.0
     return max(1.0, adjusted / p)
 

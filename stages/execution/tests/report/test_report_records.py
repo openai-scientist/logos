@@ -64,7 +64,8 @@ def test_a_record_carries_the_numbers_roles_and_claim_key_of_its_program():
     assert by_id["H1-fork-1"].role == "exploratory"
     assert h1.claim_key == claim_key(["RemoteWork"], ["JobSat_score"], "> 0")
     assert h1.sesoi == 0.5 and h1.family == "linear_regression"
-    assert by_id["H2-main"].p_adj == pytest.approx(0.002)
+    # Holm across the family of three (p 0.001, 0.001, 0.02) takes the small p values to 0.003
+    assert by_id["H2-main"].p_adj == pytest.approx(0.003)
 
 
 def test_a_record_carries_the_scope_of_its_estimand_and_population():

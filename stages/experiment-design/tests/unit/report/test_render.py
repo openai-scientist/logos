@@ -71,6 +71,14 @@ def test_sap_has_every_section_and_the_plan_content() -> None:
     assert "a deviation recorded by the execution stage" in text
 
 
+@pytest.mark.parametrize("render", [render_sap, render_preregistration])
+def test_the_rendered_plan_states_holm_across_the_family_and_no_gate(render) -> None:
+    text = render(build_plan())
+    assert "Holm correction" in text and "Correction across the family: holm" in text
+    assert "Gatekeeping: none" in text
+    assert "fixed_sequence" not in text and "only when the primary" not in text
+
+
 def test_sap_states_the_effect_measure_with_its_meaning() -> None:
     text = render_sap(build_plan())
     assert (

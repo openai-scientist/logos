@@ -36,7 +36,7 @@ SINGLE_THREAD = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
 
 def _plan(case: Case) -> AnalysisPlan:
     """The analysis plan of one seed: the target is the primary hypothesis and the two nulls are
-    secondaries, adjusted by Holm once the primary is supported. The decision rule of each
+    secondaries; Holm adjusts the p values of all three. The decision rule of each
     hypothesis comes from the scenario; its interpretation table from experiment design."""
     hypotheses = []
     for analysis, hypothesis in zip(case.analyses, case.hypotheses, strict=True):
@@ -61,7 +61,7 @@ def _plan(case: Case) -> AnalysisPlan:
         hypotheses=hypotheses,
         family_structure={
             "alpha": ALPHA,
-            "gatekeeping": "fixed_sequence",
+            "gatekeeping": "none",
             "order": [h.id for h in case.hypotheses],
             "primary": case.hypotheses[0].id,
             "secondary_correction": "holm",
