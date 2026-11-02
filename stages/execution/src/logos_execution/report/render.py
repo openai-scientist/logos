@@ -763,11 +763,7 @@ def _method_words(result: dict[str, Any]) -> str | None:
     result that does not state it."""
     units = result.get("permutation_units") or {}
     return {
-        "cluster_cr1": (
-            f"clustered by {units.get('column')} ({units.get('n_units')} units). The table holds "
-            "several rows of one unit and those rows are not independent, so treating them as "
-            "independent would make the interval too narrow"
-        ),
+        "cluster_cr1": f"clustered by {units.get('column')} ({units.get('n_units')} units)",
         "hc3": "robust to unequal variance (HC3)",
         "model": "the standard error or test of the family itself",
         "design": "linearised under the survey design of the card",
@@ -776,10 +772,18 @@ def _method_words(result: dict[str, Any]) -> str | None:
 
 def _method_lines(bundle: EvidenceBundle) -> list[str]:
     lines = []
+    clustered = False
     for result in bundle.confirmatory_results:
         words = _method_words(result)
         if words is not None:
             lines.append(f"- {result['hypothesis_id']}: {words}")
+            clustered = clustered or result.get("se_method") == "cluster_cr1"
+    if clustered:
+        lines += [
+            "",
+            "Clustered means the table holds several rows of one unit. Those rows are not "
+            "independent, so treating them as independent would make the interval too narrow.",
+        ]
     return ["## Standard errors", "", *lines, ""] if lines else []
 
 
@@ -977,6 +981,7 @@ def _next_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     items = {h["id"]: h for h in plan.hypotheses}
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     lines = ["## What you can do next", ""]
+    equivalent: list[str] = []
     for tiers, words in _TIER_GROUPS[:2]:
         for candidate in bundle.candidates:
             if candidate.confirmation_tier in tiers:
@@ -1000,11 +1005,13 @@ def _next_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
                 "variable on that path can hide or create a difference."
             )
         if verdict["verdict"] == "equivalent":
-            lines.append(
-                f"- {hid}: the data show no difference that matters. This is evidence of no "
-                "difference that matters, not a failure, and it tells you where more effort may "
-                "not pay."
-            )
+            equivalent.append(hid)
+    if equivalent:
+        lines.append(
+            f"- {', '.join(equivalent)}: the data show no difference that matters. This is "
+            "evidence of no difference that matters, not a failure, and it tells you where more "
+            "effort may not pay."
+        )
     if len(lines) == 2:
         lines.append("- Nothing in this report calls for a new hypothesis or a new question.")
     return [*lines, ""]
