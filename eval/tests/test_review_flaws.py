@@ -24,10 +24,23 @@ from logos_eval.review_flaws import (
     classify,
     load_flaws,
     main,
+    question_words,
+    reached_question,
     render,
     reviewed_parts,
     run_bench,
     score,
+)
+
+PLANTED_FLAWS = DEFAULT_FLAWS.with_name("flaws_planted.json")
+PLANTED_OBJECTS = (
+    Path(__file__).resolve().parents[2]
+    / "plans"
+    / "evidence"
+    / "e2e"
+    / "planted"
+    / "live-20261102-22"
+    / "objects"
 )
 
 REAL_OBJECTS = (
@@ -349,3 +362,210 @@ def test_every_flaw_edit_applies_to_the_real_outputs_and_is_shown_to_the_reviewe
     # are reported as not visible, not as misses
     assert all(f.startswith("ds-") for f in hidden)
     assert Counter(f.stage for f in flaws if f.id not in hidden)["dataset"] >= 5
+
+
+# -- the seeded flaws of the planted chain --------------------------------------------------------
+
+NOTE = "A neutral note about the table."
+
+
+def _mini_objects() -> dict[str, dict[str, Any]]:
+    """Small stand-ins for three reviewed outputs. The flaws name fields by position, so each
+    stand-in holds every position a planted flaw edits, with clean text."""
+
+    def candidate(n: int) -> dict[str, Any]:
+        return {
+            "statement": f"Among students, trait {n} is associated with outcome {n}.",
+            "falsification": "The association is null or negative.",
+            "covariates": ["prior_gpa"],
+            "confounders": [{"name": "prior achievement", "card_ids": ["card-a"]}],
+            "evidence_trail": [{"card_ids": ["card-a"], "cell": {"exposure": "x"}}],
+            "claim_key": f"trait{n}|outcome{n}|>0",
+        }
+
+    def hypothesis() -> dict[str, Any]:
+        return {
+            "decision_rule": {"sesoi_source": "A convention.", "metric": "linear_coefficient"},
+            "program": {"family": "linear_regression", "covariates": ["prior_gpa"]},
+            "estimand": {"effect_measure": "linear_coefficient", "summary_measure": "Adjusted."},
+            "protocol": {"summary": "Adjusted association.", "population": "All students."},
+            "interpretation": [{"statement": "The data support it, outside the margin."}],
+        }
+
+    return {
+        "hypothesis": {
+            "candidates": [candidate(n) for n in range(4)],
+            "evidence_cards": [{"card_id": "card-a", "note": "A survey."}],
+            "unrelated": NOTE,
+        },
+        "dataset": {
+            "dictionary": [
+                {"column": f"c{n}", "meaning": "A column.", "unit": "points", "time_axis": "static"}
+                for n in range(10)
+            ],
+            "fitness": "fit_with_limits",
+            "fitness_reasons": ["a proxy stands for the exposure"],
+            "question_map": [
+                {"column": f"c{n}", "coverage": "proxy", "note": "A proxy."} for n in range(2)
+            ],
+            "split": {"reason": "the parts are drawn once per unit"},
+            "unrelated": NOTE,
+        },
+        "experiment-design": {
+            "hypotheses": [hypothesis(), hypothesis()],
+            "robustness": {"H2": {"forks": [{"change": "A rank-based fit."}]}},
+            "unrelated": NOTE,
+        },
+    }
+
+
+PLANTED = load_flaws(PLANTED_FLAWS)
+
+
+def test_the_planted_set_covers_hypothesis_dataset_and_plan_and_is_reported_small():
+    counts = Counter(f.stage for f in PLANTED)
+    assert set(counts) == {"hypothesis", "dataset", "experiment-design"}
+    assert all(n >= 6 for n in counts.values())
+    assert all(f.object == reviewed_parts(STAGES[f.stage]).object_name for f in PLANTED)
+
+
+@pytest.mark.parametrize("flaw", PLANTED, ids=lambda f: f.id)
+def test_a_planted_flaw_applies_and_only_a_finding_that_names_it_is_caught(flaw):
+    clean = _mini_objects()[flaw.stage]
+    edited = apply_edits(clean, flaw)
+    assert flatten(edited) != flatten(clean)
+    lines = flatten(edited)
+    leaf = next(p for p in lines if p == flaw.paths[0] or p.startswith(flaw.paths[0] + "."))
+
+    on_field = Found("design", "major", leaf, lines[leaf], "A reader is misled.", "Reword it.")
+    by_terms = Found(
+        "design",
+        "major",
+        "unrelated",
+        NOTE,
+        f"The text says {flaw.expected_terms[0]!r}, which is wrong.",
+        "Reword it.",
+    )
+    elsewhere = Found("design", "major", "unrelated", NOTE, "A reader is misled.", "Reword it.")
+    assert classify(flaw, lines, on_field) == "path"
+    assert classify(flaw, lines, by_terms) == "terms"
+    assert classify(flaw, lines, elsewhere) is None
+
+
+def test_a_flaw_edit_that_finds_no_field_fails_before_a_model_call():
+    flaw = next(f for f in PLANTED if f.stage == "dataset")
+    with pytest.raises(FlawError, match="does not exist"):
+        apply_edits({"dictionary": []}, flaw)
+
+
+@pytest.mark.skipif(
+    not PLANTED_OBJECTS.is_dir(),
+    reason="the saved outputs of the planted chain (plans/evidence/e2e/planted/live-20261102-22/"
+    "objects, not in the repository) are needed to check that every edit applies to a real object",
+)
+def test_every_planted_flaw_applies_to_the_saved_chain_and_is_shown_to_the_reviewer():
+    from logos_eval.review_flaws import _visible
+
+    stages = {f.stage for f in PLANTED}
+    objects = {k: base_object(STAGES[k], PLANTED_OBJECTS) for k in stages}
+    parts = {k: reviewed_parts(STAGES[k]) for k in stages}
+    for flaw in PLANTED:
+        edited = apply_edits(objects[flaw.stage], flaw)
+        assert flatten(edited) != flatten(objects[flaw.stage]), flaw.id
+        assert _visible(parts[flaw.stage], flaw, edited), flaw.id
+
+
+# -- precision and the question --------------------------------------------------------------------
+
+
+def _named(flaw: Flaw, task: str, *, scenario: str, evidence: str | None = None):
+    lines = _lines(task)
+    path = flaw.edits[0]["path"]
+    return _finding(path, evidence or lines[path]) | {"failure_scenario": scenario}
+
+
+async def test_precision_counts_every_finding_of_the_flaw_cases_and_the_clean_controls():
+    def answer(task: str, call: int):
+        return [*_names_the_flaws(task, call), *_unrelated(task, call)]
+
+    _, _, _, report = await _bench(answer)
+    row = report["stages"]["hypothesis"]
+    # two flaw cases give one named and one unrelated finding each; two controls one unrelated each
+    assert row["findings_pass1"] == 6 and row["matched_findings_pass1"] == 2
+    assert row["precision_pass1"] == pytest.approx(1 / 3)
+    _, _, _, silent = await _bench(lambda *_: [])
+    assert silent["stages"]["hypothesis"]["precision_pass1"] is None
+
+
+def test_the_words_of_the_gate_hold_only_confirmed_findings_without_their_anchor():
+    confirmed = Found(
+        "c", "major", "a.b", "quoted text", "It misleads.", "Reword it.", None, "confirmed"
+    )
+    plausible = Found(
+        "c", "major", "a.c", "other", "It also misleads.", "Cut it.", None, "plausible"
+    )
+    words = question_words([confirmed, plausible])
+    assert "It misleads." in words and "Reword it." in words
+    assert "also misleads" not in words and "a.b" not in words and "quoted text" not in words
+    assert "no confirmed problem" in question_words([plausible])
+
+
+def test_a_flaw_reaches_the_question_only_with_a_confirmed_finding_whose_words_name_it():
+    def found(match, verification, scenario):
+        return Found("c", "major", "p", "e", scenario, "Reword it.", match, verification)
+
+    assert reached_question(RAISES, [found("path", "confirmed", "It says raises.")]) == (True, True)
+    # confirmed and anchored on the flaw, but the words the researcher reads do not name it
+    assert reached_question(RAISES, [found("path", "confirmed", "It misleads.")]) == (True, False)
+    # not confirmed: the gate would not show it
+    assert reached_question(RAISES, [found("path", "plausible", "It says raises.")]) == (
+        False,
+        False,
+    )
+    # confirmed but noise: it names no flaw
+    assert reached_question(RAISES, [found(None, "confirmed", "It says raises.")]) == (False, False)
+
+
+async def test_in_question_and_reached_are_counted_per_flaw_case():
+    def vague(task: str, call: int):
+        return [_named(f, task, scenario="A reader is misled.") for f in FLAWS if _has(f, task)]
+
+    def clear(task: str, call: int):
+        return [
+            _named(f, task, scenario=f"It says {f.expected_terms[0]}.")
+            for f in FLAWS
+            if _has(f, task)
+        ]
+
+    def unconfirmed(task: str, call: int):
+        return [
+            _named(f, task, scenario=f"It says {f.expected_terms[0]}.", evidence="A difference")
+            for f in FLAWS
+            if _has(f, task)
+        ]
+
+    def _has(flaw: Flaw, task: str) -> bool:
+        return _lines(task).get(flaw.edits[0]["path"]) == flaw.edits[0]["set"]
+
+    rows = {}
+    for name, answer in (("vague", vague), ("clear", clear), ("unconfirmed", unconfirmed)):
+        _, _, _, report = await _bench(answer)
+        rows[name] = report["stages"]["hypothesis"]
+    assert (rows["vague"]["in_question_pass1"], rows["vague"]["reached_pass1"]) == (2, 0)
+    assert (rows["clear"]["in_question_pass1"], rows["clear"]["reached_pass1"]) == (2, 2)
+    assert rows["clear"]["reached_rate_pass1"] == 1.0
+    assert (rows["unconfirmed"]["in_question_pass1"], rows["unconfirmed"]["reached_pass1"]) == (
+        0,
+        0,
+    )
+    # a caught flaw that was not confirmed is still recall, but it never reaches the question
+    assert rows["unconfirmed"]["caught_pass1"] == 2
+
+
+async def test_the_report_names_the_flaw_count_and_says_a_small_set_is_small():
+    _, _, _, report = await _bench(_names_the_flaws)
+    assert report["stages"]["hypothesis"]["small_set"] is True
+    table = render(report)
+    assert "Small flaw set: hypothesis has 2 seeded flaw(s)" in table
+    assert "| hypothesis | 2 (2) |" in table
+    assert "no gate was run" in table
