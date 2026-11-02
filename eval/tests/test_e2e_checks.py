@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -471,3 +472,60 @@ def test_e2e_recompute_command_is_isolated_and_imports_no_logos_module(tmp_path:
     assert Path(argv[argv.index("-I") + 1]).is_file()
     assert str(tmp_path / "out" / checks.RECOMPUTE_REPORT) == argv[-1]
     assert "-m" not in argv and "PYTHONPATH" not in " ".join(argv)
+
+
+def test_e2e_proof_is_written_again_after_the_recomputation_and_says_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = write_out(tmp_path)
+    (out / checks.RECOMPUTE_REPORT).unlink()
+    csv_file = table(tmp_path)
+    checks.write_proof(out, checks.build_proof(out, csv_file))
+    assert "| unproven |" in (out / checks.PROOF_MD).read_text(encoding="utf-8")
+    report = {"ok": True, "programs": [PROGRAM_MATCH], "checks": []}
+
+    real_run = e2e_recompute.subprocess.run
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        if argv[0] == "git":
+            return real_run(argv, **kwargs)
+        (out / checks.RECOMPUTE_REPORT).write_text(json.dumps(report), encoding="utf-8")
+        return type("Done", (), {"returncode": 0})()
+
+    monkeypatch.setattr(e2e_recompute.subprocess, "run", fake_run)
+    assert e2e_recompute.main(["--out", str(out), "--csv", str(csv_file)]) == 0
+    proof = json.loads((out / checks.PROOF_JSON).read_text(encoding="utf-8"))
+    assert statuses(proof)["recompute"] == "pass"
+    assert "unproven" not in (out / checks.PROOF_MD).read_text(encoding="utf-8")
+
+
+def test_e2e_proof_records_the_commit_and_the_scorer_hash_and_says_not_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checks, "FROZEN_FILE", tmp_path / "no_such_file")
+    out = write_out(tmp_path)
+    proof = checks.build_proof(out, table(tmp_path))
+    info = proof["provenance"]
+    assert info["commit"] == checks._git_head() and info["freeze"] == checks.NOT_FROZEN
+    assert info["scorer_sha256"] == hashlib.sha256(Path(checks.__file__).read_bytes()).hexdigest()
+    assert "freeze" not in statuses(proof) and proof["overall"] == checks.PASS
+    checks.write_proof(out, proof)
+    text = (out / checks.PROOF_MD).read_text(encoding="utf-8")
+    assert "Not frozen" in text and info["scorer_sha256"] in text
+
+
+def test_e2e_freeze_check_fails_when_the_commit_differs_and_passes_when_it_is_equal(
+    tmp_path: Path,
+) -> None:
+    out = write_out(tmp_path)
+    head = checks._git_head()
+    assert head
+    frozen_file = tmp_path / "frozen_commit"
+    frozen_file.write_text(head, encoding="utf-8")
+    same = checks.build_proof(out, table(tmp_path), frozen=frozen_file)
+    assert statuses(same)["freeze"] == checks.PASS and same["overall"] == checks.PASS
+    other = checks.build_proof(out, table(tmp_path), frozen="0" * 40)
+    assert statuses(other)["freeze"] == checks.FAIL
+    assert other["overall"] == checks.FAIL and checks.exit_code(other) == 1
+    checks.write_proof(out, other)
+    assert "differs from the frozen" in (out / checks.PROOF_MD).read_text(encoding="utf-8")

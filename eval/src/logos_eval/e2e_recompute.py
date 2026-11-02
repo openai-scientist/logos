@@ -4,7 +4,8 @@
 ``eval/recompute/recompute.py`` in a separate process on the objects the driver saved in
 ``<folder>/objects`` and writes ``<folder>/recompute_report.json``, which the proof reads. The
 child process is isolated (``-I``, no project install), so it imports no ``logos_*`` module and
-shares no code with the pipeline. This helper only builds the command and maps file names.
+shares no code with the pipeline. This helper builds the command and maps file names, then writes
+the proof again from the report, so the proof never says ``unproven`` beside a report that matches.
 """
 
 from __future__ import annotations
@@ -23,7 +24,13 @@ from logos_contract.handoff import (
     Lock,
 )
 
-from logos_eval.e2e_checks import OBJECTS_DIR, RECOMPUTE_REPORT, schema_filename
+from logos_eval.e2e_checks import (
+    OBJECTS_DIR,
+    RECOMPUTE_REPORT,
+    build_proof,
+    schema_filename,
+    write_proof,
+)
 
 SCRIPT = Path(__file__).resolve().parents[2] / "recompute" / "recompute.py"
 LIBRARIES = ("statsmodels", "pandas", "scipy")
@@ -53,6 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--csv", required=True, type=Path)
+    parser.add_argument("--frozen", help="the frozen commit, or a file that holds it")
     args = parser.parse_args(argv)
     inputs = [args.csv] + [
         args.out / OBJECTS_DIR / schema_filename(HANDOFF_SCHEMAS[cls])
@@ -66,6 +74,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not (args.out / RECOMPUTE_REPORT).is_file():
         print(f"the recomputation wrote no {RECOMPUTE_REPORT}", file=sys.stderr)
         return code or 2
+    proof = build_proof(args.out, args.csv, args.frozen)
+    write_proof(args.out, proof)
     return code
 
 

@@ -8,11 +8,12 @@ researcher's answers and any failure), ``events.jsonl`` (the event timeline) and
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 import json
 import math
-import sys
+import subprocess
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -55,6 +56,9 @@ CHECKED_HANDOFF = (
 _ENDED = frozenset({"COMPLETED", "ACCEPTED", "FAILED"})
 PROOF_JSON = "proof.json"
 PROOF_MD = "proof.md"
+#: The file that names the frozen commit when no argument does; absent means not frozen.
+FROZEN_FILE = Path(__file__).resolve().parents[2] / "frozen_commit"
+NOT_FROZEN = "not_frozen"
 
 UNSEAL_ACTION = "execution.unseal"
 #: Keys that hold an estimate, an interval or a p-value of a result.
@@ -952,11 +956,64 @@ def check_facts(saved: Saved) -> tuple[Check, dict[str, dict[str, Any]], list[di
     )
 
 
+# -- provenance ----------------------------------------------------------------------------
+
+
+def frozen_commit(value: str | Path | None = None) -> str | None:
+    """The frozen commit: ``value`` is the commit or a file that holds it; without a value the
+    ``FROZEN_FILE`` is read. ``None`` means no freeze."""
+    if value is not None and not Path(str(value)).is_file():
+        return str(value).strip() or None
+    path = FROZEN_FILE if value is None else Path(str(value))
+    return path.read_text(encoding="utf-8").strip() or None if path.is_file() else None
+
+
+def _git_head() -> str | None:
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "HEAD"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
+def provenance(scorer_file: Path, frozen: str | Path | None = None) -> dict[str, Any]:
+    """The git commit, the hash of the scorer file and whether the commit is the frozen one.
+
+    ``freeze`` is ``not_frozen`` when no frozen commit is given, else ``pass`` or ``fail``."""
+    commit = _git_head()
+    frozen_sha = frozen_commit(frozen)
+    freeze = NOT_FROZEN if frozen_sha is None else PASS if commit == frozen_sha else FAIL
+    return {
+        "commit": commit,
+        "scorer_file": scorer_file.name,
+        "scorer_sha256": hashlib.sha256(scorer_file.read_bytes()).hexdigest(),
+        "frozen_commit": frozen_sha,
+        "freeze": freeze,
+    }
+
+
+def check_freeze(info: Mapping[str, Any]) -> Check:
+    title = "The run's commit is the frozen commit"
+    if info["freeze"] == PASS:
+        return Check("freeze", title, PASS, f"commit {info['commit']} is the frozen commit")
+    reason = f"commit {info['commit'] or 'unknown'} differs from the frozen {info['frozen_commit']}"
+    return Check("freeze", title, FAIL, reason)
+
+
 # -- the proof -----------------------------------------------------------------------------
 
 
-def build_proof(out: Path, csv_path: Path | None) -> dict[str, Any]:
+def build_proof(
+    out: Path, csv_path: Path | None, frozen: str | Path | None = None
+) -> dict[str, Any]:
     saved = load_saved(out)
+    info = provenance(Path(__file__), frozen)
     facts_check, facts, verdicts = check_facts(saved)
     checks = [
         check_stages(saved.run),
@@ -969,8 +1026,11 @@ def build_proof(out: Path, csv_path: Path | None) -> dict[str, Any]:
         check_no_row_leak(csv_path, out),
         facts_check,
     ]
+    if info["freeze"] != NOT_FROZEN:
+        checks.append(check_freeze(info))
     return {
         "run_id": saved.run.get("run_id"),
+        "provenance": info,
         "contract_version": CONTRACT_VERSION,
         "overall": rollup(c.status for c in checks),
         "checks": [asdict(c) for c in checks],
@@ -988,6 +1048,18 @@ def exit_code(proof: Mapping[str, Any]) -> int:
 def render_markdown(proof: Mapping[str, Any]) -> str:
     lines = [f"# End-to-end proof of run {proof.get('run_id') or 'unknown'}", ""]
     lines.append(f"Overall: **{proof['overall']}**")
+    info = proof.get("provenance")
+    if info:
+        lines += [
+            "",
+            f"Commit: {info['commit'] or 'unknown'}. Scorer {info['scorer_file']}: "
+            f"sha256 {info['scorer_sha256']}.",
+        ]
+        lines.append(
+            "Not frozen: no frozen commit was given, so the commit is not checked."
+            if info["freeze"] == NOT_FROZEN
+            else f"Frozen commit: {info['frozen_commit']} ({info['freeze']})."
+        )
     lines += ["", "| Check | Result | Reason |", "| --- | --- | --- |"]
     for check in proof["checks"]:
         reason = str(check["reason"]).replace("|", "/")
@@ -1050,14 +1122,15 @@ def write_proof(out: Path, proof: Mapping[str, Any]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Rebuild the proof of a saved out folder: ``python -m logos_eval.e2e_checks OUT [CSV]``."""
-    args = list(sys.argv[1:] if argv is None else argv)
-    if not args:
-        print("usage: python -m logos_eval.e2e_checks OUT [CSV]", file=sys.stderr)
-        return 2
-    out = Path(args[0])
-    proof = build_proof(out, Path(args[1]) if len(args) > 1 else None)
-    write_proof(out, proof)
+    """Rebuild the proof of a saved out folder:
+    ``python -m logos_eval.e2e_checks OUT [CSV] [--frozen COMMIT_OR_FILE]``."""
+    parser = argparse.ArgumentParser(prog="logos_eval.e2e_checks", description=main.__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("csv", type=Path, nargs="?")
+    parser.add_argument("--frozen", help="the frozen commit, or a file that holds it")
+    args = parser.parse_args(argv)
+    proof = build_proof(args.out, args.csv, args.frozen)
+    write_proof(args.out, proof)
     return exit_code(proof)
 
 
