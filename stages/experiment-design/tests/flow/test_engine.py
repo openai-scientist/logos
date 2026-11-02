@@ -106,11 +106,16 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel]:
     return await h.start(), model
 
 
-def create_inputs(h: EngineHarness, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+def create_inputs(
+    h: EngineHarness,
+    snapshot: dict[str, Any] | None = None,
+    hypothesis_set: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     body = json.dumps(snapshot or world.snapshot_dict()).encode()
+    set_body = json.dumps(hypothesis_set or world.set_dict()).encode()
     refs = [
         h.platform.add_input(world.SNAPSHOT_SCHEMA, body, "in-snapshot"),
-        h.platform.add_input(world.SET_SCHEMA, json.dumps(world.set_dict()).encode(), "in-set"),
+        h.platform.add_input(world.SET_SCHEMA, set_body, "in-set"),
     ]
     params = {
         "dataset": {
@@ -127,10 +132,13 @@ async def drive(
     policy: dict[str, Any],
     questions: list[tuple[str, int]] | None = None,
     snapshot: dict[str, Any] | None = None,
+    hypothesis_set: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Approve every question the run asks until it ends; its last state and the question count.
     ``questions`` collects each question's text and the number of review events before it."""
-    run = await h.create("light", inputs=create_inputs(h, snapshot), permission_policy=policy)
+    run = await h.create(
+        "light", inputs=create_inputs(h, snapshot, hypothesis_set), permission_policy=policy
+    )
     asked = 0
     for _ in range(900):
         state = await h.state(run)
@@ -200,6 +208,34 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     assert lock.locked_by == "researcher" and lock.split_digest == "e" * 64
     assert files["lock.json"][0].schema_id == names.LOCK
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
+
+
+def _rename_h3(value: Any) -> Any:
+    """The scripted answers with every id of the third hypothesis written as H4."""
+    if isinstance(value, str):
+        return re.sub(r"\bH3\b", "H4", value)
+    if isinstance(value, dict):
+        return {k: _rename_h3(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_rename_h3(v) for v in value)
+    return value
+
+
+async def test_a_hypothesis_keeps_the_id_it_had_at_the_hypothesis_gate(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "SCRIPT", _rename_h3(SCRIPT))
+    body = world.set_dict()
+    for entry, hid in zip(body["hypotheses"], ("H1", "H2", "H4"), strict=True):
+        entry["id"] = hid
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(h, PRESENT, hypothesis_set=body)
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert [x["id"] for x in plan.hypotheses] == ["H1", "H2", "H4"]
+    index = json.loads(files["experiment_index.json"][1])
+    assert [e["experiment_id"] for e in index["experiments"]] == ["H1-main", "H2-main", "H4-main"]
+    assert "H3" not in files["sap.md"][1].decode()
 
 
 async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tmp_path):

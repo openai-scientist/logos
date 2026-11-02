@@ -367,6 +367,15 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
                              base.id: content_hash(base)}  # fmt: skip
 
 
+def test_an_entry_of_the_set_keeps_the_id_of_the_stored_hypothesis():
+    ws = with_hypotheses(workspace())
+    stored = ws.get("hypotheses")
+    ws.put("hypotheses", [{**stored[0], "id": "H4"}, stored[1]], Actor.agent)
+    result = build_hypothesis_set(selected(ws, ["H2", "H4"], "H2"))
+    assert result is not None
+    assert [h.id for h in result.hypotheses] == ["H2", "H4"]
+
+
 @pytest.mark.parametrize("ids", [None, ["H1"], ["H1", "H9"]])
 def test_no_set_is_built_without_a_valid_selection(ids):
     ws = with_hypotheses(workspace())

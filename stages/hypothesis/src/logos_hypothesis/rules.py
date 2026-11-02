@@ -746,6 +746,8 @@ BOUNDARIES = (
     Boundary("hypotheses", "judge", "the Skeptic: overclaim"),
     # Free text. Only the Skeptic reads it; no code tests the words.
     Boundary("hypotheses.statement", "judge", "the Skeptic: overclaim"),
+    # The id is given by code when the hypothesis is stored and travels to the next stage.
+    Boundary("hypotheses.id", "derive", "hypotheses:record_hypothesis"),
     Boundary("hypotheses.claim_key", "derive", "hypotheses:record_hypothesis"),
     # A closed set. A causal claim must name a confounder, but nothing tests that the cards
     # support a causal reading; the Skeptic looks for causal words on an association.

@@ -1168,7 +1168,7 @@ async def test_a_stage_that_offers_one_item_may_have_that_one_selected():
     assert result.decision.selection == {"hypothesis_ids": ["H1"]}
 
 
-def _set_request(count: int, notebook: list[dict] | None = None):
+def _set_request(count: int, notebook: list[dict] | None = None, ids: list[str] | None = None):
     entries = [
         {
             "statement": f"Hypothesis {i}.",
@@ -1178,6 +1178,7 @@ def _set_request(count: int, notebook: list[dict] | None = None):
             "contribution_type": "extension",
             "origin": "data",
             "falsification": "w" * 600,
+            **({"id": ids[i - 1]} if ids else {}),
         }
         for i in range(1, count + 1)
     ]
@@ -1207,6 +1208,14 @@ async def test_the_briefing_counts_the_hand_off_hypotheses_by_code_whatever_the_
     # Positive control: the notebook text is in the same briefing, and the count is not read
     # from it.
     assert "I do not advance H5" in first
+
+
+async def test_the_briefing_names_a_hand_off_hypothesis_by_its_own_id():
+    req, artifacts = _set_request(3, ids=["H1", "H2", "H4"])
+    _, lead = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
+    first = lead.calls[0][-1]["content"]
+    assert "H4 x3|y|>0" in first and "H3 x3|y|>0" not in first
+    assert "H1 x1|y|>0 (primary)" in first
 
 
 async def test_the_briefing_has_no_hand_off_line_without_a_hypothesis_set():

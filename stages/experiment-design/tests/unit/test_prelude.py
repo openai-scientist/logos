@@ -25,6 +25,15 @@ def test_the_prelude_writes_the_objects_the_checks_read(fresh):
     assert inputs["snapshot"]["id"] == "dataset-snapshot" and len(inputs["set"]["hash"]) == 64
 
 
+def test_a_hypothesis_with_an_id_keeps_it_and_one_without_is_numbered_by_position(tmp_path):
+    body = world.set_dict()
+    for entry, hid in zip(body["hypotheses"], ("H1", "H2", "H4"), strict=True):
+        entry["id"] = hid
+    _, ws = world.world(tmp_path, hypothesis_set=body)
+    assert [h["id"] for h in ws.get("hypotheses")] == ["H1", "H2", "H4"]
+    assert set(ws.get("families")) == {"H1", "H2", "H4"}
+
+
 def test_the_families_follow_the_measurement_level_of_the_outcome(tmp_path):
     _, ws = world.world(tmp_path, measures={"JobSat": "ordinal"})
     families = ws.get("families")["H1"]
