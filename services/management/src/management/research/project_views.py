@@ -29,6 +29,9 @@ OTHER_SNAPSHOT_ONLY = ("verdict", "grade")
 
 #: The test kind of a scan for subgroups: the procedure whose bar later runs raise.
 SUBGROUP_SCAN = "subgroup_scan"
+#: The test kind of a screen of every exposure, counted per test, and the diagnostic that holds it.
+EXPOSURE_SCAN = "exposure_scan"
+EXPOSURE_SCREEN = "exposure_screen"
 #: Stage outcomes that end a line of work without a result.
 DEAD_END_STATUSES = ("FAILED", "STOPPED")
 
@@ -146,7 +149,7 @@ def tried_counts(records: Sequence[Any], run_id: str) -> list[TriedCount]:
             snapshot_sha256=snapshot,
             rows=rows,
             procedure=kind,
-            count=len(found),
+            count=sum(r.payload.get("count", 1) for r in found),
             run_ids=sorted({str(r.run_id) for r in found}),
         )
         for (snapshot, rows, kind), found in sorted(

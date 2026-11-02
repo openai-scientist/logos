@@ -96,7 +96,9 @@ def judged(record_id: str, verdict: str = "supported") -> EvidenceRecord:
     )
 
 
-async def execution_stage(harness, db, run, *, status="COMPLETED", scans=0, failure=None):
+async def execution_stage(
+    harness, db, run, *, status="COMPLETED", scans=0, screen_tests=0, failure=None
+):
     stage = StageRun(
         research_run_id=run.id,
         stage_key="execution",
@@ -125,7 +127,12 @@ async def execution_stage(harness, db, run, *, status="COMPLETED", scans=0, fail
                 "noise_bar": MARKER,
             }
         ] * scans
-        bundle = EvidenceBundle(id="bundle", version=1, tried_ledger=ledger)
+        bundle = EvidenceBundle(
+            id="bundle",
+            version=1,
+            tried_ledger=ledger,
+            diagnostics=[{"kind": "exposure_screen", "tests": screen_tests}],
+        )
         await publish_json(
             harness,
             db,
@@ -337,6 +344,16 @@ async def test_a_second_run_reads_the_first_runs_dead_end_and_tests_in_a_frozen_
     assert [(t.snapshot_sha256, t.rows, t.count) for t in scans] == [(FIRST_SNAPSHOT, SPLIT, 2)]
     # the request and the stored snapshot both carry the same file
     assert any(a["schema"] == PROJECT_VIEWS for a in row.config_snapshot["inputs"]["artifacts"])
+
+
+async def test_a_later_run_reads_how_many_tests_a_screen_ran(world):
+    harness, db, first, second, fakes = world
+    await seal(db, first, FIRST_SNAPSHOT)
+    await execution_stage(harness, db, first, screen_tests=46)
+    row = await start_design(harness, db, second)
+    views = await views_sent(harness, db, row, fakes)
+    screens = [t for t in views.tried if t.procedure == "exposure_scan"]
+    assert [(t.snapshot_sha256, t.rows, t.count) for t in screens] == [(FIRST_SNAPSHOT, SPLIT, 46)]
 
 
 async def test_no_estimate_reaches_the_file_the_stage_reads(world):

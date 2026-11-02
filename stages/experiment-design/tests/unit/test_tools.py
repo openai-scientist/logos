@@ -475,6 +475,16 @@ def test_set_robustness_stores_the_fork_as_a_registry_row(fresh):
     assert fork["role"] == "exploratory" and fork["exposure"] == ["RemoteWork"]
 
 
+def test_a_fork_may_not_take_a_name_code_keeps_for_its_own_forks(fresh):
+    ctx, ws = fresh
+    estimated(ctx, ws)
+    call(ctx, ws, "set_program", **world.PROGRAMS[0])
+    args = copy.deepcopy(world.ROBUSTNESS[0])
+    args["forks"][0]["name"] = "wide_adjustment"
+    result = call(ctx, ws, "set_robustness", **args)
+    assert "code adds the forks named ['wide_adjustment']" in result["error"]
+
+
 def test_a_fork_without_the_score_transform_analyses_the_estimand_outcome(fresh):
     ctx, ws = fresh
     estimated(ctx, ws)

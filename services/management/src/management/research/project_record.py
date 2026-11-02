@@ -27,7 +27,7 @@ from management.research.models import (
     StageRun,
 )
 from management.research.pi.findings import ReviewUnreadable, latest_review
-from management.research.project_views import SUBGROUP_SCAN
+from management.research.project_views import EXPOSURE_SCAN, EXPOSURE_SCREEN, SUBGROUP_SCAN
 
 logger = logging.getLogger(__name__)
 
@@ -272,6 +272,22 @@ async def record_stage_tests(db, app_state, run: ResearchRun, stage: StageRun) -
                 dedupe_key=f"scan:{stage.id}:{index}",
             ),
         )
+    for entry in bundle.diagnostics if bundle else []:
+        tests = entry.get("tests")
+        if entry.get("kind") == EXPOSURE_SCREEN and isinstance(tests, int) and tests:
+            await _add(
+                db,
+                _record(
+                    run,
+                    "test",
+                    {"stage_key": stage.stage_key, "test_kind": EXPOSURE_SCAN, "count": tests},
+                    stage_run_id=stage.id,
+                    snapshot_sha256=snapshot,
+                    rows=mask,
+                    observed_at=stage.finished_at,
+                    dedupe_key=f"screen:{stage.id}",
+                ),
+            )
 
 
 def _texts(meta: dict[str, Any]) -> list[str]:
