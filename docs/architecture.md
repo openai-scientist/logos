@@ -375,7 +375,10 @@ every knob with its default. The tables below give the shape; the code gives the
 **Harness settings.** Every stage is a harness engine and merges `HarnessSettings`
 (`logos_engine.harness.spec`) into its settings. `item_budget_share` and `item_max_attempts` bound
 the repair of one contract item before it goes to the researcher; `review_max_rounds` bounds the
-independent review. With `review_enabled` off, the review does not run and the run records that
+independent review. A reviewer of the hypothesis, dataset or experiment design stage may read
+stored records (cards and abstracts, the data profile, the dictionary, the decision rules) with
+the one read-only tool `read_record`; `review_read_turns` and `review_read_tokens` bound those
+reads, and 0 turns makes the review one call. With `review_enabled` off, the review does not run and the run records that
 nothing was reviewed. With `repair_enabled` off, a red item or a blocking finding gets no repair
 task: it stays as the tools left it and the hand-off names the gap. Every agent task also gets the
 read-only tools `project_brief` and `project_records` (see

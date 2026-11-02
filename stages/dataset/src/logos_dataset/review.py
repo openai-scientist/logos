@@ -50,6 +50,12 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     return {key: built[key] for key in _ORDER}
 
 
+def readable(ws: Workspace) -> dict[str, Any]:
+    """The stored records the reviewer may read: the profile, whose aggregates the output shows
+    last and may cut. A profile holds no data row."""
+    return {"profile": build_snapshot(ws).model_dump(mode="json")["profile"]}
+
+
 AUDITOR = object_guard(
     "the Data Auditor",
     {"provenance", "measurement", "leakage", "fitness"},
@@ -57,4 +63,5 @@ AUDITOR = object_guard(
     reviewed,
     object_name=OBJECT,
     max_chars=MAX_CHARS,
+    records=readable,
 )

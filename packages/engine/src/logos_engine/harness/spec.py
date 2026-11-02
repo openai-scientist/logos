@@ -45,6 +45,11 @@ class HarnessSettings(BaseModel):
     item_max_attempts: int = Field(3, ge=1)
     #: The most rounds of the independent review.
     review_max_rounds: int = Field(2, ge=1)
+    #: The most turns a reviewer may spend reading stored records before it answers; 0 turns off
+    #: reading, so a review is one call.
+    review_read_turns: int = Field(5, ge=0)
+    #: The most tokens one review that reads may spend.
+    review_read_tokens: int = Field(150_000, ge=10_000)
     #: Whether the independent review runs. Off, the run records that it was not reviewed.
     review_enabled: bool = True
     #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
