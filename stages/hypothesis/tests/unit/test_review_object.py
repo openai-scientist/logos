@@ -34,3 +34,23 @@ def test_every_stored_candidate_is_shown_whether_or_not_it_will_be_selected():
 def test_no_stored_candidate_means_nothing_to_review():
     assert review.reviewed(_ws(None, [])) is None
     assert review.reviewed(_ws([], [])) is None
+
+
+def test_the_reviewer_can_read_every_card_and_the_abstract_behind_it():
+    stored = {
+        "cards": [
+            {"card_id": "c1", "record_id": "r1"},
+            {"card_id": "c2", "record_id": "r2"},
+        ],
+        "quote_support": [{"card_id": "c1", "verdict": "partial"}],
+        "records": [
+            {"record_id": "r1", "title": "T1", "abstract": "A1", "year": 2020, "doi": "d1"},
+            {"record_id": "r2", "title": "T2", "abstract": "A2", "year": 2021, "doi": "d2"},
+        ],
+    }
+    ws = SimpleNamespace(get=lambda name: stored.get(name))
+    readable = review.readable(ws)
+    assert set(readable) == {"cards", "papers"}
+    assert readable["cards"]["c1"]["quote_support"] == {"verdict": "partial"}
+    assert readable["papers"]["c2"] == {"title": "T2", "abstract": "A2", "year": 2021, "doi": "d2"}
+    assert "release_answers" not in readable and "unseal" not in readable
