@@ -997,7 +997,7 @@ async def test_an_escalation_after_an_evidence_stage_needs_no_citation_or_depart
 
 async def test_an_accept_that_matches_the_suggestion_needs_no_note():
     req, artifacts = _evidence_request(reviewed=False, step=NextStepKind.write_paper)
-    result, _ = await _run(req, [call("decide", **decision("accept"))], artifacts)
+    result, _ = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
     assert result.decision.action == "accept"
 
 
@@ -1166,3 +1166,50 @@ async def test_a_stage_that_offers_one_item_may_have_that_one_selected():
     result, lead = await _run(req, [call("decide", **one)], {"a1": content})
     assert lead.observations() == []
     assert result.decision.selection == {"hypothesis_ids": ["H1"]}
+
+
+def _set_request(count: int, notebook: list[dict] | None = None):
+    entries = [
+        {
+            "statement": f"Hypothesis {i}.",
+            "claim_key": f"x{i}|y|>0",
+            "claim_type": "association",
+            "primary": i == 1,
+            "contribution_type": "extension",
+            "origin": "data",
+            "falsification": "w" * 600,
+        }
+        for i in range(1, count + 1)
+    ]
+    content = blob({"id": "hypothesis-set", "version": 1, "pinned": {}, "hypotheses": entries})
+    overrides = {"notebook": notebook} if notebook else {}
+    req = request(
+        artifacts=[ref("s1", content, schema="hypothesis.set/v1", role="other")], **overrides
+    )
+    return req, {"s1": content}
+
+
+async def test_the_briefing_counts_the_hand_off_hypotheses_by_code_whatever_the_notebook_says():
+    stale = [
+        {
+            "at": "2026-11-02T20:28:00Z",
+            "kind": "brief",
+            "actor": "pi",
+            "text": "I recommend accepting H1, H2, H3, and H4; I do not advance H5.",
+        }
+    ]
+    req, artifacts = _set_request(5, stale)
+    _, lead = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
+    first = lead.calls[0][-1]["content"]
+    assert "Hypothesis hand-off (hypothesis.set v1): 5 hypotheses" in first
+    assert "H5 x5|y|>0" in first and "H1 x1|y|>0 (primary)" in first
+    assert "does not change this set" in first
+    # Positive control: the notebook text is in the same briefing, and the count is not read
+    # from it.
+    assert "I do not advance H5" in first
+
+
+async def test_the_briefing_has_no_hand_off_line_without_a_hypothesis_set():
+    req, artifacts = _hypothesis_request()
+    _, lead = await _run(req, [call("decide", **ACCEPT_13)], artifacts)
+    assert "Hypothesis hand-off" not in lead.calls[0][-1]["content"]

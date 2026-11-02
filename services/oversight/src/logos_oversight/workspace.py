@@ -127,7 +127,7 @@ class Workspace:
             return _page(json.dumps(doc[section], indent=1, ensure_ascii=False), offset)
         if doc is not None:
             body = json.dumps(doc, indent=1, ensure_ascii=False)
-            head = f"Top-level keys: {', '.join(doc)}\n" if isinstance(doc, dict) else ""
+            head = f"Top-level keys: {_keys_with_sizes(doc)}\n" if isinstance(doc, dict) else ""
             return head + _page(body, offset)
         return _markdown(text, section, offset)
 
@@ -310,12 +310,22 @@ class Workspace:
         return max(refs, key=lambda r: r.version) if refs else None
 
 
+def _keys_with_sizes(doc: dict[str, Any]) -> str:
+    """Top-level keys; a list shows its length, so a cut page still tells how many items exist."""
+    return ", ".join(
+        f"{key} (list of {len(value)})" if isinstance(value, list) else key
+        for key, value in doc.items()
+    )
+
+
 def _page(body: str, offset: int) -> str:
     offset = max(0, offset)
     chunk = body[offset : offset + PAGE]
     rest = len(body) - offset - len(chunk)
     tail = (
-        f"\n[... {rest} more characters; read again with offset={offset + PAGE}]"
+        f"\n[CUT: characters {offset + 1} to {offset + len(chunk)} of {len(body)} are shown; "
+        f"{rest} characters are not shown. Read again with offset={offset + PAGE} for the rest, "
+        "or use section=<key> to read one part.]"
         if rest > 0
         else ""
     )
