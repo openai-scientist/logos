@@ -11,7 +11,7 @@ from logos_contract import (
 from logos_engine import DirectoryLogStore
 
 from logos_oversight.agent import AgentLimit, consultation_host, run_consultation_agent
-from logos_oversight.facts import SHOWN_KEYS, PiFacts, load_facts
+from logos_oversight.facts import SHOWN_KEYS, PiFacts, hypothesis_set_line, load_facts
 from logos_oversight.guards import Draft, directive_entries, selectable
 from logos_oversight.harness import PiHarness
 from logos_oversight.host import ConsultationHost
@@ -234,6 +234,8 @@ async def deliberate(
     review = await _stage_lines(req, session) if req.kind == "stage_outcome" else None
     if facts_text := _facts_lines(session.facts):
         review = "\n".join(part for part in (review, facts_text) if part)
+    if set_line := await hypothesis_set_line(session.ws):
+        review = "\n".join(part for part in (review, set_line) if part)
     start = briefing(req, session.ws.catalog(), review=review)
 
     try:

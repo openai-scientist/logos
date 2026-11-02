@@ -132,3 +132,21 @@ def unlisted_gaps(facts: PiFacts, known_risks: Iterable[str]) -> list[str]:
     """Open blocking findings that no known risk names."""
     text = "\n".join(known_risks)
     return [g for g in facts.blocking_gaps if g not in text]
+
+
+async def hypothesis_set_line(ws: Workspace) -> str | None:
+    """The hypotheses of the hypothesis hand-off, from the object itself: how many, which claims
+    and which one is primary. None when the catalogue has no valid hand-off set."""
+    found = await ws.handoff(HypothesisSet)
+    if found is None:
+        return None
+    items = [
+        f"H{i} {h.claim_key}" + (" (primary)" if h.primary else "")
+        for i, h in enumerate(found.hypotheses, start=1)
+    ]
+    return (
+        f"Hypothesis hand-off (hypothesis.set v{found.version}): {len(items)} hypotheses, the "
+        "ones the researcher took on to experiment design. Experiment design numbers them in "
+        f"this order: {'; '.join(items)}. Count them here, not in the notebook: a note or "
+        "handoff line of yours does not change this set."
+    )
