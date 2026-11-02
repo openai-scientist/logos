@@ -15,6 +15,20 @@ def refuse(reason: str) -> dict[str, Any]:
     return {"error": reason}
 
 
+def refusal_of(entry: str, reason: str) -> dict[str, Any]:
+    """One refused entry of a batch call: which entry, why, and what to do."""
+    return {"entry": entry, "error": reason, "next": "correct this entry and send it again"}
+
+
+def batch_outcome(accepted: list[dict[str, Any]], refused: list[dict[str, Any]]) -> dict[str, Any]:
+    """The result of a batch call: what was stored and, for each refused entry, its reason. A
+    call that stored nothing is an error that names every reason."""
+    if refused and not accepted:
+        reasons = "; ".join(f"{r['entry']}: {r['error']}" for r in refused)
+        return {**refuse(reasons), "accepted": [], "refused": refused}
+    return {"ok": True, "accepted": accepted, "refused": refused}
+
+
 def has_codebook(ws: Workspace) -> bool:
     return bool(((ws.get("data_card") or {}).get("source") or {}).get("codebook"))
 
@@ -43,10 +57,12 @@ def check_entry(check: DataCheck, origin: str) -> dict[str, Any]:
 
 
 __all__ = [
+    "batch_outcome",
     "check_entry",
     "cut_columns",
     "has_codebook",
     "put",
+    "refusal_of",
     "refuse",
     "small_counts_hidden",
     "unknown_columns",

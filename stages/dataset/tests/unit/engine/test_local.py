@@ -10,7 +10,7 @@ from logos_engine import StepError
 
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.prelude import prelude_sources
-from tests.support import StubCtx, call, mapped, prepared
+from tests.support import StubCtx, call, mapped, one_check, prepared
 
 #: The source facts that say where the table lives; everything else must not depend on it.
 _WHERE = ("location", "dataset_version_id")
@@ -21,19 +21,17 @@ def _session(ctx: StubCtx, ws) -> list[Any]:
     mapped(ctx, ws)
     return [
         call(ctx, ws, "define_outcome", column="JobSat"),
-        call(
+        one_check(
             ctx,
             ws,
-            "propose_check",
             kind="range",
             columns=["JobSat"],
             params={"min": 1, "max": 10},
             source_mark="model",
         ),
-        call(
+        one_check(
             ctx,
             ws,
-            "propose_check",
             kind="not_greater",
             columns=["WorkExp", "YearsCode"],
             source_mark="model",

@@ -12,7 +12,16 @@ from logos_tables.split import mask_digest, split_labels
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
 from logos_dataset.workspace import PRIMARY, put, put_anomalies
-from tests.support import call, mapped, meanings, prepared, with_row
+from tests.support import (
+    call,
+    mapped,
+    meanings,
+    one_check,
+    one_no_rule,
+    one_row,
+    prepared,
+    with_row,
+)
 
 
 @pytest.fixture
@@ -152,7 +161,7 @@ def test_a_recipe_changed_after_its_replay_is_red(state):
 def test_a_validity_anomaly_needs_a_step_or_a_plan_requirement(state):
     ctx, ws = state
     meanings(ws)
-    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
     assert "check:range:Pay" in red(items.check_cleaning_recipe, ws)
     call(ctx, ws, "write_recipe_step", kind="select_rows", column="Pay", cites="check:range:Pay")
     assert "check:range:Pay" not in red(items.check_cleaning_recipe, ws)
@@ -162,7 +171,7 @@ def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_re
     ctx, ws = state
     mapped(ctx, ws)
     args = {"kind": "range", "columns": ["JobSat"], "params": {"min": 1, "max": 5}}
-    call(ctx, ws, "propose_check", source_mark="model", **args)
+    one_check(ctx, ws, source_mark="model", **args)
     reason = red(items.check_cleaning_recipe, ws)
     assert "a plan requirement must answer" in reason and "check:range:JobSat" in reason
     assert "write_recipe_step, kind set_invalid_missing" in reason
@@ -182,7 +191,7 @@ def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_re
 def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
     ctx, ws = state
     meanings(ws)
-    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
     result = call(
         ctx,
         ws,
@@ -329,23 +338,21 @@ def test_every_question_column_needs_a_check_and_the_outcome_needs_leakage_flags
     ctx, ws = state
     mapped(ctx, ws)
     assert "RemoteWork, JobSat" in red(items.check_data_checks, ws)
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="levels",
         columns=["RemoteWork"],
         params={"allowed": ["Remote"]},
         source_mark="model",
     )
-    call(ctx, ws, "propose_check", kind="not_missing", columns=["JobSat"], source_mark="model")
+    one_check(ctx, ws, kind="not_missing", columns=["JobSat"], source_mark="model")
     assert "leakage flags" in red(items.check_data_checks, ws)
     put(ws, "leakage", {"outcome": "JobSat", "flags": []})
     assert "JobSat" in red(items.check_data_checks, ws)
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["JobSat"],
         params={"min": 1, "max": 10},
@@ -370,18 +377,17 @@ def test_a_numeric_question_column_needs_a_two_sided_range_or_a_recorded_reason(
     mapped(ctx, ws)
     numeric_question(ws)
     assert "JobSat, WorkExp, Pay" in unexamined(ws)
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["Pay"],
         params={"min": 0},
         source_mark="model",
     )
     assert "Pay" in unexamined(ws)  # one side is not a range
-    assert "error" in call(ctx, ws, "record_no_rule", kind="no_bound", columns=["Pay"], reason=" ")
-    done = call(ctx, ws, "record_no_rule", kind="no_bound", columns=["Pay"], reason="open scale")
+    assert "error" in one_no_rule(ctx, ws, kind="no_bound", columns=["Pay"], reason=" ")
+    done = one_no_rule(ctx, ws, kind="no_bound", columns=["Pay"], reason="open scale")
     assert done["ok"]
     assert "JobSat, WorkExp" in unexamined(ws) and "WorkExp, Pay" not in unexamined(ws)
 
@@ -391,28 +397,26 @@ def test_no_unit_entries_and_order_candidates_appear_in_the_snapshot(state):
     mapped(ctx, ws)
     numeric_question(ws)
     for column in ("Pay", "WorkExp"):
-        call(
+        one_check(
             ctx,
             ws,
-            "propose_check",
             kind="range",
             columns=[column],
             params={"min": 0, "max": 99},
             source_mark="model",
         )
     put(ws, "leakage", {"outcome": "JobSat", "flags": []})
-    call(
+    one_check(
         ctx,
         ws,
-        "propose_check",
         kind="range",
         columns=["JobSat"],
         params={"min": 1, "max": 10},
         source_mark="model",
     )
-    call(ctx, ws, "propose_check", kind="not_missing", columns=["RemoteWork"], source_mark="model")
+    one_check(ctx, ws, kind="not_missing", columns=["RemoteWork"], source_mark="model")
     assert items.check_data_checks(ws).ok
-    call(ctx, ws, "record_no_rule", kind="no_unit", columns=["Pay"], reason="r")
+    one_no_rule(ctx, ws, kind="no_unit", columns=["Pay"], reason="r")
     put_anomalies(
         ws,
         [
@@ -583,12 +587,8 @@ def test_a_numeric_column_needs_a_unit_with_a_mark_or_a_recorded_reason(state):
     assert items.check_dictionary(ws).ok
     with_row(ws, "WorkExp", unit=None)
     assert "WorkExp" in red(items.check_dictionary, ws)
-    assert "error" in call(
-        ctx, ws, "record_no_rule", kind="no_unit", columns=["WorkExp"], reason=""
-    )
-    assert call(ctx, ws, "record_no_rule", kind="no_unit", columns=["WorkExp"], reason="a count")[
-        "ok"
-    ]
+    assert "error" in one_no_rule(ctx, ws, kind="no_unit", columns=["WorkExp"], reason="")
+    assert one_no_rule(ctx, ws, kind="no_unit", columns=["WorkExp"], reason="a count")["ok"]
     assert items.check_dictionary(ws).ok
 
 

@@ -19,7 +19,13 @@ from pydantic import BaseModel, Field
 
 from logos_dataset import derived, describe
 from logos_dataset.prompts import with_lead_feedback
-from logos_dataset.tools.common import cut_columns, has_codebook, refuse
+from logos_dataset.tools.common import (
+    batch_outcome,
+    cut_columns,
+    has_codebook,
+    refusal_of,
+    refuse,
+)
 from logos_dataset.workspace import (
     ATTRIBUTE_KEYS,
     PRIMARY,
@@ -177,13 +183,16 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
     return None
 
 
-def _set_dictionary_row(ctx: RunContext, args: SetRowArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    row = row_of(ws, args.column)
-    if row is None:
-        return refuse(f"{args.column} is not in the dictionary")
-    if reason := _refusal(ctx, args, row):
-        return refuse(reason)
+class SetRowsArgs(BaseModel):
+    rows: list[SetRowArgs] = Field(
+        min_length=1,
+        description="One entry per column. Send every column of the item in one call: each entry "
+        "is checked on its own, the good ones are stored and each refused one comes back with "
+        "its reason.",
+    )
+
+
+def _apply_row(args: SetRowArgs, row: dict[str, Any]) -> dict[str, Any]:
     new, marks = dict(row), dict(row["source_marks"])
     for attr in _ATTRIBUTES:
         value = getattr(args, attr)
@@ -201,14 +210,86 @@ def _set_dictionary_row(ctx: RunContext, args: SetRowArgs) -> dict[str, Any]:
     if args.model_fields_set & set(_RULES):
         new["source_mark"] = args.rule_source
     new["source_marks"] = marks
-    put(ws, "dictionary", [new if r["column"] == args.column else r for r in dictionary_of(ws)])
-    if {"unit", "type", "role"} & args.model_fields_set:
-        derived.refresh_order_candidates(ctx, ws)
-    result: dict[str, Any] = {"ok": True, "column": args.column}
-    if args.model_fields_set & set(_RULES):
-        derived.run_checks(ctx, ws)
-        result["checks"] = _runs_of(ws, args.column)
-    return result
+    return new
+
+
+_TIMING = {
+    "before": "measured before the outcome",
+    "concurrent": "recorded at the same time as the outcome",
+    "after": "measured after the outcome",
+    "unknown": "timing relative to the outcome unknown",
+}
+_SOURCES = {"file": "the data file", "codebook": "the codebook", "model": "the assistant's reading"}
+_ROLE_WORDS = {"other": "no analysis role", "filter": "used as a filter"}
+
+
+def _bounds(entry: SetRowArgs) -> str:
+    if entry.min is not None and entry.max is not None:
+        return f"valid from {entry.min:g} to {entry.max:g}"
+    if entry.min is not None:
+        return f"valid from {entry.min:g} up"
+    return f"valid up to {entry.max:g}"
+
+
+def _row_line(entry: SetRowArgs) -> str:
+    parts: list[str] = []
+    if entry.meaning:
+        parts.append(entry.meaning.strip())
+    if entry.type:
+        parts.append(f"type {entry.type}")
+    if entry.unit:
+        parts.append(entry.unit.strip())
+    if entry.role:
+        parts.append(_ROLE_WORDS.get(entry.role, entry.role))
+    if entry.time_axis:
+        parts.append(_TIMING[entry.time_axis])
+    if entry.min is not None or entry.max is not None:
+        parts.append(_bounds(entry))
+    if entry.levels:
+        parts.append(f"only these values: {', '.join(entry.levels)}")
+    if entry.unique:
+        parts.append("every value occurs once")
+    if entry.key_scope:
+        parts.append(f"key {entry.key_scope.replace('_', ' ')}")
+    if entry.rule_source:
+        parts.append(f"source: {_SOURCES[entry.rule_source]}")
+    return f"{entry.column}: {', '.join(parts)}"
+
+
+def _describe_rows(args: SetRowsArgs) -> str:
+    return "\n".join(_row_line(entry) for entry in args.rows)
+
+
+def _set_dictionary_row(ctx: RunContext, args: SetRowsArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    rows = {r["column"]: r for r in dictionary_of(ws)}
+    accepted: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    ruled: list[str] = []
+    reorder = False
+    for entry in args.rows:
+        row = rows.get(entry.column)
+        if row is None:
+            refused.append(refusal_of(entry.column, f"{entry.column} is not in the dictionary"))
+            continue
+        if reason := _refusal(ctx, entry, row):
+            refused.append(refusal_of(entry.column, reason))
+            continue
+        rows[entry.column] = _apply_row(entry, row)
+        accepted.append({"column": entry.column})
+        reorder = reorder or bool({"unit", "type", "role"} & entry.model_fields_set)
+        if entry.model_fields_set & set(_RULES):
+            ruled.append(entry.column)
+    if accepted:
+        put(ws, "dictionary", [rows[r["column"]] for r in dictionary_of(ws)])
+        if reorder:
+            derived.refresh_order_candidates(ctx, ws)
+        if ruled:
+            derived.run_checks(ctx, ws)
+            for item in accepted:
+                if item["column"] in ruled:
+                    item["checks"] = _runs_of(ws, item["column"])
+    return batch_outcome(accepted, refused)
 
 
 def _runs_of(ws: Any, column: str) -> list[dict[str, Any]]:
@@ -336,14 +417,18 @@ def dictionary_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "set_dictionary_row",
-                "Set attributes of one dictionary row: meaning, type, unit, role, time axis, a "
-                "valid range or levels or uniqueness (with rule_source) and the scope of a key. "
-                "A rule is run at once as a data check.",
-                SetRowArgs,
+                "Set attributes of dictionary rows, one entry per column: meaning, type, unit, "
+                "role, time axis, a valid range or levels or uniqueness (with rule_source) and "
+                "the scope of a key. Send every column of the item in one call; the contract "
+                "status names the columns left. Each entry is checked on its own: the accepted "
+                "ones are stored, each refused one comes back with its reason. A rule is run at "
+                "once as a data check.",
+                SetRowsArgs,
                 _set_dictionary_row,
                 mutates=True,
             ),
             SET_DICTIONARY_ROW.name,
+            describe=_describe_rows,
         ),
         HarnessTool(
             Tool(
