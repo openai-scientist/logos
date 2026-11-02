@@ -3,7 +3,6 @@ import pandas as pd
 from logos_tables.harmonise import (
     normalise_text,
     pair_overlap,
-    same_name_pairs,
     validation_levels,
 )
 
@@ -11,12 +10,6 @@ from logos_tables.harmonise import (
 def test_normalise_text_quotes_spaces():
     text = "  I’m “in” the   ‘set’ "
     assert normalise_text(text) == "I'm \"in\" the 'set'"
-
-
-def test_same_name_pairs_in_primary_order():
-    a = pd.DataFrame(columns=["x", "y", "z"])
-    b = pd.DataFrame(columns=["z", "x", "q"])
-    assert same_name_pairs(a, b) == ["x", "z"]
 
 
 def test_overlap_normalises_curly_apostrophe():

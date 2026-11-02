@@ -173,7 +173,6 @@ class Runner:
             limits=Limits(max_auto_revisions=request.review_policy.max_auto_revisions),
             inputs=inputs,
             history=history,
-            max_loops=dict(spec.max_loops),
         )
 
     # -- entry --------------------------------------------------------------------------

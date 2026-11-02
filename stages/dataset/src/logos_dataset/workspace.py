@@ -21,14 +21,8 @@ ROLES = ("key", "exposure", "outcome", "covariate", "filter", "other")
 EXPLANATORY = ("exposure", "covariate")
 MARKS = ("file", "codebook", "code", "model", "researcher")
 TIME_AXES = ("before", "concurrent", "after", "unknown")
-KEY_SCOPES = ("within_source", "across_sources")
 REQUIREMENT_KINDS = ("population", "exposure", "outcome", "covariate")
 COVERAGES = ("exact", "proxy", "derived", "gap")
-ATTRIBUTE_CHOICES = {
-    "measurement": ("self_report", "instrument", "administrative"),
-    "design": ("cross_section", "panel", "repeated_cross_section"),
-    "sampling": ("probability", "self_selected", "census", "unknown"),
-}
 #: The statements of the source attributes; each has a source mark.
 ATTRIBUTE_KEYS = ("measurement", "design", "sampling", "larger_set", "represents")
 LIMIT_FIELDS = (

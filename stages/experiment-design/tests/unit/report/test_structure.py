@@ -1,5 +1,4 @@
 from logos_experiment_design.report.structure import (
-    adjusted_alphas,
     family_structure,
     structure_problems,
 )
@@ -40,21 +39,11 @@ def test_primary_not_first_is_a_problem() -> None:
     assert any("come first" in problem for problem in structure_problems(structure, HYPOTHESES))
 
 
-def test_adjusted_alphas_describe_each_hypothesis() -> None:
-    levels = adjusted_alphas(family_structure(HYPOTHESES, 0.05))
-    assert set(levels) == {"H1", "H2", "H3"}
-    assert all("Holm correction" in level and "family of 3" in level for level in levels.values())
-    assert "reported first" in levels["H2"] and "reported first" not in levels["H1"]
-    assert not any("only after" in level for level in levels.values())
-
-
 def test_the_power_level_of_every_hypothesis_is_alpha_divided_by_the_family_size() -> None:
     structure = family_structure(HYPOTHESES, 0.05)
     assert structure["secondary_power_alpha"] == 0.05 / len(HYPOTHESES)
     assert "divided by the number of hypotheses" in structure["rule"]
     assert "Holm" in structure["rule"] and "only when" not in structure["rule"]
-    levels = adjusted_alphas(structure)
-    assert all(str(0.05 / len(HYPOTHESES)) in level for level in levels.values())
     assert family_structure(HYPOTHESES[:1], 0.05)["secondary_power_alpha"] == 0.05
 
 

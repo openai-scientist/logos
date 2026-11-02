@@ -349,10 +349,8 @@ class RunContext:
         limits: Limits,
         inputs: list[InputFile],
         history: list[InputFile] | None = None,
-        max_loops: dict[tuple[str, str], int] | None = None,
     ):
         self._engine_key = engine_key
-        self._max_loops = max_loops or {}
         self._store = store
         self._secrets = secrets
         self._factory = client_factory
@@ -383,12 +381,6 @@ class RunContext:
         self._keys_lock = threading.Lock()
         #: Digest of each content item sent, by (scope, key); read from the event log on first use.
         self._content_sent: dict[tuple[str, str], str] | None = None
-
-    def passes_left(self, target: str) -> int:
-        """Passes the back edge from the current step to ``target`` still has. A gate offers a
-        send-back option only while this is above 0: past it the runner continues forward."""
-        allowed = self._max_loops.get((self.step_key, target), 0)
-        return max(0, allowed - self._store.record.loops.get(f"{self.step_key}->{target}", 0))
 
     def bind_uploader(self, uploader: Uploader, loop: asyncio.AbstractEventLoop) -> None:
         """Runner only: where ``upload`` sends artifacts, and the loop that owns the HTTP client."""
@@ -684,14 +676,6 @@ class RunContext:
         except Exception:  # noqa: BLE001 - a content event never fails the run
             logger.exception("content reset of %s was not sent", scope)
 
-    def content_keys(self, scope: str) -> set[str]:
-        """The keys of the items of ``scope`` this run has sent and not withdrawn."""
-        try:
-            return {key for s, key in self._sent_content() if s == scope}
-        except Exception:  # noqa: BLE001 - content never fails the run
-            logger.exception("content of %s could not be read", scope)
-            return set()
-
     def _sent_content(self) -> dict[tuple[str, str], str]:
         """What this run already sent, rebuilt from its event log after a restart."""
         if self._content_sent is None:
@@ -817,17 +801,6 @@ class RunContext:
     ) -> str:
         """``publish_review`` for sync steps (run in a worker thread)."""
         return self._blocking(self.publish_review(round, draft, findings, passed, error))
-
-    def publish_revision_blocking(
-        self,
-        round: int,
-        before_id: str,
-        after_id: str,
-        diff: str,
-        response: Sequence[RevisionItem],
-    ) -> None:
-        """``publish_revision`` for sync steps (run in a worker thread)."""
-        self._blocking(self.publish_revision(round, before_id, after_id, diff, response))
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
         """Record a question the run does not wait for and return the default."""

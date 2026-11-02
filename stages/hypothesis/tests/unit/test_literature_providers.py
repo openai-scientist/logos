@@ -9,7 +9,6 @@ import pytest
 
 from logos_hypothesis.literature.models import Paper
 from logos_hypothesis.literature.providers.arxiv import ArxivProvider, build_search_query
-from logos_hypothesis.literature.providers.doi_registry import DoiRegistry
 from logos_hypothesis.literature.providers.http import CircuitBreaker, ProviderError
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider, reconstruct_abstract
 from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
@@ -171,37 +170,6 @@ def test_arxiv_query_leaves_stopwords_out() -> None:
     assert build_search_query("To be or not to be") == "all:not"
     assert build_search_query("The of AND") == "all:The AND all:of AND all:AND"
     assert build_search_query("ti:attention is all you need") == "ti:attention is all you need"
-
-
-async def test_doi_registry_asks_for_csl_json_and_reads_the_title() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"title": ["Dense  Passage\nRetrieval", "second"]})
-
-    registry = DoiRegistry(client_for(handler), sleep=no_sleep)
-    assert await registry.title("10.18653/v1/2020.emnlp-main.550") == "Dense Passage Retrieval"
-    assert seen[0].headers["accept"] == "application/vnd.citationstyles.csl+json"
-    assert seen[0].url.path == "/10.18653/v1/2020.emnlp-main.550"
-
-
-@pytest.mark.parametrize(
-    "doi, response",
-    [
-        ("10.1000/x", httpx.Response(404)),
-        ("10.1000/x", httpx.Response(200, json={"title": ""})),
-        ("10.1000/x", httpx.Response(200, text="not json")),
-        ("10.1000/../x", httpx.Response(200, json={"title": "T"})),
-        ("not a doi", httpx.Response(200, json={"title": "T"})),
-    ],
-)
-async def test_doi_registry_failures_are_provider_errors(
-    doi: str, response: httpx.Response
-) -> None:
-    registry = DoiRegistry(client_for(lambda _request: response), sleep=no_sleep, max_retries=1)
-    with pytest.raises(ProviderError):
-        await registry.title(doi)
 
 
 def test_arxiv_query_building() -> None:

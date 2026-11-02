@@ -38,14 +38,6 @@ from logos_oversight.workspace import (
     is_fix,
 )
 
-CHARTER_LISTS = (
-    "objectives",
-    "scope_in",
-    "scope_out",
-    "success_criteria",
-    "kill_criteria",
-    "assumptions",
-)
 #: The Platform passes at most five hand-off lines to the next stage.
 MAX_HANDOFF = 5
 MAX_LINE = 480
