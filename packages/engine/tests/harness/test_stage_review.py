@@ -1,0 +1,202 @@
+"""The question at the end of a stage: plain words about what the agent did, accept or send back
+with a note, a bounded number of rounds, and no question without a present researcher at
+``milestones`` or with nothing to review."""
+
+import asyncio
+import json
+from dataclasses import replace
+
+import pytest
+from logos_contract.actions import ActionGroup, ActionType
+
+from logos_engine.context import Answer
+from logos_engine.harness import (
+    Actor,
+    Checkpoint,
+    HarnessFinding,
+    HarnessTool,
+    to_engine_spec,
+)
+from logos_engine.harness.stage_review import SEND_BACK, _note_of
+from logos_engine.testing import EngineHarness, FakeLLMFactory
+
+from .toy_engine import GOOD_REPLIES, TOY, TOY_WITH_REVIEW, published, set_greeting_tool
+
+DRAFT = ActionType(name="toy.draft_greeting", group=ActionGroup.object_drafting)
+WORDS = "Write the greeting of the report"
+MILESTONES = {"presets": {"toy": "milestones"}, "presence": "present"}
+NOTE = "Hello and welcome, friend"
+
+
+def _seen_notes(log: list[str], changes: bool = True):
+    async def fix(ctx, ws, findings: list[HarnessFinding]) -> set[str]:
+        log.extend(f.evidence for f in findings)
+        if changes:
+            ws.put("greeting", {"text": findings[0].evidence}, Actor.agent)
+        return {"text"} if changes else set()
+
+    return fix
+
+
+def _spec(log: list[str], *, changes: bool = True, drafting: bool = True):
+    """A toy whose greeting tool is a drafting action: at ``milestones`` it runs and becomes a
+    review item. Its fix writes the researcher's note as the greeting."""
+    tools = [HarnessTool(set_greeting_tool, DRAFT.name)] if drafting else TOY.tools
+    return to_engine_spec(
+        replace(
+            TOY_WITH_REVIEW,
+            tools=tools,
+            actions={**TOY.actions, DRAFT.name: DRAFT},
+            reviewers=[],
+            review_object="greeting",
+            fix=_seen_notes(log, changes),
+            checkpoints={DRAFT.name: Checkpoint(f"{WORDS}.", "w", "a", "r")},
+        )
+    )
+
+
+async def _next_gate(h, run_id, after: str | None = None):
+    async with asyncio.timeout(5):
+        while True:
+            gate = (await h.state(run_id))["open_gate"]
+            if gate and gate["gate_id"] != after:
+                return gate
+            await asyncio.sleep(0.01)
+
+
+async def _finish(h, run_id):
+    await h.wait_phase(run_id, "published")
+    await h.wait_delivered(run_id)
+
+
+def _factory() -> FakeLLMFactory:
+    return FakeLLMFactory(tool_replies={"stage": GOOD_REPLIES})
+
+
+async def _run(tmp_path, spec, answers, policy=MILESTONES, settings=None):
+    """Answer each question with the next of ``answers`` (option id, text); return the prompts, the
+    gaps, the body and the run directory."""
+    prompts: list[str] = []
+    async with EngineHarness(spec, tmp_path, client_factory=_factory(), settings=settings) as h:
+        run_id = await h.create(mode="light", permission_policy=policy)
+        gate = None
+        for option, text in answers:
+            gate = await _next_gate(h, run_id, gate["gate_id"] if gate else None)
+            prompts.append(gate["prompt"])
+            reply = await h.answer(
+                run_id, gate["gate_id"], action="answer", option_id=option, text=text
+            )
+            assert reply.status_code == 200, reply.text
+        await _finish(h, run_id)
+        gaps, body = published(h)
+    return prompts, gaps, body
+
+
+async def test_the_question_opens_once_in_plain_words_and_accept_ends_it(tmp_path):
+    prompts, gaps, body = await _run(tmp_path, _spec([]), [("approve", None)])
+    assert len(prompts) == 1 and gaps == [] and body == {"greeting": "Hello world"}
+    [prompt] = prompts
+    assert prompt.startswith("The agent did this for you without asking first:")
+    assert f"- {WORDS}" in prompt and "Accept the stage as it is" in prompt
+    assert "toy." not in prompt and '{"' not in prompt
+    record = json.loads(next(tmp_path.rglob("stage_review.json")).read_text(encoding="utf-8"))
+    assert record["accepted"] is True and record["rounds"] == 0
+
+
+async def test_send_back_passes_the_note_to_revise_and_the_object_changes(tmp_path):
+    seen: list[str] = []
+    prompts, gaps, body = await _run(tmp_path, _spec(seen), [(SEND_BACK, NOTE), ("approve", None)])
+    assert seen == [NOTE] and body == {"greeting": NOTE} and gaps == []
+    assert len(prompts) == 2 and "You have sent this stage back 1 time." in prompts[1]
+    # the note is kept as the researcher's own put
+    saved = json.loads(next(tmp_path.rglob("researcher_notes.v1.json")).read_text("utf-8"))
+    assert saved == {"notes": [NOTE]}
+    state = json.loads(next(tmp_path.rglob("02-review/agent-harness.json")).read_text("utf-8"))
+    assert "researcher_notes" in state["user_puts"]
+
+
+async def test_the_limit_leaves_the_note_as_a_gap_and_the_run_goes_on(tmp_path):
+    seen: list[str] = []
+    prompts, gaps, body = await _run(
+        tmp_path,
+        _spec(seen),
+        [(SEND_BACK, "Hello first"), (SEND_BACK, "Hello second")],
+        settings={"stage_review_max_rounds": 1},
+    )
+    assert seen == ["Hello first"] and body == {"greeting": "Hello first"}
+    assert "A note you write now is kept as an open gap" in prompts[1]
+    assert gaps == ["researcher's note not acted on, no revision is left: Hello second"]
+
+
+async def test_a_note_that_changes_nothing_is_a_gap(tmp_path):
+    seen: list[str] = []
+    prompts, gaps, _ = await _run(tmp_path, _spec(seen, changes=False), [(SEND_BACK, NOTE)])
+    assert len(prompts) == 1 and seen == [NOTE]
+    assert gaps == [f"researcher's note changed nothing: {NOTE}"]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"presets": {"toy": "milestones"}, "presence": "away"},
+        {"presets": {"toy": "autopilot"}, "presence": "present"},
+    ],
+)
+async def test_no_question_when_away_or_at_autopilot_and_nothing_is_accepted(tmp_path, policy):
+    async with EngineHarness(_spec([]), tmp_path, client_factory=_factory()) as h:
+        run_id = await h.create(mode="light", permission_policy=policy)
+        await _finish(h, run_id)
+        assert h.platform.of_type("toy.ask_user") == []
+    assert not list(tmp_path.rglob("stage_review.json"))
+
+
+async def test_co_work_asks_per_action_and_no_stage_question(tmp_path):
+    policy = {"presets": {"toy": "co_work"}, "presence": "present"}
+    async with EngineHarness(_spec([]), tmp_path, client_factory=_factory()) as h:
+        run_id = await h.create(mode="light", permission_policy=policy)
+        gate = await _next_gate(h, run_id)
+        assert gate["prompt"].startswith(WORDS)  # asked before the action
+        await h.answer(run_id, gate["gate_id"], action="answer", option_id="approve")
+        await _finish(h, run_id)
+        asked = h.platform.of_type("toy.ask_user")
+    assert len(asked) == 1 and not list(tmp_path.rglob("stage_review.json"))
+
+
+async def test_a_stage_with_nothing_to_review_asks_nothing(tmp_path):
+    async with EngineHarness(_spec([], drafting=False), tmp_path, client_factory=_factory()) as h:
+        run_id = await h.create(mode="light", permission_policy=MILESTONES)
+        await _finish(h, run_id)
+        assert h.platform.of_type("toy.ask_user") == []
+
+
+async def test_a_repeated_action_is_one_line_with_its_count(tmp_path):
+    from logos_engine.harness.actions import InboxItem, InboxKind
+    from logos_engine.harness.stage_review import done_lines
+
+    def item(action: str, kind: InboxKind = InboxKind.review_batch) -> InboxItem:
+        return InboxItem(
+            id="i", kind=kind, action=action, object_ref="", question="q", options=[],
+            recommended="approve", why="w",
+        )  # fmt: skip
+
+    lines = done_lines(
+        [item("toy.a"), item("toy.a"), item("toy.b_c"), item("toy.d", InboxKind.question)],
+        {"toy.a": Checkpoint("Do a thing.", "w", "a", "r")},
+    )
+    assert lines == ["Do a thing (2 times)", "b c"]
+
+
+@pytest.mark.parametrize(
+    ("option", "text", "note"),
+    [
+        ("approve", "", None),
+        ("approve", "typed anyway", None),
+        (SEND_BACK, "change it", "change it"),
+        (SEND_BACK, "", "The researcher sent the stage back and did not say what to change."),
+        ("other", "typed answer", "typed answer"),
+        ("other", "", None),
+    ],
+)
+def test_which_answers_send_the_stage_back(option, text, note):
+    answer = Answer(option_id=option, label=option, text=text, by="researcher")
+    assert _note_of(answer) == note

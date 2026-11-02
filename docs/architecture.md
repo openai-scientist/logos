@@ -130,6 +130,13 @@ decides. These are the only two modes. Without a `permission_policy` in the requ
 the `milestones` preset with the researcher present: content and drafting actions run and join a
 review item (`<engine_key>.inbox_item` event and `inbox.json`), while pinned actions, spending and
 every action that records a statement as the researcher's own (a floor of `must_ask`) ask first.
+Near the end of the stage (in the review step, after the independent review) a present researcher
+at `milestones` gets one question that lists, in plain words, what the agent did for them and the
+review findings still open. They accept, or send the stage back with a note: the note reaches the
+stage's revise step as the researcher's instruction, is kept as the researcher's own put
+(`researcher_notes`) and is asked again, at most `stage_review_max_rounds` times. A note past the
+limit, or one that changes nothing, stays a gap. A stage with no review item, an away researcher,
+`co_work` and `autopilot` get no such question, and nothing is then recorded as accepted by them.
 A request that carries a policy keeps it, so a student can choose `co_work` and be asked before
 every content action. `auto` runs `autopilot` with the researcher away.
 
@@ -375,7 +382,8 @@ every knob with its default. The tables below give the shape; the code gives the
 **Harness settings.** Every stage is a harness engine and merges `HarnessSettings`
 (`logos_engine.harness.spec`) into its settings. `item_budget_share` and `item_max_attempts` bound
 the repair of one contract item before it goes to the researcher; `review_max_rounds` bounds the
-independent review. With `review_enabled` off, the review does not run and the run records that
+independent review; `stage_review_max_rounds` bounds the times a researcher may send a stage back
+at its end. With `review_enabled` off, the review does not run and the run records that
 nothing was reviewed. With `repair_enabled` off, a red item or a blocking finding gets no repair
 task: it stays as the tools left it and the hand-off names the gap. Every agent task also gets the
 read-only tools `project_brief` and `project_records` (see

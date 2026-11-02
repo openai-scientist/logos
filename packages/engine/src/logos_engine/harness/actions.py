@@ -228,7 +228,7 @@ class ActionPipeline:
             why=(
                 "It needs your approval and you were away."
                 if asking
-                else "It ran on its own; reject it to overturn it."
+                else "It ran on its own; you can send the stage back when it ends."
             ),
             blocks=list(blocks),
         )

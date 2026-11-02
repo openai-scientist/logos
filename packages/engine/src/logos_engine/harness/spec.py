@@ -29,6 +29,7 @@ from .review import (
     review_loop,
     reviewed_record,
 )
+from .stage_review import ask_stage_review, asks_at_the_end
 
 WORK = "work"
 REVIEW = "review"
@@ -45,6 +46,9 @@ class HarnessSettings(BaseModel):
     item_max_attempts: int = Field(3, ge=1)
     #: The most rounds of the independent review.
     review_max_rounds: int = Field(2, ge=1)
+    #: The most times the researcher may send a stage back with a note at its end. After that a
+    #: note stays an open gap and the run goes on. Zero keeps every note as a gap.
+    stage_review_max_rounds: int = Field(2, ge=0)
     #: Whether the independent review runs. Off, the run records that it was not reviewed.
     review_enabled: bool = True
     #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
@@ -149,6 +153,7 @@ def _gaps(
     ]
     for risk in (state.review or {}).get("known_risks", []):
         gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}")
+    gaps += state.stage_review.gaps if state.stage_review else []
     if name_limit and (stopped := (state.review or {}).get("stopped")):
         gaps.append(f"review not completed: {stopped}")
     for name, why in (failed or {}).items():
@@ -174,6 +179,8 @@ def _write_records(ctx: RunContext, state: HarnessState) -> None:
     ctx.write("decisions.json", [e.model_dump(mode="json") for e in state.entries])
     ctx.write("inbox.json", [i.model_dump(mode="json") for i in state.inbox])
     ctx.write("contract.json", [s.model_dump(mode="json") for s in state.status.values()])
+    if state.stage_review is not None:
+        ctx.write("stage_review.json", state.stage_review.model_dump(mode="json"))
 
 
 def to_engine_spec(h: HarnessSpec) -> EngineSpec:
@@ -256,6 +263,11 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ctx.write(SNAPSHOT, journal.state.model_dump(mode="json"))
         return result
 
+    def _recheck(ctx: RunContext, journal: Journal, ws: Workspace) -> None:
+        """Check the contract again after the researcher's note changed the objects."""
+        journal.state.status = refresh(ctx, h, ws, dict(journal.state.status))
+        journal.save()
+
     async def run_review(ctx: RunContext) -> StepResult:
         # The work step's final state seeds this step; this step's own saved state wins on a rerun.
         seed = HarnessState.model_validate(ctx.read_json(WORK, SNAPSHOT))
@@ -271,24 +283,18 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 # this version was reviewed before a pinned action: it is not reviewed twice
                 state.review = outcome_of(done)
                 journal.save()
+        policy = policy_for(ctx.request)
+        pipeline = ActionPipeline(
+            ctx, ws, policy, h.engine_key, h.guards, lambda: None, journal, h.checkpoints
+        )
+        # with repair off a blocking finding is not repaired: it stays a known risk
+        fix = h.fix if ctx.settings.repair_enabled else no_fix
+
+        async def repair(findings: list[HarnessFinding]) -> set[str]:
+            assert fix is not None  # only called when a fix exists
+            return await fix(ctx, ws, findings)
+
         if h.reviewers and state.review is None:
-            assert h.fix is not None  # checked by _check
-            # with repair off a blocking finding is not repaired: it stays a known risk
-            fix = h.fix if ctx.settings.repair_enabled else no_fix
-
-            async def repair(findings: list[HarnessFinding]) -> set[str]:
-                return await fix(ctx, ws, findings)
-
-            pipeline = ActionPipeline(
-                ctx,
-                ws,
-                policy_for(ctx.request),
-                h.engine_key,
-                h.guards,
-                lambda: None,
-                journal,
-                h.checkpoints,
-            )
             # reviewers and the fix reach the workspace and the tools as the work step's do,
             # every tool call under the run's permission policy
             with bound_workspace(ws), bound_tools(h, pipeline):
@@ -302,6 +308,18 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 **({"stopped": outcome.stopped} if outcome.stopped else {}),
             }
             journal.save()
+        if asks_at_the_end(policy, h.engine_key):
+            with bound_workspace(ws), bound_tools(h, pipeline):
+                await ask_stage_review(
+                    ctx,
+                    journal,
+                    ws,
+                    h.checkpoints,
+                    review_object=h.review_object,
+                    revise=repair if fix is not None else None,
+                    after_revise=lambda: _recheck(ctx, journal, ws),
+                    max_rounds=ctx.settings.stage_review_max_rounds,
+                )
         return close(ctx, journal, ws)
 
     key = h.engine_key

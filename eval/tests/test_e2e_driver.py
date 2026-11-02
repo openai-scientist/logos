@@ -344,6 +344,19 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
         e2e.decide({**other, "default_option_id": "missing"})
 
 
+def test_e2e_the_stage_review_question_is_accepted_by_its_recommended_option() -> None:
+    from logos_engine.harness.stage_review import SEND_BACK, question_words
+
+    stage = {
+        "kind": "question",
+        "prompt": question_words(["Search the literature"], ["A gap in the search."], 0, False),
+        "options": [{"option_id": "approve"}, {"option_id": SEND_BACK}, {"option_id": "other"}],
+        "default_option_id": "approve",
+    }
+    body, rule = e2e.decide(stage)
+    assert body == {"action": "answer", "option_id": "approve"} and rule == "recommended option"
+
+
 class _ResumePlatform:
     def __init__(self, stages: list[dict[str, Any]]) -> None:
         self.listed = stages
