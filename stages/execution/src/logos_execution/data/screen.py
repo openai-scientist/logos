@@ -239,8 +239,8 @@ def screen(
     pairs of the plan (listed, never candidates) and the candidates, strongest first. A candidate
     is a pair outside the plan whose Benjamini-Hochberg adjusted p is at most the level and whose
     interval reaches ``margin`` standard deviations (``reaches_margin``). A candidate's ``one`` is
-    the value of a two-valued exposure that it counts as 1 (None for a column of numbers). The record names
-    columns, signs and sizes; it holds no row."""
+    the value of a two-valued exposure that it counts as 1 (None for a column of numbers). The
+    record names columns, signs and sizes; it holds no row."""
     cluster = unit_column(frame)
     categorical = categorical_columns(snapshot)
     adjust = adjustment(plan, frame)
