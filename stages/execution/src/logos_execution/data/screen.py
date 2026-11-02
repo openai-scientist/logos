@@ -30,12 +30,14 @@ RESERVE_TIER = "reserve"
 REPLICATED_TIER = "replicated"
 
 
-def programs_of(plan: AnalysisPlan) -> list[IndexedExperiment]:
-    """The main program of each hypothesis and each robustness fork, in plan order."""
+def programs_of(plan: AnalysisPlan, *, comparisons: bool = True) -> list[IndexedExperiment]:
+    """The main program of each hypothesis and each robustness fork, in plan order. A comparison
+    fork (the key ``comparison``) is left out when ``comparisons`` is false."""
     found = [IndexedExperiment.model_validate(h["program"]) for h in plan.hypotheses]
     for hypothesis in plan.hypotheses:
         for fork in (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []:
-            found.append(IndexedExperiment.model_validate(fork["program"]))
+            if comparisons or "comparison" not in fork:
+                found.append(IndexedExperiment.model_validate(fork["program"]))
     return found
 
 
@@ -60,13 +62,15 @@ def plan_pairs(plan: AnalysisPlan) -> set[tuple[str, str]]:
 
 def adjustment(plan: AnalysisPlan, frame: pd.DataFrame) -> dict[str, list[str]]:
     """For each outcome column of the plan's main programs, the union of the covariates of every
-    program of the plan with that outcome, in plan order, as far as the table has them."""
+    program of the plan with that outcome, in plan order, as far as the table has them. The
+    comparison forks are left out: their wide set holds nearly every column, a copy of the
+    outcome among them, and an exposure adjusted for that loses its effect."""
     found: dict[str, list[str]] = {}
     mains = [IndexedExperiment.model_validate(h["program"]) for h in plan.hypotheses]
     for outcome in dict.fromkeys(o for p in mains for o in p.outcome):
         covariates = [
             c
-            for p in programs_of(plan)
+            for p in programs_of(plan, comparisons=False)
             if outcome in p.outcome
             for c in p.covariates
             if c in frame.columns and c != outcome
