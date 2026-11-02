@@ -4,7 +4,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, Up
 from fastapi.responses import JSONResponse, StreamingResponse
 from logos_contract import ArtifactMeta, EventBatch
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
@@ -197,7 +197,8 @@ async def download(engine_key: str, artifact_id: UUID, request: Request, db=Depe
 
 @router.get("/{engine_key}/datasets/{version_id}")
 async def download_dataset(engine_key: str, version_id: UUID, request: Request, db=Depends(get_db)):
-    """The stored file of a dataset version, for an engine with an open stage in a run using it."""
+    """The stored file of a dataset version, for an engine with an open stage in a run that uses
+    it as its dataset or as its validation file."""
     version = await db.get(DatasetVersion, version_id)
     if (
         version is None
@@ -205,7 +206,10 @@ async def download_dataset(engine_key: str, version_id: UUID, request: Request, 
             select(ResearchRun.id)
             .join(StageRun, StageRun.research_run_id == ResearchRun.id)
             .where(
-                ResearchRun.dataset_version_id == version_id,
+                or_(
+                    ResearchRun.dataset_version_id == version_id,
+                    ResearchRun.validation_dataset_version_id == version_id,
+                ),
                 StageRun.engine_key == engine_key,
                 StageRun.status.not_in(CLOSED_STAGE_STATUSES),
             )
