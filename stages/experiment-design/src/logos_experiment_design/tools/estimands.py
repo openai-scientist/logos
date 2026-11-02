@@ -85,18 +85,21 @@ def describe_estimands(args: DefineArgs) -> str:
     lines = ["these estimands:"]
     for e in args.estimands:
         contrast = (
-            "per unit"
+            "per one more unit"
             if e.exposure.contrast == "per unit"
             else " compared with ".join(reversed(e.exposure.contrast))
         )
         outcome = f"log {e.outcome.variable}" if e.outcome.transform else e.outcome.variable
         meaning = measure_words(e.effect_measure) or "an unknown measure"
-        lines.append(
-            f"{e.hypothesis_id}: the effect of {e.exposure.variable} ({contrast}) on {outcome} "
-            f"in {e.population}, measured as {e.effect_measure} ({meaning}), the smallest "
-            f"effect that would matter is on this scale; {e.summary_measure}; events after the "
-            f"exposure: {e.intercurrent.strategy.replace('_', ' ')}"
+        entry = (
+            f"{e.hypothesis_id}: the effect of {e.exposure.variable} ({contrast}) on {outcome}, "
+            f"in {e.population.strip().rstrip('.')}. It is reported as {meaning} "
+            f"({e.effect_measure}), and the smallest effect that would matter is set in the same "
+            f"unit. In words: {e.summary_measure.strip().rstrip('.')}."
         )
+        if e.intercurrent.strategy != NO_EVENT:
+            entry += f" Events after the exposure: {e.intercurrent.strategy.replace('_', ' ')}."
+        lines.append(entry)
     return "\n".join(lines)
 
 
