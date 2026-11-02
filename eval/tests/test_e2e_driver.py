@@ -232,8 +232,8 @@ def test_e2e_driver_walks_a_run_through_four_stages_and_saves_only_handoff_objec
     assert "select_set" in by_stage["hypothesis"]["rule"]
     assert by_stage["dataset"]["answer"]["option_id"] == "other"
     assert by_stage["dataset"]["rule"] == "recommended option"
-    # The gate's offered ids are the selection at accept: the first two.
-    assert dict(fake.accepted)["hypothesis"] == {"hypothesis_ids": ["a", "b"]}
+    # The gate's offered ids are the selection at accept: every one.
+    assert dict(fake.accepted)["hypothesis"] == {"hypothesis_ids": ["a", "b", "c"]}
     assert dict(fake.accepted)["dataset"] == {}
     assert len(record.events) >= 8
 

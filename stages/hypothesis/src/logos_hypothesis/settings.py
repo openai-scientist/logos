@@ -55,3 +55,9 @@ class HypothesisSettings(BaseModel):
     #: A cell of the evidence map is conflicting when the cards of the less common direction
     #: (positive or negative) are at least this share of its cards.
     conflict_minority_share: float = Field(0.2, ge=0, le=0.5)
+
+    # -- hypotheses
+    #: The pool holds at least this many hypotheses on distinct exposure-outcome pairs, and so
+    #: does the selected set; the floor is lower when the dictionary offers fewer testable
+    #: pairs. An unmet floor is a gap, never a failed run.
+    hypotheses_min: int = Field(4, ge=2)
