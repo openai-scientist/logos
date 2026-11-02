@@ -12,7 +12,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import releases
-from logos_experiment_design.families import BOUNDS, metric_of, metric_words
+from logos_experiment_design.families import BOUNDS, measure_words, metric_of, metric_words
 from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.workspace import (
@@ -70,9 +70,10 @@ class RuleArgs(BaseModel):
     )
     sesoi_source_kind: Literal["literature", "instrument", "researcher", "convention"] = Field(
         description="literature: sesoi_card_id names a card the hypothesis cites. instrument: "
-        "the scale of the outcome gives the meaning (a point of a 0 to 10 scale). researcher: "
-        "the researcher confirms your value when asked. convention: code computes a generic "
-        "small effect from the released spread of the outcome."
+        "the scale of the outcome gives the meaning (a point of a 0 to 10 scale); the researcher "
+        "confirms your value when asked, and the plan states a limitation if nobody did. "
+        "researcher: the researcher confirms your value when asked. convention: code computes a "
+        "generic small effect from the released spread of the outcome."
     )
     sesoi_card_id: str | None = Field(
         default=None, description="The id of the card, for the kind literature only."
@@ -309,8 +310,12 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
             return refuse(why)
     elif sesoi is None:
         return refuse(f"{hid}: the kind {kind} needs the sesoi you propose")
-    elif kind == "researcher" and (reason := _ask_researcher(ctx, ws, hid, sesoi)):
-        return refuse(reason)
+    elif kind in ("researcher", "instrument"):
+        # a scale that cannot give the value a meaning is refused by the rule check below, and the
+        # researcher is not asked about a value that will be refused
+        unusable = kind == "instrument" and instrument_problem(ws, hid)
+        if not unusable and (reason := _confirm_margin(ctx, ws, hid, sesoi, kind)):
+            return refuse(reason)
     rule = args.model_dump(mode="json", exclude={"hypothesis_id", "sesoi_card_id"})
     rule["sesoi"] = sesoi
     if args.sesoi_card_id is not None:
@@ -355,24 +360,104 @@ def _release_spread(ctx: RunContext, ws: Workspace, hid: str) -> str | None:
     return releases.release_missing(ctx, ws, [releases.spread_args(ws, outcome)])
 
 
-def _ask_researcher(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> str | None:
-    """Ask the researcher to state ``sesoi`` and record the reply; the reason it was not stated,
-    or None. An answer the run applied on its own (no researcher present) is not a reply."""
+def _share(value: float) -> str:
+    """A share of a standard deviation as the question prints it: two decimals, or two significant
+    digits below 0.01."""
+    return f"{round(value, 2) if value >= 0.01 else float(f'{value:.2g}'):g}"
+
+
+def _scale_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list[str]:
+    """What the margin means against the released spread of the outcome and, for a slope, of the
+    exposure. A release that fails leaves the lines out; the question is still asked."""
+    metric = _metric(ws, hid)
+    outcome = ((hypothesis_of(ws, hid) or {}).get("outcome") or [None])[0]
+    if (
+        metric not in OUTCOME_UNITS
+        or variables_of(ws).get(outcome, {}).get("type") != "numeric"
+        or _outcome_changed(ws, hid)
+    ):
+        return []
+    exposure = _numeric_exposure(ws, hid) if metric == "linear_coefficient" else None
+    if exposure is not None and _exposure_changed(ws, hid, exposure):
+        exposure = None
+    columns = [outcome] + ([exposure] if exposure else [])
+    releases.release_missing(ctx, ws, [releases.spread_args(ws, name) for name in columns])
+    spread = releases.released_sd(ws, outcome)
+    if spread is None:
+        return []
+    lines = [
+        f"For scale: {outcome} has a standard deviation of {spread:.3g}, so {sesoi} is about "
+        f"{_share(sesoi / spread)} of one standard deviation."
+    ]
+    per = releases.released_sd(ws, exposure) if exposure else None
+    if exposure and per:
+        lines.append(
+            f"One standard deviation of {exposure} is {per:.3g}, a change of {sesoi * per:.3g} "
+            f"in {outcome} at this margin."
+        )
+    return lines
+
+
+def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> str:
+    """The question about the margin in plain words, written by code from the estimand: what
+    changes, by how much, per how much of the exposure, and what that is on the scale of the
+    outcome."""
     metric = _metric(ws, hid) or "the metric of the program"
+    estimand = mapping(ws, "estimands").get(hid) or {}
+    exposure = estimand.get("exposure") or {}
+    outcome = (estimand.get("outcome") or {}).get("variable")
+    contrast = exposure.get("contrast")
+    if metric in OUTCOME_UNITS and outcome and exposure.get("variable"):
+        if isinstance(contrast, list) and len(contrast) == 2:
+            change = (
+                f"a difference of {sesoi} in {outcome} between {contrast[1]} and {contrast[0]} "
+                f"on {exposure['variable']}"
+            )
+        else:
+            change = f"a change of {sesoi} in {outcome} for each one more {exposure['variable']}"
+        lines = [f"For {hid}: {change}. Is this the smallest change worth acting on?"]
+        lines += _scale_lines(ctx, ws, hid, sesoi)
+        small, _ = convention_value(ws, hid)
+        if len(lines) > 1 and small is not None:
+            lines.append(f"A generic small effect here would be {small}.")
+        return " ".join(lines)
+    words = measure_words(metric)
+    lines = [
+        f"For {hid}: a value of {sesoi} on {metric} ({words}), which has no units. "
+        "Is this the smallest effect worth acting on?"
+    ]
+    if metric in SMALL_BY_METRIC:
+        lines.append(f"For scale: a generic small effect on {metric} is {SMALL_BY_METRIC[metric]}.")
+    return " ".join(lines)
+
+
+def _confirm_margin(
+    ctx: RunContext, ws: Workspace, hid: str, sesoi: float, kind: str
+) -> str | None:
+    """Make sure the researcher stated ``sesoi`` for ``hid``: a recorded reply with the same value
+    counts, so one value is asked once whatever the kind. The reason it was not stated, or None.
+    With no researcher present the kind researcher is refused; the kind instrument is kept and the
+    plan states that nobody confirmed the value."""
+    if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") == sesoi:
+        return None
     options = [
         AskOption(id=ACCEPT, label=f"Yes, {sesoi} is the smallest effect worth acting on"),
         AskOption(id=DECLINE, label="No, I will give another value"),
     ]
     try:
         answer = ctx.ask(
-            f"For {hid}, is {sesoi} on {metric} the smallest effect worth acting on?",
+            margin_question(ctx, ws, hid, sesoi),
             options,
             ACCEPT,
             "The SESOI decides every verdict of the hypothesis and only you can judge it.",
         )
     except AskLimitReached:
+        if kind == "instrument":
+            return None
         return f"{hid}: no more questions may be asked in this step; use another source kind"
     if answer.by != "researcher":
+        if kind == "instrument":
+            return None
         return f"{hid}: no researcher answered; use the kind literature, instrument or convention"
     if answer.option_id != ACCEPT:
         said = f" and wrote: {answer.text}" if answer.text else ""

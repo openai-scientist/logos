@@ -153,11 +153,14 @@ with read_object only the objects the item at hand needs; contract_status tells 
   sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). The kind
   instrument needs an outcome that is an ordered or bounded numeric scale in outcome units
   (mean_difference or linear_coefficient, no transform of the outcome), where the scale itself
-  gives the meaning, as one point of a 0 to 10 scale. The kind researcher needs a recorded reply:
-  code asks the researcher to confirm your value, and a reply that code applied by itself does not
-  count. The kind convention takes no sesoi: code computes a generic small effect (0.2 times the
-  released spread of the outcome in outcome units, over the released spread of a numeric exposure
-  for a slope, or the conventional small effect of the metric)
+  gives the meaning, as one point of a 0 to 10 scale. The kinds instrument and researcher both
+  need a recorded reply: code asks the researcher, in plain words with the scale of the outcome
+  (the share of its released standard deviation), to confirm your value, and asks once for one
+  value of one hypothesis whatever the kind. A reply that code applied by itself does not count:
+  the kind researcher is then refused, and the kind instrument is kept with a limitation that
+  nobody confirmed the value. The kind convention takes no sesoi: code computes a generic small
+  effect (0.2 times the released spread of the outcome in outcome units, over the released spread
+  of a numeric exposure for a slope, or the conventional small effect of the metric)
   and refuses a number you pass, and a metric without a defensible convention; it says nothing
   about the field. The SESOI is above zero; the direction equals the
   hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The

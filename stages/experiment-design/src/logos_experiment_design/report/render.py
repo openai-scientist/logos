@@ -220,6 +220,14 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
         f"- Direction: {fmt(rule.get('direction'))}",
         f"- Metric: {fmt(rule.get('metric'))}",
         *(
+            [
+                f"- Limitation: nobody confirmed the SESOI {fmt(rule.get('sesoi'))}; its source, "
+                "the scale of the outcome, was not checked against a reply of the researcher."
+            ]
+            if rule.get("sesoi_unconfirmed")
+            else []
+        ),
+        *(
             f"- SESOI changed from {fmt(r['from'])} to {fmt(r['to'])}"
             + (
                 f" after a design diagnosis showed power {fmt(r['power_seen'])}"

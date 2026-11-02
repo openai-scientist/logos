@@ -141,7 +141,11 @@ ENGINE = (
         "The kind instrument needs an outcome that is an ordered or bounded numeric scale",
         "tools.decision:instrument_problem",
     ),
-    Rule("The kind researcher needs a recorded reply", "tools.decision:_kind_problems"),
+    Rule(
+        "The kinds instrument and researcher both need a recorded reply",
+        "tools.decision:_confirm_margin",
+    ),
+    Rule("the kind instrument is kept with a limitation", "plan:_rule"),
     Rule(
         "The kind convention takes no sesoi: code computes a generic small effect",
         "tools.decision:convention_value",
@@ -1161,8 +1165,9 @@ BOUNDARIES = (
     Boundary(
         "hypotheses.decision_rule.sesoi_source_kind", "check", "tools.decision:_kind_problems"
     ),
-    # The number must be above zero and inside the bounds of its metric. For a literature or an
-    # instrument source nothing tests that the number is the one the card or the scale gives.
+    # The number must be above zero and inside the bounds of its metric. For a literature source
+    # nothing tests that the number is the one the card gives. An instrument source is asked of the
+    # researcher like a researcher source; with nobody present the plan states a limitation.
     Boundary("hypotheses.decision_rule.sesoi", "check", "tools.decision:rule_problems"),
     # The words are only tested for presence; the Methodologist checks that the rule matches
     # its source.

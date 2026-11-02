@@ -263,3 +263,148 @@ def test_a_sesoi_changed_before_any_diagnosis_says_so(tmp_path):
     assert "error" not in call(ctx, ws, "set_decision_rule", **moved)
     line = _decision_lines({"decision_rule": _rule(ws, "H1")})[-1]
     assert "before any design diagnosis" in line
+
+
+# -- the question about the margin ---------------------------------------------------------------
+
+
+def _share(sesoi, spread):
+    return f"{round(sesoi / spread, 2):g}"
+
+
+def test_the_question_for_a_margin_says_what_changes_and_how_big_it_is(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
+    question = ctx.asked[-1]
+    spread = releases.released_sd(ws, "JobSat")
+    assert spread is not None
+    assert question.startswith(
+        "For H1: a difference of 0.5 in JobSat between Remote and In-person on RemoteWork. "
+        "Is this the smallest change worth acting on?"
+    )
+    # positive control: the printed share is the sesoi over the released spread
+    assert (
+        f"JobSat has a standard deviation of {spread:.3g}, so 0.5 is about "
+        f"{_share(0.5, spread)} of one standard deviation" in question
+    )
+    assert f"A generic small effect here would be {decision.convention_value(ws, 'H1')[0]}" in (
+        question
+    )
+
+
+def test_a_larger_spread_shrinks_the_printed_share(tmp_path):
+    shares = []
+    narrow = world.make_frame()
+    wide = narrow.assign(JobSat=(narrow["JobSat"] - narrow["JobSat"].mean()) * 4 + 20)
+    for name, frame in (("narrow", narrow), ("wide", wide)):
+        folder = tmp_path / name
+        folder.mkdir()
+        ctx, ws = planned_to_rules(folder, frame=frame)
+        call(ctx, ws, "set_decision_rule", **world.RULES[0])
+        shares.append(ctx.asked[-1].split(" so 0.5 is about ")[1].split(" of one")[0])
+    assert float(shares[1]) < float(shares[0])
+
+
+def test_a_transformed_outcome_has_no_scale_line(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[1])["ok"]
+    question = ctx.asked[-1]
+    assert question.startswith("For H2: a difference of 0.1 in ")
+    assert "For scale" not in question and "standard deviation" not in question
+
+
+def test_a_failed_release_still_asks(tmp_path, monkeypatch):
+    ctx, ws = planned_to_rules(tmp_path)
+    monkeypatch.setattr(releases, "release_missing", lambda *_a: "the data host is down")
+    monkeypatch.setattr(releases, "released_sd", lambda *_a: None)
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
+    assert ctx.asked and "For H1: a difference of 0.5" in ctx.asked[-1]
+    assert "standard deviation" not in ctx.asked[-1]
+
+
+def test_a_slope_of_a_numeric_exposure_also_gives_the_change_per_standard_deviation(
+    tmp_path, monkeypatch
+):
+    ctx, ws = planned_to_rules(tmp_path)
+    estimand = mapping(ws, "estimands")["H1"]
+    put(
+        ws,
+        "estimands",
+        {
+            **mapping(ws, "estimands"),
+            "H1": {**estimand, "exposure": {"variable": "WorkExp", "contrast": "per unit"}},
+        },
+    )
+    spreads = {"JobSat": 2.0, "WorkExp": 8.0}
+    monkeypatch.setattr(decision, "_numeric_exposure", lambda _ws, _hid: "WorkExp")
+    monkeypatch.setattr(decision, "_exposure_changed", lambda *_a: False)
+    monkeypatch.setattr(releases, "release_missing", lambda *_a: None)
+    monkeypatch.setattr(releases, "released_sd", lambda _ws, column: spreads[column])
+    question = decision.margin_question(ctx, ws, "H1", 0.5)
+    assert question.startswith(
+        "For H1: a change of 0.5 in JobSat for each one more WorkExp. "
+        "Is this the smallest change worth acting on?"
+    )
+    assert "JobSat has a standard deviation of 2, so 0.5 is about 0.25 of one standard" in question
+    assert "One standard deviation of WorkExp is 8, a change of 4 in JobSat" in question
+
+
+def test_a_metric_without_units_is_asked_in_the_words_of_its_own_metric(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    call(ctx, ws, "set_decision_rule", **world.RULES[2])
+    question = ctx.asked[-1]
+    assert question.startswith("For H3: a value of 0.3 on eta_squared (")
+    assert (
+        "has no units" in question
+        and "For scale: a generic small effect on eta_squared is 0.01" in question
+    )
+    assert "standard deviation" not in question
+
+
+def test_instrument_asks_once_for_one_value(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
+    assert len(ctx.asked) == 1 and mapping(ws, "sesoi_statements")["H1"]["sesoi"] == 0.5
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
+    assert len(ctx.asked) == 1
+
+
+def test_changing_the_kind_at_the_same_value_does_not_ask_again_and_a_new_value_does(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    asked = {**world.RULES[0], "sesoi_source_kind": "researcher"}
+    assert call(ctx, ws, "set_decision_rule", **asked)["ok"]
+    assert len(ctx.asked) == 1
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
+    assert len(ctx.asked) == 1
+    assert call(ctx, ws, "set_decision_rule", **{**world.RULES[0], "sesoi": 0.7})["ok"]
+    assert len(ctx.asked) == 2 and "0.7" in ctx.asked[-1]
+
+
+def test_instrument_without_a_researcher_is_kept_with_a_limitation(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    ctx.reply = ("agent", "approve", "")
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
+    assert "H1" not in mapping(ws, "sesoi_statements")
+    shown = _rule(ws, "H1")
+    assert shown is not None and shown["sesoi_unconfirmed"] is True
+    line = _decision_lines({"decision_rule": shown})
+    assert any(
+        l.startswith("- Limitation: nobody confirmed the SESOI 0.5")
+        for l in line  # noqa: E741
+    )
+
+
+def test_a_confirmed_instrument_value_has_no_limitation(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[0])["ok"]
+    shown = _rule(ws, "H1")
+    assert shown is not None and "sesoi_unconfirmed" not in shown
+    assert not any("Limitation" in line for line in _decision_lines({"decision_rule": shown}))
+
+
+def test_instrument_refused_for_its_scale_does_not_ask(tmp_path):
+    ctx, ws = planned_to_rules(tmp_path)
+    refused = call(
+        ctx, ws, "set_decision_rule", **{**world.RULES[2], "sesoi_source_kind": "instrument"}
+    )
+    assert "needs a SESOI in outcome units" in refused["error"] and not ctx.asked

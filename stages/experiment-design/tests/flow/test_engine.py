@@ -153,9 +153,10 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     async with h:
         state, asked = await drive(h, PRESENT)
     assert state["phase"] == "published", state
-    # the estimands, the SESOI of the two hypotheses whose source is the researcher, the
-    # permission to ask and the question of what the researcher has seen, the lock
-    assert asked == 6
+    # the estimands, the SESOI of the three hypotheses whose source is the researcher or the scale
+    # of the instrument, the permission to ask and the question of what the researcher has seen,
+    # the lock
+    assert asked == 7
     states = last_states(h)
     assert len(states) == 9 and set(states.values()) == {"green"}, states
     files = uploaded(h)
@@ -228,8 +229,9 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     h, _ = await start(tmp_path)
     async with h:
         await drive(h, PRESENT)
-    # one table job releases the level labels, one asks for every release of the diagnosis
-    assert len(h.platform.jobs) == 2
+    # one table job releases the level labels, one the spread of the outcome the margin question
+    # shows, one asks for every release of the diagnosis
+    assert len(h.platform.jobs) == 3
     for job in h.platform.jobs:
         for call in job.table.calls:
             assert call.op == "relations"
@@ -239,7 +241,9 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     assert log[0]["columns"] == ["RemoteWork"] and log[0]["population"] == []
     assert [r["columns"] for r in log[:2]] == [["RemoteWork"], ["AISelect"]]
     assert log[0]["job_id"] == log[1]["job_id"]
-    assert all(r["job_id"] == log[2]["job_id"] for r in log[2:])
+    # the marginal spread of the outcome of the margin question, then the diagnosis
+    assert log[2]["columns"] == ["JobSat"] and log[2]["job_id"] != log[3]["job_id"]
+    assert all(r["job_id"] == log[3]["job_id"] for r in log[3:])
 
 
 async def test_two_renders_of_the_locked_plan_are_identical_across_runs(tmp_path):
