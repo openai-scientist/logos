@@ -7,8 +7,9 @@ from logos_contract.handoff import EvidenceBundle, NextStepKind, content_hash
 
 from logos_execution.report.bundle import _robustness
 from logos_execution.report.iceman import rate
+from logos_execution.report.judge import _WITHOUT_MARGIN
 from logos_execution.report.package import replicator_report
-from logos_execution.report.render import fmt, results_md
+from logos_execution.report.render import _PLAIN_VERDICT, _plain_claim, fmt, results_md
 from tests.report import scenario
 from tests.report import support as s
 
@@ -430,3 +431,25 @@ def test_a_covariate_difference_of_the_incomplete_rows_is_printed():
     assert "Complete rows against incomplete rows: rows left out differ on 'age'." in results_md(
         bundle, p["plan"]
     )
+
+
+def test_the_report_opens_with_the_answer_in_plain_words():
+    bundle, _ = scenario.bundle()
+    plan = s.plan()
+    text = results_md(bundle, plan)
+    found = text.split("## What this study found", 1)[1].split("## Summary", 1)[0]
+    statement = plan.hypotheses[0]["statement"]
+    assert statement and statement in found
+    assert any(words in found for words in _PLAIN_VERDICT.values())
+    assert text.index("## What this study found") < text.index("## Summary")
+    assert found.count("Requirements of earlier stages") <= 1
+
+
+def test_every_verdict_of_the_tables_has_plain_words():
+    assert {*_WITHOUT_MARGIN, "not_computed"} <= set(_PLAIN_VERDICT)
+
+
+def test_a_claim_key_reads_as_words():
+    assert _plain_claim("sleep|wellbeing|<0") == "sleep with wellbeing (negative)"
+    assert _plain_claim("remote*country|jobsat") == "remote*country with jobsat"
+    assert _plain_claim("alone") == "alone"

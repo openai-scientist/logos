@@ -372,22 +372,18 @@ def depends_on_adjustment(
     main_result: Mapping[str, Any] | None,
     comparisons: Sequence[tuple[str, Mapping[str, Any]]],
 ) -> bool:
-    """Whether a computed comparison fork has the other sign than the planned set, or an estimate
-    outside the interval of the planned set. A fork or a main program without an estimate is no
-    evidence either way."""
+    """Whether a computed comparison fork has an estimate outside the interval of the planned set.
+    A change of sign inside that interval is noise around zero, and a change of sign against an
+    interval that excludes zero lies outside it. A fork or a main program without an estimate is
+    no evidence either way."""
     main = (main_result or {}).get("estimate")
     if main is None:
         return False
-    for _, result in comparisons:
-        other = result.get("estimate")
-        if other is None:
-            continue
-        if (
-            other["value"] * main["value"] < 0
-            or not main["ci_low"] <= other["value"] <= main["ci_high"]
-        ):
-            return True
-    return False
+    return any(
+        not main["ci_low"] <= other["value"] <= main["ci_high"]
+        for other in (result.get("estimate") for _, result in comparisons)
+        if other is not None
+    )
 
 
 def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -> bool:

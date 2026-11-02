@@ -44,6 +44,22 @@ _FLAG_WORDS = {
     "fallback_used": "a declared fallback was used",
     "adjustment_dependent": "this result depends on the adjustment set",
 }
+#: What a verdict says about the hypothesis, for a reader who has not met the verdict names.
+_PLAIN_VERDICT = {
+    "supported": "The data support this.",
+    "contradicted": "The data point the opposite way.",
+    "trivial": "There is an effect, but it is too small to matter.",
+    "equivalent": "The data show no effect that matters.",
+    "inconclusive": "The data cannot say either way.",
+    "not_computed": "The analysis gave no number, so this stays open.",
+}
+_PLAIN_CAUTION = {
+    "not_robust": "another reasonable analysis reaches a different answer",
+    "adjustment_dependent": "the answer changes with the variables adjusted for",
+}
+ASSOCIATION_NOTE = (
+    "These are associations in existing data. They do not show that one thing causes the other."
+)
 
 
 def fmt(value: Any) -> str:
@@ -127,7 +143,7 @@ def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
     if label.get("earlier_runs"):
         lines.append(
             f"Not fresh: {fmt(label['earlier_runs'])} earlier run(s) on this dataset file already "
-            f"unsealed {label['claim_key']} ({fmt(label['run_ids'])})."
+            "saw the result of this claim, so this run is not an independent test of it."
         )
     if label.get("unreadable_run_ids"):
         lines.append(
@@ -188,12 +204,6 @@ def _hypothesis_lines(
         )
     lines += ["", "Points lost:"]
     lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]
-    if grade.get("failed_musts"):
-        lines += ["", "Requirements of earlier stages not met:"]
-        lines += [
-            f"- {must['kind']} ({must['source']}): {must['reason']}"
-            for must in grade["failed_musts"]
-        ]
     if verdict.get("unresolved"):
         lines += ["", f"Unresolved references in the statement: {fmt(verdict['unresolved'])}"]
     return [*lines, ""]
@@ -534,6 +544,59 @@ def _validations(bundle: EvidenceBundle) -> list[dict[str, Any]]:
     return [e for e in bundle.robustness or [] if e.get("kind") == "validation"]
 
 
+def _plain_claim(key: str) -> str:
+    """A claim key in words: ``a|b|>0`` reads ``a with b (positive)``."""
+    parts = key.split("|")
+    if len(parts) < 2:
+        return key
+    sign = {">0": " (positive)", "<0": " (negative)"}.get(parts[2] if len(parts) > 2 else "", "")
+    return f"{parts[0]} with {parts[1]}{sign}"
+
+
+def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
+    """The answer in plain words, before any table: each hypothesis as the researcher wrote it,
+    what the data say about it and what to read with care, then the limits they all share."""
+    items = {h["id"]: h for h in plan.hypotheses}
+    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    lines = ["## What this study found", ""]
+    for verdict in bundle.verdicts:
+        if verdict["experiment_id"] not in mains:
+            continue
+        item = items.get(verdict["hypothesis_id"]) or {}
+        word = verdict["verdict"]
+        lines.append(
+            f"- **{verdict['hypothesis_id']}.** {item.get('statement')} "
+            f"**{_PLAIN_VERDICT.get(word, word)}**"
+        )
+        cautions = [
+            _PLAIN_CAUTION.get(flag) or _FLAG_WORDS.get(flag, flag)
+            for flag in verdict.get("flags") or []
+        ]
+        if cautions:
+            lines.append(f"  Read with care: {'; '.join(cautions)}.")
+    lines.append("")
+    if any(item.get("claim_type") == "association" for item in items.values()):
+        lines += [ASSOCIATION_NOTE, ""]
+    strong = [c for c in bundle.candidates if c.confirmation_tier in _STRONG_TIERS]
+    if strong:
+        lines += [
+            "Seen while exploring, outside the plan, and worth a new study: "
+            + ", ".join(_plain_claim(c.claim_key) for c in strong)
+            + ".",
+            "",
+        ]
+    musts = {
+        (must["kind"], must["source"], must["reason"]): None
+        for grade in bundle.grade.values()
+        for must in grade.get("failed_musts") or []
+    }
+    if musts:
+        lines.append("Requirements of earlier stages not met:")
+        lines += [f"- {kind} ({source}): {reason}" for kind, source, reason in musts]
+        lines.append("")
+    return lines
+
+
 def _summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     """One row per hypothesis, the candidates and the replicator, before the details."""
     items = {h["id"]: h for h in plan.hypotheses}
@@ -664,6 +727,7 @@ def results_md(bundle: EvidenceBundle, plan: AnalysisPlan) -> str:
     results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
     main_ids = {h["program"]["experiment_id"] for h in plan.hypotheses}
     out = ["# Results", "", f"Evidence bundle {bundle.id}, version {bundle.version}.", ""]
+    out += _found_lines(bundle, plan)
     out += _summary_lines(bundle, plan)
     for verdict in bundle.verdicts:
         if verdict["experiment_id"] not in main_ids:

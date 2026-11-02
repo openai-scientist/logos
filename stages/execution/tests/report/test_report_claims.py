@@ -15,6 +15,7 @@ from logos_execution.report.claims import (
 )
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import next_step_after_failed_musts
+from tests.report import scenario
 from tests.report import support as s
 
 FIT = s.snapshot().model_copy(update={"fitness": Fitness.fit, "fitness_reasons": []})
@@ -146,5 +147,14 @@ def test_the_report_shows_the_failed_musts_beside_the_grade():
     text = "\n".join(
         render._hypothesis_lines(verdict, s.result("H1-main", "H1", s.SUPPORTED), got, {})
     )
-    assert "Requirements of earlier stages not met:" in text
-    assert "- dataset_fitness (dataset): one cross-section" in text
+    assert "- required step not met (dataset_fitness, dataset): one cross-section" in text
+
+
+def test_a_failed_must_shared_by_hypotheses_opens_the_report_once():
+    bundle, _ = scenario.bundle()
+    must = {"kind": DATASET_FITNESS, "source": "dataset", "reason": "one cross-section"}
+    grades = {hid: {**g, "failed_musts": [must]} for hid, g in bundle.grade.items()}
+    grades["H9"] = {**next(iter(grades.values())), "failed_musts": [must]}
+    text = render.results_md(bundle.model_copy(update={"grade": grades}), s.plan())
+    assert text.count("- dataset_fitness (dataset): one cross-section") == 1
+    assert text.index("one cross-section") < text.index("## Summary")
