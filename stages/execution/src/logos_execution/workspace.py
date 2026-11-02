@@ -161,6 +161,13 @@ def held(ctx: RunContext, ws: Workspace) -> Held:
         if key in _held:
             _held.move_to_end(key)
             return _held[key]
+    if not snapshot.split.get("fractions"):
+        # A split by row or by unit needs the part sizes. The dataset stage writes none when it
+        # ended before it decided one; the rows of each part are then not defined.
+        raise DataUnavailable(
+            "the dataset snapshot has no split, so the exploration, confirmation and reserve "
+            "rows are not defined; the dataset stage ended before it decided one"
+        )
     path, filename = input_path(ctx, ws, str(source.get("id")))
     try:
         frame = tables.load_primary(path, filename, snapshot)

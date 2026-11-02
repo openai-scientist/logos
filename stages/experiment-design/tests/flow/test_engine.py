@@ -123,11 +123,14 @@ def create_inputs(h: EngineHarness, snapshot: dict[str, Any] | None = None) -> d
 
 
 async def drive(
-    h: EngineHarness, policy: dict[str, Any], questions: list[tuple[str, int]] | None = None
+    h: EngineHarness,
+    policy: dict[str, Any],
+    questions: list[tuple[str, int]] | None = None,
+    snapshot: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Approve every question the run asks until it ends; its last state and the question count.
     ``questions`` collects each question's text and the number of review events before it."""
-    run = await h.create("light", inputs=create_inputs(h), permission_policy=policy)
+    run = await h.create("light", inputs=create_inputs(h, snapshot), permission_policy=policy)
     asked = 0
     for _ in range(900):
         state = await h.state(run)
@@ -197,6 +200,26 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     assert lock.locked_by == "researcher" and lock.split_digest == "e" * 64
     assert files["lock.json"][0].schema_id == names.LOCK
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
+
+
+async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tmp_path):
+    snapshot = world.snapshot_dict()
+    (validation,) = [s for s in snapshot["sources"] if s["role"] == "validation"]
+    validation["harmonisation"] = {"pairs": [], "absent": []}  # the dataset stage paired nothing
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(h, PRESENT, snapshot=snapshot)
+    assert state["phase"] == "published", state
+    states = last_states(h)
+    assert states.pop("external_validation") == "needs_you"
+    assert set(states.values()) == {"green"}, states
+    files = uploaded(h)
+    assert "lock.json" in files
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert plan.external_validation is None
+    (gap,) = files["exp_plan.md"][0].metadata["gaps"]
+    assert gap.startswith("external_validation: the snapshot pairs no column of validation")
+    assert "the dataset stage must harmonise it first" in gap
 
 
 async def test_the_plan_is_reviewed_before_the_lock_question_and_a_blocking_finding_is_kept(

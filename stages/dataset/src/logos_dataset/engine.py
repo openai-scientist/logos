@@ -58,7 +58,8 @@ Read the objects "intent" (the research question or the aim), "limits" (threshol
 min_cell minus 1 is never shown.
 
 - Sources: code records the hash, the licence and the role of each source. A source that is not
-  the primary has a licence; you cannot repair a missing one.
+  the primary or a validation source has a licence; you cannot repair a missing one. A validation
+  source with no licence is a gap in the data card, not an open item: go on with the primary.
 - Dictionary: every column of the primary table has a meaning, a type and a role (key, exposure,
   outcome, covariate, filter or other) and a source mark for each attribute. Start with
   describe_columns, then set what it got wrong with set_dictionary_row. An exposure or covariate

@@ -74,7 +74,14 @@ def check_sources(ws: Workspace) -> CheckResult:
         problems.append("the run needs exactly one primary source")
     unhashed = [s["id"] for s in found if not _SHA.fullmatch(str(s.get("sha256", "")))]
     problems.append(_named("no file hash is recorded for", unhashed) or "")
-    unlicensed = [s["id"] for s in found if s["role"] != "primary" and not s.get("licence")]
+    # A validation source is never joined and the Platform sends its file without a licence: its
+    # missing licence is a gap of the data card (handoff.py), not an open item that would stop the
+    # work on the primary.
+    unlicensed = [
+        s["id"]
+        for s in found
+        if s["role"] not in ("primary", "validation") and not s.get("licence")
+    ]
     problems.append(_named("no licence is recorded for", unlicensed) or "")
     return _red([p for p in problems if p])
 

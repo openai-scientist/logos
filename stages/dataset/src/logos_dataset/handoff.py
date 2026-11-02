@@ -52,6 +52,16 @@ _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
 NO_DATASET_CHOSEN = "NO_DATASET_CHOSEN"
 
 
+def validation_licence_gaps(ws: Workspace) -> list[str]:
+    """One gap per validation source with no recorded licence. The Platform sends the file of a
+    validation source without one and the source is never joined, so the work goes on."""
+    return [
+        f"source {s['id']}: the licence of this validation source is not recorded"
+        for s in sources_of(ws)
+        if s["role"] == "validation" and not s.get("licence")
+    ]
+
+
 def _card(ws: Workspace) -> DataCard:
     if ws.get("data_card") is None:
         # The run came without data and imported none: there is nothing to hand off.
@@ -83,6 +93,7 @@ def _card(ws: Workspace) -> DataCard:
         for r in rows.values()
         if r.get("role") in EXPLANATORY and r.get("time_axis") == "unknown"
     ]
+    gaps += validation_licence_gaps(ws)
     gaps += [f"plan: {p['what']}: {p['reason']}" for p in ws.get("plan_requirements") or []]
     gaps += [f"{f['column']}: {f['flag']}" for f in (ws.get("leakage") or {}).get("flags", [])]
     if (attributes := ws.get("source_attributes")) and not attributes.get("confirmed"):

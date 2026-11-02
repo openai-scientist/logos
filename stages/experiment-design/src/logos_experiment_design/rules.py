@@ -198,6 +198,10 @@ ENGINE = (
         "each hypothesis maps the variables of its program to the validation columns",
         "tools.validation:validation_problems",
     ),
+    Rule(
+        "A harmonisation with no pair and no recorded absence is not an answer",
+        "items:check_external_validation",
+    ),
     Rule("After the lock no tool changes the plan.", "guards:locked_guard"),
     Rule("lock_plan is the researcher's action.", "guards:lock_guard"),
 )

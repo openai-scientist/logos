@@ -42,11 +42,27 @@ def test_sources_are_green_with_a_hash_a_role_and_a_licence(state):
     assert items.check_sources(state[1]).ok
 
 
-def test_a_validation_source_without_a_licence_is_red(state):
+def test_a_validation_source_without_a_licence_is_a_gap_of_the_card_not_a_red_item(state):
     _, ws = state
+    assert handoff.validation_licence_gaps(ws) == []  # positive control: with a licence, no gap
     sources = [{**s, "licence": None} if s["id"] != PRIMARY else s for s in ws.get("sources")]
     put(ws, "sources", sources)
+    assert items.check_sources(ws).ok
+    assert handoff.validation_licence_gaps(ws) == [
+        "source validation: the licence of this validation source is not recorded"
+    ]
+    assert handoff.validation_licence_gaps(ws)[0] in handoff.build_data_card(ws)["gaps"]
+
+
+def test_an_enrichment_source_without_a_licence_is_red(state):
+    _, ws = state
+    sources = [
+        {**s, "role": "enrichment", "licence": None} if s["id"] != PRIMARY else s
+        for s in ws.get("sources")
+    ]
+    put(ws, "sources", sources)
     assert "validation" in red(items.check_sources, ws)
+    assert handoff.validation_licence_gaps(ws) == []
 
 
 def test_two_primary_sources_are_red(state):

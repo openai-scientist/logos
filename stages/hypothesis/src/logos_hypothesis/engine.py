@@ -23,7 +23,7 @@ from logos_contract.artifacts import (
     DATASET_DATA_SUGGESTIONS,
     EVIDENCE_RECORDS,
 )
-from logos_contract.handoff import DatasetSnapshot
+from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import EngineSpec, RunContext, StepError
 from logos_engine.harness import (
     Actor,
@@ -70,6 +70,8 @@ from logos_hypothesis.settings import HypothesisSettings
 
 ENGINE_KEY = names.ENGINE_KEY
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
+#: The code of the failure of a run whose dataset snapshot has no split.
+SNAPSHOT_WITHOUT_SPLIT = "SNAPSHOT_WITHOUT_SPLIT"
 #: The most turns of a repair task: a contract item or a blocking review finding.
 REPAIR_TURNS = 12
 LITERATURE_BASE_FILE, LITERATURE_BASE = "literature_base.json", f"{ENGINE_KEY}.literature_base/v1"
@@ -177,6 +179,15 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
         snapshot = DatasetSnapshot.model_validate(json.loads(file.path.read_bytes()))
     except ValueError as exc:  # JSON errors and pydantic's ValidationError
         raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
+    if snapshot.fitness is Fitness.not_fit and not snapshot.split:
+        # A split of kind none is a decision of the dataset stage; an empty split means the stage
+        # ended before it decided one, so no later stage can run on the data.
+        raise StepError(
+            SNAPSHOT_WITHOUT_SPLIT,
+            "The dataset stage ended before it decided a split, so the dataset is not fit for the "
+            "question yet. Answer the open items of the dataset stage, then run the dataset stage "
+            "again.",
+        )
     ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
 
 

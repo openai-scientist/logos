@@ -417,7 +417,9 @@ copied into a published artifact.
   data card, dictionary, table model, quality profile, anomalies (structured missingness, text
   variants) and the empty cleaning recipe with the table's hash. A run with no dataset starts with
   no source.
-- **Contract** (`items.py`, 12 items): `sources`, then, once a source exists, `table_model`,
+- **Contract** (`items.py`, 12 items): `sources` (a hash for each source and a licence for each
+  but the primary and a validation source; a validation source with no licence is a gap in the
+  data card), then, once a source exists, `table_model`,
   `profile_quality`, `dictionary`, `cleaning_recipe`, `question_map`, `split`, `data_checks`,
   `fitness`, `disclosure`, `harmonisation` (a validation source only) and `gap_search` (a
   question requirement that no column covers).
@@ -468,7 +470,10 @@ contract, the tools and the system prompt).
 | `hypotheses`, `selected_set` | `hypotheses.py` | each hypothesis sits on one cell and cites its cards; code sets the id, claim key, contribution type and prior effect range; `check_prior_art` marks a hypothesis a replication and removes nothing; with a dataset, a column the dictionary places after the outcome is never a covariate, and `dictionary_columns` gives the agent the whole column list in one call; the pool and the selection each hold at least `hypotheses_min` hypotheses on distinct exposure-outcome pairs (fewer when the dictionary offers fewer testable pairs; an unmet floor is a gap); `select_set` picks distinct claims and one primary, and the researcher may be asked to approve it (the pinned `hypothesis.select_set` question) |
 
 A dataset snapshot (`dataset.snapshot/v1`, optional) lets the protocol and the hypotheses name
-columns of its dictionary. `dataset.brief/v2` and the data card are read for the domains and the
+columns of its dictionary. A snapshot that is `not_fit` with an empty split (the dataset stage ended
+before it decided one; a split of kind `none` is a decision and goes on) fails the run at the
+first read with `SNAPSHOT_WITHOUT_SPLIT`, before any model call.
+`dataset.brief/v2` and the data card are read for the domains and the
 dataset rule of the question. Outputs: `hypothesis.hypotheses/v2` (primary, `hypotheses.json`),
 `hypothesis.evidence/v1` (`evidence.json`), `hypothesis.literature_base/v1`
 (`literature_base.json`: protocol versions, search log, screening, cards, evidence map) and
@@ -493,7 +498,7 @@ at a time; each item is a check on the workspace (`items.py`):
 | `decision_rules` | SESOI with source, direction, and a label that agrees with the diagnosed power (see the margin order below) |
 | `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict |
 | `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
-| `external_validation` | each hypothesis maps its variables to the validation columns |
+| `external_validation` | each hypothesis maps its variables to the validation columns; a harmonisation with no pair and no recorded absence leaves the item open as a gap and does not hold the lock |
 | `lock` | the researcher locked the plan (pinned `lock_plan`) after the renders and the paper rehearsal passed |
 
 The twin is built only from aggregates the data host releases through one table call

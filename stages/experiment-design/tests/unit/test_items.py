@@ -9,6 +9,7 @@ from scipy.stats import norm
 from logos_experiment_design import items
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.plan import assemble
+from logos_experiment_design.workspace import put
 from tests.support import world
 from tests.support.world import call
 
@@ -38,7 +39,8 @@ def test_the_items_wait_for_the_items_they_need():
     order = {i.key: i.requires for i in CONTRACT}
     assert order["programs"] == ("estimands",)
     assert set(order["design_diagnosis"]) == {"programs", "decision_rules", "robustness"}
-    assert set(order["lock"]) == {i.key for i in CONTRACT} - {"lock"}
+    # an external validation that no tool of this stage can set must not hold the lock back
+    assert set(order["lock"]) == {i.key for i in CONTRACT} - {"lock", "external_validation"}
 
 
 def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_them(tmp_path):
@@ -49,6 +51,37 @@ def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_
     _, ws = world.world(tmp_path, hypothesis_set=body, validation=False)
     assert items.check_adjustment(ws).not_applicable
     assert items.check_external_validation(ws).not_applicable
+
+
+def test_a_validation_source_whose_harmonisation_answers_nothing_leaves_the_item_open(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="prior_knowledge")
+    assert items.check_external_validation(ws).ok  # positive control: pairs and absences recorded
+    assert "H1" in assemble(ws).external_validation
+    sources = copy.deepcopy(ws.get("validation_sources"))
+    sources[0]["harmonisation"] = {"pairs": [], "absent": []}
+    put(ws, "validation_sources", sources)
+    result = items.check_external_validation(ws)
+    assert not result.ok and not result.not_applicable
+    assert "pairs no column of validation" in result.reason
+    assert "the dataset stage must harmonise it first" in result.reason
+
+
+def test_an_empty_harmonisation_does_not_hold_the_lock_but_a_missing_validation_does(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="external_validation")
+    ctx.reply = ("researcher", "approve", "")
+    # positive control: pairs are recorded and the validation is not set, so the lock waits for it
+    assert any(r.startswith("external_validation:") for r in items.unmet(ws))
+    sources = copy.deepcopy(ws.get("validation_sources"))
+    sources[0]["harmonisation"] = {"pairs": [], "absent": []}
+    put(ws, "validation_sources", sources)
+    assert not items.check_external_validation(ws).ok
+    assert not any(r.startswith("external_validation:") for r in items.unmet(ws))
+    assert call(ctx, ws, "record_prior_knowledge")["ok"]
+    assert call(ctx, ws, "lock_plan").get("ok")
+    assert assemble(ws).external_validation is None
+    assert not items.check_external_validation(ws).ok  # still open: published as a gap
 
 
 def test_a_finished_plan_has_every_item_green_but_the_lock(planned):

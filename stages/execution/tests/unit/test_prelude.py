@@ -1,5 +1,9 @@
 """The prelude: inputs, lock check, rehearsal, dry runs and the posting of the envelope."""
 
+import dataclasses
+import io
+
+import pandas as pd
 import pytest
 from logos_engine import StepError
 
@@ -99,6 +103,40 @@ def test_a_primary_source_without_its_file_is_a_lock_problem(tmp_path):
     assert problem.startswith("the file of source primary (sha ")
     assert "needs the local node" in problem
     assert ctx.platform.entries == {}
+
+
+def test_a_snapshot_without_a_split_is_a_lock_problem_in_plain_words(tmp_path):
+    w = world.build(tmp_path)
+    ctx, ws = world.prepared(dataclasses.replace(w, snapshot={**w.snapshot, "split": {}}))
+    (problem,) = ws.get("lock_check")
+    assert problem.startswith("the dataset snapshot has no split")
+    assert "KeyError" not in problem and "dataset stage ended before it decided one" in problem
+    assert ctx.platform.entries == {}
+    assert ws.get("rehearsal") == [] and "lock check" in ws.get("skipped")["envelope"]
+
+
+def test_the_primary_and_the_validation_table_are_found_by_their_sha256_in_any_order(tmp_path):
+    from logos_execution.workspace import held, validation_frame
+
+    w = world.build(tmp_path)
+    reversed_inputs = [*w.inputs()[:3], *reversed(w.inputs()[3:])]
+    ctx = world.StubCtx(w, reversed_inputs, None)
+    from logos_engine.harness import Workspace, bound_workspace
+
+    from logos_execution.prelude import prelude_inputs
+
+    ws = Workspace(ctx)
+    with bound_workspace(ws):
+        prelude_inputs(ctx, ws)
+        assert {k: v["role"] for k, v in ws.get("files").items()} == {
+            "primary": "primary",
+            "validation": "validation",
+        }
+        assert len(held(ctx, ws).primary) == len(w.frame)
+        second = validation_frame(ctx, ws, "validation")
+    assert list(second.columns) == list(pd.read_csv(io.BytesIO(w.validation_csv)).columns)
+    assert len(second) == len(pd.read_csv(io.BytesIO(w.validation_csv)))
+    assert len(second) != len(w.frame)  # the other file: not the primary
 
 
 def test_a_run_without_the_lock_is_refused(tmp_path):
