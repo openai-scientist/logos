@@ -42,7 +42,12 @@ NotComputed = Literal[
     "bundle_mismatch",
 ]
 Diagnostic = Literal[
-    "expected_cell_below_5", "separation", "not_converged", "vif_above_10", "heteroscedasticity"
+    "expected_cell_below_5",
+    "separation",
+    "not_converged",
+    "vif_above_10",
+    "heteroscedasticity",
+    "few_clusters",
 ]
 Variant = Literal["no_covariates", "winsorized", "rank_family"]
 
