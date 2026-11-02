@@ -242,8 +242,8 @@ class Config:
     domains: list[str] = field(default_factory=list)
     limit_seconds: float = 3 * 3600
     poll_seconds: float = 10.0
-    pi_seconds: float = 600.0
     email: str = DEFAULT_EMAIL
+    pi_seconds: float = 600.0
 
 
 @dataclass
@@ -454,16 +454,18 @@ def start(
 
 
 def resume(platform: Platform, record: Record, env: RunEnv, target: str) -> None:
-    """Start the failed stage of an existing run again, given as ``project_id:run_id``, so a defect
-    in a late stage does not pay for the stages before it again."""
+    """Take up an existing run, given as ``project_id:run_id``: start its failed stage again, so a
+    defect in a late stage does not pay for the stages before it again, or drive it on when no
+    stage failed."""
     record.commit = checks.git_head()
     platform.set_models(env)
     record.project_id, record.run_id = target.split(":", 1)
     failed = [
         s for s in platform.stages(record.project_id, record.run_id) if s["status"] == "FAILED"
     ]
-    if not failed:
-        raise PlatformError(0, "NOTHING_TO_RESUME", f"run {record.run_id} has no failed stage")
+    if not failed:  # a driver that stopped: the run goes on from where it stands
+        print(f"run {record.run_id}: no failed stage, driving it on")
+        return
     platform.rerun(record.project_id, record.run_id, failed[-1]["stage_run_id"])
     print(f"run {record.run_id}: started {failed[-1]['stage_key']} again")
 
@@ -515,6 +517,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         sign_in(platform, config.email, args.code)
         if args.resume:
             resume(platform, record, env, args.resume)
+            saved = args.out / "run.json"
+            if saved.exists():
+                record.answers = json.loads(saved.read_text(encoding="utf-8")).get("answers", [])
         else:
             start(platform, record, env, args.file, config, tag, args.validation_file)
         drive(platform, record, config, args.out)

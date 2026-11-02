@@ -409,12 +409,20 @@ def test_resume_starts_only_the_failed_stage_of_the_named_run() -> None:
     assert (record.project_id, record.run_id, platform.started) == ("project", "run", ["b"])
 
 
-def test_resume_of_a_run_with_no_failed_stage_is_refused() -> None:
-    platform = _ResumePlatform(
-        [{"stage_run_id": "a", "stage_key": "dataset", "status": "ACCEPTED"}]
-    )
-    with pytest.raises(e2e.PlatformError, match="no failed stage"):
-        e2e.resume(platform, e2e.Record(), None, "project:run")  # type: ignore[arg-type]
+def test_resume_of_a_run_with_no_failed_stage_drives_it_on_and_starts_nothing_again(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    platform = signed_in(fake)
+    record = e2e.Record()
+    e2e.resume(platform, record, env(), "p1:r1")
+    assert (record.project_id, record.run_id) == ("p1", "r1")
+    assert not [c for c in fake.calls if c[0] == "POST" and "rerun" in c[1]]
+
+
+def test_the_command_line_config_fills_the_email_it_was_given() -> None:
+    config = e2e.Config("question", [], 1.0, 2.0, "someone@example.com")
+    assert config.email == "someone@example.com" and config.pi_seconds == 600.0
 
 
 def test_a_validation_file_is_uploaded_to_the_same_project_and_its_version_is_sent(
