@@ -1115,7 +1115,8 @@ def render_markdown(proof: Mapping[str, Any]) -> str:
         )
     lines += ["", "## Answers of the scripted researcher", ""]
     for a in proof["researcher_answers"]:
-        lines.append(f"- {a['stage']} / {a['gate_id']}: {a['rule']} -> {json.dumps(a['answer'])}")
+        place = a.get("gate_id") or a["kind"]  # taking the PI's advice answers no gate
+        lines.append(f"- {a['stage']} / {place}: {a['rule']} -> {json.dumps(a.get('answer'))}")
     return "\n".join(lines) + "\n"
 
 

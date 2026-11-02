@@ -41,6 +41,7 @@ class FakePlatform:
         self.events: list[dict[str, Any]] = []
         self.accepted: list[tuple[str, dict[str, Any]]] = []
         self.consultations: list[dict[str, Any]] = []
+        self.thinking = 0  # polls in which the PI still works on the dataset stage's outcome
         self._open_stage()
 
     # -- state -----------------------------------------------------------------------------
@@ -113,6 +114,10 @@ class FakePlatform:
         if content and request.headers["content-type"].startswith("application/json"):
             self.bodies[f"{method} {path}"] = json.loads(content)
         if path.endswith("/pi"):
+            if self.thinking:
+                self.thinking -= 1
+                row = {"id": "c9", "kind": "stage_outcome", "status": "sent"}
+                return self._ok({"open_consultations": [{**row, "stage_key": "dataset"}]})
             rows, self.consultations = self.consultations, []
             return self._ok({"open_consultations": rows})
         if "/pi/consultations/" in path:
@@ -444,3 +449,16 @@ def test_the_commit_of_the_checkout_is_saved_in_run_json_when_the_run_starts(
     record, out = run_flow(FakePlatform(), tmp_path)
     assert record.commit == "a" * 40
     assert json.loads((out / e2e.checks.RUN_FILE).read_text(encoding="utf-8"))["commit"] == "a" * 40
+
+
+@pytest.mark.parametrize(("pi_seconds", "waits"), [(1000.0, True), (0.0, False)])
+def test_e2e_waits_for_the_pi_before_it_accepts_a_stage_and_the_wait_has_a_limit(
+    tmp_path: Path, pi_seconds: float, waits: bool
+) -> None:
+    fake = FakePlatform()
+    fake.thinking = 40
+    record, _ = run_flow(fake, tmp_path, pi_seconds=pi_seconds)
+    assert record.failure is None
+    first = next(i for i, c in enumerate(fake.calls) if c[0] == "POST" and "/accept" in c[1])
+    polls = sum(1 for c in fake.calls[:first] if c[1].endswith("/pi"))
+    assert (polls > 40) is waits

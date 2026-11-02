@@ -41,6 +41,7 @@ INTENT = {"kind": "explain", "text": "Understand what relates to the outcome in 
 LAST_STAGE = checks.STAGES[-1]
 #: A PI consultation that waits for the researcher to take its advice.
 AWAITING_RESEARCHER = "awaiting_researcher"
+PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
 PRIOR_KNOWLEDGE = "what have you already seen of this data"
@@ -241,6 +242,7 @@ class Config:
     domains: list[str] = field(default_factory=list)
     limit_seconds: float = 3 * 3600
     poll_seconds: float = 10.0
+    pi_seconds: float = 600.0
     email: str = DEFAULT_EMAIL
 
 
@@ -316,6 +318,7 @@ def drive(
     project_id, run_id = record.project_id, record.run_id
     deadline = clock() + config.limit_seconds
     endorsed: set[str] = set()
+    held: dict[str, float] = {}
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
     accepted: set[str] = set()
     selections: dict[str, dict[str, Any]] = {}
@@ -342,7 +345,9 @@ def drive(
                 "selection"
             ):
                 selections[event.get("stage_run_id") or ""] = payload["selection"]
-        for row in platform.open_consultations(project_id, run_id):
+        rows = platform.open_consultations(project_id, run_id)
+        thinking = {r.get("stage_key") for r in rows if r["status"] in PI_NOT_DONE}
+        for row in rows:
             if row["status"] == AWAITING_RESEARCHER and row["id"] not in endorsed:
                 platform.endorse(project_id, run_id, row["id"])
                 endorsed.add(row["id"])
@@ -374,7 +379,13 @@ def drive(
                     }
                 )
                 print(f"answered {key} {gate['gate_id']}: {rule}")
+            if stage["status"] == "ACCEPTED" and sid not in accepted:  # the PI's advice accepted it
+                save_objects(platform, record, stage, out)
+                accepted.add(sid)
             if stage["status"] == "COMPLETED" and sid not in accepted:
+                # a researcher reads the PI's advice before accepting; the wait has a limit
+                if key in thinking and clock() < held.setdefault(sid, clock() + config.pi_seconds):
+                    continue
                 save_objects(platform, record, stage, out)
                 chosen = offered_ids(selections[sid]) if sid in selections else {}
                 platform.accept(project_id, run_id, sid, chosen)
