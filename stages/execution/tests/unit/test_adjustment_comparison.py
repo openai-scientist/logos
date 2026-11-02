@@ -18,8 +18,8 @@ from logos_execution.report.judge import (
     depends_on_adjustment,
     flags,
     fork_verdict,
-    verdict_moves,
     judge,
+    verdict_moves,
 )
 from logos_execution.report.records import wire_flags
 from logos_execution.report.render import results_md
