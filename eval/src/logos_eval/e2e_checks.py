@@ -466,20 +466,49 @@ def _main_ids(plan: AnalysisPlan) -> dict[str, str]:
     return {h["id"]: h["program"]["experiment_id"] for h in plan.hypotheses}
 
 
+def replayed_verdicts(
+    plan: AnalysisPlan, bundle: EvidenceBundle, snapshot: DatasetSnapshot
+) -> list[dict[str, Any]]:
+    """The main verdicts as the stage writes them: the judge on the saved plan and results, then
+    the next step changed by the flags of the bundle and by a requirement of an earlier stage
+    that failed, read from the saved snapshot."""
+    from logos_execution.report.claims import failed_musts
+    from logos_execution.report.judge import (
+        judge,
+        next_step_after_failed_musts,
+        next_step_after_flags,
+    )
+
+    results = {r.get("experiment_id"): r for r in bundle.confirmatory_results}
+    reported = {v.get("experiment_id"): v for v in bundle.verdicts}
+    recomputed = judge(plan, results)
+    for verdict in recomputed:
+        saved = reported.get(verdict["experiment_id"]) or {}
+        flagged = {**verdict, "flags": saved.get("flags") or []}
+        next_step_after_flags(flagged)
+        verdict.update({k: v for k, v in flagged.items() if k != "flags"})
+        hypothesis = next(h for h in plan.hypotheses if h["id"] == verdict["hypothesis_id"])
+        next_step_after_failed_musts(verdict, failed_musts(snapshot, hypothesis))
+    return recomputed
+
+
 def check_verdicts(objects: Mapping[str, Any]) -> Check:
     title = "Each verdict equals the judge recomputed on the saved plan and results"
     plan, e_plan = _load(objects, AnalysisPlan)
     bundle, e_bundle = _load(objects, EvidenceBundle)
-    if plan is None or bundle is None:
-        return Check("verdicts", title, UNPROVEN, "; ".join(e for e in (e_plan, e_bundle) if e))
+    snapshot, e_snapshot = _load(objects, DatasetSnapshot)
+    if plan is None or bundle is None or snapshot is None:
+        return Check(
+            "verdicts", title, UNPROVEN, "; ".join(e for e in (e_plan, e_bundle, e_snapshot) if e)
+        )
     results = {r.get("experiment_id"): r for r in bundle.confirmatory_results}
     reported = {v.get("experiment_id"): v for v in bundle.verdicts}
     try:
-        from logos_execution.report.judge import judge
+        from logos_execution.report.judge import judge  # noqa: F401
     except ImportError as exc:
         return _nearest_verdicts(title, plan, reported, results, type(exc).__name__)
     try:
-        recomputed = judge(plan, results)
+        recomputed = replayed_verdicts(plan, bundle, snapshot)
     except (KeyError, TypeError, ValueError, IndexError) as exc:
         return Check(
             "verdicts", title, FAIL, f"the judge cannot run on the saved plan: {type(exc).__name__}"

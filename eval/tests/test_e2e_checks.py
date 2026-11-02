@@ -40,6 +40,17 @@ def fixture_objects() -> dict[str, Any]:
     # The fixture run unsealed on another day than the timeline below.
     log = objects[HANDOFF_SCHEMAS[EvidenceBundle]]["envelope_log"]
     next(e for e in log if e["kind"] == "unseal")["unsealed_at"] = "2026-11-01T10:09:00Z"
+    # The fixture run is older than the rules that change a next step and a statement behind a
+    # closed gate, so its main verdicts take what the stage writes today.
+    bundle = objects[HANDOFF_SCHEMAS[EvidenceBundle]]
+    replayed = checks.replayed_verdicts(
+        AnalysisPlan.model_validate(objects[HANDOFF_SCHEMAS[AnalysisPlan]]),
+        EvidenceBundle.model_validate(bundle),
+        DatasetSnapshot.model_validate(objects[HANDOFF_SCHEMAS[DatasetSnapshot]]),
+    )
+    fresh = {v["experiment_id"]: v for v in replayed}
+    for verdict in bundle["verdicts"]:
+        verdict.update(fresh.get(verdict["experiment_id"], {}))
     return objects
 
 
@@ -258,6 +269,31 @@ def test_e2e_a_changed_verdict_fails_the_judge_recompute(tmp_path: Path) -> None
     objects[HANDOFF_SCHEMAS[EvidenceBundle]]["verdicts"][0]["verdict"] = "supported"
     found = saved_checks(write_out(tmp_path, objects))["verdicts"]
     assert found.status == checks.FAIL and "H1-main.verdict" in found.detail["diff"][0]
+
+
+def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
+    tmp_path: Path,
+) -> None:
+    objects = fixture_objects()
+    bundle = objects[HANDOFF_SCHEMAS[EvidenceBundle]]
+    verdict = next(v for v in bundle["verdicts"] if v["experiment_id"] == "H1-main")
+    verdict["flags"] = []  # no flag changes the step, so only the failed requirement can
+    verdict["next_step"] = "replicate"
+    verdict["next_step_note"] = next(
+        v["next_step_note"]
+        for v in checks.replayed_verdicts(
+            AnalysisPlan.model_validate(objects[HANDOFF_SCHEMAS[AnalysisPlan]]),
+            EvidenceBundle.model_validate(bundle),
+            DatasetSnapshot.model_validate(objects[HANDOFF_SCHEMAS[DatasetSnapshot]]),
+        )
+        if v["experiment_id"] == "H1-main"
+    )
+    assert "dataset_fitness" in verdict["next_step_note"]
+    assert saved_checks(write_out(tmp_path / "kept", objects))["verdicts"].status == checks.PASS
+    verdict["next_step"] = "write_paper"
+    found = saved_checks(write_out(tmp_path / "ignored", objects))["verdicts"]
+    assert found.status == checks.FAIL
+    assert found.detail["diff"] == ["H1-main.next_step: bundle 'write_paper', judge 'replicate'"]
 
 
 def test_e2e_a_missing_bundle_leaves_verdicts_and_replicator_unproven(tmp_path: Path) -> None:
