@@ -29,6 +29,9 @@ from logos_hypothesis.settings import HypothesisSettings
 
 PROPOSE = ActionType(name="hypothesis.propose", group=ActionGroup.object_drafting)
 CHECK_PRIOR_ART = ActionType(name="hypothesis.check_prior_art", group=ActionGroup.read_compute)
+DICTIONARY_COLUMNS = ActionType(
+    name="hypothesis.dictionary_columns", group=ActionGroup.read_compute
+)
 SELECT_SET = "hypothesis.select_set"
 
 MIN_SET = 2
@@ -63,29 +66,6 @@ class Estimand(BaseModel):
     summary_measure: str
 
 
-SetAsideReason = Literal[
-    "instrument",
-    "mediator",
-    "collider",
-    "after_outcome",
-    "no_cause",
-    "same_as_included",
-    "identifier",
-]
-
-
-class SetAside(BaseModel):
-    column: str
-    reason: SetAsideReason = Field(
-        description=(
-            "instrument: affects only the exposure; mediator: lies on the path from exposure to "
-            "outcome; collider: caused by both; after_outcome: measured after the outcome; "
-            "no_cause: no cause of the exposure or the outcome; same_as_included: repeats a "
-            "covariate already included; identifier: a key or free text."
-        )
-    )
-
-
 class ProposeArgs(BaseModel):
     statement: str
     claim_type: Literal["association", "causal", "prediction"]
@@ -94,14 +74,6 @@ class ProposeArgs(BaseModel):
     card_ids: list[str] = Field(default_factory=list, description="Cards of that cell it rests on.")
     variables: HypothesisVariables = Field(
         description="Dataset columns for the exposure, the outcome and the covariates."
-    )
-    covariates_set_aside: list[SetAside] = Field(
-        default_factory=list,
-        description=(
-            "With a dataset: every dictionary column that is neither the exposure, the outcome "
-            "nor a covariate, each with the reason it is not adjusted for. Covariates plus this "
-            "list cover every other column exactly once."
-        ),
     )
     draft_estimand: Estimand
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
@@ -170,34 +142,14 @@ def _selection_floor(ws: Workspace) -> int:
     return min(_wanted_pairs(ws), len({_pair(h) for h in _hypotheses(ws)}))
 
 
-def _accounting_problems(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:
-    """Every dictionary column other than the exposure and the outcome is a covariate or is set
-    aside with a reason, exactly once, and none measured after the outcome is a covariate."""
-    variables = h["variables"]
-    used = [*variables["exposure"], *variables["outcome"]]
-    covariates = list(variables["covariates"])
-    listed = [*covariates, *(s["column"] for s in h.get("covariates_set_aside") or [])]
-    problems: list[str] = []
-    if repeated := sorted({c for c in listed if listed.count(c) > 1}):
-        problems.append(
-            f"these columns are in covariates or covariates_set_aside more than once: {repeated}"
-        )
-    if taken := sorted(set(listed) & set(used)):
-        problems.append(
-            f"the exposure and outcome columns are neither covariates nor set aside: {taken}"
-        )
-    if missing := [c for c in dictionary if c not in used and c not in listed]:
-        problems.append(
-            f"{len(missing)} dictionary columns are in neither covariates nor "
-            f"covariates_set_aside; put each in one of them, with a reason when set aside: "
-            f"{missing}"
-        )
+def _after_outcome(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:
+    """A column the dictionary places after the outcome is never a covariate."""
+    covariates = h["variables"]["covariates"]
     if after := [c for c in covariates if dictionary.get(c, {}).get("time_axis") == "after"]:
-        problems.append(
-            f"these columns are measured after the outcome, so they cannot be covariates; set "
-            f"them aside with the reason after_outcome: {after}"
-        )
-    return problems
+        return [
+            f"these columns are measured after the outcome, so they cannot be covariates: {after}"
+        ]
+    return []
 
 
 def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
@@ -217,10 +169,9 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
         dictionary = _dictionary(snapshot)
         variables = h["variables"]
         named = {c for key in ("exposure", "outcome", "covariates") for c in variables[key]}
-        named |= {s["column"] for s in h.get("covariates_set_aside") or []}
         if unknown := sorted(named - set(dictionary)):
             problems.append(f"these variables are not in the dataset dictionary: {unknown}")
-        problems += _accounting_problems(h, dictionary)
+        problems += _after_outcome(h, dictionary)
         if not variables["exposure"] or not variables["outcome"]:
             problems.append("list the dataset columns of the exposure and of the outcome")
         if not cell.testable:
@@ -303,7 +254,6 @@ def record_hypothesis(
         "outcome": args.outcome,
         "card_ids": list(args.card_ids),
         "variables": args.variables.model_dump(mode="json"),
-        "covariates_set_aside": [s.model_dump(mode="json") for s in args.covariates_set_aside],
         "draft_estimand": args.draft_estimand.model_dump(mode="json"),
         "prediction": args.prediction,
         "falsify": args.falsify.model_dump(mode="json"),
@@ -473,16 +423,30 @@ def check_selected_set(ws: Workspace) -> CheckResult:
     return CheckResult(False, "; ".join(problems)) if problems else CheckResult(True)
 
 
+class _NoArgs(BaseModel):
+    pass
+
+
+def _dictionary_columns(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
+    """Every dictionary column in one answer: its name, type, time axis and role, never a value."""
+    snapshot = current_workspace().get("snapshot")
+    if snapshot is None:
+        return {"error": "the run has no dataset, so there is no dictionary"}
+    keys = ("column", "type", "time_axis", "role")
+    rows = [
+        {k: row[k] for k in keys if row.get(k) is not None}
+        for row in _dictionary(snapshot).values()
+    ]
+    return {"columns": rows, "count": len(rows)}
+
+
 def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list[HarnessTool]:
     propose = Tool(
         "propose_hypothesis",
         "Propose a hypothesis on one cell of the evidence map. Code sets the id, the claim key, "
         "the contribution type and the prior effect range. It is refused when the cell, the "
-        "cards, the dataset columns, the confounders or the falsification do not hold. With a "
-        "dataset, every dictionary column other than the exposure and the outcome is either a "
-        "covariate (a cause of the exposure, the outcome or both, measured before the outcome) "
-        "or in covariates_set_aside with a reason, exactly once; the refusal names the missing "
-        "columns.",
+        "cards, the dataset columns, the confounders or the falsification do not hold. A "
+        "covariate is a column of the dictionary that is not measured after the outcome.",
         ProposeArgs,
         _propose,
         mutates=True,
@@ -505,7 +469,17 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         _select_set,
         mutates=True,
     )
+    columns = Tool(
+        "dictionary_columns",
+        "Every column of the dataset dictionary in one answer, without paging: column, type, "
+        "time axis (before, concurrent, after or unknown, as the dictionary says) and role. "
+        "Call it first when the run has a dataset, before you choose exposures, outcomes and "
+        "covariates. It shows no data row.",
+        _NoArgs,
+        _dictionary_columns,
+    )
     return [
+        HarnessTool(columns, DICTIONARY_COLUMNS.name),
         HarnessTool(propose, PROPOSE.name),
         HarnessTool(prior_art, CHECK_PRIOR_ART.name),
         HarnessTool(select, SELECT_SET),

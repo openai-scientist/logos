@@ -57,6 +57,13 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="Code counts the cards by topic and finds the gaps. It can be run again.",
         risk="A map built on few or weak cards can show a gap that is only a gap in your search.",
     ),
+    "hypothesis.dictionary_columns": Checkpoint(
+        decides="List the columns of the data dictionary.",
+        why="The names, types, time axes and roles of the columns guide which exposures, outcomes "
+        "and covariates a hypothesis names.",
+        if_approved="The list is read from the data dictionary. Nothing is changed.",
+        risk="None beyond the cost of reading; no data row is shown.",
+    ),
     "hypothesis.propose": Checkpoint(
         decides="Propose a hypothesis on one cell of the evidence map.",
         why="A hypothesis is a claim that your data can test. It must rest on the cards.",

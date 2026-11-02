@@ -56,6 +56,7 @@ from logos_hypothesis.handoff import (
 )
 from logos_hypothesis.hypotheses import (
     CHECK_PRIOR_ART,
+    DICTIONARY_COLUMNS,
     PROPOSE,
     SELECT_SET,
     check_hypotheses,
@@ -80,6 +81,9 @@ protocol, search, screening, evidence cards, appraisal, evidence map, hypotheses
 
 Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
 "snapshot" (its dictionary lists the columns) with read_object before you write the protocol.
+When a dataset is given, call dictionary_columns first: it lists every column of the dictionary
+(name, type, time axis, role) in one answer, without paging. Do not page through the snapshot
+to count the columns.
 
 - Protocol: write it, then lock it. Each of the four PECO elements (population, exposure,
   comparator, outcome) needs a phrase; an empty or blank one is refused. Search and screening
@@ -120,12 +124,14 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
   - has a falsification with a text and a zone of two values (an open end is null) and a unit;
   - with a dataset, lists exposure and outcome columns of the dictionary, and its cell is
     testable with the dataset;
-  - with a dataset, accounts for every other dictionary column exactly once: a covariate, or
-    in covariates_set_aside with a reason (instrument, mediator, collider, after_outcome,
-    no_cause, same_as_included, identifier). Adjust for each cause of the exposure, the outcome
-    or both that is measured before the outcome; leave out a known instrument; a column measured
-    after the outcome is never a covariate. Code refuses the proposal and names the columns
-    still missing.
+  - with a dataset, names covariates that are columns of the dictionary; code refuses a column
+    the dictionary places after the outcome.
+  Choose covariates by this principle: a covariate is a measured cause of the exposure, of the
+  outcome or of both, measured before the exposure. It is not a variable the exposure could
+  cause (a mediator or a descendant of the exposure), and not a known instrument (a cause of
+  the exposure that reaches the outcome only through it). It is not every column: list the few
+  columns you can argue for from the cards, and do not account for the rest. Code does not test
+  this principle; it is your guidance.
   Code sets the id, the claim key, the contribution type and the prior effect range. Run
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.
@@ -135,7 +141,11 @@ Read the objects "question" (topic, domains, constraints) and, when a dataset is
   are fewer. The researcher may be asked to approve it.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
-say so with cannot_repair. Finish when the item you were given is met."""
+say so with cannot_repair. Finish when the item you were given is met.
+
+The task for "hypotheses" asks you to write proposals: call propose_hypothesis. A red
+search_log or a failed source does not stop you. A failed source is a recorded gap of the
+review, and you work from the records you have."""
 
 
 def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
@@ -202,6 +212,7 @@ ACTIONS = {
         BUILD_MAP,
         PROPOSE,
         CHECK_PRIOR_ART,
+        DICTIONARY_COLUMNS,
     )
 }
 

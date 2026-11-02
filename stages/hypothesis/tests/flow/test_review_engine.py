@@ -147,17 +147,6 @@ PROTOCOL = {
 VARIABLES = {"exposure": ["RemoteWork"], "covariates": ["WorkExp"]}
 
 
-def set_aside(outcome_column: str) -> list[dict[str, str]]:
-    """Every dictionary column that is not the exposure, the outcome or the covariate."""
-    named = {"RemoteWork", "WorkExp", outcome_column}
-    dictionary = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))["dictionary"]
-    return [
-        {"column": row["column"], "reason": "no_cause"}
-        for row in dictionary
-        if row["column"] not in named
-    ]
-
-
 def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) -> dict[str, Any]:
     cards = [card_id(t) for t in title_ids]
     return {
@@ -167,7 +156,6 @@ def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) 
         "outcome": outcome,
         "card_ids": cards,
         "variables": {**VARIABLES, "outcome": [column]},
-        "covariates_set_aside": set_aside(column),
         "draft_estimand": {
             "population": "employed professional developers",
             "exposure_contrast": "remote versus on site",

@@ -6,6 +6,7 @@ import pytest
 from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import (
     DatasetSnapshot,
+    HypothesisEntry,
     HypothesisSet,
     LiteratureBase,
     content_hash,
@@ -167,15 +168,6 @@ def args(**over: Any) -> ProposeArgs:
         "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
     }
     merged = {**base, **over}
-    if "covariates_set_aside" not in merged:
-        named = {
-            c for key in ("exposure", "outcome", "covariates") for c in merged["variables"][key]
-        }
-        merged["covariates_set_aside"] = [
-            {"column": row["column"], "reason": "no_cause"}
-            for row in SNAPSHOT["dictionary"]
-            if row["column"] not in named
-        ]
     return ProposeArgs.model_validate(merged)
 
 
@@ -364,7 +356,6 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert first.variables == ["RemoteWork", "JobSat", "Age"]
     assert first.exposure == ["RemoteWork"] and first.outcome == ["JobSat"]
     assert first.covariates == ["Age"] and first.prediction == "> 0"
-    assert first.covariates_set_aside == [{"column": "Pay", "reason": "no_cause"}]
     assert first.constructs == ["work setting"] and first.falsification == "a difference below zero"
     assert (
         first.contribution_type.value == "conflict_resolution"
@@ -384,15 +375,11 @@ def test_no_set_is_built_without_a_valid_selection(ids):
     assert build_hypothesis_set(ws) is None
 
 
-def test_an_entry_with_nothing_set_aside_serializes_without_the_field():
+def test_an_entry_of_the_set_has_no_accounting_of_the_other_columns():
     ws = selected(with_hypotheses(workspace()), ["H1", "H2"], "H1")
-    ws.put(
-        "hypotheses",
-        [{**h, "covariates_set_aside": []} for h in ws.get("hypotheses")],
-        Actor.code,
-    )
     result = build_hypothesis_set(ws)
     assert result is not None
     assert all(
         "covariates_set_aside" not in e for e in result.model_dump(mode="json")["hypotheses"]
     )
+    assert "covariates_set_aside" not in HypothesisEntry.model_fields
