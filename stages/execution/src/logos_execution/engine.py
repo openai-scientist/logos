@@ -26,7 +26,7 @@ from importlib import metadata
 from logos_engine import EngineSpec
 from logos_engine.harness import HarnessSpec, no_fix, to_engine_spec
 
-from logos_execution import handoff, names
+from logos_execution import handoff, judging, names
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
@@ -118,6 +118,7 @@ def build_spec() -> EngineSpec:
         version=_version(),
         contract=CONTRACT,
         prelude=PRELUDE,
+        recover=judging.finish_derivation,
         tools=engineer_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,

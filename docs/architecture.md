@@ -558,6 +558,9 @@ unseal for an unknown lock (`LOCK_UNKNOWN`), with a main program missing (`ENTRI
 not later than the last confirmatory post (`UNSEAL_TOO_EARLY`), and closes the envelope
 (`ENVELOPE_CLOSED`). A released result whose hash is not its receipt's is not used. Code then
 judges, runs the external validation and reruns every program to compare hashes (the replicator).
+A tool call that a stop cut is never run again, so the work step calls `judging.finish_derivation`
+at every start: once the results are released, it runs the steps of that derivation whose object is
+still missing. It posts nothing to the Platform.
 `rerun_program` computes again a program whose computation failed before the unseal; a posted
 result is final, and a program that fails again is posted without an estimate, so its hypothesis
 takes its `not_computed` row and the other hypotheses can still be opened. A plan whose main

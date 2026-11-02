@@ -53,6 +53,7 @@ from logos_execution.workspace import (
     mapping,
     plan_of,
     put,
+    sealed,
     snapshot_of,
     validation_frame,
 )
@@ -349,9 +350,24 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
 
 
 def derive(ctx: RunContext, ws: Workspace) -> None:
-    """Everything that follows from the released results, in order."""
-    validate_externally(ctx, ws)
-    judge_results(ws, exposure_contrasts(ctx, ws))
+    """Everything that follows from the released results, in order. A step whose last object is
+    saved is not run again, so a run that a stop cut in the middle finishes only what is missing.
+    Nothing here posts to the Platform."""
+    if ws.get("replication") is None:
+        validate_externally(ctx, ws)
+    if ws.get("evalues") is None:  # the last object ``judge_results`` saves
+        judge_results(ws, exposure_contrasts(ctx, ws))
     label_not_fresh(ctx, ws)
-    rerun(ctx, ws)
+    if ws.get("replicator") is None:
+        rerun(ctx, ws)
     screen_exposures(ctx, ws)
+
+
+def finish_derivation(ctx: RunContext, ws: Workspace) -> None:
+    """On every start of the work step: finish the derivation that a stop cut after the Platform
+    released the results. ``request_unseal`` runs it, and a tool call that a stop cut is never run
+    again, so without this the replicator, and any judging after the cut, would stay undone. Does
+    nothing while the results are sealed or when the derivation is complete."""
+    if sealed(ws) or ws.get("results") is None:
+        return
+    derive(ctx, ws)

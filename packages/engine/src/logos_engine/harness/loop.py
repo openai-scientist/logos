@@ -351,6 +351,8 @@ async def work(
                 await asyncio.to_thread(prelude, ctx, ws)
             state.prelude_done = True
             journal.save()
+        if spec.recover is not None:
+            await asyncio.to_thread(spec.recover, ctx, ws)
         status = refresh(ctx, spec, ws, dict(state.status))
         if state.allowance is None:
             state.allowance = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
