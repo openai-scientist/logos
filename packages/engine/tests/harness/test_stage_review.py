@@ -38,7 +38,9 @@ def _seen_notes(log: list[str], changes: bool = True):
     return fix
 
 
-def _spec(log: list[str], *, changes: bool = True, drafting: bool = True):
+def _spec(
+    log: list[str], *, changes: bool = True, drafting: bool = True, stage_review: bool = True
+):
     """A toy whose greeting tool is a drafting action: at ``milestones`` it runs and becomes a
     review item. Its fix writes the researcher's note as the greeting."""
     tools = [HarnessTool(set_greeting_tool, DRAFT.name)] if drafting else TOY.tools
@@ -48,6 +50,7 @@ def _spec(log: list[str], *, changes: bool = True, drafting: bool = True):
             tools=tools,
             actions={**TOY.actions, DRAFT.name: DRAFT},
             reviewers=[],
+            stage_review=stage_review,
             review_object="greeting",
             fix=_seen_notes(log, changes),
             checkpoints={DRAFT.name: Checkpoint(f"{WORDS}.", "w", "a", "r")},
@@ -160,6 +163,16 @@ async def test_co_work_asks_per_action_and_no_stage_question(tmp_path):
         await _finish(h, run_id)
         asked = h.platform.of_type("toy.ask_user")
     assert len(asked) == 1 and not list(tmp_path.rglob("stage_review.json"))
+
+
+async def test_a_stage_that_does_not_opt_in_asks_nothing(tmp_path):
+    async with EngineHarness(
+        _spec([], stage_review=False), tmp_path, client_factory=_factory()
+    ) as h:
+        run_id = await h.create(mode="light", permission_policy=MILESTONES)
+        await _finish(h, run_id)
+        assert h.platform.of_type("toy.ask_user") == []
+    assert not list(tmp_path.rglob("stage_review.json"))
 
 
 async def test_a_stage_with_nothing_to_review_asks_nothing(tmp_path):

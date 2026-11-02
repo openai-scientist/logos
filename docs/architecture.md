@@ -109,7 +109,10 @@ Share code only when two live copies exist: align their behaviour first, then mo
    `default`: `hypothesis` → `experiment_design`. Pipelines are routing, not different inputs;
    they are the `PIPELINES` setting (`management.core.config`). In `dataset_first`,
    `experiment_design` may loop back to `hypothesis`, and `execution` to `hypothesis` or
-   `experiment_design`.
+   `experiment_design`. A run may also name a second dataset version of the project
+   (`validation_dataset_version_id`, with a dataset version): the dataset stage gets it as a
+   validation source (`ExtraSource`, role `validation`), and the run's engines may download that
+   file, so a candidate can be replicated on it.
 3. **A stage run.** The Platform starts the engine with the case, the input artifacts of the
    earlier stages (the schemas in the engine's `input_schemas`), the project views when other runs
    of the project left records, the models (`stage` and `review`, with keys), integration keys,
@@ -130,13 +133,15 @@ decides. These are the only two modes. Without a `permission_policy` in the requ
 the `milestones` preset with the researcher present: content and drafting actions run and join a
 review item (`<engine_key>.inbox_item` event and `inbox.json`), while pinned actions, spending and
 every action that records a statement as the researcher's own (a floor of `must_ask`) ask first.
-Near the end of the stage (in the review step, after the independent review) a present researcher
+In a stage that sets `stage_review` (dataset and hypothesis, where a note can revise the output),
+near its end (in the review step, after the independent review) a present researcher
 at `milestones` gets one question that lists, in plain words, what the agent did for them and the
 review findings still open. They accept, or send the stage back with a note: the note reaches the
 stage's revise step as the researcher's instruction, is kept as the researcher's own put
 (`researcher_notes`) and is asked again, at most `stage_review_max_rounds` times. A note past the
 limit, or one that changes nothing, stays a gap. A stage with no review item, an away researcher,
-`co_work` and `autopilot` get no such question, and nothing is then recorded as accepted by them.
+`co_work`, `autopilot`, and the stages that do not opt in (experiment design and execution, whose
+pinned lock and unseal questions are the review, and paper) get no such question, and nothing is then recorded as accepted by them.
 A request that carries a policy keeps it, so a student can choose `co_work` and be asked before
 every content action. `auto` runs `autopilot` with the researcher away.
 
@@ -382,8 +387,12 @@ every knob with its default. The tables below give the shape; the code gives the
 **Harness settings.** Every stage is a harness engine and merges `HarnessSettings`
 (`logos_engine.harness.spec`) into its settings. `item_budget_share` and `item_max_attempts` bound
 the repair of one contract item before it goes to the researcher; `review_max_rounds` bounds the
-independent review; `stage_review_max_rounds` bounds the times a researcher may send a stage back
-at its end. With `review_enabled` off, the review does not run and the run records that
+independent review. A reviewer of the hypothesis, dataset or experiment design stage may read
+stored records (cards and abstracts, the data profile, the dictionary, the decision rules) with
+the one read-only tool `read_record`; `review_read_turns` and `review_read_tokens` bound those
+reads, and 0 turns makes the review one call. `stage_review_max_rounds` bounds the times a
+researcher may send a stage back at its end. With `review_enabled` off, the review does not run
+and the run records that
 nothing was reviewed. With `repair_enabled` off, a red item or a blocking finding gets no repair
 task: it stays as the tools left it and the hand-off names the gap. Every agent task also gets the
 read-only tools `project_brief` and `project_records` (see
@@ -482,7 +491,7 @@ at a time; each item is a check on the workspace (`items.py`):
 | `adjustment` | every causal claim has a diagram; the adjustment set is measured and blocks every backdoor path (d-separation) |
 | `programs` | every hypothesis has a registry family that fits its outcome, with its fallbacks and plan filters |
 | `decision_rules` | SESOI with source, direction, and a label that agrees with the diagnosed power (see the margin order below) |
-| `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note |
+| `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict |
 | `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
 | `external_validation` | each hypothesis maps its variables to the validation columns |
 | `lock` | the researcher locked the plan (pinned `lock_plan`) after the renders and the paper rehearsal passed |
@@ -568,7 +577,9 @@ not later than the last confirmatory post (`UNSEAL_TOO_EARLY`), and closes the e
 judges, runs the external validation and reruns every program to compare hashes (the replicator).
 A tool call that a stop cut is never run again, so the work step calls `judging.finish_derivation`
 at every start: once the results are released, it runs the steps of that derivation whose object is
-still missing. It posts nothing to the Platform.
+still missing. It posts nothing to the Platform. The harness gives this hook to any stage as
+`HarnessSpec.recover`: it runs at the start of every work step, after the prelude and before the
+contract is checked, and changes nothing when nothing is left to finish.
 `rerun_program` computes again a program whose computation failed before the unseal; a posted
 result is final, and a program that fails again is posted without an estimate, so its hypothesis
 takes its `not_computed` row and the other hypotheses can still be opened. A plan whose main
@@ -597,6 +608,19 @@ the tier is `unsealed_untouched` or `unsealed_touched` by whether a release of t
 related the modifier to the exposure or the outcome. `post_hoc` computes a labelled variant of a
 main program that is never judged; `deviate` (pinned) records a deviation.
 
+**Exposure screen (code, `screening.py`, `data/screen.py`).** Right after the unseal, with no
+choice of the agent, code fits every plan outcome on every other measured column of the
+exploration rows (the confirmation rows when the split has none) that is a number or has two
+values, but not an identifier, an outcome, a near copy of one or a column the dictionary places
+after the outcome. The adjustment is fixed: the covariates of that outcome in the plan, without
+those of the comparison forks. The screen holds the false discovery rate at `scan_fdr` over all
+its tests (Benjamini-Hochberg), shared with the scans and screens that earlier runs made on the
+same rows (`prior_tests`). A pair the plan already tests is listed and never a candidate; every
+other pair under the level whose effect is above `scan_margin` standard deviations of the outcome
+becomes a candidate card while the settings leave room, and the agent cannot drop one. Reserve
+rows and the validation source decide the tier as for other candidates; a candidate is post hoc
+and never a verdict. The record is the object `screen`.
+
 **Judging (code, `report/`).** Holm adjusts the p values of every hypothesis of the
 family, the primary included, so no verdict depends on the order of the family and no hypothesis
 waits for another. There is no gate: the primary is only the one reported first (label `primary`,
@@ -608,7 +632,10 @@ all hold (`p_below_adjusted_alpha`, `sign`, `interval_within_sesoi`,
 program with no estimate takes its `not_computed` row. Flags (`not_robust`, `bad_diagnostic`,
 `negative_control_associated`, `permutation_disagrees`, `fallback_used`) never change a verdict;
 a fork is judged at the same Holm factor as its main program, so
-`not_robust` sees only the analysis choice the fork varies; `permutation_disagrees` is not raised
+`not_robust` sees only the analysis choice the fork varies. A comparison fork (the key
+`comparison`, from experiment design) is a comparison, not a robustness check: its flag says that
+the result moves under another adjustment set, loses no point of the grade, and never changes the
+verdict; `permutation_disagrees` is not raised
 when `1 / (permutation_k + 1)` is not below alpha. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
 the estimate already allows for (unequal variance under HC3 standard errors) is reported and costs
 nothing (`grade/2`: four points, minus one for

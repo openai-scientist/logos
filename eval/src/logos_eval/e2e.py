@@ -39,6 +39,8 @@ DEFAULT_PROBLEM = (
 )
 INTENT = {"kind": "explain", "text": "Understand what relates to the outcome in this table"}
 LAST_STAGE = checks.STAGES[-1]
+#: A PI consultation that waits for the researcher to take its advice.
+AWAITING_RESEARCHER = "awaiting_researcher"
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
 PRIOR_KNOWLEDGE = "what have you already seen of this data"
@@ -170,6 +172,13 @@ class Platform:
     ) -> None:
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/gates/{gate_id}"
         self.call("POST", path, json=body)
+
+    def open_consultations(self, project_id: str, run_id: str) -> list[dict[str, Any]]:
+        return self.data("GET", f"/projects/{project_id}/runs/{run_id}/pi")["open_consultations"]
+
+    def endorse(self, project_id: str, run_id: str, consultation_id: str) -> None:
+        path = f"/projects/{project_id}/runs/{run_id}/pi/consultations/{consultation_id}/endorse"
+        self.call("POST", path, json={"reason": "the scripted researcher takes the PI's advice"})
 
     def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/rerun"
@@ -306,6 +315,7 @@ def drive(
     assert record.project_id and record.run_id
     project_id, run_id = record.project_id, record.run_id
     deadline = clock() + config.limit_seconds
+    endorsed: set[str] = set()
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
     accepted: set[str] = set()
     selections: dict[str, dict[str, Any]] = {}
@@ -332,6 +342,14 @@ def drive(
                 "selection"
             ):
                 selections[event.get("stage_run_id") or ""] = payload["selection"]
+        for row in platform.open_consultations(project_id, run_id):
+            if row["status"] == AWAITING_RESEARCHER and row["id"] not in endorsed:
+                platform.endorse(project_id, run_id, row["id"])
+                endorsed.add(row["id"])
+                record.answers.append(
+                    {"stage": row.get("stage_key"), "kind": row["kind"], "rule": "endorse PI"}
+                )
+                print(f"endorsed the PI's {row['kind']}")
         healing = (run.get("recovery") or {}).get("state") == "healing"
         for key, stage in _latest(record.stages).items():
             if stage["status"] == "FAILED" and not healing:

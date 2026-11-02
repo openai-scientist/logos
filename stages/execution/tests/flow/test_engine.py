@@ -314,7 +314,7 @@ MILESTONES = {"presets": {"execution": "milestones"}, "presence": "present"}
 STAGE_QUESTION = "The agent did this for you without asking first:"
 
 
-async def test_the_stage_question_comes_after_the_unseal_and_shows_no_estimate(tmp_path):
+async def test_execution_asks_no_stage_question_and_the_unseal_is_the_review(tmp_path):
     asked: list[str] = []
     h, _, made = await start(tmp_path)
     async with h:
@@ -322,25 +322,11 @@ async def test_the_stage_question_comes_after_the_unseal_and_shows_no_estimate(t
         assert state["phase"] == "published", state
         numbers = _estimate_texts(h.platform.envelope)
         bundle = uploaded(h)["evidence_bundle.json"][1].decode()
-    [position] = [i for i, a in enumerate(asked) if a.startswith(STAGE_QUESTION)]
-    assert any("Open the results" in a for a in asked[:position])
-    question = asked[position]
-    assert "Decide what to do with a surprising subgroup finding" in question
-    assert "execution." not in question and '"' not in question
-    assert numbers
-    # positive control: the matcher finds the estimates where they are written
-    assert [n for n in numbers if n in bundle]
-    assert not [n for n in numbers if n in question]
-    assert not [n for n in numbers if any(n in a for a in asked)]
-
-
-async def test_a_run_that_ends_before_the_unseal_asks_no_stage_question(tmp_path):
-    asked: list[str] = []
-    h, _, made = await start(tmp_path, ScriptedModel({"lock": GIVE_UP}), tampered=True)
-    async with h:
-        state = await drive(h, made, MILESTONES, asked=asked)
-        assert state["phase"] == "published", state
+    assert any("Open the results" in a for a in asked)
     assert not [a for a in asked if a.startswith(STAGE_QUESTION)]
+    # no question shows an estimate; the matcher finds the numbers where they are written
+    assert [n for n in numbers if n in bundle]
+    assert not [n for n in numbers if any(n in a for a in asked)]
 
 
 async def test_a_refused_unseal_opens_nothing_and_the_run_ends_with_the_gap(tmp_path):

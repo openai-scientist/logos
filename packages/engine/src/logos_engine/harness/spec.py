@@ -49,6 +49,11 @@ class HarnessSettings(BaseModel):
     #: The most times the researcher may send a stage back with a note at its end. After that a
     #: note stays an open gap and the run goes on. Zero keeps every note as a gap.
     stage_review_max_rounds: int = Field(2, ge=0)
+    #: The most turns a reviewer may spend reading stored records before it answers; 0 turns off
+    #: reading, so a review is one call.
+    review_read_turns: int = Field(5, ge=0)
+    #: The most tokens one review that reads may spend.
+    review_read_tokens: int = Field(150_000, ge=10_000)
     #: Whether the independent review runs. Off, the run records that it was not reviewed.
     review_enabled: bool = True
     #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
@@ -97,6 +102,10 @@ class HarnessSpec:
     #: resume, after the prelude and before the contract is checked. It must change nothing when
     #: nothing is left to finish.
     recover: Callable[[RunContext, Workspace], None] | None = None
+    #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
+    #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
+    #: on a note; a note that can only become a gap is a question that changes nothing.
+    stage_review: bool = False
 
 
 def _check(h: HarnessSpec) -> None:
@@ -308,7 +317,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 **({"stopped": outcome.stopped} if outcome.stopped else {}),
             }
             journal.save()
-        if asks_at_the_end(policy, h.engine_key):
+        if h.stage_review and asks_at_the_end(policy, h.engine_key):
             with bound_workspace(ws), bound_tools(h, pipeline):
                 await ask_stage_review(
                     ctx,

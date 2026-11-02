@@ -2,10 +2,12 @@
 
 The object is flattened to ``[path] value`` lines. The model quotes the text it judges and names
 its path; code confirms the finding when that path exists and the quote is in the text there. A
-stage supplies the reviewer's name, taxonomy and duty, and a function that renders the object."""
+stage supplies the reviewer's name, taxonomy and duty, a function that renders the object, and
+optionally the stored records the reviewer may read to check a claim of the object."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Literal
@@ -13,7 +15,7 @@ from typing import Any, Literal
 from logos_contract.base import Severity
 from pydantic import BaseModel, Field
 
-from ..agent import AgentLimits, Finish, json_object, run_agent, run_call
+from ..agent import AgentLimits, Finish, Tool, json_object, run_agent, run_call
 from ..context import RunContext
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace
@@ -27,7 +29,16 @@ MIN_QUOTE_WORDS = 3
 _REVIEW_TOKENS = 60_000
 _SEVERITIES = "blocking (the output would mislead a later stage or a reader), major, minor"
 
+#: The characters of a stored record one read returns; a longer record comes in parts.
+READ_CHARS = 6_000
+#: The most keys one read lists for a record that is a mapping.
+_KEYS_LISTED = 60
+
 Render = Callable[[Workspace], Any]
+#: The stored records a reviewer may read to check a claim of the object: name to value. A value
+#: that is a mapping can be read by key. A stage lists only what the reviewer may see; a name that
+#: is not listed does not exist for it.
+Records = Callable[[Workspace], Mapping[str, Any]]
 
 
 def _leaf(value: Any) -> str:
@@ -130,6 +141,81 @@ def verify_in(lines: dict[str, str], path: str, evidence: str) -> Verification:
     return Verification.confirmed if found == 1 else Verification.plausible
 
 
+class _ReadArgs(BaseModel):
+    name: str = Field(description="A record name from the list in the task.")
+    key: str | None = Field(
+        default=None, description="For a record that is a mapping: the one entry to read."
+    )
+    offset: int = Field(default=0, ge=0, description="Where to start, for a long record.")
+
+
+def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
+    """The only tool a reviewer has: it reads one of ``records`` and changes nothing. A record is
+    JSON text, ``READ_CHARS`` characters per read."""
+
+    def read_record(ctx: Any, args: _ReadArgs) -> dict[str, Any]:
+        if args.name not in records:
+            return {"error": f"no record named {args.name!r}", "records": sorted(records)}
+        value = records[args.name]
+        if args.key is not None:
+            if not isinstance(value, Mapping) or args.key not in value:
+                keys = list(value)[:_KEYS_LISTED] if isinstance(value, Mapping) else []
+                return {"error": f"record {args.name!r} has no entry {args.key!r}", "keys": keys}
+            value = value[args.key]
+        text = json.dumps(value, ensure_ascii=False, default=str)
+        end = args.offset + READ_CHARS
+        answer: dict[str, Any] = {"name": args.name, "value": text[args.offset : end]}
+        if args.key is None and isinstance(value, Mapping):
+            answer["keys"] = list(value)[:_KEYS_LISTED]
+        if end < len(text):
+            answer |= {"truncated": True, "next_offset": end, "total": len(text)}
+        return answer
+
+    return Tool(
+        "read_record",
+        "Read a stored record the output was built from, to check a claim of the output against "
+        "it. A long record comes in parts: when the answer says truncated, read again with "
+        "next_offset as the offset.",
+        _ReadArgs,
+        read_record,
+        memo=False,
+    )
+
+
+def _read_limits(ctx: RunContext) -> tuple[int, int]:
+    """The turns of reading and the tokens of a review that reads, from the stage's settings."""
+    from .spec import HarnessSettings  # spec imports this module
+
+    settings = getattr(ctx, "settings", None)
+    turns = getattr(settings, "review_read_turns", None)
+    tokens = getattr(settings, "review_read_tokens", None)
+    defaults = HarnessSettings()
+    return (
+        defaults.review_read_turns if turns is None else turns,
+        defaults.review_read_tokens if tokens is None else tokens,
+    )
+
+
+def _records_note(records: Mapping[str, Any]) -> str:
+    return "\n".join(
+        f"- {name}"
+        + (
+            f" (a mapping of {len(value)} entries, read by key)"
+            if isinstance(value, Mapping)
+            else ""
+        )
+        for name, value in records.items()
+    )
+
+
+_READ_RULE = (
+    "You may read the stored records listed after the output with read_record before you answer. "
+    "Read only to check a claim of the output (a source that does not say what the output says, "
+    "a number or a choice that the record contradicts); never read to look for style. Answer "
+    "by calling finish with the findings. A finding still quotes the output, never a record."
+)
+
+
 def object_guard(
     name: str,
     taxonomy: set[str],
@@ -138,9 +224,13 @@ def object_guard(
     *,
     object_name: str,
     max_chars: int,
+    records: Records | None = None,
 ) -> Reviewer:
     """A reviewer of the object ``render(ws)`` returns (``None``: nothing to review). Findings are
-    anchored at ``<object_name>.<path>``."""
+    anchored at ``<object_name>.<path>``. With ``records``, one review is one agent run that may
+    read those records with ``read_record`` (read-only, bounded by the settings
+    ``review_read_turns`` and ``review_read_tokens``); with none, or when ``records`` returns
+    nothing, it is one call as before."""
     system = (
         f"You are {name}, an independent reviewer of one output of an automated research "
         "platform. Code computed every number, count, verdict and flag in it; you judge its "
@@ -166,15 +256,32 @@ def object_guard(
         if obj is None:
             _record_failure(ws, name, "nothing to review")
             return []
-        result = await run_call(
-            ctx,
-            f"review-{name.lower().replace(' ', '-')}",
-            role="review",
-            system=system,
-            task=f"OBJECT {object_name}\n" + _shown(flatten(obj), max_chars),
-            finish=Finish(Findings, lambda *_: [], from_text=json_object),
-            max_tokens=_REVIEW_TOKENS,
-        )
+        step = f"review-{name.lower().replace(' ', '-')}"
+        task = f"OBJECT {object_name}\n" + _shown(flatten(obj), max_chars)
+        readable = dict(records(ws)) if records is not None else {}
+        turns, tokens = _read_limits(ctx)
+        if readable and turns > 0:
+            result = await run_agent(
+                ctx,
+                step,
+                role="review",
+                system=f"{system}\n{_READ_RULE}",
+                task=f"{task}\n\nRECORDS you may read\n{_records_note(readable)}",
+                tools=[read_tool(readable)],
+                finish=Finish(Findings, lambda *_: []),
+                # one more turn than the reads, so the answer always has a turn
+                limits=AgentLimits(max_turns=turns + 1, max_tokens=tokens),
+            )
+        else:
+            result = await run_call(
+                ctx,
+                step,
+                role="review",
+                system=system,
+                task=task,
+                finish=Finish(Findings, lambda *_: [], from_text=json_object),
+                max_tokens=_REVIEW_TOKENS,
+            )
         if result.output is None:
             # a reviewer that gave no answer did not review: recorded, never a clean review
             _record_failure(ws, name, _why(result))
