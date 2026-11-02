@@ -174,7 +174,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   fork is compiled on the main program's population (the twin holds only those rows), so a fork
   cannot widen the population: its filter on the exposure keeps no level the main program drops.
 - Design diagnosis: run_diagnosis builds a twin from aggregates the data host releases, then
-  measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias,
+  measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias
+  (which counts against the plan only past its tolerance by more than power_mcse_factor Monte Carlo
+  errors),
   coverage and the golden output. The primary hypothesis is diagnosed at alpha, each secondary at
   alpha divided by the number of secondary hypotheses (the Bonferroni bound of the Holm level). For
   "≈ 0" the power is the share of null twins whose 95 % interval lies inside minus to plus the

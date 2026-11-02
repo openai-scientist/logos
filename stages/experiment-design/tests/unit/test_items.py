@@ -483,3 +483,24 @@ def test_a_log_transform_of_a_heavy_tailed_variable_is_a_recorded_choice(fresh):
     bare = current.model_copy(update={"transforms": []})
     (problem,) = items.tail_problems(ws, "H2", entry, bare)
     assert "ConvertedCompYearly has heavy tails" in problem and "log transform" in problem
+
+
+def test_a_bias_counts_against_the_plan_only_beyond_its_monte_carlo_error(planned):
+    _, ws = planned
+    from logos_experiment_design.workspace import put
+
+    saved_diagnosis, saved_limits = ws.get("diagnosis"), ws.get("limits")
+    diagnosis = copy.deepcopy(saved_diagnosis)
+    planted = diagnosis["H3"]["planted"]
+    planted.update(theta=0.2, bias=-0.0227, mcse_bias=0.0107, interval=True, coverage=0.95)
+    try:
+        put(ws, "limits", {**saved_limits, "bias_tolerance": 0.1, "power_mcse_factor": 1.0})
+        put(ws, "diagnosis", diagnosis)
+        assert "the bias" not in items.check_design_diagnosis(ws).reason
+        planted["bias"] = -0.05
+        put(ws, "diagnosis", copy.deepcopy(diagnosis))
+        reason = items.check_design_diagnosis(ws).reason
+        assert "H3: the bias -0.05 exceeds 0.1" in reason and "Monte Carlo errors" in reason
+    finally:
+        put(ws, "diagnosis", saved_diagnosis)
+        put(ws, "limits", saved_limits)

@@ -305,10 +305,14 @@ def _diagnosis_problems(ws: Workspace, hid: str) -> list[str]:
             found.append(
                 f"{hid}: interval coverage {planted['coverage']:.3f} is below {limits.coverage_min}"
             )
-        if abs(planted["bias"]) > limits.bias_tolerance * abs(planted["theta"]):
+        # the bias is an estimate from the repetitions, so its own Monte Carlo error is read with
+        # it: noise of the simulation alone does not decide whether a plan can lock
+        margin = limits.power_mcse_factor * planted.get("mcse_bias", 0.0)
+        if abs(planted["bias"]) - margin > limits.bias_tolerance * abs(planted["theta"]):
             found.append(
                 f"{hid}: the bias {planted['bias']:.4g} exceeds {limits.bias_tolerance} of the "
-                "planted effect"
+                f"planted effect by more than {limits.power_mcse_factor} Monte Carlo errors "
+                f"(each {planted.get('mcse_bias', 0.0):.4g})"
             )
     if entry["power"].get("value") is None:
         found.append(f"{hid}: power was not computed")

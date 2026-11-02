@@ -45,6 +45,7 @@ LIMIT_FIELDS = (
     "fpr_high",
     "coverage_min",
     "bias_tolerance",
+    "power_mcse_factor",
     "twin_tv_max",
     "twin_corr_max",
     "tail_ratio_limit",
