@@ -453,8 +453,9 @@ def main_adjustment(verdict: Mapping[str, Any]) -> float:
     return max(1.0, adjusted / p)
 
 
-#: Diagnostics the estimate already allows for: the linear families use HC3 standard errors, so
-#: unequal variance does not bias the interval. They are reported and cost no grade point.
+#: Diagnostics the estimate already allows for: the linear families use robust (HC3 or clustered)
+#: standard errors, so unequal variance does not bias the interval. They are reported and cost no
+#: grade point.
 REPORTED_ONLY = frozenset({"heteroscedasticity"})
 
 

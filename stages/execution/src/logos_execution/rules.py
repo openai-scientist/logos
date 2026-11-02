@@ -157,8 +157,9 @@ CONTROLS = ("derive", "bound", "check", "judge")
 # us, as the vignette gives no shall, must or should.
 #
 # Present state. When a table repeats a unit, the split keeps each unit in one part, the scan
-# clusters its standard errors by unit and it permutes whole units of the same size. A snapshot
-# written before the split by unit records as a gap how many units cross the parts.
+# clusters its standard errors by unit and it permutes whole units of the same size; the linear and
+# logistic regression families of every program cluster theirs too (Cameron and Miller 2015). A
+# snapshot written before the split by unit records as a gap how many units cross the parts.
 
 _BLIND = "Blind analysis (Klein and Roodman 2005; Roodman 2003), adapted from particle physics"
 _BLIND_SOURCE = "doi:10.1146/annurev.nucl.55.090704.151521; arXiv:physics/0312102"

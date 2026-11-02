@@ -199,8 +199,8 @@ def _hypothesis_lines(
     ]
     if allowed:
         lines.append(
-            f"- reported, no point lost: {fmt(allowed)} (the interval uses HC3 standard errors, "
-            "which allow for unequal variance)"
+            f"- reported, no point lost: {fmt(allowed)} (the interval uses robust standard "
+            "errors, which allow for unequal variance)"
         )
     lines += ["", "Points lost:"]
     lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]
@@ -726,6 +726,30 @@ def _short(digest: str | None) -> str | None:
     return None if digest is None else digest[:_HASH_DIGITS]
 
 
+def _method_words(result: dict[str, Any]) -> str | None:
+    """How the standard errors of a main result were computed, in plain words; None for a saved
+    result that does not state it."""
+    units = result.get("permutation_units") or {}
+    return {
+        "cluster_cr1": (
+            f"clustered by {units.get('column')} ({units.get('n_units')} units), because the "
+            "table repeats that unit; a linear model reads a t reference on the units less one"
+        ),
+        "hc3": "robust to unequal variance (HC3)",
+        "model": "the standard error or test of the family itself",
+        "design": "linearised under the survey design of the card",
+    }.get(result.get("se_method"))
+
+
+def _method_lines(bundle: EvidenceBundle) -> list[str]:
+    lines = []
+    for result in bundle.confirmatory_results:
+        words = _method_words(result)
+        if words is not None:
+            lines.append(f"- {result['hypothesis_id']}: {words}")
+    return ["## Standard errors", "", *lines, ""] if lines else []
+
+
 def results_md(bundle: EvidenceBundle, plan: AnalysisPlan) -> str:
     """The report: one section per hypothesis, then robustness, deviations, the tried ledger and
     candidates, the replicator report and the next step."""
@@ -735,6 +759,7 @@ def results_md(bundle: EvidenceBundle, plan: AnalysisPlan) -> str:
     out = ["# Results", "", f"Evidence bundle {bundle.id}, version {bundle.version}.", ""]
     out += _found_lines(bundle, plan)
     out += _summary_lines(bundle, plan)
+    out += _method_lines(bundle)
     for verdict in bundle.verdicts:
         if verdict["experiment_id"] not in main_ids:
             continue

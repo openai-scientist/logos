@@ -453,3 +453,15 @@ def test_a_claim_key_reads_as_words():
     assert _plain_claim("sleep|wellbeing|<0") == "sleep with wellbeing (negative)"
     assert _plain_claim("remote*country|jobsat") == "remote*country with jobsat"
     assert _plain_claim("alone") == "alone"
+
+
+def test_the_report_states_once_how_the_standard_errors_were_computed():
+    bundle, _ = scenario.bundle()
+    assert "## Standard errors" not in results_md(bundle, s.plan())
+    clustered = [
+        {**r, "se_method": "cluster_cr1", "permutation_units": {"column": "pupil", "n_units": 41}}
+        for r in bundle.confirmatory_results
+    ]
+    text = results_md(bundle.model_copy(update={"confirmatory_results": clustered}), s.plan())
+    assert text.count("## Standard errors") == 1
+    assert "clustered by pupil (41 units)" in text

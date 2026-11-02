@@ -13,6 +13,7 @@ from logos_execution import screening
 from logos_execution.data.screen import SCREEN, adjustment, level_of, reaches_margin, screen
 from logos_execution.data.subgroups import PROCEDURE
 from logos_execution.workspace import lock_of, mapping, put
+from tests.data.builders import clustered
 from tests.support import world
 
 
@@ -300,3 +301,10 @@ def test_an_outcome_and_its_near_copy_are_listed_and_never_a_candidate(planted):
     assert ("y_copy", "y") not in pairs
     # positive controls: the same copy not named by the snapshot, and the planted effect, stay
     assert ("y_lookalike", "y") in pairs and ("pilot", "y") in pairs
+
+
+def test_the_validation_test_clusters_by_the_unit_the_table_repeats():
+    frame = clustered(3, clusters=20, size=5)
+    assert screening.validation_cluster(frame, {"group", "y"}) == "school_id"
+    assert screening.validation_cluster(frame, {"school_id", "y"}) is None
+    assert screening.validation_cluster(frame.drop(columns="school_id"), {"y"}) is None

@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from logos_analysis.program import significant
 from logos_engine import RunContext
 from logos_engine.harness import Workspace, load_views
@@ -24,7 +25,7 @@ from logos_execution.data.screen import (
     one_sided,
     screen,
 )
-from logos_execution.data.subgroups import PROCEDURE, prior_tests
+from logos_execution.data.subgroups import PROCEDURE, prior_tests, unit_column
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import pairs
 from logos_execution.validation import prepared
@@ -127,6 +128,14 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "candidates", {**found, "cards": cards})
 
 
+def validation_cluster(frame: pd.DataFrame, used: set[str | None]) -> str | None:
+    """The column that repeats a unit in the validation table, so that its test clusters the
+    standard error as the test on the primary table does; None when no column repeats a unit or
+    the column is one the test uses."""
+    column = unit_column(frame)
+    return None if column in used else column
+
+
 def _replicate(
     ctx: RunContext, ws: Workspace, card: dict[str, Any], alpha: float
 ) -> dict[str, Any]:
@@ -157,14 +166,15 @@ def _replicate(
         }
         one = value_map.get(normalise_text(one), normalise_text(one))
     try:
+        frame = prepared(validation_frame(ctx, ws, source_id))
         test = fit_pair(
-            prepared(validation_frame(ctx, ws, source_id)),
+            frame,
             exposure=exposure,
             outcome=outcome,
             one=one,
             adjust=[c for c in adjust if c is not None],
             categorical={c for c in categorical if c is not None},
-            cluster=None,
+            cluster=validation_cluster(frame, {exposure, outcome, *adjust}),
             min_rows=limits_of(ws).scan_min_rows,
             min_cell=limits_of(ws).min_cell,
         )
