@@ -400,6 +400,14 @@ def test_select_set_stores_the_ids_and_the_primary():
     assert check_selected_set(ws).ok
 
 
+def test_the_selection_question_names_the_hypotheses_without_field_names():
+    held = next(
+        ht for ht in hypothesis_tools(lambda ctx: _Literature([])) if ht.tool.name == "select_set"
+    )
+    text = held.describe(SelectArgs(ids=["H1", "H2", "H3"], primary="H2"))
+    assert text == "Hypotheses H1, H2, H3, with H2 as the primary one."
+
+
 @pytest.mark.parametrize(
     ("ids", "primary", "expected"),
     [

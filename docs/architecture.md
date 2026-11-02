@@ -126,7 +126,12 @@ Share code only when two live copies exist: align their behaviour first, then mo
    obligation.
 
 **Modes.** `light`: the researcher answers the gates and accepts each stage. `auto`: the PI
-decides. These are the only two modes.
+decides. These are the only two modes. Without a `permission_policy` in the request, `light` runs
+the `milestones` preset with the researcher present: content and drafting actions run and join a
+review item (`<engine_key>.inbox_item` event and `inbox.json`), while pinned actions, spending and
+every action that records a statement as the researcher's own (a floor of `must_ask`) ask first.
+A request that carries a policy keeps it, so a student can choose `co_work` and be asked before
+every content action. `auto` runs `autopilot` with the researcher away.
 
 **Rules every part keeps.**
 

@@ -353,7 +353,7 @@ def test_a_slope_of_a_numeric_exposure_also_gives_the_change_per_standard_deviat
     monkeypatch.setattr(releases, "released_sd", lambda _ws, column: spreads[column])
     question = decision.margin_question(ctx, ws, "H1", 0.5)
     assert question.startswith(
-        "For H1: a change of 0.5 in JobSat for each one more WorkExp. "
+        "For H1: a change of 0.5 in JobSat for each extra unit of WorkExp. "
         "Is this the smallest change worth acting on?"
     )
     assert "JobSat has a standard deviation of 2, so 0.5 is about 0.25 of one standard" in question
