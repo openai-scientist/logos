@@ -147,8 +147,16 @@ ENGINE = (
     ),
     Rule("the kind instrument is kept with a limitation", "plan:_rule"),
     Rule(
-        "The kind convention takes no sesoi: code computes a generic small effect",
+        "The kind convention takes no sesoi: code releases the spread of the outcome",
         "tools.decision:convention_value",
+    ),
+    Rule(
+        "A no is refused; then propose the researcher's own value with the kind researcher",
+        "tools.decision:_confirm_convention",
+    ),
+    Rule(
+        "the kinds researcher and instrument are refused until the researcher has declined",
+        "tools.decision:_convention_first",
     ),
     Rule("the direction equals the hypothesis's prediction", "tools.decision:rule_problems"),
     Rule(

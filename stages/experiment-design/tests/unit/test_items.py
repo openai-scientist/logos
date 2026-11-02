@@ -408,6 +408,7 @@ def test_the_label_reason_is_a_code_sentence_with_or_without_a_diagnosis(fresh):
     assert "error" not in call(ctx, ws, "show_levels", **world.LEVELS)
     assert call(ctx, ws, "define_estimands", **world.ESTIMANDS)["ok"]
     assert call(ctx, ws, "set_program", **world.PROGRAMS[0])["ok"]
+    world.decline_convention(ctx, ws, "H1")
     rule = {**world.RULES[0], "label_reason": "the agent says whatever it likes"}
     assert call(ctx, ws, "set_decision_rule", **rule)["ok"]
     h1 = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")

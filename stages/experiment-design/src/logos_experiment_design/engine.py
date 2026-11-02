@@ -158,11 +158,18 @@ with read_object only the objects the item at hand needs; contract_status tells 
   (the share of its released standard deviation), to confirm your value, and asks once for one
   value of one hypothesis whatever the kind. A reply that code applied by itself does not count:
   the kind researcher is then refused, and the kind instrument is kept with a limitation that
-  nobody confirmed the value. The kind convention takes no sesoi: code computes a generic small
-  effect (0.2 times the released spread of the outcome in outcome units, over the released spread
-  of a numeric exposure for a slope, or the conventional small effect of the metric)
-  and refuses a number you pass, and a metric without a defensible convention; it says nothing
-  about the field. The SESOI is above zero; the direction equals the
+  nobody confirmed the value. The kind convention takes no sesoi: code releases the spread of the
+  outcome (and of a numeric exposure for a slope), computes a generic small effect (0.2 times the
+  released spread of the outcome in outcome units, over the released spread of a numeric exposure
+  for a slope, or the conventional small effect of the metric), refuses a number you pass, and
+  refuses a metric without a defensible convention; it says nothing about the field. Code asks the
+  researcher once per value and hypothesis to keep it. A yes keeps it. A no is refused; then
+  propose the researcher's own value with the kind researcher. With no researcher present the
+  value is kept and the plan states that nobody confirmed it. While code can compute the
+  convention value, the kinds researcher and instrument are refused until the researcher has
+  declined that value: call the kind convention first. Where it cannot be computed (a
+  transformed or non-numeric outcome, a metric without a convention) they work as before. The SESOI
+  is above zero; the direction equals the
   hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The
   label is exploratory exactly when run_diagnosis names a label limit: the diagnosed power at the
   SESOI is below min_power, it clears min_power by less than power_mcse_factor Monte Carlo errors,

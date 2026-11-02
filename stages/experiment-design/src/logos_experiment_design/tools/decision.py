@@ -6,7 +6,7 @@ import math
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import AskLimitReached, AskOption, Tool
+from logos_engine import Answer, AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
@@ -73,7 +73,9 @@ class RuleArgs(BaseModel):
         "the scale of the outcome gives the meaning (a point of a 0 to 10 scale); the researcher "
         "confirms your value when asked, and the plan states a limitation if nobody did. "
         "researcher: the researcher confirms your value when asked. convention: code computes a "
-        "generic small effect from the released spread of the outcome."
+        "generic small effect from the released spread of the outcome and asks the researcher "
+        "to keep it. While code can compute that value, researcher and instrument are refused "
+        "until the researcher has declined it."
     )
     sesoi_card_id: str | None = Field(
         default=None, description="The id of the card, for the kind literature only."
@@ -308,12 +310,16 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
         sesoi, why = convention_value(ws, hid)
         if sesoi is None:
             return refuse(why)
+        if reason := _confirm_convention(ctx, ws, hid, sesoi):
+            return refuse(reason)
     elif sesoi is None:
         return refuse(f"{hid}: the kind {kind} needs the sesoi you propose")
     elif kind in ("researcher", "instrument"):
         # a scale that cannot give the value a meaning is refused by the rule check below, and the
         # researcher is not asked about a value that will be refused
         unusable = kind == "instrument" and instrument_problem(ws, hid)
+        if not unusable and (reason := _convention_first(ctx, ws, hid, kind)):
+            return refuse(reason)
         if not unusable and (reason := _confirm_margin(ctx, ws, hid, sesoi, kind)):
             return refuse(reason)
     rule = args.model_dump(mode="json", exclude={"hypothesis_id", "sesoi_card_id"})
@@ -349,26 +355,10 @@ def _revisions(ws: Workspace, hid: str, sesoi: float) -> list[dict[str, Any]]:
     return revisions
 
 
-def _release_spread(ctx: RunContext, ws: Workspace, hid: str) -> str | None:
-    """Release the spread of the outcome when the convention of ``hid`` needs it; the reason it
-    failed, or None."""
-    if _metric(ws, hid) not in OUTCOME_UNITS:
-        return None
-    outcome = ((hypothesis_of(ws, hid) or {}).get("outcome") or [None])[0]
-    if variables_of(ws).get(outcome, {}).get("type") != "numeric" or _outcome_changed(ws, hid):
-        return None
-    return releases.release_missing(ctx, ws, [releases.spread_args(ws, outcome)])
-
-
-def _share(value: float) -> str:
-    """A share of a standard deviation as the question prints it: two decimals, or two significant
-    digits below 0.01."""
-    return f"{round(value, 2) if value >= 0.01 else float(f'{value:.2g}'):g}"
-
-
-def _scale_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list[str]:
-    """What the margin means against the released spread of the outcome and, for a slope, of the
-    exposure. A release that fails leaves the lines out; the question is still asked."""
+def _spread_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns whose spread gives the margin of ``hid`` its scale: the outcome, and for a slope
+    the numeric exposure the model enters untransformed. None when the outcome is not in the
+    units of the dictionary."""
     metric = _metric(ws, hid)
     outcome = ((hypothesis_of(ws, hid) or {}).get("outcome") or [None])[0]
     if (
@@ -380,8 +370,32 @@ def _scale_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list
     exposure = _numeric_exposure(ws, hid) if metric == "linear_coefficient" else None
     if exposure is not None and _exposure_changed(ws, hid, exposure):
         exposure = None
-    columns = [outcome] + ([exposure] if exposure else [])
-    releases.release_missing(ctx, ws, [releases.spread_args(ws, name) for name in columns])
+    return [outcome] + ([exposure] if exposure else [])
+
+
+def _release_spread(ctx: RunContext, ws: Workspace, hid: str) -> str | None:
+    """Release the spread of the outcome, and of the exposure of a slope, when the convention of
+    ``hid`` needs them; the reason it failed, or None. It releases no relation with an outcome."""
+    columns = _spread_columns(ws, hid)
+    if not columns:
+        return None
+    return releases.release_missing(ctx, ws, [releases.spread_args(ws, name) for name in columns])
+
+
+def _share(value: float) -> str:
+    """A share of a standard deviation as the question prints it: two decimals, or two significant
+    digits below 0.01."""
+    return f"{round(value, 2) if value >= 0.01 else float(f'{value:.2g}'):g}"
+
+
+def _scale_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list[str]:
+    """What the margin means against the released spread of the outcome and, for a slope, of the
+    exposure. A release that fails leaves the lines out; the question is still asked."""
+    columns = _spread_columns(ws, hid)
+    if not columns:
+        return []
+    outcome, exposure = columns[0], (columns[1] if len(columns) > 1 else None)
+    _release_spread(ctx, ws, hid)
     spread = releases.released_sd(ws, outcome)
     if spread is None:
         return []
@@ -431,6 +445,76 @@ def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> s
     return " ".join(lines)
 
 
+def _ask_margin(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> Answer:
+    """Ask the researcher whether ``sesoi`` is the smallest effect worth acting on. The question
+    is not counted against the limit of the step: a wider set asks once per hypothesis."""
+    options = [
+        AskOption(id=ACCEPT, label=f"Yes, {sesoi} is the smallest effect worth acting on"),
+        AskOption(id=DECLINE, label="No, I will give another value"),
+    ]
+    return ctx.ask(
+        margin_question(ctx, ws, hid, sesoi),
+        options,
+        ACCEPT,
+        "The SESOI decides every verdict of the hypothesis and only you can judge it.",
+        counted=False,
+    )
+
+
+def _record_statement(ws: Workspace, hid: str, sesoi: float, answer: Answer) -> None:
+    put(
+        ws,
+        "sesoi_statements",
+        {**mapping(ws, "sesoi_statements"), hid: {"sesoi": sesoi, "label": answer.label}},
+        Actor.code,
+    )
+
+
+def _convention_first(ctx: RunContext, ws: Workspace, hid: str, kind: str) -> str | None:
+    """The refusal of a typed value while code can compute the convention value of ``hid`` and the
+    researcher has not declined it, else None. A value the model guesses must not decide a verdict
+    when a computed one waits for the researcher's yes or no."""
+    _release_spread(ctx, ws, hid)
+    value, _ = convention_value(ws, hid)
+    if value is None:
+        return None
+    declined = mapping(ws, "sesoi_declines").get(hid) or {}
+    if declined.get("sesoi") == value:
+        return None
+    return (
+        f"{hid}: code can compute a generic small effect here ({value}), and the researcher has "
+        f"not declined it; call set_decision_rule with the kind convention first. The kind {kind} "
+        "works once the researcher declines that value."
+    )
+
+
+def _confirm_convention(ctx: RunContext, ws: Workspace, hid: str, value: float) -> str | None:
+    """Make sure the researcher accepts the convention ``value`` of ``hid``, asking once per value:
+    a yes keeps it, a no is recorded and refused. With no researcher present the value is kept and
+    the plan states that nobody confirmed it. The reason it was refused, or None."""
+    if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") == value:
+        return None
+    declined = (mapping(ws, "sesoi_declines").get(hid) or {}).get("sesoi") == value
+    answer = None if declined else _ask_margin(ctx, ws, hid, value)
+    if answer is not None and answer.by != "researcher":
+        return None
+    if answer is not None and answer.option_id == ACCEPT:
+        _record_statement(ws, hid, value, answer)
+        return None
+    if answer is not None:
+        put(
+            ws,
+            "sesoi_declines",
+            {**mapping(ws, "sesoi_declines"), hid: {"sesoi": value, "text": answer.text}},
+            Actor.code,
+        )
+    said = f" and wrote: {answer.text}" if answer is not None and answer.text else ""
+    return (
+        f"{hid}: the researcher did not accept the convention value {value}{said}; propose the "
+        "researcher's own value with the kind researcher"
+    )
+
+
 def _confirm_margin(
     ctx: RunContext, ws: Workspace, hid: str, sesoi: float, kind: str
 ) -> str | None:
@@ -440,21 +524,7 @@ def _confirm_margin(
     plan states that nobody confirmed the value."""
     if (mapping(ws, "sesoi_statements").get(hid) or {}).get("sesoi") == sesoi:
         return None
-    options = [
-        AskOption(id=ACCEPT, label=f"Yes, {sesoi} is the smallest effect worth acting on"),
-        AskOption(id=DECLINE, label="No, I will give another value"),
-    ]
-    try:
-        answer = ctx.ask(
-            margin_question(ctx, ws, hid, sesoi),
-            options,
-            ACCEPT,
-            "The SESOI decides every verdict of the hypothesis and only you can judge it.",
-        )
-    except AskLimitReached:
-        if kind == "instrument":
-            return None
-        return f"{hid}: no more questions may be asked in this step; use another source kind"
+    answer = _ask_margin(ctx, ws, hid, sesoi)
     if answer.by != "researcher":
         if kind == "instrument":
             return None
@@ -462,12 +532,7 @@ def _confirm_margin(
     if answer.option_id != ACCEPT:
         said = f" and wrote: {answer.text}" if answer.text else ""
         return f"{hid}: the researcher did not accept {sesoi}{said}; propose their value"
-    put(
-        ws,
-        "sesoi_statements",
-        {**mapping(ws, "sesoi_statements"), hid: {"sesoi": sesoi, "label": answer.label}},
-        Actor.code,
-    )
+    _record_statement(ws, hid, sesoi, answer)
     return None
 
 
@@ -479,7 +544,9 @@ def decision_tools() -> list[HarnessTool]:
                 "Set the decision rule of one hypothesis: the SESOI with its source kind "
                 "(literature with a card the hypothesis cites; instrument for the scale of the "
                 "outcome; researcher, whom code asks to confirm your value; convention, a generic "
-                "small effect that code computes, so you pass no number), the "
+                "small effect that code computes and the researcher keeps or declines, so you pass "
+                "no number; call it first while code can compute the value: researcher and "
+                "instrument are refused until the researcher declines it), the "
                 "direction (it must agree with the hypothesis's prediction) and the label. "
                 "The label is exploratory exactly when run_diagnosis names a label limit (power "
                 "below min_power, power within its Monte Carlo error of it, or a twin whose "
