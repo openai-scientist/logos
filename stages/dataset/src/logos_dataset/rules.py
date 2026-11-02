@@ -69,7 +69,14 @@ ENGINE = (
     Rule(
         "A count between 1 and min_cell minus 1 is never shown.", "tools.common:small_counts_hidden"
     ),
-    Rule("A source that is not the primary has a licence", "items:check_sources"),
+    Rule(
+        "A source that is not the primary or a validation source has a licence",
+        "items:check_sources",
+    ),
+    Rule(
+        "A validation source with no licence is a gap in the data card",
+        "handoff:validation_licence_gaps",
+    ),
     Rule("An exposure or covariate has a time axis", "items:check_dictionary"),
     Rule(
         "Every numeric column except a key has a unit with a source mark", "items:check_dictionary"

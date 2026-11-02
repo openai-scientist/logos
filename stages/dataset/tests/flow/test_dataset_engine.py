@@ -389,6 +389,30 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert asked == 2  # the key meaning and the outcome; the refused join asked nothing
 
 
+async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_on_the_primary(
+    tmp_path,
+):
+    h, _ = await start(tmp_path)
+    async with h:
+        inputs = create_inputs(h)
+        for extra in inputs["params"][EXTRA_SOURCES_PARAM]:
+            del extra["licence"]  # the Platform sends none
+        asked = await run_to_end(h, inputs)
+    files = uploaded(h)
+    states = last_states(h)
+    assert states.pop("gap_search") == "not_applicable"
+    assert len(states) == 11 and set(states.values()) == {"green"}, states
+    assert asked == 2  # the key meaning and the outcome, as a run whose files carry a licence
+    card = DataCard.model_validate(json.loads(files["data_card.json"][1]))
+    assert [g for g in card.gaps if "licence" in g] == [
+        "source validation: the licence of this validation source is not recorded"
+    ]
+    snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
+    assert snapshot.split["kind"] == "two_way" and snapshot.fitness is Fitness.fit_with_limits
+    validation = next(s for s in snapshot.sources if s["role"] == "validation")
+    assert validation["licence"] is None and validation["harmonisation"]["pairs"]
+
+
 async def test_the_data_auditor_reviews_the_snapshot_and_a_quoted_finding_is_confirmed(tmp_path):
     h, model = await start(tmp_path)
     model.review = {

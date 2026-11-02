@@ -400,7 +400,9 @@ copied into a published artifact.
   data card, dictionary, table model, quality profile, anomalies (structured missingness, text
   variants) and the empty cleaning recipe with the table's hash. A run with no dataset starts with
   no source.
-- **Contract** (`items.py`, 12 items): `sources`, then, once a source exists, `table_model`,
+- **Contract** (`items.py`, 12 items): `sources` (a hash for each source and a licence for each
+  but the primary and a validation source; a validation source with no licence is a gap in the
+  data card), then, once a source exists, `table_model`,
   `profile_quality`, `dictionary`, `cleaning_recipe`, `question_map`, `split`, `data_checks`,
   `fitness`, `disclosure`, `harmonisation` (a validation source only) and `gap_search` (a
   question requirement that no column covers).
