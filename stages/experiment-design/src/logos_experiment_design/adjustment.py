@@ -15,7 +15,6 @@ from logos_engine.harness import Workspace
 
 from logos_experiment_design import programs
 from logos_experiment_design.families import ADJUSTING
-from logos_experiment_design.tools.program import fixed_variables
 from logos_experiment_design.workspace import mapping, variables_of
 
 NO_ADJUSTMENT = "no_adjustment"
@@ -40,7 +39,7 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
     either."""
     own = list(program.get("covariates") or [])
     outcomes = programs.outcome_names(ws, program)
-    held = fixed_variables(program)
+    held = programs.fixed_variables(program)
     others = [
         name
         for name, row in variables_of(ws).items()

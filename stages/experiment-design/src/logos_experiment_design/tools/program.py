@@ -15,6 +15,7 @@ from logos_engine.harness import HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import programs, releases
+from logos_experiment_design.programs import fixed_variables
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.workspace import mapping, put
 
@@ -72,16 +73,6 @@ class ProgramArgs(Choice):
         description="Only for a score a transform makes from the estimand's outcome (for "
         "example JobSat_score from JobSat with scale_mean); default the estimand's outcome.",
     )
-
-
-def fixed_variables(program: dict[str, Any]) -> set[str]:
-    """The variables a population filter holds at one value: one level, or a range of one point."""
-    return {
-        item["variable"]
-        for item in program.get("population") or []
-        if len(item.get("levels") or []) == 1
-        or (item.get("min") is not None and item.get("min") == item.get("max"))
-    }
 
 
 def constant_covariate_problems(hid: str, program: dict[str, Any]) -> list[str]:
