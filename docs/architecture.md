@@ -133,6 +133,15 @@ decides. These are the only two modes. Without a `permission_policy` in the requ
 the `milestones` preset with the researcher present: content and drafting actions run and join a
 review item (`<engine_key>.inbox_item` event and `inbox.json`), while pinned actions, spending and
 every action that records a statement as the researcher's own (a floor of `must_ask`) ask first.
+In a stage that sets `stage_review` (dataset and hypothesis, where a note can revise the output),
+near its end (in the review step, after the independent review) a present researcher
+at `milestones` gets one question that lists, in plain words, what the agent did for them and the
+review findings still open. They accept, or send the stage back with a note: the note reaches the
+stage's revise step as the researcher's instruction, is kept as the researcher's own put
+(`researcher_notes`) and is asked again, at most `stage_review_max_rounds` times. A note past the
+limit, or one that changes nothing, stays a gap. A stage with no review item, an away researcher,
+`co_work`, `autopilot`, and the stages that do not opt in (experiment design and execution, whose
+pinned lock and unseal questions are the review, and paper) get no such question, and nothing is then recorded as accepted by them.
 A request that carries a policy keeps it, so a student can choose `co_work` and be asked before
 every content action. `auto` runs `autopilot` with the researcher away.
 
@@ -381,7 +390,9 @@ the repair of one contract item before it goes to the researcher; `review_max_ro
 independent review. A reviewer of the hypothesis, dataset or experiment design stage may read
 stored records (cards and abstracts, the data profile, the dictionary, the decision rules) with
 the one read-only tool `read_record`; `review_read_turns` and `review_read_tokens` bound those
-reads, and 0 turns makes the review one call. With `review_enabled` off, the review does not run and the run records that
+reads, and 0 turns makes the review one call. `stage_review_max_rounds` bounds the times a
+researcher may send a stage back at its end. With `review_enabled` off, the review does not run
+and the run records that
 nothing was reviewed. With `repair_enabled` off, a red item or a blocking finding gets no repair
 task: it stays as the tools left it and the hand-off names the gap. Every agent task also gets the
 read-only tools `project_brief` and `project_records` (see

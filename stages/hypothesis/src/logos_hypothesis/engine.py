@@ -241,6 +241,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         ],
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
+        stage_review=True,
         guards=GUARDS,
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,

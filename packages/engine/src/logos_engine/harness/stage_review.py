@@ -1,0 +1,173 @@
+"""The question at the end of a stage: what the agent did on the researcher's behalf and the
+problems still open, with the choice to accept or to send the stage back with a note."""
+
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+
+from logos_contract.actions import PermissionPolicy, Presence, Preset
+from logos_contract.base import Severity
+
+from ..budget import StageCapReached
+from ..context import Answer, AskOption
+from .actions import APPROVE, InboxItem, InboxKind
+from .checkpoint import Checkpoint
+from .contract import Actor, Workspace
+from .host import HarnessHost
+from .journal import Journal, StageReview
+from .review import HarnessFinding, Verification
+
+SEND_BACK = "send_back"
+#: The workspace object that keeps the researcher's notes, written only for a researcher's reply.
+RESEARCHER_NOTES = "researcher_notes"
+_NO_NOTE = "The researcher sent the stage back and did not say what to change."
+
+
+def asks_at_the_end(policy: PermissionPolicy, stage_key: str) -> bool:
+    """True when the researcher is present and the stage runs under ``milestones``: the agent
+    acted alone on content and drafting, so the end of the stage is where it answers for it.
+    ``co_work`` asked before each action, ``autopilot`` chose to run on its own, and a researcher
+    who is away answers nothing."""
+    preset = policy.presets.get(stage_key, Preset.milestones)
+    return policy.presence is Presence.present and preset is Preset.milestones
+
+
+def _action_words(action: str, checkpoints: Mapping[str, Checkpoint]) -> str:
+    checkpoint = checkpoints.get(action)
+    if checkpoint is not None:
+        return checkpoint.decides.rstrip(".")
+    return action.partition(".")[2].replace("_", " ")
+
+
+def done_lines(items: Sequence[InboxItem], checkpoints: Mapping[str, Checkpoint]) -> list[str]:
+    """One line for each action the agent did and left for review, in the order it first did it,
+    with the count when it did it more than once. The lines come from the checkpoint words of the
+    action: no argument, row or number of the call reaches them."""
+    counts: dict[str, int] = {}
+    for item in items:
+        if item.kind is InboxKind.review_batch:
+            counts[item.action] = counts.get(item.action, 0) + 1
+    return [
+        f"{_action_words(action, checkpoints)} ({n} times)"
+        if n > 1
+        else _action_words(action, checkpoints)
+        for action, n in counts.items()
+    ]
+
+
+def question_words(lines: Sequence[str], risks: Sequence[str], rounds: int, last: bool) -> str:
+    parts = [
+        "The agent did this for you without asking first:",
+        *(f"- {line}" for line in lines),
+    ]
+    if risks:
+        parts += ["The independent review found these problems and they are still open:"]
+        parts += [f"- {risk}" for risk in risks]
+    if rounds:
+        parts.append(f"You have sent this stage back {rounds} time{'s' if rounds > 1 else ''}.")
+    if last:
+        parts.append(
+            "The stage is not sent back again. A note you write now is kept as an open gap in "
+            "the result."
+        )
+    else:
+        parts.append(
+            "Accept the stage as it is, or send it back with a note that says what to change."
+        )
+    return "\n".join(parts)
+
+
+def _options(last: bool) -> list[AskOption]:
+    return [
+        AskOption(id=APPROVE, label="Accept the stage as it is"),
+        AskOption(
+            id=SEND_BACK,
+            label="Keep my note as an open gap" if last else "Send it back: I will type a note",
+        ),
+    ]
+
+
+def _note_of(answer: Answer) -> str | None:
+    """The researcher's note when the answer sends the stage back, else ``None``. A typed text
+    sends it back whatever option carries it."""
+    text = answer.text.strip()
+    if answer.option_id == SEND_BACK:
+        return text or _NO_NOTE
+    if answer.option_id != APPROVE and text:
+        return text
+    return None
+
+
+def _note_finding(object_name: str, note: str) -> HarnessFinding:
+    """The note as a finding the stage's revise step already takes: confirmed and blocking, with
+    the researcher's words as the instruction."""
+    return HarnessFinding(
+        category="researcher_note",
+        severity=Severity.blocking,
+        anchor=object_name,
+        evidence=note,
+        failure_scenario=f"The researcher read your work and wrote this instruction: {note}",
+        fix=note,
+        verification=Verification.confirmed,
+    )
+
+
+async def ask_stage_review(
+    ctx: HarnessHost,
+    journal: Journal,
+    ws: Workspace,
+    checkpoints: Mapping[str, Checkpoint],
+    *,
+    review_object: str,
+    revise: Callable[[list[HarnessFinding]], Awaitable[set[str]]] | None,
+    after_revise: Callable[[], None],
+    max_rounds: int,
+) -> None:
+    """Ask the researcher once, near the end of the stage, about what the agent did for them.
+    Accept ends the question. A note goes to ``revise`` as the researcher's instruction and the
+    question comes again, at most ``max_rounds`` times; a note after that, a note that changed
+    nothing, or one the stage cannot act on stays as a gap and the run goes on. A stage with
+    nothing left for review asks nothing. A note is written to the workspace as the researcher's
+    only when the researcher gave the answer."""
+    state = journal.state
+    review = state.stage_review or StageReview()
+    state.stage_review = review
+    while not review.closed:
+        lines = done_lines(state.inbox, checkpoints)
+        if not lines:
+            review.closed = True
+            break
+        last = review.rounds >= max_rounds
+        risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
+        answer = await ctx.ask_async(
+            question_words(lines, risks, review.rounds, last),
+            _options(last),
+            APPROVE,
+            "Your permission settings let the agent act on its own on this kind of work. This is "
+            "where you can answer it.",
+            counted=False,
+        )
+        if answer.by != "researcher":
+            review.closed = True
+            break
+        note = _note_of(answer)
+        if note is None:
+            review.closed = review.accepted = True
+            break
+        review.rounds += 1
+        review.notes.append(note)
+        ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
+        journal.save()
+        if last or revise is None:
+            review.gaps.append(f"researcher's note not acted on, no revision is left: {note}")
+            review.closed = True
+            break
+        try:
+            changed = await revise([_note_finding(review_object, note)])
+        except StageCapReached:
+            review.gaps.append(f"researcher's note not acted on, the stage cap was reached: {note}")
+            review.closed = True
+            break
+        after_revise()
+        if not changed:
+            review.gaps.append(f"researcher's note changed nothing: {note}")
+            review.closed = True
+    journal.save()

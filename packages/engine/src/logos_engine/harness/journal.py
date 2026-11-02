@@ -25,6 +25,21 @@ class AttemptNote(BaseModel):
     note: str = ""
 
 
+class StageReview(BaseModel):
+    """The question at the end of the stage and what the researcher answered."""
+
+    #: Times the researcher sent the stage back with a note.
+    rounds: int = 0
+    #: Every note the researcher gave, oldest first.
+    notes: list[str] = Field(default_factory=list)
+    #: The researcher answered, or no question was due: nothing more is asked.
+    closed: bool = False
+    #: The researcher's own reply accepted the stage. Never set by an assumed answer.
+    accepted: bool = False
+    #: Notes the stage could not act on, as gaps for the hand-off.
+    gaps: list[str] = Field(default_factory=list)
+
+
 class HarnessState(BaseModel):
     versions: dict[str, list[Any]] = Field(default_factory=dict)
     user_puts: list[str] = Field(default_factory=list)
@@ -46,6 +61,7 @@ class HarnessState(BaseModel):
     #: actions: they get no new task in this run, since only the researcher's answer can help.
     waiting: dict[str, list[str]] = Field(default_factory=dict)
     review: dict[str, Any] | None = None
+    stage_review: StageReview | None = None
 
 
 class Journal:

@@ -181,6 +181,7 @@ def build_spec() -> EngineSpec:
         tools=dataset_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
+        stage_review=True,
         guards=GUARDS,
         reviewers=[AUDITOR],
         system_prompt=SYSTEM_PROMPT,

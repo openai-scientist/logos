@@ -310,6 +310,25 @@ async def test_the_unseal_asks_the_present_researcher_at_every_preset(tmp_path):
             assert h.platform.unseal_log[0].approved_by == "user"
 
 
+MILESTONES = {"presets": {"execution": "milestones"}, "presence": "present"}
+STAGE_QUESTION = "The agent did this for you without asking first:"
+
+
+async def test_execution_asks_no_stage_question_and_the_unseal_is_the_review(tmp_path):
+    asked: list[str] = []
+    h, _, made = await start(tmp_path)
+    async with h:
+        state = await drive(h, made, MILESTONES, asked=asked)
+        assert state["phase"] == "published", state
+        numbers = _estimate_texts(h.platform.envelope)
+        bundle = uploaded(h)["evidence_bundle.json"][1].decode()
+    assert any("Open the results" in a for a in asked)
+    assert not [a for a in asked if a.startswith(STAGE_QUESTION)]
+    # no question shows an estimate; the matcher finds the numbers where they are written
+    assert [n for n in numbers if n in bundle]
+    assert not [n for n in numbers if any(n in a for a in asked)]
+
+
 async def test_a_refused_unseal_opens_nothing_and_the_run_ends_with_the_gap(tmp_path):
     asked: list[str] = []
     h, _, made = await start(tmp_path)
