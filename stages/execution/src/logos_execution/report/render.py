@@ -117,6 +117,25 @@ def _sensitivity_lines(verdict: dict[str, Any], item: dict[str, Any]) -> list[st
     ]
 
 
+def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
+    """Earlier runs on this dataset file that unsealed the claim; nothing on a first run."""
+    label = verdict.get("not_fresh")
+    if not label:
+        return []
+    lines = [""]
+    if label.get("earlier_runs"):
+        lines.append(
+            f"Not fresh: {fmt(label['earlier_runs'])} earlier run(s) on this dataset file already "
+            f"unsealed {label['claim_key']} ({fmt(label['run_ids'])})."
+        )
+    if label.get("unreadable_run_ids"):
+        lines.append(
+            "Earlier run(s) on this dataset file unsealed results whose claims could not be read "
+            f"({fmt(label['unreadable_run_ids'])}), so this claim may not be fresh."
+        )
+    return lines
+
+
 def _hypothesis_lines(
     verdict: dict[str, Any],
     result: dict[str, Any],
@@ -141,6 +160,7 @@ def _hypothesis_lines(
         [_estimate_row(verdict["experiment_id"], result.get("estimate"), verdict["p_adjusted"])],
     )
     lines += _sensitivity_lines(verdict, item)
+    lines += _not_fresh_lines(verdict)
     if result.get("not_computed"):
         lines += ["", f"Not computed: {result['not_computed']}"]
     if result.get("fallback") is not None:

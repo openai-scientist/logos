@@ -146,6 +146,12 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
+    put(
+        ws,
+        "prior_unseals",
+        [p.model_dump(mode="json") for p in ctx.request.inputs.prior_unseals],
+        Actor.code,
+    )
     split = dict(body["split"] or {})
     put(
         ws,

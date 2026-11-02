@@ -64,6 +64,17 @@ class Decisions(ContractModel):
     decided_by: str | None = None
 
 
+class PriorUnseal(ContractModel):
+    """Earlier runs of the same owner on the same dataset file that already unsealed a result for
+    a claim. Run ids and a count only: never an estimate, a verdict or an interval. An empty
+    ``claim_key`` counts runs whose locked plan could not be read."""
+
+    claim_key: str
+    claim_scope: str
+    run_ids: list[str] = Field(min_length=1)
+    count: int = Field(ge=1)
+
+
 class Inputs(ContractModel):
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     decisions: Decisions | None = None
@@ -74,6 +85,17 @@ class Inputs(ContractModel):
     # True: revise the accepted artifact of ``prior_engine_run_id`` with ``feedback``; the engine
     # reruns only its revise entry step and the steps after it.
     revision: bool = False
+    # Absent or empty on a first run. A label only: no stage refuses, grades or judges by it.
+    prior_unseals: list[PriorUnseal] = Field(default_factory=list)
+
+    def earlier_runs(self, claim_key: str) -> PriorUnseal | None:
+        """The earlier unsealing runs of one claim key, over every scope; None when there is none.
+        The key ``""`` selects the runs whose claim could not be read."""
+        found = [p for p in self.prior_unseals if p.claim_key == claim_key]
+        if not found:
+            return None
+        run_ids = sorted({run_id for p in found for run_id in p.run_ids})
+        return PriorUnseal(claim_key=claim_key, claim_scope="", run_ids=run_ids, count=len(run_ids))
 
 
 class ReviewPolicy(ContractModel):

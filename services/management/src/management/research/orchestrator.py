@@ -63,6 +63,7 @@ from management.research.healing import (
     after_stage_failed,
     aware,
 )
+from management.research.jobs.prior_unseals import LABELLED_ENGINES, prior_unseals
 from management.research.model_profiles import load_integrations, load_models
 from management.research.models import (
     ResearchRun,
@@ -394,6 +395,10 @@ async def start_stage(
     caps = await engine_capabilities(app_state, stage.engine)
     inputs = with_case(inputs, run)
     inputs = await _with_run_seal(db, app_state, run, stage, inputs)
+    if stage.engine in LABELLED_ENGINES:
+        inputs = inputs.model_copy(
+            update={"prior_unseals": await prior_unseals(db, app_state, run)}
+        )
     pi = pi_active(app_state, run)
     if pi:
         inputs = with_guidance(inputs, await build_guidance(db, run, stage.stage_key))

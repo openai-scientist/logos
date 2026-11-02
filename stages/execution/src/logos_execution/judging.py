@@ -41,6 +41,7 @@ from logos_execution.workspace import (
     held,
     hypothesis_of,
     limits_of,
+    listing,
     lock_of,
     log_event,
     mapping,
@@ -305,8 +306,38 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "replicator", replicator_report(handoff.package_of(ws), reruns))
 
 
+def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
+    """Mark the verdict of each hypothesis whose claim earlier runs on this dataset file already
+    unsealed, with their count and run ids. A first run is left as it is. The label changes no
+    verdict, flag, grade or next step."""
+    prior = ctx.request.inputs
+    if not prior.prior_unseals:
+        return
+    plan = plan_of(ws)
+    mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
+    unreadable = prior.earlier_runs("")
+    verdicts = listing(ws, "verdicts")
+    for verdict in verdicts:
+        if verdict["experiment_id"] not in mains:
+            continue
+        key = (hypothesis_of(plan, verdict["hypothesis_id"]) or {}).get("claim_key", "")
+        label: dict[str, Any] = {}
+        if earlier := prior.earlier_runs(key) if key else None:
+            label |= {
+                "claim_key": key,
+                "earlier_runs": earlier.count,
+                "run_ids": earlier.run_ids,
+            }
+        if unreadable is not None:
+            label["unreadable_run_ids"] = unreadable.run_ids
+        if label:
+            verdict["not_fresh"] = label
+    put(ws, "verdicts", verdicts)
+
+
 def derive(ctx: RunContext, ws: Workspace) -> None:
     """Everything that follows from the released results, in order."""
     validate_externally(ctx, ws)
     judge_results(ws, exposure_contrasts(ctx, ws))
+    label_not_fresh(ctx, ws)
     rerun(ctx, ws)

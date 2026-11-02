@@ -1,0 +1,8 @@
+{
+  "claim_key": "study_time|exam_score|>0",
+  "claim_scope": "a1b2c3d4e5f6",
+  "count": 1,
+  "run_ids": [
+    "r1"
+  ]
+}
