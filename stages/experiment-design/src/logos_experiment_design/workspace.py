@@ -1,7 +1,8 @@
 """Typed reads of the workspace objects of a run, and the one way to write them.
 
 Code writes (the prelude): ``inputs``, ``snapshot``, ``hypotheses``, ``variables``, ``families``,
-``limits``, ``split``, ``validation_sources`` and ``plan_requirements``. The tools write
+``limits``, ``prior_unseals``, ``split``, ``validation_sources`` and
+``plan_requirements``. The tools write
 ``estimands`` (with ``estimand_approval``), ``protocols``, ``dags``, ``programs``,
 ``decision_rules``, ``robustness``, ``external_validation`` and, after a diagnosis,
 ``releases``, ``release_answers``, ``diagnosis`` and ``compile_status``; ``lock_plan`` writes

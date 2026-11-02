@@ -573,6 +573,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "decided_by": "u1",
         },
         "Inputs": {"artifacts": [ref]},
+        "PriorUnseal": {
+            "claim_key": "study_time|exam_score|>0",
+            "claim_scope": "a1b2c3d4e5f6",
+            "run_ids": ["r1"],
+            "count": 1,
+        },
         "ReviewPolicy": {"max_auto_revisions": 2},
         "ActionType": {"name": "experiment_design.lock_plan", "group": "pinned", "floor": None},
         "PermissionPolicy": {

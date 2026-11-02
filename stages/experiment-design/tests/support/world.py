@@ -11,11 +11,12 @@ import itertools
 import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from logos_contract import PLATFORM_DATASET, JobRequest, JobResult
+from logos_contract import PLATFORM_DATASET, Inputs, JobRequest, JobResult, PriorUnseal
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
 from logos_engine import Answer, InputFile
@@ -210,8 +211,15 @@ class StubCtx:
 
     engine_key = "experiment_design"
 
-    def __init__(self, settings: ExperimentDesignSettings, params: dict[str, Any], inputs):
+    def __init__(
+        self,
+        settings: ExperimentDesignSettings,
+        params: dict[str, Any],
+        inputs,
+        prior_unseals: list[PriorUnseal] | None = None,
+    ):
         self.run_id = f"stub-run-{next(_runs)}"
+        self.request = SimpleNamespace(inputs=Inputs(prior_unseals=prior_unseals or []))
         self.settings = settings
         self.params = params
         self.inputs = inputs
@@ -288,6 +296,7 @@ def world(
     hypothesis_set: dict[str, Any] | None = None,
     frame: pd.DataFrame | None = None,
     platform_frame: pd.DataFrame | None = None,
+    prior_unseals: list[PriorUnseal] | None = None,
     **snapshot_options: Any,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
@@ -309,7 +318,9 @@ def world(
     params = {
         "dataset": {"dataset_version_id": "dv-1", "sha256": sha256, "original_filename": "so.csv"}
     }
-    ctx = StubCtx(ExperimentDesignSettings(**{**FAST, **(settings or {})}), params, files)
+    ctx = StubCtx(
+        ExperimentDesignSettings(**{**FAST, **(settings or {})}), params, files, prior_unseals
+    )
     ctx.jobs = (
         no_data_host
         if platform_frame is not None

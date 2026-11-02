@@ -259,6 +259,40 @@
       "title": "PipelineFeedback",
       "type": "object"
     },
+    "PriorUnseal": {
+      "description": "Earlier runs of the same owner on the same dataset file that already unsealed a result for\na claim. Run ids and a count only: never an estimate, a verdict or an interval. An empty\n``claim_key`` counts runs whose locked plan could not be read.",
+      "properties": {
+        "claim_key": {
+          "title": "Claim Key",
+          "type": "string"
+        },
+        "claim_scope": {
+          "title": "Claim Scope",
+          "type": "string"
+        },
+        "count": {
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "run_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Run Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "claim_key",
+        "claim_scope",
+        "run_ids",
+        "count"
+      ],
+      "title": "PriorUnseal",
+      "type": "object"
+    },
     "Severity": {
       "enum": [
         "blocking",
@@ -320,6 +354,13 @@
       ],
       "default": null,
       "title": "Prior Engine Run Id"
+    },
+    "prior_unseals": {
+      "items": {
+        "$ref": "#/$defs/PriorUnseal"
+      },
+      "title": "Prior Unseals",
+      "type": "array"
     },
     "revision": {
       "default": false,

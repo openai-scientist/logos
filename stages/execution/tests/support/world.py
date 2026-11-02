@@ -24,7 +24,7 @@ from logos_contract import AnalysisPlan, DatasetSnapshot, Lock
 from logos_contract.base import InteractionMode
 from logos_contract.envelope import EnvelopeEntry, EnvelopeReceipt, UnsealRequest, UnsealResult
 from logos_contract.handoff import content_hash
-from logos_contract.runs import ArtifactRef
+from logos_contract.runs import ArtifactRef, Inputs, PriorUnseal
 from logos_engine import EnvelopeRefused, InputFile
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.store import encode
@@ -483,7 +483,13 @@ class StubCtx:
     engine_key = names.ENGINE_KEY
     _runs = itertools.count(1)
 
-    def __init__(self, world: World, inputs: list[InputFile], settings: dict[str, Any] | None):
+    def __init__(
+        self,
+        world: World,
+        inputs: list[InputFile],
+        settings: dict[str, Any] | None,
+        prior_unseals: list[PriorUnseal] | None = None,
+    ):
         self.run_id = f"stub-run-{next(self._runs)}"
         self.settings = ExecutionSettings(**{**FAST, **(settings or {})})
         self.params: dict[str, Any] = {}
@@ -491,6 +497,7 @@ class StubCtx:
         self.files: dict[str, bytes] = {}
         self.platform = StubPlatform(world.plan)
         self.request = SimpleNamespace(
+            inputs=Inputs(prior_unseals=prior_unseals or []),
             round=1,
             permission_policy=None,
             interaction_mode=InteractionMode.light,
@@ -514,10 +521,14 @@ class StubCtx:
 
 
 def prepared(
-    world: World, *, settings: dict[str, Any] | None = None, **input_options: bool
+    world: World,
+    *,
+    settings: dict[str, Any] | None = None,
+    prior_unseals: list[PriorUnseal] | None = None,
+    **input_options: bool,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude."""
-    ctx = StubCtx(world, world.inputs(**input_options), settings)
+    ctx = StubCtx(world, world.inputs(**input_options), settings, prior_unseals)
     ws = Workspace(ctx)  # type: ignore[arg-type]  # a stub of the parts the code reads
     with bound_workspace(ws):
         for step in PRELUDE:
