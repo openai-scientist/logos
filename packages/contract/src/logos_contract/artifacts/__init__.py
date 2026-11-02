@@ -73,8 +73,22 @@ from .hypothesis import (
     NoveltyLog,
     Quantity,
 )
+from .project import (
+    PROJECT_VIEWS,
+    ClaimVerdict,
+    ClaimView,
+    ProjectRecordView,
+    ProjectViews,
+    TriedCount,
+)
 
 __all__ = [
+    "PROJECT_VIEWS",
+    "ClaimVerdict",
+    "ClaimView",
+    "ProjectRecordView",
+    "ProjectViews",
+    "TriedCount",
     "DATASET_BRIEF",
     "DATASET_DATA_CARD",
     "AccessRecord",

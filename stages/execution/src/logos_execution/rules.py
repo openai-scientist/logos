@@ -510,7 +510,8 @@ METHOD_CARDS = (
             Requirement(
                 "Each scan of a table without a survey design is read against a noise bar: the "
                 "95th percentile, over permutations of the outcome, of the largest interaction z "
-                "of the scan.",
+                "of the scan. Earlier scans of the project on the same rows share that level, so "
+                "a later scan reads a higher percentile.",
                 "should",
                 "check",
                 "data.subgroups:subgroup_scan",

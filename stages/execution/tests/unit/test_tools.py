@@ -3,13 +3,15 @@ when the call is sound."""
 
 import pytest
 from logos_contract.artifacts import RowFilter
+from logos_contract.artifacts.project import ProjectViews, TriedCount
 from logos_engine.harness import no_unreferenced_digits
 
 from logos_execution import programs
+from logos_execution.data.subgroups import PROCEDURE
 from logos_execution.handoff import candidates_of
 from logos_execution.tools import exploration as exploration_tools
 from logos_execution.tools.exploration import _categorical_covariates, _from_entry
-from logos_execution.workspace import card_for, mapping, plan_of, put
+from logos_execution.workspace import card_for, lock_of, mapping, plan_of, put
 from tests.support import world
 
 
@@ -549,3 +551,49 @@ def test_a_rerun_that_finds_no_data_stays_an_error_entry_and_is_not_posted_as_fa
 
     monkeypatch.setattr(programs, "compute", broken)
     assert "result_sha256" in programs.compute_and_post(ctx, ws, slot, rerun=True)
+
+
+def test_earlier_tests_on_the_same_rows_raise_the_bar_and_a_first_run_keeps_it(
+    unsealed, monkeypatch
+):
+    ctx, ws = unsealed
+    digest = lock_of(ws).split_digest
+    seen = {}
+    real_scan, real_confirm = exploration_tools.subgroup_scan, exploration_tools.confirm
+
+    def scan(*args, **kwargs):
+        seen["scans"] = kwargs["prior_scans"]
+        return real_scan(*args, **kwargs)
+
+    def confirm(*args, **kwargs):
+        seen["reserve"] = kwargs["prior_reserve_tests"]
+        return real_confirm(*args, **kwargs)
+
+    monkeypatch.setattr(exploration_tools, "subgroup_scan", scan)
+    monkeypatch.setattr(exploration_tools, "confirm", confirm)
+    tried = [
+        TriedCount(snapshot_sha256="s", rows=digest, procedure=PROCEDURE, count=3),
+        TriedCount(snapshot_sha256="s", rows=digest, procedure="reserve", count=2),
+        TriedCount(snapshot_sha256="s", rows="other rows", procedure=PROCEDURE, count=9),
+        TriedCount(snapshot_sha256="another", rows=digest, procedure=PROCEDURE, count=9),
+    ]
+    views = ProjectViews(run_id="r", snapshot_sha256="s", tried=tried)
+    monkeypatch.setattr(exploration_tools, "load_views", lambda _ctx: views)
+    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
+    world.call(ctx, ws, "confirm_candidates")
+    assert seen == {"scans": 3, "reserve": 2}
+
+
+def test_a_run_without_project_views_tests_at_the_bar_of_a_first_run(unsealed, monkeypatch):
+    ctx, ws = unsealed
+    seen = {}
+    real_scan = exploration_tools.subgroup_scan
+
+    def scan(*args, **kwargs):
+        seen["scans"] = kwargs["prior_scans"]
+        return real_scan(*args, **kwargs)
+
+    monkeypatch.setattr(exploration_tools, "subgroup_scan", scan)
+    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    assert seen == {"scans": 0}

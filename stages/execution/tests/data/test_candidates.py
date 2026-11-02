@@ -156,3 +156,30 @@ def test_confirm_accepts_the_json_of_the_program_and_the_card():
         "card": this["card"].model_dump(mode="json"),
     }
     assert confirm([as_json], frame, _half(4000), ALPHA, 1, MOST)[0]["tier"] == "reserve"
+
+
+def test_candidates_tested_by_earlier_runs_on_the_same_reserve_rows_raise_the_family():
+    frame = survey(n=4000, interaction=("s", 0.8), seed=7)
+
+    run_one = confirm([_candidate("s")], frame, _half(4000), ALPHA, 1, MOST)[0]
+    run_two = confirm([_candidate("s")], frame, _half(4000), ALPHA, 1, MOST, prior_reserve_tests=4)[
+        0
+    ]
+
+    assert run_one["p_one_sided"] == run_two["p_one_sided"]  # the same data, the same test
+    assert run_one["p_adjusted"] == pytest.approx(min(1.0, run_one["p_one_sided"] * MOST))
+    assert run_two["p_adjusted"] == pytest.approx(min(1.0, run_two["p_one_sided"] * (MOST + 4)))
+    assert run_two["p_adjusted"] > run_one["p_adjusted"]
+
+
+def test_a_candidate_that_passes_in_a_first_run_can_miss_the_bar_in_a_later_one():
+    frame = survey(n=4000, interaction=("s", 0.8), seed=7)
+    first = confirm([_candidate("s")], frame, _half(4000), ALPHA, 1, MOST)[0]
+    # a family so large that the same p can no longer pass
+    family = int(ALPHA / first["p_one_sided"]) + 2
+
+    later = confirm(
+        [_candidate("s")], frame, _half(4000), ALPHA, 1, MOST, prior_reserve_tests=family
+    )[0]
+
+    assert first["tier"] == "reserve" and later["tier"] is None

@@ -1,13 +1,16 @@
 import numpy as np
 import pytest
-from logos_contract.artifacts import SurveyDesign
+from logos_contract.artifacts import ProjectViews, SurveyDesign, TriedCount
 
 from logos_execution.data.candidates import confirm
 from logos_execution.data.subgroups import (
+    NOISE_QUANTILE,
     Fit,
+    bar_quantile,
     interaction_scan,
     modifier_timing,
     movable_share,
+    prior_tests,
     subgroup_scan,
     time_axes,
     unit_codes,
@@ -26,6 +29,7 @@ def _scan(
     seed=1,
     max_failed_share=0.2,
     axes=None,
+    prior_scans=0,
     **changes,
 ):
     this = program(covariates=["age"], **changes)
@@ -41,6 +45,7 @@ def _scan(
         seed,
         max_failed_share=max_failed_share,
         axes=axes,
+        prior_scans=prior_scans,
     )
 
 
@@ -406,3 +411,88 @@ def test_a_candidate_is_tested_on_the_reserve_rows_with_the_design():
     scan = _designed_scan(frame, keep)
     assert found["tier"] == "reserve"
     assert scan.cells and scan.designed
+
+
+SNAPSHOT, DIGEST = "a" * 64, "b" * 64
+
+
+def _views(*tried, snapshot=SNAPSHOT):
+    return ProjectViews(
+        run_id="run2",
+        snapshot_sha256=snapshot,
+        tried=[TriedCount(snapshot_sha256=s, rows=r, procedure=p, count=c) for s, r, p, c in tried],
+    )
+
+
+def test_the_count_of_earlier_scans_comes_from_the_views_for_the_same_snapshot_and_rows_only():
+    views = _views(
+        (SNAPSHOT, DIGEST, "subgroup_scan", 2),
+        (SNAPSHOT, DIGEST, "subgroup_scan", 1),
+        (SNAPSHOT, "c" * 64, "subgroup_scan", 7),  # other rows
+        ("d" * 64, DIGEST, "subgroup_scan", 7),  # other snapshot
+        (SNAPSHOT, DIGEST, "reserve", 9),  # other procedure
+    )
+
+    assert prior_tests(views, "subgroup_scan", DIGEST) == 3
+    assert prior_tests(views, "reserve", DIGEST) == 9
+    assert prior_tests(views, "subgroup_scan", None) == 0
+    assert prior_tests(None, "subgroup_scan", DIGEST) == 0
+    assert (
+        prior_tests(
+            _views((SNAPSHOT, DIGEST, "subgroup_scan", 4), snapshot=None), "subgroup_scan", DIGEST
+        )
+        == 0
+    )
+
+
+def test_a_first_scan_keeps_the_exact_bar_and_entry_it_always_had():
+    frame = survey(n=3000, interaction=("s", 0.8), seed=4)
+
+    first = _scan(frame)
+    explicit = _scan(frame, prior_scans=0)
+
+    assert explicit == first
+    assert "prior_scans" not in first and "bar_quantile" not in first
+    assert bar_quantile(0) == NOISE_QUANTILE == 0.95
+
+
+def test_the_same_scan_in_a_later_run_meets_a_higher_bar():
+    frame = survey(n=3000, interaction=("s", 0.8), seed=4)
+
+    run_one = _scan(frame)
+    run_two = _scan(frame, prior_scans=ctx_count(_views((SNAPSHOT, DIGEST, "subgroup_scan", 4))))
+
+    assert run_two["signal"] == run_one["signal"]  # the same data and the same cell
+    assert run_two["noise_bar"] > run_one["noise_bar"]
+    assert run_two["prior_scans"] == 4
+    assert run_two["bar_quantile"] == pytest.approx(1 - 0.05 / 5)
+
+
+def ctx_count(views):
+    return prior_tests(views, "subgroup_scan", DIGEST)
+
+
+def test_the_bar_quantile_grows_with_the_scans_of_earlier_runs_and_stays_below_one():
+    levels = [bar_quantile(n) for n in range(0, 6)]
+
+    assert levels == sorted(levels) and len(set(levels)) == len(levels) and levels[-1] < 1
+
+
+def test_a_scan_under_a_design_has_no_bar_whatever_earlier_runs_did():
+    frame = _designed(interaction=("s", 0.8), seed=4)
+
+    entry = subgroup_scan(
+        program(covariates=["age"]),
+        _designed_card(),
+        frame,
+        np.ones(len(frame), dtype=bool),
+        ["site"],
+        MIN_CELL,
+        100,
+        1,
+        max_failed_share=0.2,
+        prior_scans=5,
+    )
+
+    assert entry["noise_bar"] is None and entry["surprise"] is False
+    assert "prior_scans" not in entry and "survey design" in entry["gaps"][0]

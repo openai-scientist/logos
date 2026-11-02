@@ -31,6 +31,7 @@ from .loop import (
     work,
 )
 from .permissions import effective_level, floor_note, policy_for
+from .project import PROJECT_TOOL_NAMES, load_views, project_tools
 from .review import (
     REVIEWERS_FAILED,
     HarnessFinding,
@@ -42,6 +43,7 @@ from .review import (
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
 
 __all__ = [
+    "PROJECT_TOOL_NAMES",
     "REVIEWERS_FAILED",
     "ActionPipeline",
     "Actor",
@@ -71,11 +73,13 @@ __all__ = [
     "effective_level",
     "floor_note",
     "evaluate",
+    "load_views",
     "flatten",
     "no_fix",
     "no_unreferenced_digits",
     "object_guard",
     "policy_for",
+    "project_tools",
     "references_resolve",
     "review_loop",
     "to_engine_spec",

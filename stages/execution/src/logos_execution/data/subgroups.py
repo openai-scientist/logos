@@ -15,7 +15,14 @@ import pandas as pd
 from logos_analysis.program import prepare, significant
 from logos_analysis.registry import Analysis, NotComputedError
 from logos_analysis.registry.survey import linear_coefficient
-from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment, Summary, Variable
+from logos_contract.artifacts import (
+    AnalysisFamily,
+    DataCard,
+    IndexedExperiment,
+    ProjectViews,
+    Summary,
+    Variable,
+)
 from logos_tables.profiling import repeated_units
 
 PROCEDURE = "subgroup_scan"
@@ -27,6 +34,33 @@ NO_BAR_UNDER_DESIGN = (
     "gives no candidate. Its cells are estimated with the design"
 )
 _FULL_RANK = 1e-9
+
+
+def prior_tests(views: ProjectViews | None, procedure: str, rows: str | None) -> int:
+    """How many times earlier runs of the project tried ``procedure`` on the snapshot of this run
+    and on ``rows`` (the split digest of the lock), from the project views the Platform sent. 0 for
+    a first run, for a run without views and for a run whose snapshot is not known."""
+    if views is None or views.snapshot_sha256 is None:
+        return 0
+    return sum(
+        t.count
+        for t in views.tried
+        if t.procedure == procedure
+        and t.snapshot_sha256 == views.snapshot_sha256
+        and t.rows == rows
+    )
+
+
+def bar_quantile(prior_scans: int) -> float:
+    """The quantile of the noise bar. A first scan keeps ``NOISE_QUANTILE``. Each scan that earlier
+    runs made on the same snapshot and rows is one more test of the same null, so the level is
+    shared among them (Bonferroni): the bar is the ``1 - (1 - NOISE_QUANTILE) / (1 + prior_scans)``
+    quantile."""
+    if prior_scans <= 0:
+        return NOISE_QUANTILE
+    return 1.0 - (1.0 - NOISE_QUANTILE) / (1 + prior_scans)
+
+
 _KEPT_FRAMES = 8
 # The tables whose unit column was looked for (kept, so that an id is not reused) and the answer.
 _unit_columns: dict[int, tuple[pd.DataFrame, str | None]] = {}
@@ -383,6 +417,7 @@ def subgroup_scan(
     *,
     max_failed_share: float,
     axes: Mapping[str, str | None] | None = None,
+    prior_scans: int = 0,
 ) -> dict[str, Any]:
     """The tried-ledger entry of a subgroup scan over ``modifiers`` on the rows ``keep`` selects.
 
@@ -400,7 +435,12 @@ def subgroup_scan(
 
     A permuted fit that gives no z is counted apart in ``permutation_fits`` and adds nothing to
     the noise bar. When their share of all permuted fits is above ``max_failed_share``, the bar
-    is not trusted: the scan is no surprise and ``gaps`` says so."""
+    is not trusted: the scan is no surprise and ``gaps`` says so.
+
+    ``prior_scans`` is the count of scans that earlier runs made on the same snapshot and rows
+    (``prior_tests`` of the project views). The bar is read at ``bar_quantile(prior_scans)``, and
+    the entry then names the count and the quantile. A scan with no earlier scan has the bar and
+    the entry it always had."""
     axes = axes or {}
     reason = _refusal(program, card, modifiers, axes)
     if reason is not None:
@@ -480,7 +520,10 @@ def subgroup_scan(
             f"{failed} of {fitted} permuted fits gave no z, more than the {max_failed_share:.0%} "
             "the settings allow: the noise bar is not trusted, so this scan gives no candidate"
         ]
-    bar = float(np.quantile(peaks, NOISE_QUANTILE)) if peaks else None
+    bar = float(np.quantile(peaks, bar_quantile(prior_scans))) if peaks else None
+    if prior_scans > 0:
+        entry["prior_scans"] = prior_scans
+        entry["bar_quantile"] = significant(bar_quantile(prior_scans))
     entry |= {
         "noise_bar": None if bar is None else significant(bar),
         "surprise": bar is not None and not untrusted and abs(best.z) > bar,

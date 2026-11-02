@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    event,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -527,3 +528,76 @@ class CostLedgerStart(Base):
     __tablename__ = "cost_ledger_start"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+PROJECT_RECORD_KINDS = (
+    "stage_outcome",
+    "test",
+    "decision",
+    "answer",
+    "assumption",
+    "finding",
+    "note",
+)
+PROJECT_RECORD_SOURCES = ("code", "researcher", "model")
+
+
+class ProjectRecord(Base):
+    """One fact of a project's research, appended when it happens and never changed or deleted.
+
+    A record holds ids, words and references: never an estimate, an interval or a p value. A
+    newer record replaces an older one by naming it in `supersedes`; the older one stays."""
+
+    __tablename__ = "project_records"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('stage_outcome', 'test', 'decision', 'answer', 'assumption', 'finding', "
+            "'note')",
+            name="ck_project_records_kind",
+        ),
+        CheckConstraint(
+            "source IN ('code', 'researcher', 'model')", name="ck_project_records_source"
+        ),
+        Index("ix_project_records_project_recorded", "project_id", "recorded_at"),
+        Index("ix_project_records_claim", "project_id", "claim_key"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
+    )
+    stage_run_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="RESTRICT")
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    claim_key: Mapped[str | None] = mapped_column(String(400))
+    claim_scope: Mapped[str | None] = mapped_column(String(64))
+    hypothesis_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
+    snapshot_sha256: Mapped[str | None] = mapped_column(String(64))
+    # The split digest of the rows the record was made on.
+    rows: Mapped[str | None] = mapped_column(String(64))
+    # When the fact happened, and when it was written: they differ for a backfilled record.
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    supersedes: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="code")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # Names the fact a code writer records, so that writing it again adds nothing.
+    dedupe_key: Mapped[str | None] = mapped_column(String(200), unique=True)
+
+
+@event.listens_for(ProjectRecord, "before_update")
+def _refuse_update(*_args: Any) -> None:
+    raise ValueError("a project record is never changed: append a record that supersedes it")
+
+
+@event.listens_for(ProjectRecord, "before_delete")
+def _refuse_delete(*_args: Any) -> None:
+    raise ValueError("a project record is never deleted")
