@@ -216,6 +216,8 @@ class ScriptedReview:
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
         if "an independent reviewer" in messages[0]["content"]:
             self.reviewed.append(messages[1]["content"])
+            if "RECORDS you may read" in messages[1]["content"]:
+                return self._reply(("finish", self.review))  # a reading reviewer ends with finish
             return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
         names = {t.get("function", t)["name"] for t in tools}
         if names == {"finish"}:

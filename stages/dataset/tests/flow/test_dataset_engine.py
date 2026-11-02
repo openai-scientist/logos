@@ -199,6 +199,8 @@ class ScriptedModel:
                 answer = self.rounds[min(len(self.reviewed), len(self.rounds)) - 1]
             else:
                 answer = self.review
+            if "RECORDS you may read" in messages[1]["content"] and answer is not None:
+                return self._reply(("finish", answer))  # a reading reviewer ends with finish
             content = "not json" if answer is None else json.dumps(answer)
             return Reply(content=content, usage=Usage(10, 5))
         if messages[1]["content"].startswith("An independent review found"):
