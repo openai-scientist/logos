@@ -25,6 +25,7 @@ from logos_execution.report.evalue import Contrast, confounding_evalue
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
+    COMPARISON,
     adjustment_comparisons,
     depends_on_adjustment,
     flags,
@@ -34,6 +35,7 @@ from logos_execution.report.judge import (
     next_step_after_failed_musts,
     next_step_after_flags,
     sesoi_sensitivity,
+    verdict_moves,
 )
 from logos_execution.report.package import replicator_report
 from logos_execution.screening import screen_exposures
@@ -250,6 +252,9 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
         )
         if depends_on_adjustment(
             results.get(verdict["experiment_id"]), adjustment_comparisons(plan, hid, results)
+        ) or verdict_moves(
+            verdict["verdict"],
+            [f for f in forks if f["hypothesis_id"] == hid and f.get(COMPARISON)],
         ):
             verdict["flags"].append(ADJUSTMENT_DEPENDENT)
         raised[hid] = verdict["flags"]

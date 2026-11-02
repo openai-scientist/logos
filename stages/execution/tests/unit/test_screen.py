@@ -7,7 +7,7 @@ import pytest
 from logos_contract.artifacts.project import ProjectViews, TriedCount
 
 from logos_execution import screening
-from logos_execution.data.screen import SCREEN, level_of
+from logos_execution.data.screen import SCREEN, level_of, reaches_margin
 from logos_execution.data.subgroups import PROCEDURE
 from logos_execution.workspace import lock_of, mapping, put
 from tests.support import world
@@ -79,6 +79,13 @@ def test_the_screen_runs_only_after_the_unseal_and_only_once(planted):
     put(ws, "screen", {**ws.get("screen"), "mark": 1})
     screening.screen_exposures(ctx, ws)
     assert ws.get("screen")["mark"] == 1 and json.loads(first)["tests"] == ws.get("screen")["tests"]
+
+
+def test_exploring_runs_a_screen_that_is_missing_after_a_restart(planted):
+    ctx, ws = unsealed(planted)
+    put(ws, "screen", None)
+    world.call(ctx, ws, "explore", hypothesis_id="H1")
+    assert ws.get("screen")["ran"] is True
 
 
 def test_the_record_holds_names_numbers_and_levels_of_candidates_only(planted):
@@ -215,3 +222,10 @@ def test_the_bundle_lists_the_screen_under_the_exploration(planted):
     assert "Exposure screen." in text and "pilot and y" in text
     assert "association" in text and "post hoc" in text
     assert [c.confirmation_tier.value for c in bundle.candidates] == ["replicated"]
+
+
+def test_an_effect_is_ruled_out_only_when_its_whole_interval_is_below_the_margin():
+    near = {"estimate": 2.0, "se": 0.2, "effect": 0.19}
+    assert reaches_margin(near, 0.2)
+    assert not reaches_margin({"estimate": 2.0, "se": 0.02, "effect": 0.15}, 0.2)
+    assert reaches_margin({"estimate": -2.0, "se": 0.2, "effect": 0.19}, 0.2)

@@ -73,6 +73,7 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := sealed_refusal(ws) or exploration.stop_reason(ws):
         return refuse(reason)
+    screening.screen_exposures(ctx, ws)
     plan, limits = plan_of(ws), limits_of(ws)
     if not any(h["id"] == args.hypothesis_id for h in plan.hypotheses):
         known = ", ".join(h["id"] for h in plan.hypotheses)

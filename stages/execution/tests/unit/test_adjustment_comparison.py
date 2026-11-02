@@ -18,6 +18,7 @@ from logos_execution.report.judge import (
     depends_on_adjustment,
     flags,
     fork_verdict,
+    verdict_moves,
     judge,
 )
 from logos_execution.report.records import wire_flags
@@ -146,3 +147,11 @@ def test_a_record_holds_only_flags_the_wire_allows():
     allowed = typing.get_args(typing.get_args(EvidenceRecord.model_fields["flags"].annotation)[0])
     assert ADJUSTMENT_DEPENDENT not in allowed and "not_robust" in allowed
     assert wire_flags({"flags": [ADJUSTMENT_DEPENDENT, "not_robust"]}) == ["not_robust"]
+
+
+def test_a_verdict_that_moves_under_a_comparison_set_is_found():
+    assert verdict_moves("supported", [{"verdict": "trivial"}])
+    assert verdict_moves("equivalent", [{"verdict": "supported"}])
+    assert not verdict_moves("equivalent", [{"verdict": "trivial"}])
+    assert not verdict_moves("supported", [{"verdict": "supported"}])
+    assert not verdict_moves("supported", [{"verdict": "not_computed"}])

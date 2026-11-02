@@ -207,6 +207,15 @@ def one_sided(test: Mapping[str, Any], direction: str) -> dict[str, Any]:
     }
 
 
+def reaches_margin(row: Mapping[str, Any], margin: float) -> bool:
+    """Whether the 95% interval of the effect, in standard deviations, reaches ``margin``. Only an
+    effect whose whole interval lies below the margin is ruled out: a cut on the estimate alone
+    keeps or drops a real effect near the margin by chance."""
+    if not row["estimate"]:
+        return row["effect"] > margin
+    return row["effect"] * (1 + 1.96 * row["se"] / abs(row["estimate"])) > margin
+
+
 def level_of(fdr: float, prior_scans: int) -> float:
     """The false discovery level of this screen. Each scan that earlier runs made on the same
     snapshot and rows is one more family tried on the same null, so the level is shared among
@@ -229,7 +238,7 @@ def screen(
     """The screen on the rows ``keep`` selects: its record, with the tests run and skipped, the
     pairs of the plan (listed, never candidates) and the candidates, strongest first. A candidate
     is a pair outside the plan whose Benjamini-Hochberg adjusted p is at most the level and whose
-    effect is above ``margin`` standard deviations. A candidate's ``one`` is the value of a
+    interval reaches ``margin`` standard deviations (``reaches_margin``). A candidate's ``one`` is the value of a
     two-valued exposure that it counts as 1 (None for a column of numbers). The record names
     columns, signs and sizes; it holds no row."""
     cluster = unit_column(frame)
@@ -279,7 +288,7 @@ def screen(
             for r in rows
             if (r["exposure"], r["outcome"]) not in listed
             and r["q_value"] <= level
-            and r["effect"] > margin
+            and reaches_margin(r, margin)
         ),
         key=lambda r: (r["p_value"], r["exposure"], r["outcome"]),
     )

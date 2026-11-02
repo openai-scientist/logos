@@ -49,6 +49,10 @@ _FLAG_NEXT_STEP = (
 ADJUSTMENT_DEPENDENT = "adjustment_dependent"
 #: The key code gives a comparison fork in the plan (see the experiment design stage).
 COMPARISON = "comparison"
+NO_COMPARISON = (
+    "This comparison set gave no estimate, so it says nothing either way; the verdict of the "
+    "planned set stands."
+)
 
 #: A fork on another scale: the sentence code writes, as no margin can be named in it.
 OWN_SCALE = (
@@ -324,6 +328,9 @@ def fork_verdict(
     )
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True
+        if verdict["verdict"] == "not_computed":
+            verdict["statement"] = NO_COMPARISON
+            verdict["next_step"] = "write_paper"
     if own_scale:
         verdict["own_scale"] = True
         verdict["unresolved"] = []
@@ -381,6 +388,16 @@ def depends_on_adjustment(
         ):
             return True
     return False
+
+
+def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a comparison fork that computed says an effect beyond the margin exists when the
+    planned set says it does not, or the reverse."""
+    beyond = {"supported", "contradicted"}
+    return any(
+        c["verdict"] != "not_computed" and (c["verdict"] in beyond) != (main_verdict in beyond)
+        for c in comparisons
+    )
 
 
 def _on_another_scale(
