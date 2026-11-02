@@ -3,7 +3,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
-CONTRACT_VERSION = "4.0.0"
+CONTRACT_VERSION = "4.1.0"
 
 
 class ContractModel(BaseModel):
@@ -74,6 +74,8 @@ def parse_schema_id(schema_id: str) -> tuple[str, int]:
 
 
 PLATFORM_DATASET = "platform.dataset/v1"
+# The results of an experiment run outside Logos, handed in as one package.
+PLATFORM_EXPERIMENT_RESULT = "platform.experiment_result/v1"
 EXPERIMENT_DESIGN_RESOURCES = "experiment_design.resources/v1"
 EXPERIMENT_DESIGN_EXPERIMENT_INDEX = "experiment_design.experiment_index/v1"
 REVIEW_FINDINGS = "review.findings/v1"

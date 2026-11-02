@@ -1,0 +1,137 @@
+{
+  "cards": [
+    {
+      "card_id": "card-p-15340c835d87",
+      "data": "Undergraduate students from a Polytechnic University in Portugal, enrolled between 2009 and 2017, with academic, social\u2013demographic, and macroeconomic information.",
+      "doi": "10.3390/app13084702",
+      "findings": "The best results are obtained at the end of the first semester, when some information about academic performance after enrollment is available. The best models use Random Forest.",
+      "hypothesis_ids": [
+        "H1"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-15340c835d87",
+      "title": "Multi-Class Phased Prediction of Academic Performance and Dropout in Higher Education",
+      "url": "https://doi.org/10.3390/app13084702",
+      "venue": "Applied Sciences",
+      "year": 2023
+    },
+    {
+      "card_id": "card-p-22cf5cf63c7b",
+      "data": "The public dataset \u201cPredict Students\u2019 Dropout and Academic Success\u201d (n = 4,424).",
+      "doi": "10.37859/jf.v15i3.10714",
+      "findings": "Enrollment-only Logistic Regression achieves recall = 0.697 and F1 score = 0.651; incorporating first-semester features improves performance to recall = 0.792 and F1score = 0.779.",
+      "hypothesis_ids": [
+        "H1",
+        "H3"
+      ],
+      "limitations": null,
+      "metrics": "Accuracy, precision/recall/F1score for the dropout class, balanced accuracy, and ROC-AUC.",
+      "paper_id": "p-22cf5cf63c7b",
+      "title": "Prediksi Dropout Mahasiswa: Early-Warning Berbasis Enrollment dengan Machine Learning",
+      "url": "https://doi.org/10.37859/jf.v15i3.10714",
+      "venue": "JURNAL FASILKOM",
+      "year": 2025
+    },
+    {
+      "card_id": "card-p-893dc5ee786f",
+      "data": "3,630 resolved outcomes: 1,421 designated as Dropout and 2,209 as Graduate.",
+      "doi": "10.54254/2755-2721/2026.ast37155",
+      "findings": "Adding first-semester academic records improved ROC-AUC from 0.836 to 0.917 and reduced the Brier score from 0.155 to 0.099; adding second-semester records yielded 0.935 and 0.080, respectively.",
+      "hypothesis_ids": [
+        "H1",
+        "H2",
+        "H4"
+      ],
+      "limitations": "Exact dropout timestamps are unavailable, so semester-based models are treated as post facto.",
+      "metrics": "ROC-AUC values and Brier scores.",
+      "paper_id": "p-893dc5ee786f",
+      "title": "Predicting University Student Dropout Using Logistic Regression: Comparing Enrollment and Semester-Based Models",
+      "url": "https://doi.org/10.54254/2755-2721/2026.ast37155",
+      "venue": "Applied and Computational Engineering",
+      "year": 2026
+    },
+    {
+      "card_id": "card-p-d6d7fb278ade",
+      "data": null,
+      "doi": "10.3390/inventions11030065",
+      "findings": "Graph-FCA achieves accuracy of 0.7503, close to the calibrated ECO\u2013SVC baseline, and reduces the Brier score; conformal prediction achieves empirical coverage close to the desired confidence level.",
+      "hypothesis_ids": [
+        "H2"
+      ],
+      "limitations": null,
+      "metrics": "Accuracy, Macro-F1, Brier score, and empirical coverage are reported or assessed.",
+      "paper_id": "p-d6d7fb278ade",
+      "title": "Trustworthy Educational Risk Modeling with Calibrated Probabilities, Conformal Uncertainty, Explainable AI, and Graph-Based Refinement",
+      "url": "https://doi.org/10.3390/inventions11030065",
+      "venue": "Inventions",
+      "year": 2026
+    },
+    {
+      "card_id": "card-p-78527625a3a5",
+      "data": "Literature in fields that have adopted ML methods; civil war prediction.",
+      "doi": "10.1016/j.patter.2023.100804",
+      "findings": "The survey finds leakage in 17 fields, affecting 294 papers; after correcting errors, complex ML models do not perform substantively better than decades-old LR models.",
+      "hypothesis_ids": [
+        "H2"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-78527625a3a5",
+      "title": "Leakage and the reproducibility crisis in machine-learning-based science",
+      "url": "https://doi.org/10.1016/j.patter.2023.100804",
+      "venue": "Patterns",
+      "year": 2023
+    },
+    {
+      "card_id": "card-p-5620a063540c",
+      "data": "A benchmark higher-education dataset (N=4,424; 34 predictors; three classes: Dropout, Enrolled, Graduate) with 17 Course groups.",
+      "doi": "10.47738/jads.v7i3.1419",
+      "findings": "Course-disjoint validation produced consistent performance drops, confirming a non-trivial generalization gap. Risk bands yielded high-precision triage under limited capacity, while abstention improved decision quality at reduced coverage.",
+      "hypothesis_ids": [
+        "H3",
+        "H4"
+      ],
+      "limitations": null,
+      "metrics": "Macro-F1, Balanced Accuracy, LogLoss, Brier score, expected calibration error, and maximum calibration error.",
+      "paper_id": "p-5620a063540c",
+      "title": "Course-Disjoint Evaluation and Capacity-Aware Triage for Student Dropout Risk Prediction",
+      "url": "https://doi.org/10.47738/jads.v7i3.1419",
+      "venue": "Journal of Applied Data Sciences",
+      "year": 2026
+    },
+    {
+      "card_id": "card-p-7336f844e3ae",
+      "data": "A retrospective dataset of nearly 40,000 first-year students (2014\u20132024) from a Mexican public university.",
+      "doi": "10.3390/app15169202",
+      "findings": "The model achieved an AUC-ROC of 0.6902, an F1-score of 0.6946 for the dropout class, and 88% sensitivity. It flagged 59% of incoming students as high-risk.",
+      "hypothesis_ids": [
+        "H3"
+      ],
+      "limitations": null,
+      "metrics": "AUC-ROC, F1-score for the dropout class, and sensitivity.",
+      "paper_id": "p-7336f844e3ae",
+      "title": "Predicting Student Dropout from Day One: XGBoost-Based Early Warning System Using Pre-Enrollment Data",
+      "url": "https://doi.org/10.3390/app15169202",
+      "venue": "Applied Sciences",
+      "year": 2025
+    },
+    {
+      "card_id": "card-p-0c506b2309f6",
+      "data": "The abstract mentions real-life data-mining projects and the INFORMS 2010 Data Mining Challenge and IJCNN 2011 Social Network Challenge.",
+      "doi": "10.1145/2382577.2382579",
+      "findings": "The authors describe a data-management approach followed by learn-predict separation to avoid leakage, and ways to detect leakage when data collection is outside the modeler\u2019s control.",
+      "hypothesis_ids": [
+        "H4"
+      ],
+      "limitations": null,
+      "metrics": null,
+      "paper_id": "p-0c506b2309f6",
+      "title": "Leakage in data mining",
+      "url": "https://doi.org/10.1145/2382577.2382579",
+      "venue": "ACM Transactions on Knowledge Discovery from Data",
+      "year": 2012
+    }
+  ],
+  "schema_version": "hypothesis.evidence/v1"
+}

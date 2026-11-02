@@ -1,0 +1,397 @@
+"""Readiness & Export, after the sign gate: the final package. The AI-use statement is written
+again from the approval ledger, now with the researcher's answer at sign-off; the shared gates run
+once more with that answer; and the paper is ``ready`` only when every gate passed, nothing blocks
+and the researcher signed. A draft ships with its open items, and its paper and PDF say so on
+their first line. The engine never submits the manuscript."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import zipfile
+
+from logos_engine import RunContext, StepResult
+
+from logos_writing import lay
+from logos_writing.cards import comparison_rows
+from logos_writing.checkpoints import STATE
+from logos_writing.compile import compile_pdf
+from logos_writing.decisions import entries as decision_entries
+from logos_writing.desk import LETTER_JSON, LETTER_MD, LETTER_SCHEMA, letter_markdown
+from logos_writing.desk import STATE as DESK
+from logos_writing.desk import open_items as desk_open_items
+from logos_writing.exhibits import tables
+from logos_writing.feedback import Feedback
+from logos_writing.gates import Signature
+from logos_writing.package import formats, letters, reporting, supplement
+from logos_writing.paper import Paper
+from logos_writing.prompts import LAY
+from logos_writing.readiness import open_issues
+from logos_writing.render import AUTHOR_BLOCK, blind_version, cited_keys, markdown, review_version
+from logos_writing.rubrics import _metadata_missing as metadata_missing
+from logos_writing.steps.common import (
+    APPROVALS,
+    DISCLOSURE,
+    FROZEN,
+    OPEN_ISSUES,
+    PACKAGE_ZIP,
+    PAPER,
+    PAPER_JSON,
+    PDF,
+    SHEET,
+    VERIFICATION,
+    VERIFIER,
+    ask,
+    conflicts_of,
+    decisions_of,
+    frame_of,
+    package_of,
+    stage_event,
+    statements_brief,
+    tree_of,
+)
+from logos_writing.steps.draft import figure_titles
+from logos_writing.steps.revision import RESPONSE_LETTER, response_letter
+from logos_writing.steps.signoff import (
+    ai_statement,
+    back_matter,
+    body_placeholders,
+    check,
+    disclosure_of,
+    last_answer,
+    render_files,
+)
+from logos_writing.style import words
+from logos_writing.tree import skeleton_manifest
+from logos_writing.verify import verify_paper
+
+DECIDING_STEPS = (
+    "data_report",
+    "evidence",
+    "axis",
+    "debate",
+    "journal",
+    "outline",
+    "contracts",
+    "draft_results",
+    "draft_discussion",
+    "draft_limitations",
+    "draft_introduction",
+    "draft_related_work",
+    "draft_conclusion",
+    "draft",
+    "readback",
+    "review",
+)
+
+
+TO_COMPLETE = "[[To be completed by the authors: {}]]"
+
+
+def _zip(files: dict[str, bytes]) -> bytes:
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(files):
+            z.writestr(
+                zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)),
+                files[name],
+                zipfile.ZIP_DEFLATED,
+            )
+    return bundle.getvalue()
+
+
+def intended_use(frame) -> list[str]:
+    """The statements of the model's intended use the claims carry, in their approved words."""
+    return [
+        st.approved_text or st.text
+        for st in frame.statements.values()
+        if st.statement_id.startswith("LIB-use") or st.statement_id.startswith("LIB-harm")
+    ]
+
+
+def package_files(
+    ctx: RunContext, frame, paper: Paper, md: str, files: dict[str, bytes], feedback: Feedback
+) -> list[str]:
+    """The files a journal asks for besides the PDF, added to ``files``; returns what could not
+    be built."""
+    gaps: list[str] = []
+    settings = ctx.settings
+    files["source.zip"] = formats.source_zip(files)
+    if settings.export_docx:
+        images = {k: v for k, v in files.items() if k.endswith(".png")}
+        doc, why = formats.docx(md, images, timeout=settings.compile_timeout)
+        if doc is not None:
+            files["paper.docx"] = doc
+        else:
+            gaps.append(f"the Word file was not built: {why}")
+    pdf_files = {
+        k: v
+        for k, v in files.items()
+        if k.endswith(".bib") or (k.startswith("figures/") and k.endswith(".pdf"))
+    }
+    if settings.line_numbers:
+        built = compile_pdf(
+            {**pdf_files, "paper.tex": review_version(files["paper.tex"].decode()).encode()},
+            timeout=settings.compile_timeout,
+        )
+        if built.pdf is not None:
+            files["review.pdf"] = built.pdf
+        else:
+            gaps.append("the version for reviewers was not built: " + "; ".join(built.errors))
+    if settings.anonymize:
+        blind = formats.anonymized(paper)
+        files["anonymized.md"] = markdown(
+            blind,
+            frame.ledger,
+            frame.sources,
+            tables(frame.evidence),
+            figure_titles(frame),
+            polish=frame.polish,
+        ).encode()
+        built = compile_pdf(
+            {**pdf_files, "paper.tex": blind_version(files["paper.tex"].decode()).encode()},
+            timeout=settings.compile_timeout,
+        )
+        if built.pdf is not None:
+            files["anonymized.pdf"] = built.pdf
+        else:
+            gaps.append("the anonymized version was not built: " + "; ".join(built.errors))
+        files["title_page.md"] = (
+            f"# {paper.title}\n\n"
+            + AUTHOR_BLOCK.removeprefix("\\author{").removesuffix("}")
+            + "\n\n"
+            + "\n".join(
+                p.text
+                for s in paper.back_matter
+                if s.section_id in formats.IDENTIFYING
+                for p in s.paragraphs
+            )
+            + "\n"
+        ).encode()
+    story = frame.story
+    message = frame.statements.get(story.message) if story and story.message else None
+    files["CoverLetter.md"] = letters.cover_letter(
+        paper,
+        (message.approved_text or message.text)
+        if message
+        else TO_COMPLETE.format("the main message in two sentences"),
+        frame.profile.article_type,
+    ).encode()
+    memory = feedback.load(ctx, "review_memory") or {"rounds": []}
+    first = memory["rounds"][0]["paper"] if memory["rounds"] else None
+    reasons = {
+        d["sentence_id"]: ", ".join(
+            i["issue_id"]
+            for i in r["issues"]
+            if d["sentence_id"].startswith(i.get("locator") or "~")
+        )
+        or f"round {r['round']}"
+        for r in feedback.load(ctx, "changelog") or []
+        for d in r.get("diff", [])
+    }
+    files["ChangesSinceLastVersion.md"] = letters.changes_since(
+        Paper.model_validate(first) if first else None, paper, reasons
+    ).encode()
+    return gaps
+
+
+def lay_summary(ctx: RunContext, frame, paper: Paper) -> tuple[str | None, list[str]]:
+    """The summary for readers outside the field, from the statements the paper carries: each
+    sentence held to the lay form and the claim strengths, then read by the verifier against
+    its statements. Only the sentences the verifier keeps are printed."""
+    given = {
+        k: v
+        for k, v in frame.statements.items()
+        if v.type in lay.LAY_TYPES and v.status != "blocked"
+    }
+    if not given:
+        return None, ["lay summary: no finding, conclusion or limitation to summarise"]
+    summary, left = ask(
+        ctx,
+        "lay-summary",
+        role="stage",
+        system=LAY,
+        task={
+            "kind": "lay_summary",
+            "title": paper.title,
+            "statements": statements_brief(given),
+            "terms": frame.terms,
+        },
+        schema=lay.LaySummary,
+        check=lambda s, final: lay.lay_problems(s, frame),
+    )
+    broken = {p.split(":", 1)[0] for p in left}
+    held = lay.LaySummary(
+        sentences=[s for n, s in enumerate(summary.sentences, 1) if f"lay.s{n}" not in broken]
+        or summary.sentences
+    )
+    _, report = verify_paper(ctx, frame, lay.as_paper(held, paper.title), ask, rewrite=False)
+    kept = [
+        s.text
+        for n, s in enumerate(held.sentences, start=1)
+        if f"lay.s{n}" not in broken
+        and report.checks.get(f"lay-1.s{n}", {}).get("check") in ("entailed", "speculative")
+    ]
+    if len(kept) < lay.LAY_MIN:
+        return None, [
+            f"lay summary: only {len(kept)} sentences passed the checks and the verifier "
+            f"(at least {lay.LAY_MIN}): not written; the authors may write one"
+        ]
+    return lay.markdown(kept, paper.title), []
+
+
+def run(ctx: RunContext, feedback: Feedback) -> StepResult:
+    frame = frame_of(ctx)
+    pkg = package_of(ctx)
+    gates_answered = feedback.load(ctx, "approvals") or []
+    sign = last_answer(gates_answered, "G3")
+    signature = (
+        None
+        if sign is None
+        else Signature(sign["action"], sign.get("actor", ""), sign.get("at", ""))
+    )
+    ai = ai_statement(ctx, gates_answered)
+    matter, placeholders = back_matter(pkg, ai)
+    paper = Paper.model_validate(ctx.read_json("signoff", PAPER_JSON))
+    paper = paper.model_copy(update={"back_matter": matter})
+    placeholders = body_placeholders(paper) + placeholders
+    verifier = ctx.read_json("signoff", VERIFIER)
+    readiness, rows, verification = check(
+        ctx,
+        frame,
+        paper,
+        placeholders,
+        signature,
+        verifier,
+        feedback.load(ctx, STATE),
+        feedback.load(ctx, DESK),
+        decision_entries(feedback, ctx),
+        approvers=(
+            len(
+                {
+                    a.get("by") or a.get("actor")
+                    for a in gates_answered
+                    if a.get("gate") == "G3"
+                    and a.get("action") == "approve"
+                    and a.get("actor") == "user"
+                }
+            ),
+            ctx.settings.required_approvers,
+        ),
+    )
+    md, files, compiled = render_files(ctx, frame, pkg, paper, readiness.banner)
+    format_gaps = package_files(ctx, frame, paper, md, files, feedback)
+    frozen = ctx.read_json("evaluate", FROZEN)
+    approvals = {
+        "erp": {"erp_id": pkg.erp_id, "version": pkg.version, "status": pkg.status},
+        "frozen_graph": frozen["sha256"],
+        "mode": ctx.mode.value,
+        "models": {
+            "stage": ctx.request.models.stage.model,
+            "review": ctx.request.models.review.model,
+        },
+        "gates": gates_answered,
+        "decisions": [
+            {"step": step, **d} for step in DECIDING_STEPS for d in decisions_of(ctx, step)
+        ],
+        "drafts": feedback.load(ctx, "changelog") or [],
+        "final": hashlib.sha256(
+            json.dumps(paper.model_dump(mode="json"), sort_keys=True).encode()
+        ).hexdigest(),
+        "status": readiness.status,
+        "signature": (
+            f"signed by {sign.get('by')} on {sign.get('at')}"
+            if signature is not None and signature.signed
+            else "not signed"
+        ),
+    }
+    disclosure = disclosure_of(ai, matter)
+    desk_state = feedback.load(ctx, DESK)
+    cited = [x for x in frame.sources if x.key in set(cited_keys(paper))]
+    issues = open_issues(
+        readiness,
+        frame.candidates,
+        conflicts_of(ctx),
+        **desk_open_items(desk_state),
+        sources=[f"{x.key}: {flag}" for x in cited for flag in x.flags]
+        + [f"[[To be completed by the authors: {m}]]" for m in metadata_missing(cited)],
+    )
+    files["DisclosureDraft.md"] = disclosure.encode()
+    files["ApprovalLedger.json"] = json.dumps(approvals, indent=2).encode()
+    files["verification.json"] = json.dumps(verification, indent=2).encode()
+    files["VerificationSheet.json"] = json.dumps({"rows": rows}, indent=2).encode()
+    files["OpenIssues.md"] = issues.encode()
+    tree = tree_of(ctx)
+    if tree is not None:
+        manifest = skeleton_manifest(
+            tree,
+            pkg.provenance.model_dump(mode="json"),
+            feedback.load(ctx, STATE) or {},
+            feedback.load(ctx, "approvals") or [],
+        )
+        files["ManuscriptSkeleton.json"] = json.dumps(manifest, indent=2).encode()
+    files["VerifierReport.json"] = json.dumps(verifier, indent=2).encode()
+    files["Supplementary.md"] = supplement.supplementary(
+        frame.evidence, comparison_rows(frame.atoms, frame.sources, frame.evidence.pkg)
+    ).encode()
+    files["ModelCard.md"] = supplement.model_card(
+        frame.evidence,
+        intended_use(frame),
+        [o.what for o in frame.evidence.obligations if o.section == "limitations"],
+    ).encode()
+    files["Datasheet.md"] = supplement.datasheet(frame.evidence).encode()
+    lay_gaps: list[str] = []
+    if ctx.settings.lay_summary:
+        text, lay_gaps = lay_summary(ctx, frame, paper)
+        if text:
+            files[lay.LAY_SUMMARY] = text.encode()
+    files["ReportingChecklist.md"] = reporting.markdown(
+        reporting.checklist(paper, frame, paper.back_matter)
+    ).encode()
+    log = feedback.load(ctx, "changelog") or []
+    if log:
+        files[RESPONSE_LETTER] = response_letter(log).encode()
+    if desk_state and desk_state.get("rounds"):
+        files[LETTER_MD] = letter_markdown(desk_state["rounds"]).encode()
+        files[LETTER_JSON] = json.dumps(
+            {"schema": LETTER_SCHEMA, "rounds": desk_state["rounds"]}, indent=2
+        ).encode()
+    low, high = frame.profile.total_words
+    files["SubmissionChecklist.md"] = letters.submission_checklist(
+        status=readiness.status,
+        words=(sum(words(p.text) for x in paper.sections for p in x.paragraphs), low, high),
+        reporting=reporting.summary(reporting.checklist(paper, frame, paper.back_matter)),
+        placeholders=placeholders,
+        files=sorted([*files, "paper.md"]),
+        sources_to_check=sum(len(x.flags) for x in cited),
+    ).encode()
+    outputs: dict = {
+        PAPER: md,
+        VERIFICATION: verification,
+        APPROVALS: approvals,
+        DISCLOSURE: disclosure,
+        PAPER_JSON: paper.model_dump(mode="json"),
+        OPEN_ISSUES: issues,
+        SHEET: {"rows": rows},
+        PACKAGE_ZIP: _zip(files),
+    }
+    gaps = [f"{r.gate} ({r.owner}): {r.message}" for r in readiness.reasons] + format_gaps
+    gaps += lay_gaps
+    if compiled.pdf is not None:
+        outputs[PDF] = compiled.pdf
+    else:
+        gaps.append("the PDF was not built: " + "; ".join(compiled.errors))
+    stage_event(
+        ctx,
+        "exported",
+        {
+            "status": readiness.status,
+            "open_items": len(readiness.reasons),
+            "signed": signature is not None and signature.signed,
+            "pdf": compiled.pdf is not None,
+        },
+        summary=f"Exported as {readiness.status}"
+        + (f" with {len(readiness.reasons)} open items" if readiness.reasons else ""),
+    )
+    return StepResult(outputs=outputs, gaps=gaps)

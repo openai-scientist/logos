@@ -70,7 +70,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:RunResumeRequest",
+  "$id": "urn:research-contract:4.1.0:RunResumeRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {

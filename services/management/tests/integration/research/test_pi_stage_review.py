@@ -27,6 +27,7 @@ from tests.helpers.pi_env import (
     serious_point,
 )
 from tests.helpers.projects import PROJECTS
+from tests.helpers.research import RUN_BUDGET
 
 pytestmark = pytest.mark.slow
 
@@ -478,7 +479,7 @@ async def test_the_run_api_reports_the_budget_and_the_tokens_used(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         url = f"{PROJECTS}/{env.project['id']}/runs"
         data = (await env.client.get(env.url())).json()["data"]
-        assert (data["token_budget"], data["tokens_used"]) == (4_000_000, 0)
+        assert (data["token_budget"], data["tokens_used"]) == (RUN_BUDGET, 0)
         async with env.harness.factory() as db:
             (await db.get(ResearchRun, env.run_id)).tokens_used = 12_345
             await db.commit()

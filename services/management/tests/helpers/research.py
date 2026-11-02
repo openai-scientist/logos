@@ -14,12 +14,17 @@ from management.projects.models import Project
 from management.research.case import new_case
 from management.research.models import FrameReview, ModelProfile, ResearchRun, RunArtifact, StageRun
 from management.research.orchestrator import apply_engine_event, start_research_run
+from management.research.platform_settings import PlatformSettings
 from management.research.service import apply_run_status, pending_frame_review
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
+
+#: A new run's token budget and the most a run may have: the Platform's defaults.
+RUN_BUDGET = PlatformSettings().run_default_token_budget
+MAX_BUDGET = PlatformSettings().run_max_token_budget
 
 REVIEW = {
     "frame": "Exam performance",

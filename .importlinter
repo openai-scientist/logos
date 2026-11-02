@@ -6,6 +6,7 @@ root_packages =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_writing
     logos_oversight
     logos_contract
     logos_engine
@@ -18,6 +19,7 @@ modules =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_writing
     logos_oversight
 
 [importlinter:contract:contract-is-a-leaf]
@@ -30,6 +32,7 @@ forbidden_modules =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_writing
     logos_oversight
 
 [importlinter:contract:engine-is-a-leaf]
@@ -42,4 +45,5 @@ forbidden_modules =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_writing
     logos_oversight

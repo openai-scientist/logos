@@ -31,7 +31,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:Charter",
+  "$id": "urn:research-contract:4.1.0:Charter",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "`pi.charter/v1`: the PI's reading of the case, fixed before results exist, in the spirit\nof a pre-registration. No field repeats the researcher's part of the case.",
   "properties": {

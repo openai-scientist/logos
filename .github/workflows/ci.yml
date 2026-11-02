@@ -139,6 +139,7 @@ jobs:
           - stages/hypothesis/Dockerfile
           - stages/experiment-design/Dockerfile
           - stages/dataset/Dockerfile
+          - stages/writing/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - run: docker build --file ${{ matrix.dockerfile }} --tag logos-ci:test .

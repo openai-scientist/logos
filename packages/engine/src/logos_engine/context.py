@@ -36,7 +36,7 @@ from logos_contract import (
     RunCreateRequest,
 )
 from logos_contract.activity import CONTENT_RESET, ContentPayload, ContentReset
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
@@ -300,6 +300,8 @@ REVISION_DIFF_FILE = "revision_diff.json"
 REVISION_RESPONSE_FILE = "revision_response.json"
 # (name, schema id, bytes, primary) -> the Platform artifact id. Bound by the runner.
 Uploader = Callable[[str, str, bytes, bool], Awaitable[str]]
+# (output name, bytes): delivers a declared output of the step now. Bound by the runner.
+Deliverer = Callable[[str, bytes], Awaitable[None]]
 MAX_ASKS = 3  # per step
 ASKED_FILE = "asked.json"
 
@@ -314,6 +316,9 @@ class Answer(BaseModel):
     label: str
     text: str  # what the researcher typed; empty unless they chose ``other``
     by: Literal["researcher", "agent"]
+    #: What the researcher sent with the answer beyond a choice (a step's own decisions, such as
+    #: edits to what it showed); empty when they only chose.
+    params: dict[str, Any] = Field(default_factory=dict)
 
 
 OTHER_OPTION = AskOption(id="other", label="None of these: type the answer")
@@ -362,6 +367,7 @@ class RunContext:
         self.step_key = ""
         self.new_assumptions: list[Assumption] = []
         self._uploader: Uploader | None = None
+        self._deliverer: Deliverer | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asker: Asker | None = None
         self._ask_close: Callable[[], None] | None = None
@@ -378,9 +384,16 @@ class RunContext:
         allowed = self._max_loops.get((self.step_key, target), 0)
         return max(0, allowed - self._store.record.loops.get(f"{self.step_key}->{target}", 0))
 
-    def bind_uploader(self, uploader: Uploader, loop: asyncio.AbstractEventLoop) -> None:
-        """Runner only: where ``upload`` sends artifacts, and the loop that owns the HTTP client."""
+    def bind_uploader(
+        self,
+        uploader: Uploader,
+        loop: asyncio.AbstractEventLoop,
+        deliverer: Deliverer | None = None,
+    ) -> None:
+        """Runner only: where ``upload`` sends artifacts, where ``deliver`` sends outputs, and the
+        loop that owns the HTTP client."""
         self._uploader = uploader
+        self._deliverer = deliverer
         self._loop = loop
 
     def bind_asker(self, asker: Asker, close: Callable[[], None]) -> None:
@@ -504,6 +517,23 @@ class RunContext:
     ) -> str:
         """``upload`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(self.upload(name, schema_id, body, primary))
+
+    async def deliver(self, name: str) -> None:
+        """Upload ``name``, an output this step wrote with ``write``, now instead of when the step
+        ends, so a viewer sees it while the step runs. It goes up as a delivered output does:
+        each new content of the name as its next version, content its last upload carried not
+        again. An upload the Platform cannot take does not stop the step; the output goes up
+        when it is delivered next. The run's primary artifact goes up only when it publishes."""
+        if name not in self._written:
+            raise StepError("OUTPUT_NOT_WRITTEN", f"{name!r} is not an output this step wrote")
+        if self._deliverer is None:
+            raise RuntimeError("deliver is only available while a run is being driven")
+        self.checkpoint()
+        await self._deliverer(name, self._store.read_output(self.step_key, name))
+
+    def deliver_blocking(self, name: str) -> None:
+        """``deliver`` for sync steps (run in a worker thread); never call it from async code."""
+        self._blocking(self.deliver(name))
 
     def _blocking(self, call: Coroutine[Any, Any, _T]) -> _T:
         if self._loop is None:
@@ -830,6 +860,7 @@ class RunContext:
             label=labels.get(option_id, OTHER_OPTION.label),
             text=given.text or "",
             by="researcher",
+            params=dict(given.params),
         )
 
     def _read_asked(self) -> list[dict[str, Any]]:

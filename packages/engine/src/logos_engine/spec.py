@@ -113,6 +113,9 @@ class EngineSpec:
     activity_types: Sequence[str] = ()
     feedback_schemas: Sequence[str] = ()
     auto_revision: bool = False
+    # Upload each declared output but the primary as soon as the step that wrote it is done, and
+    # again when a rerun changes it; False uploads them once, when the run publishes.
+    deliver_each_step: bool = False
     reuses_prior_run: bool = False
     # Engine state outside the steps, copied after the engine copied the finished steps of the
     # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
@@ -129,6 +132,10 @@ class EngineSpec:
     # steps reused from a prior run), with the step key: the engine sends that step's content
     # events again (``RunContext.content`` drops what this run already sent). None: no replay.
     replay: Callable[[RunContext, str], Awaitable[None]] | None = None
+    # Where a run ends early, by its settings: the step after which it publishes and the output
+    # that is then its primary artifact. None (or a hook that returns None) runs every step and
+    # publishes ``primary_artifact``.
+    early_end: Callable[[RunContext], tuple[str, str] | None] | None = None
 
     def __post_init__(self) -> None:
         self.steps = tuple(self.steps)

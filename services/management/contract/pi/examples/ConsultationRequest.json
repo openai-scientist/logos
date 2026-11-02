@@ -70,7 +70,7 @@
     "version": 2
   },
   "consultation_id": "c1",
-  "contract_version": "4.0.0",
+  "contract_version": "4.1.0",
   "critique": {
     "model": "openai_compatible/critic-example",
     "model_shared_with": null,

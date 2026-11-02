@@ -1,5 +1,5 @@
 {
-  "$id": "urn:research-contract:4.0.0:hypothesis.idea.set_aside",
+  "$id": "urn:research-contract:4.1.0:hypothesis.idea.set_aside",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "description": "A debate candidate the final set leaves out, with why.",

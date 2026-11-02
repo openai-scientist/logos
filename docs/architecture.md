@@ -51,6 +51,7 @@ One uv workspace, one lockfile. Python 3.12 or newer.
 | `stages/dataset` | `logos-dataset` | `logos_dataset` | `DATASET_` | `dataset-api` |
 | `stages/hypothesis` | `logos-hypothesis` | `logos_hypothesis` | `HYPOTHESIS_` | `python -m logos_hypothesis.main` |
 | `stages/experiment-design` | `logos-experiment-design` | `logos_experiment_design` | `EXPERIMENT_DESIGN_` | `experiment-design-api` |
+| `stages/writing` | `logos-writing` | `logos_writing` | `WRITING_` | `writing-api` |
 | `services/oversight` | `logos-oversight` | `logos_oversight` | `OVERSIGHT_` | `oversight-api` |
 | `services/management` | `management` | `management` | Platform settings | `uvicorn management.main:app` |
 | `eval` | `logos-eval` | `logos_eval` | none | `python -m logos_eval.run`, `python -m logos_eval.flaws` |
@@ -317,6 +318,37 @@ workspace is a filesystem store with checksummed manifests and an event journal
 legal. Statistics come only from calculators in `science/registry.py`, each tested against
 independent reference values. The run's case enters the plan inputs as a `## Research case`
 section; its constraints bind the plan and the critics turn breaches into findings.
+
+### writing
+
+Writes a research article from an experiment result package and publishes it as Markdown, LaTeX
+and PDF. The experiment runs outside Logos, by the researcher's own scripts; its results arrive
+as one package (`platform.experiment_result/v1`, `logos_contract.artifacts.experiment_result`):
+the locked protocol, the matrix of jobs, the runs and attempts, the results, the data of each
+figure, provenance and quality. Large files stay outside the object, named by sha256.
+`check_result_package` rejects what shape cannot: unknown ids, records that contradict
+themselves, a package marked complete that is not. The package holds results, never verdicts.
+
+Seventeen steps in four blocks, one per stage the researcher sees:
+
+| Block | Steps |
+|---|---|
+| Data | `intake` (the package in eight parts, every reference checked at Crossref, arXiv or OpenAlex), `data_report` (the standard report frame of 51 fields, the profile, the claim ceiling), `evidence` (the ledger, quotable source sentences, values recomputed from the package) |
+| Argue | `axis` (every statement with its type and status), `debate` (each critical question of each claim's scheme: answered by the record in code, else critic, proponent and judge), `toulmin`, `graph` (AIF), `evaluate` (ASPIC+ grounded labels, the strength each claim may take, the frozen graph) |
+| Write | `journal` (the writing contract from the journal profile), `outline`, `contracts` (each paragraph and each sentence planned), `draft` (writers side by side), `readback` (the draft read back against the frozen graph) |
+| Verify | `journal_fit` (style measured and aligned without changing meaning), `review` (method, evidence and writing reviewers), `revision` (only the touched sentences patched), `signoff` (final checks, back matter, PDF by tectonic) |
+
+Gates (`light`): `lock_claims` after `evaluate`, `sign_manuscript` after `signoff`. Inside the
+steps the researcher is asked, through `ctx.ask`, whether to start from the record, how strongly to
+word the findings, and what the record cannot settle (an analysis outside the plan, an
+inconclusive result, a deadlocked claim, a widened claim, reviewers who disagree); auto takes the
+recommended answer. **The ledger** holds every number the paper may print under a key; a writer
+prints it with `{{key}}` and code renders it, so no model types a result. **Obligations** are what
+an honest report must contain, each with the ledger keys that show it is met. **Style**
+(`style.py`) holds the rules of scientific writing code can check: claim strength against the
+ceiling, causal words, "significant" without a test, an overstated null result, wordiness,
+readability, abbreviations, title and abstract conventions. **The journal** is a `JournalProfile`;
+only `generic` exists until the journal stages supply one.
 
 ## The Platform (`management`)
 

@@ -11,7 +11,7 @@ rebuild it here.
 
 ```text
 packages/   contract (logos_contract), engine (logos_engine): shared libraries, no service
-stages/     dataset, hypothesis, experiment-design: one HTTP engine per stage
+stages/     dataset, hypothesis, experiment-design, writing: one HTTP engine per stage
 services/   management (the Platform), oversight (the AI PI)
 eval/       scored benches with real models (logos_eval)
 scripts/    workspace tooling (lanes.py: the test selector)
@@ -36,7 +36,7 @@ Run from the repository root.
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
-`logos-experiment-design`, `logos-contract`, `logos-engine`, `logos-eval`. The machine has little
+`logos-experiment-design`, `logos-writing`, `logos-contract`, `logos-engine`, `logos-eval`. The machine has little
 memory: keep xdist at `N=2` (the default) and never run two suites at once.
 
 ## Hard rules
@@ -103,6 +103,12 @@ memory: keep xdist at `N=2` (the default) and never run two suites at once.
   `uv run --with statsmodels tests/fixtures/stats_reference.py` and commit generator and fixture
   together. A new finding category goes into `contracts.py` `FINDING_CATEGORIES` and the contract
   `FindingCategory`.
+- **writing**: a model never types a result: every number is a ledger mark (`{{key}}`) that code
+  prints, and a typed numeral must appear in the package's own text. Verdicts come from each
+  analysis's decision rule in code (`evidence.py`), never from a model. A citation names a source
+  `sources.py` verified; an unconfirmed reference is quarantined, never cited. Claim statuses,
+  IN/OUT labels and the claim ceiling come from code (`frame.py`, `argument.py`). A new hard rule
+  goes into `paper.py` or `style.py` and the prompt of its step in `prompts.py`.
 
 ## Platform (`services/management`)
 

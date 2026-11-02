@@ -1,3 +1,5 @@
+from typing import Any
+
 from pydantic import BaseModel, Field, SecretStr
 
 
@@ -11,6 +13,9 @@ class PipelineStage(BaseModel):
     stage_key: str = Field(min_length=1)
     engine: str
     loop_back_to: list[str] = Field(default_factory=list)
+    #: Engine settings this pipeline sets for the stage, over the admin's: a pipeline that ends
+    #: the writing stage on its outline sets ``stop_after``.
+    settings: dict[str, Any] = Field(default_factory=dict)
 
 
 def validate_pipelines(engines, pipelines, default_pipeline, callback_base) -> None:
