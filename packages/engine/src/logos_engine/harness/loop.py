@@ -19,6 +19,7 @@ from ..spec import SpecError
 from .actions import ActionPipeline, InboxKind, Outcome
 from .contract import Actor, ContractItem, ItemState, ItemStatus, Workspace, evaluate
 from .journal import AttemptNote, HarnessState, Journal
+from .project import PROJECT_TOOL_NAMES, project_tools
 
 if TYPE_CHECKING:
     from .spec import HarnessSpec
@@ -41,7 +42,7 @@ class Repaired(BaseModel):
 
 
 #: Tools every repair task has, besides the engine's own. Engine tools may not use these names.
-BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair")
+BUILTIN_TOOLS = ("read_object", "contract_status", "cannot_repair", *PROJECT_TOOL_NAMES)
 _SHOWN = 2_000  # characters of an object shown in a repair task
 _READ = 8_000  # characters of an object one read returns
 _EARLIER = 1_500  # characters of the earlier-attempts section of a repair task
@@ -79,7 +80,8 @@ _tools: ContextVar[list[Tool[Any]] | None] = ContextVar("harness_tools", default
 
 def current_tools() -> list[Tool[Any]]:
     """The engine's tools as the running step routes them: every call through its action
-    pipeline, so the permission policy holds for code that runs an agent outside the loop."""
+    pipeline, so the permission policy holds for code that runs an agent outside the loop. The
+    read-only project tools come last; they change nothing and pass no pipeline."""
     found = _tools.get()
     if found is None:
         raise RuntimeError("no harness tools are bound: run inside bound_tools")
@@ -89,7 +91,12 @@ def current_tools() -> list[Tool[Any]]:
 @contextmanager
 def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]:
     """Make the engine's tools, wrapped through ``pipeline``, what ``current_tools`` returns."""
-    token = _tools.set([_wrapped(ht, action_of(spec, ht.action), pipeline) for ht in spec.tools])
+    token = _tools.set(
+        [
+            *(_wrapped(ht, action_of(spec, ht.action), pipeline) for ht in spec.tools),
+            *project_tools(),
+        ]
+    )
     try:
         yield
     finally:
@@ -237,6 +244,7 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
             cannot_repair,
             mutates=True,
         ),
+        *project_tools(),
     ]
 
 

@@ -79,12 +79,14 @@ def confirm(
     alpha: float,
     seed: int,
     most_candidates: int,
+    prior_reserve_tests: int = 0,
 ) -> list[dict[str, Any]]:
     """Test each candidate on the reserve rows. The family is closed in advance: the adjusted p of
-    a candidate is ``min(1, p_one_sided * most_candidates)`` (Bonferroni over the most candidates a
-    run may have), whatever the round or the number of candidates in this call. A candidate is
-    tier ``reserve`` when its adjusted p is below ``alpha`` and the sign agrees; the tier is None
-    otherwise."""
+    a candidate is ``min(1, p_one_sided * family)`` (Bonferroni), whatever the round or the number
+    of candidates in this call. The family is the most candidates a run may have plus
+    ``prior_reserve_tests``, the candidates that earlier runs tested on the same reserve rows (from
+    the project views: ``prior_tests``); a first run has none. A candidate is tier ``reserve`` when
+    its adjusted p is below ``alpha`` and the sign agrees; the tier is None otherwise."""
     tests = []
     for candidate in candidates:
         test = _test(
@@ -99,7 +101,8 @@ def confirm(
         )
         test = {**test, "tier": None, "p_adjusted": None}
         if test["computed"]:
-            adjusted = min(1.0, test["p_one_sided"] * max(most_candidates, 1))
+            family = max(most_candidates, 1) + max(prior_reserve_tests, 0)
+            adjusted = min(1.0, test["p_one_sided"] * family)
             test["p_adjusted"] = significant(adjusted)
             if adjusted < alpha and test["sign_agrees"]:
                 test["tier"] = RESERVE_TIER

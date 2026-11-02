@@ -15,6 +15,7 @@ from logos_engine.harness import (
     HarnessTool,
     Workspace,
     current_workspace,
+    load_views,
     no_unreferenced_digits,
 )
 from logos_tables.harmonise import normalise_text
@@ -23,7 +24,13 @@ from pydantic import BaseModel, Field
 
 from logos_execution import exploration, handoff, names, programs
 from logos_execution.data.candidates import confirm, replicate, untouched
-from logos_execution.data.subgroups import modifier_timing, subgroup_scan, time_axes
+from logos_execution.data.subgroups import (
+    PROCEDURE,
+    modifier_timing,
+    prior_tests,
+    subgroup_scan,
+    time_axes,
+)
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
 from logos_execution.report.iceman import rate
@@ -107,6 +114,7 @@ def _explore(ctx: RunContext, args: ExploreArgs) -> dict[str, Any]:
         base_seed(lock_of(ws)) + LEDGER_OFFSET + index,
         max_failed_share=limits.explore_max_failed_share,
         axes=axes,
+        prior_scans=prior_tests(load_views(ctx), PROCEDURE, lock_of(ws).split_digest),
     )
     if "refused" in entry:
         return refuse(entry["refused"])
@@ -376,6 +384,7 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
         alpha,
         seed,
         limits_of(ws).explore_max_candidates,
+        prior_reserve_tests=prior_tests(load_views(ctx), "reserve", lock_of(ws).split_digest),
     )
     releases = [
         *plan.design_diagnosis.get("releases", []),

@@ -33,6 +33,10 @@ class PlatformSettings(BaseModel):
     oversight_contact_email: str | None = None
     # The level of the PI's e-value ledger: a claim is promoted when its product reaches 1 / alpha.
     oversight_evalue_alpha: float = Field(0.05, gt=0, lt=1)
+    # Characters of the project brief a stage reads; code cuts the oldest detail first and says so.
+    project_brief_chars: int = Field(6000, ge=500)
+    # Stage runs in which a review finding kind recurs before the brief lists it as a lesson.
+    project_lesson_min_runs: int = Field(3, ge=2)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:

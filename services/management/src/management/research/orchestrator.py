@@ -90,7 +90,13 @@ from management.research.platform_settings import (
     effective_engine_settings,
     load_platform_settings,
 )
+from management.research.project_artifact import (
+    build_project_views,
+    store_project_views,
+    without_views,
+)
 from management.research.project_budget import over_budget
+from management.research.project_record import record_decision, record_stage_tests
 from management.research.reviews import validate_gate_action
 from management.research.seal import data_card, latest_seal, to_contract, write_seal
 from management.research.stage_runs import (
@@ -466,6 +472,16 @@ async def start_stage(
         await sync_run_status(db, run, stage=row)
         await db.commit()
         return row
+    inputs = without_views(inputs)
+    views = await build_project_views(db, app_state, run)
+    if views is not None:
+        stored = await store_project_views(db, app_state, run, row, views)
+        ref = artifact_ref(app_state, stage.engine, stored, primary=False)
+        inputs = inputs.model_copy(update={"artifacts": [*inputs.artifacts, ref]})
+    row.config_snapshot = {
+        **row.config_snapshot,
+        "inputs": inputs.model_dump(mode="json", by_alias=True),
+    }
     callback_base = (settings.engine_callback_base_url or settings.public_base_url).rstrip("/")
     req = RunCreateRequest(
         contract_version=CONTRACT_VERSION,
@@ -650,6 +666,12 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
     if old_status != stage_run.status:
         append_run_event(db, run, stage_run, "stage.status_changed", {"status": stage_run.status})
     changed = old_status != stage_run.status
+    if changed and stage_run.status == "COMPLETED" and app_state is not None:
+        try:  # the tests of the stage run join the project record; a backfill repeats this
+            async with db.begin_nested():
+                await record_stage_tests(db, app_state, run, stage_run)
+        except Exception:
+            logger.exception("project tests of stage run %s failed", stage_run.id)
     if (
         changed
         and stage_run.status == "COMPLETED"
@@ -1068,7 +1090,9 @@ def _consultation_payload(consultation_id) -> dict:
 
 
 def _audit_decision(db, run, stage_run, decision) -> None:
-    """Every decision on a stage, by a person, the AI PI or the system, for the activity feed."""
+    """Every decision on a stage, by a person, the AI PI or the system, for the activity feed and
+    the project record."""
+    record_decision(db, run, stage_run, decision)
     record_audit(
         db,
         actor_user_id=decision.decided_by_user_id,
