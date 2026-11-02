@@ -55,6 +55,16 @@ def test_hypothesis_set_needs_two_distinct_claims_and_one_primary():
     assert len(HypothesisSet.model_validate(_set(claim_keys=["a", "b"])).hypotheses) == 2
 
 
+def test_an_unset_hypothesis_id_stays_out_of_the_dump_and_a_set_one_stays_in():
+    plain = HypothesisSet.model_validate(_set(claim_keys=["a", "b"]))
+    assert all("id" not in entry for entry in plain.model_dump(mode="json")["hypotheses"])
+    body = _set(claim_keys=["a", "b"])
+    for entry, hid in zip(body["hypotheses"], ("H1", "H4"), strict=True):
+        entry["id"] = hid
+    named = HypothesisSet.model_validate(body)
+    assert [e["id"] for e in named.model_dump(mode="json")["hypotheses"]] == ["H1", "H4"]
+
+
 def test_hypothesis_ids_are_all_given_or_none_and_distinct():
     def with_ids(*ids):
         body = _set(claim_keys=["a", "b"])

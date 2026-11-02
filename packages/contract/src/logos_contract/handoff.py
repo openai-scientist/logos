@@ -107,7 +107,8 @@ class LiteratureBase(HandoffObject):
 
 class HypothesisEntry(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
-    id: str | None = None
+    # Left out when unset, so a set saved without ids keeps the hash its lock pinned.
+    id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     statement: str
     claim_key: str
     claim_type: str
