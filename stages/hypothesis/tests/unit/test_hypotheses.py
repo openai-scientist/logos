@@ -26,6 +26,7 @@ from logos_hypothesis.evidence.models import (
 )
 from logos_hypothesis.hypotheses import (
     CHECK_PRIOR_ART,
+    DICTIONARY_COLUMNS,
     PROPOSE,
     PriorArtArgs,
     ProposeArgs,
@@ -158,16 +159,6 @@ def workspace(snapshot: dict | None = SNAPSHOT) -> Workspace:
     return ws
 
 
-def rest(variables: dict[str, list[str]], snapshot: dict = SNAPSHOT) -> list[dict[str, str]]:
-    """Every dictionary column that is neither exposure, outcome nor covariate, set aside."""
-    named = {c for key in ("exposure", "outcome", "covariates") for c in variables[key]}
-    return [
-        {"column": row["column"], "reason": "no_cause"}
-        for row in snapshot["dictionary"]
-        if row["column"] not in named
-    ]
-
-
 def args(**over: Any) -> ProposeArgs:
     base: dict[str, Any] = {
         "statement": "Remote developers report higher job satisfaction.",
@@ -187,10 +178,7 @@ def args(**over: Any) -> ProposeArgs:
         "confounders": [{"name": "age", "card_ids": ["c1"]}],
         "constructs": [{"concept": "work setting", "variable": "RemoteWork", "fit": "direct"}],
     }
-    merged = {**base, **over}
-    if "covariates_set_aside" not in merged:
-        merged["covariates_set_aside"] = rest(merged["variables"])
-    return ProposeArgs.model_validate(merged)
+    return ProposeArgs.model_validate({**base, **over})
 
 
 def propose(ws: Workspace, **over: Any) -> dict[str, Any]:
@@ -224,6 +212,7 @@ def test_the_tools_use_the_declared_actions():
     assert tools == {
         "propose_hypothesis": PROPOSE.name,
         "check_prior_art": CHECK_PRIOR_ART.name,
+        "dictionary_columns": DICTIONARY_COLUMNS.name,
         "select_set": "hypothesis.select_set",
     }
 
@@ -540,44 +529,56 @@ async def test_prior_art_shows_the_papers_framed_and_still_checks_the_original_a
     assert shown["title"].startswith("<<outside:")
 
 
-# -- covariate accounting -------------------------------------------------------------------------
+# -- covariates and the dictionary ----------------------------------------------------------------
+
+DICTIONARY_25 = [
+    {"column": f"Col{i:02d}", "type": "numeric", "time_axis": "before", "role": "covariate"}
+    for i in range(22)
+]
+DICTIONARY_25 += [
+    {"column": "RemoteWork", "type": "categorical", "time_axis": "before", "role": "exposure"},
+    {"column": "JobSat", "type": "numeric", "time_axis": "after", "role": "outcome"},
+    {"column": "OrgSize", "type": "categorical"},
+]
 
 
-def test_the_set_aside_columns_reach_the_stored_hypothesis():
-    ws = workspace()
-    propose(ws)
-    assert ws.get("hypotheses")[0]["covariates_set_aside"] == [
-        {"column": "OrgSize", "reason": "no_cause"}
-    ]
-
-
-def test_a_proposal_missing_a_column_is_refused_and_names_it():
-    ws = workspace()
-    refused = propose(ws, covariates_set_aside=[])
-    assert "OrgSize" in refused["error"] and "covariates_set_aside" in refused["error"]
-    assert ws.get("hypotheses") is None
-
-
-def test_a_column_in_both_lists_is_refused():
-    ws = workspace()
-    refused = propose(ws, covariates_set_aside=[{"column": "Age", "reason": "no_cause"}])
-    assert "more than once: ['Age']" in refused["error"]
-    assert "OrgSize" in refused["error"]
-
-
-def test_a_column_set_aside_twice_is_refused():
-    ws = workspace()
-    twice = [{"column": "OrgSize", "reason": "no_cause"}] * 2
-    assert "more than once: ['OrgSize']" in propose(ws, covariates_set_aside=twice)["error"]
-
-
-def test_the_exposure_is_neither_a_covariate_nor_set_aside():
-    ws = workspace()
-    aside = [{"column": c, "reason": "no_cause"} for c in ("OrgSize", "RemoteWork")]
-    assert (
-        "neither covariates nor set aside: ['RemoteWork']"
-        in (propose(ws, covariates_set_aside=aside)["error"])
+def columns_answer(ws: Workspace) -> dict[str, Any]:
+    tool = next(
+        ht.tool
+        for ht in hypothesis_tools(lambda ctx: _Literature([]))
+        if ht.action == DICTIONARY_COLUMNS.name
     )
+    with bound_workspace(ws):
+        return tool.run(_Ctx(), tool.args())
+
+
+def test_the_dictionary_columns_come_in_one_call_without_paging():
+    answer = columns_answer(workspace({**SNAPSHOT, "dictionary": DICTIONARY_25}))
+    assert answer["count"] == 25 and len(answer["columns"]) == 25
+    assert answer["columns"][22] == {
+        "column": "RemoteWork",
+        "type": "categorical",
+        "time_axis": "before",
+        "role": "exposure",
+    }
+    assert answer["columns"][24] == {"column": "OrgSize", "type": "categorical"}
+    assert "truncated" not in answer and "next_offset" not in answer
+
+
+def test_the_dictionary_columns_without_a_dataset_say_so():
+    assert "no dataset" in columns_answer(workspace(snapshot=None))["error"]
+
+
+def test_three_covariates_of_twenty_five_columns_are_accepted_with_no_other_list():
+    dictionary = [{**row, "time_axis": "before"} for row in DICTIONARY_25]
+    ws = workspace({**SNAPSHOT, "dictionary": dictionary})
+    variables = {
+        "exposure": ["RemoteWork"],
+        "outcome": ["JobSat"],
+        "covariates": ["Col00", "Col01", "Col02"],
+    }
+    assert "id" in propose(ws, variables=variables)
+    assert ws.get("hypotheses")[0]["variables"]["covariates"] == ["Col00", "Col01", "Col02"]
 
 
 def test_a_column_measured_after_the_outcome_is_never_a_covariate():
@@ -593,22 +594,13 @@ def test_a_column_measured_after_the_outcome_is_never_a_covariate():
     ws = workspace(snapshot)
     refused = propose(ws)
     assert "measured after the outcome" in refused["error"] and "['Age']" in refused["error"]
-    aside = [
-        {"column": "OrgSize", "reason": "no_cause"},
-        {"column": "Age", "reason": "after_outcome"},
-    ]
     variables = {"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []}
-    assert "id" in propose(ws, variables=variables, covariates_set_aside=aside)
+    assert "id" in propose(ws, variables=variables)
 
 
-def test_a_reason_outside_the_closed_set_is_refused():
-    with pytest.raises(ValueError, match="reason"):
-        args(covariates_set_aside=[{"column": "OrgSize", "reason": "because"}])
-
-
-def test_without_a_dataset_nothing_is_accounted_for():
+def test_without_a_dataset_a_proposal_needs_no_dictionary():
     ws = workspace(snapshot=None)
-    assert "id" in propose(ws, covariates_set_aside=[])
+    assert "id" in propose(ws)
 
 
 # -- the breadth of the pool ----------------------------------------------------------------------
@@ -662,7 +654,6 @@ def propose_pair(ws: Workspace, exposure: str, outcome: str, prediction: str = "
             card_ids=[],
             prediction=prediction,
             variables=variables,
-            covariates_set_aside=rest(variables, WIDE_SNAPSHOT),
             constructs=[],
         ),
     )

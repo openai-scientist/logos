@@ -3,13 +3,7 @@ import json
 from enum import StrEnum
 from typing import Any, Literal, Self
 
-from pydantic import (
-    ConfigDict,
-    Field,
-    SerializerFunctionWrapHandler,
-    model_serializer,
-    model_validator,
-)
+from pydantic import ConfigDict, Field, model_validator
 
 from .base import ContractModel
 
@@ -122,10 +116,6 @@ class HypothesisEntry(ContractModel):
     exposure: list[str] = Field(default_factory=list)
     outcome: list[str] = Field(default_factory=list)
     covariates: list[str] = Field(default_factory=list)
-    #: Each dictionary column that is neither exposure, outcome nor covariate: ``column`` and
-    #: ``reason`` (instrument, mediator, collider, after_outcome, no_cause, same_as_included,
-    #: identifier).
-    covariates_set_aside: list[dict[str, Any]] = Field(default_factory=list)
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"] | None = None
     constructs: list[str] = Field(default_factory=list)
     confounders: list[dict[str, Any]] = Field(default_factory=list)
@@ -136,15 +126,6 @@ class HypothesisEntry(ContractModel):
     origin: Origin
     evidence_trail: list[dict[str, Any]] = Field(default_factory=list)
     draft_power: dict[str, Any] | None = None
-
-    @model_serializer(mode="wrap")
-    def _omit_empty_set_aside(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """An entry with nothing set aside serializes as it did before the field existed, so the
-        content hash of a published set does not change."""
-        data = handler(self)
-        if not self.covariates_set_aside:
-            data.pop("covariates_set_aside", None)
-        return data
 
 
 class HypothesisSet(HandoffObject):

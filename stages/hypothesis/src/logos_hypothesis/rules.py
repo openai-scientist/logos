@@ -101,11 +101,7 @@ ENGINE = (
         "hypotheses:hypothesis_problems",
     ),
     Rule(
-        "accounts for every other dictionary column exactly once",
-        "hypotheses:hypothesis_problems",
-    ),
-    Rule(
-        "a column measured after the outcome is never a covariate",
+        "code refuses a column the dictionary places after the outcome",
         "hypotheses:hypothesis_problems",
     ),
     Rule(
@@ -766,11 +762,9 @@ BOUNDARIES = (
     # construct of the cell is not tested; the card of the cell does not name columns.
     Boundary("hypotheses.exposure", "check", "hypotheses:hypothesis_problems"),
     Boundary("hypotheses.outcome", "check", "hypotheses:hypothesis_problems"),
-    # Covariates and the columns set aside together cover every other dictionary column exactly
-    # once, and no column measured after the outcome is a covariate. That a covariate is a cause
-    # of the exposure or the outcome, and that a reason fits its column, is not tested.
+    # No column the dictionary places after the outcome is a covariate. That a covariate is a
+    # cause of the exposure or the outcome measured before the exposure is guidance, not tested.
     Boundary("hypotheses.covariates", "check", "hypotheses:hypothesis_problems"),
-    Boundary("hypotheses.covariates_set_aside", "check", "hypotheses:hypothesis_problems"),
     # A closed set. Nothing tests the direction against the cards.
     Boundary("hypotheses.prediction", "bound", "hypotheses:record_hypothesis"),
     # The shape of a construct (fit is a closed set, unmeasured exactly without a variable) is
