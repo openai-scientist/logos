@@ -1,9 +1,12 @@
 """The comparison forks of the adjustment set: computed and posted before the unseal, read after it,
 and never the verdict."""
 
+import typing
+
 import numpy as np
 import pandas as pd
 import pytest
+from logos_contract.artifacts.evidence import EvidenceRecord
 from logos_contract.handoff import AnalysisPlan
 
 from logos_execution import handoff
@@ -17,6 +20,7 @@ from logos_execution.report.judge import (
     fork_verdict,
     judge,
 )
+from logos_execution.report.records import wire_flags
 from logos_execution.report.render import results_md
 from logos_execution.workspace import mapping
 from tests.data.builders import program, survey_card
@@ -136,3 +140,9 @@ def test_the_flag_loses_no_grade_point_and_keeps_the_next_step(done):
         v["hypothesis_id"]: v for v in ws.get("verdicts") if v["experiment_id"].endswith("main")
     }
     assert verdicts["H1"]["next_step"] == "write_paper"
+
+
+def test_a_record_holds_only_flags_the_wire_allows():
+    allowed = typing.get_args(typing.get_args(EvidenceRecord.model_fields["flags"].annotation)[0])
+    assert ADJUSTMENT_DEPENDENT not in allowed and "not_robust" in allowed
+    assert wire_flags({"flags": [ADJUSTMENT_DEPENDENT, "not_robust"]}) == ["not_robust"]

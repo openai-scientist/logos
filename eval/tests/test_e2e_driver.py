@@ -342,3 +342,38 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
     assert e2e.decide(other)[0]["option_id"] == "reject"
     with pytest.raises(e2e.PlatformError):
         e2e.decide({**other, "default_option_id": "missing"})
+
+
+class _ResumePlatform:
+    def __init__(self, stages: list[dict[str, Any]]) -> None:
+        self.listed = stages
+        self.started: list[str] = []
+
+    def set_models(self, env: Any) -> None:
+        pass
+
+    def stages(self, project_id: str, run_id: str) -> list[dict[str, Any]]:
+        return self.listed
+
+    def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
+        self.started.append(stage_run_id)
+
+
+def test_resume_starts_only_the_failed_stage_of_the_named_run() -> None:
+    platform = _ResumePlatform(
+        [
+            {"stage_run_id": "a", "stage_key": "dataset", "status": "ACCEPTED"},
+            {"stage_run_id": "b", "stage_key": "execution", "status": "FAILED"},
+        ]
+    )
+    record = e2e.Record()
+    e2e.resume(platform, record, None, "project:run")  # type: ignore[arg-type]
+    assert (record.project_id, record.run_id, platform.started) == ("project", "run", ["b"])
+
+
+def test_resume_of_a_run_with_no_failed_stage_is_refused() -> None:
+    platform = _ResumePlatform(
+        [{"stage_run_id": "a", "stage_key": "dataset", "status": "ACCEPTED"}]
+    )
+    with pytest.raises(e2e.PlatformError, match="no failed stage"):
+        e2e.resume(platform, e2e.Record(), None, "project:run")  # type: ignore[arg-type]

@@ -163,6 +163,10 @@ class Platform:
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/gates/{gate_id}"
         self.call("POST", path, json=body)
 
+    def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
+        path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/rerun"
+        self.call("POST", path, json={"reason": "the driver resumed a failed stage"})
+
     def accept(
         self, project_id: str, run_id: str, stage_run_id: str, selection: dict[str, list[str]]
     ) -> dict[str, Any]:
@@ -395,6 +399,20 @@ def start(
     print(f"run {record.run_id} started in project {record.project_id}")
 
 
+def resume(platform: Platform, record: Record, env: RunEnv, target: str) -> None:
+    """Start the failed stage of an existing run again, given as ``project_id:run_id``, so a defect
+    in a late stage does not pay for the stages before it again."""
+    platform.set_models(env)
+    record.project_id, record.run_id = target.split(":", 1)
+    failed = [
+        s for s in platform.stages(record.project_id, record.run_id) if s["status"] == "FAILED"
+    ]
+    if not failed:
+        raise PlatformError(0, "NOTHING_TO_RESUME", f"run {record.run_id} has no failed stage")
+    platform.rerun(record.project_id, record.run_id, failed[-1]["stage_run_id"])
+    print(f"run {record.run_id}: started {failed[-1]['stage_key']} again")
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="logos_eval.e2e", description=__doc__.splitlines()[0])
     parser.add_argument("--file", type=Path, required=True, help="the table to upload (CSV)")
@@ -408,6 +426,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--problem", default=DEFAULT_PROBLEM)
     parser.add_argument("--domain", action="append", default=[], help="a research domain")
     parser.add_argument("--hours", type=float, default=3.0, help="wall-clock limit")
+    parser.add_argument(
+        "--resume", help="project_id:run_id of a run whose failed stage to start again"
+    )
     parser.add_argument("--poll", type=float, default=10.0, help="seconds between polls")
     return parser.parse_args(argv)
 
@@ -428,7 +449,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     tag = time.strftime("%Y%m%d-%H%M%S")
     try:
         sign_in(platform, config.email, args.code)
-        start(platform, record, env, args.file, config, tag)
+        if args.resume:
+            resume(platform, record, env, args.resume)
+        else:
+            start(platform, record, env, args.file, config, tag)
         drive(platform, record, config, args.out)
     except PlatformError as exc:
         record.fail(None, exc.code, exc.message)
