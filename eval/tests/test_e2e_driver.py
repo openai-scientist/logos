@@ -40,6 +40,7 @@ class FakePlatform:
         self.error_on = error_on
         self.events: list[dict[str, Any]] = []
         self.accepted: list[tuple[str, dict[str, Any]]] = []
+        self.consultations: list[dict[str, Any]] = []
         self._open_stage()
 
     # -- state -----------------------------------------------------------------------------
@@ -111,6 +112,11 @@ class FakePlatform:
         content = request.content
         if content and request.headers["content-type"].startswith("application/json"):
             self.bodies[f"{method} {path}"] = json.loads(content)
+        if path.endswith("/pi"):
+            rows, self.consultations = self.consultations, []
+            return self._ok({"open_consultations": rows})
+        if "/pi/consultations/" in path:
+            return self._ok({"status": "endorsed"})
         if path == "/auth/email/start":
             return self._ok({})
         if path == "/auth/email/verify":
@@ -295,6 +301,20 @@ def _frozen(fake: FakePlatform):
         return real(request)
 
     return handle
+
+
+def test_e2e_takes_the_advice_of_a_pi_consultation_that_waits_for_the_researcher(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    fake.consultations = [
+        {"id": "c1", "kind": "charter", "status": "awaiting_researcher", "stage_key": None},
+        {"id": "c2", "kind": "failure", "status": "sent", "stage_key": "dataset"},
+    ]
+    record, _ = run_flow(fake, tmp_path)
+    assert ("POST", "/projects/p1/runs/r1/pi/consultations/c1/endorse") in fake.calls
+    assert ("POST", "/projects/p1/runs/r1/pi/consultations/c2/endorse") not in fake.calls
+    assert {"stage": None, "kind": "charter", "rule": "endorse PI"} in record.answers
 
 
 def test_e2e_an_api_error_carries_its_status_and_stable_code(tmp_path: Path) -> None:
