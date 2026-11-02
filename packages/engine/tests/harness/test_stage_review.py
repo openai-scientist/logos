@@ -213,3 +213,12 @@ async def test_a_repeated_action_is_one_line_with_its_count(tmp_path):
 def test_which_answers_send_the_stage_back(option, text, note):
     answer = Answer(option_id=option, label=option, text=text, by="researcher")
     assert _note_of(answer) == note
+
+
+def test_open_problems_are_followed_by_the_sentence_that_asks_the_researcher_to_check_them():
+    from logos_engine.harness.review import CHECK_THE_FINDINGS
+    from logos_engine.harness.stage_review import question_words
+
+    with_risks = question_words(["Do a thing"], ["The plan is wrong."], 0, False).splitlines()
+    assert with_risks[with_risks.index("- The plan is wrong.") + 1] == CHECK_THE_FINDINGS
+    assert CHECK_THE_FINDINGS not in question_words(["Do a thing"], [], 0, False)

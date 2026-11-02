@@ -13,7 +13,7 @@ from .checkpoint import Checkpoint
 from .contract import Actor, Workspace
 from .host import HarnessHost
 from .journal import Journal, StageReview
-from .review import HarnessFinding, Verification
+from .review import CHECK_THE_FINDINGS, HarnessFinding, Verification
 
 SEND_BACK = "send_back"
 #: The workspace object that keeps the researcher's notes, written only for a researcher's reply.
@@ -61,6 +61,7 @@ def question_words(lines: Sequence[str], risks: Sequence[str], rounds: int, last
     if risks:
         parts += ["The independent review found these problems and they are still open:"]
         parts += [f"- {risk}" for risk in risks]
+        parts.append(CHECK_THE_FINDINGS)
     if rounds:
         parts.append(f"You have sent this stage back {rounds} time{'s' if rounds > 1 else ''}.")
     if last:
