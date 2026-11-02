@@ -69,7 +69,9 @@ min_cell minus 1 is never shown.
   Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
   reason (record_no_rule); describe_columns asks the model for the units.
 - Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
-  model). Use the mark codebook only when a codebook was read for the dataset.
+  model). Use the mark codebook only when a codebook was read for the dataset. A value outside the
+  levels counts as missing in every analysis: levels marked file list every value the file holds,
+  and levels that leave out most rows of a column need a codebook.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
   return counts of failing rows. Every question column is covered by at least one check. A failing
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules

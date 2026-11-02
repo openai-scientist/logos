@@ -145,6 +145,11 @@ ENGINE = (
         "items:check_dictionary",
     ),
     Rule(
+        "levels marked file list every value the file holds, and levels that leave out most rows "
+        "of a column need a codebook.",
+        "tools.dictionary:_levels_refusal",
+    ),
+    Rule(
         "Consistency rules (one column must not exceed another) and validity rules (a range or "
         "levels) come with a source mark.",
         "items:check_data_checks",

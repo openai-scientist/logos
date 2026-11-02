@@ -14,7 +14,8 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
 from logos_dataset import derived, describe
@@ -51,6 +52,7 @@ CONFIRM_SOURCE_ATTRIBUTES = ActionType(
     floor=Level.must_ask,
 )
 
+_SHOWN_VALUES = 5
 _MEANING_MAX = 300
 _LARGER_SET_MAX = 200
 RuleSource = Literal["file", "codebook", "model"]
@@ -149,6 +151,32 @@ _ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope")
 _RULES = ("min", "max", "levels", "unique")
 
 
+def _levels_refusal(ws: Workspace, args: SetRowArgs) -> str | None:
+    """Why the file contradicts a levels rule: the analysis treats a value outside the levels as
+    missing, so a wrong rule silently drops rows. A codebook may rule out most of a column."""
+    if not args.levels or args.rule_source == "codebook":
+        return None
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    found = next((v for v in variables if v["name"] == args.column), {})
+    listed = [
+        x for x in found.get("values") or [] if not x.get("missing") and not is_merged(x["value"])
+    ]
+    outside = [x for x in listed if not {x["value"], x.get("label")} & set(args.levels)]
+    if not outside:
+        return None
+    names = ", ".join(x["value"] for x in outside[:_SHOWN_VALUES])
+    if args.rule_source == "file":
+        return f"the file also holds {names}: a rule marked file lists every value the file holds"
+    counts = [x.get("count") or 0 for x in listed]
+    lost = sum(x.get("count") or 0 for x in outside)
+    if lost * 2 > sum(counts):
+        return (
+            f"these levels leave out most rows of {args.column} ({names}), and the analysis would "
+            "treat them as missing; list the values the column holds or set no levels"
+        )
+    return None
+
+
 def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | None:
     ws = current_workspace()
     given = args.model_fields_set - {"column"}
@@ -163,6 +191,8 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return "no codebook was read for this dataset; use file or model as the rule_source"
     if args.min is not None and args.max is not None and args.min > args.max:
         return "min is above max"
+    if refused := _levels_refusal(ws, args):
+        return refused
     if args.role in ("exposure", "outcome") and args.column in cut_columns(ws):
         return f"the recipe already cuts values of {args.column}; a question column is never cut"
     scope = args.key_scope or row.get("key_scope")

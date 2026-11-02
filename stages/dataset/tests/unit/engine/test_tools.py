@@ -530,3 +530,41 @@ def test_a_missing_code_or_cast_on_the_outcome_is_a_plan_requirement_not_a_step(
     refused(result, "recorded as a plan requirement")
     assert ws.get("plan_requirements")[0]["anomaly_id"] == "code:Pay:2000000"
     assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def _held_levels(ws) -> tuple[str, list[dict]]:
+    """A column whose card lists several values, with those values."""
+    card = ws.get("data_card")
+    found = next(
+        v
+        for v in card["variables"]
+        if len([x for x in v["values"] if not x.get("missing")]) >= 2 and v["kind"] != "identifier"
+    )
+    return found["name"], [x for x in found["values"] if not x.get("missing")]
+
+
+def test_levels_marked_file_must_list_every_value_the_file_holds(state):
+    ctx, ws = state
+    column, values = _held_levels(ws)
+    before = dictionary_of(ws)
+    refused(
+        one_row(ctx, ws, column=column, levels=[values[0]["value"]], rule_source="file"),
+        "the file also holds",
+    )
+    assert dictionary_of(ws) == before
+    result = one_row(
+        ctx, ws, column=column, levels=[x["value"] for x in values], rule_source="file"
+    )
+    assert "error" not in result  # positive control: the whole list is a true statement
+
+
+def test_levels_that_leave_out_most_rows_are_refused_and_a_rare_value_may_be_ruled_out(state):
+    ctx, ws = state
+    column, values = _held_levels(ws)
+    by_count = sorted(values, key=lambda x: x["count"])
+    smallest, others = by_count[0], [x["value"] for x in by_count[1:]]
+    refused(
+        one_row(ctx, ws, column=column, levels=[smallest["value"]], rule_source="model"),
+        "leave out most rows",
+    )
+    assert "error" not in one_row(ctx, ws, column=column, levels=others, rule_source="model")
