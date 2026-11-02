@@ -547,9 +547,10 @@ def test_harmonisation_does_not_apply_without_a_validation_source(tmp_path):
 def test_every_question_column_needs_a_pair_or_a_recorded_absence(state):
     ctx, ws = state
     mapped(ctx, ws)
-    assert "RemoteWork, JobSat" in red(items.check_harmonisation, ws)
+    # code paired JobSat, which has the same name in both tables; RemoteWork has another name there
+    reason = red(items.check_harmonisation, ws)
+    assert "RemoteWork" in reason and "JobSat" not in reason
     call(ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="WorkSetting")
-    call(ctx, ws, "harmonise_pair", primary_column="JobSat", validation_column="JobSat")
     assert items.check_harmonisation(ws).ok
 
 

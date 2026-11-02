@@ -119,10 +119,11 @@ min_cell minus 1 is never shown.
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
 - Split: code decides it again whenever the question map, the outcome or the recipe changes.
   You have no tool for it.
-- Sources and joins: a validation source is never joined; pair its columns with the primary's with
-  harmonise_pair (a value_map from the primary's levels to the validation spelling when they
-  differ). The object "harmonisation" lists the validation source's column names; a column may
-  carry another name there, so look for it before you record an absence. Every question column
+- Sources and joins: a validation source is never joined. Code already paired each column of the
+  same name whose levels overlap enough; pair the others with harmonise_pair (a value_map from the
+  primary's levels to the validation spelling when they differ). The object "harmonisation" lists
+  the pairs and the validation source's column names; a column may carry another name there, so
+  look for it before you record an absence. Every question column
   has a pair or a recorded absence, and the overlap of levels of a pair is at least
   harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused.
   A join with a dataset on the researcher's machine is refused. A join of

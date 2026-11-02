@@ -450,6 +450,18 @@ def test_harmonisation_lists_the_validation_columns_so_renamed_ones_can_be_paire
     assert "WorkSetting" not in stored["same_name"]
 
 
+def test_code_pairs_a_column_of_the_same_name_only_when_its_levels_overlap(state):
+    _, ws = state
+    stored = ws.get("harmonisation")
+    pairs = {p["primary_column"]: p for p in stored["pairs"]}
+    assert pairs
+    assert set(pairs) <= set(stored["same_name"])
+    floor = ws.get("limits")["harmonise_min_overlap"]
+    assert all(p["validation_column"] == name for name, p in pairs.items())
+    assert all(p["overlap"] >= floor for p in pairs.values())
+    assert "RemoteWork" not in pairs  # another name in the validation source: the agent's call
+
+
 def test_harmonise_pair_refuses_unknown_columns(state):
     ctx, ws = state
     refused(
