@@ -108,7 +108,7 @@ def test_the_report_names_every_hypothesis_verdict_and_grade():
     assert "Confounding E-value for H1" in text and "explain the estimate away" in text
     assert "Negative control for H1" in text
     assert "age tertiles" in text and "rank_family used" in text
-    assert "Next step: write the paper (write_paper)" in text
+    assert "Next step: Write the paper." in text
 
 
 def test_the_report_opens_with_one_summary_row_per_hypothesis():
@@ -120,7 +120,7 @@ def test_the_report_opens_with_one_summary_row_per_hypothesis():
         hid = verdict["hypothesis_id"]
         row = next(line for line in summary.splitlines() if line.startswith(f"| {hid} |"))
         assert f"| {verdict['verdict']} |" in row and f"| {bundle.grade[hid]['grade']} |" in row
-    assert "- Replicator:" in summary and "- Next step: write the paper" in summary
+    assert "- Replicator:" in summary and "- Next step: Write the paper." in summary
     validations = [e for e in bundle.robustness if e.get("kind") == "validation"]
     assert validations
     for entry in validations:
@@ -230,13 +230,46 @@ def test_a_signal_set_aside_shows_its_reason_in_the_ledger_table():
     assert "| set aside: the level merges many small countries |" in text
 
 
-def test_only_reserve_and_replicated_candidates_count_as_confirmed():
+def test_only_reserve_and_replicated_candidates_are_called_held_back():
     bundle, _ = scenario.bundle()
     summary = results_md(bundle, s.plan()).split("## Summary", 1)[1].split("\n## ", 1)[0]
     line = next(x for x in summary.splitlines() if x.startswith("- Candidates from the"))
-    confirmed, weaker = line.split("weaker tier", 1)
-    assert "1 confirmed" in confirmed and "remotework*country|jobsat|>0" in confirmed
-    assert "remotework*orgsize" not in confirmed and "remotework*orgsize" in weaker
+    strong, weaker = line.split("checked only on rows already opened", 1)
+    assert "confirmed" not in line and "|" not in line
+    assert "1 held on rows kept back" in strong and "remotework*country and jobsat" in strong
+    assert "remotework*orgsize" not in strong and "remotework*orgsize" in weaker
+
+
+def test_the_exploration_findings_are_grouped_by_how_strongly_they_hold():
+    bundle, _ = scenario.bundle()
+    found = results_md(bundle, s.plan()).split("## What this study found", 1)[1]
+    found = found.split("## Summary", 1)[0]
+    held, weaker = (
+        next(x for x in found.splitlines() if x.startswith(f"- {head}"))
+        for head in ("Held on rows kept back", "Checked only on rows already opened")
+    )
+    assert "remotework*country and jobsat (higher with higher)" in held
+    assert "remotework*orgsize" in weaker and "remotework*orgsize" not in held
+    assert "|" not in found.split("worth a new study", 1)[1]
+    assert "none of them shows that one causes the other" in found
+
+
+def test_a_p_value_below_one_in_a_thousand_reads_as_a_bound_and_the_stored_number_is_kept():
+    from logos_execution.report.judge import p_text
+    from logos_execution.report.render import fmt_p
+
+    assert p_text(0.0) == "< 0.001" and p_text(8.4e-90) == "< 0.001"
+    assert p_text(0.0214) == "0.0214" and p_text(0.001) == "0.001"
+    assert fmt_p(0.0) == "< 0.001" and fmt_p(3.373e-156) == "< 0.001"
+    assert fmt_p(0.02145) == "0.02145" and fmt_p(None) == "none"
+    bundle, _ = scenario.bundle()
+    results = [dict(r) for r in bundle.confirmatory_results]
+    results[0]["estimate"] = {**results[0]["estimate"], "p_value": 0.0}
+    tiny = bundle.model_copy(update={"confirmatory_results": results})
+    text = results_md(tiny, s.plan())
+    row = next(x for x in text.splitlines() if x.startswith("| H1-main |"))
+    assert "| < 0.001 |" in row and "| 0 |" not in row
+    assert tiny.confirmatory_results[0]["estimate"]["p_value"] == 0.0
 
 
 def test_a_replicator_that_did_not_run_is_not_presented_as_a_run():
@@ -380,6 +413,26 @@ def test_the_report_says_when_a_flag_changed_the_next_step():
     assert "the flag x changes it to revise_plan" in results_md(bundle, p["plan"])
 
 
+def test_the_next_step_reads_as_advice_with_the_reason_from_the_note():
+    verdicts = scenario.parts()["verdicts"]
+    primary = next(
+        v for v in verdicts if v["gate"] == "primary" and v["experiment_id"] == "H1-main"
+    )
+    primary["next_step"] = "replicate"
+    primary["next_step_note"] = (
+        "the table of the hypothesis gives write_paper; the failed requirement dataset_fitness "
+        "changes it to replicate: the claim rests on a requirement that was not met"
+    )
+    bundle, p = scenario.bundle(verdicts=verdicts)
+    text = results_md(bundle, p["plan"])
+    line = next(x for x in text.splitlines() if x.startswith("- Next step:"))
+    assert line == (
+        "- Next step: Replicate the result on new data. The table alone would say to write the "
+        "paper, but the claim rests on a requirement that was not met."
+    )
+    assert bundle.next_step is NextStepKind.replicate and "(replicate)" not in text
+
+
 def _with_sensitivity(entry):
     bundle, p = scenario.bundle()
     robustness = [*bundle.robustness, {"kind": "missing_data_sensitivity", **entry}]
@@ -450,6 +503,7 @@ def test_every_verdict_of_the_tables_has_plain_words():
 
 
 def test_a_claim_key_reads_as_words():
-    assert _plain_claim("sleep|wellbeing|<0") == "sleep with wellbeing (negative)"
-    assert _plain_claim("remote*country|jobsat") == "remote*country with jobsat"
+    assert _plain_claim("sleep|wellbeing|<0") == "sleep and wellbeing (higher with lower)"
+    assert _plain_claim("tutoring|exam|>0") == "tutoring and exam (higher with higher)"
+    assert _plain_claim("remote*country|jobsat") == "remote*country and jobsat"
     assert _plain_claim("alone") == "alone"

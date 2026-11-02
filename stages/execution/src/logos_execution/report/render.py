@@ -3,12 +3,13 @@ every number it prints is a number of the bundle."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle
 
-from logos_execution.report.judge import REPORTED_ONLY, bad_diagnostics
+from logos_execution.report.judge import P_FLOOR, REPORTED_ONLY, bad_diagnostics
 
 _SIGNIFICANT_DIGITS = 4
 _TIER_WORDS = {
@@ -30,8 +31,19 @@ _NEXT_STEP_WORDS = {
     "write_paper": "write the paper",
     "revise_plan": "revise the plan",
 }
-#: The tiers a candidate reaches on rows held back from the exploration.
-_STRONG_TIERS = {ConfirmationTier.reserve, ConfirmationTier.replicated}
+#: The step a flag or a failed requirement changed, as the note of the verdict writes it:
+#: the step of the table, the step now, and the reason.
+_STEP_CHANGE = re.compile(r"gives (\w+); .*? changes it to (\w+): (.+)$")
+#: How strongly the data back a candidate of the exploration, strongest first: the tiers that
+#: share the words, and the words that follow "Held" or "checked" in a sentence.
+_TIER_GROUPS = (
+    ((ConfirmationTier.replicated,), "held on a second data file as well"),
+    ((ConfirmationTier.reserve,), "held on rows kept back from the start"),
+    (
+        (ConfirmationTier.unsealed_untouched, ConfirmationTier.unsealed_touched),
+        "checked only on rows already opened, so weaker",
+    ),
+)
 #: Hex digits of a digest the replicator table shows; the bundle keeps the whole digest.
 _HASH_DIGITS = 12
 #: The level of every confidence interval of the registry, as the headers print it.
@@ -77,6 +89,13 @@ def fmt(value: Any) -> str:
     return str(value)
 
 
+def fmt_p(value: Any) -> str:
+    """A p value as a person reads it: ``< 0.001`` below the floor, else as ``fmt`` prints it."""
+    if isinstance(value, int | float) and not isinstance(value, bool) and value < P_FLOOR:
+        return f"< {P_FLOOR}"
+    return fmt(value)
+
+
 def _cell(value: Any) -> str:
     return fmt(value).replace("|", "\\|").replace("\n", " ")
 
@@ -102,8 +121,8 @@ def _estimate_row(label: str, estimate: dict[str, Any] | None, p_adjusted: Any =
         estimate["value"],
         f"[{fmt(estimate['ci_low'])}, {fmt(estimate['ci_high'])}]",
         f"[{fmt(estimate['ci90_low'])}, {fmt(estimate['ci90_high'])}]",
-        estimate["p_value"],
-        p_adjusted,
+        fmt_p(estimate["p_value"]),
+        fmt_p(p_adjusted),
         estimate["n_used"],
     ]
 
@@ -277,7 +296,13 @@ def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
     lines += _table(
         ["Shift (sd)", "Estimate", "CI low", "CI high", "p"],
         [
-            [row["delta_sd"], row["estimate"], row["ci_low"], row["ci_high"], row["p_value"]]
+            [
+                row["delta_sd"],
+                row["estimate"],
+                row["ci_low"],
+                row["ci_high"],
+                fmt_p(row["p_value"]),
+            ]
             for row in e["grid"]
         ],
     )
@@ -304,7 +329,7 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
                     e["kind"],
                     e["verdict"],
                     (e.get("estimate") or {}).get("value"),
-                    e.get("p"),
+                    fmt_p(e.get("p")),
                 ]
                 for e in forks
             ],
@@ -320,7 +345,7 @@ def _robustness_lines(bundle: EvidenceBundle) -> list[str]:
             )
         else:
             lines.append(
-                f"- Negative control for {e['hypothesis_id']}: p value {fmt(e['p'])}; "
+                f"- Negative control for {e['hypothesis_id']}: p value {fmt_p(e['p'])}; "
                 f"{'associated with the exposure' if e['associated'] else 'not associated'}."
             )
     for e in (e for e in entries if e.get("kind") == "confounding_evalue"):
@@ -452,7 +477,7 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
         result = c.get("result") or "no candidate card: the settings left no room"
         lines.append(
             f"- {c.get('card') or 'no card'}: {c['exposure']} and {c['outcome']} "
-            f"(estimate {fmt(c.get('estimate'))}, adjusted p {fmt(c.get('q_value'))}, "
+            f"(estimate {fmt(c.get('estimate'))}, adjusted p {fmt_p(c.get('q_value'))}, "
             f"n {fmt(c.get('n'))}): {result}."
         )
     return [*lines, ""]
@@ -524,8 +549,8 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
         if test.get("computed"):
             lines.append(
                 f"  - Test on held-back rows: n {fmt(test.get('n'))}, {measure} "
-                f"{fmt(test.get('estimate'))}, one-sided p {fmt(test.get('p_one_sided'))}, "
-                f"adjusted p {fmt(test.get('p_adjusted'))}."
+                f"{fmt(test.get('estimate'))}, one-sided p {fmt_p(test.get('p_one_sided'))}, "
+                f"adjusted p {fmt_p(test.get('p_adjusted'))}."
             )
         lines += _iceman_lines(card.get("iceman"))
         replication = (card.get("confirmation") or {}).get("replication") or {}
@@ -551,12 +576,25 @@ def _validations(bundle: EvidenceBundle) -> list[dict[str, Any]]:
 
 
 def _plain_claim(key: str) -> str:
-    """A claim key in words: ``a|b|>0`` reads ``a with b (positive)``."""
+    """A claim key in words: ``a|b|>0`` reads ``a and b (higher with higher)``."""
     parts = key.split("|")
     if len(parts) < 2:
         return key
-    sign = {">0": " (positive)", "<0": " (negative)"}.get(parts[2] if len(parts) > 2 else "", "")
-    return f"{parts[0]} with {parts[1]}{sign}"
+    way = {">0": " (higher with higher)", "<0": " (higher with lower)"}
+    return f"{parts[0]} and {parts[1]}{way.get(parts[2] if len(parts) > 2 else '', '')}"
+
+
+def _tier_groups(bundle: EvidenceBundle) -> list[tuple[str, list[str]]]:
+    """The candidates of the exploration by how strongly the data back them, strongest first, as
+    words and plain names; a group with no candidate is left out."""
+    groups = []
+    for tiers, words in _TIER_GROUPS:
+        names = [
+            _plain_claim(c.claim_key) for c in bundle.candidates if c.confirmation_tier in tiers
+        ]
+        if names:
+            groups.append((words, names))
+    return groups
 
 
 def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
@@ -583,14 +621,13 @@ def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     lines.append("")
     if any(item.get("claim_type") == "association" for item in items.values()):
         lines += [ASSOCIATION_NOTE, ""]
-    strong = [c for c in bundle.candidates if c.confirmation_tier in _STRONG_TIERS]
-    if strong:
-        lines += [
-            "Seen while exploring, outside the plan, and worth a new study: "
-            + ", ".join(_plain_claim(c.claim_key) for c in strong)
-            + ".",
-            "",
-        ]
+    if groups := _tier_groups(bundle):
+        lines.append(
+            "Seen while exploring, outside the plan, and worth a new study. Each pair below goes "
+            "together in the data; none of them shows that one causes the other."
+        )
+        lines += [f"- {words.capitalize()}: {', '.join(names)}." for words, names in groups]
+        lines.append("")
     musts = {
         (must["kind"], must["source"], must["reason"]): None
         for grade in bundle.grade.values()
@@ -646,21 +683,14 @@ def _summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
         ],
         rows,
     )
-    strong = [c for c in bundle.candidates if c.confirmation_tier in _STRONG_TIERS]
-    weaker = [
-        c
-        for c in bundle.candidates
-        if c.confirmation_tier is not None and c.confirmation_tier not in _STRONG_TIERS
-    ]
+    groups = _tier_groups(bundle)
     lines += [
         "",
-        f"- Candidates from the exploration: {len(strong)} confirmed"
-        + (f" ({fmt([c.claim_key for c in strong])})" if strong else "")
+        "- Candidates from the exploration: "
         + (
-            "; weaker tier, checked only on rows already unsealed: "
-            + fmt([c.claim_key for c in weaker])
-            if weaker
-            else ""
+            "; ".join(f"{len(names)} {words}: {', '.join(names)}" for words, names in groups)
+            if groups
+            else "none"
         )
         + ".",
         "- Replicator: "
@@ -681,13 +711,15 @@ def _next_step_words(bundle: EvidenceBundle) -> str:
     if bundle.next_step is None:
         return "none; the primary hypothesis names no next step and the deviations list the reason."
     words = _NEXT_STEP_WORDS.get(bundle.next_step.value, bundle.next_step.value)
+    advice = words[0].upper() + words[1:] + "."
     primary = next((v for v in bundle.verdicts if v.get("gate") == "primary"), {})
-    if primary.get("next_step_note"):
-        return f"{words} ({bundle.next_step.value}); {primary['next_step_note']}."
-    return (
-        f"{words} ({bundle.next_step.value}), the step the locked interpretation table gives "
-        "the verdict of the primary hypothesis."
-    )
+    note = primary.get("next_step_note")
+    if not note:
+        return f"{advice} The locked interpretation table gives this step for the primary result."
+    if changed := _STEP_CHANGE.search(note):
+        usual = _NEXT_STEP_WORDS.get(changed[1], changed[1])
+        return f"{advice} The table alone would say to {usual}, but {changed[3]}."
+    return f"{advice} {note[0].upper() + note[1:]}."
 
 
 def _replicator_absent(bundle: EvidenceBundle) -> bool:

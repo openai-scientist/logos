@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from logos_execution.report.judge import p_text
+
 ADAPTATION = (
     "An adaptation of ICEMAN version 1.1, a form for effect modification in randomised trials. "
     "It rates how credible the modification is. It changes no verdict and no tier."
@@ -92,18 +94,18 @@ def _chance(test: Mapping[str, Any]) -> tuple[dict[str, str], float | None]:
                 "Chance a very likely explanation",
                 DEFINITE,
                 f"The held-back rows show the interaction in the opposite direction to the scan "
-                f"(two-sided p {p:.3g}).",
+                f"(two-sided p {p_text(p)}).",
             ),
             p,
         )
     for upper, option, effect in _BANDS:
         if p <= upper:
-            return _item(option, effect, f"The two-sided interaction p value is {p:.3g}."), p
+            return _item(option, effect, f"The two-sided interaction p value is {p_text(p)}."), p
     return (
         _item(
             "Chance a very likely explanation",
             DEFINITE,
-            f"The two-sided interaction p value is {p:.3g}, above 0.05.",
+            f"The two-sided interaction p value is {p_text(p)}, above 0.05.",
         ),
         p,
     )
@@ -160,8 +162,9 @@ def rate(*, timing: str, test: Mapping[str, Any], entry: Mapping[str, Any]) -> d
     if p is not None and p > NOT_RATED_ABOVE:
         return record | {
             "overall": None,
-            "note": f"Not rated: the form is not applied when the interaction p value ({p:.3g}) "
-            f"is above {NOT_RATED_ABOVE}, because it gives very little support to a modification.",
+            "note": "Not rated: the form is not applied when the interaction p value "
+            f"({p_text(p)}) is above {NOT_RATED_ABOVE}, because it gives very little support to "
+            "a modification.",
         }
     return record | {
         "overall": ceiling([i["effect"] for i in items.values()]),
