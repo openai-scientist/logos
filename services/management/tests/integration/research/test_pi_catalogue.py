@@ -3,7 +3,8 @@
 from uuid import uuid4
 
 import pytest
-from logos_contract import EVIDENCE_RECORDS
+from logos_contract import EVIDENCE_RECORDS, HANDOFF_SCHEMAS, HypothesisSet
+from logos_contract.artifacts import PROJECT_VIEWS
 from sqlalchemy import select
 
 from management.research.models import ResearchRun, RunArtifact, StageRun
@@ -54,12 +55,15 @@ async def test_a_consultation_lists_the_records_artifacts_of_earlier_stage_runs(
             )
             records = _artifact(env, earlier.id, EVIDENCE_RECORDS, "records.json")
             other = _artifact(env, earlier.id, "other.secondary/v1", "other.json")
-            db.add_all([records, other])
+            handoff = _artifact(env, earlier.id, HANDOFF_SCHEMAS[HypothesisSet], "set.json")
+            views = _artifact(env, earlier.id, PROJECT_VIEWS, "views.json")
+            db.add_all([records, other, handoff, views])
             await db.commit()
             run = await db.get(ResearchRun, env.run_id)
             mid_run = await artifact_catalogue(db, env.harness.app.state, run, current)
             at_close = await artifact_catalogue(db, env.harness.app.state, run, current, "close")
         listed = {a.artifact_id for a in mid_run}
         assert str(records.id) in listed  # positive control: the filter still drops the other
+        assert {str(handoff.id), str(views.id)} <= listed  # the PI's facts come from these
         assert str(other.id) not in listed
         assert str(other.id) in {a.artifact_id for a in at_close}

@@ -1,0 +1,134 @@
+"""The computed facts a proposal is checked against, read from the hand-off objects and the
+project views, and the rules that turn them into refusals. Nothing here comes from model text."""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from logos_contract import ConsultationKind, ConsultationRequest
+from logos_contract.handoff import DatasetSnapshot, HypothesisSet, NextStepKind
+
+from logos_oversight.workspace import ArtifactError, Workspace
+
+#: Claim keys listed in a refusal at most, so the observation stays short.
+SHOWN_KEYS = 8
+
+
+@dataclass(frozen=True)
+class PiFacts:
+    #: The pinned question of the run (the case's problem); empty before one is chosen.
+    question: str = ""
+    #: Claim keys of the hypothesis set, the project's claim ledger and the evidence records.
+    claim_keys: frozenset[str] = frozenset()
+    #: Claim keys with a `supported` verdict in this run's evidence records or the project views,
+    #: which hide a verdict made on the run's own snapshot.
+    supported: frozenset[str] = frozenset()
+    #: A validation source whose file differs from the main snapshot's.
+    independent_snapshot: bool = False
+    #: The next step the evidence bundle computed.
+    computed_step: NextStepKind | None = None
+    #: Finding ids of the open blocking findings of the latest review.
+    blocking_gaps: tuple[str, ...] = ()
+    #: Record ids a note may name.
+    record_ids: frozenset[str] = frozenset()
+    #: Why a fact is missing, for the briefing.
+    gaps: tuple[str, ...] = ()
+    #: A proposal is required: a stage outcome with a computed next step and a claim key. Earlier
+    #: stages have no result, so no next step of this kind applies to them.
+    needs_proposal: bool = False
+
+
+def _independent(snapshot: DatasetSnapshot | None) -> bool:
+    """A source with role `validation` and a file sha256 that differs from the primary's."""
+    if snapshot is None:
+        return False
+    by_role = {str(s.get("role")): str(s.get("sha256") or "") for s in snapshot.sources}
+    validation, primary = by_role.get("validation"), by_role.get("primary")
+    return bool(validation) and validation != primary
+
+
+async def load_facts(req: ConsultationRequest, ws: Workspace) -> PiFacts:
+    gaps: list[str] = []
+    stage = req.situation.stage_key
+    views = await ws.project_views()
+    hypotheses = await ws.handoff(HypothesisSet)
+    snapshot = await ws.handoff(DatasetSnapshot)
+    docs, unreadable = await ws.all_evidence_records()
+    if unreadable:
+        gaps.append(f"{unreadable} evidence records artifacts could not be read")
+    keys: set[str] = set()
+    record_ids: set[str] = set()
+    supported: set[str] = set()
+    for doc in docs:
+        for record in doc.get("records") or []:
+            if isinstance(record, dict):
+                if record.get("claim_key"):
+                    keys.add(str(record["claim_key"]))
+                    if record.get("verdict") == "supported":
+                        supported.add(str(record["claim_key"]))
+                if record.get("record_id"):
+                    record_ids.add(str(record["record_id"]))
+    if views is not None:
+        keys |= {c.claim_key for c in views.claims}
+        supported |= {c.claim_key for c in views.claims if c.status == "supported"}
+        record_ids |= {r.record_id for r in views.records}
+        gaps += views.gaps
+    if hypotheses is not None:
+        keys |= {h.claim_key for h in hypotheses.hypotheses}
+    try:
+        findings = await ws.review_findings(stage)
+    except ArtifactError:
+        findings = []
+        gaps.append("the latest review could not be read")
+    blocking = tuple(
+        dict.fromkeys(str(f["finding_id"]) for f in findings if f.get("severity") == "blocking")
+    )
+    computed_step = await ws.next_step()
+    return PiFacts(
+        question=req.case.problem.text if req.case.problem else "",
+        claim_keys=frozenset(keys),
+        supported=frozenset(supported),
+        independent_snapshot=_independent(snapshot),
+        computed_step=computed_step,
+        blocking_gaps=blocking,
+        record_ids=frozenset(record_ids),
+        gaps=tuple(gaps),
+        needs_proposal=(
+            req.kind == ConsultationKind.stage_outcome and computed_step is not None and bool(keys)
+        ),
+    )
+
+
+def proposal_refusal(
+    facts: PiFacts, claim_keys: Iterable[str], step: NextStepKind, reason: str
+) -> str | None:
+    """Why a proposal is refused, as a message that tells the agent what to change."""
+    keys = list(dict.fromkeys(claim_keys))
+    if not keys:
+        return "name at least one claim key of the claim ledger in `claim_keys`"
+    if unknown := [k for k in keys if k not in facts.claim_keys]:
+        known = ", ".join(sorted(facts.claim_keys)[:SHOWN_KEYS])
+        return f"unknown claim keys {unknown}; the claims you can name are: {known}"
+    # The step the evidence bundle computed is a fact: code already applied its rules to it.
+    if step is NextStepKind.replicate and step is not facts.computed_step:
+        if unsupported := [k for k in keys if k not in facts.supported]:
+            return (
+                f"replicate needs a claim with a supported verdict; {unsupported} have none "
+                "in the project views"
+            )
+        if not facts.independent_snapshot:
+            return (
+                "replicate needs an independent snapshot: a validation source whose file differs "
+                "from the main snapshot's, and the dataset snapshot has none"
+            )
+    if facts.computed_step is not None and step is not facts.computed_step and not reason.strip():
+        return (
+            f"the evidence bundle computed the next step {facts.computed_step.value}; say why "
+            f"you propose {step.value} in `reason`"
+        )
+    return None
+
+
+def unlisted_gaps(facts: PiFacts, known_risks: Iterable[str]) -> list[str]:
+    """Open blocking findings that no known risk names."""
+    text = "\n".join(known_risks)
+    return [g for g in facts.blocking_gaps if g not in text]

@@ -8,9 +8,13 @@ from logos_contract import (
     ConsultationResult,
     Obligation,
 )
+from logos_engine import DirectoryLogStore
 
-from logos_oversight.agent import AgentLimit, run_consultation_agent
+from logos_oversight.agent import AgentLimit, consultation_host, run_consultation_agent
+from logos_oversight.facts import SHOWN_KEYS, PiFacts, load_facts
 from logos_oversight.guards import Draft, directive_entries, selectable
+from logos_oversight.harness import PiHarness
+from logos_oversight.host import ConsultationHost
 from logos_oversight.llm import ChatLLM, LLMError
 from logos_oversight.report import build_report
 from logos_oversight.request_rules import allowed_for
@@ -196,10 +200,40 @@ async def _stage_lines(req: ConsultationRequest, session: Session) -> str | None
     return f"{status}\n{line}" if status else line
 
 
+def _facts_lines(facts: PiFacts) -> str | None:
+    """The computed facts a proposal is checked against, for the briefing."""
+    lines = []
+    if facts.needs_proposal:
+        shown = sorted(facts.claim_keys)[:SHOWN_KEYS]
+        lines.append(
+            "Propose the next step with propose_next_step before you decide. Claim keys you can "
+            f"name: {', '.join(shown)}."
+        )
+    if facts.computed_step is not None:
+        lines.append(f"The evidence bundle computed the next step: {facts.computed_step.value}.")
+    if facts.blocking_gaps:
+        lines.append(
+            "Open blocking findings to list as known risks: " + ", ".join(facts.blocking_gaps) + "."
+        )
+    lines += [f"Missing fact: {gap}." for gap in facts.gaps]
+    return "\n".join(lines) or None
+
+
 async def deliberate(
     req: ConsultationRequest, session: Session, *, lead: ChatLLM
 ) -> ConsultationResult:
+    if session.folder is None:
+        raise DeliberationError("internal_error", "the consultation has no folder")
+    logs = DirectoryLogStore(session.folder)
+    session.facts = await load_facts(req, session.ws)
+    session.harness = PiHarness(
+        ConsultationHost(session.folder),
+        session.facts,
+        reviewer_host=consultation_host(lead, session.meter, logs),
+    )
     review = await _stage_lines(req, session) if req.kind == "stage_outcome" else None
+    if facts_text := _facts_lines(session.facts):
+        review = "\n".join(part for part in (review, facts_text) if part)
     start = briefing(req, session.ws.catalog(), review=review)
 
     try:
@@ -216,6 +250,7 @@ async def deliberate(
             meter=session.meter,
             max_steps=PI_MAX_STEPS,
             token_cap=TOKEN_CAP,
+            logs=logs,
         )
     except AgentLimit as exc:
         raise DeliberationError(exc.code, str(exc)) from exc
@@ -251,6 +286,7 @@ async def deliberate(
         escalate=draft.escalate,
         handoff=draft.handoff,
         notebook=[*session.notes, *draft.notebook],
+        proposal=draft.proposal,
         brief=draft.brief,
         usage=dict(session.meter.usage),
         trace=session.trace,

@@ -11,9 +11,10 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
-from ..context import Answer, AskOption, RunContext
+from ..context import Answer, AskOption
 from .checkpoint import Checkpoint, render, words
 from .contract import Actor, Workspace
+from .host import HarnessHost
 from .permissions import effective_level, floor_note
 
 if TYPE_CHECKING:
@@ -88,7 +89,7 @@ def _digest(args: dict[str, Any]) -> str:
 class ActionPipeline:
     def __init__(
         self,
-        ctx: RunContext,
+        ctx: HarnessHost,
         ws: Workspace,
         policy: PermissionPolicy,
         stage_key: str,

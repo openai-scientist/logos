@@ -420,11 +420,53 @@ async def test_a_note_is_stored_only_after_it_passes_the_validator(world):
     await db.flush()
     anchor = (await records_of(db, first))[0]
 
-    for bad in ("the effect is 0.4", "see {{ref:" + str(uuid4()) + "}}"):
+    for bad in ("the effect is 0.4", "see {{record:" + str(uuid4()) + "}}"):
         with pytest.raises(NoteRefused):
             await add_note(db, first, bad)
-    note = await add_note(db, first, f"the dead end is in {{{{ref:{anchor.id}}}}}")
+    note = await add_note(db, first, f"the dead end is in {{{{record:{anchor.id}}}}}")
     await db.flush()
 
     stored = [r for r in await records_of(db, first) if r.kind == "note"]
     assert [r.id for r in stored] == [note.id] and note.source == "model"
+
+
+async def test_a_backfill_copies_the_lab_notebook_into_note_records_once(world):
+    _harness, db, first, _second, _ = world
+    from management.research.pi.service import add_note as add_pi_note
+
+    mine = add_pi_note(db, first, "lesson", "the dead end is an old one", "pi", stage_key=DESIGN)
+    theirs = add_pi_note(db, first, "directive", "use public data only", "user")
+    await db.flush()
+
+    await backfill_project(db, _harness.app.state, first.project_id)
+    await backfill_project(db, _harness.app.state, first.project_id)
+
+    copied = {
+        r.dedupe_key: r
+        for r in await records_of(db, first)
+        if r.kind == "note" and r.dedupe_key and r.dedupe_key.startswith("pinote:")
+    }
+    assert set(copied) == {f"pinote:{mine.id}", f"pinote:{theirs.id}"}
+    assert copied[f"pinote:{mine.id}"].source == "model"
+    assert copied[f"pinote:{mine.id}"].payload["note_kind"] == "lesson"
+    assert copied[f"pinote:{theirs.id}"].source == "researcher"
+    assert copied[f"pinote:{theirs.id}"].payload["text"] == "use public data only"
+    assert (await db.get(type(mine), mine.id)).text == "the dead end is an old one"
+
+
+async def test_a_pi_note_that_fails_the_validator_stays_in_the_notebook_but_not_the_record(world):
+    from management.research.pi.service import add_note as add_pi_note
+    from management.research.project_record import record_pi_note
+
+    _harness, db, first, _second, _ = world
+    bad = add_pi_note(db, first, "lesson", "the effect was 0.4", "pi")
+    good = add_pi_note(db, first, "lesson", "the effect looked small", "pi")
+    await db.flush()
+
+    assert await record_pi_note(db, first, bad, validate=True) is False
+    assert await record_pi_note(db, first, good, validate=True) is True
+    assert await record_pi_note(db, first, good, validate=True) is False  # written already
+    await db.flush()
+
+    keys = {r.dedupe_key for r in await records_of(db, first)}
+    assert f"pinote:{good.id}" in keys and f"pinote:{bad.id}" not in keys

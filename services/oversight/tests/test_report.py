@@ -1,5 +1,8 @@
 """The closing report: claims are checked against stored records and cards."""
 
+import tempfile
+from pathlib import Path
+
 import pytest
 
 from logos_oversight.deliberation import DeliberationError, deliberate, prompt
@@ -22,16 +25,18 @@ ABSTRACT = "We find that misleading passages\nraise the error of small models by
 
 
 async def _run(req, pi_replies, artifacts):
-    platform, web = FakePlatform(artifacts), FakeWeb()
-    meter = job_meter(req.token_budget)
-    session = Session(
-        req=req,
-        ws=Workspace(req.artifacts, KEY, transport=platform.transport),
-        meter=meter,
-        transport=web.transport,
-    )
-    lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
-    return await deliberate(req, session, lead=lead), lead
+    with tempfile.TemporaryDirectory() as folder:
+        platform, web = FakePlatform(artifacts), FakeWeb()
+        meter = job_meter(req.token_budget)
+        session = Session(
+            req=req,
+            ws=Workspace(req.artifacts, KEY, transport=platform.transport),
+            meter=meter,
+            transport=web.transport,
+            folder=Path(folder),
+        )
+        lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
+        return await deliberate(req, session, lead=lead), lead
 
 
 def _row(record_id, *, role="primary", grade="B", verdict="supported", hypotheses=("H1",), n=1):

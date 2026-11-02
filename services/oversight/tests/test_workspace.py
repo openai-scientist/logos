@@ -1,6 +1,7 @@
 import json
 
 from logos_contract import ConsultArtifact
+from logos_contract.handoff import EvidenceBundle, NextStepKind
 
 from logos_oversight.workspace import PAGE, Workspace
 from tests.helpers import KEY, FakePlatform, ref
@@ -62,20 +63,25 @@ async def test_the_records_overview_lists_every_record_and_the_next_step():
                 "p_adj": None,
             },
         ],
-        "next_step": {
-            "suggestion": "pivot",
-            "action": "send_back",
-            "target_stage_key": "hypothesis",
-            "rule": "a primary hypothesis is not supported",
-        },
     }
-    ws = _workspace(json.dumps(doc).encode(), schema="evidence.records/v1")
+    bundle = EvidenceBundle(id="b1", version=1, next_step=NextStepKind.replicate)
+    contents = {
+        "p1": json.dumps(doc).encode(),
+        "b1": json.dumps(bundle.model_dump(mode="json")).encode(),
+    }
+    refs = [
+        ConsultArtifact.model_validate(
+            ref("p1", contents["p1"], schema="evidence.records/v1", role="primary")
+        ),
+        ConsultArtifact.model_validate(
+            ref("b1", contents["b1"], schema="execution.bundle/v1", role="other")
+        ),
+    ]
+    ws = Workspace(refs, KEY, transport=FakePlatform(contents).transport)
     lines = (await ws.read("p1")).splitlines()
     assert "e1/X1 | X1 | not_supported | B | 0.2" in lines
     assert "e1/X2 | X2 | supported | A | None" in lines
-    assert lines[-1] == (
-        "next step: pivot -> send_back hypothesis: a primary hypothesis is not supported"
-    )
+    assert lines[-1] == "next step: replicate"
 
 
 async def test_a_records_artifact_that_is_not_a_json_object_is_counted_as_unreadable():

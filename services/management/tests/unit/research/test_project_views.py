@@ -7,7 +7,9 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
-from management.research.project_record import NOTE_MAX_CHARS, note_refusal
+from logos_contract import NOTE_MAX_CHARS
+
+from management.research.project_record import note_refusal
 from management.research.project_views import build_views, tried_counts
 
 NOW = datetime(2026, 11, 2, tzinfo=UTC)
@@ -214,9 +216,13 @@ def test_a_note_with_a_digit_or_an_unresolved_reference_is_refused_and_a_clean_o
 
     assert "digit" in note_refusal("the effect is 0.4 in the sample", known)
     assert "digit" in note_refusal("I tried 2 models", known)
-    assert "do not exist" in note_refusal("see {{ref:not-a-record}}", known)
+    assert "do not exist" in note_refusal("see {{record:not-a-record}}", known)
+    assert "do not exist" in note_refusal("see {{claim:no|such|>0}}", known)
+    assert "digit" in note_refusal("see {{ref:" + ref + "}} for 3 cases", known)
     assert "characters" in note_refusal("x" * (NOTE_MAX_CHARS + 1), known)
     assert note_refusal("   ", known) is not None
     # positive control: the same checks pass a note that follows the rules
-    assert note_refusal(f"the dead end is described in {{{{ref:{ref}}}}}", known) is None
+    assert note_refusal(f"the dead end is described in {{{{record:{ref}}}}}", known) is None
+    claim = "remote_work|job_satisfaction|>0"
+    assert note_refusal("the claim {{claim:" + claim + "}} is open", known, {claim}) is None
     assert note_refusal("a subgroup of the older cohort looked different", known) is None

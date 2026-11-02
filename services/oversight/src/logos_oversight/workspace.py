@@ -7,7 +7,10 @@ from typing import Any
 
 import httpx
 from logos_contract import ConsultArtifact
+from logos_contract.artifacts import PROJECT_VIEWS, ProjectViews
+from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle, HandoffObject, NextStepKind
 from logos_contract.paths import SERVICE_KEY_HEADER
+from pydantic import ValidationError
 
 from logos_oversight.ledger import ALPHA, ledger_lines
 
@@ -115,7 +118,9 @@ class Workspace:
         if name == "evidence.records" and isinstance(doc, dict) and not section:
             docs, unreadable = await self.all_evidence_records()
             every = [r for d in docs for r in d.get("records") or [] if isinstance(r, dict)]
-            return _records(doc, ledger_lines(every, self.alpha, unreadable))
+            return _records(
+                doc, ledger_lines(every, self.alpha, unreadable), await self.next_step()
+            )
         if isinstance(doc, dict) and section:
             if section not in doc:
                 return f"No key {section!r}. Keys: {', '.join(doc)}"
@@ -127,6 +132,38 @@ class Workspace:
         return _markdown(text, section, offset)
 
     # -- facts the guards need --------------------------------------------------------
+
+    def _find(self, schema_id: str) -> ConsultArtifact | None:
+        """The newest artifact of the catalogue with this schema (any stage, any attempt): a
+        hand-off object is immutable, so a later version replaces an earlier one."""
+        found = [
+            r for r in self.refs.values() if r.schema_id.split("/")[0] == schema_id.split("/")[0]
+        ]
+        return max(found, key=lambda r: r.version) if found else None
+
+    async def handoff[T: HandoffObject](self, model: type[T]) -> T | None:
+        """The newest hand-off object of this type; None when the catalogue has none or its file
+        is not a valid object (the briefing then says the facts are missing)."""
+        ref = self._find(HANDOFF_SCHEMAS[model])
+        doc = await self.json(ref.artifact_id) if ref else None
+        try:
+            return model.model_validate(doc) if isinstance(doc, dict) else None
+        except ValidationError:
+            return None
+
+    async def project_views(self) -> ProjectViews | None:
+        """The project views the Platform attached; None when none, or unreadable ones."""
+        ref = self._find(PROJECT_VIEWS)
+        doc = await self.json(ref.artifact_id) if ref else None
+        try:
+            return ProjectViews.model_validate(doc) if isinstance(doc, dict) else None
+        except ValidationError:
+            return None
+
+    async def next_step(self) -> NextStepKind | None:
+        """The next step the evidence bundle computed; None without a bundle or a step."""
+        bundle = await self.handoff(EvidenceBundle)
+        return bundle.next_step if bundle else None
 
     async def ids_of(self, artifact_id: str) -> list[str]:
         doc = await self.json(artifact_id)
@@ -321,7 +358,7 @@ def _findings(doc: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _records(doc: dict[str, Any], ledger: list[str]) -> str:
+def _records(doc: dict[str, Any], ledger: list[str], step: NextStepKind | None) -> str:
     lines = ["record_id | analysis_id | verdict | grade | p_adj"]
     for r in doc.get("records") or []:
         if isinstance(r, dict):
@@ -330,12 +367,7 @@ def _records(doc: dict[str, Any], ledger: list[str]) -> str:
                 f"{r.get('grade')} | {r.get('p_adj')}"
             )
     lines += ledger
-    step = doc.get("next_step")
-    if isinstance(step, dict):
-        move = " ".join(p for p in (step.get("action"), step.get("target_stage_key")) if p)
-        lines.append(f"next step: {step.get('suggestion')} -> {move}: {step.get('rule')}")
-    else:
-        lines.append("next step: none suggested")
+    lines.append(f"next step: {step.value}" if step else "next step: none computed")
     return "\n".join(lines)
 
 

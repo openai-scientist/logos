@@ -130,6 +130,7 @@ from .jobs import (
     VariantResult,
 )
 from .pi import (
+    NOTE_MAX_CHARS,
     PI_CHARTER,
     PI_REPORT,
     AllowedAction,
@@ -150,6 +151,7 @@ from .pi import (
     Escalation,
     EscalationReason,
     EvidencePoint,
+    NextStepProposal,
     NotebookEntry,
     NoteDraft,
     Obligation,
@@ -164,6 +166,7 @@ from .pi import (
     ReportRecord,
     Situation,
     TraceStep,
+    note_refusal,
 )
 from .review import (
     Anchor,
@@ -273,7 +276,10 @@ __all__ = [
     "EscalationReason",
     "Escalation",
     "EvidencePoint",
+    "NOTE_MAX_CHARS",
+    "NextStepProposal",
     "NoteDraft",
+    "note_refusal",
     "NotebookEntry",
     "Obligation",
     "PI_CHARTER",

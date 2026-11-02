@@ -495,6 +495,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "EvidencePoint": {"ref": "a1", "point": "H1 states a falsifiable criterion"},
         "Critique": {"verdict": "upheld", "points": ["Baseline is named"]},
         "Escalation": {"reason_code": "low_confidence", "message": "Two hypotheses tie"},
+        "NextStepProposal": {
+            "question": "Does remote work raise job satisfaction?",
+            "claim_keys": ["remote_work|job_satisfaction|>0"],
+            "next_step": "replicate",
+            "reason": "",
+            "known_risks": ["F2: leakage on H1; the next stage checks the split first."],
+        },
         "NoteDraft": {"kind": "lesson", "text": "Name baselines early"},
         "TraceStep": pi_result["trace"][0],
         "ConsultationResult": pi_result,
