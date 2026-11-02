@@ -639,6 +639,40 @@ async def test_a_validation_version_goes_to_the_dataset_stage_and_the_later_stag
     assert "extra_sources" not in next_request.inputs.params
 
 
+async def test_every_stage_downloads_the_validation_file_from_the_url_it_was_given(env):
+    harness, client, session, project, version, fakes = env
+    second = await _second_version(client, session, project)
+    run = (
+        await _start(
+            client,
+            session,
+            project,
+            dataset_version_id=version["id"],
+            validation_dataset_version_id=second["id"],
+            intent=EXPLORE,
+        )
+    ).json()["data"]
+
+    async def downloaded(request):
+        files = {}
+        for ref in request.inputs.artifacts:
+            if ref.schema_id == PLATFORM_DATASET:
+                got = await client.get(
+                    httpx.URL(ref.download_url).path, headers={"X-Service-Key": "test-service-key"}
+                )
+                assert got.status_code == 200, (ref.artifact_id, got.text)
+                files[ref.artifact_id] = got.content
+        return files
+
+    for key in ("dataset", "hypothesis"):
+        (request,) = fakes[key].requests
+        files = await downloaded(request)
+        assert set(files) == {version["id"], second["id"]}, key
+        assert files[second["id"]] == SECOND_CSV, key
+        if key == "dataset":
+            await _finish_stage(harness, client, session, project, run, fakes, key)
+
+
 async def test_a_rerun_and_a_rebuilt_first_stage_keep_the_validation_source(env):
     harness, client, session, project, version, fakes = env
     second = await _second_version(client, session, project)
