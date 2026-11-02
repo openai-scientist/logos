@@ -11,6 +11,7 @@ from sqlalchemy import select
 from management.research.models import (
     PiConsultation,
     PiNote,
+    ProjectRecord,
     ResearchRun,
     StageDecision,
     StageRun,
@@ -1272,3 +1273,29 @@ async def test_pi_tokens_within_the_budget_do_not_pause(tmp_path):
         async with env.harness.factory() as db:
             assert (await db.get(ResearchRun, env.run_id)).status != "budget_exceeded"
         assert env.fakes["hypothesis"].pauses == []
+
+
+async def test_a_clean_pi_note_reaches_the_notebook_and_the_project_record(tmp_path):
+    clean = {"kind": "lesson", "text": "the first hypothesis needs a sharper outcome"}
+    unclean = {"kind": "risk", "text": "the sample held 12 rows"}
+    async with pi_env(tmp_path, "light") as env:
+        await _light_outcome(env, notebook=[clean, unclean])
+        notebook = (await env.client.get(env.url("/pi/notebook"))).json()["data"]
+        assert {"lesson", "risk"} <= {n["kind"] for n in notebook}
+        assert set(notebook[0]) == {
+            "id",
+            "kind",
+            "text",
+            "stage_key",
+            "actor",
+            "consultation_id",
+            "created_at",
+        }
+        async with env.harness.factory() as db:
+            notes = [
+                r.payload
+                for r in await db.scalars(select(ProjectRecord).where(ProjectRecord.kind == "note"))
+            ]
+    texts = {n["text"]: n["note_kind"] for n in notes}
+    assert texts[clean["text"]] == "lesson"
+    assert unclean["text"] not in texts

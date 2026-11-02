@@ -6,9 +6,9 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from ..context import RunContext
 from .actions import DecisionEntry, InboxItem
 from .contract import ItemStatus
+from .host import HarnessHost
 
 STATE = "harness"  # the name the step saves its state under
 SNAPSHOT = "harness.json"  # the work step's final state, read by the review step
@@ -51,14 +51,14 @@ class HarnessState(BaseModel):
 class Journal:
     """Holds the state and saves it in the current step's directory after each change."""
 
-    def __init__(self, ctx: RunContext, state: HarnessState, *, persist: bool = True):
+    def __init__(self, ctx: HarnessHost, state: HarnessState, *, persist: bool = True):
         """``persist=False`` keeps the state in memory only (a host with no step directory)."""
         self._ctx = ctx
         self.state = state
         self._persist = persist
 
     @classmethod
-    def open(cls, ctx: RunContext, seed: HarnessState | None = None) -> "Journal":
+    def open(cls, ctx: HarnessHost, seed: HarnessState | None = None) -> "Journal":
         """The state this step saved before it stopped, else ``seed``, else an empty one."""
         saved = ctx.load_step_state(STATE)
         if saved is not None:

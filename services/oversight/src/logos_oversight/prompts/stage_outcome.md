@@ -56,6 +56,14 @@ least one `record_id` from those records in `note`. When your action or target d
 follows the suggested step acts on that evidence, so it needs no blocking review finding; one that
 departs from the suggested step needs one.
 
+Next step proposal. When the project has claim keys, call `propose_next_step` before `decide`.
+Name at least one claim key of the claim ledger. Code refuses a claim key it does not know. Code
+refuses `replicate` unless every named claim has a supported verdict in the project views and the
+dataset snapshot has an independent validation source. When the step differs from the one the
+evidence bundle computed, `reason` must say why. Every open blocking finding id goes in
+`known_risks`, with how the next stage controls it; code rejects a decision that leaves one out.
+An independent reviewer reads the proposal against the computed facts.
+
 Researcher directives. Every directive listed in the context goes in `directives_applied` with
 `how` this decision follows it.
 

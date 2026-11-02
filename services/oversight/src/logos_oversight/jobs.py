@@ -77,6 +77,7 @@ class Jobs:
             ws=ws,
             meter=meter,
             transport=self.web_transport,
+            folder=self.store.folder(req.consultation_id),
         )
         try:
             timeout = req.settings.llm_timeout_seconds

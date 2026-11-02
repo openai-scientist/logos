@@ -1,6 +1,9 @@
 import json
+import tempfile
+from pathlib import Path
 
 import pytest
+from logos_contract.handoff import EvidenceBundle, NextStepKind
 
 from logos_oversight.deliberation import DeliberationError, briefing, deliberate
 from logos_oversight.request_rules import refuse_gate_kinds
@@ -40,17 +43,19 @@ AMENDMENTS = [
 
 
 async def _run(req, pi_replies, artifacts=None, web=None):
-    platform, web = FakePlatform(artifacts or {}), web or FakeWeb()
-    meter = job_meter(req.token_budget)
-    session = Session(
-        req=req,
-        ws=Workspace(req.artifacts, KEY, transport=platform.transport),
-        meter=meter,
-        transport=web.transport,
-    )
-    lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
-    result = await deliberate(req, session, lead=lead)
-    return result, lead
+    with tempfile.TemporaryDirectory() as folder:
+        platform, web = FakePlatform(artifacts or {}), web or FakeWeb()
+        meter = job_meter(req.token_budget)
+        session = Session(
+            req=req,
+            ws=Workspace(req.artifacts, KEY, transport=platform.transport),
+            meter=meter,
+            transport=web.transport,
+            folder=Path(folder),
+        )
+        lead = ScriptedLLM(pi_replies, role="lead", meter=meter)
+        result = await deliberate(req, session, lead=lead)
+        return result, lead
 
 
 def _hypothesis_request(**overrides):
@@ -98,7 +103,7 @@ async def test_pi_investigates_verifies_and_decides():
         call("list_artifacts"),
         call("read_artifact", artifact_id="a1"),
         call("read_artifact", artifact_id="a1", section="H2"),
-        call("write_note", kind="risk", text="H2 needs a reranker baseline."),
+        call("write_note", kind="risk", text="The reranker baseline is missing."),
         call("decide", **ACCEPT_13),
     ]
     result, lead = await _run(req, pi, artifacts, web)
@@ -879,24 +884,24 @@ def _record(record_id, verdict="not_supported"):
     }
 
 
-def _records_doc(suggestion="pivot", action="send_back", target="hypothesis"):
+def _records_doc():
     return {
         "schema": "evidence.records/v1",
         "engine_run_id": "e1",
         "records": [_record("e1/X1"), _record("e1/X2", "supported")],
-        "next_step": {
-            "suggestion": suggestion,
-            "action": action,
-            "target_stage_key": target,
-            "rule": "a primary hypothesis is not supported",
-            "record_ids": ["e1/X1"],
-        },
     }
 
 
-def _evidence_request(doc=None, *, reviewed=True):
+def _bundle(step):
+    """The evidence bundle of the execution stage; its next step is the one code computed."""
+    return blob(EvidenceBundle(id="b1", version=1, next_step=step).model_dump(mode="json"))
+
+
+def _evidence_request(doc=None, *, reviewed=True, step=NextStepKind.revise_plan):
     records, review = blob(doc or _records_doc()), blob(FINDINGS_BLOCKED)
     refs = [ref("e1", records, schema="evidence.records/v1", role="primary")]
+    bundle = _bundle(step)
+    refs.append(ref("b1", bundle, schema="execution.bundle/v1", role="other"))
     if reviewed:  # a blocking fix finding lets the stage be sent back
         refs.append(ref("r1", review, schema="review.findings/v1", role="review"))
     for each in refs:
@@ -905,12 +910,16 @@ def _evidence_request(doc=None, *, reviewed=True):
         artifacts=refs,
         allowed=[
             {"action": "accept"},
-            {"action": "send_back", "targets": ["hypothesis", "execution"]},
+            {"action": "send_back", "targets": ["hypothesis", "experiment_design", "execution"]},
             {"action": "rerun"},
         ],
     )
     situation = req.situation.model_copy(update={"stage_key": "execution"})
-    return req.model_copy(update={"situation": situation}), {"e1": records, "r1": review}
+    return req.model_copy(update={"situation": situation}), {
+        "e1": records,
+        "r1": review,
+        "b1": bundle,
+    }
 
 
 def _back(note, **fields):
@@ -937,7 +946,10 @@ async def test_a_send_back_that_cites_no_record_of_the_artifact_is_refused(note)
 
 async def test_a_cited_send_back_needs_no_fixable_review_finding():
     req, artifacts = _evidence_request(reviewed=False)
-    result, lead = await _run(req, [call("decide", **_back("e1/X1 is not supported."))], artifacts)
+    follows = decision(
+        "send_back", target_stage_key="experiment_design", note="e1/X1 is not supported."
+    )
+    result, lead = await _run(req, [call("decide", **follows)], artifacts)
     assert lead.observations() == []
     assert result.decision.action == "send_back"
 
@@ -957,13 +969,15 @@ async def test_a_departure_from_the_suggested_step_needs_a_note():
     req, artifacts = _evidence_request(reviewed=False)
     replies = [call("decide", **decision("accept")), call("decide", **decision("accept", note="x"))]
     result, lead = await _run(req, replies, artifacts)
-    assert "departs from the suggested next step (pivot); say why in note" in lead.observations()[0]
+    assert (
+        "departs from the suggested next step (revise_plan); say why in note"
+        in lead.observations()[0]
+    )
     assert result.decision.action == "accept"
 
 
 async def test_a_different_target_is_a_departure():
-    doc = _records_doc("refine", "send_back", "experiment_design")
-    req, artifacts = _evidence_request(doc)
+    req, artifacts = _evidence_request()
     argued = _back("e1/X1: the hypothesis is the problem.")
     result, lead = await _run(req, [call("decide", **argued)], artifacts)
     assert lead.observations() == []
@@ -982,15 +996,13 @@ async def test_an_escalation_after_an_evidence_stage_needs_no_citation_or_depart
 
 
 async def test_an_accept_that_matches_the_suggestion_needs_no_note():
-    doc = _records_doc("proceed", "accept", None)
-    req, artifacts = _evidence_request(doc, reviewed=False)
+    req, artifacts = _evidence_request(reviewed=False, step=NextStepKind.write_paper)
     result, _ = await _run(req, [call("decide", **decision("accept"))], artifacts)
     assert result.decision.action == "accept"
 
 
-async def test_a_send_back_to_the_stage_itself_follows_a_suggested_rerun():
-    doc = _records_doc("rerun", "rerun", None)
-    req, artifacts = _evidence_request(doc, reviewed=False)
+async def test_a_send_back_to_the_stage_itself_counts_as_a_rerun_and_departs_from_a_proceed():
+    req, artifacts = _evidence_request(step=NextStepKind.write_paper)
     again = decision(
         "send_back", target_stage_key="execution", note="e1/X1: the job was cut short."
     )
@@ -1000,8 +1012,7 @@ async def test_a_send_back_to_the_stage_itself_follows_a_suggested_rerun():
 
 
 async def test_a_departing_send_back_needs_a_fixable_review_finding():
-    doc = _records_doc("refine", "send_back", "experiment_design")
-    req, artifacts = _evidence_request(doc, reviewed=False)
+    req, artifacts = _evidence_request(reviewed=False)
     replies = [
         call("decide", **_back("e1/X1: the hypothesis is the problem.")),
         call("decide", **decision("accept", note="e1/X1 stands; nothing to fix here.")),
@@ -1012,7 +1023,7 @@ async def test_a_departing_send_back_needs_a_fixable_review_finding():
 
 
 async def test_an_evidence_artifact_without_records_needs_no_citation():
-    doc = _records_doc() | {"records": [], "next_step": None}
+    doc = _records_doc() | {"records": []}
     req, artifacts = _evidence_request(doc)
     result, lead = await _run(req, [call("decide", **_back("Seal the plan first."))], artifacts)
     assert lead.observations() == []
@@ -1038,8 +1049,11 @@ def test_the_stage_outcome_prompt_states_the_evidence_rules():
 # -- Notes and selection size -------------------------------------------------------------------
 
 
+WORDS = ["zero", "one", "two", "three", "four", "five"]
+
+
 def _note(n: int):
-    return call("write_note", kind="lesson", text=f"Lesson {n} for later.")
+    return call("write_note", kind="lesson", text=f"Lesson {WORDS[n]} for later.")
 
 
 async def test_a_fifth_note_is_refused_with_the_limit_and_the_first_four_are_kept():
@@ -1052,13 +1066,13 @@ async def test_a_fifth_note_is_refused_with_the_limit_and_the_first_four_are_kep
         "at most 4 notes per consultation; keep only what helps later"
     )
     texts = [n.text for n in result.notebook]
-    assert [f"Lesson {n} for later." for n in range(1, 5)] == texts[:4]
-    assert "Lesson 5 for later." not in texts
+    assert [f"Lesson {WORDS[n]} for later." for n in range(1, 5)] == texts[:4]
+    assert "Lesson five for later." not in texts
 
 
 async def test_notes_in_the_decision_that_pass_the_limit_are_refused_not_cut():
     req, artifacts = _hypothesis_request()
-    five = [{"kind": "lesson", "text": f"Lesson {n}."} for n in range(5)]
+    five = [{"kind": "lesson", "text": f"Lesson {WORDS[n]}."} for n in range(5)]
     four = five[:4]
     result, lead = await _run(
         req,
@@ -1074,7 +1088,7 @@ async def test_notes_in_the_decision_that_pass_the_limit_are_refused_not_cut():
 
 async def test_notes_written_before_decide_count_toward_the_limit():
     req, artifacts = _hypothesis_request()
-    three = [{"kind": "lesson", "text": f"Lesson {n}."} for n in range(3)]
+    three = [{"kind": "lesson", "text": f"Lesson {WORDS[n]}."} for n in range(3)]
     ok = [three[0]]
     result, lead = await _run(
         req,
@@ -1099,7 +1113,7 @@ async def test_an_empty_note_is_refused(text):
         artifacts,
     )
     assert "must not be empty" in lead.observations()[0]
-    assert [n.text for n in result.notebook] == ["H2 too risky"]
+    assert [n.text for n in result.notebook] == ["One hypothesis is too risky"]
 
 
 async def test_an_empty_or_long_note_in_the_decision_is_refused():
@@ -1129,7 +1143,7 @@ async def test_a_note_above_the_length_limit_is_refused_not_cut():
 
 async def test_a_note_never_enters_the_trace_summary():
     req, artifacts = _hypothesis_request()
-    secret = "ROW-17 has value 4242\nsecond line"
+    secret = "ROW-seventeen has a large value\nsecond line"
     result, _ = await _run(
         req, [call("write_note", kind="risk", text=secret), call("decide", **ACCEPT_13)], artifacts
     )

@@ -61,6 +61,7 @@ from management.research.pi.service import (
     result_usage_parts,
     run_active,
 )
+from management.research.project_record import record_pi_note
 from management.research.stage_runs import append_run_event, recompute_run_tokens
 
 STUCK_AFTER = timedelta(minutes=10)
@@ -553,7 +554,7 @@ async def _record(db, run, consultation, stage_run, result):
     """Notebook and timeline event: written once, when the result is still wanted."""
     stage_key = stage_run.stage_key if stage_run else None
     for draft in result.notebook:
-        add_note(
+        note = add_note(
             db,
             run,
             draft.kind,
@@ -562,6 +563,7 @@ async def _record(db, run, consultation, stage_run, result):
             consultation_id=consultation.id,
             stage_key=stage_key,
         )
+        await record_pi_note(db, run, note, validate=True)
     if result.brief:
         add_note(
             db,

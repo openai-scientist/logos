@@ -22,6 +22,7 @@ from .contract import (
     references_resolve,
 )
 from .guard import agent_fix, flatten, no_fix, object_guard
+from .host import HarnessHost
 from .loop import (
     HarnessTool,
     bound_tools,
@@ -53,6 +54,7 @@ __all__ = [
     "DecisionEntry",
     "Guard",
     "HarnessFinding",
+    "HarnessHost",
     "HarnessSettings",
     "HarnessSpec",
     "HarnessTool",

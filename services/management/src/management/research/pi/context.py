@@ -3,6 +3,7 @@
 from logos_contract import (
     CONTRACT_VERSION,
     EVIDENCE_RECORDS,
+    HANDOFF_SCHEMAS,
     PIPELINE_RECOMMENDATION,
     REVIEW_FINDINGS,
     AllowedAction,
@@ -19,6 +20,7 @@ from logos_contract import (
     Situation,
     paths,
 )
+from logos_contract.artifacts import PROJECT_VIEWS
 from sqlalchemy import select
 
 from management.research.case import load as load_case
@@ -127,6 +129,10 @@ def _role(artifact, stage, current_id) -> str:
     return "input" if stage.status == "ACCEPTED" else "other"
 
 
+#: The computed facts a proposal is checked against are read from these, whichever stage made them.
+_FOR_THE_FACTS = {*HANDOFF_SCHEMAS.values(), PROJECT_VIEWS}
+
+
 async def artifact_catalogue(db, app_state, run, stage_run, kind=None) -> list[ConsultArtifact]:
     """Every artifact the PI may need. The PI reads what it chooses. The close sees all."""
     current_id = stage_run.id if stage_run else None
@@ -147,6 +153,7 @@ async def artifact_catalogue(db, app_state, run, stage_run, kind=None) -> list[C
                 artifact.is_primary
                 or artifact.schema_id == REVIEW_FINDINGS
                 or artifact.schema_id == EVIDENCE_RECORDS
+                or artifact.schema_id in _FOR_THE_FACTS
             )
         ):
             continue

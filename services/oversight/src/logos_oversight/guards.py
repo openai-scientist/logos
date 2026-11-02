@@ -14,13 +14,23 @@ from logos_contract import (
     Escalation,
     EvidencePoint,
     IntentKind,
+    NextStepProposal,
     NoteDraft,
     PIDecision,
 )
 from logos_contract.case import ITEM_MAX, MAX_OPEN_QUESTIONS
+from logos_contract.handoff import NextStepKind
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import ValidationError
 
+from logos_oversight.facts import PiFacts
+from logos_oversight.notes import (  # noqa: F401 - the note rules are named here too
+    MAX_NOTE_CHARS,
+    MAX_NOTES,
+    NOTE_KINDS,
+    note_limit_message,
+    note_problem,
+)
 from logos_oversight.request_rules import allowed_for
 from logos_oversight.workspace import (
     ArtifactError,
@@ -39,10 +49,6 @@ CHARTER_LISTS = (
 #: The Platform passes at most five hand-off lines to the next stage.
 MAX_HANDOFF = 5
 MAX_LINE = 480
-#: Notes one consultation may add to the lab notebook, written by `write_note` or in `decide`.
-MAX_NOTES = 4
-MAX_NOTE_CHARS = 600
-NOTE_KINDS = ["lesson", "risk", "observation", "question"]
 #: A selection holds this many items, or all of them when the stage offers fewer.
 MIN_SELECTED = 2
 CONFIRMATORY_INTENTS = (IntentKind.test, IntentKind.compare)
@@ -68,6 +74,7 @@ class Draft:
     notebook: list[NoteDraft] = field(default_factory=list)
     directives_applied: list[DirectiveApplied] = field(default_factory=list)
     claims: list[Claim] = field(default_factory=list)
+    proposal: NextStepProposal | None = None
     brief: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -88,22 +95,7 @@ def _models(value: Any, model, limit: int) -> list:
     return out[:limit]
 
 
-def note_problem(kind: Any, text: str) -> str | None:
-    """Why a note cannot be stored, as a message that tells the agent what to fix."""
-    if kind not in NOTE_KINDS:
-        return f"a note's kind must be one of {NOTE_KINDS}"
-    if not text.strip():
-        return "a note's text must not be empty"
-    if len(text) > MAX_NOTE_CHARS:
-        return f"a note is at most {MAX_NOTE_CHARS} characters; shorten it ({len(text)} given)"
-    return None
-
-
-def note_limit_message() -> str:
-    return f"at most {MAX_NOTES} notes per consultation; keep only what helps later"
-
-
-def _check_notebook(raw: Any, already: int) -> list[NoteDraft]:
+def _check_notebook(raw: Any, already: int, facts: PiFacts | None = None) -> list[NoteDraft]:
     """Notes guard: every note is stored whole and the consultation's total stays in the limit."""
     if raw in (None, ""):
         return []
@@ -113,7 +105,7 @@ def _check_notebook(raw: Any, already: int) -> list[NoteDraft]:
     for item in raw:
         kind = item.get("kind") if isinstance(item, dict) else None
         text = str(item.get("text") or "") if isinstance(item, dict) else ""
-        if problem := note_problem(kind, text):
+        if problem := note_problem(kind, text, facts):
             raise GuardError(f"notebook: {problem}")
         notes.append(NoteDraft(kind=kind, text=text.strip()))
     if already + len(notes) > MAX_NOTES:
@@ -125,7 +117,12 @@ def _check_notebook(raw: Any, already: int) -> list[NoteDraft]:
 
 
 async def check(
-    raw: dict[str, Any], req: ConsultationRequest, ws: Workspace, *, noted: int = 0
+    raw: dict[str, Any],
+    req: ConsultationRequest,
+    ws: Workspace,
+    *,
+    noted: int = 0,
+    facts: PiFacts | None = None,
 ) -> Draft:
     decision_raw = raw.get("decision")
     if not isinstance(decision_raw, dict):
@@ -235,7 +232,7 @@ async def check(
         if action in ("accept", "send_back", "charter")
         else []
     )
-    notebook = _check_notebook(raw.get("notebook"), noted)
+    notebook = _check_notebook(raw.get("notebook"), noted, facts)
     options = _models(raw.get("options_considered"), ConsideredOption, 6)
     directives_applied = _models(raw.get("directives_applied"), DirectiveApplied, 60)
 
@@ -320,6 +317,12 @@ async def _check_actionable(req: ConsultationRequest, ws: Workspace, action: str
     )
 
 
+#: The pipeline move each computed next step stands for; a step not listed goes on (`accept`).
+SUGGESTED_MOVE: dict[NextStepKind, tuple[str, str | None]] = {
+    NextStepKind.revise_plan: ("send_back", "experiment_design"),
+}
+
+
 def _target(action: Any, target: Any) -> Any:
     """The target of a move: only a send-back has one."""
     return target if action == "send_back" else None
@@ -351,17 +354,13 @@ async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[st
         raise GuardError(
             "send_back and rerun after an evidence stage must cite a record_id from the records"
         )
-    step = doc.get("next_step")
-    if not isinstance(step, dict):
+    step = await ws.next_step()
+    if step is None:
         return action in ("send_back", "rerun")
-    if (action, _target(action, target)) != (
-        step.get("action"),
-        _target(step.get("action"), step.get("target_stage_key")),
-    ):
+    if (action, _target(action, target)) != SUGGESTED_MOVE.get(step, ("accept", None)):
         if not note:
             raise GuardError(
-                f"the decision departs from the suggested next step ({step.get('suggestion')}); "
-                "say why in note"
+                f"the decision departs from the suggested next step ({step.value}); say why in note"
             )
         return False  # a departing loop-back also needs a fixable review finding
     return action in ("send_back", "rerun")

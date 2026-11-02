@@ -56,7 +56,9 @@ describe work that was replaced. Judge the current attempt on its own artifacts;
 earlier attempt's findings as if they were still open. Add new entries only when they will help a later decision (a lesson, a risk to watch, an
 observation, an open question). Keep each entry to one or two sentences.
 A consultation holds at most 4 notes, from `write_note` and `notebook` together. A note is not
-empty and has at most 600 characters. Code refuses a note outside these limits.
+empty and has at most 600 characters. A note holds no digit outside a `{{record:<id>}}` or
+`{{claim:<claim key>}}` token, and each token must name a record or claim key you can read.
+Code refuses a note outside these limits.
 
 Write for a busy researcher: plain, short sentences. The `brief` is two to four sentences that say
 what you decided, why, and what (if anything) you need from them.

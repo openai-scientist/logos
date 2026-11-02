@@ -26,6 +26,31 @@ RULES = (
         "guards:note_problem",
     ),
     Rule(
+        "constitution",
+        "A note holds no digit outside a `{{record:<id>}}` or `{{claim:<claim key>}}` token",
+        "notes:note_problem",
+    ),
+    Rule(
+        "stage_outcome",
+        "Code refuses a claim key it does not know.",
+        "facts:proposal_refusal",
+    ),
+    Rule(
+        "stage_outcome",
+        "Code refuses `replicate` unless every named claim has a supported verdict",
+        "facts:proposal_refusal",
+    ),
+    Rule(
+        "stage_outcome",
+        "`reason` must say why.",
+        "facts:proposal_refusal",
+    ),
+    Rule(
+        "stage_outcome",
+        "Every open blocking finding id goes in `known_risks`",
+        "facts:unlisted_gaps",
+    ),
+    Rule(
         "stage_outcome",
         "Choose at least two items, or every item when the stage offers fewer than two.",
         "guards:check",

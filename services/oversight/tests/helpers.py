@@ -183,7 +183,7 @@ def decision(action: str, **fields) -> dict:
         "would_change_my_mind": ["No dataset"],
         "escalate": None,
         "handoff": ["Prioritise H1"],
-        "notebook": [{"kind": "lesson", "text": "H2 too risky"}],
+        "notebook": [{"kind": "lesson", "text": "One hypothesis is too risky"}],
         "brief": "Accepted H1 and H3.",
     }
 

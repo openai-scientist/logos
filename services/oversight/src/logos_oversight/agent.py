@@ -12,6 +12,7 @@ from typing import Any
 from logos_contract import TraceStep
 from logos_engine import (
     AgentLimits,
+    AgentLogStore,
     BudgetExhausted,
     Finish,
     StageCapReached,
@@ -135,6 +136,21 @@ class _Journal(AgentObserver):
         self.trace.append(TraceStep(actor=self.actor, tool=call.name, summary=summary[:300]))
 
 
+def consultation_host(
+    llm: ChatLLM, meter: Meter, logs: AgentLogStore | None = None
+) -> StandaloneHost:
+    """The host of one model: calls after the job budget ends are refused, usage is charged to
+    the model's role, and with ``logs`` every call and tool result is recorded for replay."""
+    return StandaloneHost(
+        BudgetGuard(llm, meter.budget),
+        budget=meter.budget,
+        usage=meter,
+        usage_role=llm.role,
+        engine_key="oversight",
+        logs=logs,
+    )
+
+
 async def run_consultation_agent(
     llm: ChatLLM,
     *,
@@ -149,17 +165,12 @@ async def run_consultation_agent(
     meter: Meter,
     max_steps: int,
     token_cap: int,
+    logs: AgentLogStore | None = None,
 ) -> Any:
     """Run one agent to its accepted answer. The agent's budget is a child of the job budget
     (``meter.budget``) capped at ``token_cap``. Raises ``AgentLimit`` (step_limit, token_limit) or
     ``LLMError``; the caller turns them into a failed consultation."""
-    host = StandaloneHost(
-        BudgetGuard(llm, meter.budget),  # a call after the job budget ends is refused
-        budget=meter.budget,
-        usage=meter,
-        usage_role=llm.role,
-        engine_key="oversight",
-    )
+    host = consultation_host(llm, meter, logs)
     try:
         result = await run_agent(
             host,
@@ -200,6 +211,7 @@ __all__ = [
     "AgentLimit",
     "PiTool",
     "ToolError",
+    "consultation_host",
     "pi_tool",
     "run_consultation_agent",
 ]

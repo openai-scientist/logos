@@ -21,6 +21,11 @@ class Store:
             raise ValueError("invalid consultation id")
         return self.root / f"{consultation_id}.json"
 
+    def folder(self, consultation_id: str) -> Path:
+        """The folder of one consultation: its journal, outputs and event log. It lives next to
+        the record, so it outlasts the job."""
+        return self._path(consultation_id).with_suffix("")
+
     def read(self, consultation_id: str) -> dict[str, Any] | None:
         path = self._path(consultation_id)
         if not path.exists():

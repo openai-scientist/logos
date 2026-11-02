@@ -6,19 +6,20 @@ with a `dedupe_key`, so writing it again adds nothing. A record holds ids, words
 the writers copy named fields and never an estimate, an interval or a p value."""
 
 import logging
-import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 from logos_contract import EVIDENCE_RECORDS, EvidenceRecords
+from logos_contract import note_refusal as contract_note_refusal
 from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle
 from pydantic import ValidationError
 from sqlalchemy import select
 
 from management.research.jobs.models import ResearchSeal
 from management.research.models import (
+    PiNote,
     ProjectRecord,
     ResearchRun,
     RunArtifact,
@@ -30,15 +31,11 @@ from management.research.project_views import SUBGROUP_SCAN
 
 logger = logging.getLogger(__name__)
 
-#: A model note is at most this many characters.
-NOTE_MAX_CHARS = 600
 #: Stage run states in which a stage run has ended its work (an accepted or superseded run ended
 #: before; its new state is a new outcome).
 ENDED = ("COMPLETED", "ACCEPTED", "FAILED", "STOPPED", "SUPERSEDED")
 #: Stage runs whose artifacts hold tests.
 TESTING_ENGINES = ("execution",)
-_REF = re.compile(r"\{\{ref:([^}]*)\}\}")
-_NUMBER = re.compile(r"\d")
 _SOURCE_OF_ACTOR = {"user": "researcher", "pi": "model", "system": "code"}
 
 
@@ -316,32 +313,38 @@ def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecisi
     )
 
 
-def note_refusal(text: str, known_ids: Iterable[str]) -> str | None:
-    """Why a note is refused, or None. A note is at most `NOTE_MAX_CHARS` characters, holds no
-    digit outside its references and every reference names a record."""
-    if not text.strip():
-        return "the note is empty"
-    if len(text) > NOTE_MAX_CHARS:
-        return f"the note has {len(text)} characters; the most is {NOTE_MAX_CHARS}"
-    if _NUMBER.search(_REF.sub(" ", text)):
-        return "the note holds a digit outside a reference: numbers come from code, not from a note"
-    unresolved = sorted({ref for ref in _REF.findall(text) if ref not in set(known_ids)})
-    if unresolved:
-        return "the note refers to records that do not exist: " + ", ".join(unresolved)
-    return None
+def note_refusal(
+    text: str, known_ids: Iterable[str], known_claims: Iterable[str] = ()
+) -> str | None:
+    """Why a note is refused, or None: the validator the PI uses (``logos_contract.note_refusal``)
+    over the record ids and claim keys of the project."""
+    return contract_note_refusal(text, known_ids, known_claims)
+
+
+async def _known_references(db, project_id: UUID) -> tuple[set[str], set[str]]:
+    """The record ids and the claim keys of a project: what a note's tokens may name."""
+    records = {
+        str(i)
+        for i in await db.scalars(
+            select(ProjectRecord.id).where(ProjectRecord.project_id == project_id)
+        )
+    }
+    claims = set(
+        await db.scalars(
+            select(ProjectRecord.claim_key).where(
+                ProjectRecord.project_id == project_id, ProjectRecord.claim_key.is_not(None)
+            )
+        )
+    )
+    return records, claims
 
 
 async def add_note(
     db, run: ResearchRun, text: str, *, stage_run_id: UUID | None = None
 ) -> ProjectRecord:
     """Store a model's note after it passes the validator. Raises `NoteRefused`."""
-    known = {
-        str(i)
-        for i in await db.scalars(
-            select(ProjectRecord.id).where(ProjectRecord.project_id == run.project_id)
-        )
-    }
-    reason = note_refusal(text, known)
+    records, claims = await _known_references(db, run.project_id)
+    reason = note_refusal(text, records, claims)
     if reason is not None:
         raise NoteRefused(reason)
     record = _record(
@@ -354,6 +357,48 @@ async def add_note(
     )
     db.add(record)
     return record
+
+
+async def record_pi_note(db, run: ResearchRun, note: PiNote, *, validate: bool) -> bool:
+    """Copy a lab notebook entry into the project record as a `note` record: the PI's entry has
+    source `model`, the researcher's `researcher`, and its kind goes into the payload. With
+    `validate` a PI entry that fails the note validator is not copied. Returns True when a record
+    was added; copying the same entry again adds nothing."""
+    if note.id is None:
+        await db.flush()
+    if validate and note.actor == "pi":
+        records, claims = await _known_references(db, run.project_id)
+        reason = note_refusal(note.text, records, claims)
+        if reason is not None:
+            logger.info(
+                "lab notebook entry %s is not copied to the project record: %s", note.id, reason
+            )
+            return False
+    added = await _add(
+        db,
+        _record(
+            run,
+            "note",
+            {"text": note.text, "note_kind": note.kind, "stage_key": note.stage_key},
+            observed_at=note.created_at,
+            snapshot_sha256=snapshot_of(run),
+            source=_SOURCE_OF_ACTOR.get(note.actor, "code"),
+            dedupe_key=f"pinote:{note.id}",
+        ),
+    )
+    if added:
+        await db.flush()  # the next copy of the same entry finds this record
+    return added
+
+
+async def _backfill_notes(db, runs: dict[UUID, ResearchRun]) -> None:
+    notes = await db.scalars(
+        select(PiNote)
+        .where(PiNote.research_run_id.in_(runs))
+        .order_by(PiNote.created_at, PiNote.id)
+    )
+    for note in notes.all():
+        await record_pi_note(db, runs[note.research_run_id], note, validate=False)
 
 
 async def backfill_project(db, app_state, project_id: UUID) -> None:
@@ -380,6 +425,7 @@ async def backfill_project(db, app_state, project_id: UUID) -> None:
                 await record_stage_tests(db, app_state, run, stage)
         except Exception:
             logger.exception("project record of stage run %s failed", stage.id)
+    await _backfill_notes(db, runs)
     if not by_id:
         return
     decisions = await db.scalars(
