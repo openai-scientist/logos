@@ -597,8 +597,9 @@ def test_run_diagnosis_asks_for_nothing_on_the_outcome_of_another_hypothesis(pla
         for item in request.table.calls:
             related = set(item.args["related"])
             assert not related & {"JobSat", "ConvertedCompYearly"}
-    # the first job released level labels; the second is the diagnosis
-    assert len(ctx.sent) == 2 and len(ctx.sent[1].table.calls) == len(ws.get("releases")) - 2
+    # the first job released level labels, the second the spread of the outcome of the margin
+    # question; the last is the diagnosis
+    assert len(ctx.sent) == 3 and len(ctx.sent[2].table.calls) == len(ws.get("releases")) - 3
 
 
 def test_a_failed_job_is_a_refusal_not_a_crash(tmp_path):
