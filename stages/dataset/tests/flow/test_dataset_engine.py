@@ -200,6 +200,8 @@ class ScriptedModel:
             else:
                 answer = self.review
             content = "not json" if answer is None else json.dumps(answer)
+            if tools and answer is not None:  # a review that may read answers by calling finish
+                return Reply(tool_calls=[ToolCall("r", "finish", content)], usage=Usage(10, 5))
             return Reply(content=content, usage=Usage(10, 5))
         if messages[1]["content"].startswith("An independent review found"):
             if not any(m["role"] == "assistant" for m in messages):

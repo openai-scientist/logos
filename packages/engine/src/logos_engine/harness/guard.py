@@ -208,6 +208,10 @@ def _records_note(records: Mapping[str, Any]) -> str:
     )
 
 
+_REPLY_JSON = (
+    'Reply with JSON: {"findings": [{"category", "severity", "anchor", "evidence", '
+    '"failure_scenario", "fix"}]}.'
+)
 _READ_RULE = (
     "You may read the stored records listed after the output with read_record before you answer. "
     "Read only to check a claim of the output (a source that does not say what the output says, "
@@ -246,8 +250,7 @@ def object_guard(
         "exactly: "
         + ", ".join(sorted(taxonomy))
         + f". Severity: {_SEVERITIES}. Do not report style preferences. An empty list is a good "
-        'answer for a sound output. Reply with JSON: {"findings": [{"category", "severity", '
-        '"anchor", "evidence", "failure_scenario", "fix"}]}.'
+        "answer for a sound output."
     )
 
     async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
@@ -269,15 +272,16 @@ def object_guard(
                 task=f"{task}\n\nRECORDS you may read\n{_records_note(readable)}",
                 tools=[read_tool(readable)],
                 finish=Finish(Findings, lambda *_: []),
-                # one more turn than the reads, so the answer always has a turn
-                limits=AgentLimits(max_turns=turns + 1, max_tokens=tokens),
+                # after the reads: a turn to answer, and one more when that answer came as plain
+                # text and the reviewer was told to call finish
+                limits=AgentLimits(max_turns=turns + 2, max_tokens=tokens),
             )
         else:
             result = await run_call(
                 ctx,
                 step,
                 role="review",
-                system=system,
+                system=f"{system} {_REPLY_JSON}",
                 task=task,
                 finish=Finish(Findings, lambda *_: [], from_text=json_object),
                 max_tokens=_REVIEW_TOKENS,

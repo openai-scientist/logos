@@ -126,7 +126,7 @@ async def test_reads_stop_at_the_turn_setting_and_the_review_is_recorded_as_no_a
         guard, _read(name="cards", key="c1"), review_read_turns=2
     )  # the last reply repeats: the model reads for ever
     assert found == []
-    assert ctx.llm.calls <= 3
+    assert ctx.llm.calls <= 4
     assert "the Skeptic" in ws.get(REVIEWERS_FAILED)
 
 
@@ -143,7 +143,7 @@ async def test_the_token_setting_caps_a_review_that_reads(monkeypatch):
     monkeypatch.setattr(guard_module, "run_agent", spy)
     guard = _guard(lambda ws: {"cards": {"c1": CARD}})
     await _review(guard, _finish(), review_read_turns=3, review_read_tokens=20_000)
-    assert (given[0].max_turns, given[0].max_tokens) == (4, 20_000)
+    assert (given[0].max_turns, given[0].max_tokens) == (5, 20_000)
 
 
 async def test_no_records_or_no_read_turns_is_one_call_with_no_tool():
@@ -172,3 +172,21 @@ async def test_the_task_lists_the_records_and_the_prompt_limits_reading():
         "RECORDS you may read" in messages[-1]["content"] and "- cards" in messages[-1]["content"]
     )
     assert "never read to look for style" in messages[0]["content"]
+
+
+async def test_a_reviewer_that_answers_in_text_after_its_last_read_still_gets_to_answer():
+    guard = _guard(lambda ws: {"cards": {"c1": CARD}})
+    text = Reply(content=json.dumps({"findings": [FOUND]}), usage=Usage(10, 5))
+    reads = [_read(name="cards", key="c1") for _ in range(2)]
+    ctx, ws, found = await _review(guard, *reads, text, _finish(FOUND), review_read_turns=2)
+    assert [f.anchor for f in found] == ["set.hypotheses.0.statement"]
+    assert not ws.get(REVIEWERS_FAILED)
+    assert any("call finish" in m["content"] for m in ctx.llm.sent[-1][0] if m["role"] == "user")
+
+
+async def test_a_reviewer_that_never_calls_finish_is_recorded_as_not_done():
+    guard = _guard(lambda ws: {"cards": {"c1": CARD}})
+    text = Reply(content="the output looks fine", usage=Usage(10, 5))
+    ctx, ws, found = await _review(guard, text, text, text, review_read_turns=1)
+    assert found == [] and ctx.llm.calls == 3
+    assert ws.get(REVIEWERS_FAILED)
