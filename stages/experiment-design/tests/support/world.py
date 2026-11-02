@@ -222,7 +222,9 @@ class StubCtx:
         #: What the researcher answers a question with: ``by`` and the chosen option id.
         self.reply: tuple[str, str, str] = ("researcher", "approve", "")
 
-    def ask(self, question: str, options: list[Any], recommended: str, why: str) -> Answer:
+    def ask(
+        self, question: str, options: list[Any], recommended: str, why: str, *, counted: bool = True
+    ) -> Answer:
         self.asked.append(question)
         by, option_id, text = self.reply
         label = next((o.label for o in options if o.id == option_id), "other")

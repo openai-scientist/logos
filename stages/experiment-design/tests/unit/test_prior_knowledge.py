@@ -82,15 +82,20 @@ def test_the_question_asks_once(fresh):
     assert len(ctx.asked) == 1
 
 
-def test_a_limit_of_questions_is_a_refusal_and_stores_nothing(fresh):
+def test_the_limit_on_an_agents_questions_cannot_block_the_lock(fresh):
     ctx, ws = fresh
+    real, seen = ctx.ask, {}
 
-    def limited(*_args, **_kwargs):
-        raise AskLimitReached("no more")
+    def limited(*args, counted=True, **kwargs):
+        seen["counted"] = counted
+        if counted:
+            raise AskLimitReached("no more")
+        return real(*args, counted=counted, **kwargs)
 
     ctx.ask = limited
-    assert "error" in call(ctx, ws, "record_prior_knowledge")
-    assert ws.get("prior_knowledge") is None
+    ctx.reply = ("researcher", "approve", "")
+    assert call(ctx, ws, "record_prior_knowledge")["ok"] is True
+    assert seen["counted"] is False and ws.get("prior_knowledge") is not None
 
 
 def test_the_plan_says_not_recorded_until_the_researcher_replies(fresh):

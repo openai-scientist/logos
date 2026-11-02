@@ -327,6 +327,13 @@ def test_e2e_sign_in_without_a_code_and_without_a_terminal_asks_for_the_flag(
 
 def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_option() -> None:
     assert e2e.decide({"kind": "artifact_review"})[0] == {"action": "approve"}
+    prior = {
+        "kind": "question",
+        "prompt": f"{e2e.PRIOR_KNOWLEDGE} of this data?",
+        "options": [{"option_id": "approve"}, {"option_id": "reject"}],
+        "default_option_id": "reject",
+    }
+    assert e2e.decide(prior)[0]["option_id"] == "approve"  # the script has seen no value
     lock = {"kind": "question", "prompt": "Allow experiment_design.lock_plan?", "options": [
         {"option_id": "approve", "label": "A"}, {"option_id": "reject", "label": "R"}],
         "default_option_id": "reject"}  # fmt: skip

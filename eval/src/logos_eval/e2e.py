@@ -40,6 +40,7 @@ INTENT = {"kind": "explain", "text": "Understand what relates to the outcome in 
 LAST_STAGE = checks.STAGES[-1]
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
+PRIOR_KNOWLEDGE = "what have you already seen of this data"
 FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
 #: Polls in a row that may fail on a server error or a lost connection before the driver gives up.
 TRANSIENT_POLLS = 5
@@ -196,6 +197,8 @@ def decide(gate: dict[str, Any]) -> tuple[dict[str, Any], str]:
     for pinned in (SELECT_SET, LOCK_PLAN):
         if pinned in prompt and "approve" in options:
             return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
+    if PRIOR_KNOWLEDGE in prompt and "approve" in options:
+        return {"action": "answer", "option_id": "approve"}, "prior knowledge: none seen"
     recommended = gate.get("default_option_id")
     if recommended not in options:
         raise PlatformError(0, "NO_RECOMMENDED_OPTION", f"gate {gate.get('gate_id')} has none")

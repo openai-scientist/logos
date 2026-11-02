@@ -852,9 +852,17 @@ class RunContext:
 
     # -- asking the researcher ----------------------------------------------------------
 
-    def ask(self, question: str, options: list[AskOption], recommended: str, why: str) -> Answer:
+    def ask(
+        self,
+        question: str,
+        options: list[AskOption],
+        recommended: str,
+        why: str,
+        *,
+        counted: bool = True,
+    ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
-        return self._blocking(self.ask_async(question, options, recommended, why))
+        return self._blocking(self.ask_async(question, options, recommended, why, counted=counted))
 
     async def ask_async(
         self,

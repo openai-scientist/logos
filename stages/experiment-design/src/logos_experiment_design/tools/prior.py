@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Level
-from logos_engine import AskLimitReached, AskOption, Tool
+from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
@@ -58,15 +58,14 @@ def _record(ctx: RunContext, args: PriorArgs) -> dict[str, Any]:
         AskOption(id=ACCEPT, label="I have seen none of the data values"),
         AskOption(id=DECLINE, label="I would rather not say"),
     ]
-    try:
-        answer = ctx.ask(
-            QUESTION,
-            options,
-            DECLINE,
-            "Only you know what you have seen. The plan states your reply, or that none exists.",
-        )
-    except AskLimitReached:
-        return refuse("no more questions may be asked in this step; call it again later")
+    # The lock waits for this question, so the limit on an agent's own questions never applies.
+    answer = ctx.ask(
+        QUESTION,
+        options,
+        DECLINE,
+        "Only you know what you have seen. The plan states your reply, or that none exists.",
+        counted=False,
+    )
     if answer.by != "researcher":
         return _store(ws, "not_recorded", "", "no researcher answered the question", Actor.code)
     if answer.option_id == ACCEPT:
