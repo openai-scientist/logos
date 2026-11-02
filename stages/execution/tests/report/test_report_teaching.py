@@ -61,7 +61,7 @@ def test_a_step_that_did_not_happen_is_not_listed_or_is_stated_as_not_done():
     robustness = [e for e in bundle.robustness if e.get("kind") != "validation"]
     bare = bundle.model_copy(update={"robustness": robustness, "replicator_report": {}})
     road = "\n".join(_road_lines(bare, s.plan(), SPLIT))
-    assert "No second data file was used" in road and "external validation" not in road
+    assert "No check on a second data file ran" in road and "external validation" not in road
     assert "The replicator did not run" in road
 
 

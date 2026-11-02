@@ -873,8 +873,8 @@ def _road_lines(
         )
     else:
         lines.append(
-            "- No second data file was used, so nothing here shows that the results hold in other "
-            "data."
+            "- No check on a second data file ran, so nothing here shows that the results hold in "
+            "other data."
         )
     if any(e.get("kind") == "fork" for e in bundle.robustness or []):
         lines.append(
