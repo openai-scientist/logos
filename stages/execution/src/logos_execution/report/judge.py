@@ -229,6 +229,21 @@ def metric_mismatch(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str
     return None
 
 
+def _below_margin_clause(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str:
+    """The sentence a ``supported`` verdict carries when the estimate is smaller than the margin:
+    the interval then still holds sizes below the margin, so the data show a difference from zero
+    and not that it reaches the margin. Empty when the rule has no margin or the estimate reaches
+    it. The verdict word is the plan's; only this clause is added."""
+    sesoi = rule.get("sesoi")
+    if sesoi is None or abs(estimate["value"]) >= sesoi:
+        return ""
+    return (
+        f" The estimate {estimate['value']:.3g} is smaller than the margin {sesoi:.3g}, and the "
+        f"interval [{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] still holds sizes below "
+        "it: the data show a difference from zero, not that it reaches the margin."
+    )
+
+
 def _verdict(
     hypothesis: Mapping[str, Any],
     experiment_id: str,
@@ -261,6 +276,8 @@ def _verdict(
     row = table[index] if index is not None else {}
     if row.get("statement"):
         statement, unresolved = _fill(row["statement"], hypothesis["id"], estimate, rule)
+        if verdict == "supported" and estimate is not None:
+            statement += _below_margin_clause(estimate, rule)
     else:
         statement, unresolved = reason, []
     return {
