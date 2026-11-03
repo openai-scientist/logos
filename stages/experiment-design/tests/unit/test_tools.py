@@ -354,6 +354,24 @@ def test_a_population_requirement_on_a_column_with_no_levels_is_a_limitation(tmp
     assert stated["population_limitations"] == [wanted]
 
 
+def test_a_population_requirement_on_a_key_column_is_a_limitation_whatever_its_measure(tmp_path):
+    snapshot = world.snapshot_dict()
+    key = {**snapshot["dictionary"][0], "column": "farm_id", "measure": "nominal", "role": "key"}
+    snapshot["dictionary"] = [*snapshot["dictionary"], key]
+    snapshot["question_map"] = [
+        {"column": "farm_id", "kind": "population", "requirement": "Farms in the dataset"},
+        {"column": "Country", "kind": "population", "requirement": "Developers in US"},
+    ]
+    _, ws = world.world(tmp_path, snapshot=snapshot)
+    assert ws.get("population_limitations") == [
+        {"column": "farm_id", "requirement": "Farms in the dataset"}
+    ]
+    # positive control: a nominal column that is no key stays a filter the program must carry
+    assert ws.get("population_requirements") == [
+        {"column": "Country", "requirement": "Developers in US"}
+    ]
+
+
 def test_a_plan_requirement_on_an_outcome_is_not_a_filter_and_a_filter_on_it_is_refused(fresh):
     ctx, ws = fresh
     estimated(ctx, ws)
