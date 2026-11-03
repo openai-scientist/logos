@@ -221,6 +221,11 @@ ENGINE = (
         "tools.decision:rule_problems",
     ),
     Rule(
+        "the researcher has said they already looked at the data or an earlier run on this file "
+        "unsealed the same claim",
+        "workspace:seen_limits",
+    ),
+    Rule(
         "it clears min_power by less than power_mcse_factor Monte Carlo errors",
         "science.label:label_limits",
     ),
@@ -230,7 +235,7 @@ ENGINE = (
     ),
     Rule(
         "gives the decision rule of each hypothesis it diagnoses the label the diagnosis allows",
-        "tools.diagnosis:_settle_label",
+        "tools.diagnosis:settle_label",
     ),
     Rule(
         "Code allows it only when two different programs of that hypothesis failed on the twin",

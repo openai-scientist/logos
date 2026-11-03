@@ -15,9 +15,11 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
 
+from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.decision import ACCEPT, DECLINE
-from logos_experiment_design.workspace import put
+from logos_experiment_design.tools.diagnosis import settle_label
+from logos_experiment_design.workspace import mapping, put
 
 #: The tool puts the question itself and records only a researcher's reply, so the action passes
 #: the pipeline without a question of its own: a second one would ask the same thing twice.
@@ -53,6 +55,10 @@ def prior_pending(ws: Workspace) -> str | None:
 
 def _store(ws: Workspace, status: str, text: str, reason: str, actor: Actor) -> dict[str, Any]:
     put(ws, KEY, {"status": status, "text": text, "reason": reason}, actor)
+    # a reply that says the researcher looked at the data can take the label of a diagnosed claim
+    for hid, entry in mapping(ws, "diagnosis").items():
+        if current_diagnosis(ws, hid) is not None:
+            settle_label(ws, hid, entry)
     return {"ok": True, "status": status}
 
 

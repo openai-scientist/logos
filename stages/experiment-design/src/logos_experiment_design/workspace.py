@@ -14,6 +14,7 @@ import hashlib
 import json
 from typing import Any
 
+from logos_contract import Inputs
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design.settings import ExperimentDesignSettings
@@ -127,6 +128,40 @@ def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
     if stored is None:
         return {"status": "not_recorded", "text": "", "reason": NOT_ASKED}
     return dict(stored)
+
+
+def seen_limits(ws: Workspace, hid: str) -> list[str]:
+    """The reasons the result of ``hid`` may already be known, which keep its label exploratory:
+    the researcher said they looked at the data, or an earlier run on this file unsealed the same
+    claim. A claim that is not fresh cannot be a test of what the data do not yet show."""
+    found: list[str] = []
+    prior = prior_knowledge_of(ws)
+    if prior["status"] == "recorded":
+        found.append(
+            "the researcher has already looked at this data, so the result may be known before "
+            "the test"
+        )
+    claim_key = str((hypothesis_of(ws, hid) or {}).get("claim_key") or "")
+    if claim_key and (
+        earlier := Inputs(prior_unseals=ws.get("prior_unseals") or []).earlier_runs(claim_key)
+    ):
+        runs = f"{earlier.count} earlier run" + ("" if earlier.count == 1 else "s")
+        found.append(f"the claim is not fresh: {runs} on this file already saw its result")
+    return found
+
+
+def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]:
+    """Every limit that keeps the label exploratory: those the diagnosis recorded (power within
+    its Monte Carlo error of min_power, a twin whose spread falls short of the release) and those
+    of a result that may be seen."""
+    return [*(entry.get("label_limits") or []), *seen_limits(ws, hid)]
+
+
+def emulation_held(ws: Workspace, hid: str) -> bool:
+    """False when the diagram of ``hid`` carries the limitation that the target trial emulation
+    does not hold; the plan then reads the claim as an adjusted association."""
+    dag = mapping(ws, "dags").get(hid) or {}
+    return all(item.get("kind") != "emulation_not_held" for item in dag.get("limitations") or [])
 
 
 def validation_sources_of(ws: Workspace) -> list[dict[str, Any]]:

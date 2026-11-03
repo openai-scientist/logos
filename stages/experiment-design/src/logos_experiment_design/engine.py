@@ -108,8 +108,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   warns of an instrument in the adjustment set and states when the data cannot show time zero.
   When a residual confounder is declared or the table does not show time zero, code states in the
   plan that the target trial emulation does not hold and that the estimate is an adjusted
-  association. A
-  variable that a population filter holds at one value is not a covariate: the adjustment set
+  association; the interpretation table and the estimand text then say association, not effect.
+  A variable that a population filter holds at one value is not a covariate: the adjustment set
   keeps it and the program leaves it out. Code chooses the default covariates of every hypothesis
   before you start: a column measured before the exposure, no key, not the exposure or outcome,
   no near copy of the outcome, and related to the exposure (its p value under the level of the
@@ -232,7 +232,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   SESOI is below min_power, it clears min_power by less than power_mcse_factor Monte Carlo errors,
   a numeric column of the twin has a spread that differs from the release by more than
   twin_sd_max, or a smaller spread gap would, if the real spread were that much larger, take the
-  power below min_power. When the exposure is numeric and the program has covariates, the data
+  power below min_power; it is also exploratory when the researcher has said they already looked at
+  the data or an earlier run on this file unsealed the same claim, and code applies that limit
+  when it settles the label. When the exposure is numeric and the program has covariates, the data
   host releases the R squared of the exposure on them, and the diagnosed power is the twin's power
   scaled down by the variance those covariates add to the real coefficient (the twin's power stays
   beside it in the diagnosis). The label speaks of power only: the twin holds no confounding and
