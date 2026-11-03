@@ -76,8 +76,9 @@ def test_problems_name_missing_verdict_digit_and_bad_next_step() -> None:
 def test_a_no_effect_prediction_is_supported_by_an_interval_inside_the_margin() -> None:
     rows = _by_verdict(interpretation("H1", {**RULE, "direction": "≈ 0"}, "confirmatory"))
     assert list(rows) == list(VERDICTS)
-    assert rows["supported"]["condition"] == {"equivalence_interval_within_sesoi": True}
+    assert rows["supported"]["condition"] == {"tost_p_below_adjusted_alpha": True}
     assert "inside the margin" in rows["supported"]["statement"]
+    assert "adjusted for the family" in rows["supported"]["statement"]
     assert rows["contradicted"]["condition"] == {"equivalence_interval_outside_sesoi": True}
     for verdict in ("supported", "contradicted", "inconclusive"):
         assert "{{ref:H1.interval90}}" in rows[verdict]["statement"]
@@ -113,3 +114,16 @@ def test_an_equivalence_verdict_says_within_the_margin_and_names_a_convention() 
         generic = _by_verdict(interpretation("H1", {**convention, "direction": direction}, "x"))
         said = generic["equivalent" if direction == "> 0" else "supported"]["statement"]
         assert "generic convention" in said and "not a value from the field" in said
+
+
+def test_a_directional_table_reads_the_equivalence_test_for_trivial_and_equivalent() -> None:
+    rows = _by_verdict(interpretation("H1", RULE, "confirmatory"))
+    assert rows["supported"]["condition"]["tost_p_below_adjusted_alpha"] is False
+    assert rows["trivial"]["condition"] == {
+        "p_below_adjusted_alpha": True,
+        "tost_p_below_adjusted_alpha": True,
+    }
+    assert rows["equivalent"]["condition"]["tost_p_below_adjusted_alpha"] is True
+    for verdict in ("supported", "trivial", "equivalent"):
+        assert "interval_within_sesoi" not in rows[verdict]["condition"]
+        assert "equivalence_interval_within_sesoi" not in rows[verdict]["condition"]

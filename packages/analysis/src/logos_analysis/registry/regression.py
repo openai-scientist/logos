@@ -178,6 +178,8 @@ def _wald_estimate(
         n_used=n_used,
         residual_df=None if df is None else int(df),
         min_cell=min_cell,
+        se=se if se > 0 else None,
+        df=None if df is None else float(df),
     )
 
 

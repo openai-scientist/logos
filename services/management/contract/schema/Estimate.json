@@ -18,6 +18,19 @@
       "title": "Ci Low",
       "type": "number"
     },
+    "df": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Df"
+    },
     "metric": {
       "title": "Metric",
       "type": "string"
@@ -53,6 +66,19 @@
       ],
       "default": null,
       "title": "Residual Df"
+    },
+    "se": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Se"
     },
     "value": {
       "title": "Value",

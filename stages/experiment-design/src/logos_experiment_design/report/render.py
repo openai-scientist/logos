@@ -121,6 +121,12 @@ def _condition_words(condition: dict[str, Any]) -> str:
         )
     if condition.get("interval_outside_sesoi"):
         parts.append("interval entirely outside the SESOI margin")
+    if "tost_p_below_adjusted_alpha" in condition:
+        parts.append(
+            "equivalence shown inside the SESOI margin (two one-sided tests, adjusted)"
+            if condition["tost_p_below_adjusted_alpha"]
+            else "equivalence not shown inside the SESOI margin"
+        )
     if condition.get("equivalence_interval_within_sesoi"):
         parts.append("equivalence interval inside the SESOI margin")
     if condition.get("equivalence_interval_outside_sesoi"):

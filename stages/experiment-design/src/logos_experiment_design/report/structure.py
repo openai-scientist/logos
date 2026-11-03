@@ -21,7 +21,11 @@ def family_structure(hypotheses: list[dict[str, Any]], alpha: float) -> dict[str
         "rule": (
             "Every hypothesis of the family, the primary included, is tested with the Holm "
             "correction at the same alpha, so no hypothesis waits for another and the order of "
-            "the family does not change a verdict. The primary hypothesis is the one reported "
+            "the family does not change a verdict. Equivalence inside a margin is shown by two "
+            "one-sided tests at alpha, and their p values are adjusted by the Holm correction "
+            "over the hypotheses that have a margin. These are two families, each held at alpha, so "
+            "a plan that mixes both kinds of claim can reach twice alpha for any false claim across "
+            "them. The primary hypothesis is the one reported "
             "first. The design diagnosis measures the power of every hypothesis at alpha divided "
             "by the number of hypotheses, the level of the worst Holm step."
         ),
