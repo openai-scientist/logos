@@ -693,3 +693,35 @@ def test_a_result_on_the_planned_metric_is_still_judged_by_the_table():
     plan = _plan_with_rule(metric="linear_coefficient")
     assert _h1_verdict(plan, s.SUPPORTED)["verdict"] == "supported"
     assert _h1_verdict(plan, s.TRIVIAL)["verdict"] == "trivial"
+
+
+def _plan_with_margin(margin):
+    raw = s.plan_json()
+    for h in raw["hypotheses"]:
+        h["decision_rule"]["sesoi"] = margin
+    return AnalysisPlan.model_validate(raw)
+
+
+def test_a_supported_estimate_below_the_margin_says_the_size_is_not_shown():
+    below = s.estimate(0.04, 0.005, 0.075, 0.001)
+    verdict = by_id(judge(_plan_with_margin(0.07), results_with(below)))["H1"]
+    assert verdict["verdict"] == "supported"
+    assert "The estimate 0.04 is smaller than the margin 0.07" in verdict["statement"]
+    assert "[0.005, 0.075]" in verdict["statement"]
+    assert "not that it reaches the margin" in verdict["statement"]
+
+
+def test_an_equivalence_hypothesis_has_no_below_margin_clause():
+    from logos_execution.report.judge import _below_margin_clause
+
+    estimate = {"value": 0.01, "ci_low": -0.02, "ci_high": 0.04}
+    assert _below_margin_clause(estimate, {"sesoi": 0.07, "direction": "≈ 0"}) == ""
+    assert "smaller than the margin" in _below_margin_clause(
+        estimate, {"sesoi": 0.07, "direction": "> 0"}
+    )
+
+
+def test_a_supported_estimate_beyond_the_margin_has_no_clause():
+    verdict = by_id(judge(_plan_with_margin(0.07), results_with(s.SUPPORTED)))["H1"]
+    assert verdict["verdict"] == "supported"
+    assert "smaller than the margin" not in verdict["statement"]
