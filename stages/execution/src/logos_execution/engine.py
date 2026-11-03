@@ -31,6 +31,7 @@ from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
+from logos_execution.report import result_package
 from logos_execution.review import OBJECT, SKEPTIC
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import ACTIONS, engineer_tools
@@ -135,9 +136,15 @@ def build_spec() -> EngineSpec:
         settings_model=ExecutionSettings,
         review_object=OBJECT,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
+        gaps=result_package.package_gaps,
         outputs=[
             (names.RECORDS_FILE, names.RECORDS, handoff.build_records),
             (names.RESULTS_FILE, names.RESULTS, handoff.build_results_md),
+            (
+                result_package.PACKAGE_FILE,
+                result_package.PACKAGE_SCHEMA,
+                result_package.build_package,
+            ),
         ],
     )
     return to_engine_spec(harness)
