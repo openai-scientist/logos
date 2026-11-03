@@ -288,6 +288,23 @@ async def test_a_run_that_ends_before_the_unseal_calls_no_reviewer(tmp_path):
     assert not any("an independent reviewer" in m for m in model.seen)
 
 
+async def test_a_full_run_saves_its_start_its_attempts_and_its_environment(tmp_path):
+    h, _, made = await start(tmp_path)
+    async with h:
+        state = await drive(h, made)
+    assert state["phase"] == "published", state
+    versions = {
+        int(re.search(r"\.v(\d+)\.json$", p.name).group(1)): p
+        for p in (tmp_path / "runs").rglob("run_record.v*.json")
+    }
+    record = json.loads(versions[max(versions)].read_text(encoding="utf-8"))
+    assert record["started_at"]
+    assert len(record["runs"]) == len(record["attempts"]) == 7
+    assert {a["exit_reason"] for a in record["attempts"]} == {"succeeded"}
+    assert all(a["started_at"] <= a["ended_at"] for a in record["attempts"])
+    assert len(record["environments"][0]["lockfile_sha256"]) == 64
+
+
 async def test_no_workspace_object_before_the_unseal_holds_an_estimate(tmp_path):
     h, _, made = await start(tmp_path)
     async with h:

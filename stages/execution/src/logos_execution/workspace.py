@@ -3,7 +3,8 @@ run's data frames.
 
 Code writes: ``snapshot``, ``plan``, ``lock`` (the inputs as JSON), ``files``, ``limits``,
 ``lock_check``, ``rehearsal``, ``skipped``, ``dry_runs``, ``drift``, ``envelope`` (receipts
-only), ``envelope_log``, and after the unseal ``unseal``, ``results``, ``verdicts``, ``flags``,
+only), ``envelope_log``, ``run_record`` (the start, the runs, their attempts and the environment),
+and after the unseal ``unseal``, ``results``, ``verdicts``, ``flags``,
 ``grades``, ``evalues``, ``replication``, ``replicator`` and ``screen``. The tools write
 ``ledger``, ``candidates``, ``post_hoc`` and ``deviations``. Every value is JSON-able. No data row
 is ever in one: a frame lives in the cache below, outside the workspace, and the result of a

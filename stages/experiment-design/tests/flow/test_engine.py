@@ -174,6 +174,13 @@ def uploaded(h: EngineHarness) -> dict[str, tuple[Any, bytes]]:
     return {m.filename: (m, c) for m, c in h.platform.artifacts.values()}
 
 
+def _green_with_no_unit_break(states):
+    """Every item is green, and the snapshot has no unit break for its own item to check."""
+    rest = dict(states)
+    assert rest.pop("unit_breaks") == "not_applicable", states
+    assert set(rest.values()) == {"green"}, states
+
+
 def last_states(h: EngineHarness) -> dict[str, str]:
     return {
         e.payload["key"]: e.payload["state"] for e in h.platform.of_type("experiment_design.item")
@@ -190,7 +197,8 @@ async def test_a_present_researcher_locks_a_plan_with_all_items_green(tmp_path):
     # researcher has seen, the lock
     assert asked == 6
     states = last_states(h)
-    assert len(states) == 10 and set(states.values()) == {"green"}, states
+    assert len(states) == 11, states
+    _green_with_no_unit_break(states)
     files = uploaded(h)
     assert set(files) == {
         "exp_plan.md",
@@ -268,7 +276,7 @@ async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tm
     assert state["phase"] == "published", state
     states = last_states(h)
     assert states.pop("external_validation") == "needs_you"
-    assert set(states.values()) == {"green"}, states
+    _green_with_no_unit_break(states)
     files = uploaded(h)
     assert "lock.json" in files
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
@@ -399,7 +407,7 @@ async def test_the_researcher_overrides_an_adjustment_set_and_the_plan_records_i
     assert first["program"]["covariates"] == world.COVARIATES[:-1]
     assert list(first["waived_covariates"]) == [world.COVARIATES[-1]]
     assert "Limitation: the researcher asked to leave" in files["sap.md"][1].decode()
-    assert set(last_states(h).values()) == {"green"}
+    _green_with_no_unit_break(last_states(h))
 
 
 async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
@@ -445,7 +453,7 @@ async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
     assert "Limitation: H3 is set aside" in sap
     gaps = files["exp_plan.md"][0].metadata["gaps"]
     assert any(g.startswith("hypothesis H3") and "too few rows" in g for g in gaps)
-    assert set(last_states(h).values()) == {"green"}
+    _green_with_no_unit_break(last_states(h))
 
 
 async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reaches_the_plan(
@@ -483,7 +491,7 @@ async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reac
         "WorkExp looks recorded in another unit where Country is IN" in files["sap.md"][1].decode()
     )
     assert plan.not_studied == left
-    assert set(last_states(h).values()) == {"green"}
+    _green_with_no_unit_break(last_states(h))
 
 
 async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):

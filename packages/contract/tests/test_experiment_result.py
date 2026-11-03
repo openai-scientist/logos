@@ -37,7 +37,9 @@ def test_a_real_package_is_complete_and_every_id_resolves():
 
 def test_the_object_round_trips_without_loss():
     doc = _doc()
-    dumped = ExperimentResultPackage.model_validate(doc).model_dump(mode="json", by_alias=True)
+    dumped = ExperimentResultPackage.model_validate(doc).model_dump(
+        mode="json", by_alias=True, exclude_unset=True
+    )
     assert dumped == doc
 
 
@@ -171,3 +173,74 @@ def test_a_complete_package_with_a_failed_gate_missing_item_or_unverified_file_i
 
 def test_confirmatory_runs_of_a_complete_package_need_a_lock():
     assert _problems(_set("protocol.lock", None)) == ["confirmatory runs need a protocol lock"]
+
+
+def _verdict(hypothesis_id: str = "H1", **extra: object) -> dict:
+    return {
+        "hypothesis_id": hypothesis_id,
+        "verdict": "supported",
+        "reason": "the locked rule reads the interval as supported",
+        "analysis_ids": ["A1"],
+        "comparison_ids": ["A1"],
+        **extra,
+    }
+
+
+def _add_verdicts(*rows: dict) -> Callable[[Doc], None]:
+    def change(doc: Doc) -> None:
+        doc["results"]["verdicts"] = list(rows)
+
+    return change
+
+
+def test_the_old_package_has_no_verdicts():
+    assert ExperimentResultPackage.model_validate(_doc()).results.verdicts == []
+
+
+def test_verdicts_round_trip_and_resolve():
+    doc = _doc()
+    _add_verdicts(_verdict(), _verdict("H2", verdict="equivalent"))(doc)
+    pkg = ExperimentResultPackage.model_validate(doc)
+    assert check_result_package(pkg) == []
+    assert pkg.model_dump(mode="json", by_alias=True, exclude_unset=True) == doc
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (_add_verdicts(_verdict("H99")), "verdict of H99 names unknown hypothesis: H99"),
+        (
+            _add_verdicts(_verdict(), _verdict()),
+            "verdict of H1 appears twice",
+        ),
+        (
+            _add_verdicts(_verdict(analysis_ids=["A99"])),
+            "verdict of H1 names unknown analysis: A99",
+        ),
+        (
+            _add_verdicts(_verdict(comparison_ids=["C99"])),
+            "verdict of H1 names unknown comparison: C99",
+        ),
+    ],
+    ids=["unknown-hypothesis", "twice", "unknown-analysis", "unknown-comparison"],
+)
+def test_a_broken_verdict_names_what_broke(change, problem):
+    assert _problems(change) == [problem]
+
+
+def test_an_unknown_verdict_word_is_a_shape_error():
+    doc = _doc()
+    _add_verdicts(_verdict(verdict="inconclusive"))(doc)
+    with pytest.raises(ValidationError):
+        ExperimentResultPackage.model_validate(doc)
+
+
+def test_a_package_may_leave_the_assurance_level_null():
+    doc = _doc()
+    doc["protocol"]["specification"]["assurance_target"] = None
+    doc["quality"]["assurance"]["target"] = None
+    pkg = ExperimentResultPackage.model_validate(doc)
+    assert pkg.protocol.specification.assurance_target is None
+    assert pkg.quality.assurance.target is None
+    assert check_result_package(pkg) == []
+    assert pkg.model_dump(mode="json", by_alias=True, exclude_unset=True) == doc
