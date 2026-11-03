@@ -460,7 +460,8 @@ def test_the_selection_question_shows_each_hypothesis_in_plain_words_and_each_on
     assert (
         f"- H1 (primary): {exposure} -> {outcome}; expects higher exposure, higher outcome;" in text
     )
-    assert f"{first['claim_type']};" in text and "prior art: label " in text
+    assert f"{first['claim_type']};" in text and "prior art: " in text
+    assert "label" not in text.split("prior art: ", 1)[1].split(".", 1)[0]
     assert "Left out (1):" in text and "Left out because: It repeats H2" in text
     assert "- H3: OrgSize -> JobSat. Left out because" in text
     assert "variables" not in text and "{" not in text

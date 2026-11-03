@@ -529,7 +529,7 @@ def _prior_art_label(h: dict[str, Any]) -> str:
     art = h.get("prior_art")
     if art:
         return f"a paper tests it ({_clip(str(art.get('title') or ''), _PRIOR_ART_TITLE)})"
-    return f"label {str(h.get('contribution_type') or 'not set').replace('_', ' ')}"
+    return str(h.get("contribution_type") or "not set").replace("_", " ")
 
 
 def _covariates(h: dict[str, Any]) -> str:
@@ -612,7 +612,7 @@ def describe_selection(args: SelectArgs) -> str:
             else f"- {i}: not a proposed hypothesis"
             for i in args.ids
         ]
-        studied_rows, studied_head = coverage.question_rows(ws, entries, args.ids, 60)
+        studied_rows, studied_head = coverage.question_rows(ws, entries, args.ids, 200)
         shown, shown_studied = len(left_out), len(studied_rows)
         while True:
             rows = [

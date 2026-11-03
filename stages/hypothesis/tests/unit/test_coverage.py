@@ -213,6 +213,25 @@ def test_the_question_shows_the_not_studied_section_with_counts_and_a_request_hi
     assert "- tutoring_attended, coffee_cups: no card names them" in text
 
 
+def test_targets_with_the_same_reason_share_one_row_and_a_long_reason_is_cut_at_a_sentence():
+    ws = workspace()
+    reason = "These cells were not proposed. " + "The reviewed exposure covers them in part. " * 8
+    left = [
+        {"target": CELL, "reason": reason},
+        {"target": "tutoring_attended", "reason": reason},
+        {"target": "coffee_cups", "reason": reason},
+    ]
+    args = SelectArgs(
+        ids=["H1", "H2", "H3"], primary="H1", not_studied=[NotStudied(**n) for n in left]
+    )
+    with bound_workspace(ws):
+        text = describe_selection(args)
+    rows = [line for line in text.splitlines() if line.startswith("- tutoring_attended")]
+    assert len(rows) == 1 and rows[0].startswith("- tutoring_attended, coffee_cups: These cells")
+    assert rows[0].endswith("covers them in part.") and "..." not in text
+    assert len(rows[0]) < 260
+
+
 def test_the_question_stays_within_its_cap_when_many_targets_are_left_out():
     ws = workspace(extra=60)
     left = [

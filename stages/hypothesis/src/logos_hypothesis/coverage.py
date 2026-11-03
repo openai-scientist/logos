@@ -13,7 +13,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from logos_engine.harness import Workspace
+from logos_engine.harness import Workspace, short_text
 
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
@@ -23,6 +23,8 @@ from logos_hypothesis.evidence.protocol import cells_to_search
 EXPOSURE_ROLES = ("exposure", "covariate")
 #: Most targets one refusal names, so the agent reads a short list.
 SHOWN = 12
+#: Most characters of the targets that share one reason in the question.
+_TARGETS_LIMIT = 300
 
 
 @dataclass(frozen=True)
@@ -169,22 +171,23 @@ def clip(text: str, limit: int) -> str:
 def question_rows(
     ws: Workspace, entries: list[dict[str, Any]], selected_ids: Collection[str], reason_limit: int
 ) -> tuple[list[str], str]:
-    """The not-studied entries for the question the researcher answers: one row for each cell and
-    one row for each reason shared by columns, with a header that counts them."""
+    """The not-studied entries for the question the researcher answers: one row for each reason,
+    listing the cells or the columns that share it, with a header that counts them."""
     resolved, _ = resolve(ws, entries, selected_ids)
     if not resolved:
         return [], ""
     kinds = {t.name: t.kind for t in universe(ws, selected_ids)}
     cells = [r for r in resolved if kinds[r["target"]] == "cell"]
     columns = [r for r in resolved if kinds[r["target"]] == "column"]
-    rows = [f"- {r['target']}: {clip(r['reason'], reason_limit)}" for r in cells]
-    by_reason: dict[str, list[str]] = {}
-    for r in columns:
-        by_reason.setdefault(r["reason"], []).append(r["target"])
-    rows += [
-        f"- {clip(', '.join(names), 100)}: {clip(reason, reason_limit)}"
-        for reason, names in by_reason.items()
-    ]
+    rows = []
+    for group, joiner in ((cells, "; "), (columns, ", ")):
+        by_reason: dict[str, list[str]] = {}
+        for r in group:
+            by_reason.setdefault(" ".join(r["reason"].split()), []).append(r["target"])
+        rows += [
+            f"- {clip(joiner.join(names), _TARGETS_LIMIT)}: {short_text(reason, reason_limit)}"
+            for reason, names in by_reason.items()
+        ]
     header = (
         f"Not studied ({len(resolved)}: {len(cells)} cells, {len(columns)} columns). "
         "Type a request to add one:"
