@@ -179,6 +179,11 @@ def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) 
 
 
 H1 = hypothesis("Remote developers are more satisfied.", "satisfaction", TITLES[:2], "JobSat")
+# Cites only the card whose quote contradicts it.
+H3 = {
+    **hypothesis("Remote developers are less satisfied.", "satisfaction", TITLES[:1], "JobSat"),
+    "prediction": "< 0",
+}
 H2 = hypothesis(
     "Remote developers earn more.", "pay", [TITLES[2], TITLES[5]], "ConvertedCompYearly"
 )
@@ -260,6 +265,8 @@ class ScriptedReview:
             return self._card(shown)
         if system.startswith("You appraise studies"):
             return {"appraisals": [self._appraisal(c) for c in shown["cards"]]}
+        if system.startswith("You check whether quotes support claims"):
+            return {"judgments": [self._judgment(item) for item in shown["items"]]}
         if system.startswith("You check one hypothesis for prior art"):
             first = shown["papers"][0]
             return {
@@ -288,6 +295,15 @@ class ScriptedReview:
                 }
             )
         return {"decisions": decisions}
+
+    @staticmethod
+    def _judgment(item: dict[str, Any]) -> dict[str, Any]:
+        """A quote that says "lowered" reports a negative effect; it supports a claim of the same
+        direction and contradicts the opposite one."""
+        claimed = re.search(r"direction (\w+)", item["claim"]).group(1)
+        reported = "negative" if "lowered" in unframed(item["quote"]) else "positive"
+        verdict = "supports" if claimed == reported else "no"
+        return {"id": item["id"], "verdict": verdict, "reason": f"the quote reports {reported}"}
 
     @staticmethod
     def _card(shown: dict[str, Any]) -> dict[str, Any]:
@@ -597,3 +613,23 @@ async def test_a_selection_must_account_for_every_testable_column_before_it_is_p
         selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
         assert selected.not_studied == [{"target": "Age", "reason": reason}]
         assert last_states(h)["selected_set"] == "green"
+
+
+async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication(
+    tmp_path, monkeypatch
+):
+    """H3 expects less satisfaction and cites a card that reports more: code answers no for the
+    quote, so the label is search_limited and no prior effect range is kept. H1 keeps the range of
+    the quote that supports it and drops the one that contradicts it."""
+    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (H1, H2, H3)])
+    selection = {"ids": ["H1", "H2", "H3"], "primary": "H1"}
+    monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        selected = HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1])
+        first, _, third = selected.hypotheses
+        assert third.contribution_type.value == "search_limited"
+        assert third.prior_effect_range is None
+        assert first.contribution_type.value != "search_limited"
+        assert first.prior_effect_range["low"] == first.prior_effect_range["high"] == 0.21

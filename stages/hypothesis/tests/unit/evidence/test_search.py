@@ -494,6 +494,8 @@ def test_a_source_that_fails_or_stays_silent_keeps_a_stored_retraction() -> None
     assert ws.get("records")[0]["is_retracted"] is True
     assert result["provider_errors"]
     assert ws.get("search_log")[-1]["error"]
+
+
 def test_records_read_on_a_title_alone_do_not_count_toward_the_floor() -> None:
     # Four records are screened, two of them on a title alone: only two were read in full.
     unread = {"title_only": True}

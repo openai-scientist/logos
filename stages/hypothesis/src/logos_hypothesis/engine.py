@@ -166,7 +166,11 @@ to count the columns.
     a column the dictionary places after the outcome.
   Argue the confounders from the cards: they state what the claim assumes away, and the design
   stage's reviewers read them. They do not choose the covariates.
-  Code sets the id, the claim key, the contribution type and the prior effect range. Run
+  Code sets the id, the claim key, the contribution type and the prior effect range. A cell
+  groups several columns: cite only cards whose effect is about your own exposure and outcome
+  columns. Code counts the cited effects by direction against your prediction and checks each
+  quote against your claim; when every cited quote contradicts it the contribution type is
+  search_limited, and the prior effect range holds only quotes that support the claim. Run
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.
 - Selection: select_set with at least two known hypotheses that make distinct claims, and one
