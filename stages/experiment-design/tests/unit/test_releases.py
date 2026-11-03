@@ -140,3 +140,33 @@ def test_release_missing_returns_the_reason_of_a_changed_platform_file_without_a
     reason = releases.release_missing(ctx, ws, [args])
     assert reason is not None and "Register" in reason
     assert ctx.sent == [] and ws.get("releases") in (None, [])
+
+
+def test_a_numeric_exposure_asks_for_its_fit_on_covariates_that_are_no_outcome(fresh):
+    _, ws = fresh
+    program = {
+        "outcome": ["ConvertedCompYearly"],
+        "exposure": ["WorkExp"],
+        "covariates": ["OrgSize", "Age", "JobSat"],  # JobSat is the outcome of H1
+    }
+    args = releases.relations_args(ws, program)
+    assert args["exposure_fit"] == {"exposure": "WorkExp", "covariates": ["OrgSize", "Age"]}
+    assert set(args["exposure_fit"]["covariates"]) <= set(args["related"])
+    assert "JobSat" not in args["related"] and "ConvertedCompYearly" not in args["related"]
+
+
+def test_no_fit_is_asked_for_a_categorical_exposure_or_a_program_without_covariates(fresh):
+    _, ws = fresh
+    assert "exposure_fit" not in releases.relations_args(ws, PROGRAM)  # RemoteWork is a string
+    bare = {"outcome": ["JobSat"], "exposure": ["WorkExp"], "covariates": []}
+    assert "exposure_fit" not in releases.relations_args(ws, bare)
+
+
+def test_the_host_states_the_exposure_r2_of_a_release(fresh):
+    ctx, ws = fresh
+    program = {"outcome": ["JobSat"], "exposure": ["WorkExp"], "covariates": ["OrgSize"]}
+    args = releases.relations_args(ws, program)
+    assert releases.release_missing(ctx, ws, [args]) is None
+    answer = releases.answer_of(ws, releases.find_release(ws, args)["id"])
+    fit = answer["exposure_r2"]
+    assert fit["exposure"] == "WorkExp" and 0 <= fit["r2"] < 0.05  # the table ties them loosely

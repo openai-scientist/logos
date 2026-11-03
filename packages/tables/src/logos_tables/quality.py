@@ -2,22 +2,66 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from logos_tables.harmonise import normalise_text
 
 _SIZE_KEYS = ("count", "n")
+_CHANCE_SHUFFLES = 20  # column shuffles that give the count of repeated rows by chance
+_CHANCE_SPREADS = 3.0  # standard deviations of that count that a real excess must pass
+_CHANCE_SEED = 20240501  # fixed, so that a table gives the same count wherever it is read
 
 
 def _pending(reason: str) -> dict[str, Any]:
     return {"value": None, "reason": reason}
 
 
-def profile_quality(frame: pd.DataFrame, min_cell: int) -> dict[str, Any]:
-    """The five quality dimensions per column; validity and consistency wait for data checks."""
+def _repeat_count(codes: np.ndarray) -> int:
+    return int(pd.DataFrame(codes).duplicated().sum())
+
+
+def repeated_rows_above_chance(frame: pd.DataFrame, identifiers: Sequence[str] = ()) -> int:
+    """Rows that repeat an earlier row, beyond what chance explains.
+
+    Identifier columns, and every column whose value differs on every row, take no part: a copy
+    entered under a fresh row number is still a copy. A table with few possible answer patterns
+    (a survey of short items) repeats rows by chance, so the count is compared with the count
+    after each column is shuffled on its own, which keeps every column's levels and breaks the
+    rows. The gap counts only above ``_CHANCE_SPREADS`` standard deviations of that baseline;
+    otherwise it is 0. A strong association between columns repeats rows a little more than the
+    baseline; the gap then shows a few rows, never the repeats of every respondent."""
+    skip = set(identifiers)
+    names = [
+        c
+        for c in frame.columns
+        if c not in skip and not (len(frame) > 1 and frame[c].nunique(dropna=False) == len(frame))
+    ]
+    if not names or len(frame) < 2:
+        return 0
+    codes = np.column_stack([pd.factorize(frame[c])[0] for c in names])
+    observed = _repeat_count(codes)
+    if observed == 0:
+        return 0
+    rng = np.random.default_rng(_CHANCE_SEED)
+    chance = [
+        _repeat_count(
+            np.column_stack([rng.permutation(codes[:, j]) for j in range(codes.shape[1])])
+        )
+        for _ in range(_CHANCE_SHUFFLES)
+    ]
+    excess = observed - float(np.mean(chance))
+    return int(round(excess)) if excess > _CHANCE_SPREADS * float(np.std(chance)) else 0
+
+
+def profile_quality(
+    frame: pd.DataFrame, min_cell: int, identifiers: Sequence[str] = ()
+) -> dict[str, Any]:
+    """The five quality dimensions per column; validity and consistency wait for data checks.
+    ``duplicate_rows`` is the count of rows repeated above chance."""
     rows = len(frame)
     columns: dict[str, Any] = {}
     for name in frame.columns:
@@ -40,7 +84,7 @@ def profile_quality(frame: pd.DataFrame, min_cell: int) -> dict[str, Any]:
             timeliness = {"min_year": int(years.min()), "max_year": int(years.max())}
     return {
         "rows": rows,
-        "duplicate_rows": int(frame.duplicated().sum()),
+        "duplicate_rows": repeated_rows_above_chance(frame, identifiers),
         "timeliness": timeliness,
         "columns": columns,
     }

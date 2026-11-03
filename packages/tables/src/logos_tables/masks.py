@@ -3,6 +3,7 @@ decisions. Pure pandas over one column: no stage, no model."""
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -11,6 +12,12 @@ import pandas as pd
 
 #: Strings that mean "no answer" in a text table. Only those present in a column are listed.
 MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
+#: ``DataFrame.attrs`` key of the tokens ``as_missing`` made missing, and the anomaly they raise.
+TOKEN_ATTR = "missing_tokens"
+TOKEN_ANOMALY = "token_as_missing"
+NUMERIC_COLUMN_SHARE = (
+    0.95  # share of a column's other cells that parse as numbers: a number column
+)
 _TOKEN_FORMATS = frozenset({"csv", "tsv", "xlsx", "parquet"})
 _DATE_START = r"^\d{4}-\d{2}-\d{2}"
 _PARSE_SAMPLE = 1000
@@ -34,9 +41,44 @@ class ParseSettings(Protocol):
     text_codes_max: int
 
 
-def as_missing(frame: pd.DataFrame) -> pd.DataFrame:
-    """``frame`` with every empty cell and every token of ``MISSING_TOKENS`` missing."""
-    return frame.mask(frame.isin(["", *MISSING_TOKENS]))
+def _token_counts(frame: pd.DataFrame, keep: Mapping[str, Collection[str]]) -> dict[str, Any]:
+    """Per text column, the rows that hold each token of ``MISSING_TOKENS`` that is not kept. A
+    column is numeric, and left out, when ``NUMERIC_COLUMN_SHARE`` of its other cells parse."""
+    found: dict[str, Any] = {}
+    for column in frame.columns:
+        cells = frame[column]
+        if cells.dtype != object and not pd.api.types.is_string_dtype(cells):
+            continue
+        counts = cells[cells.isin(MISSING_TOKENS)].value_counts()
+        counts = counts[[w for w in counts.index if w not in set(keep.get(column, ()))]]
+        if counts.empty:
+            continue
+        rest = cells[~cells.isin(["", *MISSING_TOKENS])].dropna()
+        if (
+            rest.empty
+            or pd.to_numeric(rest, errors="coerce").notna().mean() >= NUMERIC_COLUMN_SHARE
+        ):
+            continue
+        found[str(column)] = {str(w): int(n) for w, n in counts.items()}
+    return found
+
+
+def as_missing(
+    frame: pd.DataFrame, keep: Mapping[str, Collection[str]] | None = None
+) -> pd.DataFrame:
+    """``frame`` with every empty cell and every token of ``MISSING_TOKENS`` missing, except the
+    words ``keep`` names per column: they are answers (a student's ``keep_word_as_level``). The
+    text-column tokens that went missing are counted in ``out.attrs[TOKEN_ATTR]``, which the
+    ``token_words`` operation reports. Compared with ``pandas.read_csv``: its ``na_values`` and
+    ``keep_default_na`` also name the words of one column, but at read time, before any review."""
+    keep = keep or {}
+    cells = frame.isin(["", *MISSING_TOKENS])
+    for column, words in keep.items():
+        if column in frame.columns:
+            cells[column] &= ~frame[column].isin(list(words))
+    out = frame.mask(cells)
+    out.attrs = {**frame.attrs, TOKEN_ATTR: _token_counts(frame, keep)}
+    return out
 
 
 def number_text(value: float) -> str:

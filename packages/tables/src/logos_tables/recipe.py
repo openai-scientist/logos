@@ -4,7 +4,8 @@ function that applies it to a frame."""
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -27,6 +28,9 @@ class RecipeStep(BaseModel):
 
 
 DROP_DUPLICATES = "drop_duplicate_rows"  # ``column`` names the key column; it takes no part
+# ``codes`` names words of ``column`` that are answers, not missing cells. ``as_missing`` reads
+# the step before it masks the table, so applying it changes nothing.
+KEEP_WORD = "keep_word_as_level"
 
 _CASTS = {"int": "Int64", "float": "float64", "string": "string", "category": "category"}
 
@@ -71,6 +75,9 @@ def apply_recipe(
             # only a row equal to an earlier row in every column goes; rows that share a key but
             # differ in a value are repeated units and stay
             out = out.drop_duplicates().reset_index(drop=True)
+        elif step.kind == KEEP_WORD:
+            if not step.codes:
+                raise RecipeError(f"step {KEEP_WORD} on column {step.column} names no word")
         elif step.kind == "set_invalid_missing":
             check = (checks or {}).get(step.check_id or "")
             if check is None or check.kind not in ("range", "levels"):
@@ -81,6 +88,15 @@ def apply_recipe(
         else:
             raise RecipeError(f"unknown step kind {step.kind!r}")
     return out
+
+
+def kept_words(steps: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """The words each column keeps as answers, from the ``keep_word_as_level`` steps."""
+    kept: dict[str, list[str]] = {}
+    for step in steps:
+        if step.get("kind") == KEEP_WORD and isinstance(step.get("column"), str):
+            kept.setdefault(step["column"], []).extend(map(str, step.get("codes") or []))
+    return kept
 
 
 def frame_hash(frame: pd.DataFrame) -> str:

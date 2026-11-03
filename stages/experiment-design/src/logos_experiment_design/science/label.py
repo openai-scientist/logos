@@ -12,6 +12,8 @@ from typing import Any
 
 import pandas as pd
 
+from logos_experiment_design.science.noncentrality import scaled_power
+
 
 def spread_gap(frame: pd.DataFrame, answer: dict[str, Any], names: Sequence[str]) -> dict[str, Any]:
     """The largest relative gap between the standard deviation of a numeric column among
@@ -41,8 +43,13 @@ def label_limits(
     mcse_factor: float,
     fidelity: dict[str, Any],
     sd_max: float,
+    alpha: float | None = None,
 ) -> list[str]:
-    """The reasons, besides a power below ``min_power``, that the label must be exploratory."""
+    """The reasons, besides a power below ``min_power``, that the label must be exploratory.
+
+    With ``alpha`` (a test, not an equivalence), a spread gap also counts when it alone would take
+    the power below ``min_power``: a real standard deviation larger by the gap, in the outcome or
+    the exposure, cuts the noncentrality by at least a factor of one minus the gap."""
     found: list[str] = []
     if power >= min_power and power - mcse_factor * mcse < min_power:
         found.append(
@@ -51,10 +58,19 @@ def label_limits(
             "power may lie below it"
         )
     gap = fidelity.get("sd_max_rel_diff")
-    if gap is not None and gap > sd_max:
+    if gap is None:
+        return found
+    where = f"the spread of {fidelity.get('sd_column')} on the twin differs from the release by "
+    if gap > sd_max:
         found.append(
-            f"the spread of {fidelity.get('sd_column')} on the twin differs from the release by "
-            f"{gap:.0%}, above {sd_max:.0%}: the twin cuts the tails, so its power says little "
-            "about the data"
+            f"{where}{gap:.0%}, above {sd_max:.0%}: the twin cuts the tails, so its power says "
+            "little about the data"
         )
+    elif alpha is not None and power >= min_power:
+        loss = scaled_power(power, alpha, max(0.0, 1.0 - gap), reps)
+        if loss < min_power:
+            found.append(
+                f"{where}{gap:.0%}: with a real spread that much larger the power falls from "
+                f"{power:.3f} to {loss:.3f}, below min_power {min_power}"
+            )
     return found

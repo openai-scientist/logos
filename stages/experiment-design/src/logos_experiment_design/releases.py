@@ -122,6 +122,21 @@ def with_rows(ws: Workspace, args: dict[str, Any]) -> dict[str, Any]:
     return args if rows is None else {**args, "rows": rows}
 
 
+def exposure_fit(
+    program: dict[str, Any], related: list[str], known: dict[str, Any]
+) -> dict[str, Any]:
+    """The ``exposure_fit`` argument that has the data host state how much of the exposure its
+    covariates explain: the fit of a numeric exposure on the covariates of the program, all of them
+    among ``related``, so no outcome is read. Empty when the program has no such fit."""
+    exposure = program.get("exposure") or []
+    covariates = [c for c in program.get("covariates") or [] if c in related and c not in exposure]
+    if len(exposure) != 1 or exposure[0] not in related or not covariates:
+        return {}
+    if known[exposure[0]].get("type") != "numeric":
+        return {}
+    return {"exposure_fit": {"exposure": exposure[0], "covariates": covariates}}
+
+
 def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     """The arguments of the ``relations`` call that releases what a twin of ``program`` needs."""
     known = variables_of(ws)
@@ -134,6 +149,7 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
         for f in program.get("population") or []
     ]
     no_split = split_kind(ws) == "none"
+    related = [n for n in columns if n in analysed and n not in outcomes]
     args = {
         "columns": [
             {
@@ -144,7 +160,8 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
             }
             for name in columns
         ],
-        "related": [n for n in columns if n in analysed and n not in outcomes],
+        "related": related,
+        **exposure_fit(program, related, known),
         "population": [] if no_split else filters,
         **({"complete_within": filters} if no_split and filters else {}),
         "min_cell": limits.min_cell,
