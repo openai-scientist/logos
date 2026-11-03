@@ -675,7 +675,7 @@ def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
         fix = (
             f"select {', '.join(readers)}, which read it, beside the others"
             if readers
-            else f"propose a hypothesis on a testable cell with the outcome {column}, then select it"
+            else f"propose a hypothesis on a testable cell with the outcome {column}, then pick it"
         )
         parts.append(
             f"the researcher approved {column} as {the} in the dataset stage, and no selected "
