@@ -634,3 +634,13 @@ def test_a_long_not_studied_list_is_cut_and_says_how_many_more():
     text = results_md(bundle, s.plan().model_copy(update={"not_studied": items}))
     assert "- col11: left out" in text and "col12" not in text
     assert "- and 3 more, listed in the hypothesis set" in text
+
+
+def test_the_realised_power_is_printed_beside_the_planned_power():
+    bundle, _ = scenario.bundle()
+    first = bundle.verdicts[0]
+    assert "Power at the SESOI" not in results_md(bundle, s.plan())
+    first["realised_power"] = {"planned": 0.935, "realised": 0.388, "se": 0.226, "sesoi": 0.5}
+    text = results_md(bundle, s.plan())
+    assert "Power at the SESOI 0.5: the plan diagnosed 0.935;" in text
+    assert "the standard error of this run (0.226) gives 0.388." in text

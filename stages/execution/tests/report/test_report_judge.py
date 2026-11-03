@@ -10,6 +10,7 @@ from logos_execution.report.judge import (
     judge,
     main_adjustment,
     next_step_after_flags,
+    realised_power,
     sesoi_sensitivity,
 )
 from tests.report import support as s
@@ -693,3 +694,36 @@ def test_a_result_on_the_planned_metric_is_still_judged_by_the_table():
     plan = _plan_with_rule(metric="linear_coefficient")
     assert _h1_verdict(plan, s.SUPPORTED)["verdict"] == "supported"
     assert _h1_verdict(plan, s.TRIVIAL)["verdict"] == "trivial"
+
+
+def _diagnosed_plan(power=0.935, alpha=0.0125):
+    body = s.plan_json()
+    body["design_diagnosis"] = {"hypotheses": {"H1": {"alpha": alpha, "power": {"value": power}}}}
+    return AnalysisPlan.model_validate(body)
+
+
+def test_realised_power_sits_next_to_the_planned_power_and_is_the_housing_value():
+    plan = _diagnosed_plan()
+    wide = {**s.SUPPORTED, "se": 0.2259}  # margin 0.5, alpha 0.0125: about 0.388
+    results = results_with(wide)
+    found = realised_power(plan, results, judge(plan, results))
+    assert found["H1"]["planned"] == 0.935
+    assert found["H1"]["realised"] == pytest.approx(0.388, abs=0.002)
+    assert set(found) == {"H1"}  # H2 and H3 have no diagnosis in this plan
+
+
+def test_a_small_standard_error_gives_a_realised_power_near_one():
+    plan = _diagnosed_plan()
+    results = results_with({**s.SUPPORTED, "se": 0.05})
+    assert realised_power(plan, results, judge(plan, results))["H1"]["realised"] > 0.99
+
+
+def test_no_realised_power_without_a_standard_error_or_a_diagnosis():
+    plan = _diagnosed_plan()
+    results = results_with(s.SUPPORTED)
+    assert realised_power(plan, results, judge(plan, results)) == {}
+    results = results_with({**s.SUPPORTED, "se": 0.2})
+    body = s.plan_json()
+    body["design_diagnosis"] = {}
+    bare = AnalysisPlan.model_validate(body)
+    assert realised_power(bare, results, judge(bare, results)) == {}

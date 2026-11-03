@@ -36,6 +36,7 @@ from logos_execution.report.judge import (
     main_adjustment,
     next_step_after_failed_musts,
     next_step_after_flags,
+    realised_power,
     sesoi_sensitivity,
     verdict_moves,
 )
@@ -271,6 +272,10 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     for verdict in verdicts:
         if verdict["hypothesis_id"] in sensitivity:
             verdict["sesoi_sensitivity"] = sensitivity[verdict["hypothesis_id"]]
+    realised = realised_power(plan, results, verdicts)
+    for verdict in verdicts:
+        if verdict["hypothesis_id"] in realised:
+            verdict["realised_power"] = realised[verdict["hypothesis_id"]]
     mains = {v["experiment_id"] for v in verdicts}
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:

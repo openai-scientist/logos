@@ -160,6 +160,19 @@ def _sensitivity_lines(verdict: dict[str, Any], item: dict[str, Any]) -> list[st
     ]
 
 
+def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
+    """The power the plan diagnosed beside the power of the standard error the run got, both at
+    the SESOI; none when the verdict has no realised power."""
+    found = verdict.get("realised_power")
+    if not found:
+        return []
+    return [
+        "",
+        f"Power at the SESOI {found['sesoi']:.3g}: the plan diagnosed {found['planned']:.3g}; "
+        f"the standard error of this run ({found['se']:.3g}) gives {found['realised']:.3g}.",
+    ]
+
+
 def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
     """Earlier runs on this dataset file that unsealed the claim; nothing on a first run."""
     label = verdict.get("not_fresh")
@@ -205,6 +218,7 @@ def _hypothesis_lines(
     )
     lines += comparisons or []
     lines += _sensitivity_lines(verdict, item)
+    lines += _realised_power_lines(verdict)
     lines += _not_fresh_lines(verdict)
     if result.get("not_computed"):
         lines += ["", f"Not computed: {result['not_computed']}"]
