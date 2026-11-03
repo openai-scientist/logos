@@ -4,6 +4,7 @@ a decision log entry and, when the researcher should look at it, an inbox item."
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,16 @@ REJECT = "reject"
 MAX_REFUSALS = 2
 #: The start of the reason of an action the researcher did not approve.
 NOT_APPROVED = "the researcher did not approve"
+
+
+_answered_by: ContextVar[str] = ContextVar("answered_by", default="agent")
+
+
+def answered_by() -> str:
+    """Who gave the answer that let the running action go on: ``researcher`` when the researcher
+    approved it after seeing it (or does it themselves), ``agent`` when no researcher answered, as
+    when a default stands in. A tool that records a statement as the researcher's reads this."""
+    return _answered_by.get()
 
 
 class Outcome(StrEnum):
@@ -150,6 +161,7 @@ class ActionPipeline:
         plain words for the researcher; without it they see the action and its arguments."""
         level = effective_level(action, self._policy, self._stage_key, hint)
         note = floor_note(action, self._policy)
+        by = "researcher" if actor is Actor.user else "agent"
         for guard in self._guards:
             reason = guard(action, args)
             if reason:
@@ -190,7 +202,12 @@ class ActionPipeline:
                     else f"{NOT_APPROVED} this"
                 )
                 return self._finish(action, level, args, actor, Outcome.refused, reason, typed)
-        await run()
+            by = answer.by
+        token = _answered_by.set(by)
+        try:
+            await run()
+        finally:
+            _answered_by.reset(token)
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(action, level, args, actor, Outcome.done, note)

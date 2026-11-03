@@ -213,3 +213,34 @@ async def test_an_action_without_a_checkpoint_keeps_the_old_words(ctx, ws):
     )
     await pipeline.submit(action, {"ids": [1]}, Actor.agent, _noop)
     assert ctx.asked[-1] == 'Allow hypothesis.select_set {"ids": [1]}?'
+
+
+async def test_a_stage_ends_with_a_gap_for_an_action_the_researcher_kept_refusing(pipeline, ctx):
+    from logos_engine.harness.journal import HarnessState
+    from logos_engine.harness.spec import _gaps
+
+    ctx.replies = ["other", "approve"]
+    ctx.texts = ["use a smaller set"]
+    action = CATALOGUE["hypothesis.select_set"]
+    await pipeline.submit(action, {}, Actor.agent, _noop)
+    assert _gaps(HarnessState(entries=pipeline.entries())) == [
+        "select set: the researcher did not approve it, so it did not happen. "
+        'Their words: "use a smaller set"'
+    ]
+    await pipeline.submit(action, {}, Actor.agent, _noop)
+    assert _gaps(HarnessState(entries=pipeline.entries())) == []
+
+
+async def test_an_action_runs_knowing_who_answered_for_it(pipeline, ctx):
+    from logos_engine.harness import answered_by
+
+    seen: list[str] = []
+
+    async def run():
+        seen.append(answered_by())
+
+    action = CATALOGUE["hypothesis.select_set"]
+    ctx.replies = ["approve"]
+    await pipeline.submit(action, {}, Actor.agent, run)
+    await pipeline.submit(action, {}, Actor.user, run)
+    assert seen == ["researcher", "researcher"] and answered_by() == "agent"

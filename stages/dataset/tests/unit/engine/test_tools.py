@@ -8,11 +8,21 @@ from logos_engine.harness import bound_workspace
 
 from logos_dataset import derived
 from logos_dataset.guards import join_guard, outcome_guard
+from logos_dataset.tools import dataset_tools
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.question import DEFINE_OUTCOME
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
 from logos_dataset.workspace import dictionary_of, put, survey_design
-from tests.support import call, mapped, meanings, one_check, one_no_rule, one_row, prepared
+from tests.support import (
+    as_researcher,
+    call,
+    mapped,
+    meanings,
+    one_check,
+    one_no_rule,
+    one_row,
+    prepared,
+)
 
 
 @pytest.fixture
@@ -112,12 +122,47 @@ def test_source_attributes_stay_unconfirmed_until_the_researcher_confirms(state)
     args = {"measurement": "instrument", "design": "panel", "sampling": "census", "source": "model"}
     call(ctx, ws, "set_source_attributes", **args)
     assert ws.get("source_attributes")["confirmed"] is False
-    assert call(ctx, ws, "confirm_source_attributes")["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "confirm_source_attributes")["ok"]
     stored = ws.get("source_attributes")
     assert stored["confirmed"] is True and stored["sampling"] == "census"
     assert set(stored["source_marks"].values()) == {"researcher"}
     call(ctx, ws, "set_source_attributes", **{**args, "sampling": "probability"})
     assert ws.get("source_attributes")["confirmed"] is False
+
+
+def test_a_confirmation_without_the_researchers_answer_stays_a_proposal(state):
+    ctx, ws = state
+    args = {"measurement": "instrument", "design": "panel", "sampling": "census", "source": "model"}
+    call(ctx, ws, "set_source_attributes", **args)
+    result = call(ctx, ws, "confirm_source_attributes")
+    stored = ws.get("source_attributes")
+    assert result["confirmed"] is False and stored["confirmed"] is False
+    assert set(stored["source_marks"].values()) == {"model"}
+
+
+def test_the_confirmation_question_shows_the_stated_attributes_in_plain_words(state):
+    ctx, ws = state
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="self_report",
+        design="cross_section",
+        sampling="self_selected",
+        larger_set="all Stack Overflow users in 2025",
+        represents="unknown",
+        source="model",
+    )
+    held = next(t for t in dataset_tools() if t.tool.name == "confirm_source_attributes")
+    with bound_workspace(ws):
+        text = held.describe(held.tool.args())
+    assert "Collected by: what people said about themselves (self-report)." in text
+    assert "Timing: one point in time: each unit once." in text
+    assert "Sample: people chose to take part." in text
+    assert "Larger group: all Stack Overflow users in 2025." in text
+    assert "Sample stands for that group: not known." in text
+    assert "a proposal until you confirm" in text and "self_selected" not in text
 
 
 def test_source_attributes_keep_the_larger_set_and_whether_the_sample_represents_it(state):
@@ -136,7 +181,8 @@ def test_source_attributes_keep_the_larger_set_and_whether_the_sample_represents
     )
     stored = ws.get("source_attributes")
     assert (stored["larger_set"], stored["represents"]) == ("all adults in the country", "yes")
-    call(ctx, ws, "confirm_source_attributes")
+    with as_researcher():
+        call(ctx, ws, "confirm_source_attributes")
     stored = ws.get("source_attributes")
     assert stored["source_marks"]["larger_set"] == "researcher"
     assert stored["source_marks"]["represents"] == "researcher"

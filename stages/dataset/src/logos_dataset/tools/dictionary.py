@@ -14,7 +14,13 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answered_by,
+    current_workspace,
+)
 from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
@@ -433,19 +439,72 @@ class ConfirmAttributesArgs(BaseModel):
     pass
 
 
+_MEASUREMENT = {
+    "self_report": "what people said about themselves (self-report)",
+    "instrument": "an instrument or test",
+    "administrative": "records kept for another purpose (administrative data)",
+}
+_DESIGN = {
+    "cross_section": "one point in time: each unit once",
+    "panel": "the same units followed over time",
+    "repeated_cross_section": "different units at several points in time",
+}
+_SAMPLING = {
+    "probability": "a random draw from the larger group",
+    "self_selected": "people chose to take part",
+    "census": "every unit of the group",
+    "unknown": "not known",
+}
+_REPRESENTS = {"yes": "yes", "no": "no", "unknown": "not known"}
+_ORIGIN = {
+    "model": "the agent's reading of the data card",
+    "file": "the file itself",
+    "codebook": "the codebook",
+    "researcher": "you",
+}
+
+
+def _describe_attributes(args: ConfirmAttributesArgs) -> str:
+    """The stated source attributes in plain words, so the researcher confirms what they read."""
+    stored = current_workspace().get("source_attributes")
+    if not stored:
+        return "the source attributes (none are stated yet)"
+    marks = stored.get("source_marks") or {}
+    origin = _ORIGIN.get(marks.get("measurement", "model"), "the agent")
+    measurement = _MEASUREMENT.get(stored.get("measurement"), stored.get("measurement"))
+    return "\n".join(
+        [
+            f"Collected by: {measurement}.",
+            f"Timing: {_DESIGN.get(stored.get('design'), stored.get('design'))}.",
+            f"Sample: {_SAMPLING.get(stored.get('sampling'), stored.get('sampling'))}.",
+            f"Larger group: {stored.get('larger_set') or 'none stated'}.",
+            "Sample stands for that group: "
+            f"{_REPRESENTS.get(stored.get('represents'), stored.get('represents'))}.",
+            f"These come from {origin}. They are a proposal until you confirm them.",
+        ]
+    )
+
+
 def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> dict[str, Any]:
     ws = current_workspace()
     stored = ws.get("source_attributes")
     if stored is None:
         return refuse("no source attributes are stated yet; call set_source_attributes first")
+    if answered_by() != "researcher":
+        # a default or an assumed answer is not the researcher reading the statements
+        return {
+            "ok": True,
+            "confirmed": False,
+            "note": "the researcher did not answer, so the statements stay a proposal",
+        }
     confirmed = {
         **stored,
         "confirmed": True,
         "source_marks": {k: "researcher" for k in ATTRIBUTE_KEYS},
     }
-    # The researcher approved this call, so the new version is theirs.
+    # The researcher saw these statements in the question and approved them.
     put(ws, "source_attributes", confirmed, Actor.user)
-    return {"ok": True, **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS}}
+    return {"ok": True, "confirmed": True, **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS}}
 
 
 def dictionary_tools() -> list[HarnessTool]:
@@ -514,5 +573,6 @@ def dictionary_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             CONFIRM_SOURCE_ATTRIBUTES.name,
+            describe=_describe_attributes,
         ),
     ]

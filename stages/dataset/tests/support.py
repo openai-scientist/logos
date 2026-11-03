@@ -2,7 +2,8 @@
 
 import hashlib
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from logos_contract.jobs import IngestReport, ProfileResult
 from logos_contract.runs import ArtifactRef
 from logos_engine import InputFile
 from logos_engine.harness import Workspace, bound_workspace
+from logos_engine.harness.actions import _answered_by
 from logos_engine.store import encode
 from logos_tables import ops
 from logos_tables.profiling import profile as profile_columns
@@ -181,6 +183,16 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
     held = next(t for t in dataset_tools() if t.tool.name == name)
     with bound_workspace(ws):
         return held.tool.run(ctx, held.tool.args(**args))  # type: ignore[operator]
+
+
+@contextmanager
+def as_researcher() -> Iterator[None]:
+    """Run the calls inside as an action the researcher approved after seeing it."""
+    token = _answered_by.set("researcher")
+    try:
+        yield
+    finally:
+        _answered_by.reset(token)
 
 
 def one_row(ctx: StubCtx, ws: Workspace, **fields: Any) -> Any:

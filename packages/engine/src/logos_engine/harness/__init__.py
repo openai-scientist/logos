@@ -8,6 +8,7 @@ from .actions import (
     InboxItem,
     InboxKind,
     Outcome,
+    answered_by,
 )
 from .checkpoint import Checkpoint
 from .contract import (
@@ -68,6 +69,7 @@ __all__ = [
     "Verification",
     "Workspace",
     "agent_fix",
+    "answered_by",
     "bound_workspace",
     "bound_tools",
     "current_tools",
