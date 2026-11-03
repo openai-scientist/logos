@@ -236,9 +236,7 @@ def reaches_margin(row: Mapping[str, Any], margin: float) -> bool:
     return row["effect"] * (1 + 1.96 * row["se"] / abs(row["estimate"])) > margin
 
 
-def tied_columns(
-    part: pd.DataFrame, exposure: str, outcome: str, others: list[str]
-) -> list[str]:
+def tied_columns(part: pd.DataFrame, exposure: str, outcome: str, others: list[str]) -> list[str]:
     """Up to ``WIDER_COLUMNS`` of ``others`` tied to both ``exposure`` and ``outcome``: an absolute
     correlation from ``WIDER_MIN_R`` to ``WIDER_MAX_R`` with each, the strongest first. Such a
     column may be a common cause that the one fixed adjustment of the screen left out."""
@@ -336,8 +334,8 @@ def screen(
     is a pair outside the plan, and not a near copy, whose Benjamini-Hochberg adjusted p is at
     most the level and whose interval reaches ``margin`` standard deviations (``reaches_margin``).
     A pair that a refit with the columns tied to both sides takes away is listed under
-    ``explained_pairs`` and is no candidate (``explained_by``). A candidate's ``one`` is the value of a two-valued exposure that it counts as 1 (None for a
-    column of numbers). The record names columns, signs and sizes; it holds no row."""
+    ``explained_pairs`` and is no candidate (``explained_by``). A candidate's ``one`` is the value
+    of a two-valued exposure that it counts as 1 (None for a column of numbers). The record names columns, signs and sizes; it holds no row."""
     cluster = unit_column(frame)
     categorical = categorical_columns(snapshot)
     adjust = adjustment(plan, frame)
