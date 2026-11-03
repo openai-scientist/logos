@@ -295,6 +295,12 @@ def test_a_column_that_jumps_with_its_spread_from_one_month_on_is_a_unit_break()
     assert answer["scale_shifts"] == []
 
 
+def test_a_column_of_negative_numbers_does_not_order_the_rows():
+    frame = _months(2.2)
+    frame["month"] -= 30
+    assert _oddities(frame)["unit_breaks"] == []
+
+
 def test_a_steady_trend_is_not_a_unit_break():
     assert _oddities(_months(1.0, trend=4.0))["unit_breaks"] == []
 

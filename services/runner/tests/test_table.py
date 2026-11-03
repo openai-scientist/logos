@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
 from logos_contract import JobRequest, JobResult
@@ -146,6 +147,23 @@ def test_text_variants_name_the_column_and_pass(tmp_path):
     result, names = table(request, path)
     assert result.table[0]["variants"][0]["id"] == "text:note"
     assert check(result, request, names) == result
+
+
+def test_a_unit_break_passes_the_firewall(tmp_path):
+    month = [m for m in range(1, 25) for _ in range(40)]
+    rng = np.random.default_rng(7)
+    weight = rng.normal(80, 12, len(month)) * np.where(np.array(month) >= 13, 2.2, 1.0)
+    path, sha256 = write_csv(pd.DataFrame({"month": month, "weight": weight}), tmp_path)
+    missingness = {
+        "numeric": ["month", "weight"], "high": 0.5, "low": 0.1, "min_cell": 5, "max_levels": 5,
+    }  # fmt: skip
+    ask = TableAsk(filename=FILENAME, calls=[TableCall(op="missingness", args=missingness)])
+    request = make_request(sha256, ask)
+    result, names = table(request, path)
+    assert check(result, request, names) == result
+    assert result.table[0]["unit_breaks"] == [
+        {"column": "weight", "by": "month", "cut": 13.0, "ratio": 2.2}
+    ]
 
 
 def test_a_level_below_min_cell_is_not_a_label(tmp_path):
