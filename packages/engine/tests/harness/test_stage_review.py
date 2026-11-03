@@ -311,6 +311,38 @@ def test_the_end_question_stays_near_a_thousand_characters_and_keeps_its_options
     assert text.endswith("send it back with a note that says what to change.")
 
 
+def test_a_squeezed_open_item_drops_its_whole_note_and_keeps_the_plain_sentence():
+    from logos_engine.harness.stage_review import question_words
+
+    note = "Screening was done on titles only. " + "The abstracts were not read. " * 8
+    plain = "The agent could not finish the check that the search found enough."
+    unmet = [f"{plain} The agent's note: {note}"]
+    risks = ["A finding long enough to push the question over its budget. " * 6] * 3
+    squeezed = question_words(["Do a thing"], risks, 0, False, unmet)
+    assert len(squeezed) <= 1000
+    assert "- The agent could not finish the check that the search found enough.\n" in squeezed
+    assert "Screening" not in squeezed
+    roomy = question_words(
+        [],
+        [],
+        0,
+        False,
+        ["The agent could not finish the screening. The agent's note: Titles only."],
+    )
+    assert "The agent's note: Titles only." in roomy
+
+
+def test_a_long_finding_in_the_end_question_is_cut_at_a_sentence_end():
+    from logos_engine.harness.stage_review import question_words
+
+    risk = (
+        "The quote names another group. "
+        + "It also says something about a later year, which is a different claim " * 4
+    )
+    text = question_words(["Do a thing"], [risk], 0, False)
+    assert "- The quote names another group.\n" in text
+
+
 def test_a_question_shows_three_findings_cut_at_a_sentence_and_counts_the_rest() -> None:
     first = "The quote does not name this population. " + "It says more about another group. " * 9
     found = [{"failure_scenario": first, "fix": "narrow the claim"} for _ in range(5)]
