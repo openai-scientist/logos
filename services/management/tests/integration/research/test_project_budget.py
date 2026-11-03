@@ -15,11 +15,11 @@ from management.research.models import (
     StageRun,
     active_run_filter,
 )
-from management.research.orchestrator import accept_stage, apply_engine_event
+from management.research.orchestrator import accept_stage
 from management.research.project_budget import ensure_within_budget
 from tests.helpers.identity import mutation_headers
 from tests.helpers.projects import PROJECTS, code
-from tests.helpers.research import lifecycle, open_pipeline, open_pipeline_api, publish
+from tests.helpers.research import open_pipeline, open_pipeline_api, publish, spend
 
 
 @pytest.fixture
@@ -39,12 +39,6 @@ async def budget(db, run, **values):
         actor_user_id=run.created_by_user_id,
         request_id=None,
     )
-
-
-async def spend(db, stage, total, seq):
-    """The stage reports a running total of `total` tokens."""
-    payload = {"usage": {"stage": {"input_tokens": total, "output_tokens": 0}}}
-    await apply_engine_event(db, stage, lifecycle("run.cost", payload=payload, seq=seq))
 
 
 async def alerts(db, kind):

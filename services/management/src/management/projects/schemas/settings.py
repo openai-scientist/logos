@@ -152,9 +152,9 @@ def _billing_email(value: str) -> str:
 
 
 class SpendingSettings(_Section):
-    capped: bool = False
+    capped: bool = True
     # Tokens all of the project's runs may use in one month (input and output).
-    token_limit: int = Field(40_000_000, strict=True, gt=0, le=1_000_000_000)
+    token_limit: int = Field(120_000_000, strict=True, gt=0, le=1_000_000_000)
     warn_at: Literal["50", "75", "80", "90"] = "80"
     at_limit: Literal["stop", "pause", "notify"] = "stop"
     billing_email: Annotated[str, Field(max_length=320), AfterValidator(_billing_email)] = ""

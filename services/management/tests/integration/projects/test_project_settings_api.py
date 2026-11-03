@@ -70,8 +70,8 @@ FRONTEND_DEFAULTS = {
         "region": "auto",
     },
     "spending": {
-        "capped": False,
-        "token_limit": 40_000_000,
+        "capped": True,
+        "token_limit": 120_000_000,
         "warn_at": "80",
         "at_limit": "stop",
         "billing_email": "",

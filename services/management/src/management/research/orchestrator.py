@@ -95,7 +95,11 @@ from management.research.project_artifact import (
     store_project_views,
     without_views,
 )
-from management.research.project_budget import over_budget
+from management.research.project_budget import (
+    ensure_token_limits,
+    over_budget,
+    platform_over_token_limit,
+)
 from management.research.project_record import record_decision, record_stage_tests
 from management.research.reviews import validate_gate_action
 from management.research.sample_input import (
@@ -501,7 +505,14 @@ async def start_stage(
         run.status, row.phase = "budget_exceeded", "paused"
         await db.commit()
         return row
-    if await over_budget(db, run.project_id):
+    stop_reason = (
+        "project_budget_exceeded"
+        if await over_budget(db, run.project_id)
+        else "platform_token_limit"
+        if await platform_over_token_limit(db)
+        else None
+    )
+    if stop_reason:
         # Stop the run rather than hold it, so the project is free for a new run once the
         # limit is raised. Never raise here: an engine callback that leads to this stage
         # still commits what it reported.
@@ -511,7 +522,7 @@ async def start_stage(
             run,
             row,
             "stage.status_changed",
-            {"status": "STOPPED", "reason": "project_budget_exceeded"},
+            {"status": "STOPPED", "reason": stop_reason},
         )
         await sync_run_status(db, run, stage=row)
         await db.commit()
@@ -1779,6 +1790,7 @@ async def raise_run_budget(db, app_state, run, token_budget) -> None:
     if run.pipeline_key is None or not run_active(run):
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
     max_budget = (await load_platform_settings(db)).run_max_token_budget
+    await ensure_token_limits(db, run.created_by_user_id)
     floor = max(run.token_budget, run.tokens_used)
     if token_budget <= floor or token_budget > max_budget:
         raise APIError(
