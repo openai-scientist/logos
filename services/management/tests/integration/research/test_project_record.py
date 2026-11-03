@@ -40,6 +40,7 @@ DESIGN = "experiment_design"
 CLAIM = "remote_work|job_satisfaction|>0"
 FIRST_SNAPSHOT, SECOND_SNAPSHOT = "1" * 64, "2" * 64
 SPLIT = "5" * 64
+LOCK_SPLIT = "8" * 64  # the digest of the lock; the seal holds another digest of the same split
 MARKER = 0.123456789
 
 
@@ -97,7 +98,7 @@ def judged(record_id: str, verdict: str = "supported") -> EvidenceRecord:
 
 
 async def execution_stage(
-    harness, db, run, *, status="COMPLETED", scans=0, screen_tests=0, failure=None
+    harness, db, run, *, status="COMPLETED", scans=0, screen_tests=0, failure=None, lock=None
 ):
     stage = StageRun(
         research_run_id=run.id,
@@ -132,6 +133,7 @@ async def execution_stage(
             version=1,
             tried_ledger=ledger,
             diagnostics=[{"kind": "exposure_screen", "tests": screen_tests}],
+            replication_package={"lock": {"split_digest": lock}} if lock else {},
         )
         await publish_json(
             harness,
@@ -487,3 +489,39 @@ async def test_a_pi_note_that_fails_the_validator_stays_in_the_notebook_but_not_
 
     keys = {r.dedupe_key for r in await records_of(db, first)}
     assert f"pinote:{good.id}" in keys and f"pinote:{bad.id}" not in keys
+
+
+def tried_on(views, procedure: str, rows: str) -> int:
+    """What the execution stage counts as earlier tests: the same snapshot and the same rows key."""
+    return sum(
+        t.count
+        for t in views.tried
+        if t.procedure == procedure
+        and t.snapshot_sha256 == views.snapshot_sha256
+        and t.rows == rows
+    )
+
+
+async def test_a_second_run_on_the_same_file_finds_the_scans_and_screens_by_the_lock_digest(world):
+    harness, db, first, second, fakes = world
+    second.research_case = second.research_case | {"dataset": dataset_block(FIRST_SNAPSHOT)}
+    await seal(db, first, FIRST_SNAPSHOT)
+    await execution_stage(harness, db, first, scans=1, screen_tests=46, lock=LOCK_SPLIT)
+
+    row = await start_design(harness, db, second)
+
+    views = await views_sent(harness, db, row, fakes)
+    assert tried_on(views, "subgroup_scan", LOCK_SPLIT) == 1
+    assert tried_on(views, "exposure_scan", LOCK_SPLIT) == 46
+    # positive control: the seal's digest finds nothing, which was the defect
+    assert tried_on(views, "subgroup_scan", SPLIT) == 0
+
+
+async def test_a_bundle_without_a_lock_digest_keeps_the_seal_digest(world):
+    harness, db, first, second, fakes = world
+    second.research_case = second.research_case | {"dataset": dataset_block(FIRST_SNAPSHOT)}
+    await seal(db, first, FIRST_SNAPSHOT)
+    await execution_stage(harness, db, first, scans=1)
+
+    views = await views_sent(harness, db, await start_design(harness, db, second), fakes)
+    assert tried_on(views, "subgroup_scan", SPLIT) == 1

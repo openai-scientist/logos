@@ -16,13 +16,14 @@ from logos_engine import RunContext
 from logos_engine.harness import Workspace
 
 from logos_execution import handoff, names, programs
+from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
 from logos_execution.report.claims import data_limits, failed_musts
 from logos_execution.report.evalue import Contrast, confounding_evalue
-from logos_execution.report.grade import grade
+from logos_execution.report.grade import grade, lose_not_fresh_point
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
     ADJUSTMENT_FLIPS,
@@ -36,6 +37,7 @@ from logos_execution.report.judge import (
     main_adjustment,
     next_step_after_failed_musts,
     next_step_after_flags,
+    realised_power,
     sesoi_sensitivity,
     verdict_moves,
 )
@@ -246,6 +248,11 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             ),
             None,
         )
+        named = ((plan.robustness.get(hid) or {}).get("negative_control") or {}).get("variable")
+        if control is not None and named:
+            main = programs.main_program(plan, hid)
+            if control_problem(snapshot, main, named):
+                control = None  # a refused control is no evidence of bias
         verdict["flags"] = flags(
             hid,
             verdict["verdict"],
@@ -271,6 +278,10 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     for verdict in verdicts:
         if verdict["hypothesis_id"] in sensitivity:
             verdict["sesoi_sensitivity"] = sensitivity[verdict["hypothesis_id"]]
+    realised = realised_power(plan, results, verdicts)
+    for verdict in verdicts:
+        if verdict["hypothesis_id"] in realised:
+            verdict["realised_power"] = realised[verdict["hypothesis_id"]]
     mains = {v["experiment_id"] for v in verdicts}
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
@@ -332,8 +343,9 @@ def rerun(ctx: RunContext, ws: Workspace) -> None:
 
 def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     """Mark the verdict of each hypothesis whose claim earlier runs on this dataset file already
-    unsealed, with their count and run ids. A first run is left as it is. The label changes no
-    verdict, flag, grade or next step."""
+    unsealed, with their count and run ids. A first run is left as it is. A claim that earlier runs
+    unsealed loses one grade point (a rerun on the same rows spends no Holm level, so the grade
+    carries the cost). The label changes no verdict, flag or next step."""
     prior = ctx.request.inputs
     if not prior.prior_unseals:
         return
@@ -341,6 +353,7 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
     mains = {h["program"]["experiment_id"] for h in plan.hypotheses}
     unreadable = prior.earlier_runs("")
     verdicts = listing(ws, "verdicts")
+    grades = mapping(ws, "grades")
     for verdict in verdicts:
         if verdict["experiment_id"] not in mains:
             continue
@@ -356,7 +369,12 @@ def label_not_fresh(ctx: RunContext, ws: Workspace) -> None:
             label["unreadable_run_ids"] = unreadable.run_ids
         if label:
             verdict["not_fresh"] = label
+        if label.get("earlier_runs") and verdict["experiment_id"] in grades:
+            grades[verdict["experiment_id"]] = lose_not_fresh_point(
+                grades[verdict["experiment_id"]]
+            )
     put(ws, "verdicts", verdicts)
+    put(ws, "grades", grades)
 
 
 def derive(ctx: RunContext, ws: Workspace) -> None:

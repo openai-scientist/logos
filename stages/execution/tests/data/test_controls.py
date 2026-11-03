@@ -64,3 +64,52 @@ def test_a_transform_of_another_variable_stays():
 def test_a_variable_the_card_does_not_describe_is_refused():
     with pytest.raises(ValueError, match="AIAcc"):
         negative_control_program(_program("H1"), "AIAcc", card(variable("other", 0, "scale")))
+
+
+def _snapshot(*, anomalies=(), dictionary=()):
+    from logos_contract.handoff import DatasetSnapshot
+
+    return DatasetSnapshot(
+        id="snap",
+        version=1,
+        fitness="fit",
+        dictionary=list(dictionary),
+        profile={"anomalies": list(anomalies)},
+    )
+
+
+def test_a_near_copy_of_the_outcome_is_refused_as_a_control():
+    from logos_execution.data.controls import control_problem
+
+    main = _program("H1")
+    copy = {"kind": "near_copy", "columns": ["asking", main.outcome[0]]}
+    snapshot = _snapshot(anomalies=[copy])
+    assert "near copy" in control_problem(snapshot, main, "asking")
+    # a column that is not a copy of anything the program uses stays allowed
+    assert control_problem(snapshot, main, "AIAcc") is None
+
+
+def test_a_near_copy_of_the_exposure_is_refused_as_a_control():
+    from logos_execution.data.controls import control_problem
+
+    main = _program("H1")
+    copy = {"kind": "near_copy", "columns": [main.exposure[0], "twin"]}
+    assert "near copy" in control_problem(_snapshot(anomalies=[copy]), main, "twin")
+
+
+def test_a_key_column_is_refused_as_a_control():
+    from logos_execution.data.controls import control_problem
+
+    main = _program("H1")
+    snapshot = _snapshot(dictionary=[{"column": "student_id", "role": "key"}])
+    assert "key column" in control_problem(snapshot, main, "student_id")
+    assert control_problem(_snapshot(), main, "student_id") is None
+
+
+def test_a_refused_control_raises_no_flag_in_the_judgement():
+    # the flag itself still fires for an accepted control (positive control of the matcher)
+    from logos_execution.report.judge import flags
+
+    result = {"hypothesis_id": "H1", "estimate": {"p_value": 0.001}}
+    assert "negative_control_associated" in flags("H1", "supported", None, [], result, 0.05)
+    assert "negative_control_associated" not in flags("H1", "supported", None, [], None, 0.05)

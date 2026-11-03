@@ -266,13 +266,16 @@ def confirm_cards(
             test["p_adjusted"] = significant(adjusted)
             if adjusted < alpha and test["sign_agrees"]:
                 tier = RESERVE_TIER
-        if tier is not None and not has_reserve:
+        if tier is not None:
             main = programs.main_program(plan, card["hypothesis_id"])
             candidate = {"program": main, "modifier": card["exposure"]}
+        if tier is not None and not has_reserve:
             tier = "unsealed_untouched" if untouched(candidate, releases) else "unsealed_touched"
         elif tier is not None:
             replication = _replicate(ctx, ws, card, alpha)
             tier = replication.get("tier") or tier
+            if tier == RESERVE_TIER and not untouched(candidate, releases):
+                tier = "unsealed_touched"  # a release already related the modifier on these rows
         done[card["id"]] = {
             "tier": tier,
             "iceman": None,

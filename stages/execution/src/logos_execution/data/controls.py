@@ -6,8 +6,26 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
+from logos_contract.handoff import DatasetSnapshot
+
+from logos_execution.data.screen import near_copy_pairs
 
 NUMERIC = "scale"
+
+
+def control_problem(
+    snapshot: DatasetSnapshot, program: IndexedExperiment, variable: str
+) -> str | None:
+    """Why ``variable`` cannot be a negative control of ``program``, or None. A key column and a
+    near copy of the program's outcome or exposure track the exposure by construction, so an
+    association with them says nothing about bias."""
+    row = next((r for r in snapshot.dictionary if r.get("column") == variable), {})
+    if row.get("role") == "key":
+        return f"{variable} is a key column, so it cannot be a negative control"
+    copies = near_copy_pairs(snapshot)
+    if any(frozenset({variable, name}) in copies for name in (*program.outcome, *program.exposure)):
+        return f"{variable} is a near copy of the outcome or the exposure, so it is no control"
+    return None
 
 
 def negative_control_program(

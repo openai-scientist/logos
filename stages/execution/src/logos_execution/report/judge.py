@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from statistics import NormalDist
 from typing import Any
 
 from logos_analysis.equivalence import tost_p
@@ -372,6 +373,38 @@ def _with_sesoi(plan: AnalysisPlan, hypothesis_id: str, factor: float) -> Analys
         for h in plan.hypotheses
     ]
     return plan.model_copy(update={"hypotheses": changed})
+
+
+def realised_power(
+    plan: AnalysisPlan,
+    results: Mapping[str, Mapping[str, Any]],
+    verdicts: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """For each confirmatory hypothesis with a SESOI, a planned power and an estimate with a
+    standard error, the power a test with that standard error has at the SESOI, next to the power
+    the plan diagnosed. It uses the SESOI and never the observed effect, so it is not post hoc
+    power. A realised power far below the planned one means the design diagnosis did not see the
+    real standard error. It never changes a verdict."""
+    found: dict[str, dict[str, Any]] = {}
+    hypotheses = _hypotheses(plan)
+    diagnosed = plan.design_diagnosis.get("hypotheses") or {}
+    normal = NormalDist()
+    for verdict in verdicts:
+        hid = verdict["hypothesis_id"]
+        rule = hypotheses[hid]["decision_rule"]
+        planned = ((diagnosed.get(hid) or {}).get("power") or {}).get("value")
+        se = ((results.get(verdict["experiment_id"]) or {}).get("estimate") or {}).get("se")
+        if (
+            hypotheses[hid].get("label") == "exploratory"
+            or rule.get("sesoi") is None
+            or planned is None
+            or not se
+        ):
+            continue
+        alpha = (diagnosed[hid].get("alpha")) or rule["alpha"]
+        reach = normal.cdf(abs(rule["sesoi"]) / se - normal.inv_cdf(1 - alpha / 2))
+        found[hid] = {"planned": planned, "realised": reach, "se": se, "sesoi": rule["sesoi"]}
+    return found
 
 
 def sesoi_sensitivity(
