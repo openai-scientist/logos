@@ -1093,4 +1093,20 @@ change to a published schema is a new version.
 - **Production** is one stack, `deploy/docker-compose.prod.yml`, deployed from the images that
   `.github/workflows/deploy.yml` pushes after CI passes on `main`. A `migrate` service runs
   `alembic upgrade head` before the API starts. The API sits behind a TLS proxy that must not
-  buffer SSE streams; storage volumes are backed up with the database.
+  buffer SSE streams.
+- **Backup** (`deploy/backup/`, the `backup` service of the production stack). Every night at
+  `BACKUP_HOUR_UTC` it writes one set: a `pg_dump -Fc` of the database, a copy of the stored
+  files, and `manifest.tsv` (alembic revision, row count per table, sha256 per object). It
+  uploads the set with `rclone` to `BACKUP_REMOTE`, manifest last, then deletes sets older than
+  `BACKUP_KEEP_DAYS` (default 14). With `STORAGE_BACKEND=r2` the files are already off the host:
+  the set holds the dump only and the manifest says `storage r2`. Production refuses to start
+  with `STORAGE_BACKEND=local` unless `ALLOW_LOCAL_STORAGE=true`.
+  `deploy/backup/restore.sh` restores the newest complete set into an empty database and store,
+  then `verify.sh` checks it against the manifest. `task restore:drill` proves the whole path in
+  a scratch Compose project (`logos-drill`) and proves that a changed object and a deleted row
+  fail the check.
+  The backup never holds `CONNECTION_SECRET_KEY`, and production refuses to start without it. It
+  seals every saved model key and connection: keep it apart from the backup, or the backup opens
+  them. Lose it and each key must be typed again.
+  Engine run volumes (`*_runs`) and the oversight store are not backed up. A run whose volume is
+  lost heals by a full rerun of its stage, and its sealed results stay in the Platform database.
