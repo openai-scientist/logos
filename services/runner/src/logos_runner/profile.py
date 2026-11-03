@@ -12,7 +12,6 @@ import pandas as pd
 from logos_contract import JobRequest, JobResult, ProfileOptions
 from logos_contract.artifacts import Variable
 from logos_contract.jobs import IngestReport, ProfileResult, Recomputed
-from logos_tables.counting import complete_cases
 from logos_tables.masks import column_cells, occurs, settled_mask, valid_mask
 from logos_tables.profiling import profile as profile_columns
 from logos_tables.profiling import repeated_units, summarize
@@ -20,7 +19,7 @@ from logos_tables.reading import Loaded, read_dataset
 from logos_tables.split import coarsest_unit, make_split
 
 from logos_runner import __version__
-from logos_runner.execute import file_sha256
+from logos_runner.datasets import file_sha256
 
 #: The 1st and 99th percentile of each numeric variable, by name. They stay in the runner: the
 #: ``standard`` level shows them in place of the minimum and the maximum.
@@ -90,14 +89,3 @@ def _recompute(
             )
         )
     return JobResult(status="done", recomputed=recomputed, runner_version=__version__), tails
-
-
-def count(request: JobRequest, path: Path) -> JobResult:
-    """For each variable set of the request, the rows valid on every variable of it."""
-    if file_sha256(path) != request.snapshot_sha256:
-        return _snapshot_changed()
-    card = request.card
-    loaded = read_dataset(path, card.source.filename)
-    options = ProfileOptions(min_cell=card.min_cell)
-    counts = complete_cases(loaded.frame, loaded, card, options, request.count)
-    return JobResult(status="done", counts=counts, runner_version=__version__)

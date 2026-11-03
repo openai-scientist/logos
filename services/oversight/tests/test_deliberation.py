@@ -6,7 +6,6 @@ import pytest
 from logos_contract.handoff import EvidenceBundle, NextStepKind
 
 from logos_oversight.deliberation import DeliberationError, briefing, deliberate
-from logos_oversight.request_rules import refuse_gate_kinds
 from logos_oversight.tools import Session
 from logos_oversight.workspace import Workspace
 from tests.helpers import (
@@ -441,12 +440,6 @@ async def test_claims_that_are_not_a_list_are_sent_back():
 
 
 # -- kinds ---------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("kind", ["gate_question", "gate_review"])
-def test_gate_kinds_are_refused(kind):
-    with pytest.raises(ValueError, match="unsupported_kind"):
-        refuse_gate_kinds(request().model_copy(update={"kind": kind}))
 
 
 async def test_charter_keeps_the_research_type_the_researcher_chose_and_the_domain_of_the_case():

@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from logos_execution.data import results
-from logos_execution.data.results import program_result, result_digest
+from logos_execution.data.results import program_result
 from tests.data.builders import card as card_of
 from tests.data.builders import clustered, program, survey, survey_card, variable
 
@@ -105,21 +105,15 @@ def test_the_declared_fallback_is_named_when_its_condition_holds():
     assert result["outcome_sd"] is None
 
 
-def test_the_digest_ignores_the_run_time_only():
-    result = program_result(
-        program(), survey_card(), survey(effect=0.5), ALL, seed=3, permutation_k=5
-    )
-    again = {**result, "seconds": result["seconds"] + 5}
-    assert result_digest(result) == result_digest(again)
-    changed = {**result, "n_used": result["n_used"] - 1}
-    assert result_digest(changed) != result_digest(result)
+def _without_time(result):
+    return {k: v for k, v in result.items() if k != "seconds"}
 
 
-def test_the_same_rows_give_the_same_digest():
+def test_the_same_rows_give_the_same_result_apart_from_the_run_time():
     kwargs = dict(seed=3, permutation_k=5)
     first = program_result(program(), survey_card(), survey(effect=0.5), ALL, **kwargs)
     second = program_result(program(), survey_card(), survey(effect=0.5), ALL, **kwargs)
-    assert result_digest(first) == result_digest(second)
+    assert _without_time(first) == _without_time(second)
 
 
 def test_with_repeated_units_the_permutation_moves_whole_units():
@@ -148,7 +142,7 @@ def test_a_unit_column_with_one_row_per_unit_leaves_the_result_as_it_was():
         permutation_k=20,
     )
     assert "permutation_units" not in named
-    assert result_digest(named) == result_digest(plain)
+    assert _without_time(named) == _without_time(plain)
 
 
 def test_an_exposure_that_changes_inside_a_unit_moves_between_rows_of_the_unit():

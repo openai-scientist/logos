@@ -26,7 +26,6 @@ from logos_contract import (
     ModelRole,
     PauseReason,
     Phase,
-    PipelineRecommendation,
     ResearchProfile,
     ReviewFindings,
     RunCreateRequest,
@@ -37,7 +36,7 @@ from logos_contract import (
     TokenUsage,
 )
 from logos_contract.artifacts import DATASET_BRIEF
-from logos_contract.base import PIPELINE_RECOMMENDATION, REVIEW_FINDINGS
+from logos_contract.base import REVIEW_FINDINGS
 
 
 class FakeEngine:
@@ -553,9 +552,7 @@ class FakeEngine:
         )
         return gate
 
-    async def publish(
-        self, engine_run_id: str, *, recommendation: PipelineRecommendation | None = None
-    ) -> None:
+    async def publish(self, engine_run_id: str) -> None:
         if engine_run_id not in self._primary:
             self._primary[engine_run_id] = await self._upload(
                 engine_run_id, self.output_schema, self.primary_content, primary=True
@@ -563,10 +560,6 @@ class FakeEngine:
         await self._upload_brief(engine_run_id)
         for schema, content in self.extra_artifacts:
             await self._upload(engine_run_id, schema, content)
-        if recommendation:
-            await self._upload(
-                engine_run_id, PIPELINE_RECOMMENDATION, recommendation.model_dump_json().encode()
-            )
         self.states[engine_run_id].open_gate = None
         self.states[engine_run_id].waiting_input = False
         await self.to_phase(engine_run_id, Phase.published)

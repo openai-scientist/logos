@@ -7,18 +7,6 @@
       "exclusiveMinimum": 0,
       "title": "Max Seconds",
       "type": "integer"
-    },
-    "min_residual_df": {
-      "default": 10,
-      "minimum": 1,
-      "title": "Min Residual Df",
-      "type": "integer"
-    },
-    "negative_control_k": {
-      "default": 20,
-      "minimum": 0,
-      "title": "Negative Control K",
-      "type": "integer"
     }
   },
   "title": "JobLimits",

@@ -4,6 +4,7 @@ The list is a JSON file in the runner's home folder; the files themselves stay w
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass
@@ -12,6 +13,15 @@ from pathlib import Path
 from logos_contract import Disclosure
 
 FILENAME = "datasets.json"
+_HASH_CHUNK = 1024 * 1024
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_HASH_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)

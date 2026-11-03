@@ -23,22 +23,6 @@ from tests.helpers.runners import (
     registration,
 )
 
-CARD = {
-    "title": "Survey",
-    "n_rows": 12,
-    "n_columns": 1,
-    "source": {"filename": "d.csv", "format": "csv", "sha256": "b" * 64},
-    "variables": [
-        {
-            "name": "x",
-            "position": 0,
-            "type": "numeric",
-            "measure": "scale",
-            "measure_source": "code",
-            "summary": {"n_valid": 12, "n_missing": 0},
-        }
-    ],
-}
 TOKEN = "runner-token-for-tests"
 
 
@@ -67,13 +51,12 @@ async def local(tmp_path):
         )
 
 
-async def submit(env, client, kind="count", **more):
+async def submit(env, client, **more):
     body = {
-        "kind": kind,
+        "kind": "table",
         "dataset_version_id": str(env.version_id),
         "snapshot_sha256": "b" * 64,
-        "card": CARD,
-        "count": [["x"]],
+        "table": {"filename": "d.csv", "calls": [{"op": "hash"}]},
         "disclosure": "standard",
     } | more
     return await client.post(jobs_path(env.stage), json=body, headers=ENGINE_KEY)
@@ -98,7 +81,7 @@ async def test_a_job_sets_its_disclosure_from_the_version_and_only_its_runner_cl
         )
         assert other.id != local.runner.id
         url = f"{INTERNAL_RUNNER}/jobs/{job_id}/result"
-        result = {"status": "done", "counts": [12], "runner_version": "1"}
+        result = {"status": "done", "table": [{"hash": "c" * 64}], "runner_version": "1"}
         for headers in (RUNNER_KEY, bearer("other-token")):
             refused = await client.post(url, json=result, headers=headers)
             assert refused.status_code == 404 and refused.json()["code"] == "JOB_NOT_FOUND"

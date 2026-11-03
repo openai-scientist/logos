@@ -72,23 +72,10 @@ async def test_consultation_runs_in_background_and_calls_back(tmp_path):
     assert "secret-key-value" not in stored
 
 
-async def test_gate_kinds_are_refused_with_422(tmp_path):
+async def test_capabilities_list_the_kinds_the_pi_decides(tmp_path):
     _, _, client = _setup(tmp_path, {}, [])
-    body = json.loads(request().model_dump_json(by_alias=True)) | {
-        "kind": "gate_review",
-        "gate": {
-            "gate_id": "g1",
-            "kind": "artifact_review",
-            "step_key": None,
-            "prompt": "Review",
-            "artifact_ids": ["a1"],
-            "opened_at": "2026-01-01T00:00:00Z",
-        },
-    }
     async with client:
-        response = await client.post("/consultations", json=body, headers={"X-Service-Key": KEY})
         capabilities = await client.get("/capabilities", headers={"X-Service-Key": KEY})
-    assert response.status_code == 422 and "unsupported_kind" in response.text
     assert capabilities.json()["kinds"] == [
         "charter",
         "stage_outcome",

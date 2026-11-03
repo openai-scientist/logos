@@ -1,6 +1,5 @@
 from logos_contract.actions import CATALOGUE, ActionType, PermissionPolicy, Presence
 
-from logos_engine.context import Answer
 from logos_engine.harness import ActionPipeline, Actor, Checkpoint, InboxKind, Outcome
 from logos_engine.harness.actions import MAX_REFUSALS
 
@@ -18,17 +17,6 @@ def _mark(ran: list):
 
 async def _noop():
     return None
-
-
-class _Counting:
-    calls = 0
-
-    async def __call__(self):
-        self.calls += 1
-
-
-def _answer(option_id: str) -> Answer:
-    return Answer(option_id=option_id, label=option_id, text="", by="researcher")
 
 
 async def test_away_must_ask_queues_and_does_not_run(pipeline_away):
@@ -50,13 +38,6 @@ async def test_do_then_review_runs_and_adds_a_review_item(pipeline_milestones):
     out = await pipeline_milestones.submit(_action("content_judgment"), {}, Actor.agent, _noop)
     assert out is Outcome.done
     assert pipeline_milestones.inbox()[-1].kind is InboxKind.review_batch
-
-
-async def test_overturn_marks_entry_and_never_reruns(pipeline_milestones):
-    counting = _Counting()
-    await pipeline_milestones.submit(_action("content_judgment"), {}, Actor.agent, counting)
-    pipeline_milestones.overturn(0, _answer("reject"))
-    assert pipeline_milestones.entries()[0].overturned and counting.calls == 1
 
 
 async def test_present_must_ask_runs_only_on_approval(pipeline, ctx):

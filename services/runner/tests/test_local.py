@@ -10,7 +10,7 @@ from logos_runner.__main__ import main
 from logos_runner.datasets import DatasetList, LocalDataset
 from logos_runner.disclosure import round_count
 from logos_runner.firewall import FirewallError, check
-from logos_runner.profile import count, profile
+from logos_runner.profile import profile
 from logos_runner.settings import Settings, SettingsError
 from logos_runner.worker import Worker
 from tests.helpers import FILENAME, N_ROWS
@@ -26,17 +26,6 @@ def ask_request(sha256, disclosure="standard", variables=()) -> JobRequest:
         dataset_version_id=VERSION,
         snapshot_sha256=sha256,
         profile=ProfileAsk(options=ProfileOptions(), filename=FILENAME, variables=list(variables)),
-        disclosure=disclosure,
-    )
-
-
-def count_request(card, sha256, sets, disclosure="standard") -> JobRequest:
-    return JobRequest(
-        kind="count",
-        dataset_version_id=VERSION,
-        snapshot_sha256=sha256,
-        card=card,
-        count=sets,
         disclosure=disclosure,
     )
 
@@ -102,17 +91,9 @@ def test_profile_with_variables_recomputes_and_names_absent_codes(dataset):
     assert item.summary.n_missing >= N_ROWS // 20
 
 
-def test_count_matches_the_complete_cases(dataset):
-    path, sha256, card = dataset
-    result = count(count_request(card, sha256, [["age"], ["age", "y"]]), path)
-    assert result.counts[0] == N_ROWS
-    assert result.counts[1] < N_ROWS
-
-
 def test_a_changed_file_answers_snapshot_changed(dataset):
-    path, _, card = dataset
+    path, _, _ = dataset
     assert profile(ask_request("0" * 64), path)[0].status == "snapshot_changed"
-    assert count(count_request(card, "0" * 64, [["age"]]), path).status == "snapshot_changed"
 
 
 def test_standard_local_top_codes_the_extremes(dataset, tmp_path):
@@ -141,14 +122,6 @@ def test_strict_local_rounds_counts_and_hides_quantiles(dataset, tmp_path):
         assert all(s[k] is None for k in ("min", "p25", "median", "p75", "max"))
         assert s["n_valid"] % 10 == 0 and s["n_missing"] % 10 == 0
         assert all(x["count"] is None or x["count"] % 10 == 0 for x in v["values"])
-
-
-def test_strict_counts_are_rounded(dataset, tmp_path):
-    path, sha256, card = dataset
-    platform = LocalPlatform(count_request(card, sha256, [["age", "y"]], "strict"))
-    local_worker(platform, tmp_path, path, sha256, "strict").run_once()
-    (n,) = platform.results[0]["counts"]
-    assert n == round_count(n)
 
 
 def test_an_unknown_dataset_is_a_technical_failure(dataset, tmp_path):

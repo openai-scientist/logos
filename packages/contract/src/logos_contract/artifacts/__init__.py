@@ -44,10 +44,7 @@ from .evidence import (
 )
 from .execution import (
     EXECUTION_RESULTS,
-    EXECUTION_RUN,
-    ExecutionRun,
     Flag,
-    JudgedRow,
     Verdict,
 )
 from .experiment_design import (
@@ -119,7 +116,6 @@ __all__ = [
     "Purpose",
     "SearchBrief",
     "EXECUTION_RESULTS",
-    "EXECUTION_RUN",
     "EVIDENCE_RECORDS",
     "Attempt",
     "EvidenceRecord",
@@ -129,9 +125,7 @@ __all__ = [
     "claim_key",
     "claim_scope",
     "Suggestion",
-    "ExecutionRun",
     "Flag",
-    "JudgedRow",
     "Verdict",
     "HYPOTHESIS_EVIDENCE",
     "HYPOTHESIS_HYPOTHESES",

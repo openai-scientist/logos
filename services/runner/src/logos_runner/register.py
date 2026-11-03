@@ -10,9 +10,8 @@ from logos_contract import paths as wire
 from logos_contract.artifacts.dataset import Disclosure
 from logos_tables.reading import read_dataset
 
-from logos_runner.datasets import DatasetList, LocalDataset
+from logos_runner.datasets import DatasetList, LocalDataset, file_sha256
 from logos_runner.disclosure import round_count
-from logos_runner.execute import file_sha256
 
 
 def register(

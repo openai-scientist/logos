@@ -2,15 +2,28 @@ import numpy as np
 from scipy import stats
 
 from logos_oversight.ledger import (
+    ALPHA,
+    _label,
     claim_entry,
-    claim_ledger,
     e_bh,
-    e_products,
     ledger_groups,
     ledger_lines,
 )
 
 KAPPA = 0.5
+
+
+def e_products(records, alpha=ALPHA):
+    return {
+        _label(group): (entry.product, entry.promoted)
+        for group, entry in ledger_groups(records, alpha).items()
+        if entry.factors
+    }
+
+
+def claim_ledger(cited, records, alpha=ALPHA, unreadable=0):
+    entry = claim_entry(cited, records, alpha, unreadable)
+    return (None, False) if entry is None else (entry.product, entry.promoted)
 
 
 def _e(p):

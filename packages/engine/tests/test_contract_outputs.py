@@ -5,12 +5,9 @@ import json
 import pytest
 from logos_contract import (
     REVIEW_FINDINGS,
-    REVISION_DIFF,
-    REVISION_RESPONSE,
     Anchor,
     Finding,
     Phase,
-    RevisionItem,
 )
 
 from logos_engine import EngineSpec, SpecError, Step, StepResult
@@ -38,9 +35,8 @@ def _noop(ctx):
     return StepResult()
 
 
-@pytest.mark.parametrize("schema", [REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE])
-def test_contract_schemas_are_allowed_as_outputs(schema):
-    _spec(_noop, _noop, output_schemas={PLAN: "demo.plan/v1", "x.json": schema})
+def test_the_review_schema_is_allowed_as_an_output():
+    _spec(_noop, _noop, output_schemas={PLAN: "demo.plan/v1", "x.json": REVIEW_FINDINGS})
 
 
 def test_unknown_foreign_schema_is_still_rejected():
@@ -181,8 +177,8 @@ async def test_publish_review_uploads_draft_and_findings_and_anchors_them(tmp_pa
 
 
 async def test_publish_review_with_an_error_reports_it(tmp_path):
-    def review(ctx):
-        ctx.publish_review_blocking(
+    async def review(ctx):
+        await ctx.publish_review(
             1, ("plan-draft.md", "demo.plan/v1", "x"), [_finding()], False, "reviewer failed"
         )
         return StepResult(outputs={PLAN: "p"})
@@ -198,39 +194,13 @@ async def test_publish_review_with_an_error_reports_it(tmp_path):
 
 
 async def test_publish_review_rejects_a_passed_flag_that_contradicts_the_findings(tmp_path):
-    def review(ctx):
-        ctx.publish_review_blocking(1, ("d.md", "demo.plan/v1", "x"), [_finding()], True)
+    async def review(ctx):
+        await ctx.publish_review(1, ("d.md", "demo.plan/v1", "x"), [_finding()], True)
         return StepResult(outputs={PLAN: "p"})
 
     h = await _harness(tmp_path, _spec(_noop, review))
     try:
         run_id = await h.create("auto")
         await h.wait_phase(run_id, "failed")
-    finally:
-        await h.stop()
-
-
-async def test_publish_revision_uploads_diff_and_response(tmp_path):
-    async def review(ctx):
-        before = await ctx.upload("plan-draft.md", "demo.plan/v1", "old")
-        after = await ctx.upload("plan-draft.md", "demo.plan/v1", "new")
-        await ctx.publish_revision(
-            1, before, after, "-old\n+new\n", [RevisionItem(finding_id="F1-1", outcome="fixed")]
-        )
-        return StepResult(outputs={PLAN: "p"})
-
-    h = await _harness(tmp_path, _spec(_noop, review))
-    try:
-        run_id = await h.create("auto")
-        await h.wait_phase(run_id, "published")
-        by_schema = {
-            m.schema_id: json.loads(c)
-            for m, c in h.platform.artifacts.values()
-            if m.schema_id in (REVISION_DIFF, REVISION_RESPONSE)
-        }
-        diff, answer = by_schema[REVISION_DIFF], by_schema[REVISION_RESPONSE]
-        assert diff["patch"] == "-old\n+new\n" and diff["artifact_before"] != diff["artifact_after"]
-        assert answer["items"] == [{"finding_id": "F1-1", "outcome": "fixed", "note": None}]
-        assert answer["artifact_after"] == diff["artifact_after"]
     finally:
         await h.stop()

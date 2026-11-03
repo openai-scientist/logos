@@ -1,6 +1,6 @@
 """The result of one analysis program on real rows: the estimate with its declared fallback,
 the diagnostics, a permutation p-value and the spread of the outcome. The result is plain JSON
-and its digest is what the replicator compares."""
+and carries its own run time in ``seconds``."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from logos_analysis.program import estimate_program, prepare, significant
 from logos_analysis.registry import Analysis, NotComputedError, diagnose, estimate
 from logos_analysis.registry.regression import se_method
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
-from logos_contract.envelope import result_sha256
 from logos_contract.jobs import Estimate
 
 from logos_execution.data.subgroups import unit_codes, unit_column
@@ -183,9 +182,3 @@ def program_result(
         result["outcome_sd"] = None if sd is None else significant(sd)
     result["seconds"] = round(time.monotonic() - started, 3)
     return result
-
-
-def result_digest(result: dict[str, Any]) -> str:
-    """The digest of a result without its run time, the one field that differs between two runs
-    of the same program on the same rows."""
-    return result_sha256({k: v for k, v in result.items() if k != "seconds"})

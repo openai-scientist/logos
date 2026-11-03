@@ -1,5 +1,5 @@
 import pytest
-from logos_contract import REVISION_RESPONSE, ReviewFindings, RevisionResponse
+from logos_contract import ReviewFindings
 from sqlalchemy import select
 
 from management.research.models import RunEvent, StageRun
@@ -116,19 +116,6 @@ async def test_iteration_two_completion_appends_a_summary_and_advice(api):
     run, engine_id = await refined_experiment_design(client, session, project, fake)
     assert await summaries(harness) == []  # iteration 1 completed without one
 
-    response = RevisionResponse(
-        round=1,
-        artifact_before="a",
-        artifact_after="b",
-        items=[
-            {"finding_id": "R1", "outcome": "fixed"},
-            {"finding_id": "R2", "outcome": "not_fixed", "note": "Needs a new design"},
-            {"finding_id": "F9", "outcome": "rebutted", "note": "Not a researcher finding"},
-        ],
-    )
-    await fake._upload(  # noqa: SLF001
-        engine_id, REVISION_RESPONSE, response.model_dump_json().encode(), review_round=1
-    )
     await fake.open_review_gate(
         engine_id,
         findings=review([finding("F1", "major"), finding("F2", "major"), finding("F3", "minor")]),
@@ -140,31 +127,24 @@ async def test_iteration_two_completion_appends_a_summary_and_advice(api):
         "iteration": 2,
         "stage_key": "experiment_design",
         "open": {"blocking": 0, "major": 2, "minor": 1},
-        "answered": {"fixed": 1, "declined": 0, "needs_redo": 1},
-        "needs_redo_ids": ["R2"],
+        "answered": {"fixed": 0, "declined": 0, "needs_redo": 0},
+        "needs_redo_ids": [],
         "previous": {"open": ZERO},
     }
     item = (await client.get(run_url(project, run))).json()["data"]
-    assert item["recovery"]["advice"] == "A redo is needed: R2"
+    assert item["recovery"]["advice"] == (
+        "This iteration did not reduce the major findings; consider stopping or a redo"
+    )
 
 
 async def test_a_converged_iteration_says_so(api):
     harness, client, session, project, fakes = api
     fake = fakes["experiment_design"]
     run, engine_id = await refined_experiment_design(client, session, project, fake)
-    response = RevisionResponse(
-        round=1,
-        artifact_before="a",
-        artifact_after="b",
-        items=[{"finding_id": "R1", "outcome": "fixed"}, {"finding_id": "R2", "outcome": "fixed"}],
-    )
-    await fake._upload(  # noqa: SLF001
-        engine_id, REVISION_RESPONSE, response.model_dump_json().encode(), review_round=1
-    )
     await fake.open_review_gate(engine_id, findings=review([finding("F1", "minor")]))
     await approve(client, session, project, run)
     (payload,) = await summaries(harness)
-    assert payload["needs_redo_ids"] == [] and payload["answered"]["fixed"] == 2
+    assert payload["needs_redo_ids"] == []
     item = (await client.get(run_url(project, run))).json()["data"]
     assert item["recovery"]["advice"] == "Converged: no major findings remain"
 
@@ -187,43 +167,6 @@ async def test_the_summary_counts_only_open_findings(api):
     await approve(client, session, project, run)
     (payload,) = await summaries(harness)
     assert payload["open"] == {"blocking": 0, "major": 1, "minor": 1}
-
-
-async def test_every_revision_response_of_the_stage_run_counts(api):
-    harness, client, session, project, fakes = api
-    fake = fakes["experiment_design"]
-    run, engine_id = await refined_experiment_design(client, session, project, fake)
-    first = RevisionResponse(
-        round=1,
-        artifact_before="a",
-        artifact_after="b",
-        items=[
-            {"finding_id": "R1", "outcome": "fixed"},
-            {"finding_id": "R2", "outcome": "not_fixed", "note": "Needs a new design"},
-        ],
-    )
-    # A later automatic round answers reviewer ids only, and R2 once more.
-    second = RevisionResponse(
-        round=2,
-        artifact_before="b",
-        artifact_after="c",
-        items=[
-            {"finding_id": "F1", "outcome": "fixed"},
-            {"finding_id": "R2", "outcome": "fixed"},
-        ],
-    )
-    for response in (first, second):
-        await fake._upload(  # noqa: SLF001
-            engine_id,
-            REVISION_RESPONSE,
-            response.model_dump_json().encode(),
-            review_round=response.round,
-        )
-    await fake.open_review_gate(engine_id, findings=review([finding("F9", "minor")], round=2))
-    await approve(client, session, project, run)
-    (payload,) = await summaries(harness)
-    assert payload["answered"] == {"fixed": 2, "declined": 0, "needs_redo": 0}  # R1 and R2
-    assert payload["needs_redo_ids"] == []
 
 
 async def test_a_rerun_row_names_the_artifact_of_the_last_published_row_before_it(api):

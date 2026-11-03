@@ -119,18 +119,6 @@ def ledger_groups(records: list[dict[str, Any]], alpha: float = ALPHA) -> dict[G
     }
 
 
-def e_products(
-    records: list[dict[str, Any]], alpha: float = ALPHA
-) -> dict[str, tuple[float, bool]]:
-    """Per claim group that has an e-value (the claim key, then ``@<scope>`` when its records
-    have one): (product of the e-values of its records, promoted)."""
-    return {
-        _label(group): (entry.product, entry.promoted)
-        for group, entry in ledger_groups(records, alpha).items()
-        if entry.factors
-    }
-
-
 def claim_entry(
     cited: list[str], records: list[dict[str, Any]], alpha: float = ALPHA, unreadable: int = 0
 ) -> Entry | None:
@@ -144,15 +132,6 @@ def claim_entry(
     groups = {_group_of(r) for r in records if r.get("record_id") in cited and r.get("claim_key")}
     found = [entries[g] for g in groups if g in entries and entries[g].factors]
     return min(found, key=lambda entry: entry.product) if found else None
-
-
-def claim_ledger(
-    cited: list[str], records: list[dict[str, Any]], alpha: float = ALPHA, unreadable: int = 0
-) -> tuple[float | None, bool]:
-    """(e_product, promoted) of a claim that cites `cited` record ids; (None, False) when it has
-    no ledger entry or the ledger is incomplete (see ``claim_entry``)."""
-    entry = claim_entry(cited, records, alpha, unreadable)
-    return (None, False) if entry is None else (entry.product, entry.promoted)
 
 
 def ledger_lines(

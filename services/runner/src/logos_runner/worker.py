@@ -11,7 +11,6 @@ from pathlib import Path
 from uuid import UUID
 
 import httpx
-from logos_analysis.sandbox import Sandbox
 from logos_contract import JobRequest, JobResult
 from logos_contract import paths as wire
 from pydantic import ValidationError
@@ -19,11 +18,9 @@ from pydantic import ValidationError
 from logos_runner import __version__
 from logos_runner.datasets import DatasetList
 from logos_runner.disclosure import disclose
-from logos_runner.environment import ran_in_sandbox, recorded, sandbox_digest
-from logos_runner.execute import agent_trial, dry_run, execute
-from logos_runner.explore import explore
+from logos_runner.environment import recorded
 from logos_runner.firewall import TableNames, check
-from logos_runner.profile import Tails, count, profile
+from logos_runner.profile import Tails, profile
 from logos_runner.settings import Settings
 from logos_runner.table import table
 
@@ -53,27 +50,11 @@ def _phase_error(error: Exception, phase: str) -> JobResult:
 
 class Worker:
     """A local runner, given the list of its ``datasets``, opens each file where it is and applies
-    the dataset's disclosure level. An analysis an agent wrote runs in ``sandbox``; without one it
-    is not computed."""
+    the dataset's disclosure level."""
 
-    def __init__(
-        self,
-        client: httpx.Client,
-        datasets: DatasetList,
-        sandbox: Sandbox | None = None,
-        sandbox_image: str | None = None,
-    ) -> None:
+    def __init__(self, client: httpx.Client, datasets: DatasetList) -> None:
         self.client = client
         self.datasets = datasets
-        self.sandbox = sandbox
-        self.sandbox_image = sandbox_image
-        self._digest: str | None = None
-
-    def _sandbox_digest(self) -> str | None:
-        """The digest of the sandbox image, asked of Docker once and only when a result needs it."""
-        if self._digest is None and self.sandbox_image is not None:
-            self._digest = sandbox_digest(self.sandbox_image)
-        return self._digest
 
     def run_once(self) -> bool:
         """Claim and finish one job; False when the Platform had none."""
@@ -88,7 +69,7 @@ class Worker:
         except ValidationError as error:
             self._post(job_id, _phase_error(error, "claim"))
             return True
-        self._post(job_id, self._compute(request))
+        self._post(job_id, self._compute_local(request))
         return True
 
     def run_forever(self, stop: Callable[[], bool] = lambda: False) -> None:
@@ -98,15 +79,6 @@ class Worker:
             except httpx.HTTPError as error:
                 log.warning("Platform call failed: %s", type(error).__name__)
                 time.sleep(RETRY_SECONDS)
-
-    def _compute(self, request: JobRequest) -> JobResult:
-        if request.kind == "dry_run":
-            return self._on_synthetic(request, lambda: dry_run(request))
-        if request.kind == "agent_trial":
-            return self._on_synthetic(request, lambda: agent_trial(request, self.sandbox))
-        if request.kind not in ("execute", "profile", "count", "explore", "table"):
-            return _failure("UnsupportedKind in claim")
-        return self._compute_local(request)
 
     def _compute_local(self, request: JobRequest) -> JobResult:
         """Open the registered file where it is; it is never copied or deleted."""
@@ -126,34 +98,14 @@ class Worker:
         try:
             if request.kind == "profile":
                 result, tails = profile(request, path)
-            elif request.kind == "count":
-                result = count(request, path)
-            elif request.kind == "explore":
-                result = explore(request, path)
-            elif request.kind == "table":
-                result, names = table(request, path)
             else:
-                result = execute(request, path, self.sandbox)
+                result, names = table(request, path)
             phase = "firewall"
-            result = check(self._with_environment(result), request, names)
+            result = check(recorded(result), request, names)
             phase = "disclosure"
             return disclose(result, request, tails)
         except Exception as error:  # the job ends with a technical failure, the loop goes on
             return _phase_error(error, phase)
-
-    def _on_synthetic(self, request: JobRequest, compute: Callable[[], JobResult]) -> JobResult:
-        """Run the spec on a synthetic copy of the card; no data file is requested."""
-        phase = "execute"
-        try:
-            result = compute()
-            phase = "firewall"
-            return check(self._with_environment(result), request)
-        except Exception as error:  # the job ends with a technical failure, the loop goes on
-            return _phase_error(error, phase)
-
-    def _with_environment(self, result: JobResult) -> JobResult:
-        digest = self._sandbox_digest() if ran_in_sandbox(result) else None
-        return recorded(result, digest)
 
     def _post(self, job_id: str, result: JobResult) -> None:
         response = self.client.post(

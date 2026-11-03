@@ -4,7 +4,6 @@ from logos_contract import (
     CONTRACT_VERSION,
     EVIDENCE_RECORDS,
     HANDOFF_SCHEMAS,
-    PIPELINE_RECOMMENDATION,
     REVIEW_FINDINGS,
     AllowedAction,
     BudgetView,
@@ -94,9 +93,7 @@ def _role(artifact, stage, current_id) -> str:
     if stage.id == current_id:
         if artifact.is_primary:
             return "primary"
-        return {REVIEW_FINDINGS: "review", PIPELINE_RECOMMENDATION: "recommendation"}.get(
-            artifact.schema_id, "other"
-        )
+        return "review" if artifact.schema_id == REVIEW_FINDINGS else "other"
     if stage.status == "SUPERSEDED":
         return "history"
     if artifact.schema_id == REVIEW_FINDINGS:

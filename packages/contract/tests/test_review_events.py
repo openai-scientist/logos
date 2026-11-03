@@ -6,10 +6,8 @@ from pydantic import ValidationError
 from logos_contract import (
     EventEnvelope,
     Finding,
-    PipelineRecommendation,
     ResearchProfile,
     ReviewFindings,
-    RevisionItem,
 )
 
 
@@ -61,18 +59,6 @@ def test_passed_must_match_blocking_findings(blocking, passed):
             findings=[finding(severity="blocking" if blocking else "major")],
             passed=passed,
         )
-
-
-@pytest.mark.parametrize("outcome", ["rebutted", "not_fixed"])
-@pytest.mark.parametrize("note", [None, "", "   "])
-def test_unfixed_requires_note(outcome, note):
-    with pytest.raises(ValidationError):
-        RevisionItem(finding_id="f", outcome=outcome, note=note)
-
-
-def test_pivot_requires_target():
-    with pytest.raises(ValidationError):
-        PipelineRecommendation(action="pivot", reason="r")
 
 
 @pytest.mark.parametrize("field", ["summary", "actor", "step_key"])

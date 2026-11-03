@@ -76,15 +76,10 @@ def parse_schema_id(schema_id: str) -> tuple[str, int]:
 
 
 PLATFORM_DATASET = "platform.dataset/v1"
-EXPERIMENT_DESIGN_RESOURCES = "experiment_design.resources/v1"
 EXPERIMENT_DESIGN_EXPERIMENT_INDEX = "experiment_design.experiment_index/v2"
 REVIEW_FINDINGS = "review.findings/v1"
-REVISION_RESPONSE = "revision.response/v1"
-REVISION_DIFF = "revision.diff/v1"
-PIPELINE_RECOMMENDATION = "pipeline.recommendation/v1"
 HYPOTHESIS_HYPOTHESES = "hypothesis.hypotheses/v2"
 EXPERIMENT_DESIGN_EXP_PLAN = "experiment_design.exp_plan/v1"
-EXECUTION_RUN = "execution.run/v1"
 EXECUTION_RESULTS = "execution.results/v1"
 EVIDENCE_RECORDS = "evidence.records/v1"
 PROJECT_VIEWS = "platform.project_views/v1"

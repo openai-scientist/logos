@@ -46,8 +46,6 @@ def note_refusal(text: str, records: Iterable[str], claims: Iterable[str]) -> st
 
 class ConsultationKind(StrEnum):
     charter = "charter"
-    gate_question = "gate_question"
-    gate_review = "gate_review"
     stage_outcome = "stage_outcome"
     failure = "failure"
     close = "close"
@@ -214,9 +212,6 @@ class ConsultationRequest(ContractModel):
 
     @model_validator(mode="after")
     def validate_request(self) -> Self:
-        if self.kind in {ConsultationKind.gate_question, ConsultationKind.gate_review}:
-            if self.gate is None:
-                raise ValueError("gate kinds require gate")
         if self.kind != ConsultationKind.charter and self.case.charter is None:
             raise ValueError("every kind except charter requires the charter")
         return self

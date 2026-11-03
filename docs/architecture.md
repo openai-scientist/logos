@@ -284,8 +284,8 @@ engine with a gate, settings and a review is `packages/engine/tests/test_extensi
 `ctx.read_text/read_json/read_bytes(step, name)`, `ctx.input(schema_id)`, `ctx.params`,
 `ctx.settings`, `ctx.integrations`, `ctx.emit("<engine_key>.<event>", payload)`, `ctx.assume(...)`,
 `ctx.checkpoint()` (raises when the run is paused or cancelled; call it between slow units),
-`ctx.usage`, `ctx.budget`, `ctx.upload(...)`, `ctx.publish_review(...)`,
-`ctx.publish_revision(...)`. Blocking twins (`*_blocking`) serve sync steps.
+`ctx.usage`, `ctx.budget`, `ctx.upload(...)`, `ctx.publish_review(...)`. Blocking twins
+(`*_blocking`) serve sync steps.
 
 **What the skeleton guarantees.**
 
@@ -749,9 +749,9 @@ design stages answer their table calls themselves.
 1. An engine posts a `JobRequest` to
    `/internal/engines/{engine_key}/runs/{stage_run_id}/jobs` (`CALLBACK_JOBS`) and polls
    `CALLBACK_JOB`, which answers a `JobState`. The Platform refuses a closed stage
-   (`STAGE_CLOSED`), a dataset version that is not the run's (`JOB_DATASET_MISMATCH`) and a seal
-   or `spec_sha256` that is not the run's (`SEAL_MISMATCH`). The stored request carries the sealed
-   index, the sealed data card and the sealed snapshot, never the engine's copies.
+   (`STAGE_CLOSED`) and a dataset version that is not the run's (`JOB_DATASET_MISMATCH`). The
+   Platform sets the request's `disclosure` from the dataset version, never from the engine's body.
+   A job is a `profile` or a `table` job; the analysis itself runs inside the engines.
 2. The runner long-polls `RUNNER_CLAIM`; `204` means no job. A claimed job that is not finished in
    its `max_seconds` plus `job_claim_margin_seconds` goes back to the queue; after `job_max_claims`
    claims it finishes as `failed_technical`. A result is taken only for a claimed job.
@@ -765,11 +765,10 @@ ordinal, multinomial) and tables (chi-square, Fisher exact, two proportions, McN
 family returns an estimate with a 95% interval and its diagnostics. Every family is tested
 against R reference values (`packages/analysis/tests/fixtures/*_reference.json`).
 
-**Firewall** (`firewall.py`) is the last check before a result leaves. An estimate that rests on
-fewer rows or cells than the card's `min_cell`, or on too few residual degrees of freedom,
-becomes `not_computed`. Every string must be an id from the request, a registry metric or the
-fixed error form, so free text cannot carry a cell out. A result that breaks a rule is not sent;
-the job fails technically.
+**Firewall** (`firewall.py`) is the last check before a result leaves. Every string must be an id
+from the request, a column name, a level label that at least `min_cell` rows hold, a digest, a word
+of the table operations or the fixed error form, so free text cannot carry a cell out. A result that
+breaks a rule is not sent; the job fails technically.
 
 **Survey design.** The data card may record a survey design (`SurveyDesign`: a weight column, a
 cluster column, strata columns). The profiler only flags possible weight, cluster and strata
@@ -782,12 +781,6 @@ clusters, matched to R `survey` (`svyglm`). Any other family under a design is `
 reason `design_unsupported` (`design_invalid` when the design columns do not fit the data).
 Experiment design keeps a design run on those families: a validator and one prompt sentence are
 both built from `SURVEY_FAMILIES`.
-
-**Dry run.** A `JobRequest` of kind `dry_run` tries the analysis spec before the seal. The Platform
-needs no seal for it, takes the card and snapshot of the case, and never serves the dataset file
-(`JOB_NO_DATASET`, `JOB_HAS_NO_DATASET`). The runner builds a synthetic table from the card
-(`synthetic.py`, `synthesize(card, seed)`), runs the spec on it and returns only whether each row
-runs, with a reason. The design diagnosis of experiment design uses a table job of releases, not a dry run.
 
 ### Local runner
 
@@ -803,9 +796,7 @@ A runner can also run on the researcher's machine, next to a file that never lea
   in local mode. `logos-runner add PATH --name NAME [--dataset-id ID] [--disclosure standard|strict]`
   registers a file (a new dataset, or a new version of one) and prints the dataset version id.
   `logos-runner run` (the default) claims and computes jobs.
-- **Job kinds** (`JobKind`): `execute`, `dry_run`, `profile` (reads the file and returns the
-  card's facts), `count` (complete-case counts of variable sets), `explore` (the screen below) and
-  `agent_trial` (sealed-code trials on the synthetic copy; no dataset file), and `table`
+- **Job kinds** (`JobKind`): `profile` (reads the file and returns the card's facts) and `table`
   (the dataset stage's calls of `logos_tables.ops` over a local file; the firewall lets through
   only column names, level labels that at least `min_cell` rows hold, digests, the operations'
   own words and the request's strings). Table answers never show the earliest or latest
@@ -824,28 +815,17 @@ A runner can also run on the researcher's machine, next to a file that never lea
   runner calls again.
 - **URL.** `RUNNER_PLATFORM_URL` must end in the API prefix, `/api/v1`.
 
-### Coding agent: sandbox and seal
+### Sandbox
 
-An agent row runs in `logos_runner/agent.py` through a `Sandbox` (`logos_analysis/sandbox.py`). `DockerSandbox`
-starts one container per call: no network, a read-only root, a non-root user, all capabilities
-dropped, limits on processes, memory (`RUNNER_SANDBOX_MEMORY`) and cpus (`RUNNER_SANDBOX_CPUS`),
-a wall-clock limit, and optionally the gVisor runtime (`RUNNER_SANDBOX_RUNTIME`). The image is
-`RUNNER_SANDBOX_IMAGE` (built from `services/runner/sandbox/Dockerfile`). A host without Docker gives
-`sandbox_unavailable`; code never runs without isolation. The input holds only the columns the row
-declares (`undeclared_column` otherwise), and the firewall checks the estimate as for any row.
-
-The Platform keeps the seal of the bundles (`BundleSeal`: each bundle's digest and its passing
-calibration). It seals them only after the plan seal exists and before the first `execute` job of
-the stage run (`BUNDLE_NO_SEAL`, `BUNDLE_AFTER_EXECUTE`), and it refuses an `execute` job with an
-unsealed bundle (`BUNDLE_NOT_SEALED`). The runner returns `bundle_mismatch` when a bundle's code
-does not match its digest.
+`DockerSandbox` (`logos_analysis/sandbox.py`) starts one container per call: no network, a
+read-only root, a non-root user, all capabilities dropped, limits on processes, memory and cpus,
+a wall-clock limit, and optionally the gVisor runtime. The image is built from
+`services/runner/sandbox/Dockerfile`. A host without Docker gives `sandbox_unavailable`; code never
+runs without isolation. No runner job runs code: only the evaluation prompt arm
+(`logos_eval/prompt_arm.py`) uses the sandbox.
 
 ### Discovery loop
 
-- **Screen.** An `explore` job (`logos_runner/explore.py`) tries each variable pair of the card on
-  the exploration rows only, with the first registry family that fits the outcome's measurement
-  level, and adjusts the p-values across the screen with Holm. The result is a list of `Pattern`.
-  The hypothesis stage does not read them.
 - **Evidence.** An evidence record carries `claim_key` and `e_value`. The e-value is
   `kappa * p^(kappa - 1)` with `kappa = 0.5`, written only for a row on confirmation rows not used
   before (`confirmatory`).
@@ -871,9 +851,8 @@ spec hashes, the case version, the dataset snapshot and card hashes and the spli
 The case's `dataset` block (`CaseDataset`) binds a case to one dataset version: version id,
 snapshot hash, data card hash, `storage` (`platform` or `local`). A run without it gets no seal.
 
-A seal is `confirmatory` until a confirmatory seal on the same logical dataset has a finished
-`execute` job that is `done`: the confirmation rows are used up by the first analysis that was
-allowed to look at them.
+A seal is always written `confirmatory`: no runner job reads the confirmation rows, because the
+execution stage computes inside the engine and holds its results in the envelope until the unseal.
 
 ## The Platform (`management`)
 
@@ -942,16 +921,6 @@ research engines, the AI PI, the analysis runner and data connections. `GET /sys
 whether their engines answer. It never returns an address or a key. `GET /admin/settings/schema`
 returns the JSON Schema and the defaults of the platform settings. Production defaults
 `ENGINES`, `PIPELINES` and `PI_SERVICE` to the full stack.
-
-**Replay.** `POST /projects/{id}/runs/{id}/replay` queues again the stored, sealed request of the
-latest finished `execute` job of each stage run whose result is `done` (superseded stage runs are
-skipped; `RunnerJob.replay_of_job_id` names the source; a source with a replay waiting is not
-queued twice; none answers `409 NOTHING_TO_REPLAY`; an active run answers `409 RUN_NOT_ENDED`). A
-replay never counts as use of the confirmation data: the seal ignores replay jobs. `GET` on the
-same path compares each replay with its source when read: per record, `reproduced` when the job
-status, the split mask and every value of the row agree (floats within a relative 1e-9), else
-`not_reproduced` with one `<path>: <old> -> <new>` line per difference, or `pending`; the item
-carries the replay's result `status`. No stored result or record is rewritten.
 
 **Export.** `GET /projects/{id}/runs/{id}/artifacts/export` streams a zip of an ended run
 (`completed`, `failed`, `stopped`, or `budget_exceeded` without a pipeline, which cannot resume;
@@ -1060,8 +1029,7 @@ too; their keys arrive with the request.
 
 **Add an output**: name it `<engine_key>.<artifact>/vN`, list it in `output_schemas`, and let a
 later stage read it through `input_schemas` and `ctx.input(schema_id)`. Only the contract's
-`review.findings/v1`, `revision.diff/v1`, `revision.response/v1` and `evidence.records/v1` may use another
-prefix. A
+`review.findings/v1` and `evidence.records/v1` may use another prefix. A
 change to a published schema is a new version.
 
 ## Configuration and deployment
@@ -1069,7 +1037,7 @@ change to a published schema is a new version.
 - **Infrastructure** comes from the environment: each engine reads only `<PREFIX>SERVICE_KEY`,
   `<PREFIX>RUNS_ROOT` and `<PREFIX>PORT`; oversight reads `OVERSIGHT_SERVICE_KEY`,
   `OVERSIGHT_STORE_DIR`, `OVERSIGHT_HOST`, `OVERSIGHT_PORT`; the runner reads
-  `RUNNER_PLATFORM_URL` (ending in `/api/v1`), `RUNNER_TOKEN` and `RUNNER_HOME`, plus the `RUNNER_SANDBOX_*` variables. The Platform's settings are
+  `RUNNER_PLATFORM_URL` (ending in `/api/v1`), `RUNNER_TOKEN` and `RUNNER_HOME`. The Platform's settings are
   `management.core.config.Settings`, documented line by line in
   `services/management/.env.example` (production: `deploy/.env.example`).
 - **Behaviour** is not environment: run budgets, revision limits, engine
