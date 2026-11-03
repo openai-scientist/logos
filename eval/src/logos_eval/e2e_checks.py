@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from logos_contract import PLATFORM_EXPERIMENT_RESULT
+from logos_contract.artifacts import ExperimentResultPackage, check_result_package
 from logos_contract.base import CONTRACT_VERSION
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
@@ -139,6 +141,9 @@ def load_saved(out: Path) -> Saved:
         path = out / OBJECTS_DIR / schema_filename(schema_id)
         if path.is_file():
             objects[schema_id] = json.loads(path.read_text(encoding="utf-8"))
+    package = out / OBJECTS_DIR / schema_filename(PLATFORM_EXPERIMENT_RESULT)
+    if package.is_file():
+        objects[PLATFORM_EXPERIMENT_RESULT] = json.loads(package.read_text(encoding="utf-8"))
     return Saved(run=run, events=events, objects=objects)
 
 
@@ -700,6 +705,38 @@ def check_contract(objects: Mapping[str, Any], run: Mapping[str, Any]) -> Check:
     return Check("contract", title, PASS, f"{len(valid)} objects validate ({version})", detail)
 
 
+def check_result_package_saved(objects: Mapping[str, Any]) -> Check | None:
+    """The result package that the writing stage reads: valid, traceable and not blocked. None
+    when the driver saved none, so a run that predates it is neither failed nor made unproven."""
+    title = "The result package the writing stage reads is valid and traceable"
+    raw = objects.get(PLATFORM_EXPERIMENT_RESULT)
+    if raw is None:
+        return None
+    key = "result_package"
+    try:
+        package = ExperimentResultPackage.model_validate(raw)
+    except ValidationError as exc:
+        return Check(key, title, FAIL, f"does not match the contract ({exc.error_count()} errors)")
+    problems = check_result_package(package)
+    if problems:
+        return Check(key, title, FAIL, "; ".join(problems[:5]), {"problems": problems})
+    if package.status == "blocked":
+        return Check(key, title, FAIL, "the package is blocked, so the writing stage refuses it")
+    detail = {
+        "status": package.status,
+        "verdicts": len(package.results.verdicts),
+        "missing_items": [m.item for m in package.quality.validation.missing_items],
+    }
+    return Check(
+        key,
+        title,
+        PASS,
+        f"{len(package.results.verdicts)} verdicts, {len(detail['missing_items'])} missing items "
+        "named",
+        detail,
+    )
+
+
 # -- 6: no row in the out folder ---------------------------------------------------------------
 
 
@@ -1049,6 +1086,8 @@ def build_proof(
         check_no_row_leak(csv_path, out),
         facts_check,
     ]
+    if (packaged := check_result_package_saved(saved.objects)) is not None:
+        checks.append(packaged)
     if info["freeze"] != NOT_FROZEN:
         checks.append(check_freeze(info))
     return {

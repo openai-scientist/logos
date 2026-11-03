@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,
@@ -429,6 +430,50 @@ def test_e2e_contract_missing_object_fails_once_execution_ended_and_not_before(
     running = run_file()
     running["stages"][-1]["status"] = "RUNNING"
     assert checks.check_contract(saved.objects, running).status == checks.UNPROVEN
+
+
+PACKAGE = (
+    Path(__file__).parents[2] / "packages/contract/tests/fixtures/experiment_result_dropout.json"
+)
+
+
+def saved_with_package(tmp_path: Path, edit=None) -> checks.Saved:
+    out = write_out(tmp_path)
+    body = json.loads(PACKAGE.read_text(encoding="utf-8"))
+    if edit:
+        edit(body)
+    path = out / checks.OBJECTS_DIR / checks.schema_filename(PLATFORM_EXPERIMENT_RESULT)
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return checks.load_saved(out)
+
+
+def test_e2e_result_package_valid_one_passes(tmp_path: Path) -> None:
+    result = checks.check_result_package_saved(saved_with_package(tmp_path).objects)
+    assert result is not None and result.status == checks.PASS
+    assert result.detail["status"] == "complete"
+
+
+def test_e2e_result_package_not_saved_makes_no_check(tmp_path: Path) -> None:
+    saved = checks.load_saved(write_out(tmp_path))
+    assert checks.check_result_package_saved(saved.objects) is None
+
+
+def test_e2e_result_package_with_a_dangling_id_fails_and_names_it(tmp_path: Path) -> None:
+    def break_it(body: dict[str, Any]) -> None:
+        body["results"]["comparisons"][0]["run_ids"] = ["no-such-run"]
+
+    result = checks.check_result_package_saved(saved_with_package(tmp_path, break_it).objects)
+    assert result is not None and result.status == checks.FAIL and "no-such-run" in result.reason
+
+
+def test_e2e_result_package_that_breaks_the_contract_or_is_blocked_fails(tmp_path: Path) -> None:
+    shapeless = saved_with_package(tmp_path, lambda body: body.pop("design"))
+    result = checks.check_result_package_saved(shapeless.objects)
+    assert result is not None and result.status == checks.FAIL
+    assert "contract" in result.reason
+    blocked = saved_with_package(tmp_path / "b", lambda body: body.update(status="blocked"))
+    result = checks.check_result_package_saved(blocked.objects)
+    assert result is not None and result.status == checks.FAIL and "blocked" in result.reason
 
 
 def counter_events() -> list[dict[str, Any]]:
