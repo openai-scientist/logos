@@ -798,8 +798,6 @@ async def stop_run(
         run,
         kinds=(
             "charter",
-            "gate_question",
-            "gate_review",
             "stage_outcome",
             "failure",
         ),

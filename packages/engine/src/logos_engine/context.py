@@ -37,7 +37,7 @@ from logos_contract import (
     UnsealRequest,
     UnsealResult,
 )
-from logos_contract.activity import CONTENT_RESET, ContentPayload, ContentReset
+from logos_contract.activity import ContentPayload
 from pydantic import BaseModel, SecretStr
 
 from .budget import TokenBudget
@@ -644,38 +644,18 @@ class RunContext:
         except Exception:  # noqa: BLE001 - a content event never fails the run
             logger.exception("content event %s was not sent", payload.KIND)
 
-    def content_reset(self, scope: str, *, step_key: str | None = None) -> None:
-        """The work of ``scope`` is being redone: withdraw its items. Nothing is sent when no
-        item of ``scope`` was sent."""
-        try:
-            sent = self._sent_content()
-            stale = [slot for slot in sent if slot[0] == scope]
-            if not stale:
-                return
-            for slot in stale:
-                del sent[slot]
-            body = ContentReset(key="reset", scope=scope).model_dump(mode="json")
-            self._record_activity(
-                f"{self._engine_key}.{CONTENT_RESET}", body, f"Redoing {scope}", step_key=step_key
-            )
-        except Exception:  # noqa: BLE001 - a content event never fails the run
-            logger.exception("content reset of %s was not sent", scope)
-
     def _sent_content(self) -> dict[tuple[str, str], str]:
         """What this run already sent, rebuilt from its event log after a restart."""
         if self._content_sent is None:
             sent: dict[tuple[str, str], str] = {}
-            prefix, reset = f"{self._engine_key}.", f"{self._engine_key}.{CONTENT_RESET}"
+            prefix = f"{self._engine_key}."
             for event in self._store.events(0, 10**9):
                 if event.event_class != EventClass.activity or not event.type.startswith(prefix):
                     continue
                 scope, key = event.payload.get("scope"), event.payload.get("key")
                 if not isinstance(scope, str) or not isinstance(key, str):
                     continue
-                if event.type == reset:
-                    sent = {slot: d for slot, d in sent.items() if slot[0] != scope}
-                else:
-                    sent[(scope, key)] = sha256(encode(event.payload))
+                sent[(scope, key)] = sha256(encode(event.payload))
             self._content_sent = sent
         return self._content_sent
 
@@ -753,17 +733,6 @@ class RunContext:
         )
         self.review_completed(round, passed, findings_id, error)
         return findings_id
-
-    def publish_review_blocking(
-        self,
-        round: int,
-        draft: tuple[str, str, OutputValue],
-        findings: Sequence[Finding],
-        passed: bool,
-        error: str | None = None,
-    ) -> str:
-        """``publish_review`` for sync steps (run in a worker thread)."""
-        return self._blocking(self.publish_review(round, draft, findings, passed, error))
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
         """Record a question the run does not wait for and return the default."""

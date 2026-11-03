@@ -16,7 +16,6 @@ from logos_contract import (
 )
 
 from logos_oversight.jobs import Jobs
-from logos_oversight.request_rules import refuse_gate_kinds
 from logos_oversight.settings import VERSION, Settings
 from logos_oversight.store import Store
 
@@ -64,10 +63,6 @@ def create_app(settings: Settings, *, jobs: Jobs | None = None) -> FastAPI:
         dependencies=[Depends(require_key)],
     )
     async def consult(request: ConsultationRequest):
-        try:
-            refuse_gate_kinds(request)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
         created = jobs.submit(request)
         body = ConsultationAccepted(consultation_id=request.consultation_id, created=created)
         return JSONResponse(status_code=202 if created else 200, content=body.model_dump())

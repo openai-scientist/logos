@@ -1,4 +1,3 @@
-ENGINE_HEALTH = "/health"
 ENGINE_CAPABILITIES = "/capabilities"
 ENGINE_RUNS = "/runs"
 ENGINE_RUN = "/runs/{engine_run_id}"

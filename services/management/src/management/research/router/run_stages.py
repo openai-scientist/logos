@@ -212,16 +212,6 @@ async def answer_stage_gate(
         reason=body.reason,
         gate_id=gate_id,
     )
-    await mark_overridden(
-        db,
-        request.app.state,
-        run,
-        kinds=("gate_question", "gate_review"),
-        stage_run_id=stage.id,
-        gate_id=gate_id,
-        what=f"{body.action} at the gate",
-        reason=body.reason,
-    )
     return ok({"gate_id": gate_id, "status": "applied"}, "Answer recorded")
 
 
