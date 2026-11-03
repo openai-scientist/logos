@@ -37,7 +37,13 @@ _CR1 = {"use_correction": True, "df_correction": True}
 #: Fewer units than this make a cluster-robust interval unreliable (Cameron and Miller 2015).
 FEW_CLUSTERS = 30
 #: The families that cluster their standard errors by a repeated unit.
-CLUSTER_FAMILIES = frozenset({AnalysisFamily.linear_regression, AnalysisFamily.logistic_regression})
+CLUSTER_FAMILIES = frozenset(
+    {
+        AnalysisFamily.linear_regression,
+        AnalysisFamily.logistic_regression,
+        AnalysisFamily.mean_difference,
+    }
+)
 #: The name of the clustered method: the CR1 factor G / (G - 1) * (n - 1) / (n - k).
 CLUSTER_METHOD = "cluster_cr1"
 
@@ -272,6 +278,46 @@ def se_method(analysis: Analysis, name: AnalysisFamily | None = None) -> str:
     if clustered:
         return CLUSTER_METHOD
     return "hc3" if chosen == AnalysisFamily.linear_regression else "model"
+
+
+def cluster_diagnostics(analysis: Analysis) -> list[DiagnosticResult]:
+    """The unit count check of a family that clusters without a model of its own: nothing for
+    independent rows."""
+    try:
+        return _few_clusters(cluster_groups(analysis))
+    except NotComputedError:
+        return []
+
+
+def clustered_difference(
+    analysis: Analysis, outcome: np.ndarray, other: np.ndarray, groups: np.ndarray
+) -> Estimate:
+    """The difference of the group means of rows that repeat a unit: ``other`` marks the rows of
+    the non-reference group and ``groups`` numbers the units.
+
+    It is the coefficient of the group indicator in a least-squares fit of the outcome, with
+    standard errors clustered by unit (CR1) and a t reference on the units - 1 degrees of freedom
+    (Cameron and Miller 2015). The metric is the one of the independent-rows estimate,
+    ``mean_difference``."""
+    sizes = (int(other.sum()), int((~other).sum()))
+    if min(sizes) < 2:
+        raise NotComputedError("too_few_rows")
+    exog = np.column_stack([np.ones(len(other)), other.astype(float)])
+    result = _fit_quietly(
+        lambda: OLS(outcome, exog).fit(
+            cov_type="cluster", cov_kwds={"groups": groups, **_CR1}, use_t=True
+        )
+    )
+    return _wald_estimate(
+        "mean_difference",
+        float(result.params[1]),
+        float(result.bse[1]),
+        float(result.pvalues[1]),
+        analysis,
+        int(result.nobs),
+        df=float(len(np.unique(groups)) - 1),
+        min_cell=min(sizes),
+    )
 
 
 def _few_clusters(groups: np.ndarray | None) -> list[DiagnosticResult]:

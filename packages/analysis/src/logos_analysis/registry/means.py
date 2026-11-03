@@ -13,6 +13,11 @@ from logos_contract.jobs import Estimate
 from scipy import optimize, stats
 
 from logos_analysis.registry.core import CI_LEVEL, Analysis, NotComputedError, family
+from logos_analysis.registry.regression import (
+    cluster_diagnostics,
+    cluster_groups,
+    clustered_difference,
+)
 
 BOOTSTRAP_RESAMPLES = 2000
 
@@ -105,8 +110,18 @@ def _named(estimate: Estimate, metric: str) -> Estimate:
     return estimate.model_copy(update={"metric": metric})
 
 
-@family(AnalysisFamily.mean_difference, p_kind="symmetric")
+@family(AnalysisFamily.mean_difference, p_kind="symmetric", diagnose=cluster_diagnostics)
 def mean_difference(analysis: Analysis) -> Estimate:
+    """The Welch difference of the group means; on rows that repeat a unit, the same difference
+    with standard errors clustered by unit."""
+    groups = cluster_groups(analysis)
+    if groups is not None:
+        outcome = _numbers(analysis, _column(analysis, analysis.row.outcome))
+        labels = _labels(analysis, _column(analysis, analysis.row.exposure))
+        reference = analysis.row.reference_level
+        if reference is None or len(set(labels)) != 2 or reference not in set(labels):
+            raise NotComputedError("levels")
+        return clustered_difference(analysis, outcome, labels != reference, groups)
     other, reference = _two_groups(analysis)
     if len(other) < 2 or len(reference) < 2:
         raise NotComputedError("too_few_rows")
