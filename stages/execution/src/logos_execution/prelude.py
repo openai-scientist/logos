@@ -16,7 +16,7 @@ from logos_engine import RunContext, StepError
 from logos_engine.harness import Workspace
 from pydantic import ValidationError
 
-from logos_execution import names, programs
+from logos_execution import names, programs, run_record
 from logos_execution.data import lockcheck
 from logos_execution.data.dryrun import dry_run
 from logos_execution.data.rehearsal import rehearse
@@ -83,6 +83,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         put(ws, name, {})
     for name in ("deviations", "envelope_log", "ledger"):
         put(ws, name, [])
+    run_record.start(ws)
 
 
 def prelude_lock(ctx: RunContext, ws: Workspace) -> None:
