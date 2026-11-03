@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, create_model
 from ..budget import StageCapReached
 from ..context import RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
-from .actions import ActionPipeline, Guard, Outcome
+from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome
 from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ItemState, Workspace
 from .guard import no_fix
@@ -142,6 +142,22 @@ def _check(h: HarnessSpec) -> None:
             raise SpecError(f"reviewed action {name!r} is not declared")
 
 
+def _refused_gaps(state: HarnessState) -> list[str]:
+    """One gap for each action the researcher refused and that never ran afterwards, so a stage
+    that ends without what the researcher would not approve says so."""
+    last: dict[str, DecisionEntry] = {}
+    for entry in state.entries:
+        if entry.outcome is Outcome.done:
+            last.pop(entry.action, None)
+        elif entry.outcome is Outcome.refused and entry.reason.startswith(NOT_APPROVED):
+            last[entry.action] = entry
+    return [
+        f"{name.partition('.')[2].replace('_', ' ')}: the researcher did not approve it, so it "
+        "did not happen" + (f'. Their words: "{entry.typed}"' if entry.typed else "")
+        for name, entry in last.items()
+    ]
+
+
 def _gaps(
     state: HarnessState, failed: Mapping[str, str] | None = None, name_limit: bool = True
 ) -> list[str]:
@@ -160,6 +176,7 @@ def _gaps(
         for entry in state.entries
         if entry.outcome is Outcome.queued
     ]
+    gaps += _refused_gaps(state)
     for risk in (state.review or {}).get("known_risks", []):
         gaps.append(f"known risk at {risk['anchor']}: {risk['failure_scenario']}")
     gaps += state.stage_review.gaps if state.stage_review else []

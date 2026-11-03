@@ -222,3 +222,29 @@ def test_open_problems_are_followed_by_the_sentence_that_asks_the_researcher_to_
     with_risks = question_words(["Do a thing"], ["The plan is wrong."], 0, False).splitlines()
     assert with_risks[with_risks.index("- The plan is wrong.") + 1] == CHECK_THE_FINDINGS
     assert CHECK_THE_FINDINGS not in question_words(["Do a thing"], [], 0, False)
+
+
+def test_an_item_the_agent_could_not_finish_is_in_the_question_and_the_answer_is_recorded():
+    from logos_engine.harness.actions import InboxItem, InboxKind
+    from logos_engine.harness.contract import ItemState, ItemStatus
+    from logos_engine.harness.journal import HarnessState, Journal, StageReview
+    from logos_engine.harness.stage_review import _unmet, question_words
+
+    state = HarnessState(
+        status={"search_log": ItemStatus(key="search_log", state=ItemState.needs_you)},
+        inbox=[
+            InboxItem(
+                id="i", kind=InboxKind.needs_you, action="toy.repair", object_ref="search_log",
+                question="Item search_log is not met: the search failed", options=[],
+                recommended="fix", why="w",
+            )
+        ],
+    )  # fmt: skip
+    review = StageReview()
+    unmet = _unmet(Journal(None, state, persist=False), review)  # type: ignore[arg-type]
+    assert list(unmet) == ["search_log"]
+    text = question_words([], [], 0, False, list(unmet.values()))
+    assert "Item search_log is not met: the search failed" in text
+    assert "stay open as gaps" in text
+    review.item_answers["search_log"] = "left as a gap"
+    assert _unmet(Journal(None, state, persist=False), review) == {}  # type: ignore[arg-type]

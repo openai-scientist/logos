@@ -24,6 +24,11 @@ Guard = Callable[[ActionType, dict[str, Any]], str | None]  # a refusal reason, 
 
 APPROVE = "approve"
 REJECT = "reject"
+#: How many times the researcher may refuse the same action before it is not asked again: the
+#: first call and this many revised ones.
+MAX_REFUSALS = 2
+#: The start of the reason of an action the researcher did not approve.
+NOT_APPROVED = "the researcher did not approve"
 
 
 class Outcome(StrEnum):
@@ -41,6 +46,8 @@ class DecisionEntry(BaseModel):
     args_digest: str
     outcome: Outcome
     reason: str = ""
+    #: What the researcher typed when they did not approve.
+    typed: str = ""
     overturned: bool = False
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -148,6 +155,16 @@ class ActionPipeline:
             if reason:
                 return self._finish(action, level, args, actor, Outcome.refused, reason)
         if level is Level.must_ask and actor is not Actor.user:
+            if self._refusals(action) > MAX_REFUSALS:
+                return self._finish(
+                    action,
+                    level,
+                    args,
+                    actor,
+                    Outcome.refused,
+                    f"the researcher refused this {MAX_REFUSALS + 1} times, so it is not asked "
+                    "again; call finish",
+                )
             notes = await self._before_ask(action) if self._before_ask is not None else ""
             if self._policy.presence is Presence.away:
                 self._add_item(InboxKind.question, action, args, blocks, text, notes)
@@ -165,11 +182,28 @@ class ActionPipeline:
                 counted=False,
             )
             if answer.option_id != APPROVE:
-                return self._finish(action, level, args, actor, Outcome.refused, "not approved")
+                typed = answer.text.strip()
+                reason = (
+                    f'{NOT_APPROVED} this and wrote: "{typed}". Change your call to follow '
+                    "these words and call again"
+                    if typed
+                    else f"{NOT_APPROVED} this"
+                )
+                return self._finish(action, level, args, actor, Outcome.refused, reason, typed)
         await run()
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(action, level, args, actor, Outcome.done, note)
+
+    def _refusals(self, action: ActionType) -> int:
+        """How many times the researcher has refused this action."""
+        return sum(
+            1
+            for e in self._entries
+            if e.action == action.name
+            and e.outcome is Outcome.refused
+            and e.reason.startswith(NOT_APPROVED)
+        )
 
     def overturn(self, entry_index: int, answer: Answer) -> None:
         """Record that the researcher rejected an action that already ran. The action is never
@@ -186,6 +220,7 @@ class ActionPipeline:
         actor: Actor,
         outcome: Outcome,
         reason: str = "",
+        typed: str = "",
     ) -> Outcome:
         entry = DecisionEntry(
             action=action.name,
@@ -196,6 +231,7 @@ class ActionPipeline:
             args_digest=_digest(args),
             outcome=outcome,
             reason=reason,
+            typed=typed,
         )
         self._entries.append(entry)
         self._save()

@@ -2,6 +2,7 @@ from logos_contract.actions import CATALOGUE, ActionType, PermissionPolicy, Pres
 
 from logos_engine.context import Answer
 from logos_engine.harness import ActionPipeline, Actor, Checkpoint, InboxKind, Outcome
+from logos_engine.harness.actions import MAX_REFUSALS
 
 
 def _action(group: str) -> ActionType:
@@ -65,6 +66,34 @@ async def test_present_must_ask_runs_only_on_approval(pipeline, ctx):
     assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.done
     assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.refused
     assert ran == [1] and len(ctx.asked) == 2
+
+
+async def test_a_typed_refusal_keeps_the_words_for_the_agent_and_the_log(pipeline, ctx):
+    ctx.replies = ["other"]
+    ctx.texts = ["Drop the last covariate"]
+    action = CATALOGUE["hypothesis.select_set"]
+    assert await pipeline.submit(action, {}, Actor.agent, _noop) is Outcome.refused
+    entry = pipeline.entries()[-1]
+    assert entry.typed == "Drop the last covariate"
+    assert '"Drop the last covariate"' in entry.reason and "call again" in entry.reason
+
+
+async def test_a_refused_action_is_asked_again_a_bounded_number_of_times(pipeline, ctx):
+    ctx.replies = ["reject"] * 5
+    action = CATALOGUE["hypothesis.select_set"]
+    outcomes = [await pipeline.submit(action, {}, Actor.agent, _noop) for _ in range(5)]
+    assert outcomes == [Outcome.refused] * 5
+    assert len(ctx.asked) == MAX_REFUSALS + 1
+    assert "not asked again" in pipeline.entries()[-1].reason
+
+
+async def test_an_approval_after_a_revision_runs_the_action(pipeline, ctx):
+    ctx.replies = ["reject", "approve"]
+    ran: list = []
+    action = CATALOGUE["hypothesis.select_set"]
+    assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.refused
+    assert await pipeline.submit(action, {}, Actor.agent, _mark(ran)) is Outcome.done
+    assert ran == [1]
 
 
 async def test_user_actor_is_not_asked(pipeline, ctx):

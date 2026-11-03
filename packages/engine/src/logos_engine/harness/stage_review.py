@@ -10,7 +10,7 @@ from ..budget import StageCapReached
 from ..context import Answer, AskOption
 from .actions import APPROVE, InboxItem, InboxKind
 from .checkpoint import Checkpoint
-from .contract import Actor, Workspace
+from .contract import Actor, ItemState, Workspace
 from .host import HarnessHost
 from .journal import Journal, StageReview
 from .review import CHECK_THE_FINDINGS, HarnessFinding, Verification
@@ -53,11 +53,26 @@ def done_lines(items: Sequence[InboxItem], checkpoints: Mapping[str, Checkpoint]
     ]
 
 
-def question_words(lines: Sequence[str], risks: Sequence[str], rounds: int, last: bool) -> str:
-    parts = [
-        "The agent did this for you without asking first:",
-        *(f"- {line}" for line in lines),
-    ]
+def question_words(
+    lines: Sequence[str],
+    risks: Sequence[str],
+    rounds: int,
+    last: bool,
+    unmet: Sequence[str] = (),
+) -> str:
+    parts = []
+    if lines:
+        parts += [
+            "The agent did this for you without asking first:",
+            *(f"- {line}" for line in lines),
+        ]
+    if unmet:
+        parts += [
+            "The agent could not finish these and asks you:",
+            *(f"- {line}" for line in unmet),
+            "If you accept the stage, they stay open as gaps in the result. If you can say how to "
+            "settle one, send the stage back with a note.",
+        ]
     if risks:
         parts += ["The independent review found these problems and they are still open:"]
         parts += [f"- {risk}" for risk in risks]
@@ -74,6 +89,20 @@ def question_words(lines: Sequence[str], risks: Sequence[str], rounds: int, last
             "Accept the stage as it is, or send it back with a note that says what to change."
         )
     return "\n".join(parts)
+
+
+def _unmet(journal: Journal, review: StageReview) -> dict[str, str]:
+    """The items the agent handed to the researcher that are still unmet and not yet answered,
+    with the reason each one is open."""
+    state = journal.state
+    still = {k for k, s in state.status.items() if s.state is ItemState.needs_you}
+    return {
+        item.object_ref: item.question
+        for item in state.inbox
+        if item.kind is InboxKind.needs_you
+        and item.object_ref in still
+        and item.object_ref not in review.item_answers
+    }
 
 
 def _options(last: bool) -> list[AskOption]:
@@ -133,13 +162,14 @@ async def ask_stage_review(
     state.stage_review = review
     while not review.closed:
         lines = done_lines(state.inbox, checkpoints)
-        if not lines:
+        unmet = _unmet(journal, review)
+        if not lines and not unmet:
             review.closed = True
             break
         last = review.rounds >= max_rounds
         risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
         answer = await ctx.ask_async(
-            question_words(lines, risks, review.rounds, last),
+            question_words(lines, risks, review.rounds, last, list(unmet.values())),
             _options(last),
             APPROVE,
             "Your permission settings let the agent act on its own on this kind of work. This is "
@@ -150,6 +180,8 @@ async def ask_stage_review(
             review.closed = True
             break
         note = _note_of(answer)
+        for key in unmet:
+            review.item_answers[key] = "left as a gap" if note is None else f"note: {note}"
         if note is None:
             review.closed = review.accepted = True
             break

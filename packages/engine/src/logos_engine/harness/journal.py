@@ -38,6 +38,9 @@ class StageReview(BaseModel):
     accepted: bool = False
     #: Notes the stage could not act on, as gaps for the hand-off.
     gaps: list[str] = Field(default_factory=list)
+    #: What the researcher answered about each item the agent could not repair, by item key:
+    #: ``left as a gap`` for an accept, else the note they gave.
+    item_answers: dict[str, str] = Field(default_factory=dict)
 
 
 class HarnessState(BaseModel):
