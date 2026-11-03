@@ -2,6 +2,7 @@
 
 import copy
 import json
+import random
 import threading
 from typing import Any
 
@@ -1294,3 +1295,104 @@ async def test_the_selection_question_shows_the_counts_of_the_cited_effects():
     text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
     assert "Evidence: 0 cited effects as expected, 1 opposite, 0 other; quotes 0 support" in text
     assert "1 no" in text
+
+
+# -- the column logic of a claim ---------------------------------------------------------------
+
+LOGIC_SNAPSHOT = {
+    **SNAPSHOT,
+    "dictionary": [
+        {"column": "RemoteWork", "time_axis": "before", "role": "exposure"},
+        {"column": "JobSat", "time_axis": "after", "role": "outcome"},
+        {"column": "RespondentId", "time_axis": "before", "role": "key"},
+        {"column": "LaterPay", "time_axis": "after", "role": "exposure"},
+        {"column": "OrgSize", "time_axis": "before", "role": "exposure"},
+        {"column": "Age", "time_axis": "before", "role": "covariate"},
+        {"column": "SatCopy", "time_axis": "before", "role": "exposure"},
+    ],
+    "data_checks": [{"kind": "leakage_flag", "columns": ["SatCopy"]}],
+}
+
+
+def _columns(exposure: str, outcome: str = "JobSat", covariates: list[str] | None = None) -> dict:
+    return {"exposure": [exposure], "outcome": [outcome], "covariates": covariates or []}
+
+
+@pytest.mark.parametrize(
+    ("variables", "reason"),
+    [
+        (_columns("LaterPay"), "measured after the outcome"),
+        (_columns("JobSat"), "both the exposure and the outcome"),
+        (_columns("RespondentId"), "are keys"),
+        (_columns("RemoteWork", covariates=["RemoteWork"]), "also the exposure or the outcome"),
+    ],
+)
+def test_an_exposure_that_cannot_be_a_cause_is_refused_and_a_good_one_is_not(variables, reason):
+    ws = workspace(LOGIC_SNAPSHOT)
+    assert reason in propose(ws, variables=variables)["error"]
+    assert "id" in propose(ws, variables=_columns("RemoteWork"))
+
+
+def test_a_flagged_exposure_is_sent_back_once_then_kept_with_its_risk():
+    ws = workspace(LOGIC_SNAPSHOT)
+    first = propose(ws, variables=_columns("SatCopy"))
+    assert "possible leakage" in first["error"] and ws.get("hypotheses") is None
+    assert "id" in propose(ws, variables=_columns("SatCopy"))
+    kept = ws.get("hypotheses")[0]
+    assert "possible leakage" in kept["risks"][0]
+    ws.put("selected_set", {"ids": ["H1"], "primary": "H1"}, Actor.agent)
+    assert any(g.startswith("H1: ") and "possible leakage" in g for g in selection_gaps(ws))
+
+
+def test_a_researcher_added_hypothesis_on_a_flagged_column_is_not_sent_back():
+    ws = workspace(LOGIC_SNAPSHOT)
+    added = record_hypothesis(ws, args(variables=_columns("SatCopy")), Actor.user)
+    assert "id" in added and ws.get("hypotheses")[0]["risks"]
+
+
+CHANGE_SNAPSHOT = {
+    **SNAPSHOT,
+    "dictionary": [
+        {"column": "RemoteWork"},
+        {"column": "JobSat"},
+        {"column": "baseline_sbp", "label": "Systolic blood pressure at baseline"},
+        {"column": "baseline_weight_kg", "label": "Weight at baseline"},
+        {
+            "column": "sbp_change_mmhg",
+            "label": "Change in systolic blood pressure over follow-up",
+        },
+    ],
+}
+
+
+def test_a_change_score_on_its_own_baseline_is_sent_back_once_and_the_question_names_the_risk():
+    ws = workspace(CHANGE_SNAPSHOT)
+    same = _columns("baseline_sbp", "sbp_change_mmhg")
+    assert "regression to the mean" in propose(ws, variables=same)["error"]
+    assert "id" in propose(ws, variables=same)
+    ws.put("selected_set", {"ids": ["H1"], "primary": "H1"}, Actor.agent)
+    text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
+    assert "Risk:" in text and "regression to the mean" in text
+
+
+def test_a_baseline_of_another_measure_is_not_flagged_as_regression_to_the_mean():
+    ws = workspace(CHANGE_SNAPSHOT)
+    assert "id" in propose(ws, variables=_columns("baseline_weight_kg", "sbp_change_mmhg"))
+    assert ws.get("hypotheses")[0]["risks"] == []
+
+
+def test_a_change_regressed_on_its_baseline_slopes_below_zero_with_no_effect():
+    """The reference for the risk above: true value N(135, 12), two readings with noise SD 8 and
+    nothing else. The slope is -noise variance / (true variance + noise variance) = -0.308."""
+    rng = random.Random(1)
+    first, change = [], []
+    for _ in range(40_000):
+        true = rng.gauss(135, 12)
+        a, b = true + rng.gauss(0, 8), true + rng.gauss(0, 8)
+        first.append(a)
+        change.append(b - a)
+    mean_x, mean_y = sum(first) / len(first), sum(change) / len(change)
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(first, change, strict=True)) / sum(
+        (x - mean_x) ** 2 for x in first
+    )
+    assert slope == pytest.approx(-64 / 208, abs=0.03)

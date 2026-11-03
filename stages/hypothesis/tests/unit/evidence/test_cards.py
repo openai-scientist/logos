@@ -404,3 +404,72 @@ async def test_extraction_drops_the_card_of_an_excluded_record_even_when_nothing
 def test_check_cards_needs_the_protocol():
     ws = Workspace(_Ctx([]))
     assert not check_cards(ws).ok
+
+
+# -- the role of a number in its quote ------------------------------------------------------------
+
+ROLE_QUOTE = "In 2020, 500 adults saw scores decreased by 0.3 (p = 0.04)"
+ROLE_ABSTRACT = f"{ROLE_QUOTE}, in a survey."
+
+
+def _role_card(**kw: Any) -> Card:
+    effect = {
+        "measure": "mean difference",
+        "direction": "negative",
+        "ci_low": None,
+        "ci_high": None,
+        "quote": ROLE_QUOTE,
+    }
+    return _card(
+        population=Quoted(),
+        sample_size=Quoted(value="500 adults", quote="500 adults"),
+        effects=[_effect(**{**effect, **kw})],
+    )
+
+
+def _role_problems(**kw: Any) -> list[str]:
+    return card_problems(_role_card(**kw), ROLE_ABSTRACT, EXPOSURES, OUTCOMES)
+
+
+def test_the_effect_of_a_quote_with_a_year_a_sample_size_and_a_p_value_is_accepted():
+    assert _role_problems(value=-0.3) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "kind"), [(2020, "a year"), (500, "sample size"), (0.04, "a p-value")]
+)
+def test_a_value_that_is_a_year_a_sample_size_or_a_p_value_is_refused(value, kind):
+    [problem] = _role_problems(value=value, direction="positive")
+    assert "not the effect" in problem and kind.split()[-1] in problem
+
+
+def test_a_sample_size_written_next_to_its_subjects_is_refused_without_a_sample_size_field():
+    card = _role_card(value=500, direction="positive").model_copy(update={"sample_size": Quoted()})
+    [problem] = card_problems(card, ROLE_ABSTRACT, EXPOSURES, OUTCOMES)
+    assert "not the effect" in problem
+
+
+def test_an_interval_that_is_reversed_or_does_not_hold_the_value_is_refused():
+    quote = "a change of 0.9 (95% CI 0.1 to 0.5)"
+    for value, low, high, expected in [
+        (0.9, 0.5, 0.1, "ci_low 0.5 is above ci_high 0.1"),
+        (0.9, 0.1, 0.5, "value 0.9 lies outside its interval"),
+    ]:
+        effect = _effect(measure="odds ratio", value=value, ci_low=low, ci_high=high, quote=quote)
+        card = _card(population=Quoted(), effects=[effect])
+        problems = card_problems(card, f"{quote} in a survey.", EXPOSURES, OUTCOMES)
+        assert any(expected in p for p in problems), problems
+
+
+def test_a_difference_whose_sign_contradicts_its_direction_or_its_words_is_refused():
+    assert any("negative" in p for p in _role_problems(value=0.3, direction="negative"))
+    assert any("positive" in p for p in _role_problems(value=-0.3, direction="positive"))
+    assert any("went down" in p for p in _role_problems(value=0.3, direction="positive"))
+
+
+def test_a_ratio_below_one_with_a_negative_direction_stays_accepted():
+    quote = "an odds ratio 0.5 for the outcome"
+    effect = _effect(measure="odds ratio", value=0.5, direction="negative", quote=quote)
+    effect = effect.model_copy(update={"ci_low": None, "ci_high": None})
+    card = _card(population=Quoted(), effects=[effect])
+    assert card_problems(card, f"{quote}.", EXPOSURES, OUTCOMES) == []

@@ -188,13 +188,24 @@ H2 = hypothesis(
     "Remote developers earn more.", "pay", [TITLES[2], TITLES[5]], "ConvertedCompYearly"
 )
 
+REASON = "the stopping rule asks for another round"
+
 # contract item -> the tool calls of each turn of its repair task
 SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
     "protocol": [[("write_protocol", PROTOCOL)], [("lock_protocol", {})]],
     "search_log": [[("run_search", {"queries": [ROUND_1]})]],
     "stopping": [
         [("screen", {})],
-        [("write_protocol", {**PROTOCOL, "search_strings": [ROUND_1, ROUND_2, ROUND_3]})],
+        [
+            (
+                "write_protocol",
+                {
+                    **PROTOCOL,
+                    "search_strings": [ROUND_1, ROUND_2, ROUND_3],
+                    "amendment_reason": REASON,
+                },
+            )
+        ],
         [("lock_protocol", {})],
         [("run_search", {"queries": [ROUND_3]})],
         [("screen", {})],
@@ -550,7 +561,11 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
         ],
         "search_strings": [*PROTOCOL["search_strings"], "remote work country of work developers"],
     }
-    longer = {**wide, "search_strings": [*wide["search_strings"], ROUND_3]}
+    longer = {
+        **wide,
+        "search_strings": [*wide["search_strings"], ROUND_3],
+        "amendment_reason": REASON,
+    }
     monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
     monkeypatch.setitem(
         SCRIPT,

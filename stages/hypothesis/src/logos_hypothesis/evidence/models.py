@@ -89,6 +89,9 @@ class Protocol(_Record):
     sources: list[str] = Field(min_length=1)
     search_strings: list[str] = Field(min_length=1)
     year_min: int = 0
+    #: Why this version differs from the one before; empty on the first version, required for an
+    #: edit made after screening began.
+    amendment_reason: str = ""
     locked: bool = False
 
 

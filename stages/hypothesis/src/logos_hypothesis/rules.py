@@ -121,6 +121,19 @@ ENGINE = (
         "hypotheses:hypothesis_problems",
     ),
     Rule(
+        "an exposure column is not a key, not measured after the outcome, not the outcome itself "
+        "and not a covariate; code refuses it",
+        "column_logic:refusals",
+    ),
+    Rule(
+        "are sent back once; proposed again they are kept and the researcher sees the risk",
+        "hypotheses:_column_risks",
+    ),
+    Rule(
+        "needs amendment_reason, the reason the protocol changes; code refuses it without one",
+        "evidence.protocol:_refusal",
+    ),
+    Rule(
         "propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs",
         "hypotheses:check_hypotheses",
     ),
@@ -162,6 +175,18 @@ CARDS = (
     Rule(
         "use no other key.",
         "evidence.cards:card_problems",
+    ),
+    Rule(
+        "value is the effect itself, never a sample size, a year or a p-value.",
+        "evidence.cards:_reported_numbers",
+    ),
+    Rule(
+        "ci_low is not above ci_high, and value lies between them.",
+        "evidence.cards:_interval_and_sign_problems",
+    ),
+    Rule(
+        "the sign of value matches the direction and the words of the quote.",
+        "evidence.cards:_interval_and_sign_problems",
     ),
 )
 
@@ -303,12 +328,12 @@ METHOD_CARDS = (
                 "check",
                 "handoff:_protocol_versions",
             ),
+            # (level assigned)
             Requirement(
                 "Describe and explain any amendment of the protocol.",
-                "should",
-                "missing",
-                "each amendment is a version that can be compared with the one before, but a "
-                "version has no field for the reason of the change",
+                "must",
+                "check",
+                "evidence.protocol:_refusal",
             ),
         ),
     ),
