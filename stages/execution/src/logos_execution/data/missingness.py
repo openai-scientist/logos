@@ -13,8 +13,8 @@ import pandas as pd
 from logos_analysis.frame import build_analysis
 from logos_analysis.registry import NotComputedError
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
+from logos_tables.firewall import WITHHELD, screened_call
 from logos_tables.imputation import CATEGORICAL_MISSING
-from logos_tables.ops import impute_sensitivity
 
 from logos_execution.data.results import rounded
 
@@ -307,7 +307,12 @@ def sensitivity_result(
         "min_cell": min_cell,
     }
     try:
-        found = impute_sensitivity(table, args)["imputed"]
+        answer = screened_call(table, "impute_sensitivity", args)
+        found = (
+            {"status": "fail", "reason": WITHHELD}
+            if answer == {"error": WITHHELD}
+            else answer["imputed"]
+        )
     except Exception as error:  # noqa: BLE001 - a failed imputation is a gap, never a failed run
         found = {"status": "fail", "reason": type(error).__name__}
     if found["status"] != "pass":

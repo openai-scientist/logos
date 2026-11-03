@@ -23,7 +23,7 @@ from logos_contract import TableAsk, TableCall, TableRecipe
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import WORK
-from logos_tables.firewall import answer_screened
+from logos_tables.firewall import WITHHELD, answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.recipe import kept_words
 
@@ -83,6 +83,17 @@ def _remember(key: _Key, frame: pd.DataFrame) -> None:
             _frames.popitem(last=False)
 
 
+class TableAnswerWithheld(StepError):
+    """The output firewall withheld an answer about a table. The message names no cell."""
+
+    def __init__(self, source_id: str):
+        super().__init__(
+            "TABLE_ANSWER_WITHHELD",
+            f"The output firewall withheld an answer about source {source_id} because it broke a "
+            "rule, so the stage cannot use it. Report this defect with the run id.",
+        )
+
+
 def call(op: str, **args: Any) -> TableCall:
     return TableCall(op=op, args=args)
 
@@ -95,7 +106,23 @@ def ask(
     recipe: TableRecipe | None = None,
 ) -> list[dict[str, Any]]:
     """The answers to ``calls`` over the table of ``source_id``, cleaned by ``recipe`` first when
-    one is given, computed where the table is."""
+    one is given. ``TableAnswerWithheld`` when the output firewall withheld one: inside a tool the
+    engine returns it to the model as the result of the call."""
+    answers = answered(ctx, ws, source_id, calls, recipe)
+    if any(is_withheld(a) for a in answers):
+        raise TableAnswerWithheld(source_id)
+    return answers
+
+
+def answered(
+    ctx: RunContext,
+    ws: Workspace,
+    source_id: str,
+    calls: list[TableCall],
+    recipe: TableRecipe | None = None,
+) -> list[dict[str, Any]]:
+    """The answers of ``ask``, computed where the table is, with a withheld answer left in place
+    for a caller that can go on without it."""
     source = next(s for s in sources_of(ws) if s["id"] == source_id)
     limit = ctx.settings.max_unpacked_bytes
     request = TableAsk(
@@ -103,10 +130,14 @@ def ask(
     )
     if source["location"] == "local":
         return local.table(ctx, request)
-    # the answers a model may see pass the firewall of the runner; one that breaks a rule is an
-    # error answer
+    # the answers a model may see pass the firewall of the runner; one that breaks a rule is
+    # withheld
     kept = kept_words(recipe.steps) if recipe is not None else None
     return answer_screened(read_table(ctx, source_id, kept), request)
+
+
+def is_withheld(answer: dict[str, Any]) -> bool:
+    return answer == {"error": WITHHELD}
 
 
 def ask_one(

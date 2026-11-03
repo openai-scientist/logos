@@ -12,7 +12,7 @@ from logos_analysis.program import golden
 from logos_analysis.twin import draw_twin, twin_card
 from logos_contract import AnalysisPlan, DatasetSnapshot
 from logos_contract.artifacts import DataCard, IndexedExperiment
-from logos_tables.ops import OPS
+from logos_tables.firewall import screened_call
 
 
 def _sha256(value: Any) -> str:
@@ -23,7 +23,7 @@ def _sha256(value: Any) -> str:
 def _ask(args: dict[str, Any], frame: pd.DataFrame) -> dict[str, Any]:
     """The answer of the ``relations`` operation, as it travels over the wire."""
     try:
-        return json.loads(json.dumps(OPS["relations"](frame, args)))
+        return json.loads(json.dumps(screened_call(frame, "relations", args)))
     except (ValueError, KeyError) as error:  # arguments the table cannot answer
         # the message of a pandas error may quote a cell, so only its type is kept
         return {"error": f"the release raised {type(error).__name__}"}

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from logos_contract.artifacts import SurveyDesign
+from logos_tables import firewall
 
 from logos_execution.data.dryrun import dry_run
 from logos_execution.data.missingness import (
@@ -193,3 +194,29 @@ def test_the_result_holds_no_cell_of_the_table_and_the_matcher_finds_one_when_pl
     text = json.dumps(_sensitivity(frame))
     assert "7777" not in text
     assert needle in text + needle  # the same matcher finds it when it is present
+
+
+def test_an_imputed_answer_that_holds_a_cell_is_a_gap_and_a_limitation_without_the_cell(
+    monkeypatch,
+):
+    token = "Zq7-cell-token-4417"
+    real = firewall._UNLISTED["impute_sensitivity"]
+
+    raw: list[dict] = []
+
+    def leaking(frame, args):
+        found = real(frame, args)
+        raw.append({"imputed": {**found["imputed"], "first": token}})
+        return raw[-1]
+
+    frame = _incomplete()
+    clean = _sensitivity(frame)
+    assert clean["status"] == "done"
+    monkeypatch.setitem(firewall._UNLISTED, "impute_sensitivity", leaking)
+    result = _sensitivity(frame)
+    # positive control: the token is in the raw answer of the operation
+    assert token in json.dumps(raw)
+    assert result["status"] == "gap"
+    assert "withheld" in result["gap"] and result["limitation"] == result["gap"]
+    assert "grid" not in result
+    assert token not in json.dumps(result)

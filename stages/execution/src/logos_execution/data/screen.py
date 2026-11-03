@@ -18,8 +18,8 @@ import pandas as pd
 from logos_analysis.program import significant
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
+from logos_tables.firewall import WITHHELD, screened_call
 from logos_tables.harmonise import is_numeric
-from logos_tables.ops import exposure_scan
 from scipy import stats
 
 from logos_execution.data.subgroups import unit_column
@@ -177,6 +177,15 @@ def _signed(estimate: Mapping[str, Any]) -> float:
     return -float(estimate["abs"]) if estimate["negative"] else float(estimate["abs"])
 
 
+def _scan(frame: pd.DataFrame, args: dict[str, Any]) -> dict[str, Any]:
+    """The ``exposure_scan`` answer over ``frame`` after the output firewall. ``ValueError`` when
+    the firewall withheld it, so each caller records a screen that cannot run."""
+    answer = screened_call(frame, "exposure_scan", args)
+    if answer == {"error": WITHHELD}:
+        raise ValueError(WITHHELD)
+    return answer["exposure_scan"]
+
+
 def fit_pair(
     frame: pd.DataFrame,
     *,
@@ -192,7 +201,7 @@ def fit_pair(
     """The one test of ``outcome`` on ``exposure`` on the rows of ``frame``, or None when the
     pair cannot be fitted on them. ``categorical`` names the columns whose digits are codes."""
     names = list(dict.fromkeys([exposure, outcome, *adjust, *([cluster] if cluster else [])]))
-    answer = exposure_scan(
+    answer = _scan(
         _frame(
             frame, np.ones(len(frame), dtype=bool), names, {exposure: one}, categorical, cluster
         ),
@@ -204,7 +213,7 @@ def fit_pair(
             "min_rows": min_rows,
             "min_cell": min_cell,
         },
-    )["exposure_scan"]
+    )
     if not answer["tests"]:
         return None
     test = answer["tests"][0]
@@ -350,7 +359,7 @@ def screen(
     outcomes = [o for o in adjust if o in frame.columns]
     exposures = candidate_exposures(snapshot, frame, outcomes, cluster)
     needed = [*outcomes, *exposures, *(c for a in adjust.values() for c in a)]
-    answer = exposure_scan(
+    answer = _scan(
         _frame(
             frame, keep, [*needed, *([cluster] if cluster else [])], exposures, categorical, cluster
         ),
@@ -362,7 +371,7 @@ def screen(
             "min_rows": min_rows,
             "min_cell": min_cell,
         },
-    )["exposure_scan"]
+    )
     tests = answer["tests"]
     level = level_of(fdr, prior_scans)
     q = (

@@ -208,14 +208,14 @@ def read_sources(
     quality: dict[str, Any] = {}
     keys: list[dict[str, Any]] = []
     for sid, r in done.items():
-        answers = _survey(ctx, ws, sid, identifiers[sid], r.variables)
+        answers, withheld = _survey(ctx, ws, sid, identifiers[sid], r.variables)
         quality[sid] = answers[0]["quality"]
         keys += [
             {"source_id": sid, "column": column, **report}
             for column, report in answers[1]["keys"].items()
         ]
         if sid == PRIMARY:
-            _primary(ctx, ws, planned[0][0], r, answers[2:], answers[0])
+            _primary(ctx, ws, planned[0][0], r, answers[2:], answers[0], withheld)
     put(ws, "profile", quality, Actor.code)
     entries = [
         {"source_id": sid, "rows": r.info.rows, "columns": r.info.columns}
@@ -225,16 +225,25 @@ def read_sources(
     _harmonisation(ctx, ws, done)
 
 
+#: What stands in for an anomaly answer the output firewall withheld: no anomaly from it.
+_WITHOUT_ANSWER: dict[str, dict[str, Any]] = {
+    "missingness": {"patterns": [], "n_missing": {}},
+    "text_variants": {"variants": []},
+}
+
+
 def _survey(
     ctx: RunContext,
     ws: Workspace,
     source_id: str,
     identifiers: list[str],
     variables: list[Variable],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Quality and candidate keys of every source; for the primary also its hash, the
-    structured missingness, the numeric oddities and the text variants. One job when the table is
-    on a runner."""
+    structured missingness, the numeric oddities and the text variants, with the gaps of the
+    answers the output firewall withheld. One job when the table is on a runner. The anomaly
+    answers can be left out with a gap. Quality, keys and hash are what every later step and the
+    recipe's provenance stand on, so a withheld one ends the stage with ``TableAnswerWithheld``."""
     s = ctx.settings
     calls = [
         tables.call("quality", min_cell=s.min_cell, identifiers=identifiers),
@@ -259,7 +268,17 @@ def _survey(
             ),
             tables.call("text_variants"),
         ]
-    return tables.ask(ctx, ws, source_id, calls)
+    answers: list[dict[str, Any]] = []
+    gaps: list[str] = []
+    for asked, answer in zip(calls, tables.answered(ctx, ws, source_id, calls), strict=True):
+        if not tables.is_withheld(answer):
+            answers.append(answer)
+        elif asked.op in _WITHOUT_ANSWER:
+            answers.append(_WITHOUT_ANSWER[asked.op])
+            gaps.append(f"The output firewall withheld the {asked.op} answer: no anomaly from it.")
+        else:
+            raise tables.TableAnswerWithheld(source_id)
+    return answers, gaps
 
 
 def _primary(
@@ -269,6 +288,7 @@ def _primary(
     read: _Read,
     answers: list[dict[str, Any]],
     surveyed: dict[str, Any],
+    withheld: list[str],
 ) -> None:
     """The data card draft, the first dictionary, the empty recipe and the anomalies."""
     hashed, missing, variants = answers
@@ -294,7 +314,7 @@ def _primary(
         surveyed["quality"], ctx.settings.duplicate_share_max, ctx.settings.min_cell
     )
     oddities += token_anomalies(surveyed.get("token_words", []))
-    gaps = [*loaded.gaps, *repeat_gaps(read.variables), *limit_gaps]
+    gaps = [*loaded.gaps, *repeat_gaps(read.variables), *limit_gaps, *withheld]
     card = build_card(
         loaded,
         read.variables,
@@ -527,8 +547,9 @@ def _pairs_by_name(ctx: RunContext, ws: Workspace, source: str, names: list[str]
             "value_map": {},
             "overlap": answer["overlap"],
         }
-        for name, answer in zip(names, tables.ask(ctx, ws, PRIMARY, calls), strict=True)
-        if answer["overlap"] >= floor
+        for name, answer in zip(names, tables.answered(ctx, ws, PRIMARY, calls), strict=True)
+        # a withheld answer leaves the pair to the agent, as a low overlap does
+        if not tables.is_withheld(answer) and answer["overlap"] >= floor
     ]
 
 
