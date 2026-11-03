@@ -305,6 +305,8 @@ class StageRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When the engine was told to delete this run's directory (retention); the row stays.
     engine_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the sweep asked the engine to end this stage on its best output at its time limit.
+    finish_asked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class StageDecision(Base):

@@ -15,6 +15,7 @@ import re
 from typing import Any
 
 from logos_contract import (
+    FAILURE_STAGE_TIME_LIMIT,
     TERMINAL_PHASES,
     ArtifactMeta,
     EventClass,
@@ -147,6 +148,8 @@ class Runner:
         run_tokens = store.record.token_limit or request.token_budget
         self.budget = TokenBudget.stage_root(settings.stage_max_tokens, run_tokens)
         self.budget.charge(self.usage.total)
+        if store.record.finish_gap is not None:
+            self.budget.close()  # a restart keeps the Platform's request to end the stage
         # Report usage every USAGE_REPORT_TOKENS too, not only at step ends: the Platform pauses
         # the run when its total (stages and PI together) passes the run budget.
         self._reported = self.usage.total
@@ -319,11 +322,18 @@ class Runner:
                 else:
                     await self._replay(step)
                 await self._deliver_step(step, manifest, primary)
+                if store.record.finish_gap is not None:
+                    self.budget.ensure_open()  # no gate opens once the stage is asked to end
                 where = "in a gate after"
                 override = await self._gates(step, manifest)
             except StageCapReached:
                 self._flush_usage()
-                self._limit(f"token cap {self.budget.limit} reached {where} step {key}")
+                finish_gap = store.record.finish_gap
+                self._limit(
+                    finish_gap
+                    if finish_gap is not None
+                    else f"token cap {self.budget.limit} reached {where} step {key}"
+                )
                 break
             key = self._advance(step, manifest, override)
             if (
@@ -593,6 +603,8 @@ class Runner:
             record = self.store.record
             if record.pending_answer is not None and record.pending_gate_key == gate_key:
                 return record.pending_answer
+            if record.finish_gap is not None:
+                self.budget.ensure_open()  # the stage ends on its best output, gate unanswered
             await self.wake.wait()
 
     async def _ask(self, prompt: str, options: list[AskOption], default: str) -> GateAnswer:
@@ -776,6 +788,12 @@ class Runner:
                 await self._upload(name, found[1], primary=False)
         primary = store.find_output(primary_name, manifests)
         if primary is None:
+            if record.finish_gap is not None:
+                raise StepError(
+                    FAILURE_STAGE_TIME_LIMIT,
+                    "The stage was ended at its time limit before it produced its main output. "
+                    "Run the stage again with a longer time limit or a narrower question.",
+                )
             raise StepError(
                 "PRIMARY_ARTIFACT_MISSING",
                 f"no step produced {primary_name!r} before the run ended",

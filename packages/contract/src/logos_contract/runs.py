@@ -168,6 +168,14 @@ class RunResumeRequest(ContractModel):
         return data
 
 
+class RunFinishRequest(ContractModel):
+    """Ask a running stage to end on the best output it has. ``gap`` is the text the Platform
+    wants recorded in the gaps of the published output."""
+
+    model_config = ConfigDict(extra="forbid")
+    gap: str = Field(min_length=1)
+
+
 class RunCreateResponse(ContractModel):
     engine_run_id: str
     phase: Phase

@@ -516,6 +516,9 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "RunCreateRequest": request,
         "RunResumeRequest": {"models": models, "integrations": {}, "token_budget": 8000000},
+        "RunFinishRequest": {
+            "gap": "This stage reached its time limit, so it ended on what it had finished."
+        },
         "RunCreateResponse": {"engine_run_id": "e1", "phase": "drafting", "created": True},
         "GateOption": {"option_id": "yes", "label": "Yes"},
         "Gate": gate,

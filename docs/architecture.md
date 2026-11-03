@@ -153,7 +153,10 @@ every content action. `auto` runs `autopilot` with the researcher away.
 
 - *A run ends; it does not stop.* A limit (revision loops, token cap, a turn ceiling) ends a
   stage early on its best current output, marked not fully reviewed, with the gap recorded. Only
-  cancel or a technical failure stops a run.
+  cancel or a technical failure stops a run. The project's stage time limit is one of these: the
+  Platform asks the engine to finish (`/finish`), which closes the stage budget like the token
+  cap. The stage fails with `STAGE_TIME_LIMIT` only when it has no primary output, or when the
+  engine has not ended it `stage_finish_grace_seconds` after the request.
 - *Questions never block.* An agent question gets its declared default through `ctx.assume`,
   recorded as an assumption that is not researcher intent.
 - *Traceable, not perfect.* Code rejects only broken provenance or contract: bad shape, unknown
@@ -238,6 +241,7 @@ stale. Run the export after every contract change, then `task verify:contract`.
 | GET | `/runs/{engine_run_id}/events?after=&limit=` | `EventPage` |
 | POST | `/runs/{engine_run_id}/gates/{gate_id}` | `GateAnswer` → `RunState` |
 | POST | `/runs/{engine_run_id}/pause`, `/resume`, `/cancel` | → `RunState` |
+| POST | `/runs/{engine_run_id}/finish` | `RunFinishRequest` → `RunState`; ends the stage on its best output with `gap` in the gaps (idempotent; 404 unknown run, 409 ended run) |
 
 The engine calls back at the `callback_url` of the run
 (`{platform}{api_prefix}/internal/engines/{engine_key}/runs/{stage_run_id}`): `/events`

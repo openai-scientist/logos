@@ -1,5 +1,6 @@
-"""A stage that works longer than the project's stage limit ends failed and is not rerun by itself;
-a stage at a researcher gate is not asked by the sweep."""
+"""A stage that works longer than the project's stage limit is asked to finish, and fails and is not
+rerun by itself only when the engine does not end it within the grace; a stage at a researcher
+gate is not asked by the sweep."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -107,10 +108,22 @@ def test_a_stage_that_hit_its_time_limit_is_not_healed():
     assert classify(row("STAGE_TIME_LIMIT"), row("STAGE_TIME_LIMIT")) == "defect"
 
 
+async def finish_asked_seconds_ago(harness, stage, seconds):
+    async with harness.factory() as db:
+        await db.execute(
+            update(StageRun)
+            .where(StageRun.id == stage.id)
+            .values(finish_asked_at=datetime.now(UTC) - timedelta(seconds=seconds))
+        )
+        await db.commit()
+
+
 @pytest.mark.parametrize(
     ("limit", "ends"), [("60", True), ("120", True), ("30", True), ("none", False)]
 )
-async def test_a_stage_silent_past_the_limit_ends_failed_and_none_never_fires(api, limit, ends):
+async def test_a_stage_over_the_limit_is_asked_to_finish_and_fails_only_after_the_grace(
+    api, limit, ends
+):
     harness, client, _, project, run, fakes = api
     await set_stage_limit(harness, project, limit)
     stage = await latest_stage(harness, run)
@@ -119,14 +132,29 @@ async def test_a_stage_silent_past_the_limit_ends_failed_and_none_never_fires(ap
     await detect_lost_engine_runs(harness.app.state)
 
     after = await latest_stage(harness, run)
-    assert (after.status == "FAILED") is ends
+    assert after.status == "RUNNING" and after.failure is None
+    asked = fakes["hypothesis"].finishes
     if not ends:
-        assert after.failure is None
+        assert asked == [] and after.finish_asked_at is None  # `none` never asks
         return
+    assert len(asked) == 1 and asked[0][0] == stage.engine_run_id
+    assert f"time limit of {limit} minutes" in asked[0][1]
+    assert after.finish_asked_at is not None
+
+    # The engine never answers again: inside the grace the stage keeps running, past it the
+    # time of the first request (stored) ends it.
+    fakes["hypothesis"].set_unreachable(True)
+    await finish_asked_seconds_ago(harness, stage, 100)
+    await detect_lost_engine_runs(harness.app.state)
+    assert (await latest_stage(harness, run)).status == "RUNNING"
+
+    await finish_asked_seconds_ago(harness, stage, 301)
+    await detect_lost_engine_runs(harness.app.state)
+    after = await latest_stage(harness, run)
+    assert after.status == "FAILED"
     assert after.failure["code"] == "STAGE_TIME_LIMIT"
     assert f"more than {limit} minutes" in after.failure["message"]
     assert "stage limit" in after.failure["message"]
-    assert fakes["hypothesis"].states[stage.engine_run_id].phase == "cancelled"
     assert len(await all_stages(harness, run)) == 1  # no rerun by itself
     assert "stage.healing" not in await event_types(harness, run)
     data = (await client.get(f"{PROJECTS}/{project['id']}/runs/{run['id']}")).json()["data"]
@@ -159,7 +187,7 @@ async def test_time_at_a_gate_does_not_count(api, opened_ago, closed_ago, ends):
     await detect_lost_engine_runs(harness.app.state)
 
     after = await latest_stage(harness, run)
-    assert (after.status == "FAILED") is ends
+    assert (after.finish_asked_at is not None) is ends
 
 
 async def test_a_stage_at_a_gate_is_not_asked_and_is_when_it_is_not(api):

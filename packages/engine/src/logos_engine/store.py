@@ -146,6 +146,8 @@ class RunRecord(BaseModel):
     versions: dict[str, int] = Field(default_factory=dict)  # schema id -> last version
     incomplete: bool = False  # a limit ended the run early
     gaps: list[str] = Field(default_factory=list)
+    #: The Platform asked the stage to end on its best output; the text goes into the gaps.
+    finish_gap: str | None = None
     inputs_fetched: bool = False
     #: A revision run adopted steps of its prior run; a restart rebuilds ``ctx.revision`` from it.
     revision_reused: bool = False
