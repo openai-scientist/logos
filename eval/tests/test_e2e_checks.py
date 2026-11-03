@@ -279,6 +279,7 @@ def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
     bundle = objects[HANDOFF_SCHEMAS[EvidenceBundle]]
     verdict = next(v for v in bundle["verdicts"] if v["experiment_id"] == "H1-main")
     verdict["flags"] = []  # no flag changes the step, so only the failed requirement can
+    objects[HANDOFF_SCHEMAS[DatasetSnapshot]]["fitness"] = "not_fit"
     verdict["next_step"] = "replicate"
     verdict["next_step_note"] = next(
         v["next_step_note"]

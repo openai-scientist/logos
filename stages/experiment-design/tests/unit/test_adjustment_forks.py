@@ -149,9 +149,9 @@ def test_a_numeric_exposure_gets_the_trim_fork_cut_at_its_released_99th_percenti
     fork = adjustment.trim_fork(ws, "H1")
     cut = releases.released_quantile(ws, "WorkExp", 99)
     assert fork is not None and cut is not None
-    # the release shows three significant digits of the percentile of the table
+    # a release reads the rows every release reads, not the whole table, so the two only come close
     truth = float(np.percentile(world.make_frame()["WorkExp"], 99))
-    assert abs(cut - truth) <= 0.01 * truth
+    assert abs(cut - truth) <= 0.05 * truth
     program = fork["program"]
     assert program.population[-1].model_dump() == {
         "variable": "WorkExp",
