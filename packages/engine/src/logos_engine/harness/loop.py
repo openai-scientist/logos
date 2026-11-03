@@ -272,12 +272,21 @@ def _earlier_attempts(notes: Sequence[AttemptNote]) -> str:
     return f"{_EARLIER_HEADER}\n{body}\n{_EARLIER_RULE}\n"
 
 
+def _guidance(ctx: RunContext) -> list[str]:
+    """The research lead's lines of this run (hand-off, directives, known risks to control)."""
+    lines = ctx.params.get("guidance")
+    if not isinstance(lines, list):
+        return []
+    return [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+
+
 def _task(
     spec: "HarnessSpec",
     item: ContractItem,
     status: ItemStatus,
     ws: Workspace,
     notes: Sequence[AttemptNote] = (),
+    guidance: Sequence[str] = (),
 ) -> str:
     obj = item.covers.partition(".")[0]
     value = ws.get(obj)
@@ -286,9 +295,11 @@ def _task(
         f"- {row['key']}: {row['state']}" + (f" ({row['reason']})" if row["reason"] else "")
         for row in peek(spec.contract, ws)
     )
+    brief = "".join(f"- {line}\n" for line in guidance)
     return (
         f"Repair contract item {item.key}.\n"
-        f"Reason it is not met: {status.reason or 'no reason given'}\n"
+        + (f"Guidance from the research lead:\n{brief}" if brief else "")
+        + f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
         f"Current value of {obj}: {shown}\n"
         f"Objects in the workspace: {', '.join(_readable(spec, ws)) or 'none yet'}\n"
@@ -387,7 +398,9 @@ async def work(
                 pending = {
                     "item": item.key,
                     "attempt": state.attempts.get(item.key, 0) + 1,
-                    "task": _task(spec, item, red, ws, state.notes.get(item.key, [])),
+                    "task": _task(
+                        spec, item, red, ws, state.notes.get(item.key, []), _guidance(ctx)
+                    ),
                     "max_tokens": max(1, allowance - red.spent_tokens),
                     "used_before": ctx.budget.used,
                     "entries_before": len(pipeline.entries()),

@@ -139,6 +139,25 @@ async def test_a_repair_task_shows_the_object_the_contract_and_the_builtin_tools
     assert {"read_object", "contract_status", "cannot_repair", "set_greeting"} <= set(tools)
 
 
+async def test_a_repair_task_carries_the_guidance_lines_of_the_run():
+    lines = ["Known risk R1: control the baseline.", 7, " "]
+    ctx = ToyCtx(GOOD_REPLIES, params={"guidance": lines})
+    ws = Workspace(ctx)
+    ws.put("greeting", {"text": "Hi"}, Actor.code)
+    await work(ctx, TOY, ws, _pipeline(ctx, ws))
+    task = ctx.llm.sent[0][0][-1]["content"]
+    assert "Guidance from the research lead:\n- Known risk R1: control the baseline.\n" in task
+    assert task.count("\n- ") >= 1 and "- 7" not in task
+
+
+async def test_a_repair_task_without_guidance_has_no_guidance_block():
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    ws.put("greeting", {"text": "Hi"}, Actor.code)
+    await work(ctx, TOY, ws, _pipeline(ctx, ws))
+    assert "Guidance from the research lead" not in ctx.llm.sent[0][0][-1]["content"]
+
+
 async def test_the_prelude_runs_once_across_reruns():
     ctx = ToyCtx(GOOD_REPLIES)
     journal = Journal(ctx, HarnessState(), persist=False)
