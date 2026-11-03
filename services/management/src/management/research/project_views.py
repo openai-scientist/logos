@@ -209,6 +209,17 @@ def _dead_ends(records: Sequence[Any]) -> list[tuple[Any, str]]:
     return found
 
 
+def decisions_of(records: Sequence[Any]) -> list[str]:
+    """What the researcher decided and answered, each with the question when the gate had one."""
+    return [
+        f"{(r.payload or {}).get('stage_key')}: {(r.payload or {})['text']}"
+        for r in records
+        if r.kind in ("decision", "answer")
+        and r.source == "researcher"
+        and isinstance((r.payload or {}).get("text"), str)
+    ]
+
+
 def _render(header: list[str], sections: list[tuple[str, list[str]]], cut: int) -> str:
     lines = list(header)
     for title, items in sections:
@@ -228,6 +239,7 @@ def render_brief(
     work: Sequence[str],
     dead_ends: Sequence[tuple[Any, str]],
     found_lessons: Sequence[str],
+    decisions: Sequence[str],
     tokens_used: int,
     token_budget: int,
     snapshot_sha256: str | None,
@@ -236,9 +248,9 @@ def render_brief(
     """The brief and the number of items cut to keep it within `cap` characters.
 
     The order is fixed: the pinned research case; claims by status; open work; dead ends; what
-    earlier runs tried on this snapshot; lessons; budget used. When the text is over the cap the
-    oldest detail goes first. Claims are ranked by the age of their newest run, work and lessons
-    by their order, dead ends by their record."""
+    earlier runs tried on this snapshot; lessons; the decisions of the researcher; budget used.
+    When the text is over the cap the oldest detail goes first. Claims are ranked by the age of
+    their newest run, work and lessons by their order, dead ends by their record."""
     header = [
         "Research case: " + ((problem or "not settled yet")[:_PROBLEM_CHARS]),
         f"Budget used: {tokens_used} of {token_budget} tokens in this run.",
@@ -267,12 +279,16 @@ def render_brief(
     for line in found_lessons:
         ranked.append((age, 4, line))
         age += 1
+    for line in decisions:
+        ranked.append((age, 5, line))
+        age += 1
     titles = [
         "Claims by status",
         "Open work",
         f"Dead ends ({len(dead_ends)})",
         "Tried before",
         "Lessons",
+        "Decisions of the researcher",
     ]
 
     def text(items: list[tuple[int, int, str]], cut: int) -> str:
@@ -319,6 +335,7 @@ def build_views(
         work=work,
         dead_ends=_dead_ends(rows),
         found_lessons=found,
+        decisions=decisions_of(rows),
         tokens_used=tokens_used,
         token_budget=token_budget,
         snapshot_sha256=viewer_snapshot,

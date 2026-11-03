@@ -13,7 +13,7 @@ from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
 from ..context import AskOption
-from .checkpoint import Checkpoint, plain_note, render, words
+from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
 from .permissions import effective_level, floor_note
@@ -115,12 +115,16 @@ class ActionPipeline:
         journal: "Journal | None" = None,
         checkpoints: Mapping[str, Checkpoint] | None = None,
         before_ask: Callable[[ActionType], Awaitable[str]] | None = None,
+        note_limit: int = NOTE_LIMIT,
+        content_limit: int = CONTENT_LIMIT,
     ):
         """With a journal, the decision log and the inbox live in it and survive a rerun.
         ``checkpoints`` (action name to words) turns a question about that action into plain
         sentences; an action without one is shown as its name and arguments. ``before_ask`` runs
         before a question about an action is put or queued and returns words (the findings of a
-        review) that join the question. It reports its own failures in its words."""
+        review) that join the question. It reports its own failures in its words. ``note_limit``
+        cuts the notes of the agent and ``content_limit`` the call in words that a question
+        shows."""
         self._ctx = ctx
         self._ws = ws
         self._policy = policy
@@ -130,6 +134,8 @@ class ActionPipeline:
         self._journal = journal
         self._checkpoints = checkpoints or {}
         self._before_ask = before_ask
+        self._note_limit = note_limit
+        self._content_limit = content_limit
         self._entries: list[DecisionEntry] = journal.state.entries if journal else []
         self._inbox: list[InboxItem] = journal.state.inbox if journal else []
 
@@ -291,7 +297,7 @@ class ActionPipeline:
             notes = f"{notes}\n{history}" if notes else history
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
-            content = text or words(args)
+            content = text or words(args, self._content_limit)
             if notes:
                 content = f"{content}\n{notes}"
             return render(checkpoint, content, reviewing=not asking)
@@ -308,7 +314,7 @@ class ActionPipeline:
         if written := list(dict.fromkeys(same)):
             lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
         reason = self._journal.state.cannot_repair if self._journal else ""
-        if note := plain_note(reason):
+        if note := plain_note(reason, self._note_limit):
             lines.append(f"The agent said it could not do this: {note}")
         return "\n".join(lines)
 
@@ -327,11 +333,16 @@ class ActionPipeline:
         behind a prefix that names the speaker. ``cause`` says why the run stopped trying, and
         ``if_stuck`` what that means for the researcher. The tools tried stay in the journal. Such
         an item is ``must_ask`` at every preset: the run never settles it alone."""
-        question = f"The agent could not finish {label}."
-        if shown := plain_note(note):
-            question += f" The agent's note: {shown}"
-        elif shown := plain_note(missing):
+        question = f"{label[:1].upper()}{label[1:]} is not finished."
+        if shown := plain_note(note, self._note_limit):
+            question += f" What the agent reported: {shown}"
+        elif shown := plain_note(missing, self._note_limit):
             question += f" What is missing: {shown}"
+        else:
+            question += (
+                " The notes of the run use terms of the code, so they are not shown here; the "
+                "log keeps them."
+            )
         if if_stuck:
             question += f" {if_stuck}"
         self._publish(

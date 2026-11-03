@@ -105,7 +105,7 @@ async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
     assert status["greeting"].state is ItemState.needs_you and status["greeting"].reason == reason
     assert ctx.llm_calls == 2
     assert pipeline.inbox()[-1].question == (
-        f"The agent could not finish greeting. The agent's note: {reason}"
+        f"Greeting is not finished. What the agent reported: {reason}"
     )
     assert pipeline.inbox()[-1].why == "The agent said its tools cannot repair it."
 

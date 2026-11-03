@@ -49,7 +49,7 @@ def test_a_missing_checkpoint_is_found():
 def test_each_checkpoint_has_four_plain_parts():
     for name, checkpoint in CHECKPOINTS.items():
         for part in fields(checkpoint):
-            if part.name == "idea":
+            if part.name in ("idea", "otherwise"):
                 continue  # checked in its own test: it names a source with a year
             text = getattr(checkpoint, part.name)
             assert text.strip(), f"{name}: {part.name} is empty"
@@ -76,4 +76,14 @@ def test_a_question_without_an_idea_renders_without_the_line():
     plain = [c for c in CHECKPOINTS.values() if not c.idea][0]
     assert "The idea:" not in render(plain, "content")
     named = CHECKPOINTS["hypothesis.select_set"]
-    assert f"The idea: {named.idea}" in render(named, "content").splitlines()
+    assert f"The idea: {named.idea}" in render(named, "content")
+
+
+def test_every_question_renders_as_the_frame_of_a_decision():
+    from logos_engine.harness.checkpoint import FRAME_LABELS, render
+
+    for name, checkpoint in CHECKPOINTS.items():
+        lines = render(checkpoint, "the content").split("\n")
+        labels = [line.split(": ", 1)[0] for line in lines]
+        assert labels[: len(FRAME_LABELS)] == list(FRAME_LABELS), name
+        assert lines[0] == f"Decision: {checkpoint.decides}", name

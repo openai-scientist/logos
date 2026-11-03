@@ -226,3 +226,30 @@ def test_a_note_with_a_digit_or_an_unresolved_reference_is_refused_and_a_clean_o
     claim = "remote_work|job_satisfaction|>0"
     assert note_refusal("the claim {{claim:" + claim + "}} is open", known, {claim}) is None
     assert note_refusal("a subgroup of the older cohort looked different", known) is None
+
+
+def test_the_brief_of_a_later_run_holds_what_the_researcher_decided_and_not_what_a_model_did():
+    asked = {"stage_key": "experiment_design", "status": "answer_gate"}
+    mine = record(
+        kind="answer",
+        source="researcher",
+        payload=asked | {"text": "Lock the whole analysis plan. - Approve"},
+    )
+    pi = record(kind="answer", source="model", payload=asked | {"text": "PI picked option a"})
+    brief = views_of([mine, pi]).brief
+    assert "Decisions of the researcher:" in brief
+    assert "- experiment_design: Lock the whole analysis plan. - Approve" in brief
+    # positive control: the matcher finds the model's line if it were listed
+    assert "PI picked option a" not in brief
+    assert "Decisions of the researcher" not in views_of([pi]).brief
+
+
+def test_a_gate_keeps_its_decision_line_without_the_frame_label():
+    from management.research.project_record import gate_question
+
+    prompt = "Decision: Lock the whole analysis plan.\nThe data shows: plan\nSuggested: Approve."
+    assert gate_question({"prompt": prompt}) == {"question": "Lock the whole analysis plan."}
+    assert gate_question({"prompt": "Allow x?"}) == {"question": "Allow x?"}
+    assert gate_question(None) == {} and gate_question({"prompt": " "}) == {}
+    long = gate_question({"prompt": "word " * 100})["question"]
+    assert len(long) <= 200 and long.endswith("...")

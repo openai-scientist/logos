@@ -472,6 +472,18 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
     marks = stored.get("source_marks") or {}
     origin = _ORIGIN.get(marks.get("measurement", "model"), "the agent")
     measurement = _MEASUREMENT.get(stored.get("measurement"), stored.get("measurement"))
+    not_known = "unknown" in (stored.get("sampling"), stored.get("represents"))
+    how_to_answer = (
+        [
+            "A statement above says 'not known' or 'none stated'. If you know the answer, "
+            "answer no and type it, for example 'the sample is every student of one school'. "
+            "If you do not know it "
+            "either, approve: the statement stays marked as not known and you make no claim "
+            "about the larger group."
+        ]
+        if not_known or not stored.get("larger_set")
+        else []
+    )
     return "\n".join(
         [
             f"Collected by: {measurement}.",
@@ -481,6 +493,7 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
             "Sample stands for that group: "
             f"{_REPRESENTS.get(stored.get('represents'), stored.get('represents'))}.",
             f"These come from {origin}. They are a proposal until you confirm them.",
+            *how_to_answer,
         ]
     )
 

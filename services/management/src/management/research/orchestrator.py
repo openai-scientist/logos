@@ -100,7 +100,11 @@ from management.research.project_budget import (
     over_budget,
     platform_over_token_limit,
 )
-from management.research.project_record import record_decision, record_stage_tests
+from management.research.project_record import (
+    gate_question,
+    record_decision,
+    record_stage_tests,
+)
 from management.research.reviews import validate_gate_action
 from management.research.sample_input import (
     attach_sample,
@@ -1242,7 +1246,9 @@ async def answer_stage_gate(
     )
     if decision is not None:
         # The same answer again is a retry; a different one cannot reopen the gate.
-        if {k: v for k, v in decision.payload.items() if k != "consultation_id"} != payload:
+        if {
+            k: v for k, v in decision.payload.items() if k not in ("consultation_id", "question")
+        } != payload:
             raise APIError(409, "GATE_NOT_OPEN", "Gate was already answered")
         if decision.actor == "user":
             # A retry reaches the engine as the original decision maker: the same answer.
@@ -1257,7 +1263,9 @@ async def answer_stage_gate(
             stage_run_id=stage_run.id,
             gate_id=gate_id,
             action=DECISION_ACTION[answer.action],
-            payload=payload | _consultation_payload(consultation_id),
+            payload=payload
+            | _consultation_payload(consultation_id)
+            | gate_question(stage_run.open_gate),
             actor=actor,
             reason=reason,
             status="pending",

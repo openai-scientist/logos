@@ -49,6 +49,9 @@ class EngineBaseSettings(BaseModel):
 
     #: The most tokens (input + output) one stage run may use; the run's own budget may be smaller.
     stage_max_tokens: int = Field(2_000_000, gt=0)
+    #: The most questions the agent of one step may choose to ask the researcher. A permission the
+    #: researcher's own settings require is not counted.
+    ask_limit: int = Field(3, ge=1)
 
 
 @dataclass

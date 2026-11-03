@@ -60,7 +60,7 @@ def _open_item(text: str, width: int) -> str:
     line = " ".join(text.split())
     if len(line) <= width:
         return line
-    for prefix in (" The agent's note: ", " What is missing: "):
+    for prefix in (" What the agent reported: ", " What is missing: "):
         head, found, _ = line.partition(prefix)
         if found:
             return short_text(head, width)
@@ -113,7 +113,7 @@ def _question(
             parts.append(f"- and {more_lines} more kind{'s' if more_lines > 1 else ''} of action")
     if unmet:
         parts += [
-            "The agent could not finish these:",
+            "These are not finished:",
             *(f"- {line}" for line in unmet),
             "Accepting leaves them as gaps. To settle one, send the stage back with a note.",
         ]

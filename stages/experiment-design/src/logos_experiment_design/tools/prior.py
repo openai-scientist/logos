@@ -12,7 +12,7 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
 from pydantic import BaseModel
 
 from logos_experiment_design.plan import current_diagnosis
@@ -27,16 +27,16 @@ RECORD_PRIOR_KNOWLEDGE = ActionType(
     name="experiment_design.record_prior_knowledge", group=ActionGroup.read_compute
 )
 KEY = "prior_knowledge"
-QUESTION = (
-    "Before the plan is locked: have you already looked at this dataset yourself? For example a "
-    "table, a chart, an average or an earlier analysis of these rows. Looking first can steer "
-    "what you choose to test, so a reader of the study needs to know. Pick an answer, or type "
-    "what you looked at."
+QUESTION = frame(
+    "Before the plan is locked: have you already looked at this dataset yourself?",
+    "For example a table, a chart, an average or an earlier analysis of these rows.",
+    "Answer as it was. If you looked at nothing, pick the first option. If you looked at "
+    "something, type what you looked at.",
+    "If you skip, the plan says only that your answer was not recorded. It does not say that you "
+    "saw nothing.",
+    "Looking first can steer what you choose to test, so a reader of the study needs to know.",
 )
-WHY = (
-    "Only you know what you have looked at. If you skip, the plan says only that your answer was "
-    "not recorded. It does not say that you saw nothing."
-)
+WHY = "Only you know what you have looked at."
 
 
 class PriorArgs(BaseModel):

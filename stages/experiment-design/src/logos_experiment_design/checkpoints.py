@@ -135,5 +135,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The plan, the programs and the expected outputs are pinned. A later change "
         "is a recorded departure from the plan.",
         risk="A flaw in the plan stays in every result. Read the plan before you lock it.",
+        otherwise="Nothing is locked. Answer no and type what to change; the agent revises the "
+        "plan and asks again.",
     ),
 }
