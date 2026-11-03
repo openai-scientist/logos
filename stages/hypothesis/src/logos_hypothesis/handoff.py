@@ -37,6 +37,8 @@ LITERATURE_BASE_ID = "literature-base"
 HYPOTHESIS_SET_ID = "hypothesis-set"
 RESEARCHER_REASON = "proposed by the researcher"
 _QUOTED = ("population", "setting", "design", "sample_size")
+#: The quoted fields that say what data a study used.
+_DATA_FIELDS = ("population", "setting", "sample_size")
 
 
 def _selected(ws: Workspace) -> list[dict[str, Any]]:
@@ -130,10 +132,20 @@ def build_hypotheses(ws: Workspace) -> HypothesesArtifact:
 # -- evidence.json ----------------------------------------------------------------------------
 
 
+def _sentences(quotes: list[str]) -> str | None:
+    """Quotes of the abstract as sentences, each as it stands with an end mark when it has none;
+    None when there is no quote."""
+    kept = [q.strip() for q in quotes if q.strip()]
+    return " ".join(q if q[-1] in ".!?" else f"{q}." for q in kept) or None
+
+
 def build_evidence(ws: Workspace) -> EvidenceArtifact:
+    """One card per stored card, as the paper stage reads it: ``findings`` and ``data`` are the
+    card's quotes from the abstract, so a sentence that rests on a card can be traced to a sentence
+    of the paper's own abstract. A card names only the hypotheses of the published set."""
     records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}
     citing: dict[str, list[str]] = {}
-    for h in ws.get("hypotheses") or []:
+    for h in _selected(ws):
         for card_id in h["card_ids"]:
             citing.setdefault(card_id, []).append(h["id"])
     cards: list[EvidenceCard] = []
@@ -155,6 +167,8 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
                 year=(record.year or None) if record else None,
                 doi=(record.doi or None) if record else None,
                 abstract=record.abstract if record else None,
+                findings=_sentences(quotes.get("effects", [])),
+                data=_sentences([q for name in _DATA_FIELDS for q in quotes.get(name, [])]),
                 quotes=quotes,
                 hypothesis_ids=citing.get(card.card_id, []),
             )

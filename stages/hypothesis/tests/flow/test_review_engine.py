@@ -13,6 +13,7 @@ import pytest
 from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import HypothesisSet, LiteratureBase
 from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness
 
 from logos_hypothesis.engine import build_spec
@@ -648,3 +649,31 @@ async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication
         assert third.prior_effect_range is None
         assert first.contribution_type.value != "search_limited"
         assert first.prior_effect_range["low"] == first.prior_effect_range["high"] == 0.21
+
+
+async def test_the_paper_stage_reads_the_cards_with_findings_and_quotes_from_their_abstracts(
+    tmp_path,
+):
+    """The published artifacts are read the way the paper stage reads them: the contract models. A
+    card that failed to validate would be read as no card at all."""
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        hypotheses = HypothesesArtifact.model_validate_json(json.dumps(files["hypotheses.json"][1]))
+        cards = EvidenceArtifact.model_validate_json(json.dumps(files["evidence.json"][1])).cards
+        assert len(cards) == len(INCLUDED)
+        published = {x.id for x in hypotheses.hypotheses}
+        assert published and {i for c in cards for i in c.hypothesis_ids} <= published
+        assert {r for x in hypotheses.hypotheses for r in x.evidence_refs} <= {
+            c.card_id for c in cards
+        }
+        for card in cards:
+            assert card.abstract and card.doi and card.findings
+            source = normalise_quote(card.abstract)
+            assert normalise_quote("a sentence this abstract never says") not in source
+            for quotes in card.quotes.values():
+                assert all(normalise_quote(q) in source for q in quotes)
+            for sentence in re.split(r"(?<=\.)\s+", card.findings):
+                assert normalise_quote(sentence.removesuffix(".")) in source
+        assert any(c.data for c in cards)
