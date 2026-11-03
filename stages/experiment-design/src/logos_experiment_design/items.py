@@ -206,12 +206,6 @@ def tail_ratio(column: dict[str, Any]) -> float | None:
     return float((high - low) / (q3 - q1)) if q3 > q1 else None
 
 
-TIME_CAP_NOTE = (
-    " (the diagnosis stopped at its time cap; make the program cheaper: fewer covariates or "
-    "levels, or a cheaper family)"
-)
-
-
 def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) -> list[str]:
     """A heavy-tailed numeric exposure or outcome needs a recorded choice: a log transform of it
     in the program, or a tail choice saying why it stays on its raw scale. Code does not force
@@ -254,7 +248,12 @@ def _diagnosis_problems(ws: Workspace, hid: str) -> list[str]:
         )
         return [f"{hid}: the design diagnosis {why}"]
     found: list[str] = []
-    cap = TIME_CAP_NOTE if entry.get("stopped_by_time_cap") else ""
+    cap = (
+        " (the diagnosis stopped at its time cap; make the program cheaper: fewer covariates or "
+        "levels, or a cheaper family)"
+        if entry.get("stopped_by_time_cap")
+        else ""
+    )
     known = {r["id"] for r in ws.get("releases") or []}
     twin = entry.get("twin") or {}
     if not twin.get("releases") or not set(twin["releases"]) <= known:
@@ -336,10 +335,11 @@ def check_design_diagnosis(ws: Workspace) -> CheckResult:
 
 
 def _cannot_be_diagnosed(ws: Workspace, hid: str) -> str | None:
-    """Why the test of ``hid`` cannot finish, in plain words, or None. Only two causes count: two
-    different programs that do not compute, as the set_aside tool requires, and a test that ran
-    into its time cap. Any other unmet check (a stale test, a missing choice, a fault of the data
-    host) has a repair, so code does not end the hypothesis for it."""
+    """Why the test of ``hid`` will not pass, in plain words, or None. Two different programs that
+    do not compute count, as the set_aside tool requires, and so does a finished test of the current
+    program that fails a check: the agent had its repair and the numbers stand. Anything else (a
+    stale or missing test, a missing tail choice, a fault of the data host) has a repair, so code
+    does not end the hypothesis for it."""
     program = programs.current(ws, hid)
     if program is None:
         return None
@@ -350,9 +350,12 @@ def _cannot_be_diagnosed(ws: Workspace, hid: str) -> str | None:
         and len(seen.get("failed_shas") or []) >= FAILED_PROGRAMS
     ):
         return f"{FAILED_PROGRAMS} different programs of it did not compute"
-    if any(TIME_CAP_NOTE in problem for problem in _diagnosis_problems(ws, hid)):
-        return "its test ran into the time cap, even after the agent worked on the program"
-    return None
+    entry = current_diagnosis(ws, hid)
+    if entry is None:
+        return None
+    tails = tail_problems(ws, hid, entry, program)
+    measured = [p for p in _diagnosis_problems(ws, hid) if p not in tails]
+    return f"its test failed a check, even after the repair: {measured[0]}" if measured else None
 
 
 def set_aside_undiagnosed(ws: Workspace) -> bool:

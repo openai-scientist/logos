@@ -222,7 +222,7 @@ def test_code_keeps_a_hypothesis_that_only_lacks_a_choice_of_the_agent(diagnosed
     assert items.set_aside_undiagnosed(ws) is False
 
 
-def test_code_sets_aside_a_hypothesis_whose_test_ran_into_the_time_cap(diagnosed):
+def test_code_sets_aside_a_hypothesis_whose_finished_test_fails_a_check(diagnosed):
     ctx, ws = diagnosed
     call(ctx, ws, "run_diagnosis")
     stored = ws.get("diagnosis")
@@ -230,10 +230,9 @@ def test_code_sets_aside_a_hypothesis_whose_test_ran_into_the_time_cap(diagnosed
     capped["null"] = {**capped["null"], "permutations": 0}
     put(ws, "diagnosis", {**stored, "H3": capped})
     assert items.set_aside_undiagnosed(ws) is True
-    assert aside_of(ws)["H3"]["reason"] == (
-        "Code left it out: its test ran into the time cap, even after the agent worked on the "
-        "program."
-    )
+    record = aside_of(ws)["H3"]
+    assert "permutations ran" in record["reason"] and "time cap" in record["reason"]
+    assert "did not pass" in aside_lines({"id": "H3", **record})
 
 
 def test_code_sets_nothing_aside_when_no_hypothesis_would_stay(diagnosed, monkeypatch):
