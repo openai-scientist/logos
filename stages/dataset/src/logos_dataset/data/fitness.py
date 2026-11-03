@@ -125,7 +125,11 @@ def fitness(
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
         reasons.append(_repeat_reason(repeated))
-    for kind, reason in (("near_copy", _near_copy_reason), ("scale_shift", _scale_shift_reason)):
+    for kind, reason in (
+        ("near_copy", _near_copy_reason),
+        ("scale_shift", _scale_shift_reason),
+        ("unit_break", _column_reason),
+    ):
         if found := [a for a in anomalies if a.get("kind") == kind]:
             rules.append(kind)
             reasons.append(reason(found))

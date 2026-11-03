@@ -42,8 +42,8 @@ from logos_dataset.workspace import (
 )
 
 _SHA = re.compile(r"[a-f0-9]{64}")
-#: The anomaly kinds that need a recipe step or a plan requirement. A near_copy or a scale_shift
-#: has none: it is stated in the fitness reasons instead.
+#: The anomaly kinds that need a recipe step or a plan requirement. A near_copy, a scale_shift or a
+#: unit_break has none: it is stated in the fitness reasons instead.
 ANSWERED_KINDS = ("validity", "suspect_code")
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")

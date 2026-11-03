@@ -1,7 +1,7 @@
 """Measurable oddities of numeric columns that code reports, so that no agent has to notice them:
 a code that many rows share at an end of a column, far from every other value, values far from
 the median or a lopsided middle in one column, two columns that move almost together, and a
-column recorded in another unit in some groups of rows.
+column recorded in another unit in some groups of rows or from one point of an ordered column on.
 
 Each function returns names, levels and counts only. A value leaves only when at least five rows
 hold it; a relation between a column and another leaves as the fact that they move together, with
@@ -29,6 +29,13 @@ SCALE_GROUP_ROWS = 30  # fewest rows of a group that is compared
 SCALE_MAX_LEVELS = 20  # most levels of a column that groups the rows
 SCALE_TOLERANCE = 0.25  # a ratio from a fifth less to a quarter more counts as that power
 SCALE_POWERS = (10, 100, 1000)
+BREAK_MIN_RATIO = 1.5  # least change of the median at the point where the unit changes
+BREAK_TOLERANCE = 0.25  # how far the whole sides and the spreads may stray from that change
+BREAK_WINDOW = 3  # levels of the ordered column on each side of the point
+BREAK_MIN_SHARE = 0.1  # least share of the filled rows on each side of the point
+BREAK_LEVEL_ROWS = 5  # fewest filled rows of a level of the ordered column
+BREAK_MIN_LEVELS = 8  # fewest values of a column that orders the rows
+BREAK_MAX_LEVELS = 120  # most values of a column that orders the rows
 
 
 def _numbers(series: pd.Series) -> pd.Series:
@@ -230,6 +237,78 @@ def scale_shifts(
             found.append(
                 {"column": str(column), "by": str(by), "levels": sorted(affected), "power": power}
             )
+    return found
+
+
+def _level_medians(numbers: pd.Series, order: pd.Series) -> pd.Series:
+    """The median of each value of ``order`` with enough filled rows, in the order of its values."""
+    groups = numbers.groupby(order.loc[numbers.index])
+    return groups.median()[groups.size() >= BREAK_LEVEL_ROWS].sort_index()
+
+
+def _deviation(numbers: pd.Series) -> float:
+    return float((numbers - numbers.median()).abs().median())
+
+
+def _unit_break(numbers: pd.Series, order: pd.Series) -> dict[str, Any] | None:
+    """The one jump of ``numbers`` along ``order``: the point with the largest change of the median
+    between the levels just before and just after it. It counts when that change is at least
+    ``BREAK_MIN_RATIO``, the medians within each side stay closer together than that change, and
+    the whole sides and their spreads change by the same ratio."""
+    medians = _level_medians(numbers, order)
+    if len(medians) < 2 * BREAK_WINDOW or (medians <= 0).any():
+        return None
+    logs = np.log(medians.to_numpy(dtype=float))
+    jumps = [
+        abs(logs[i : i + BREAK_WINDOW].mean() - logs[i - BREAK_WINDOW : i].mean())
+        for i in range(BREAK_WINDOW, len(logs) - BREAK_WINDOW + 1)
+    ]
+    cut = medians.index[BREAK_WINDOW + int(np.argmax(jumps))]
+    near = float(np.exp(max(jumps)))
+    held = order.loc[numbers.index]
+    before, after = numbers[held < cut], numbers[held >= cut]
+    least = max(SCALE_GROUP_ROWS, BREAK_MIN_SHARE * len(numbers))
+    if near < BREAK_MIN_RATIO or min(len(before), len(after)) < least:
+        return None
+    place = medians.index.get_loc(cut)
+    wander = max(np.ptp(logs[:place]), np.ptp(logs[place:]))
+    if wander >= float(np.log(near)):
+        return None
+    low, high = sorted((before, after), key=lambda side: float(side.median()))
+    if float(low.median()) <= 0 or _deviation(low) == 0:
+        return None
+    ratio = float(high.median()) / float(low.median())
+    tolerance = 1 + BREAK_TOLERANCE
+    if not near / tolerance <= ratio <= near * tolerance:
+        return None
+    if not ratio / tolerance <= _deviation(high) / _deviation(low) <= ratio * tolerance:
+        return None
+    return {"cut": float(cut), "ratio": round(ratio, 1)}
+
+
+def unit_breaks(
+    frame: pd.DataFrame, numeric: Sequence[str], max_columns: int
+) -> list[dict[str, Any]]:
+    """A numeric column that looks recorded in another unit from one point of an ordered column on
+    (a month, a year, a wave): the column of whole numbers with ``BREAK_MIN_LEVELS`` to
+    ``BREAK_MAX_LEVELS`` values and the strongest such jump. A steady trend has no single jump, and
+    a change of the median alone leaves the spread as it was, so neither counts."""
+    numbers = {str(c): _numbers(frame[c]) for c in numeric[:max_columns] if c in frame.columns}
+    orders = [
+        c
+        for c, values in numbers.items()
+        if BREAK_MIN_LEVELS <= values.nunique() <= BREAK_MAX_LEVELS
+        and bool((values == values.round()).all())
+    ]
+    found: list[dict[str, Any]] = []
+    for column, values in numbers.items():
+        breaks = [
+            {"column": column, "by": by, **hit}
+            for by in orders
+            if by != column and (hit := _unit_break(values, numbers[by].reindex(frame.index)))
+        ]
+        if breaks:
+            found.append(max(breaks, key=lambda hit: (hit["ratio"], hit["by"])))
     return found
 
 

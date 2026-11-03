@@ -29,6 +29,7 @@ from logos_tables.numeric_anomalies import (
     near_copies,
     scale_shifts,
     suspect_codes,
+    unit_breaks,
 )
 from logos_tables.quality import missingness_patterns, profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
@@ -177,6 +178,7 @@ def _missingness(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         "suspect_codes": suspect_codes(typed, a.numeric, a.missing_codes, a.min_cell),
         "near_copies": near_copies(typed, a.numeric, a.identifiers, a.max_columns),
         "scale_shifts": scale_shifts(typed, a.numeric, a.max_columns),
+        "unit_breaks": unit_breaks(typed, a.numeric, a.max_columns),
         "extremes": extreme_values(
             typed,
             a.numeric,

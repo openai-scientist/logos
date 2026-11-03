@@ -280,6 +280,29 @@ def test_a_group_under_thirty_rows_is_not_compared_for_scale():
     assert _oddities(_scales(10, n=25), numeric=["mid"])["scale_shifts"] == []
 
 
+def _months(factor, trend=0.0, shift=0.0, seed=7, rows=40, months=24):
+    rng = np.random.default_rng(seed)
+    month = np.repeat(np.arange(1, months + 1), rows)
+    values = rng.normal(80, 12, len(month)) + shift * (month >= 13) + trend * month
+    values = np.where(month >= 13, values * factor, values)
+    return pd.DataFrame({"weight": values, "month": month})
+
+
+def test_a_column_that_jumps_with_its_spread_from_one_month_on_is_a_unit_break():
+    answer = _oddities(_months(2.2))
+    assert answer["unit_breaks"] == [{"column": "weight", "by": "month", "cut": 13.0, "ratio": 2.2}]
+    # the jump of 2.2 is no power of ten, so the scale shift rule cannot see it
+    assert answer["scale_shifts"] == []
+
+
+def test_a_steady_trend_is_not_a_unit_break():
+    assert _oddities(_months(1.0, trend=4.0))["unit_breaks"] == []
+
+
+def test_a_jump_of_the_median_alone_is_not_a_unit_break():
+    assert _oddities(_months(1.0, shift=60.0))["unit_breaks"] == []
+
+
 def test_a_ratio_of_five_is_not_a_scale_shift():
     assert _oddities(_scales(5), numeric=["mid"])["scale_shifts"] == []
 

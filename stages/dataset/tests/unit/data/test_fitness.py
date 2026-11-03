@@ -127,6 +127,14 @@ def test_plan_requirement_off_question_columns_is_no_limit():
     assert fitness(qmap(), {}, [{"column": "other"}], OK)[0] == Fitness.fit
 
 
+def test_a_unit_break_is_a_limit_that_states_its_text():
+    text = "weight jumps at month 19"
+    jump = {"kind": "unit_break", "columns": ["weight", "month"], "text": text}
+    verdict, reasons, rules = fitness([], {}, [], OK, anomalies=[jump])
+    assert verdict == Fitness.fit_with_limits and rules == ["unit_break"]
+    assert reasons == [text]
+
+
 def test_a_near_copy_and_a_scale_shift_are_limits_that_name_their_columns():
     copy = {"kind": "near_copy", "columns": ["final", "exam"]}
     shift = {"kind": "scale_shift", "columns": ["midterm", "batch"], "levels": ["b2"]}

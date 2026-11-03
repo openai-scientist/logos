@@ -95,11 +95,12 @@ min_cell minus 1 is never shown.
   check shows a wrong rule, so correct the rule instead. A set_invalid_missing step that would cut
   more than cut_share_max of the filled values of a categorical column is refused the same way: the
   values stay and the concern stays a finding.
-- Numeric oddities: code reports three more anomalies. A suspect_code is one value that many rows
+- Numeric oddities: code reports four more anomalies. A suspect_code is one value that many rows
   share at an end of the column, far from every other value (set_missing_codes citing it, when
   it is a code for a missing answer). A near_copy is a pair of columns that move almost together,
-  and a scale_shift is a column that looks recorded in another unit in some rows; both appear in
-  the fitness reasons and need no recipe step.
+  a scale_shift is a column that looks recorded in another unit in some rows, and a unit_break is a
+  column that jumps with its spread at one point of an ordered column; all three appear in the
+  fitness reasons and need no recipe step.
 - Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
   whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
