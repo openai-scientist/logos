@@ -4,7 +4,7 @@ Code writes (the prelude): ``inputs``, ``snapshot``, ``hypotheses``, ``variables
 ``limits``, ``prior_unseals``, ``split``, ``validation_sources`` and
 ``plan_requirements``. The tools write
 ``estimands`` (with ``estimand_approval``), ``protocols``, ``dags``, ``programs``,
-``decision_rules``, ``robustness``, ``external_validation`` and, after a diagnosis,
+``decision_rules``, ``robustness``, ``external_validation``, ``forecasts`` and, after a diagnosis,
 ``releases``, ``release_answers``, ``diagnosis`` and ``compile_status``; ``lock_plan`` writes
 ``lock``. Every value is JSON-able aggregates; no row of a table is ever in one."""
 

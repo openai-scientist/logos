@@ -229,6 +229,15 @@ ENGINE = (
         "A harmonisation with no pair and no recorded absence is not an answer",
         "items:check_external_validation",
     ),
+    Rule(
+        "records one forecast for every hypothesis of the plan before lock_plan",
+        "items:check_forecasts",
+    ),
+    Rule("the probability, from 0.01 to 0.99", "tools.forecast:forecast_problems"),
+    Rule(
+        "a one-line reason of at most 240 characters",
+        "tools.forecast:forecast_problems",
+    ),
     Rule("After the lock no tool changes the plan.", "guards:locked_guard"),
     Rule("lock_plan is the researcher's action.", "guards:lock_guard"),
 )
@@ -966,6 +975,32 @@ METHOD_CARDS = (
                 "should",
                 "check",
                 "items:check_external_validation",
+            ),
+        ),
+    ),
+    # Brier 1950 defined the mean squared difference between a stated probability and the outcome
+    # (1 if it happened, 0 if not) as a measure of the accuracy of a probability forecast. The
+    # paper gives no modal verb for recording a forecast; the levels are ours.
+    MethodCard(
+        "forecasts",
+        "Verification of forecasts expressed in terms of probability (Brier 1950), adapted",
+        "https://doi.org/10.1175/1520-0493(1950)078%3C0001:VOFEIT%3E2.0.CO;2",
+        (
+            Requirement(
+                "State each forecast as a probability that an event happens, before the event: "
+                "one probability that the verdict of each hypothesis is supported, with a "
+                "one-line reason, kept in the lock.",
+                "should",
+                "check",
+                "items:check_forecasts",
+            ),
+            Requirement(
+                "Score each forecast against the outcome with the squared difference. The "
+                "execution stage scores it after the results are opened, by code.",
+                "should",
+                "different",
+                "the scoring is done by the execution stage, not by this stage; a verdict that is "
+                "inconclusive or not computed is not scored",
             ),
         ),
     ),

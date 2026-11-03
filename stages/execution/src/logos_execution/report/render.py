@@ -7,8 +7,9 @@ import re
 from typing import Any
 
 from logos_analysis.registry.core import CI_LEVEL
-from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle
+from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle, Lock
 
+from logos_execution.report.forecast import COIN_FLIP_SCORE, NOT_RUN, mean_score, score_forecasts
 from logos_execution.report.judge import P_FLOOR, REPORTED_ONLY, bad_diagnostics
 
 _SIGNIFICANT_DIGITS = 4
@@ -1052,6 +1053,76 @@ def _next_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     return [*lines, ""]
 
 
+#: Why a forecast is not scored, by the verdict it met.
+_NOT_SCORED = {
+    "inconclusive": "the data cannot say either way",
+    "not_computed": "the analysis gave no number",
+    NOT_RUN: "the hypothesis was not run",
+}
+
+
+def _forecast_lines(bundle: EvidenceBundle, plan: AnalysisPlan, lock: Lock | None) -> list[str]:
+    """The model forecasts of the lock, each scored against the verdict of its main program. The
+    section is empty when the lock holds none. Nothing in it is an estimate."""
+    if lock is None or not lock.forecasts:
+        return []
+    mains = {h["id"]: h["program"]["experiment_id"] for h in plan.hypotheses}
+    verdicts = {
+        v["hypothesis_id"]: v["verdict"]
+        for v in bundle.verdicts
+        if mains.get(v["hypothesis_id"]) == v["experiment_id"]
+    }
+    scores = score_forecasts(lock.forecasts, verdicts)
+    lines = [
+        "## Model forecasts",
+        "",
+        "Before the plan was locked, the model that helped write it guessed how likely each "
+        "hypothesis was to be supported. These are model forecasts. They changed no verdict, "
+        "grade or next step. Code scored each one after the results were opened: the score is the "
+        "squared gap between the forecast and what happened (1 if the data support the "
+        "hypothesis, 0 if they settle the question against it). A score of 0 is a perfect "
+        "forecast and 1 is the worst. A forecast of 0.5 for every hypothesis would score "
+        f"{fmt(COIN_FLIP_SCORE)}.",
+        "",
+        *_table(
+            [
+                "Hypothesis",
+                "Model forecast of support",
+                "Verdict",
+                "Score",
+                "Reason the model gave",
+            ],
+            [
+                [
+                    s.hypothesis_id,
+                    s.probability,
+                    s.verdict,
+                    "not scored" if s.brier is None else s.brier,
+                    s.reason,
+                ]
+                for s in scores
+            ],
+        ),
+        "",
+    ]
+    if unscored := [s for s in scores if s.brier is None]:
+        lines += [
+            "Not scored: "
+            + "; ".join(
+                f"{s.hypothesis_id} ({_NOT_SCORED.get(s.verdict, s.verdict)})" for s in unscored
+            )
+            + ".",
+            "",
+        ]
+    if (mean := mean_score(scores)) is not None:
+        count = sum(1 for s in scores if s.brier is not None)
+        lines += [
+            f"Mean score over {count} scored forecast{'s' if count != 1 else ''}: {fmt(mean)}.",
+            "",
+        ]
+    return lines
+
+
 _NOT_STUDIED_SHOWN = 12
 
 
@@ -1074,10 +1145,14 @@ def _not_studied_lines(plan: AnalysisPlan) -> list[str]:
 
 
 def results_md(
-    bundle: EvidenceBundle, plan: AnalysisPlan, split: dict[str, Any] | None = None
+    bundle: EvidenceBundle,
+    plan: AnalysisPlan,
+    split: dict[str, Any] | None = None,
+    lock: Lock | None = None,
 ) -> str:
     """The report: one section per hypothesis, then robustness, deviations, the tried ledger and
-    candidates, the replicator report and the next step."""
+    candidates, the replicator report, the scored model forecasts of the ``lock`` and the next
+    step."""
     plan_items = {h["id"]: h for h in plan.hypotheses}
     results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
     main_ids = {h["program"]["experiment_id"] for h in plan.hypotheses}
@@ -1108,6 +1183,7 @@ def results_md(
     out += [""]
     out += _candidate_lines(bundle)
     out += _replicator_lines(bundle)
+    out += _forecast_lines(bundle, plan, lock)
     out += _not_studied_lines(plan)
     out += ["## Next step", "", f"Next step: {_next_step_words(bundle)}", ""]
     out += _next_lines(bundle, plan)

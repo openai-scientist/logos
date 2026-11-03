@@ -215,7 +215,22 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         assert files["records.json"][0].schema_id == names.RECORDS
         assert {r.analysis_id for r in records.records} >= {"H1-main", "H1-validation", "C1"}
         assert files["results.md"][0].schema_id == names.RESULTS
-        assert "H1" in files["results.md"][1].decode()
+        results_text = files["results.md"][1].decode()
+        assert "H1" in results_text
+        # each forecast of the lock is scored against the verdict of its main program
+        main_verdict = {
+            v["hypothesis_id"]: v["verdict"]
+            for v in bundle.verdicts
+            if v["experiment_id"] == f"{v['hypothesis_id']}-main"
+        }
+        section = results_text.split("## Model forecasts", 1)[1].split("\n## ", 1)[0]
+        for hid, probability in (("H1", 0.7), ("H2", 0.25)):
+            settled = {"supported": 1.0, "contradicted": 0.0, "trivial": 0.0, "equivalent": 0.0}
+            if main_verdict[hid] in settled:
+                score = f"{(probability - settled[main_verdict[hid]]) ** 2:.4g}"
+            else:
+                score = "not scored"
+            assert f"| {hid} | {probability} | {main_verdict[hid]} | {score} |" in section
         # the Engineer saw a receipt, never an estimate, before it opened the results
         sealed_task = next(m for m in model.seen if "Repair contract item unseal" in m)
         assert not any(f'"{k}":' in sealed_task for k in ESTIMATE_KEYS)

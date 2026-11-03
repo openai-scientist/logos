@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from logos_contract.handoff import AnalysisPlan, Lock, content_hash
+from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import adjustment, programs
@@ -225,7 +225,13 @@ def lock_for(ws: Workspace, plan: AnalysisPlan, locked_by: str, locked_at: str) 
     """The lock that pins ``plan`` and the programs, golden outputs, snapshot version and split."""
     inputs = mapping(ws, "inputs")
     digest = (mapping(ws, "split").get("mask_digest")) or "none"
+    stored = mapping(ws, "forecasts")
     return Lock(
+        forecasts=[
+            Forecast(hypothesis_id=h["id"], **stored[h["id"]])
+            for h in hypotheses_of(ws)
+            if h["id"] in stored
+        ],
         id=LOCK_ID,
         version=1,
         pinned={plan.id: content_hash(plan)},

@@ -548,6 +548,13 @@ PROTOCOLS = [
     {"hypothesis_id": "H2", "fields": ASSOCIATION},
     {"hypothesis_id": "H3", "fields": ASSOCIATION},
 ]
+FORECASTS = {
+    "forecasts": [
+        {"hypothesis_id": "H1", "probability": 0.6, "reason": "the literature reports this link"},
+        {"hypothesis_id": "H2", "probability": 0.35, "reason": "the effect is small in the cards"},
+        {"hypothesis_id": "H3", "probability": 0.5, "reason": "the cards disagree on the sign"},
+    ]
+}
 
 
 def decline_convention(ctx: StubCtx, ws: Workspace, hid: str) -> None:
@@ -577,6 +584,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         ("robustness", ROBUSTNESS),
         ("design_diagnosis", [{}]),
         ("external_validation", VALIDATION),
+        ("forecasts", [FORECASTS]),
         ("prior_knowledge", [{}]),
     ]
     tool = {
@@ -589,6 +597,7 @@ def fill(ctx: StubCtx, ws: Workspace, *, until: str = "lock") -> None:
         "robustness": "set_robustness",
         "design_diagnosis": "run_diagnosis",
         "external_validation": "set_external_validation",
+        "forecasts": "record_forecasts",
         "prior_knowledge": "record_prior_knowledge",
     }
     for item, calls in steps:

@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 from logos_analysis.program import golden
 from logos_analysis.twin import draw_twin, twin_card
-from logos_contract import AnalysisPlan, DatasetSnapshot, Lock
+from logos_contract import AnalysisPlan, DatasetSnapshot, Forecast, Lock
 from logos_contract.base import InteractionMode
 from logos_contract.envelope import EnvelopeEntry, EnvelopeReceipt, UnsealRequest, UnsealResult
 from logos_contract.handoff import content_hash
@@ -452,6 +452,10 @@ def build(
         split_digest=mask_digest(labels),
         locked_by="researcher",
         locked_at="2026-10-27T21:14:44Z",
+        forecasts=[
+            Forecast(hypothesis_id="H1", probability=0.7, reason="the cards report this link"),
+            Forecast(hypothesis_id="H2", probability=0.25, reason="the cards disagree"),
+        ],
     )
     return World(
         folder,

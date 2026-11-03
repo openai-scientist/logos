@@ -1,4 +1,4 @@
-"""The nine contract items: one check per item, each over the workspace only.
+"""The ten contract items: one check per item, each over the workspace only.
 
 A check never reads a table or a setting. It compares what the tools stored with what the rest of
 the workspace implies, so a value that went stale after another change reads as red. A reason names
@@ -25,6 +25,7 @@ from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
 from logos_experiment_design.tools.estimands import estimand_problems
+from logos_experiment_design.tools.forecast import forecasts_problems
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
 from logos_experiment_design.tools.protocol import protocol_problems
@@ -363,6 +364,10 @@ def check_external_validation(ws: Workspace) -> CheckResult:
     return _red(_each(ws, "external_validation", lambda hid, e: validation_problems(ws, hid, e)))
 
 
+def check_forecasts(ws: Workspace) -> CheckResult:
+    return _red(forecasts_problems(ws))
+
+
 # -- the lock -----------------------------------------------------------------------------------
 
 
@@ -409,6 +414,8 @@ def check_lock(ws: Workspace) -> CheckResult:
     ):
         if getattr(expected, field) != stored[field]:
             return CheckResult(False, f"the lock does not match the plan: {field} differs")
+    if [f.model_dump(mode="json") for f in expected.forecasts] != (stored.get("forecasts") or []):
+        return CheckResult(False, "the lock does not match the plan: forecasts differ")
     if mapping(ws, "lock_renders") != render_hashes(ws):
         return CheckResult(False, "the lock does not match the plan: a render differs")
     return CheckResult(True)
@@ -431,6 +438,7 @@ CONTRACT = [
     ContractItem(
         "external_validation", "external_validation", check_external_validation, ("programs",)
     ),
+    ContractItem("forecasts", "forecasts", check_forecasts, ("design_diagnosis",)),
     ContractItem(
         "lock",
         "lock",
@@ -443,6 +451,7 @@ CONTRACT = [
             "decision_rules",
             "robustness",
             "design_diagnosis",
+            "forecasts",
         ),
     ),
 ]

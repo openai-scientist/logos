@@ -178,6 +178,17 @@ class AnalysisPlan(HandoffObject):
     )
 
 
+class Forecast(ContractModel):
+    """A model forecast, recorded before the lock: the probability that the verdict of one
+    hypothesis will be ``supported``, with a one-line reason. It is a stated value of a model, not
+    a result, and no verdict, grade, gate or next step reads it."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    hypothesis_id: str
+    probability: float = Field(ge=0.01, le=0.99)
+    reason: str = Field(min_length=1)
+
+
 class Lock(HandoffObject):
     spec_hash: str
     program_hash: str
@@ -186,6 +197,9 @@ class Lock(HandoffObject):
     split_digest: str
     locked_by: str
     locked_at: str
+    #: The model forecasts of the plan, one per hypothesis. Left out when empty, so a lock saved
+    #: without them keeps the hash it had before the field existed.
+    forecasts: list[Forecast] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class LaneCandidate(ContractModel):
