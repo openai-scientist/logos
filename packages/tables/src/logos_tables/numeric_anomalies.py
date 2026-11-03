@@ -291,8 +291,9 @@ def unit_breaks(
 ) -> list[dict[str, Any]]:
     """A numeric column that looks recorded in another unit from one point of an ordered column on
     (a month, a year, a wave): the column of whole numbers of at least zero with
-    ``BREAK_MIN_LEVELS`` to ``BREAK_MAX_LEVELS`` values and the strongest such jump. A steady trend has no single jump, and
-    a change of the median alone leaves the spread as it was, so neither counts."""
+    ``BREAK_MIN_LEVELS`` to ``BREAK_MAX_LEVELS`` values and the strongest such jump. A steady trend
+    has no single jump, and a change of the median alone leaves the spread as it was, so neither
+    counts."""
     numbers = {str(c): _numbers(frame[c]) for c in numeric[:max_columns] if c in frame.columns}
     orders = [
         c
