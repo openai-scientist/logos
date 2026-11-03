@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from logos_contract import (
     EVIDENCE_RECORDS,
+    PLATFORM_EXPERIMENT_RESULT,
     REVIEW_FINDINGS,
     REVISION_DIFF,
     REVISION_RESPONSE,
@@ -36,7 +37,13 @@ GATE_MODES = frozenset({InteractionMode.light})
 MAX_LIGHT_GATES = 3
 # Schemas the contract owns and the Platform reads; any engine may output them.
 CONTRACT_OUTPUT_SCHEMAS = frozenset(
-    {EVIDENCE_RECORDS, REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE}
+    {
+        EVIDENCE_RECORDS,
+        PLATFORM_EXPERIMENT_RESULT,
+        REVIEW_FINDINGS,
+        REVISION_DIFF,
+        REVISION_RESPONSE,
+    }
 )
 
 

@@ -948,11 +948,19 @@ async def accept_stage(
         raise APIError(409, "ARTIFACT_NOT_READY", "Published primary artifact is missing")
     if next_config:
         caps = await engine_capabilities(app_state, next_config.engine)
-        if parse_schema_id(artifact.schema_id) not in [
-            parse_schema_id(schema) for schema in caps.input_schemas
-        ]:
+        takes = {parse_schema_id(schema) for schema in caps.input_schemas}
+        # The next engine may read another artifact of this stage instead of its primary: the
+        # execution stage publishes its evidence bundle as primary and the result package that
+        # the writing stage reads beside it.
+        others = await _latest_by_schema(db, stage_run.id, skip_id=artifact.id)
+        if parse_schema_id(artifact.schema_id) not in takes and not any(
+            parse_schema_id(schema) in takes for schema in others
+        ):
             raise APIError(
-                409, "SCHEMA_MISMATCH", "Next engine does not accept the primary artifact schema"
+                409,
+                "SCHEMA_MISMATCH",
+                "Next engine accepts neither the primary artifact schema nor any other artifact "
+                "of this stage",
             )
     extra_refs = await _extra_input_refs(db, app_state, run, stage_run, artifact, next_config)
     if next_config:

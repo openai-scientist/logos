@@ -1,0 +1,1036 @@
+"""The experiment result package of a run: what the writing stage reads, built from the plan, the
+lock, the snapshot, the evidence bundle and the run record.
+
+Every value comes from one of those records. A value the run did not record is left out, and the
+package says so in ``quality.validation.missing_items``; no placeholder stands in for it. No data
+row enters the package. The verdict of each hypothesis is the one the execution stage decided under
+the interpretation table that the plan locked (``results.verdicts``).
+
+This is not the replication package (``package.py``): that one lets a third party rerun the
+confirmatory analysis. This one states results for a reader; it reads the replication package for
+the seeds and the file digests instead of computing them again.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
+from typing import Any
+
+from logos_analysis.registry.core import CI_LEVEL
+from logos_contract import PLATFORM_EXPERIMENT_RESULT
+from logos_contract.artifacts import ExperimentResultPackage, check_result_package
+from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_engine.harness import Actor, Workspace
+
+from logos_execution import handoff
+from logos_execution.programs import MAIN, slots
+from logos_execution.report.render import _FLAG_WORDS
+from logos_execution.workspace import base_seed, lock_of, mapping, plan_of, snapshot_of
+
+PACKAGE_FILE = "experiment_result.json"
+PACKAGE_SCHEMA = PLATFORM_EXPERIMENT_RESULT
+
+_SPLIT_ID = "confirmation"
+_NOT_PROVIDED = "not provided"
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+#: The verdicts of the execution stage the package keeps by name; every other one (an interval
+#: that settles nothing, a program with no number) is "not shown".
+_KEPT_VERDICTS = frozenset({"supported", "contradicted", "equivalent", "trivial"})
+_GATES = (
+    ("QG01", "Objective and metric"),
+    ("QG02", "Data and environment provenance"),
+    ("QG03", "Experimental design"),
+    ("QG04", "Leakage and independence"),
+    ("QG05", "Implementation validity"),
+    ("QG06", "Comparative fairness"),
+    ("QG07", "Inference and robustness"),
+    ("QG08", "Provenance and reproducibility"),
+    ("QG09", "Evidence completeness"),
+    ("QG10", "Package and handoff"),
+)
+#: Flags that say a robustness check or a diagnostic of the result failed.
+_ROBUSTNESS_FLAGS = ("not_robust", "bad_diagnostic", "negative_control_associated")
+#: How serious a deviation is, by the type code gave it: a result left out changes what the plan
+#: gets; a rerun or a reported change does not by itself.
+_SEVERITY = {"result_not_used": "major"}
+_EXIT_CATEGORY = {"timeout": "timeout", "out_of_memory": "resource"}
+
+
+class _Missing:
+    """The values the package lacks, one entry each."""
+
+    def __init__(self) -> None:
+        self.items: list[dict[str, str]] = []
+
+    def add(self, item: str, required_by: str, action: str) -> None:
+        self.items.append({"item": item, "required_by": required_by, "action": action})
+
+
+def _generated_by() -> str:
+    try:
+        return f"logos-execution {version('logos-execution')}"
+    except PackageNotFoundError:
+        return "logos-execution"
+
+
+def _when(text: Any) -> datetime | None:
+    try:
+        found = datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
+
+
+def _text(value: Any) -> str:
+    return ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+
+
+def _label(hypothesis: Mapping[str, Any]) -> str:
+    return "confirmatory" if hypothesis.get("label") == "confirmatory" else "exploratory"
+
+
+def _levels(hypothesis: Mapping[str, Any]) -> tuple[str, str]:
+    """The names of the target and the reference level of the exposure of a hypothesis."""
+    name = _text(hypothesis["program"]["exposure"])
+    contrast = ((hypothesis.get("estimand") or {}).get("exposure") or {}).get("contrast")
+    if isinstance(contrast, list) and contrast:
+        reference = str(hypothesis["program"].get("reference_level") or contrast[0])
+        target = next((str(c) for c in contrast if str(c) != reference), str(contrast[-1]))
+        return f"{name} = {target}", f"{name} = {reference}"
+    return f"{name}, one unit higher", f"{name}, at the reference value"
+
+
+def _population_rule(program: Mapping[str, Any]) -> str:
+    parts = []
+    for rule in program.get("population") or []:
+        if rule.get("levels"):
+            parts.append(f"{rule['variable']} in {_text(rule['levels'])}")
+        else:
+            bounds = [
+                f"{rule['variable']} {op} {rule[key]}"
+                for op, key in ((">=", "min"), ("<=", "max"))
+                if rule.get(key) is not None
+            ]
+            parts.extend(bounds)
+    parts.append(str(program.get("missing_data") or "complete_case").replace("_", " "))
+    return ", ".join(parts)
+
+
+def _outcome(hypothesis: Mapping[str, Any]) -> str:
+    return _text(hypothesis["program"]["outcome"])
+
+
+def _measure(hypothesis: Mapping[str, Any]) -> str:
+    """What the estimate measures, in the plan's words; else composed from the program."""
+    program = hypothesis["program"]
+    return str(
+        (hypothesis.get("estimand") or {}).get("summary_measure")
+        or f"{program['family']} estimate of {_outcome(hypothesis)} on {_text(program['exposure'])}"
+    )
+
+
+def _outcome_unit(snapshot: DatasetSnapshot, hypothesis: Mapping[str, Any]) -> str | None:
+    outcome = _outcome(hypothesis)
+    entry = next((d for d in snapshot.dictionary if d.get("column") == outcome), None)
+    return (entry or {}).get("unit") or None
+
+
+def _specification(
+    plan: AnalysisPlan,
+    lock: Lock,
+    snapshot: DatasetSnapshot,
+    question: str | None,
+    missing: _Missing,
+    warnings: list[str],
+) -> dict[str, Any]:
+    planned = plan.hypotheses
+    lead = next((h for h in planned if h.get("role") == "primary"), planned[0])
+    labels = {_label(h) for h in planned}
+    if question is None:
+        question = next(
+            (q.get("question") for q in snapshot.question_map if q.get("question")), None
+        )
+    if not question:
+        missing.add("title and question", "protocol.specification", "send the research case")
+        question = _NOT_PROVIDED
+    claim = {"causal": "causal", "prediction": "predictive"}.get(
+        lead.get("claim_type"), "descriptive"
+    )
+    metrics: list[dict[str, Any]] = []
+    treatments: list[dict[str, Any]] = []
+    hypotheses: list[dict[str, Any]] = []
+    analyses: list[dict[str, Any]] = []
+    rules: list[str] = []
+    exclusions: list[str] = []
+    prior: list[str] = []
+    interval = f"{CI_LEVEL:.0%} confidence interval"
+    family = plan.family_structure
+    for h in planned:
+        hid, program, rule = h["id"], h["program"], h.get("decision_rule") or {}
+        outcome = _outcome(h)
+        direction = str(rule.get("direction") or "")
+        target, reference = _levels(h)
+        metric_id = f"{hid}-estimate"
+        if direction not in ("< 0", "> 0"):
+            warnings.append(
+                f"{hid} predicts no direction ({direction or 'none'}), so its metric is shown as "
+                "higher"
+            )
+        unit = _outcome_unit(snapshot, h)
+        if unit is None:
+            missing.add(
+                f"unit of {outcome}",
+                f"metric {metric_id}",
+                "add the unit to the data dictionary",
+            )
+        metrics.append(
+            {
+                "metric_id": metric_id,
+                "name": f"{rule.get('metric') or program['family']} of {outcome}",
+                "definition": _measure(h),
+                "unit": unit or str(rule.get("metric") or ""),
+                "direction": "lower" if direction == "< 0" else "higher",
+                "aggregation": f"one {program['family']} estimate on the confirmation rows",
+                "granularity": "the rows analysed",
+                "primary": h.get("role") == "primary",
+                "valid_min": None,
+                "valid_max": None,
+            }
+        )
+        for suffix, role, name in (
+            ("target", "proposed", target),
+            ("reference", "control", reference),
+        ):
+            treatments.append(
+                {
+                    "treatment_id": f"{hid}-{suffix}",
+                    "name": name,
+                    "role": role,
+                    "model": program["family"],
+                    "inputs": [],
+                    "grid": {},
+                }
+            )
+        hypotheses.append(
+            {
+                "hypothesis_id": hid,
+                "statement": h["statement"],
+                "priority": "primary"
+                if h.get("role") == "primary" and _label(h) == "confirmatory"
+                else "secondary",
+                "status": "planned",
+                "reason": None,
+                "metric_ids": [metric_id],
+            }
+        )
+        decision = None
+        if direction in ("< 0", "> 0"):
+            decision = {
+                "null_value": 0.0,
+                "direction": "less" if direction == "< 0" else "greater",
+                "min_effect": rule.get("sesoi"),
+            }
+        analyses.append(
+            {
+                "analysis_id": f"{hid}-analysis",
+                "analysis_class": _label(h),
+                "hypothesis_ids": [hid],
+                "metric_id": metric_id,
+                "estimand": _measure(h),
+                "comparison": f"{target} versus {reference}",
+                "method": f"{program['family']}, adjusted for "
+                f"{_text(program.get('covariates') or 'nothing')}",
+                "interval": interval,
+                "unit_of_analysis": str(snapshot.split.get("unit_column") or "row"),
+                "multiplicity": (
+                    f"{family['secondary_correction']} across "
+                    f"{len(family.get('order') or [])} hypotheses"
+                    if family.get("secondary_correction")
+                    else None
+                ),
+                "failure_policy": "A failed program is reported with its reason, never dropped.",
+                "decision": decision,
+            }
+        )
+        rules.append(
+            f"{hid} ({_label(h)}): predicted {direction or 'no direction'}; "
+            f"alpha {rule.get('alpha')}; "
+            f"margin {rule.get('sesoi')}"
+        )
+        exclusions.append(f"{hid}: {_population_rule(program)}")
+        status = (h.get("prior_knowledge") or {}).get("status")
+        text = (h.get("prior_knowledge") or {}).get("text")
+        prior.append(f"{hid}: {status or 'no status'}" + (f" - {text}" if text else ""))
+    for entry in plan.set_aside:
+        hypotheses.append(
+            {
+                "hypothesis_id": entry["id"],
+                "statement": f"{entry['id']} was set aside before the lock; the plan keeps no "
+                "statement of it",
+                "priority": "secondary",
+                "status": "deferred",
+                "reason": entry.get("reason") or "set aside before the lock",
+                "metric_ids": [],
+            }
+        )
+    rules.append(
+        "The verdict of each hypothesis is decided by code from the interpretation table that "
+        "the plan locked before the results were opened. " + str(family.get("rule") or "")
+    )
+    missing.add("the plan as written", "protocol.specification", "attach the plan as a document")
+    return {
+        "ees_id": plan.id,
+        "version": plan.version,
+        "sha256": lock.spec_hash,
+        "document_artifact_id": None,
+        "title": question,
+        "question": question,
+        "objective": lead["statement"],
+        "population": str(
+            (lead.get("estimand") or {}).get("population")
+            or (lead.get("protocol") or {}).get("population")
+            or _population_rule(lead["program"])
+        ),
+        "claim_kind": claim,
+        "classification": {
+            "objectives": ["comparison"],
+            "methods": ["observational_evaluation"],
+            "strategy": labels.pop() if len(labels) == 1 else "confirmatory",
+            "result_kinds": ["empirical_finding"],
+            "templates": [],
+        },
+        "assurance_target": None,
+        "units": [],
+        "factors": [],
+        "inputs": [],
+        "treatments": treatments,
+        "metrics": metrics,
+        "hypotheses": hypotheses,
+        "analyses": analyses,
+        "decision_rule": " ".join(rules),
+        "exclusion_rule": "; ".join(exclusions),
+        "prior_knowledge": prior,
+    }
+
+
+def _flow_descriptives(
+    figures: Sequence[Mapping[str, Any]], hypothesis_of: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for figure in figures:
+        if figure.get("chart_key") != "flow_diagram":
+            continue
+        for experiment_id, steps in (figure["data"].get("programs") or {}).items():
+            for i, step in enumerate(steps):
+                if isinstance(step.get("rows"), int):
+                    found.append(
+                        {
+                            "descriptive_id": f"{experiment_id}-step-{i}",
+                            "analysis_id": f"{hypothesis_of[experiment_id]}-analysis",
+                            "metric_id": None,
+                            "label": f"Rows after: {step['step']}",
+                            "value": step["rows"],
+                            "n": step["rows"],
+                            "unit": "rows",
+                            "run_ids": [experiment_id],
+                        }
+                    )
+    return found
+
+
+def _figures(
+    plan: AnalysisPlan,
+    bundle: EvidenceBundle,
+    descriptives: Sequence[Mapping[str, Any]],
+    comparison_ids: set[str],
+    units: Mapping[str, str],
+    hypothesis_of: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    questions = {s["id"]: s.get("question") or s["id"] for s in plan.figure_slots}
+    found: list[dict[str, Any]] = []
+    for figure in bundle.tables_and_figures:
+        key, data = figure.get("chart_key"), figure.get("data") or {}
+        title = questions.get(figure.get("slot_id"), str(figure.get("slot_id")))
+        if key == "flow_diagram":
+            rows = [
+                {"program": eid, "step": str(s["step"]), "rows": s["rows"]}
+                for eid, steps in (data.get("programs") or {}).items()
+                for s in steps
+                if isinstance(s.get("rows"), int)
+            ]
+            sources = [d["descriptive_id"] for d in descriptives]
+            if rows and sources:
+                found.append(
+                    {
+                        "figure_id": figure["slot_id"],
+                        "title": title,
+                        "chart": "table",
+                        "x": {"field": "step", "label": "Step", "unit": None},
+                        "y": {"field": "rows", "label": "Rows", "unit": "rows"},
+                        "group": "program",
+                        "rows": rows,
+                        "source_ids": sources,
+                    }
+                )
+        elif key == "estimate_interval" and data.get("experiment_id") in comparison_ids:
+            eid = data["experiment_id"]
+            found.append(
+                {
+                    "figure_id": figure["slot_id"],
+                    "title": title,
+                    "chart": "interval",
+                    "x": {"field": "comparison_id", "label": "Analysis", "unit": None},
+                    "y": {
+                        "field": "estimate",
+                        "label": "Estimate",
+                        "unit": units.get(hypothesis_of[eid]),
+                    },
+                    "group": None,
+                    "rows": [
+                        {
+                            "comparison_id": eid,
+                            "estimate": data.get("value"),
+                            "ci_low": data.get("ci_low"),
+                            "ci_high": data.get("ci_high"),
+                            "n_used": data.get("n_used"),
+                        }
+                    ],
+                    "source_ids": [eid],
+                }
+            )
+    return found
+
+
+def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for i, entry in enumerate(bundle.deviation_log, 1):
+        declared = _when(entry.get("at"))
+        if not entry.get("what") or declared is None:
+            continue
+        kind = entry.get("type")
+        named = [
+            r for r in run_ids if re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", entry["what"])
+        ]
+        found.append(
+            {
+                "deviation_id": f"D{i}",
+                "kind": "error" if kind == "result_not_used" else "adjustment",
+                "description": entry["what"],
+                "planned": str(entry.get("original") or ""),
+                "ran": str(entry.get("why") or ""),
+                "found": str(entry.get("impact") or ""),
+                "declared_at": declared.isoformat(),
+                "severity": _SEVERITY.get(str(kind), "minor"),
+                "affected_run_ids": named,
+                "remediation": None,
+                "check": None,
+            }
+        )
+    return found
+
+
+def result_package(
+    plan: AnalysisPlan,
+    lock: Lock,
+    snapshot: DatasetSnapshot,
+    bundle: EvidenceBundle,
+    run_record: Mapping[str, Any] | None,
+    question: str | None = None,
+    *,
+    now: datetime | None = None,
+) -> ExperimentResultPackage | None:
+    """The package, or None when the plan has no hypothesis to state results for.
+
+    ``run_record`` is the record of when the run started, its runs, attempts and environment; None
+    when the run kept none. ``question`` is the researcher's problem in words."""
+    if not plan.hypotheses:
+        return None
+    missing, warnings = _Missing(), []
+    record = dict(run_record or {})
+    spec = _specification(plan, lock, snapshot, question, missing, warnings)
+    hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
+    labels = {h["id"]: _label(h) for h in plan.hypotheses}
+    seeds = (bundle.replication_package.get("seeds") or {}).get("programs") or {}
+    receipts = bundle.replication_package.get("envelope_result_sha256") or {}
+    units = {m["metric_id"][: -len("-estimate")]: m["unit"] for m in spec["metrics"]}
+    clock = now or datetime.now(UTC)
+
+    # environments, runs, attempts
+    environments: list[dict[str, Any]] = []
+    for env in record.get("environments") or []:
+        if _SHA.match(str(env.get("lockfile_sha256"))):
+            environments.append(env)
+        else:
+            missing.add(
+                "environment lockfile digest",
+                "provenance.environments",
+                "run the stage from a checkout that holds uv.lock",
+            )
+    if not environments:
+        missing.add(
+            "environment",
+            "provenance.environments",
+            "record the runtime and the lockfile of the run",
+        )
+    environment_id = environments[0]["environment_id"] if environments else None
+    started = _when(record.get("started_at"))
+    if started is None:
+        missing.add("start time of the run", "execution.started_at", "record the start of the run")
+        started = _when(lock.locked_at) or clock
+    kept = {r["run_id"]: r for r in record.get("runs") or []}
+    runs: list[dict[str, Any]] = []
+    jobs: list[dict[str, Any]] = []
+    for slot in slots(plan, sensitivity=True):
+        found = kept.get(slot.entry_id)
+        if found is None and slot.entry_id not in receipts:
+            continue
+        job_id = (found or {}).get("job_id") or f"local-{slot.entry_id}"
+        status, reason = (
+            (found["status"], found.get("status_reason")) if found else ("completed", None)
+        )
+        if (
+            status in {"failed", "skipped", "censored", "cancelled"}
+            and not str(reason or "").strip()
+        ):
+            reason = "the run record gives no reason"
+        runs.append(
+            {
+                "run_id": slot.entry_id,
+                "job_id": job_id,
+                "ees_version": plan.version,
+                "phase": labels[slot.hypothesis_id],
+                "status": status,
+                "status_reason": reason,
+            }
+        )
+        jobs.append(
+            {
+                "job_id": job_id,
+                "treatment_id": f"{slot.hypothesis_id}-target",
+                "levels": {},
+                "seed": seeds.get(slot.entry_id),
+                "split_id": _SPLIT_ID,
+            }
+        )
+    if record.get("attempts") is None:
+        missing.add(
+            "attempts and exit reasons of the runs",
+            "execution.attempts",
+            "record each execution of a program",
+        )
+    run_ids = {r["run_id"] for r in runs}
+    attempts = [
+        {**a, "environment_id": environment_id if a.get("environment_id") else None}
+        for a in record.get("attempts") or []
+        if a["run_id"] in run_ids
+    ]
+
+    # design
+    parts = snapshot.split.get("parts") or {}
+    if _SPLIT_ID not in parts:
+        missing.add(
+            "rows of the confirmation part",
+            "design.randomization",
+            "record the split sizes in the snapshot",
+        )
+    split_method = snapshot.split.get("method") or snapshot.split.get("kind")
+    if not split_method:
+        missing.add(
+            "split method", "design.randomization", "record the split method in the snapshot"
+        )
+    design = {
+        "matrix_id": f"MX-{lock.program_hash[:8]}",
+        "ees_version": plan.version,
+        "sha256": lock.program_hash,
+        "generation_mode": "full",
+        "jobs": jobs,
+        "randomization": {
+            "method": str(split_method or _NOT_PROVIDED),
+            # The confirmatory fits use the confirmation rows only; no part is held out of a fit.
+            "seeds": sorted({j["seed"] for j in jobs if j["seed"] is not None}),
+            "splits": [
+                {
+                    "split_id": _SPLIT_ID,
+                    "seed": base_seed(lock),
+                    "method": str(split_method or _NOT_PROVIDED),
+                    "hash": lock.split_digest,
+                    "n_train": 0,
+                    "n_test": int(parts.get(_SPLIT_ID) or 0),
+                    "facts": {k: v for k, v in parts.items() if isinstance(v, int | float)},
+                }
+            ],
+        },
+    }
+
+    # results
+    hypothesis_of = hid_of
+    forks = {
+        f["program"]["experiment_id"]: f
+        for r in plan.robustness.values()
+        for f in (r.get("forks") or [])
+    }
+    comparisons: list[dict[str, Any]] = []
+    failed: dict[str, dict[str, Any]] = {}
+
+    def comparison(
+        entry_id: str,
+        estimate: Mapping[str, Any],
+        role: str,
+        label: str,
+        note: str | None,
+        method: str | None,
+    ) -> None:
+        hid = hypothesis_of[entry_id]
+        low, high = estimate.get("ci_low"), estimate.get("ci_high")
+        level: float | None = CI_LEVEL
+        if low is None or high is None or not low <= estimate["value"] <= high:
+            low = high = level = None
+            note = "; ".join(filter(None, [note, "the interval is not on the estimate"]))
+        comparisons.append(
+            {
+                "comparison_id": entry_id,
+                "analysis_id": f"{hid}-analysis",
+                "role": role,
+                "label": label,
+                "metric_id": f"{hid}-estimate",
+                "target_treatment_id": f"{hid}-target",
+                "control_treatment_id": f"{hid}-reference",
+                "run_ids": [entry_id],
+                "excluded": [],
+                "estimate": estimate["value"],
+                "ci_low": low,
+                "ci_high": high,
+                "ci_level": level,
+                "method": f"{estimate.get('metric')} ({method or 'standard errors not recorded'})",
+                "per_seed": None,
+                "note": note,
+            }
+        )
+
+    for result in bundle.confirmatory_results:
+        eid = result["experiment_id"]
+        if eid in run_ids and (result.get("estimate") or {}).get("value") is not None:
+            comparison(eid, result["estimate"], "primary", f"{eid}", None, result.get("se_method"))
+        elif eid in run_ids and result.get("not_computed"):
+            failed[eid] = _failure(eid, result["not_computed"], attempts, "data")
+    for entry in bundle.robustness:
+        eid = entry.get("experiment_id")
+        if (
+            entry.get("kind") == "fork"
+            and eid in run_ids
+            and (entry.get("estimate") or {}).get("value") is not None
+        ):
+            fork = forks.get(eid) or {}
+            comparison(
+                eid,
+                entry["estimate"],
+                "robustness",
+                str(fork.get("name") or eid),
+                fork.get("change"),
+                None,
+            )
+    for slot in slots(plan, sensitivity=True):
+        run = next((r for r in runs if r["run_id"] == slot.entry_id), None)
+        if run and run["status"] in {"failed", "skipped", "cancelled"}:
+            failed[slot.entry_id] = _failure(slot.entry_id, run["status_reason"], attempts)
+
+    checks: list[dict[str, Any]] = []
+    for d in bundle.diagnostics:
+        eid = d.get("experiment_id")
+        if eid in hypothesis_of and d.get("check"):
+            checks.append(
+                {
+                    "check_id": f"{eid}-{d['check']}",
+                    "analysis_id": f"{hypothesis_of[eid]}-analysis",
+                    "assumption": str(d["check"]).replace("_", " "),
+                    "status": "violated" if d.get("bad") else "met",
+                    "evidence": f"value {d.get('value')}",
+                }
+            )
+    for entry in bundle.robustness:
+        if entry.get("kind") == "negative_control":
+            estimate = entry.get("estimate")
+            checks.append(
+                {
+                    "check_id": entry["experiment_id"],
+                    "analysis_id": f"{entry['hypothesis_id']}-analysis",
+                    "assumption": "the negative control outcome is not associated with the "
+                    "exposure",
+                    "status": "not_checked"
+                    if estimate is None
+                    else ("violated" if entry.get("associated") else "met"),
+                    "evidence": entry.get("not_computed") or f"p {entry.get('p')}",
+                }
+            )
+
+    main_of = {s.hypothesis_id: s.entry_id for s in slots(plan) if s.kind == MAIN}
+    compared = {c["comparison_id"] for c in comparisons}
+    verdicts: list[dict[str, Any]] = []
+    flags: list[dict[str, Any]] = []
+    for v in bundle.verdicts:
+        hid = v["hypothesis_id"]
+        if main_of.get(hid) != v["experiment_id"]:
+            continue
+        said = v["verdict"] if v["verdict"] in _KEPT_VERDICTS else "not_shown"
+        why = v["reason"] if v.get("unresolved") else (v.get("statement") or v["reason"])
+        verdicts.append(
+            {
+                "hypothesis_id": hid,
+                "verdict": said,
+                "reason": why,
+                "analysis_ids": [f"{hid}-analysis"],
+                "comparison_ids": [v["experiment_id"]] if v["experiment_id"] in compared else [],
+            }
+        )
+        for flag in v.get("flags") or []:
+            flags.append(
+                {
+                    "flag_id": f"{hid}-{flag}",
+                    "affected_ids": [
+                        f"{hid}-analysis",
+                        *([v["experiment_id"]] if v["experiment_id"] in compared else []),
+                    ],
+                    "severity": "warning",
+                    "rationale": _FLAG_WORDS.get(flag, flag),
+                }
+            )
+
+    descriptives = _flow_descriptives(bundle.tables_and_figures, hypothesis_of)
+    deviations = _deviations(bundle, sorted(run_ids))
+    if bundle.candidates:
+        missing.add(
+            "added analyses (candidates found after the unseal)",
+            "results.added_analyses",
+            "stamp each candidate with the time it was added",
+        )
+
+    # provenance
+    data: list[dict[str, Any]] = []
+    pii = any("pii" in str(a.get("kind", "")) for a in snapshot.profile.get("anomalies") or [])
+    for source in snapshot.sources:
+        sha = str(source.get("sha256"))
+        if not _SHA.match(sha):
+            missing.add(
+                f"digest of source {source.get('id')}",
+                "provenance.data",
+                "hash the file of the source",
+            )
+            continue
+        for key, label in (
+            ("licence", "licence"),
+            ("citation", "citation"),
+            ("source_url", "address"),
+        ):
+            if not source.get(key):
+                missing.add(
+                    f"{label} of source {source.get('id')}",
+                    "provenance.data",
+                    f"record the {label} of the source",
+                )
+        if not pii:
+            missing.add(
+                f"personal-data review of source {source.get('id')}",
+                "provenance.data",
+                "record whether the source holds personal data",
+            )
+        data.append(
+            {
+                "data_id": str(source["id"]),
+                "name": str(source.get("filename") or source["id"]),
+                "version": str(source.get("dataset_version_id") or _NOT_PROVIDED),
+                "uri": str(source.get("source_url") or source.get("filename") or _NOT_PROVIDED),
+                "sha256": sha,
+                "license": str(source.get("licence") or _NOT_PROVIDED),
+                "citation": str(source.get("citation") or _NOT_PROVIDED),
+                "personal_data": pii,
+                "rows": int(source.get("rows") or 0),
+                "columns": int(source.get("columns") or 0),
+                "classes": {},
+                "facts": {
+                    k: v
+                    for k, v in parts.items()
+                    if isinstance(v, int) and source.get("role") == "primary"
+                },
+            }
+        )
+    code = [
+        {
+            "code_id": "locked-programs",
+            "entrypoint": "the programs of the analysis plan",
+            "command": f"{_generated_by()} computes each program of the plan",
+            "sha256": lock.program_hash,
+        }
+    ]
+    if environments:
+        library_versions = bundle.replication_package.get("library_versions")
+        environments = [
+            {**e, "library_versions": library_versions} if library_versions else e
+            for e in environments
+        ]
+
+    package: dict[str, Any] = {
+        "schema": PACKAGE_SCHEMA,
+        "erp_id": f"ERP-{lock.spec_hash[:8]}",
+        "version": bundle.version,
+        "supersedes_version": bundle.version - 1 if bundle.version > 1 else None,
+        "status": "partial" if verdicts else "blocked",
+        "generated_at": clock.isoformat(),
+        "generated_by": _generated_by(),
+        "conventions": {
+            "timezone": "UTC",
+            "notes": [
+                "An estimate is target minus reference, as the plan defines the exposure contrast.",
+                f"Intervals are {CI_LEVEL:.0%} confidence intervals.",
+            ],
+        },
+        "protocol": {
+            "specification": spec,
+            "lock": {
+                "ees_version": plan.version,
+                "ees_sha256": lock.spec_hash,
+                "matrix_sha256": lock.program_hash,
+                "frozen_at": (_when(lock.locked_at) or clock).isoformat(),
+                "frozen_by": lock.locked_by,
+            },
+            "amendments": [],
+            "deviations": deviations,
+        },
+        "design": design,
+        "execution": {
+            "started_at": started.isoformat(),
+            "runs": runs,
+            "attempts": attempts,
+            "resource_usage": [],
+        },
+        "results": {
+            "observations": [],
+            "descriptives": descriptives,
+            "comparisons": comparisons,
+            "checks": checks,
+            "flags": flags,
+            "failures": list(failed.values()),
+            "added_analyses": [],
+            "verdicts": verdicts,
+        },
+        "artifacts": [],
+        "figures": _figures(plan, bundle, descriptives, compared, units, hypothesis_of),
+        "provenance": {"data": data, "code": code, "environments": environments},
+    }
+    missing.add("artifacts", "artifacts", "attach the bundle and the plan as written")
+    missing.add("assurance level achieved", "quality.assurance", "no level is defined for the plan")
+    package["quality"] = {
+        "gates": _gates(plan, snapshot, bundle, package, flags),
+        "assurance": {
+            "target": None,
+            "achieved": None,
+            "unmet": [],
+            "conditions": _conditions(plan, snapshot),
+        },
+        "validation": {
+            "missing_items": missing.items,
+            "checksum_failures": [],
+            "warnings": warnings,
+        },
+    }
+    return _finish(ExperimentResultPackage.model_validate(package))
+
+
+def _failure(
+    entry_id: str, detail: Any, attempts: Sequence[Mapping[str, Any]], category: str = "error"
+) -> dict[str, Any]:
+    own = [a for a in attempts if a["run_id"] == entry_id]
+    last = own[-1] if own else None
+    return {
+        "failure_id": f"F-{entry_id}",
+        "run_id": entry_id,
+        "attempt_id": last["attempt_id"] if last else None,
+        "category": _EXIT_CATEGORY.get(last["exit_reason"], category) if last else category,
+        "detail": str(detail),
+        "handling": "kept_as_failed",
+    }
+
+
+def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot) -> list[str]:
+    found = list(snapshot.fitness_reasons)
+    for h in plan.hypotheses:
+        hid = h["id"]
+        found += [
+            f"{hid} population: {p.get('column')}: {p.get('requirement')}"
+            for p in h.get("population_limitations") or []
+        ]
+        found += [
+            f"{hid} outcome: {o.get('column')}: {o.get('what')}"
+            for o in h.get("outcome_requirements") or []
+        ]
+        if _label(h) == "exploratory" and h.get("label_reason"):
+            found.append(f"{hid} is exploratory: {h['label_reason']}")
+    return found
+
+
+def _gates(
+    plan: AnalysisPlan,
+    snapshot: DatasetSnapshot,
+    bundle: EvidenceBundle,
+    package: Mapping[str, Any],
+    flags: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Each gate from the record it names. A gate whose record is absent is pending."""
+    results = package["results"]
+    spec = package["protocol"]["specification"]
+    planned = [h for h in spec["hypotheses"] if h["status"] == "planned"]
+    planned_ids = [h["hypothesis_id"] for h in planned]
+    answered = {v["hypothesis_id"] for v in results["verdicts"]}
+    violated = [c for c in results["checks"] if c["status"] == "violated"]
+    forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
+    weak = [f for f in flags if any(f["flag_id"].endswith(x) for x in _ROBUSTNESS_FLAGS)]
+    deviations = package["protocol"]["deviations"]
+    replicator = bundle.replicator_report
+    diagnosed = plan.design_diagnosis.get("hypotheses") or {}
+    data_ids = [d["data_id"] for d in package["provenance"]["data"]]
+    env_ids = [e["environment_id"] for e in package["provenance"]["environments"]]
+
+    def gate(number: int, ok: bool | None, refs: Sequence[str], passed: str, otherwise: str):
+        """``ok`` True passes, False fails, None leaves the gate pending (the record is absent)."""
+        gid, name = _GATES[number - 1]
+        status = "pending" if ok is None else ("passed" if ok else "failed")
+        return _gate(gid, name, status, refs, passed if ok else otherwise)
+
+    rerun = bool(replicator.get("entries")) and replicator.get("ran", True)
+    designed = all(i in diagnosed for i in planned_ids)
+    major = [d["deviation_id"] for d in deviations if d["severity"] == "major"]
+    return [
+        gate(
+            1,
+            bool(planned) and all(h["metric_ids"] for h in planned),
+            [m["metric_id"] for m in spec["metrics"]],
+            "every planned hypothesis names its metric",
+            "a planned hypothesis names no metric",
+        ),
+        gate(
+            2,
+            True if data_ids and env_ids else None,
+            [*data_ids, *env_ids],
+            "the data digest and the environment are recorded",
+            "the data digest or the environment is not recorded",
+        ),
+        gate(
+            3,
+            True if designed else None,
+            [package["design"]["matrix_id"]],
+            "the design stage diagnosed every planned hypothesis before the lock",
+            "the design diagnosis lacks a planned hypothesis",
+        ),
+        gate(
+            4,
+            not violated,
+            [c["check_id"] for c in violated],
+            "no diagnostic or negative control was violated",
+            "; ".join(c["assumption"] for c in violated),
+        ),
+        gate(
+            5,
+            not major,
+            [d["deviation_id"] for d in deviations],
+            f"{len(deviations)} deviation(s) declared, none that leaves a result out",
+            "a deviation left a result out",
+        ),
+        _gate(
+            *_GATES[5],
+            "not_applicable",
+            [],
+            "the study estimates associations in one table and compares no models",
+        ),
+        gate(
+            7,
+            False if weak else (True if forks else None),
+            forks,
+            "a robustness fork was computed and no robustness flag was raised",
+            "; ".join(f["rationale"] for f in weak) or "no robustness fork gave an estimate",
+        ),
+        gate(
+            8,
+            replicator.get("all_equal") if rerun else None,
+            ["locked-programs"],
+            "the rerun of every program matched the posted result",
+            "a rerun differs from the posted result",
+        ),
+        gate(
+            9,
+            all(i in answered for i in planned_ids),
+            planned_ids,
+            "every planned hypothesis has a verdict",
+            "a planned hypothesis has no verdict",
+        ),
+        _gate(*_GATES[9], "pending", [], "the package is being checked"),
+    ]
+
+
+def _gate(
+    gate_id: str, name: str, status: str, refs: Sequence[str], rationale: str
+) -> dict[str, Any]:
+    return {
+        "gate_id": gate_id,
+        "name": name,
+        "status": status,
+        "evidence_refs": list(refs),
+        "rationale": rationale,
+        "reviewer": None,
+        "decided_at": None,
+    }
+
+
+def _finish(package: ExperimentResultPackage) -> ExperimentResultPackage:
+    """Set the last gate from the check of the package itself, then list the gates not passed."""
+    problems = check_result_package(package)
+    gates = list(package.quality.gates)
+    gates[-1] = gates[-1].model_copy(
+        update={
+            "status": "failed" if problems else "passed",
+            "rationale": "; ".join(problems[:5]) or "every id of the package resolves",
+        }
+    )
+    assurance = package.quality.assurance.model_copy(
+        update={
+            "unmet": [
+                f"{g.gate_id} {g.name}: {g.status}"
+                for g in gates
+                if g.status in ("pending", "failed")
+            ]
+        }
+    )
+    quality = package.quality.model_copy(update={"gates": gates, "assurance": assurance})
+    return package.model_copy(update={"quality": quality})
+
+
+_PACKAGE_GAP = "result_package_gap"
+
+
+def package_gaps(ws: Workspace) -> list[str]:
+    """The reason the run published no result package, when building it failed."""
+    gap = ws.get(_PACKAGE_GAP)
+    return [gap] if gap else []
+
+
+def build_package(ws: Workspace) -> dict[str, Any] | None:
+    """The package of the run as the engine publishes it, or None when the plan has nothing to
+    state results for. A package that fails its own shape is not published and is recorded as a
+    gap: the computed results of the run stand without it."""
+    case = (ws.ctx.params or {}).get("case") or {}
+    question = ((case.get("problem") or {}).get("text")) or None
+    try:
+        built = result_package(
+            plan_of(ws),
+            lock_of(ws),
+            snapshot_of(ws),
+            handoff.build_bundle(ws),
+            mapping(ws, "run_record") or None,
+            question,
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
+        ws.put(_PACKAGE_GAP, reason, Actor.code)
+        return None
+    return None if built is None else built.model_dump(mode="json", by_alias=True)

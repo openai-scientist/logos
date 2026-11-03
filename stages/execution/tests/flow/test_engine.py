@@ -192,6 +192,7 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
             "evidence_bundle.json",
             "records.json",
             "results.md",
+            "experiment_result.json",
             "review_findings.json",
             "reviewed.json",
         }
