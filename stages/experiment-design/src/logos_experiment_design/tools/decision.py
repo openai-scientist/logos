@@ -218,7 +218,8 @@ def convention_value(ws: Workspace, hid: str, small_r: float = SMALL_R) -> tuple
 def literature_value(ws: Workspace, hid: str) -> tuple[float | None, str | None]:
     """The SESOI that a published correlation for the pair gives, and the card that reports it; or
     (None, None) when the cited cards report none on a scale the metric reads. The margin is the
-    smallest published |r|, put on the scale of the metric as the convention puts the small r."""
+    smallest published |r|, at most the conventional small r, put on the scale of the metric as the
+    convention puts the small r."""
     found = (hypothesis_of(ws, hid) or {}).get("prior_effect_range") or {}
     if "correlation" not in str(found.get("measure") or "") or not found.get("card_ids"):
         return None, None
@@ -230,6 +231,9 @@ def literature_value(ws: Workspace, hid: str) -> tuple[float | None, str | None]
     r = min(abs(found["low"]), abs(found["high"]))
     if not 0 < r < 1:
         return None, None
+    # a published effect is what others found, not the least that matters: it may only tighten the
+    # conventional margin, or a large published r would call a real smaller effect negligible
+    r = min(r, SMALL_R)
     value, _ = convention_value(ws, hid, float(f"{r:.4g}"))
     return value, str(found["card_ids"][0])
 

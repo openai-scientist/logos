@@ -573,14 +573,19 @@ def _literature_world(monkeypatch, found, metric="pearson_r"):
     )
 
 
-PUBLISHED = {"measure": "correlation", "low": -0.3, "high": 0.2, "card_ids": ["c1", "c2"]}
+PUBLISHED = {"measure": "correlation", "low": -0.3, "high": 0.06, "card_ids": ["c1", "c2"]}
 
 
 def test_a_published_correlation_is_the_margin_on_the_scale_of_the_metric(monkeypatch):
     _literature_world(monkeypatch, PUBLISHED)
-    assert decision.literature_value(None, "H1") == (0.2, "c1")
+    assert decision.literature_value(None, "H1") == (0.06, "c1")
     _literature_world(monkeypatch, PUBLISHED, "linear_coefficient")
-    assert decision.literature_value(None, "H1") == (pytest.approx(0.2 * 2.0 / 50.0), "c1")
+    assert decision.literature_value(None, "H1") == (pytest.approx(0.06 * 2.0 / 50.0), "c1")
+
+
+def test_a_large_published_correlation_never_widens_the_conventional_margin(monkeypatch):
+    _literature_world(monkeypatch, {**PUBLISHED, "low": 0.4, "high": 0.5})
+    assert decision.literature_value(None, "H1") == (decision.SMALL_R, "c1")
 
 
 def test_without_a_published_correlation_on_a_readable_scale_there_is_no_literature_margin(
