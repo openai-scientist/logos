@@ -20,6 +20,7 @@ from logos_contract.jobs import TableAsk
 
 from logos_tables.blind import FLAG
 from logos_tables.harmonise import normalise_text
+from logos_tables.masks import MISSING_TOKENS, TOKEN_ANOMALY
 from logos_tables.ops import answer_calls, cleaned
 from logos_tables.recipe import RecipeError
 from logos_tables.relations import TOO_FEW_ROWS, UNKNOWN_COLUMN
@@ -58,6 +59,7 @@ TABLE_WORDS = frozenset(
         "abs", "estimate", "ci_low", "ci_high", "p_value", "df", "fmi", "delta",
         "too_few_rows", "categorical_missing", "no_exposure_variation", "unknown_variable",
         "exposure_scan", "exposure", "outcome", "tests", "skipped", "se", "effect",
+        "token_words", TOKEN_ANOMALY, *MISSING_TOKENS,
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.
@@ -77,7 +79,6 @@ _RECIPE_REPR = (
 _RECIPE_PLAIN = re.compile(r"^check (.+) is not on column (.+)$", re.S)
 # The two fixed error texts of ``relations.py``.
 _RELATIONS_ERRORS = frozenset({UNKNOWN_COLUMN, TOO_FEW_ROWS})
-
 
 
 def _unsigned(answer: dict[str, Any]) -> dict[str, Any]:
@@ -128,7 +129,6 @@ class TableNames:
 
     columns: frozenset[str] = frozenset()
     levels: frozenset[str] = frozenset()
-
 
 
 def _request_strings(node: Any) -> set[str]:

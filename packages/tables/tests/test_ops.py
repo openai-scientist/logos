@@ -390,3 +390,65 @@ def test_the_extreme_settings_of_the_ask_reach_the_screening():
 
 def test_a_symmetric_column_has_no_extremes_in_the_answer():
     assert _oddities(pd.DataFrame({"x": _normal()}))["extremes"] == []
+
+
+def _words_table() -> pd.DataFrame:
+    """sleep_disorder: None 600, Insomnia 200, Apnea 200. region: NA 300 of 1000 (North America).
+    age: a number column with 60 NA cells."""
+    disorder = ["None"] * 600 + ["Insomnia"] * 200 + ["Apnea"] * 200
+    region = ["NA"] * 300 + ["EU"] * 400 + ["Asia"] * 300
+    age = [str(20 + i % 40) for i in range(940)] + ["NA"] * 60
+    return pd.DataFrame({"sleep_disorder": disorder, "region": region, "age": age})
+
+
+def _words_ask(*steps: dict) -> TableAsk:
+    recipe = TableRecipe(steps=list(steps)) if steps else None
+    calls = [
+        TableCall(op="quality", args={"min_cell": 5}),
+        TableCall(op="complete", args={"groups": [["sleep_disorder"], ["region"], ["age"]]}),
+    ]
+    return TableAsk(filename="t.csv", recipe=recipe, calls=calls)
+
+
+def test_a_word_that_many_text_rows_hold_is_reported_as_missing_and_a_number_column_is_not():
+    (words, _) = answer(_words_table(), _words_ask())
+    found = {(w["column"], w["levels"][0]): w["counts"]["n_rows"] for w in words["token_words"]}
+    assert found == {("sleep_disorder", "None"): 600, ("region", "NA"): 300}
+    assert all(w["kind"] == "token_as_missing" for w in words["token_words"])
+
+
+def test_a_kept_word_stays_a_level_and_the_other_tokens_stay_missing():
+    keep = {
+        "kind": "keep_word_as_level",
+        "column": "sleep_disorder",
+        "cites": "x",
+        "codes": ["None"],
+    }
+    plain = answer(_words_table(), _words_ask())
+    kept = answer(_words_table(), _words_ask(keep))
+    # before the answer 600 rows are missing; after it the three levels hold 1000 valid rows
+    assert plain[1]["complete"] == [400, 700, 940]
+    assert kept[1]["complete"] == [1000, 700, 940]
+    # the word is no longer an anomaly; "NA" in region and in the number column are unchanged
+    assert [w["column"] for w in kept[0]["token_words"]] == ["region"]
+
+
+def test_a_number_column_with_na_cells_stays_missing_and_raises_nothing():
+    table = pd.DataFrame({"age": [str(20 + i % 40) for i in range(940)] + ["NA"] * 60})
+    ask = TableAsk(filename="t.csv", calls=[TableCall(op="quality", args={"min_cell": 5})])
+    (words,) = answer(table, ask)
+    assert words["token_words"] == []
+    assert as_missing(table)["age"].isna().sum() == 60
+
+
+def test_a_keep_step_without_a_word_cannot_apply():
+    bad = {"kind": "keep_word_as_level", "column": "region", "cites": "x"}
+    (found,) = answer(
+        _words_table(),
+        TableAsk(
+            filename="t.csv",
+            recipe=TableRecipe(steps=[bad]),
+            calls=[TableCall(op="quality", args={"min_cell": 5})],
+        ),
+    )
+    assert "names no word" in found["error"]
