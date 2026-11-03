@@ -933,11 +933,11 @@ def test_the_researcher_approves_the_estimands_in_plain_words():
     from logos_experiment_design.tools.estimands import DefineArgs, describe_estimands
 
     text = describe_estimands(DefineArgs.model_validate(world.ESTIMANDS))
-    first = text.splitlines()[1]
+    first = text.splitlines()[0]
     assert first.startswith("H1: the effect of RemoteWork (Remote compared with In-person) on ")
     assert "It is reported as" in first and "(linear_coefficient)" in first and "{" not in text
     assert "on this scale" not in text and ";" not in first
-    assert len(text.splitlines()) == 1 + len(world.ESTIMANDS["estimands"])
+    assert len(text.splitlines()) == len(world.ESTIMANDS["estimands"])
 
 
 def test_the_events_line_of_an_estimand_appears_only_when_an_event_is_recorded():
@@ -947,7 +947,7 @@ def test_the_events_line_of_an_estimand_appears_only_when_an_event_is_recorded()
         body = copy.deepcopy(world.ESTIMANDS)
         for e in body["estimands"]:
             e["intercurrent"] = {"strategy": strategy, "note": "none recorded"}
-        return describe_estimands(DefineArgs.model_validate(body)).splitlines()[1:]
+        return describe_estimands(DefineArgs.model_validate(body)).splitlines()
 
     assert all("Events after the exposure" not in x for x in lines("no_event_recorded"))
     assert all(
