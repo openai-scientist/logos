@@ -56,6 +56,7 @@ _FLAG_WORDS = {
     "permutation_disagrees": "the permutation p value and the model p value disagree",
     "fallback_used": "a declared fallback was used",
     "adjustment_dependent": "this result depends on the adjustment set",
+    "adjustment_flips": "a comparison set lies outside the interval of the planned set",
 }
 #: What a verdict says about the hypothesis, for a reader who has not met the verdict names.
 _PLAIN_VERDICT = {
@@ -268,6 +269,11 @@ def _adjustment_lines(
         lines.append(
             _set_line(fork["name"], fork["program"].get("covariates") or [], entry.get("estimate"))
         )
+    verdict = next(
+        (v for v in bundle.verdicts if v["experiment_id"] == main.get("experiment_id")), {}
+    )
+    if verdict.get("adjustment_note"):
+        lines += ["", verdict["adjustment_note"]]
     return lines
 
 

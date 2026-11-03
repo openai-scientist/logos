@@ -25,8 +25,10 @@ from logos_execution.report.evalue import Contrast, confounding_evalue
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
+    ADJUSTMENT_FLIPS,
     COMPARISON,
     adjustment_comparisons,
+    adjustment_flip_note,
     depends_on_adjustment,
     flags,
     fork_verdict,
@@ -259,6 +261,9 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             [f for f in forks if f["hypothesis_id"] == hid and f.get(COMPARISON)],
         ):
             verdict["flags"].append(ADJUSTMENT_DEPENDENT)
+        if note := adjustment_flip_note(plan, hid, results):
+            verdict["flags"].append(ADJUSTMENT_FLIPS)
+            verdict["adjustment_note"] = note
         raised[hid] = verdict["flags"]
         next_step_after_flags(verdict)
         next_step_after_failed_musts(verdict, unmet[hid])
@@ -288,6 +293,9 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             if verdict["experiment_id"] in mains
             else (),
             notes=limits if verdict["experiment_id"] in mains else (),
+            flag_reasons={ADJUSTMENT_FLIPS: verdict["adjustment_note"]}
+            if verdict.get("adjustment_note")
+            else None,
         )
     evalues = {}
     for hypothesis in plan.hypotheses:

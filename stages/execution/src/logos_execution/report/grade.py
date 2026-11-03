@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_execution.report.claims import FailedMust
@@ -26,10 +26,13 @@ def grade(
     limitations: Sequence[str] = (),
     failed_musts: Sequence[FailedMust] = (),
     notes: Sequence[str] = (),
+    flag_reasons: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The grade, its points and one reason for every point lost. A flag costs a point except
     ``fallback_used``, which is a declared, planned step, and ``adjustment_dependent``, a
-    comparison with other adjustment sets that is never the verdict. Each recorded limitation (a
+    comparison with other adjustment sets that is never the verdict. ``adjustment_flips`` costs a
+    point: a comparison set lies outside the planned interval. ``flag_reasons`` gives the reason of
+    a flag in place of the standard one. Each recorded limitation (a
     tipping point of the missing-data sensitivity analysis, or an imputation that failed) costs a
     point and its reason is the limitation's own text. Each failed requirement of an earlier stage
     costs a point and its reason is its own line; the grade then lists them under
@@ -54,7 +57,9 @@ def grade(
         if flag in _NO_POINT_FLAGS:
             continue
         points -= 1
-        reasons.append(_FLAG_REASONS.get(flag, f"flag raised: {flag}"))
+        reasons.append(
+            (flag_reasons or {}).get(flag) or _FLAG_REASONS.get(flag, f"flag raised: {flag}")
+        )
     for limitation in limitations:
         points -= 1
         reasons.append(f"missing-data sensitivity: {limitation}")

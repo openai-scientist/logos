@@ -53,8 +53,9 @@ def near_copies_of(ws: Workspace, outcomes: set[str]) -> set[str]:
 def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
     """The covariates of ``program``, then every other dictionary column that may adjust: not the
     exposure, an outcome of the plan or a source of its score, a near copy of one of them (a wide
-    set that holds the outcome's copy measures nothing), a row identifier, a date, a column
-    measured after the outcome, or a column a population filter holds at one value. The
+    set that holds the outcome's copy measures nothing), a row identifier or a column whose role is
+    a filter, a date, a column measured after the outcome, or a column a population filter holds
+    at one value. The
     dictionary holds no count of levels or of non-missing rows, so no column is left out for
     either."""
     own = list(program.get("covariates") or [])
@@ -69,7 +70,7 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
         and name not in (program.get("exposure") or [])
         and name not in held
         and name not in copies
-        and row.get("role") != "key"
+        and row.get("role") not in ("key", "filter")
         and row.get("type") != "date"
         and row.get("time_axis") != "after"
     ]
