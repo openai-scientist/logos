@@ -17,7 +17,7 @@ from logos_engine import EnvelopeRefused, RunContext
 from logos_engine.harness import Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 
-from logos_execution import names
+from logos_execution import names, run_record
 from logos_execution.data.controls import negative_control_program
 from logos_execution.data.missingness import sensitivity_result
 from logos_execution.data.results import program_result
@@ -255,24 +255,48 @@ def compute_and_post(
     computation that raises again is posted as a result with no estimate; missing data stays an
     error entry, because the computation did not fail. A closed stage run is
     not an entry: it propagates and ends the run."""
+    started: str | None = now()
     try:
         result = compute(ctx, ws, slot)
     except NotDerived as error:
+        run_record.not_run(ws, slot.entry_id, slot.envelope_kind, str(error))
         return {"not_derived": str(error)}
     except Exception as error:  # noqa: BLE001 - any failure of the computation is the entry's error
         reason = failure_reason(error)
+        run_record.attempt(
+            ws, slot.entry_id, slot.envelope_kind, started, run_record.exit_reason(error), reason
+        )
         if not rerun or isinstance(error, DataUnavailable):
             return {"error": reason}
         result = failed_twice(slot, reason)
+        started = None  # the failed attempt is recorded
     try:
-        return post(ctx, ws, slot, result)
-    except PlatformClosed:
+        receipt = post(ctx, ws, slot, result)
+    except PlatformClosed as closed:
+        _ended(ws, slot, started, closed, "the stage run was closed")
         raise
     except EnvelopeRefused as refused:
-        return {"error": f"the Platform refused the post ({refused.code}): {refused.message}"}
+        why = f"the Platform refused the post ({refused.code}): {refused.message}"
+        _ended(ws, slot, started, refused, why)
+        return {"error": why}
     except PlatformError as failure:
         code = failure.code or "no code"
-        return {"error": f"the Platform could not take the post ({code}): {failure}"}
+        why = f"the Platform could not take the post ({code}): {failure}"
+        _ended(ws, slot, started, failure, why)
+        return {"error": why}
+    _ended(ws, slot, started, None, None)
+    return receipt
+
+
+def _ended(
+    ws: Workspace, slot: Slot, started: str | None, error: BaseException | None, why: str | None
+) -> None:
+    """Record the attempt of a computation that ran and was posted or refused; ``started`` is None
+    when a failed computation was recorded already."""
+    if started is not None:
+        run_record.attempt(
+            ws, slot.entry_id, slot.envelope_kind, started, run_record.exit_reason(error), why
+        )
 
 
 def post_kind(ctx: RunContext, ws: Workspace, envelope_kind: str) -> None:

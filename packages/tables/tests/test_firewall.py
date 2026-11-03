@@ -99,3 +99,31 @@ def test_a_direct_call_takes_the_larger_floor_of_the_default_and_the_request(fra
     monkeypatch.setitem(ops.OPS, "relations", lambda _f, _a: {"levels": ["Remote"]})
     assert screened_call(rare, "relations", {"min_cell": 38}) == {"error": WITHHELD}
     assert screened_call(rare, "relations", {"min_cell": 5}) == {"levels": ["Remote"]}
+
+
+def test_a_relations_answer_with_an_exposure_r2_passes_and_a_foreign_key_is_stopped():
+    n = 200
+    frame = pd.DataFrame(
+        {"x": [float(i % 17) for i in range(n)], "g": ["u", "v", "w", "z"] * (n // 4)}
+    )
+    columns = [
+        {"name": "x", "kind": "numeric", "levels": [], "missing": []},
+        {"name": "g", "kind": "categorical", "levels": [], "missing": []},
+    ]
+    call = TableCall(
+        op="relations",
+        args={
+            "columns": columns,
+            "related": ["x", "g"],
+            "exposure_fit": {"exposure": "x", "covariates": ["g"]},
+            "min_cell": 5,
+            "max_levels": 10,
+        },
+    )
+    ask = _ask(call)
+    [answer] = ops.answer_calls(frame, ask.calls)
+    assert "r2" in answer["exposure_r2"]  # positive control: the new words are in the raw answer
+    assert answer_screened(frame, ask) == [answer]
+    names = names_of(frame, ask)
+    with pytest.raises(FirewallError):
+        check_answer({**answer, "exposure_r2": {"smuggled": 0.5}}, ask, names)

@@ -26,7 +26,7 @@ class ExperimentDesignSettings(BaseModel):
         0.25, gt=0
     )  # largest relative gap of a twin column's spread from the release; above it: exploratory
     power_mcse_factor: float = Field(
-        1.0, ge=0
+        2.0, ge=0
     )  # Monte Carlo errors by which power must clear min_power for the label confirmatory, and by
     # which a bias must pass bias_tolerance to count against the plan
     tail_ratio_limit: float = Field(

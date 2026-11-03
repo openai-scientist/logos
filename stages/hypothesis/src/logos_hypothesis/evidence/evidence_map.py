@@ -101,24 +101,29 @@ def _mismatch_share(appraisals: list[Appraisal]) -> float | None:
     return sum(1 for a in appraisals if not a.population_match) / len(appraisals)
 
 
-#: Sources that must answer for a cell before an empty cell is called a gap of the research.
+#: Sources that must return hits for a cell before an empty cell is called a gap of the research.
 MIN_SOURCES_FOR_GAP = 2
 
 
-def _sources_answered(
+def _search_of_cell(
     search_log: list[dict[str, Any]] | None, exposure: Concept, outcome: Concept
-) -> int | None:
-    """How many sources answered without an error for a search string that names the cell; None
-    when no search log was given."""
+) -> tuple[int | None, bool | None]:
+    """How many sources returned hits, without an error, for a search string that names the cell,
+    and whether any of those pages was full (hits at the limit, so more papers exist than the page
+    shows). A source with zero hits did not show the cell has literature, so it does not count.
+    Both are None when no search log was given."""
     if search_log is None:
-        return None
-    return len(
-        {
-            e["source"]
-            for e in search_log
-            if not e.get("error") and e.get("query") and names_cell(e["query"], exposure, outcome)
-        }
-    )
+        return None, None
+    entries = [
+        e
+        for e in search_log
+        if not e.get("error")
+        and e.get("hits", 0) > 0
+        and e.get("query")
+        and names_cell(e["query"], exposure, outcome)
+    ]
+    capped = any(e["hits"] >= e.get("limit", e["hits"] + 1) for e in entries)
+    return len({e["source"] for e in entries}), capped
 
 
 def build_map(
@@ -159,6 +164,7 @@ def build_map(
             strongest = min(
                 (a.design for a in cell_appraisals), key=DESIGN_ORDER.index, default=None
             )
+            searched = _search_of_cell(search_log, exposure, outcome)
             cells.append(
                 MapCell(
                     exposure=exposure.key,
@@ -170,7 +176,8 @@ def build_map(
                     risk_of_bias=dict(Counter(a.risk_of_bias for a in cell_appraisals)),
                     population_mismatch_share=_mismatch_share(cell_appraisals),
                     testable=_testable(protocol, exposure.key, outcome.key, snapshot),
-                    sources_answered=_sources_answered(search_log, exposure, outcome),
+                    sources_answered=searched[0],
+                    search_capped=searched[1],
                     gaps=_gaps(
                         members,
                         cell_appraisals,
@@ -191,11 +198,13 @@ def build_map(
 
 def contribution_type(cell: MapCell) -> ContributionType:
     gaps = set(cell.gaps)
-    # A cell without a card has no gaps listed when a card with no effect might belong to it;
-    # it is still a cell nobody studied.
     if GapType.no_studies in gaps or cell.study_count == 0:
+        # Without a no_studies gap, a card with no effect might belong to the cell, so nobody can
+        # say it is empty. A thin or full search shows no gap either.
+        unplaced = GapType.no_studies not in gaps
         answered = cell.sources_answered
-        if answered is not None and answered < MIN_SOURCES_FOR_GAP:
+        thin = answered is not None and answered < MIN_SOURCES_FOR_GAP
+        if unplaced or thin or cell.search_capped:
             return ContributionType.search_limited
         return ContributionType.true_gap
     if GapType.conflicting in gaps:

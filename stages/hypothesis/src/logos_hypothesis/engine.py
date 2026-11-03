@@ -127,8 +127,9 @@ to count the columns.
   queries all ran before is refused. Every exposure x outcome cell needs a search string that holds
   the label of its exposure and the label of its outcome, and with a dataset only the cells whose
   concepts both list columns; the protocol is refused without one. A cell with no study is a
-  true_gap only when at least two sources answered for it; otherwise it is search_limited, which
-  says the search was too narrow to show a gap.
+  true_gap only when at least two sources returned hits for it, no page of them was full (hits at
+  the limit) and no card without an effect exists; otherwise it is search_limited, which says the
+  search was too narrow to show a gap.
 - Screening: agreement below screening_kappa_target makes the second screener decide every other
   record of the call. If kappa stays below the target, call cannot_repair to keep it as a gap.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
