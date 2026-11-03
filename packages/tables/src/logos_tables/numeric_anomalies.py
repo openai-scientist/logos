@@ -63,7 +63,8 @@ def _spread(values: pd.Series) -> float:
 
 def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, int]]:
     """The values at one end of a column (``side`` 1 the top, -1 the bottom) that each hold at
-    least ``floor`` rows and stand more than ``CODE_DISTANCE`` spreads from every other value."""
+    least ``floor`` rows and stand more than ``CODE_DISTANCE`` spreads from every other value, or
+    are the only negative values of the column."""
     found: list[tuple[float, int]] = []
     rest = numbers
     while not rest.empty:
@@ -74,7 +75,12 @@ def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, in
             break
         spread = _spread(rest)
         nearest = float(rest.max() if side > 0 else rest.min())
-        if spread <= 0 or abs(value - nearest) <= CODE_DISTANCE * spread:
+        if spread <= 0:
+            break
+        # a shared negative value below a column that is otherwise never negative is a code,
+        # however near it stands: a spread of hundreds hides -99
+        lone_negative = side < 0 and value < 0 <= nearest
+        if not lone_negative and abs(value - nearest) <= CODE_DISTANCE * spread:
             break
         found.append((value, rows))
     return found
@@ -88,7 +94,8 @@ def suspect_codes(
 ) -> list[dict[str, Any]]:
     """A value at an end of a column that at least ``MIN_CODE_ROWS`` rows (and ``MIN_CODE_SHARE``
     of the filled ones) share, with more than ``CODE_DISTANCE`` robust spreads between it and every
-    other value. A value inside the column's range is never a suspect, so a rounded salary with
+    other value, or that is negative where no other value is. A value inside the column's range is
+    never a suspect, so a rounded salary with
     higher salaries above it is left alone. A declared missing code is no suspect, and a column
     whose other rows barely vary is left alone. A negative value leaves as its magnitude with
     ``negative`` true."""

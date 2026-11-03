@@ -317,6 +317,19 @@ def test_a_ratio_of_five_is_not_a_scale_shift():
     assert _oddities(_scales(5), numeric=["mid"])["scale_shifts"] == []
 
 
+def test_a_shared_negative_code_near_a_wide_column_is_a_suspect_code():
+    rng = np.random.default_rng(8)
+    rain = pd.Series([*rng.normal(870, 225, 780).clip(1).round(), *[-99.0] * 20])
+    found = _oddities(pd.DataFrame({"rain": rain}))["suspect_codes"]
+    assert [(f["column"], f["value"], f["negative"]) for f in found] == [("rain", 99.0, True)]
+
+
+def test_a_column_that_crosses_zero_has_no_negative_code():
+    rng = np.random.default_rng(9)
+    change = pd.Series([*rng.normal(0, 20, 780).round(), *[-99.0] * 20])
+    assert _oddities(pd.DataFrame({"change": change}))["suspect_codes"] == []
+
+
 def test_a_code_in_a_column_where_half_the_rows_share_a_value_is_still_a_suspect_code():
     """The median absolute deviation is zero here, so the mean deviation tells the spread."""
     x = pd.Series([15.0] * 1000 + [18.0] * 600 + [12.0] * 300 + [21.0] * 70 + [999.0] * 30)
