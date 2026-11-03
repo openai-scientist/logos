@@ -21,7 +21,7 @@ from logos_experiment_design.report.interpretation import interpretation_problem
 from logos_experiment_design.report.rehearsal import rehearsal, rehearsal_problems
 from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
 from logos_experiment_design.report.structure import structure_problems
-from logos_experiment_design.tools.aside import record_aside
+from logos_experiment_design.tools.aside import FAILED_PROGRAMS, record_aside
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
@@ -35,6 +35,7 @@ from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workspace import (
     digest,
     hypotheses_of,
+    hypothesis_of,
     limits_of,
     mapping,
     validation_sources_of,
@@ -205,6 +206,12 @@ def tail_ratio(column: dict[str, Any]) -> float | None:
     return float((high - low) / (q3 - q1)) if q3 > q1 else None
 
 
+TIME_CAP_NOTE = (
+    " (the diagnosis stopped at its time cap; make the program cheaper: fewer covariates or "
+    "levels, or a cheaper family)"
+)
+
+
 def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) -> list[str]:
     """A heavy-tailed numeric exposure or outcome needs a recorded choice: a log transform of it
     in the program, or a tail choice saying why it stays on its raw scale. Code does not force
@@ -247,12 +254,7 @@ def _diagnosis_problems(ws: Workspace, hid: str) -> list[str]:
         )
         return [f"{hid}: the design diagnosis {why}"]
     found: list[str] = []
-    cap = (
-        " (the diagnosis stopped at its time cap; make the program cheaper: fewer covariates or "
-        "levels, or a cheaper family)"
-        if entry.get("stopped_by_time_cap")
-        else ""
-    )
+    cap = TIME_CAP_NOTE if entry.get("stopped_by_time_cap") else ""
     known = {r["id"] for r in ws.get("releases") or []}
     twin = entry.get("twin") or {}
     if not twin.get("releases") or not set(twin["releases"]) <= known:
@@ -333,20 +335,40 @@ def check_design_diagnosis(ws: Workspace) -> CheckResult:
     return _red([p for h in hypotheses_of(ws) for p in _diagnosis_problems(ws, h["id"])])
 
 
+def _cannot_be_diagnosed(ws: Workspace, hid: str) -> str | None:
+    """Why the test of ``hid`` cannot finish, in plain words, or None. Only two causes count: two
+    different programs that do not compute, as the set_aside tool requires, and a test that ran
+    into its time cap. Any other unmet check (a stale test, a missing choice, a fault of the data
+    host) has a repair, so code does not end the hypothesis for it."""
+    program = programs.current(ws, hid)
+    if program is None:
+        return None
+    seen = mapping(ws, "compile_status").get(hid) or {}
+    if (
+        seen.get("program_sha256") == programs.sha(program)
+        and seen.get("main") != "ok"
+        and len(seen.get("failed_shas") or []) >= FAILED_PROGRAMS
+    ):
+        return f"{FAILED_PROGRAMS} different programs of it did not compute"
+    if any(TIME_CAP_NOTE in problem for problem in _diagnosis_problems(ws, hid)):
+        return "its test ran into the time cap, even after the agent worked on the program"
+    return None
+
+
 def set_aside_undiagnosed(ws: Workspace) -> bool:
-    """The repair ended and the diagnosis is still unmet: leave out the hypotheses it cannot be met
-    for, so the plan locks with the others and states the gap. False when none or all of them are
-    unmet: the researcher then has to say what to do."""
-    unmet = [h["id"] for h in hypotheses_of(ws) if _diagnosis_problems(ws, h["id"])]
-    if not unmet or len(unmet) == len(hypotheses_of(ws)):
+    """The repair ended and the diagnosis is still unmet: leave out the hypotheses whose test cannot
+    finish, so the plan locks with the others and states the gap. False when there is none, or when
+    no hypothesis would stay: the researcher then has to say what to do. The primary leaves last,
+    so the primary that takes its place is one that stays."""
+    found = {h["id"]: _cannot_be_diagnosed(ws, h["id"]) for h in hypotheses_of(ws)}
+    leaving = {hid: reason for hid, reason in found.items() if reason}
+    if not leaving or len(leaving) == len(found):
         return False
-    for hid in unmet:
-        record_aside(
-            ws,
-            hid,
-            "code could not finish its test on the stand-in table, even after the agent changed "
-            "the program",
-        )
+    primary_last = sorted(
+        leaving, key=lambda hid: bool((hypothesis_of(ws, hid) or {}).get("primary"))
+    )
+    for hid in primary_last:
+        record_aside(ws, hid, f"Code left it out: {leaving[hid]}.")
     return True
 
 

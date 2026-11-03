@@ -224,8 +224,8 @@ ENGINE = (
         "releases:relations_args",
     ),
     Rule(
-        "When your repair of the design diagnosis ends and some hypotheses still have no met "
-        "diagnosis while others do, code sets those aside itself",
+        "When your repair of the design diagnosis ends, code itself sets aside with the same "
+        "effect each hypothesis whose current program is the second one that does not compute",
         "items:set_aside_undiagnosed",
     ),
     Rule("is not met; make the program cheaper", "items:check_design_diagnosis"),

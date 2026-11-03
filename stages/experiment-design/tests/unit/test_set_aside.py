@@ -183,31 +183,87 @@ def test_a_label_that_is_already_right_is_left_alone(diagnosed):
     assert ws.get("decision_rules") == before
 
 
-def test_code_sets_aside_a_hypothesis_whose_diagnosis_stays_unmet_and_the_others_stay(
+def test_code_sets_aside_a_hypothesis_whose_second_program_fails_and_the_others_stay(
     diagnosed, monkeypatch
 ):
     ctx, ws = diagnosed
     failing(monkeypatch, "H3")
     call(ctx, ws, "run_diagnosis")
+    repair(ctx, ws, "H3")
+    call(ctx, ws, "run_diagnosis")
     assert items.check_design_diagnosis(ws).ok is False
     assert items.set_aside_undiagnosed(ws) is True
     assert [h["id"] for h in hypotheses_of(ws)] == ["H1", "H2"]
-    # a smaller family changes the level, so the loop's call by code diagnoses the others again
-    assert items.diagnosis_call(ws) is not None
-    call(ctx, ws, "run_diagnosis")
-    assert items.check_design_diagnosis(ws).ok is True
-    assert any("H3" in line and "stand-in table" in line for line in aside_gaps(ws))
+    assert any("H3" in line and "did not compute" in line for line in aside_gaps(ws))
     assert "H3" in lock_question_words(ws)
-    # nothing is left to set aside
+    assert items.set_aside_undiagnosed(ws) is False  # nothing is left to set aside
+
+
+def test_code_keeps_a_hypothesis_after_one_failed_program(diagnosed, monkeypatch):
+    ctx, ws = diagnosed
+    failing(monkeypatch, "H3")
+    call(ctx, ws, "run_diagnosis")
+    assert items.set_aside_undiagnosed(ws) is False
+    assert "H3" not in aside_of(ws)
+
+
+def test_code_keeps_a_hypothesis_whose_diagnosis_is_only_stale_or_missing(diagnosed):
+    ctx, ws = diagnosed
+    assert items.check_design_diagnosis(ws).ok is False  # no diagnosis was run yet
+    assert items.set_aside_undiagnosed(ws) is False
+    assert len(hypotheses_of(ws)) == 3
+
+
+def test_code_keeps_a_hypothesis_that_only_lacks_a_choice_of_the_agent(diagnosed, monkeypatch):
+    ctx, ws = diagnosed
+    call(ctx, ws, "run_diagnosis")
+    monkeypatch.setattr(items, "tail_problems", lambda *_: ["H3: a tail choice is missing"])
+    assert items.check_design_diagnosis(ws).ok is False
     assert items.set_aside_undiagnosed(ws) is False
 
 
-def test_code_sets_nothing_aside_when_no_hypothesis_has_a_met_diagnosis(diagnosed, monkeypatch):
+def test_code_sets_aside_a_hypothesis_whose_test_ran_into_the_time_cap(diagnosed):
+    ctx, ws = diagnosed
+    call(ctx, ws, "run_diagnosis")
+    stored = ws.get("diagnosis")
+    capped = {**stored["H3"], "stopped_by_time_cap": True}
+    capped["null"] = {**capped["null"], "permutations": 0}
+    put(ws, "diagnosis", {**stored, "H3": capped})
+    assert items.set_aside_undiagnosed(ws) is True
+    assert aside_of(ws)["H3"]["reason"] == (
+        "Code left it out: its test ran into the time cap, even after the agent worked on the "
+        "program."
+    )
+
+
+def test_code_sets_nothing_aside_when_no_hypothesis_would_stay(diagnosed, monkeypatch):
     ctx, ws = diagnosed
     failing(monkeypatch, "H1", "H2", "H3")
     call(ctx, ws, "run_diagnosis")
+    for hid in ("H1", "H2", "H3"):
+        repair(ctx, ws, hid)
+    call(ctx, ws, "run_diagnosis")
     assert items.set_aside_undiagnosed(ws) is False
     assert len(hypotheses_of(ws)) == 3
+
+
+def test_the_new_primary_is_a_hypothesis_that_stays_when_code_sets_several_aside(
+    diagnosed, monkeypatch
+):
+    ctx, ws = diagnosed
+    primary = next(h["id"] for h in hypotheses_of(ws) if h.get("primary"))
+    other, last = [h["id"] for h in hypotheses_of(ws) if h["id"] != primary]
+    failing(monkeypatch, primary, other)
+    call(ctx, ws, "run_diagnosis")
+    for hid in (primary, other):
+        repair(ctx, ws, hid)
+    call(ctx, ws, "run_diagnosis")
+    assert items.set_aside_undiagnosed(ws) is True
+    assert [h["id"] for h in hypotheses_of(ws)] == [last]
+    assert aside_of(ws)[primary]["new_primary"] == last
+    assert aside_of(ws)[other]["new_primary"] is None
+    assert ws.get("programs")[last]["role"] == "primary"
+    assert ws.get("programs")[other].get("role") != "primary"
 
 
 def test_the_plan_says_a_test_that_did_not_finish_and_not_that_a_program_failed(diagnosed):
