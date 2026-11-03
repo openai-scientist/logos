@@ -637,3 +637,38 @@ def test_a_screen_card_on_a_split_with_no_part_to_test_it_gets_no_tier(tmp_path)
 def test_a_split_with_exploration_rows_and_no_reserve_keeps_its_unsealed_tier(tmp_path):
     ctx, ws = _unreserved(tmp_path)
     assert world.call(ctx, ws, "confirm_candidates") == {"candidates": {"C1": "unsealed_untouched"}}
+
+
+def _reserved_without_validation(unsealed, release=None):
+    from logos_execution.workspace import log_event
+
+    ctx, ws = unsealed
+    put(ws, "plan", {**ws.get("plan"), "external_validation": None})
+    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
+    if release:
+        log_event(ws, release)
+    return ctx, ws
+
+
+def test_a_reserve_candidate_whose_modifier_a_release_related_is_touched(unsealed):
+    release = {
+        "kind": "release",
+        "columns": ["group", "site"],
+        "related": ["group", "site"],
+        "population": [],
+    }
+    ctx, ws = _reserved_without_validation(unsealed, release)
+    assert world.call(ctx, ws, "confirm_candidates") == {"candidates": {"C1": "unsealed_touched"}}
+    assert mapping(ws, "candidates")["cards"][0]["confirmation"]["part"] == "reserve"
+
+
+def test_a_reserve_candidate_no_release_related_keeps_the_reserve_tier(unsealed):
+    other = {
+        "kind": "release",
+        "columns": ["group", "age"],
+        "related": ["group", "age"],
+        "population": [],
+    }
+    ctx, ws = _reserved_without_validation(unsealed, other)
+    assert world.call(ctx, ws, "confirm_candidates") == {"candidates": {"C1": "reserve"}}

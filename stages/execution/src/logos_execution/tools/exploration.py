@@ -23,7 +23,13 @@ from logos_tables.split import RESERVE as RESERVE_PART
 from pydantic import BaseModel, Field
 
 from logos_execution import exploration, handoff, names, programs, screening
-from logos_execution.data.candidates import confirm, replicate, reserve_only, untouched
+from logos_execution.data.candidates import (
+    RESERVE_TIER,
+    confirm,
+    replicate,
+    reserve_only,
+    untouched,
+)
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.data.subgroups import (
     PROCEDURE,
@@ -436,6 +442,8 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
         elif tier is not None:
             replication = _replicate(ctx, ws, candidate, alpha)
             tier = replication.get("tier") or tier
+            if tier == RESERVE_TIER and not untouched(candidate, releases):
+                tier = "unsealed_touched"  # a release already related the modifier on these rows
         done[candidate["id"]] = {
             "tier": tier,
             "iceman": rated,
