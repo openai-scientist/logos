@@ -11,7 +11,7 @@ from logos_tables.split import mask_digest, split_labels
 
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
-from logos_dataset.workspace import PRIMARY, put, put_anomalies
+from logos_dataset.workspace import PRIMARY, dictionary_of, put, put_anomalies
 from tests.support import (
     call,
     mapped,
@@ -714,6 +714,47 @@ def test_a_suspect_code_needs_a_step_or_a_plan_requirement_and_a_near_copy_does_
         found = call(ctx, ws, "write_recipe_step", cites=cites, **step)
         assert found.get("ok"), found
     assert items.check_cleaning_recipe(ws).ok
+
+
+def _step_then_pay_becomes_the_outcome(ctx, ws, cites):
+    """A missing-code step is accepted while Pay is a covariate; the dictionary then makes Pay the
+    outcome, so the recipe holds a step the stage now refuses."""
+    step = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999"], "cites": cites}
+    assert call(ctx, ws, "write_recipe_step", **step).get("ok")
+    rows = [{**r, "role": "outcome"} if r["column"] == "Pay" else r for r in dictionary_of(ws)]
+    put(ws, "dictionary", rows)
+    return step
+
+
+def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_resent(state):
+    ctx, ws = state
+    put_anomalies(ws, [CODE])
+    step = _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    reason = red(items.check_cleaning_recipe, ws)
+    assert "is refused" in reason and "withdraw it" in reason
+    found = call(ctx, ws, "write_recipe_step", **step)
+    assert found.get("ok") and "withdrawn" in found, found
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert ws.get("plan_requirements")[0]["anomaly_id"] == CODE["id"]
+    assert CODE["id"] not in red(items.check_cleaning_recipe, ws)  # the fixture's own code is open
+
+
+def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
+    ctx, ws = state
+    other = {**CODE, "id": "code:Pay:777", "value": "777"}
+    put_anomalies(ws, [CODE, other])
+    step = _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    call(ctx, ws, "write_recipe_step", **step)
+    assert "withdraw it" not in red(items.check_cleaning_recipe, ws)  # the stale step is gone
+    assert other["id"] in red(items.check_cleaning_recipe, ws)  # the open anomaly is not hidden
+
+
+def test_a_refused_step_stays_red_until_it_is_withdrawn(state):
+    ctx, ws = state
+    put_anomalies(ws, [CODE])
+    _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    assert "is refused" in red(items.check_cleaning_recipe, ws)
+    assert len(ws.get("cleaning_recipe")["steps"]) == 1
 
 
 def test_the_prelude_states_each_numeric_oddity_without_an_estimate():

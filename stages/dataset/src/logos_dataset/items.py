@@ -15,7 +15,7 @@ from logos_tables.checks import compile_dictionary
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
-from logos_dataset.data.recipe import recipe_refusal
+from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
 from logos_dataset.derived import decide, digest, split_inputs, verdict
 from logos_dataset.handoff import build_data_card, build_snapshot
 from logos_dataset.tools.fitness import AcceptArgs
@@ -215,6 +215,11 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         if reason:
             problems.append(
                 f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}"
+                + (
+                    "; to withdraw it, send the same step again with write_recipe_step"
+                    if refusal_requirement(RecipeStep.model_validate(raw), reason)
+                    else ""
+                )
             )
     if recipe.get("hash") != recipe.get("replayed_hash"):
         problems.append("the replay of the recipe does not give the same table")

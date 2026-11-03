@@ -13,7 +13,7 @@ from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
 from ..context import AskOption
-from .checkpoint import Checkpoint, render, words
+from .checkpoint import Checkpoint, plain_note, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
 from .permissions import effective_level, floor_note
@@ -308,28 +308,35 @@ class ActionPipeline:
         if written := list(dict.fromkeys(same)):
             lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
         reason = self._journal.state.cannot_repair if self._journal else ""
-        if reason:
-            lines.append(f"The agent said it could not do this: {reason}")
+        if note := plain_note(reason):
+            lines.append(f"The agent said it could not do this: {note}")
         return "\n".join(lines)
 
-    def add_needs_you(self, item_key: str, reason: str, cause: str, tried: Sequence[str]) -> None:
-        """Ask the researcher about a contract item the run could not repair; ``cause`` says why
-        the run stopped trying. Such an item is ``must_ask`` at every preset: the run never
-        settles it alone."""
-        tools = ", ".join(tried) if tried else "none"
+    def add_needs_you(self, item_key: str, label: str, note: str, missing: str, cause: str) -> None:
+        """Ask the researcher about a contract item the run could not repair. The question is
+        written here: ``label`` names the item in plain words, ``note`` (what the agent said) and
+        ``missing`` (what the check found) are shown only when they hold no word of the code, each
+        behind a prefix that names the speaker. ``cause`` says why the run stopped trying. The
+        tools tried stay in the journal. Such an item is ``must_ask`` at every preset: the run
+        never settles it alone."""
+        question = f"The agent could not finish {label}."
+        if shown := plain_note(note):
+            question += f" The agent's note: {shown}"
+        elif shown := plain_note(missing):
+            question += f" What is missing: {shown}"
         self._publish(
             InboxItem(
                 id=self._next_id(),
                 kind=InboxKind.needs_you,
                 action=f"{self._stage_key}.repair",
                 object_ref=item_key,
-                question=f"Item {item_key} is not met: {reason}",
+                question=question,
                 options=[
                     AskOption(id="fix", label="I will fix it"),
                     AskOption(id="leave", label="Leave it as a gap"),
                 ],
                 recommended="fix",
-                why=f"{cause} Tools tried: {tools}.",
+                why=cause,
                 blocks=[item_key],
             )
         )

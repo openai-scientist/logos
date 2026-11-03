@@ -104,10 +104,10 @@ async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
     reason = "no tool can write a greeting in this language"
     assert status["greeting"].state is ItemState.needs_you and status["greeting"].reason == reason
     assert ctx.llm_calls == 2
-    assert reason in pipeline.inbox()[-1].question
-    assert pipeline.inbox()[-1].why == (
-        "The agent said its tools cannot repair it. Tools tried: none."
+    assert pipeline.inbox()[-1].question == (
+        f"The agent could not finish greeting. The agent's note: {reason}"
     )
+    assert pipeline.inbox()[-1].why == "The agent said its tools cannot repair it."
 
 
 async def test_an_item_that_waits_for_an_unmet_item_gets_no_repair_task():

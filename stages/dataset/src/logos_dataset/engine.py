@@ -169,10 +169,31 @@ _ON_SOURCES = [
 ]
 #: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
 _BY_CODE = {"fitness": items.fitness_call}
+#: What the researcher calls an item whose key is not plain words.
+_LABELS = {
+    "table_model": "the model of the tables",
+    "profile_quality": "the check of the data quality",
+    "dictionary": "the data dictionary",
+    "cleaning_recipe": "the cleaning recipe",
+    "question_map": "the link between your question and the columns",
+    "split": "the split of the rows",
+    "data_checks": "the data checks",
+    "fitness": "the verdict on whether the data fits your question",
+    "disclosure": "the data card",
+    "harmonisation": "the pairing of columns with the validation source",
+    "gap_search": "the search for public data for the gaps",
+}
 CONTRACT = [
-    ContractItem("sources", "sources", items.check_sources),
+    ContractItem("sources", "sources", items.check_sources, label="the data sources"),
     *(
-        ContractItem(key, covers, items.waits_for_a_source(check), ("sources",), _BY_CODE.get(key))
+        ContractItem(
+            key,
+            covers,
+            items.waits_for_a_source(check),
+            ("sources",),
+            _BY_CODE.get(key),
+            _LABELS.get(key, ""),
+        )
         for key, covers, check in _ON_SOURCES
     ),
 ]
