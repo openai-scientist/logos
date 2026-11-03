@@ -45,3 +45,20 @@ def test_a_release_logs_the_arguments_it_asked_with(fresh):
     assert entry["args"] == args
     assert releases.sha256_of(entry["args"]) == entry["args_sha256"]
     assert "args" in plan.RELEASE_KEYS
+
+
+def test_a_platform_answer_that_holds_a_cell_is_withheld_and_not_released(tmp_path, monkeypatch):
+    from logos_tables import ops
+
+    token = "Zq7-cell-token-4417"
+    frame = world.make_frame()
+    ctx, ws = world.world(tmp_path, platform_frame=frame)
+    args = releases.relations_args(ws, PROGRAM)
+    leaking = {"rows": 10, "first": token}
+    monkeypatch.setitem(ops.OPS, releases.RELATIONS, lambda _frame, _args: leaking)
+    # positive control: the token is in the raw answer the op writes
+    assert token in str(ops.OPS[releases.RELATIONS](frame, args))
+    reason = releases.release_missing(ctx, ws, [args])
+    assert reason is not None and "withheld" in reason
+    assert token not in reason
+    assert ws.get("releases") in (None, [])

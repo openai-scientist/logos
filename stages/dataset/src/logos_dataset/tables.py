@@ -22,8 +22,8 @@ from logos_contract import TableAsk, TableCall, TableRecipe
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import WORK
+from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
-from logos_tables.ops import answer_calls
 
 from logos_dataset import local
 from logos_dataset.workspace import sources_of
@@ -90,13 +90,15 @@ def ask(
     """The answers to ``calls`` over the table of ``source_id``, cleaned by ``recipe`` first when
     one is given, computed where the table is."""
     source = next(s for s in sources_of(ws) if s["id"] == source_id)
+    limit = ctx.settings.max_unpacked_bytes
+    request = TableAsk(
+        filename=source["filename"], max_unpacked_bytes=limit, recipe=recipe, calls=calls
+    )
     if source["location"] == "local":
-        limit = ctx.settings.max_unpacked_bytes
-        request = TableAsk(
-            filename=source["filename"], max_unpacked_bytes=limit, recipe=recipe, calls=calls
-        )
         return local.table(ctx, request)
-    return answer_calls(read_table(ctx, source_id), calls, recipe)
+    # the answers a model may see pass the firewall of the runner; one that breaks a rule is an
+    # error answer
+    return answer_screened(read_table(ctx, source_id), request)
 
 
 def ask_one(
