@@ -91,6 +91,14 @@ ENGINE = (
         "programs:unit_problems",
     ),
     Rule(
+        "The unit_breaks item is red until then, and its reason names the column and the break",
+        "programs:break_problems",
+    ),
+    Rule(
+        "code keeps it and the plan states it as a limitation",
+        "items:keep_unit_breaks",
+    ),
+    Rule(
         "pass waived_units with an entry {name, reason} for the column",
         "programs:unit_waiver_problems",
     ),
@@ -663,6 +671,24 @@ METHOD_CARDS = (
                 "different",
                 "a declared fallback switches when the main program does not converge "
                 "(programs:problems); a violated assumption has no plan",
+            ),
+        ),
+    ),
+    # Van den Akker question 19 asks for the statistical model; a column recorded in two units
+    # across a cut gives one slope over two scales, so the plan filters it, leaves it out or
+    # states the break as a limitation.
+    MethodCard(
+        "unit_breaks",
+        _VDA,
+        _VDA_SOURCE,
+        (
+            Requirement(
+                "Specify the model so that no column enters on two units of measurement: filter "
+                "the population on the context column of a unit break, or leave the column out "
+                "(question 19).",
+                "should",
+                "check",
+                "items:check_unit_breaks",
             ),
         ),
     ),

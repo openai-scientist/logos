@@ -522,6 +522,17 @@ def render_sap(plan: AnalysisPlan) -> str:
                 for u in item.get("unit_limitations") or []
             ],
             *[
+                f"- Limitation: {b['column']} changes sharply where {b['by']} reaches "
+                f"{b['cut']:.0f}, which looks like a unit change; "
+                + (
+                    f"the population filters on {b['by']}."
+                    if b["how"] == "handled"
+                    else "the program keeps it, so values on the two sides may be in "
+                    "different units."
+                )
+                for b in item.get("break_limitations") or []
+            ],
+            *[
                 f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "
                 "A filter on an outcome selects rows by the outcome, so the plan applies no "
                 "filter for it."

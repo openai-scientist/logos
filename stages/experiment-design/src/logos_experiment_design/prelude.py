@@ -192,6 +192,19 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         ],
         Actor.code,
     )
+    # A unit_break anomaly lists the column first, then the column whose value marks the cut.
+    put(
+        ws,
+        "unit_breaks",
+        [
+            {"column": a["columns"][0], "by": a["columns"][1], "cut": a.get("cut")}
+            for a in (body.get("profile") or {}).get("anomalies") or []
+            if a.get("kind") == "unit_break"
+            and len(a.get("columns") or []) == 2
+            and a.get("cut") is not None
+        ],
+        Actor.code,
+    )
     # A column with no levels (an identifier, a measured number) cannot name a population by a
     # filter: the requirement becomes a limitation that the plan states.
     no_levels = {

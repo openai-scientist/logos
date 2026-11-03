@@ -253,6 +253,50 @@ def unit_problems(
     ]
 
 
+def _keeps_one_side(row_filter: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Whether a population filter keeps only rows on one side of a unit break: a numeric range on
+    the context column that ends below the cut, or starts at or above it (the break is where the
+    context column reaches the cut). A filter by levels cannot be placed against a numeric cut, so
+    it does not count."""
+    if row_filter["variable"] != item["by"] or item.get("cut") is None:
+        return False
+    low, high = row_filter.get("min"), row_filter.get("max")
+    return (high is not None and high < item["cut"]) or (low is not None and low >= item["cut"])
+
+
+def break_limitations(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[str, Any]]:
+    """The columns with a unit break that the program reads, each with how the plan treats it: a
+    population filter on the context column is ``handled``, the break is ``kept`` after the repair
+    ended, or it is ``open``. A column the program leaves out is not listed."""
+    reads = set(read_columns(program, variables_of(ws)))
+    kept = set(mapping(ws, "unit_breaks_kept").get(hid) or [])
+    found = []
+    for item in ws.get("unit_breaks") or []:
+        if item["column"] not in reads:
+            continue
+        if any(_keeps_one_side(f, item) for f in program.get("population") or []):
+            how = "handled"
+        else:
+            how = "kept" if item["column"] in kept else "open"
+        found.append({**item, "how": how})
+    return found
+
+
+def break_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
+    """A column with a unit break that the snapshot records may not stay in a program unless its
+    population has a filter on the context column of the break, or the program leaves it out."""
+    return [
+        f"{hid}: {b['column']} changes sharply where {b['by']} reaches {b['cut']:.0f} (a unit "
+        f"break of the snapshot), so its values on the two sides of the cut may be in different "
+        "units. "
+        f"Add a population filter on {b['by']} that keeps one side of the cut, or leave "
+        f"{b['column']} out of the program (outcome, exposure or covariate); if neither is "
+        "possible, the plan states the break as a limitation"
+        for b in break_limitations(ws, hid, program)
+        if b["how"] == "open"
+    ]
+
+
 def unit_waiver_problems(ws: Workspace, hid: str, waived: dict[str, str]) -> list[str]:
     """Why a column of mixed units may not be kept: the researcher typed no refusal in this stage,
     the column is not flagged, or its reason does not quote them."""

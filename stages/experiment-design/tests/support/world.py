@@ -106,6 +106,7 @@ def snapshot_dict(
     split_kind: str = "two_way",
     requirements: bool = True,
     unit_shift: bool = False,
+    unit_break: bool = False,
 ) -> dict[str, Any]:
     """The snapshot of the dataset stage for ``make_frame``'s table."""
     dictionary = [
@@ -181,6 +182,19 @@ def snapshot_dict(
                         }
                     ]
                     if unit_shift
+                    else []
+                ),
+                *(
+                    [
+                        {
+                            "id": "break:WorkExp:by:Country",
+                            "kind": "unit_break",
+                            "columns": ["WorkExp", "Country"],
+                            "cut": 19.0,
+                            "text": "WorkExp changes sharply where Country reaches 19",
+                        }
+                    ]
+                    if unit_break
                     else []
                 ),
             ],
