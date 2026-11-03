@@ -33,7 +33,7 @@ POWER_TARGET = 0.8
 #: Anomaly kinds that report a different fact (gaps, spelling, order); they show an artefact
 #: only when their text uses one of its terms.
 OTHER_FACTS = frozenset({"structured_missingness", "order_candidate", "text_variants"})
-#: The tiers a candidate reaches only by passing a confirmation on rows or a file it was not seen on.
+#: The tiers a candidate reaches only by a confirmation on rows or a file it was not seen on.
 CONFIRMED_TIERS = frozenset({"replicated", "reserve"})
 #: The recipe steps that turn a value of the table into a missing one.
 VALUE_CUTS = frozenset({"set_missing_codes", "set_invalid_missing"})
