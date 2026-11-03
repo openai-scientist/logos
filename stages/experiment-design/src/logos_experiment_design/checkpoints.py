@@ -102,6 +102,14 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A stand-in is only an approximation of your data, so a good diagnosis does not "
         "guarantee a good result.",
     ),
+    "experiment_design.record_forecasts": Checkpoint(
+        decides="Record a model forecast of each hypothesis before the lock.",
+        why="Each forecast is how likely the model thinks it is that the data will support a "
+        "hypothesis. It is written down before any result so that it can be scored later.",
+        if_approved="The forecasts are saved with the lock. They change no verdict and no step.",
+        risk="None beyond a forecast that turns out wrong. The model has seen no result, and the "
+        "forecast decides nothing.",
+    ),
     "experiment_design.record_prior_knowledge": Checkpoint(
         idea=(
             "Making up or tuning a hypothesis after seeing the results is called HARKing. It "

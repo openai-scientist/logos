@@ -241,6 +241,12 @@ with read_object only the objects the item at hand needs; contract_status tells 
   absence is not an answer: the item stays open, no tool of this stage can pair the columns, and you
   say cannot_repair. The lock does not wait for such an item: the plan is locked without an
   external validation and the open item is published as a gap.
+- Forecasts: record_forecasts records one forecast for every hypothesis of the plan before
+  lock_plan: the probability, from 0.01 to 0.99, that its verdict will be supported, and a
+  one-line reason of at most 240 characters. You have seen no estimate, so the reason rests on the
+  design and the literature. A forecast is a model forecast and decides nothing: no verdict, grade,
+  gate or next step reads it. Code scores it after the results are opened. lock_plan is refused
+  while a hypothesis has no forecast.
 - Lock: call record_prior_knowledge once before lock_plan: code asks the researcher what they have
   already seen of this data, you pass no text, and lock_plan is refused until it has run. The plan
   states the reply, or that none was recorded. lock_plan is the researcher's action. Code builds the
