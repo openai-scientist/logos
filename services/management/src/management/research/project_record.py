@@ -299,6 +299,21 @@ def _texts(meta: dict[str, Any]) -> list[str]:
     return found
 
 
+_QUESTION_CHARS = 200
+
+
+def gate_question(gate: dict[str, Any] | None) -> dict[str, str]:
+    """The decision a gate asks, as the first line of its prompt without the frame label, to be
+    kept with the answer: ``{"question": ...}``, or nothing when the gate has no prompt."""
+    prompt = (gate or {}).get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return {}
+    line = prompt.strip().splitlines()[0].removeprefix("Decision: ").strip()
+    if len(line) > _QUESTION_CHARS:
+        line = line[: _QUESTION_CHARS - 3].rsplit(" ", 1)[0] + "..."
+    return {"question": line}
+
+
 def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecision) -> None:
     """A decision on a stage run, or the researcher's or the PI's answer at one of its gates."""
     if decision.id is None:
@@ -306,9 +321,14 @@ def record_decision(db, run: ResearchRun, stage: StageRun, decision: StageDecisi
     payload = decision.payload or {}
     answer = decision.action == "answer_gate"
     said = payload.get("text") or payload.get("option_id") if answer else payload.get("note")
+    asked = payload.get("question") if answer else None
     words = [
         part
-        for part in (said if isinstance(said, str) else None, decision.reason)
+        for part in (
+            asked if isinstance(asked, str) else None,
+            said if isinstance(said, str) else None,
+            decision.reason,
+        )
         if isinstance(part, str) and part
     ]
     db.add(

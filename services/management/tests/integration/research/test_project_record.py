@@ -301,7 +301,7 @@ async def test_decisions_and_researcher_answers_are_recorded_with_who_made_them(
         stage_run_id=stage.id,
         gate_id="g1",
         action="answer_gate",
-        payload={"text": "keep the older cohort"},
+        payload={"text": "keep the older cohort", "question": "Which cohort stays?"},
         actor="user",
     )
     accept = StageDecision(stage_run_id=stage.id, action="accept", actor="pi", reason="all good")
@@ -314,7 +314,7 @@ async def test_decisions_and_researcher_answers_are_recorded_with_who_made_them(
 
     found = {r.kind: r for r in await records_of(db, first)}
     assert found["answer"].source == "researcher"
-    assert found["answer"].payload["text"] == "keep the older cohort"
+    assert found["answer"].payload["text"] == "Which cohort stays? - keep the older cohort"
     assert found["decision"].source == "model" and found["decision"].payload["status"] == "accept"
 
 
