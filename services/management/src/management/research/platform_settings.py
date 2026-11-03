@@ -53,6 +53,10 @@ class PlatformSettings(BaseModel):
     # Days after a research run ends before its engines delete their copy of each stage run
     # (inputs, step outputs, logs). The Platform keeps the record and the published artifacts.
     engine_run_retention_days: int = Field(90, ge=1)
+    # The watchdog sweep asks at most this many stage runs of one engine at a time, and ends a
+    # pass after this many seconds; what it did not reach waits for the next pass.
+    sweep_engine_concurrency: int = Field(5, ge=1)
+    sweep_pass_seconds: int = Field(60, ge=1)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:
