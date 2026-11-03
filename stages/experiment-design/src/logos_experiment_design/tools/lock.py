@@ -16,6 +16,7 @@ from logos_experiment_design import items, programs
 from logos_experiment_design.plan import assemble, lock_for
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
+from logos_experiment_design.tools.decision import margin_source_words
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.workspace import (
     diagnosis_alpha,
@@ -83,18 +84,30 @@ _SOURCE_SHOWN = 120
 
 
 def _clip(text: str, limit: int) -> str:
+    """The text cut at the last sentence end within ``limit``; else at a word, with dots."""
     text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+    if len(text) <= limit:
+        return text
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", text[: limit + 1])]
+    if ends and ends[-1] >= limit // 3:
+        return text[: ends[-1]]
+    return text[: limit - 3].rstrip() + "..."
 
 
-def _adjustment_words(dag: dict[str, Any] | None) -> str:
+def _adjustment_words(dag: dict[str, Any] | None, covariates: list[str]) -> str:
+    """What the estimate adjusts for: the adjustment set of a causal claim's diagram, else the
+    covariates of the program."""
     if dag is None:
-        return "no diagram, since the claim is not causal"
+        return ", ".join(covariates) or "nothing"
     chosen = ", ".join(dag.get("adjustment_set") or []) or "nothing"
     left = dag.get("residual_confounders") or []
     return chosen + (
         f"; causes it cannot measure and does not block: {', '.join(left)}" if left else ""
     )
+
+
+def _covariates(ws: Workspace, hid: str) -> list[str]:
+    return list((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
 
 
 def _split_words(ws: Workspace) -> str:
@@ -145,15 +158,10 @@ def plan_words(ws: Workspace) -> str:
         exposure = (estimand.get("exposure") or {}).get("variable") or ", ".join(h["exposure"])
         outcome = (estimand.get("outcome") or {}).get("variable") or ", ".join(h["outcome"])
         rule = rules.get(hid)
-        margin = (
-            f"{rule['sesoi']} (from {rule['sesoi_source_kind']}: "
-            f"{_clip(rule['sesoi_source'], _SOURCE_SHOWN)})"
-            if rule
-            else "not set"
-        )
+        margin = f"{rule['sesoi']} ({margin_source_words(ws, hid, rule)})" if rule else "not set"
         lines += [
             f"{hid}{' (primary)' if h['primary'] else ''}: {exposure} -> {outcome}",
-            f"  Adjusts for: {_adjustment_words(dags.get(hid))}.",
+            f"  Adjusts for: {_adjustment_words(dags.get(hid), _covariates(ws, hid))}.",
             *[
                 f"  Left out at your request: {name} (you wrote: {_clip(reason, _SOURCE_SHOWN)}); "
                 "the estimate is not adjusted for it."

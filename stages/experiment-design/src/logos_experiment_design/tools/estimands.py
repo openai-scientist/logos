@@ -80,19 +80,26 @@ class DefineArgs(BaseModel):
     )
 
 
-def describe_estimands(args: DefineArgs) -> str:
-    """The estimands in plain words, one line each, for the researcher who approves them."""
-    lines = ["these estimands:"]
+def describe_estimands(args: DefineArgs, ws: Workspace | None = None) -> str:
+    """The estimands in plain words, one line each, for the researcher who approves them. A claim
+    that is not causal reads as an association; without the workspace every claim reads as an
+    effect."""
+    lines = []
     for e in args.estimands:
         contrast = (
-            "per one more unit"
+            f"per one more unit of {e.exposure.variable}"
             if e.exposure.contrast == "per unit"
             else " compared with ".join(reversed(e.exposure.contrast))
         )
         outcome = f"log {e.outcome.variable}" if e.outcome.transform else e.outcome.variable
         meaning = measure_words(e.effect_measure) or "an unknown measure"
+        claim = hypothesis_of(ws, e.hypothesis_id) if ws is not None else None
+        if claim is not None and claim["claim_type"] != "causal":
+            what = f"the association between {e.exposure.variable} and {outcome} ({contrast})"
+        else:
+            what = f"the effect of {e.exposure.variable} ({contrast}) on {outcome}"
         entry = (
-            f"{e.hypothesis_id}: the effect of {e.exposure.variable} ({contrast}) on {outcome}, "
+            f"{e.hypothesis_id}: {what}, "
             f"in {e.population.strip().rstrip('.')}. It is reported as {meaning} "
             f"({e.effect_measure}), and the smallest effect that would matter is set in the same "
             f"unit. In words: {e.summary_measure.strip().rstrip('.')}."
@@ -244,6 +251,6 @@ def estimand_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             DEFINE_ESTIMAND,
-            describe=describe_estimands,
+            describe=lambda args: describe_estimands(args, current_workspace()),
         )
     ]

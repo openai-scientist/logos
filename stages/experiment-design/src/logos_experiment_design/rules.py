@@ -158,6 +158,7 @@ ENGINE = (
         "tools.decision:_confirm_margin",
     ),
     Rule("the kind literature takes no typed sesoi", "tools.decision:literature_value"),
+    Rule("the margin is the convention itself", "tools.decision:capped_correlation"),
     Rule("the kind instrument is kept with a limitation", "plan:_rule"),
     Rule(
         "The kind convention takes no sesoi: code releases the spread of the outcome",
