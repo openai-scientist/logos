@@ -18,6 +18,7 @@ from logos_tables.recipe import RecipeStep
 from logos_dataset.data.recipe import recipe_refusal
 from logos_dataset.derived import decide, digest, split_inputs, verdict
 from logos_dataset.handoff import build_data_card, build_snapshot
+from logos_dataset.tools.fitness import AcceptArgs
 from logos_dataset.tools.public import gap_labels, searches
 from logos_dataset.workspace import (
     COVERAGES,
@@ -365,19 +366,7 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     return _red([p for p in problems if p])
 
 
-def check_fitness(ws: Workspace) -> CheckResult:
-    computed = verdict(ws)
-    if computed is None:
-        missing = [
-            name
-            for name, value in (
-                ("the question map", question_rows(ws)),
-                ("the split", ws.get("split")),
-                ("the source attributes (set_source_attributes)", ws.get("source_attributes")),
-            )
-            if not value
-        ]
-        return CheckResult(False, "fitness waits for " + ", ".join(missing))
+def _attribute_problems(ws: Workspace) -> list[str]:
     attributes = ws.get("source_attributes") or {}
     problems = []
     if attributes.get("sampling") != "census" and not str(attributes.get("larger_set", "")).strip():
@@ -392,7 +381,23 @@ def check_fitness(ws: Workspace) -> CheckResult:
         )
     if attributes.get("sampling") == "self_selected" and attributes.get("represents") == "yes":
         problems.append("a self-selected sample cannot be said to represent the larger set")
-    if problems:
+    return problems
+
+
+def check_fitness(ws: Workspace) -> CheckResult:
+    computed = verdict(ws)
+    if computed is None:
+        missing = [
+            name
+            for name, value in (
+                ("the question map", question_rows(ws)),
+                ("the split", ws.get("split")),
+                ("the source attributes (set_source_attributes)", ws.get("source_attributes")),
+            )
+            if not value
+        ]
+        return CheckResult(False, "fitness waits for " + ", ".join(missing))
+    if problems := _attribute_problems(ws):
         return _red(problems)
     stored = ws.get("fitness")
     if stored is None:
@@ -403,6 +408,16 @@ def check_fitness(ws: Workspace) -> CheckResult:
     if not stored.get("accepted"):
         return CheckResult(False, "fitness is not accepted")
     return CheckResult(True)
+
+
+def fitness_call(ws: Workspace) -> tuple[str, AcceptArgs] | None:
+    """The acceptance of the verdict, when only that is missing: code computed the verdict and its
+    reasons, the source attributes are stated and complete, and the stored verdict is absent, out
+    of date or not accepted. The call keeps its permission level: a not_fit verdict still goes to
+    the researcher. What the sample is stays the agent's statement."""
+    if verdict(ws) is None or _attribute_problems(ws):
+        return None
+    return None if check_fitness(ws).ok else ("accept_fitness", AcceptArgs())
 
 
 def check_disclosure(ws: Workspace) -> CheckResult:

@@ -316,6 +316,20 @@ async def test_extraction_with_no_ids_covers_included_records_without_a_card():
     assert [c["card_id"] for c in ws.get("cards")] == ["card-r1", "card-r2"]
 
 
+def test_code_extracts_when_an_included_record_has_no_card_and_not_otherwise():
+    from logos_hypothesis.evidence.cards import extract_call
+
+    ws = _workspace(_Ctx([]))
+    name, args = extract_call(ws)
+    assert name == "extract_cards" and args.record_ids == []
+    ws.put("cards", [_card().model_dump(mode="json")], Actor.agent)
+    assert extract_call(ws)[0] == "extract_cards"  # r2 still has none
+    both = [_card(), _card(card_id="card-r2", record_id="r2")]
+    ws.put("cards", [c.model_dump(mode="json") for c in both], Actor.agent)
+    assert extract_call(ws) is None
+    assert extract_call(Workspace(_Ctx([]))) is None  # no protocol
+
+
 async def test_extraction_refuses_a_record_that_is_not_finally_included():
     ctx = _Ctx([tool_reply(("finish", _draft()))])
     result = await _run_tool(ctx, _workspace(ctx), record_ids=["r3", "r9"])

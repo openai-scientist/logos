@@ -37,15 +37,31 @@ from logos_engine.harness import (
 
 from logos_hypothesis import __version__, names
 from logos_hypothesis.checkpoints import CHECKPOINTS
-from logos_hypothesis.evidence.appraisal import APPRAISE, appraisal_tools, check_appraisal
-from logos_hypothesis.evidence.cards import EXTRACT, card_tools, check_cards
-from logos_hypothesis.evidence.evidence_map import BUILD_MAP, check_map, map_tools
+from logos_hypothesis.evidence.appraisal import (
+    APPRAISE,
+    appraisal_tools,
+    appraise_call,
+    check_appraisal,
+)
+from logos_hypothesis.evidence.cards import EXTRACT, card_tools, check_cards, extract_call
+from logos_hypothesis.evidence.evidence_map import (
+    BUILD_MAP,
+    build_map_call,
+    check_map,
+    map_tools,
+)
 from logos_hypothesis.evidence.protocol import DRAFT_PROTOCOL, check_protocol, protocol_tools
-from logos_hypothesis.evidence.screening import SCREEN, check_screening, screening_tools
+from logos_hypothesis.evidence.screening import (
+    SCREEN,
+    check_screening,
+    screen_call,
+    screening_tools,
+)
 from logos_hypothesis.evidence.search import (
     SEARCH,
     check_search_log,
     check_stopping,
+    first_search_call,
     search_tools,
 )
 from logos_hypothesis.handoff import (
@@ -115,7 +131,9 @@ to count the columns.
 - Screening: agreement below screening_kappa_target makes the second screener decide every other
   record of the call. If kappa stays below the target, call cannot_repair to keep it as a gap.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
-  quote is copied from the abstract and each number is in its quote.
+  quote is copied from the abstract and each number is in its quote. Code already makes the first
+  search round, the screening, the extraction, the appraisal and the map with no ids before a
+  task starts, so a task for them means that call failed or left a problem: read its reason.
 - Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
   testability come from code, never from your text.
 - Hypotheses: propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs (an
@@ -212,12 +230,12 @@ def _stopping(ws: Workspace) -> CheckResult:
 
 CONTRACT = [
     ContractItem("protocol", "protocol", check_protocol),
-    ContractItem("search_log", "search_log", check_search_log),
+    ContractItem("search_log", "search_log", check_search_log, by_code=first_search_call),
     ContractItem("stopping", "search_log", _stopping),
-    ContractItem("screening", "screening", check_screening),
-    ContractItem("cards", "cards", check_cards),
-    ContractItem("appraisal", "appraisals", check_appraisal),
-    ContractItem("evidence_map", "evidence_map", check_map),
+    ContractItem("screening", "screening", check_screening, by_code=screen_call),
+    ContractItem("cards", "cards", check_cards, by_code=extract_call),
+    ContractItem("appraisal", "appraisals", check_appraisal, by_code=appraise_call),
+    ContractItem("evidence_map", "evidence_map", check_map, by_code=build_map_call),
     ContractItem("hypotheses", "hypotheses", check_hypotheses),
     ContractItem("selected_set", "selected_set", check_selected_set),
 ]

@@ -137,6 +137,13 @@ def appraisal_tools() -> list[HarnessTool]:
     return [HarnessTool(tool, APPRAISE.name)]
 
 
+def appraise_call(ws: Workspace) -> tuple[str, AppraiseArgs] | None:
+    """The appraisal of every card that has none: the call the tool makes with no card ids."""
+    done = {a["card_id"] for a in ws.get("appraisals") or []}
+    missing = any(c["card_id"] not in done for c in ws.get("cards") or [])
+    return ("appraise", AppraiseArgs()) if missing else None
+
+
 def check_appraisal(ws: Workspace) -> CheckResult:
     """Every card has exactly one appraisal."""
     raw = ws.get("cards")

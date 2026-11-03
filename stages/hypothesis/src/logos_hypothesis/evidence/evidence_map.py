@@ -13,6 +13,8 @@ from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
 
+from logos_hypothesis.evidence.appraisal import check_appraisal
+from logos_hypothesis.evidence.cards import check_cards
 from logos_hypothesis.evidence.protocol import names_cell
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -305,6 +307,14 @@ def map_tools() -> list[HarnessTool]:
             BUILD_MAP.name,
         )
     ]
+
+
+def build_map_call(ws: Workspace) -> tuple[str, _NoArgs] | None:
+    """The build of the map, when the cards and the appraisals are final and the stored map is
+    missing or differs from them."""
+    if not (check_cards(ws).ok and check_appraisal(ws).ok):
+        return None
+    return None if check_map(ws).ok else ("build_map", _NoArgs())
 
 
 def check_map(ws: Workspace) -> CheckResult:

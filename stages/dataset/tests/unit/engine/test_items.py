@@ -580,6 +580,27 @@ def test_fitness_is_red_when_stored_attributes_do_not_say_whether_the_sample_rep
     assert "cannot be said to represent" in red(items.check_fitness, ws)
 
 
+def test_code_accepts_the_fitness_verdict_only_when_the_attributes_are_complete(state):
+    ctx, ws = state
+    assert items.fitness_call(ws) is None  # no question map, split or attributes yet
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws)  # a sample of a larger set that is not named
+    assert items.fitness_call(ws) is None
+    _set_attributes(ctx, ws, larger_set="all adults")
+    assert items.fitness_call(ws)[0] == "accept_fitness"
+    call(ctx, ws, "accept_fitness")
+    assert items.fitness_call(ws) is None  # accepted and current
+    _set_attributes(ctx, ws, larger_set="all adults", measurement="self_report")
+    name, args = items.fitness_call(ws)  # the verdict is out of date
+    assert name == "accept_fitness" and args.note == ""
+
+
+def test_only_the_fitness_item_is_repaired_by_a_call_of_code():
+    from logos_dataset.engine import CONTRACT
+
+    assert [i.key for i in CONTRACT if i.by_code is not None] == ["fitness"]
+
+
 def test_a_small_count_in_the_card_is_a_disclosure_violation(state):
     _, ws = state
     assert items.check_disclosure(ws).ok
