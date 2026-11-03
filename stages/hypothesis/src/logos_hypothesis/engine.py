@@ -120,9 +120,11 @@ to count the columns.
   search strings when the stopping rule asks for another round.
 - Search: run_search takes only search strings of the protocol. The PRISMA counts come from code.
   After each round, screen the new records. Run another round while the last round added as many
-  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
-  at least min_screened records are screened. After max_search_rounds rounds no round runs; if
-  the rule is still unmet, call cannot_repair on it. A source that failed has no finding: run its
+  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer, at
+  least two rounds were answered and at least min_screened records are screened. A round in which
+  no source answered does not count. After max_search_rounds rounds no round runs; if the rule is
+  still unmet, call cannot_repair on it; before that limit the call is refused on this rule. A
+  source that failed has no finding: run its
   queries again, or call cannot_repair to keep the failure as a gap of the review. A source that
   answers HTTP 429 is an external gap that code records once; do not repair it. A round whose
   queries all ran before is refused. Every exposure x outcome cell needs a search string that holds
