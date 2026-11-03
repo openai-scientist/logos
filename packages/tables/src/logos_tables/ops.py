@@ -23,7 +23,7 @@ from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.harmonise import is_numeric, level_set, overlap_share
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
-from logos_tables.masks import as_missing
+from logos_tables.masks import TOKEN_ANOMALY, TOKEN_ATTR, as_missing
 from logos_tables.numeric_anomalies import (
     extreme_values,
     near_copies,
@@ -32,7 +32,7 @@ from logos_tables.numeric_anomalies import (
     unit_breaks,
 )
 from logos_tables.quality import missingness_patterns, profile_quality, text_variants
-from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash
+from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
 from logos_tables.relations import UNKNOWN_COLUMN, relations
 from logos_tables.split import PART_NAMES, mask_digest, split_labels
 
@@ -65,6 +65,11 @@ def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
 
 class _MinCell(BaseModel):
     min_cell: int = Field(ge=1)
+
+
+class _Quality(BaseModel):
+    min_cell: int = Field(ge=1)
+    identifiers: list[str] = []  # columns that take no part in the count of repeated rows
 
 
 class _Keys(BaseModel):
@@ -150,7 +155,17 @@ class _Overlap(BaseModel):
 
 
 def _quality(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
-    return {"quality": profile_quality(frame, _MinCell.model_validate(args).min_cell)}
+    """The quality profile, and the words of ``MISSING_TOKENS`` that at least ``min_cell`` rows of
+    a text column hold and that ``as_missing`` made missing: a word can be an answer (a sleep
+    disorder named "None"). A number column with such cells is not reported."""
+    a = _Quality.model_validate(args)
+    words = [
+        {"column": column, "kind": TOKEN_ANOMALY, "levels": [word], "counts": {"n_rows": n}}
+        for column, found in frame.attrs.get(TOKEN_ATTR, {}).items()
+        for word, n in found.items()
+        if n >= a.min_cell
+    ]
+    return {"quality": profile_quality(frame, a.min_cell, a.identifiers), "token_words": words}
 
 
 def _keys(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -389,4 +404,5 @@ def answer_calls(
 
 def answer(raw: pd.DataFrame, ask: TableAsk) -> list[Answer]:
     """The answers to ``ask`` over a table as read from its file (cells as the file gave them)."""
-    return answer_calls(as_missing(stored(raw)), ask.calls, ask.recipe)
+    kept = kept_words(ask.recipe.steps) if ask.recipe is not None else None
+    return answer_calls(as_missing(stored(raw), kept), ask.calls, ask.recipe)
