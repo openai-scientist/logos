@@ -146,13 +146,25 @@ def check_search_log(ws: Workspace) -> CheckResult:
 def check_stopping(
     ws: Workspace, k: int, min_screened: int = 0, max_rounds: int | None = None
 ) -> CheckResult:
-    """Green when at least ``min_screened`` records are screened and the last round added fewer
-    than ``k`` records that were screened in. After ``max_rounds`` rounds no round can run, and
+    """Green when at least ``min_screened`` records are screened, at least two rounds were
+    answered, and the last answered round added fewer than ``k`` records that were screened in.
+    A round in which no source answered does not count: it found nothing, and its empty result
+    is not a sign that the search is complete. After ``max_rounds`` rounds no round can run, and
     an unmet rule says so: it is a gap of the review."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
-    last = max(entry["round"] for entry in log)
+    rounds_run = max(entry["round"] for entry in log)
+    capped = max_rounds is not None and rounds_run >= max_rounds
+    limit = f"; the search ran its limit of {max_rounds} rounds" if capped else ""
+    answered = sorted({entry["round"] for entry in log if not entry.get("error")})
+    if not answered:
+        return CheckResult(
+            False,
+            "no source answered in any round, so the search found nothing yet"
+            + (limit if capped else "; run the search again with a string that has not run"),
+        )
+    last = answered[-1]
     screened = {s["record_id"]: s["include"] for s in ws.get("screening") or []}
     added = [r["record_id"] for r in ws.get("records") or [] if r["found_in_round"] == last]
     if any(record_id not in screened for record_id in added):
@@ -163,8 +175,6 @@ def check_stopping(
             "no record is eligible yet, so the search has not found the evidence; amend the "
             "protocol (broader search strings or criteria), lock it, search and screen again",
         )
-    capped = max_rounds is not None and last >= max_rounds
-    limit = f"; the search ran its limit of {max_rounds} rounds" if capped else ""
     if len(screened) < min_screened:
         return CheckResult(
             False,
@@ -176,6 +186,17 @@ def check_stopping(
                 "and screen"
             ),
         )
+    if len(answered) < 2:
+        return CheckResult(
+            False,
+            "only one round was answered, and one search cannot show that nothing is missed"
+            + (
+                limit
+                if capped
+                else "; a second round needs a search string that has not run: amend the "
+                "protocol with one, lock it, search with it and screen the new records"
+            ),
+        )
     eligible = sum(1 for record_id in added if screened[record_id])
     if eligible < k:
         return CheckResult(True)
@@ -184,12 +205,30 @@ def check_stopping(
             False,
             f"the search is not saturated: the last round added {eligible} eligible papers{limit}",
         )
-    left = f" ({max_rounds - last} of {max_rounds} rounds left)" if max_rounds is not None else ""
+    left = (
+        f" ({max_rounds - rounds_run} of {max_rounds} rounds left)"
+        if max_rounds is not None
+        else ""
+    )
     return CheckResult(
         False,
         f"the last round added {eligible} eligible papers and the round limit is not reached"
         f"{left}; a round needs a search string that has not run: amend the protocol with one, "
         "lock it, search with it and screen the new records",
+    )
+
+
+def refuse_early_give_up(ws: Workspace, max_rounds: int | None) -> str:
+    """The refusal of ``cannot_repair`` on the stopping rule while a round is free: the rule is
+    unmet for a reason the search can still change. Empty at the round limit."""
+    rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
+    if max_rounds is None or rounds_run >= max_rounds:
+        return ""
+    return (
+        f"{max_rounds - rounds_run} of {max_rounds} search rounds are still free, so the stopping "
+        "rule is not a gap of the review yet. Read its reason in contract_status, amend the "
+        "protocol with a search string that has not run, lock it, search with it and screen the "
+        "new records. Agreement between screeners is another item; it does not close this one."
     )
 
 

@@ -62,6 +62,7 @@ from logos_hypothesis.evidence.search import (
     check_search_log,
     check_stopping,
     first_search_call,
+    refuse_early_give_up,
     search_tools,
 )
 from logos_hypothesis.handoff import (
@@ -252,6 +253,13 @@ def _stopping(ws: Workspace) -> CheckResult:
     )
 
 
+def _stopping_give_up(ws: Workspace) -> str:
+    limits: dict[str, Any] = ws.get("limits") or {}
+    return refuse_early_give_up(
+        ws, limits.get("max_search_rounds", HypothesisSettings().max_search_rounds)
+    )
+
+
 CONTRACT = [
     ContractItem(
         "protocol", "protocol", check_protocol, label="the plan for the literature review"
@@ -264,7 +272,11 @@ CONTRACT = [
         label="the record of the searches",
     ),
     ContractItem(
-        "stopping", "search_log", _stopping, label="the check that the search found enough"
+        "stopping",
+        "search_log",
+        _stopping,
+        label="the check that the search found enough",
+        give_up_refusal=_stopping_give_up,
     ),
     ContractItem(
         "screening",
