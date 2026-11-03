@@ -146,23 +146,41 @@ def _record(
     return record
 
 
+#: How many of these columns the lock question names for one hypothesis; the plan lists them all.
+LOCK_NOT_BEFORE_SHOWN = 5
+
+
 def _related_late(
     ws: Workspace, asked: dict[str, str], answers: dict[str, dict[str, Any]]
 ) -> list[str]:
     """The columns the dictionary says are not measured before the exposure whose screen passed the
-    level of the default. A column whose answer is missing, an error or skipped is not listed."""
+    level of the default, smallest p value first. A column whose answer is missing, an error or
+    skipped is not listed."""
     alpha = limits_of(ws).covariate_alpha
-    related = []
+    related: list[tuple[float, str]] = []
     for name, key in asked.items():
         answer = answers.get(key)
         if answer is None or "error" in answer:
             continue
-        if any(
-            t["column"] == name and t["p_value"] < alpha
+        related += [
+            (t["p_value"], name)
             for t in answer["covariate_screen"]["tests"]
-        ):
-            related.append(name)
-    return related
+            if t["column"] == name and t["p_value"] < alpha
+        ]
+    return [name for _, name in sorted(related)]
+
+
+def lock_not_before_lines(ws: Workspace, hid: str) -> list[str]:
+    """``not_before_problems`` as the lock question shows them: the strongest few and a count, so
+    that a table measured all at once does not bury the other problems."""
+    lines = not_before_problems(ws, hid)
+    if len(lines) <= LOCK_NOT_BEFORE_SHOWN:
+        return lines
+    more = len(lines) - LOCK_NOT_BEFORE_SHOWN
+    return [
+        *lines[:LOCK_NOT_BEFORE_SHOWN],
+        f"{hid}: {more} more columns like these are listed in the limitations of the plan.",
+    ]
 
 
 def not_before_problems(ws: Workspace, hid: str) -> list[str]:

@@ -434,3 +434,14 @@ def test_a_failed_answer_for_a_not_before_column_leaves_the_list_empty(tmp_path)
     record = covariates.record_of(ws, "H1")
     put(ws, covariates.DEFAULTS, {"H1": {**record, "not_before": []}}, covariates.Actor.code)
     assert not any("AfterCol" in p for p in open_problems(ws))
+
+
+def test_the_lock_question_names_the_strongest_few_and_counts_the_rest(tmp_path):
+    _, ws = world.world(tmp_path, frame=world.make_frame(), snapshot=snapshot_with_extras())
+    record = covariates.record_of(ws, "H1")
+    names = [f"Col{i}" for i in range(7)]
+    put(ws, covariates.DEFAULTS, {"H1": {**record, "not_before": names}}, covariates.Actor.code)
+    lines = covariates.lock_not_before_lines(ws, "H1")
+    assert len(lines) == 6 and "Col4" in lines[4] and "Col5" not in "".join(lines)
+    assert "2 more columns" in lines[5]
+    assert len(covariates.not_before_problems(ws, "H1")) == 7
