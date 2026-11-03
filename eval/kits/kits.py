@@ -17,26 +17,49 @@ held-out sites, the experimental interval) is computed by the scorer at scoring 
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
 import random
+import re
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from logos_eval.bench.answer import Answer, Sign
-from logos_eval.bench.score import Claim, Result, score_replication, score_significance
+from logos_eval.bench.score import (
+    Claim,
+    Result,
+    SetScore,
+    score_numbers,
+    score_range,
+    score_replication,
+    score_set,
+    score_significance,
+)
+from logos_eval.scoring import normalise_doi
 
 KITS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = KITS_DIR.parents[1]
-KIT_NAMES = ("r1", "ml2", "lalonde")
+KIT_NAMES = (
+    "r1",
+    "ml2",
+    "lalonde",
+    "multi100",
+    "synergy",
+    "retraction",
+    "discoverybench",
+    "quotes",
+)
 #: Seed of every draw and every split in the kits, over a sorted list.
 SEED = 20261103
 _LFS_MAGIC = b"version https://git-lfs"
+_GOLD_NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _TIMEOUT = 300
 
 
@@ -156,11 +179,25 @@ def _check_sites(kit: dict[str, Any], cache: Path) -> None:
             raise KitError(f"{slate['file']}: the frozen site split is not the seeded split")
 
 
+def _check_local(entry: dict[str, Any], kit_dir: Path) -> Path:
+    """A file that lives in the kit directory itself (the quote pairs): its hash must match."""
+    target = kit_dir / entry["name"]
+    if not target.is_file():
+        raise KitError(f"{entry['name']}: the file is missing from {kit_dir}")
+    actual = sha256_file(target)
+    if actual != entry["sha256"]:
+        raise KitError(f"{entry['name']}: hash {actual} differs from the pinned {entry['sha256']}")
+    return target
+
+
 def build_kit(name: str, cache: Path, kits_dir: Path = KITS_DIR) -> list[Path]:
     """Download every source file of the kit into ``cache`` and check every hash."""
     kit = read_kit(name, kits_dir)
     cache = cache / name
-    built = [ensure_file(entry, cache) for entry in kit["files"]]
+    built = [
+        _check_local(entry, kits_dir / name) if entry.get("local") else ensure_file(entry, cache)
+        for entry in kit["files"]
+    ]
     built += [_join_csv(entry, cache) for entry in kit.get("joins", [])]
     if kit.get("slates"):
         _check_sites(kit, cache)
@@ -183,19 +220,23 @@ class Task:
     block_dois: tuple[str, ...]
     truth: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
+    #: False when the claim names no outcome and exposure column pair that the scorer can match.
+    scorable: bool = True
 
 
 def load_tasks(name: str, kits_dir: Path = KITS_DIR) -> list[Task]:
-    """Every task of the kit, pilot tasks included (they carry ``pilot``)."""
+    """Every task of the kit, pilot tasks included (they carry ``pilot``). A task of a kit with no
+    claim (the literature and retraction sets) has an empty claim."""
     kit = read_kit(name, kits_dir)
     tasks = []
     for item in kit["tasks"]:
-        claim = item["claim"]
+        claim = item.get("claim", {})
         tasks.append(
             Task(
                 id=item["id"],
                 kit=name,
-                claim=Claim(outcome=claim["outcome"], exposure=claim["exposure"]),
+                claim=Claim(outcome=claim.get("outcome", ""), exposure=claim.get("exposure", "")),
+                scorable=bool(item.get("scorable", True)),
                 direction=claim.get("direction"),
                 pilot=bool(item.get("pilot", False)),
                 group=item.get("group", ""),
@@ -228,6 +269,80 @@ def score_r1(task: Task, answer: Answer | None) -> Result:
         original_sign=task.direction,
         criteria_met=bool(task.truth["criteria_met"]),
     )
+
+
+def score_multi100(task: Task, answer: Answer | None) -> Result:
+    """A Multi100 answer against the analysts: its direction (positive means the way the original
+    claim goes) and its estimate inside the range of their effects; the class is reported beside
+    them. A task whose claim names no column pair is not scorable."""
+    if task.kit != "multi100" or not task.scorable:
+        raise KitError(f"{task.id} cannot be scored: {task.raw['claim'].get('note', 'no claim')}")
+    low, high = task.truth["range"] or (None, None)
+    return score_range(
+        answer,
+        task.claim,
+        direction_truth=task.truth["direction"],
+        low=low,
+        high=high,
+        class_truth=task.truth["class"],
+    )
+
+
+def synergy_gold(task: Task, cache: Path) -> list[str]:
+    """The OpenAlex ids of the works the review included, read from its pinned ids file."""
+    path = cache / task.kit / task.truth["ids_file"]
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = csv.DictReader(handle)
+        return [
+            row[task.truth["id_column"]]
+            for row in rows
+            if row[task.truth["label_column"]] == "1" and row[task.truth["id_column"]]
+        ]
+
+
+def score_synergy(found: Iterable[str], task: Task, cache: Path) -> SetScore:
+    """Recall of the included works among the OpenAlex ids a literature step found."""
+    return score_set(found, synergy_gold(task, cache), kind="openalex")
+
+
+def retraction_draw(kits_dir: Path = KITS_DIR) -> tuple[list[str], list[str]]:
+    """The 200 DOIs of retracted papers and the 200 DOIs that are in no row of the snapshot."""
+    draw = json.loads((kits_dir / "retraction" / "draw.json").read_text(encoding="utf-8"))
+    return [r["doi"] for r in draw["positives"]], [r["doi"] for r in draw["negatives"]]
+
+
+def score_retraction(flagged: Iterable[str], kits_dir: Path = KITS_DIR) -> dict[str, Any]:
+    """Recall over the retracted DOIs and the number of flagged DOIs that are not retracted."""
+    positives, negatives = retraction_draw(kits_dir)
+    flagged_keys = {normalise_doi(d) for d in flagged}
+    retracted = {normalise_doi(d) for d in positives}
+    clean = {normalise_doi(d) for d in negatives}
+    return {
+        "recall": len(flagged_keys & retracted) / len(retracted),
+        "false_flags": len(flagged_keys & clean),
+        "false_flag_rate": len(flagged_keys & clean) / len(clean),
+        "other_flags": len(flagged_keys - retracted - clean),
+    }
+
+
+def gold_numbers(text: str) -> list[float]:
+    """The numbers of a gold sentence, unsigned: the scorer compares sizes and reads sign words."""
+    return [float(m.group()) for m in _GOLD_NUMBER.finditer(text)]
+
+
+def score_discovery(task: Task, answer: Answer | None) -> Result:
+    """Each number of the gold sentence appears in the answer's conclusion, and the sign words
+    agree. The relation and context of the sentence need a judge, which this does not replace."""
+    if task.kit != "discoverybench":
+        raise KitError(f"{task.id} is not a DiscoveryBench task")
+    gold = task.truth["gold"]
+    return score_numbers(answer, gold_numbers=gold_numbers(gold), gold_text=gold)
+
+
+def load_pairs(kits_dir: Path = KITS_DIR) -> list[dict[str, str]]:
+    """The 45 quote-support pairs of the ``quotes`` kit."""
+    path = kits_dir / "quotes" / "pairs.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 # -- command line -------------------------------------------------------------------------------
