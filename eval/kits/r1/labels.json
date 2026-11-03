@@ -1,0 +1,353 @@
+[
+ {
+  "study": 1,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 2,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": true,
+  "task": "r1-02",
+  "group": "A",
+  "confirmation": "unconfirmed"
+ },
+ {
+  "study": 3,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-03",
+  "group": "C",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 4,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-04",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 5,
+  "criteria_met": true,
+  "basis": "SCORE rows mixed, report says successful",
+  "ambiguous": true,
+  "task": null,
+  "group": "D",
+  "confirmation": "unconfirmed"
+ },
+ {
+  "study": 6,
+  "criteria_met": true,
+  "basis": "SCORE rows mixed, report says successful",
+  "ambiguous": true,
+  "task": "r1-06",
+  "group": "A",
+  "confirmation": "unconfirmed"
+ },
+ {
+  "study": 7,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-07",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 8,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-08",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 9,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 10,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "pilot",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 11,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-11",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 12,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-12",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 13,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-13",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 14,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-14",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 15,
+  "criteria_met": true,
+  "basis": "SCORE rows mixed, report says successful",
+  "ambiguous": true,
+  "task": "r1-15",
+  "group": "A",
+  "confirmation": "unconfirmed"
+ },
+ {
+  "study": 16,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-16",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 17,
+  "criteria_met": false,
+  "basis": "SCORE rows mixed, report says not replicated",
+  "ambiguous": true,
+  "task": "r1-17",
+  "group": "C",
+  "confirmation": "unconfirmed"
+ },
+ {
+  "study": 18,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "pilot",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 19,
+  "criteria_met": false,
+  "basis": "no SCORE match, report says not replicated",
+  "ambiguous": false,
+  "task": "r1-19",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 20,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-20",
+  "group": "B",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 21,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 22,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-22",
+  "group": "B",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 23,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-23",
+  "group": "B",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 24,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-24",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 25,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 26,
+  "criteria_met": false,
+  "basis": "SCORE rows mixed, report says not replicated",
+  "ambiguous": true,
+  "task": "r1-26",
+  "group": "A",
+  "confirmation": "unconfirmed"
+ },
+ {
+  "study": 27,
+  "criteria_met": false,
+  "basis": "no SCORE match, report says not replicated",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 28,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-28",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 29,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-29",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 30,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-30",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 31,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-31",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 32,
+  "criteria_met": false,
+  "basis": "SCORE rows mixed, report says not replicated",
+  "ambiguous": true,
+  "task": "r1-32",
+  "group": "A",
+  "confirmation": "unconfirmed"
+ },
+ {
+  "study": 33,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-33",
+  "group": "B",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 34,
+  "criteria_met": false,
+  "basis": "no SCORE match, report says not replicated",
+  "ambiguous": false,
+  "task": null,
+  "group": "E",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 35,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-35",
+  "group": "C",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 36,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-36",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 37,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-37",
+  "group": "C",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 38,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-38",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 39,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-39",
+  "group": "C",
+  "confirmation": "none needed"
+ }
+]
