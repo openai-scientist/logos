@@ -139,8 +139,8 @@ def _interpretation(hid: str) -> list[dict[str, Any]]:
         {
             "condition": {"interval_within_sesoi": True, "p_below_adjusted_alpha": True},
             "next_step": "write_paper",
-            "statement": f"The effect is real but too small to matter: estimate {est}, "
-            f"interval {interval}, margin {sesoi}.",
+            "statement": f"The estimate {est} differs from zero, but the whole interval "
+            f"{interval} lies inside the margin {sesoi}, so the difference is too small to matter.",
             "verdict": "trivial",
         },
         {

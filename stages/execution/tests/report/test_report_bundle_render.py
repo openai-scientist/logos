@@ -543,6 +543,13 @@ def test_an_equivalence_verdict_is_worded_as_an_association_within_the_plan_marg
     assert _margin_note("supported", convention) == ""
 
 
+def test_a_trivial_verdict_is_not_worded_as_a_real_effect():
+    words = _PLAIN_VERDICT["trivial"]
+    assert "differs from zero" in words and "whole interval lies inside the margin" in words
+    assert "too small to matter" in words and "real" not in words
+    assert "There is an effect" not in words
+
+
 def test_every_verdict_of_the_tables_has_plain_words():
     assert {*_WITHOUT_MARGIN, "not_computed"} <= set(_PLAIN_VERDICT)
 

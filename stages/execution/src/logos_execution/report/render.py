@@ -61,7 +61,8 @@ _FLAG_WORDS = {
 _PLAIN_VERDICT = {
     "supported": "The data support this.",
     "contradicted": "The data point the opposite way.",
-    "trivial": "There is an effect, but it is too small to matter.",
+    "trivial": "The estimate differs from zero, but the whole interval lies inside the margin, so "
+    "the difference is too small to matter.",
     "equivalent": "The estimate lies within the margin the plan set; this is an association not "
     "adjusted for unmeasured causes, not proof of no effect.",
     "inconclusive": "The data cannot say either way.",
