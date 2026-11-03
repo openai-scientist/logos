@@ -396,6 +396,48 @@ async def test_the_researcher_overrides_an_adjustment_set_and_the_plan_records_i
     assert set(last_states(h).values()) == {"green"}
 
 
+async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
+    tmp_path, monkeypatch
+):
+    from logos_experiment_design.tools import diagnosis
+
+    real = diagnosis.compile_program
+
+    def compile_program(program, card, frame, seed):
+        if program.hypothesis_ids[0] == "H3":
+            return "too_few_rows"
+        return real(program, card, frame, seed)
+
+    monkeypatch.setattr(diagnosis, "compile_program", compile_program)
+    repaired = {**world.PROGRAMS[2], "reference_level": "No"}
+    aside = {"hypothesis_id": "H3", "reason": "the repaired program still has too few rows"}
+    script = {
+        **SCRIPT,
+        "programs": [
+            *SCRIPT["programs"],
+            [turn(("set_program", repaired), ("run_diagnosis", {}), ("set_aside", aside))],
+        ],
+    }
+    monkeypatch.setitem(globals(), "SCRIPT", script)
+    h, _ = await start(tmp_path)
+    questions: list[tuple[str, int]] = []
+    async with h:
+        state, _ = await drive(h, PRESENT, questions)
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    assert "lock.json" in files
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert [x["id"] for x in plan.hypotheses] == ["H1", "H2"]
+    assert [s["id"] for s in plan.set_aside] == ["H3"]
+    lock_question = next(q for q, _ in reversed(questions) if "Adjusts for" in q)
+    assert "Set aside: H3" in lock_question and "too few rows" in lock_question
+    sap = files["sap.md"][1].decode()
+    assert "Limitation: H3 is set aside" in sap
+    gaps = files["exp_plan.md"][0].metadata["gaps"]
+    assert any(g.startswith("hypothesis H3") and "too few rows" in g for g in gaps)
+    assert set(last_states(h).values()) == {"green"}
+
+
 async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):
     h, _ = await start(tmp_path)
     async with h:

@@ -349,6 +349,12 @@ def sha(program: IndexedExperiment) -> str:
     return program_sha256(program)
 
 
+def repair_sha(program: IndexedExperiment) -> str:
+    """The digest of the program without its role: a hypothesis that becomes the primary has the
+    same program to repair."""
+    return program_sha256(program.model_copy(update={"role": "secondary"}))
+
+
 #: Consecutive words of a researcher's refusal that a waiver reason must repeat; a shorter refusal
 #: is repeated whole.
 QUOTE_WORDS = 4

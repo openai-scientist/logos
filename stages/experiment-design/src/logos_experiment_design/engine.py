@@ -40,6 +40,7 @@ from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
+from logos_experiment_design.tools.aside import aside_gaps
 from logos_experiment_design.tools.lock import LOCK_PLAN
 
 ENGINE_KEY = names.ENGINE_KEY
@@ -183,9 +184,16 @@ with read_object only the objects the item at hand needs; contract_status tells 
   SESOI is below min_power, it clears min_power by less than power_mcse_factor Monte Carlo errors,
   or a numeric column of the twin has a spread that differs from the release by more than
   twin_sd_max. The label speaks of power only: the twin holds no confounding. run_diagnosis
-  tells which label each hypothesis must have, and shows the power at half and double the SESOI
+  gives the decision rule of each hypothesis it diagnoses the label the diagnosis allows, with the
+  reason, and tells which label that is; it shows the power at half and double the SESOI
   for a two-group comparison. A new SESOI, a new direction or a new
   program needs a new diagnosis.
+- A program that does not compute on the twin: change it with set_program and run run_diagnosis
+  again. When the repaired program still does not compute, call set_aside for that hypothesis
+  with the reason. Code allows it only when two different programs of that hypothesis failed on
+  the twin and another hypothesis remains. The plan then locks with the others: it states the
+  hypothesis as set aside, the lock question lists it, and when it was the primary the first
+  hypothesis left becomes the primary and the lock question names it.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
@@ -264,6 +272,7 @@ def harness_spec() -> HarnessSpec:
         settings_model=ExperimentDesignSettings,
         review_object=OBJECT,
         reviewed_actions={LOCK_PLAN: OBJECT},
+        gaps=aside_gaps,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),

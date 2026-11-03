@@ -200,7 +200,11 @@ def test_the_label_follows_the_diagnosed_power_and_a_new_sesoi_stales_the_diagno
     )
     result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H1"])
     assert result["diagnosed"]["H1"]["label_must_be"] == "exploratory"
-    assert "H1: the label must be exploratory" in items.check_decision_rules(ws).reason
+    # the diagnosis settles the label of H1 by code; H2 was not diagnosed again, so it still reads
+    # the old power and the check names it
+    assert result["diagnosed"]["H1"]["label_set_by_code"] == "exploratory"
+    assert ws.get("decision_rules")["H1"]["label"] == "exploratory"
+    assert "H1" not in items.check_decision_rules(ws).reason
     assert "must be exploratory" in call(ctx, ws, "set_decision_rule", **small)["error"]
     assert call(ctx, ws, "set_decision_rule", **{**small, "label": "exploratory"})["ok"]
     assert "H1" not in items.check_decision_rules(ws).reason

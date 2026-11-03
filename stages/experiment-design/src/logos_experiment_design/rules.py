@@ -178,6 +178,14 @@ ENGINE = (
         "science.label:label_limits",
     ),
     Rule(
+        "gives the decision rule of each hypothesis it diagnoses the label the diagnosis allows",
+        "tools.diagnosis:_settle_label",
+    ),
+    Rule(
+        "Code allows it only when two different programs of that hypothesis failed on the twin",
+        "tools.aside:aside_problem",
+    ),
+    Rule(
         "A new SESOI, a new direction or a new program needs a new diagnosis.",
         "plan:current_diagnosis",
     ),
@@ -1142,6 +1150,8 @@ BOUNDARIES = (
     Boundary("version", "derive", "plan:assemble"),
     Boundary("pinned", "derive", "plan:assemble"),
     Boundary("hypotheses", "derive", "plan:assemble"),
+    Boundary("set_aside", "derive", "plan:assemble"),
+    Boundary("set_aside", "check", "tools.aside:aside_problem"),
     Boundary("hypotheses.claim_type", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.role", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.outcome_requirements", "derive", "plan:_hypothesis"),
@@ -1182,7 +1192,7 @@ BOUNDARIES = (
     # The label must equal what the current diagnosis allows (power against min_power and its
     # recorded limits). Before a diagnosis exists the label is not tested.
     Boundary("hypotheses.label", "check", "tools.decision:rule_problems"),
-    Boundary("hypotheses.label_reason", "derive", "plan:_label_reason"),
+    Boundary("hypotheses.label_reason", "derive", "plan:label_reason"),
     Boundary("hypotheses.decision_rule", "check", "tools.decision:rule_problems"),
     Boundary("hypotheses.decision_rule.alpha", "derive", "plan:_rule"),
     Boundary("hypotheses.decision_rule.metric", "derive", "plan:_rule"),

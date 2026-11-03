@@ -2,6 +2,7 @@
 
 from logos_engine.harness import HarnessTool
 
+from logos_experiment_design.tools.aside import SET_ASIDE, aside_tools
 from logos_experiment_design.tools.dag import SET_DAG, dag_tools
 from logos_experiment_design.tools.decision import SET_DECISION_RULE, decision_tools
 from logos_experiment_design.tools.diagnosis import RUN_DIAGNOSIS, diagnosis_tools
@@ -21,6 +22,7 @@ ACTIONS = {
         SET_PROTOCOL,
         SET_DAG,
         SET_PROGRAM,
+        SET_ASIDE,
         SHOW_LEVELS,
         VARIABLE_ROWS,
         SET_DECISION_RULE,
@@ -39,6 +41,7 @@ def design_tools() -> list[HarnessTool]:
         *dag_tools(),
         *levels_tools(),
         *program_tools(),
+        *aside_tools(),
         *decision_tools(),
         *robustness_tools(),
         *validation_tools(),

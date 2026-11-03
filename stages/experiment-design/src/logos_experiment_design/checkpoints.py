@@ -56,6 +56,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "and fills in the rest.",
         risk="A method that does not fit the data gives a number that looks sound but is not.",
     ),
+    "experiment_design.set_aside": Checkpoint(
+        decides="Leave a hypothesis out of the plan because its program cannot run.",
+        why="The program of this hypothesis did not compute on the stand-in data, even after a "
+        "repair. Without this step it would stop the lock of every other hypothesis.",
+        if_approved="The hypothesis is recorded as set aside, with the reason, and the plan goes "
+        "on with the others. If it was the primary, the first hypothesis left becomes the "
+        "primary and the lock question says so.",
+        risk="A hypothesis you wanted to test is not in the plan. Reply no and type what to "
+        "change if you would rather change its program or the question.",
+    ),
     "experiment_design.set_decision_rule": Checkpoint(
         idea=(
             "A study can ask whether an effect is large enough to matter, not only whether it "

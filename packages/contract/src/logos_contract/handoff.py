@@ -61,9 +61,11 @@ class NextStepKind(StrEnum):
 
 def content_hash(obj: ContractModel) -> str:
     """SHA-256 of the canonical JSON of a contract model."""
-    canonical = json.dumps(
-        obj.model_dump(mode="json", by_alias=True), sort_keys=True, separators=(",", ":")
-    )
+    data = obj.model_dump(mode="json", by_alias=True)
+    if isinstance(obj, AnalysisPlan) and not obj.set_aside:
+        # a plan that set nothing aside keeps the hash it had before the field existed
+        data.pop("set_aside")
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -160,6 +162,9 @@ class AnalysisPlan(HandoffObject):
     external_validation: dict[str, Any] | None = None
     figure_slots: list[dict[str, Any]] = Field(default_factory=list)
     family_structure: dict[str, Any] = Field(default_factory=dict)
+    #: The hypotheses of the set that the plan leaves out, each with the reason (id, reason,
+    #: failure, was_primary, new_primary).
+    set_aside: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class Lock(HandoffObject):

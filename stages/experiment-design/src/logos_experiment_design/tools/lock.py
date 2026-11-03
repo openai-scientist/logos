@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from logos_experiment_design import items, programs
 from logos_experiment_design.plan import assemble, lock_for
+from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.workspace import (
@@ -152,8 +153,10 @@ def plan_words(ws: Workspace) -> str:
 
 
 def lock_question_words(ws: Workspace) -> str:
-    """The plan in words, then the earlier-runs note when there is one."""
-    return "\n".join(part for part in (plan_words(ws), not_fresh_note(ws)) if part)
+    """The plan in words, the hypotheses it leaves out, then the earlier-runs note when there is
+    one."""
+    aside = [f"Set aside: {line}" for line in set_aside_words(ws)]
+    return "\n".join(part for part in (plan_words(ws), *aside, not_fresh_note(ws)) if part)
 
 
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:

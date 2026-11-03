@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import programs, releases
 from logos_experiment_design.plan import current_diagnosis
+from logos_experiment_design.plan import label_reason as plan_label_reason
 from logos_experiment_design.science import diagnosis as science
 from logos_experiment_design.science import label as science_label
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
@@ -208,6 +209,11 @@ def _diagnose_one(
     frame = twin.draw_twin(answer, card, n, seed)
     result = compile_program(program, card, frame, seed)
     status["main"] = result if isinstance(result, str) else "ok"
+    # every different program of this hypothesis that did not compute: set_aside needs two
+    failed = (mapping(ws, "compile_status").get(hid) or {}).get("failed_shas") or []
+    status["failed_shas"] = sorted(
+        {*failed, programs.repair_sha(program)} if status["main"] != "ok" else failed
+    )
     fork_programs = dict(programs.fork_programs(ws, hid))
     for name, _, args in rows[1:]:
         fork = fork_programs[name]
@@ -274,6 +280,21 @@ def _diagnose_one(
     return entry
 
 
+def _settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
+    """Give the decision rule of ``hid`` the label its diagnosis allows, with the reason code
+    states for it: the label follows from the diagnosed power and the limits, whatever the agent
+    wrote before the diagnosis existed. True when the label changed."""
+    rules = mapping(ws, "decision_rules")
+    rule = rules.get(hid)
+    must = label_for(ws, entry)
+    if rule is None or rule.get("label") == must:
+        return False
+    settled = {**rule, "label": must}
+    settled["label_reason"] = plan_label_reason(ws, hid, settled)
+    put(ws, "decision_rules", {**rules, hid: settled}, Actor.code)
+    return True
+
+
 def _summary(entry: dict[str, Any], label: str) -> dict[str, Any]:
     return {
         "power": round(entry["power"]["value"], 3),
@@ -322,6 +343,8 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             continue
         put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
         done[hid] = _summary(entry, label_for(ws, entry))
+        if _settle_label(ws, hid, entry):
+            done[hid]["label_set_by_code"] = label_for(ws, entry)
     result: dict[str, Any] = {"diagnosed": done}
     if stored:
         result["stored"] = (

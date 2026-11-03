@@ -432,6 +432,20 @@ def _prior_lines(plan: AnalysisPlan) -> list[str]:
     ]
 
 
+def _aside_lines(plan: AnalysisPlan) -> list[str]:
+    """The hypotheses of the set that the plan leaves out, each as a limitation with its reason."""
+    lines = []
+    for item in plan.set_aside:
+        line = (
+            f"- Limitation: {item['id']} is set aside; its program does not compute on the "
+            f"stand-in data ({item['failure']}). {item['reason']}"
+        )
+        if item.get("was_primary"):
+            line += f" It was the primary; the new primary is {item['new_primary']}."
+        lines.append(line)
+    return [*lines, ""] if lines else []
+
+
 def _pins(plan: AnalysisPlan) -> list[str]:
     return [f"- {key}: {value}" for key, value in sorted(plan.pinned.items())] or ["- none"]
 
@@ -468,6 +482,7 @@ def render_sap(plan: AnalysisPlan) -> str:
     out += _table(["Hypothesis", "Rows used", "Split kind", "Confirmation rows"], rows)
     out += ["", *_prior_lines(plan)]
     out += ["", "## Hypotheses", ""]
+    out += _aside_lines(plan)
     for item in _hypotheses(plan):
         hid = item["id"]
         program = item.get("program") or {}
@@ -560,6 +575,7 @@ def render_preregistration(plan: AnalysisPlan) -> str:
         "",
         "## Hypotheses",
         "",
+        *_aside_lines(plan),
     ]
     for item in _hypotheses(plan):
         out.append(

@@ -1,8 +1,12 @@
+import hashlib
+import json
+
 import pytest
 from pydantic import ValidationError
 
 from logos_contract import (
     HANDOFF_SCHEMAS,
+    AnalysisPlan,
     DatasetSnapshot,
     EvidenceBundle,
     HypothesisSet,
@@ -87,6 +91,15 @@ def test_hypothesis_ids_are_all_given_or_none_and_distinct():
 def test_content_hash_is_stable_across_key_order():
     assert content_hash(_snapshot(order="ab")) == content_hash(_snapshot(order="ba"))
     assert len(content_hash(_snapshot())) == 64
+
+
+def test_a_plan_that_sets_nothing_aside_keeps_the_hash_it_had_without_the_field():
+    plan = AnalysisPlan(id="p1", version=1)
+    without = {k: v for k, v in plan.model_dump(mode="json").items() if k != "set_aside"}
+    canonical = json.dumps(without, sort_keys=True, separators=(",", ":"))
+    assert content_hash(plan) == hashlib.sha256(canonical.encode()).hexdigest()
+    aside = AnalysisPlan(id="p1", version=1, set_aside=[{"id": "H3", "reason": "no rows"}])
+    assert content_hash(aside) != content_hash(plan)
 
 
 def test_every_handoff_model_round_trips_its_schema_id():
