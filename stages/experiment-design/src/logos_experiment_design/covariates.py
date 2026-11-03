@@ -1,0 +1,346 @@
+"""The default adjustment set of each hypothesis, built by code before the agent starts.
+
+The agent no longer proposes covariates. For each hypothesis code lists the dictionary columns that
+may adjust and keeps those whose relation with the hypothesis's exposure has a p value under the
+screen level. A column may adjust when it is measured before the exposure (``time_axis``
+``before``), is not a key, not the exposure or outcome of this hypothesis, not a near copy of its
+outcome, and not flagged as recorded in another unit (a ``scale_shift`` or a ``unit_break``). The
+table adds its own bars: filled in at least half the rows, numeric or with at most ``max_levels``
+levels, not constant. A column that another hypothesis uses as its exposure may adjust.
+
+The relation with the outcome never picks a column, and the data host is never asked for it: the
+call names the exposure and the candidates only. The relation is one ``covariate_screen`` call of
+``logos_tables.ops`` per distinct exposure, over the rows outside the confirmation part (every row
+when the run has no split), so a Platform file and a runner file give the same answer.
+
+The default is written over the ``covariates`` of the hypothesis in the workspace. Every later
+check reads it there. A screen that cannot run leaves the hypothesis with no default and a
+limitation that says so; it never stops the run."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_engine import RunContext, StepError
+from logos_engine.harness import Actor, Workspace
+
+from logos_experiment_design import adjustment, programs, releases
+from logos_experiment_design.workspace import (
+    hypothesis_of,
+    limits_of,
+    mapping,
+    put,
+    variables_of,
+)
+
+SCREEN = "covariate_screen"
+DEFAULTS = "default_covariates"
+ADDITIONS = "additions"
+#: What each reason of the operation says in plain words.
+SKIPPED = {
+    "mostly_missing": "filled in fewer than half of the rows",
+    "constant": "has one value",
+    "many_levels": "has too many levels",
+    "too_few_rows": "has too few rows that hold it and the exposure",
+    "no_exposure_variation": "the exposure has one value",
+}
+_UNSEEN = "the screen could not run"
+_NOT_NAMED = "the hypothesis names more than one exposure or outcome"
+
+
+def _column(ws: Workspace, name: str) -> dict[str, Any]:
+    row = variables_of(ws)[name]
+    return {
+        "name": name,
+        "kind": "numeric" if row.get("type") == "numeric" else "categorical",
+        "levels": [],
+        "missing": list(row.get("missing_values") or []),
+    }
+
+
+def flagged_columns(ws: Workspace) -> set[str]:
+    """The columns the snapshot flags as recorded in another unit in some rows."""
+    return {s["column"] for s in ws.get("unit_shifts") or []} | {
+        b["column"] for b in ws.get("unit_breaks") or []
+    }
+
+
+def candidates_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
+    """The dictionary columns that may adjust the claim of ``hypothesis``, before the table's own
+    bars (see the module text), in dictionary order."""
+    outcomes = set(hypothesis["outcome"])
+    barred = {
+        *hypothesis["exposure"],
+        *outcomes,
+        *adjustment.near_copies_of(ws, outcomes),
+        *flagged_columns(ws),
+    }
+    return [
+        name
+        for name, row in variables_of(ws).items()
+        if row.get("time_axis") == "before" and row.get("role") != "key" and name not in barred
+    ]
+
+
+def screen_args(ws: Workspace, exposure: str, candidates: list[str]) -> dict[str, Any]:
+    """The arguments of the ``covariate_screen`` call: the exposure and the candidates, over the
+    rows a release may read. They name no outcome."""
+    limits = limits_of(ws)
+    return releases.with_rows(
+        ws,
+        {
+            "exposure": _column(ws, exposure),
+            "candidates": [_column(ws, name) for name in candidates],
+            "min_cell": limits.min_cell,
+            "max_levels": limits.max_levels,
+            "filled_min": limits.covariate_filled_min,
+        },
+    )
+
+
+def _record(
+    ws: Workspace, hypothesis: dict[str, Any], answer: dict[str, Any] | None, failed: str | None
+) -> dict[str, Any]:
+    """What the screen of one hypothesis found, as the workspace keeps it."""
+    named = list(hypothesis["covariates"])
+    record: dict[str, Any] = {
+        "exposure": (hypothesis["exposure"] or [""])[0],
+        "chosen": [],
+        "tested": {},
+        "left_out": [],
+        "ignored": named,
+        "failed": failed,
+    }
+    if answer is None:
+        return record
+    alpha = limits_of(ws).covariate_alpha
+    found = answer["covariate_screen"]
+    tested = {t["column"]: t["p_value"] for t in found["tests"]}
+    order = [name for name in variables_of(ws) if name in tested]
+    chosen = [name for name in order if tested[name] < alpha]
+    record["chosen"] = chosen
+    record["tested"] = {name: tested[name] for name in order}
+    record["left_out"] = [
+        *(
+            {"column": n, "why": f"not related to the exposure (p = {tested[n]:.2g})"}
+            for n in order
+            if n not in chosen
+        ),
+        *({"column": s["column"], "why": SKIPPED[s["reason"]]} for s in found["skipped"]),
+    ]
+    record["ignored"] = [n for n in named if n not in chosen]
+    return record
+
+
+def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
+    """Screen every hypothesis, write the default over its ``covariates`` and keep what was found
+    (and what an agent named that is ignored) under ``default_covariates``."""
+    hypotheses = list(ws.get("hypotheses") or [])
+    calls: dict[str, dict[str, Any]] = {}
+    wanted: dict[str, str] = {}
+    for h in hypotheses:
+        candidates = candidates_of(ws, h)
+        if len(h["exposure"]) != 1 or len(h["outcome"]) != 1 or not candidates:
+            continue
+        args = screen_args(ws, h["exposure"][0], candidates)
+        wanted[h["id"]] = releases.sha256_of(args)
+        calls.setdefault(wanted[h["id"]], args)
+    answers: dict[str, dict[str, Any]] = {}
+    failure: str | None = None
+    job_id: str | None = None
+    if calls:
+        try:
+            job_id, results = releases.ask(ctx, ws, list(calls.values()), op=SCREEN)
+            answers = dict(zip(calls, results, strict=True))
+        except StepError as exc:
+            failure = str(exc)
+    records: dict[str, Any] = {}
+    for h in hypotheses:
+        answer, why = answers.get(wanted.get(h["id"], "")), None
+        if len(h["exposure"]) != 1 or len(h["outcome"]) != 1:
+            why = _NOT_NAMED
+        elif h["id"] in wanted and answer is None:
+            why = failure or _UNSEEN
+        elif answer is not None and "error" in answer:
+            why, answer = f"the data host answered: {answer['error']}", None
+        records[h["id"]] = {**_record(ws, h, answer, why), "job_id": job_id}
+    put(ws, DEFAULTS, records, Actor.code)
+    put(
+        ws,
+        "hypotheses",
+        [{**h, "covariates": records[h["id"]]["chosen"]} for h in hypotheses],
+        Actor.code,
+    )
+    named = {
+        v for h in ws.get("hypotheses") for v in (*h["exposure"], *h["outcome"], *h["covariates"])
+    }
+    body = ws.get("snapshot")["dictionary"]
+    put(
+        ws,
+        "hypothesis_variables",
+        {
+            "rows": [r for r in body if r["column"] in named],
+            "other_columns": sorted({r["column"] for r in body} - named),
+        },
+        Actor.code,
+    )
+
+
+def prelude_covariates(ctx: RunContext, ws: Workspace) -> None:
+    apply_defaults(ctx, ws)
+
+
+# -- reads --------------------------------------------------------------------------------------
+
+
+def record_of(ws: Workspace, hid: str) -> dict[str, Any]:
+    return dict(mapping(ws, DEFAULTS).get(hid) or {})
+
+
+def default_of(ws: Workspace, hid: str) -> list[str]:
+    """The columns code chose for ``hid``."""
+    return list(record_of(ws, hid).get("chosen") or [])
+
+
+def added_of(ws: Workspace, hid: str) -> dict[str, str]:
+    """The columns the researcher asked to add to the adjustment of ``hid``, with the reason."""
+    return dict(mapping(ws, ADDITIONS).get(hid) or {})
+
+
+def addition_problems(ws: Workspace, hid: str, added: dict[str, str]) -> list[str]:
+    """Why a column may not be added to the program of ``hid``: the claim is causal (its diagram
+    holds the extra columns), the researcher typed no request in this stage, the column breaks a
+    bar of the rule (not in the dictionary, not measured before the exposure, a key, the claim's
+    own exposure or outcome, or already in the default), or its reason does not quote them."""
+    if not added:
+        return []
+    hypothesis = hypothesis_of(ws, hid)
+    if hypothesis is None:
+        return [f"{hid}: it is not a hypothesis of the set"]
+    if hypothesis["claim_type"] == "causal":
+        return [
+            f"{hid}: a causal claim takes an extra column in the adjustment set of its diagram; "
+            "call set_dag with it instead of added_covariates"
+        ]
+    words = ws.researcher_words()
+    if not words:
+        return [
+            f"{hid}: a column joins the default covariates only at the researcher's typed "
+            "request in this stage, and they typed none"
+        ]
+    known = variables_of(ws)
+    barred = {*hypothesis["exposure"], *hypothesis["outcome"]}
+    found: list[str] = []
+    for name, reason in added.items():
+        row = known.get(name)
+        if row is None:
+            found.append(f"{hid}: {name} is not a column of the dictionary")
+        elif name in barred:
+            found.append(f"{hid}: {name} is the exposure or the outcome of the claim")
+        elif row.get("role") == "key":
+            found.append(f"{hid}: {name} is a key, so it cannot adjust")
+        elif row.get("time_axis") != "before":
+            found.append(
+                f"{hid}: {name} is not measured before the exposure, so it cannot be added"
+            )
+        elif name in default_of(ws, hid):
+            found.append(f"{hid}: {name} is already a default covariate")
+        elif not programs.quotes_researcher(reason, words):
+            shown = "; ".join(f'"{w}"' for w in words)
+            found.append(
+                f"{hid}: the reason for adding {name} must quote the researcher's words "
+                f"({programs.QUOTE_WORDS} consecutive words of them); they wrote: {shown}"
+            )
+    return found
+
+
+def chosen_for_claim(ws: Workspace, hypothesis: dict[str, Any]) -> set[str]:
+    """The covariates a claim that is not causal adjusts for: the default and what the researcher
+    added."""
+    return set(hypothesis.get("covariates") or []) | set(added_of(ws, hypothesis["id"]))
+
+
+def diagram_gap(ws: Workspace, hid: str, dag: dict[str, Any], held: set[str]) -> str | None:
+    """The problem when the adjustment set of a causal claim's diagram lacks a default column.
+    ``held`` is what a population filter holds at one value. A column the researcher waived is not
+    owed."""
+    owed = set(default_of(ws, hid)) - held - set(programs.waived_of(ws, hid))
+    missing = sorted(owed - set(dag["adjustment_set"]))
+    if not missing:
+        return None
+    return (
+        f"{hid}: the adjustment set must hold the default covariates code chose "
+        f"({', '.join(missing)} missing): each is measured before the exposure and related to it. "
+        "Draw each as a measured node and add it to the adjustment set, or, when the researcher "
+        "typed a refusal that asks to drop one, waive it in set_program"
+    )
+
+
+def extra_in_diagram(ws: Workspace, hid: str) -> list[str]:
+    """The columns the diagram of a causal claim holds in its adjustment set beyond the default."""
+    dag = mapping(ws, "dags").get(hid)
+    if dag is None:
+        return []
+    return sorted(set(dag["adjustment_set"]) - set(default_of(ws, hid)))
+
+
+def question_tag(ws: Workspace, hid: str) -> str:
+    """The short note the lock question puts after what the estimate adjusts for: code chose the
+    covariates, how many candidates it left out and how many names an agent gave that it ignored.
+    The plan holds the full text (see ``limitation_texts``)."""
+    record = record_of(ws, hid)
+    if not record:
+        return ""
+    if record.get("failed"):
+        return " (the screen failed)"
+    left, ignored = len(record.get("left_out") or []), len(record.get("ignored") or [])
+    parts = ["code chose", f"{left} left out"] + ([f"{ignored} ignored"] if ignored else [])
+    return f" ({', '.join(parts)})"
+
+
+def limitation_texts(ws: Workspace, hid: str) -> list[str]:
+    """What the plan says of the covariates of ``hid``, written by code: the columns code chose and
+    why, the candidates left out and why, what an agent named that was ignored, and what the
+    diagram adds beyond the default."""
+    record = record_of(ws, hid)
+    hypothesis = hypothesis_of(ws, hid)
+    if not record or hypothesis is None:
+        return []
+    exposure = record.get("exposure") or "the exposure"
+    alpha = limits_of(ws).covariate_alpha
+    chosen = record.get("chosen") or []
+    lines = []
+    if record.get("failed"):
+        lines.append(
+            f"Code could not screen the columns related to {exposure} ({record['failed']}), so "
+            "the plan has no default covariates for this hypothesis."
+        )
+    elif chosen:
+        lines.append(
+            f"Code chose the covariates {', '.join(chosen)}: each is measured before {exposure}, "
+            f"is not a key or a near copy of the outcome, and is related to {exposure} "
+            f"(p below {alpha:g}). The relation with the outcome played no part."
+        )
+    else:
+        lines.append(
+            f"Code found no column measured before {exposure} that is related to it "
+            f"(p below {alpha:g}), so the plan has no default covariates."
+        )
+    left = record.get("left_out") or []
+    if left:
+        lines.append(
+            "Left out of the default: "
+            + "; ".join(f"{item['column']} ({item['why']})" for item in left)
+            + "."
+        )
+    if record.get("ignored"):
+        lines.append(
+            f"The hypothesis stage named {', '.join(record['ignored'])} as covariates; the design "
+            "stage ignores covariates an agent names and uses only the default."
+        )
+    if extra := extra_in_diagram(ws, hid):
+        lines.append(
+            f"The diagram adds {', '.join(extra)} to the adjustment set beyond the default; "
+            "each passed the check that the set blocks every backdoor path."
+        )
+    return lines

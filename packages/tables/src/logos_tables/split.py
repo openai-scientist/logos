@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import weakref
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -13,6 +14,8 @@ from logos_contract.artifacts import Split
 
 from logos_tables.masks import number_text
 from logos_tables.options import ProfileOptions
+from logos_tables.profiling import is_id_name
+from logos_tables.quality import copy_classes
 
 EXPLORATION, CONFIRMATION, RESERVE = 0, 1, 2
 PART_NAMES = {EXPLORATION: "exploration", CONFIRMATION: "confirmation", RESERVE: "reserve"}
@@ -23,12 +26,14 @@ def split_seed(sha256: str) -> int:
     return int(sha256[:8], 16)
 
 
-def coarsest_unit(repeated: Sequence[Mapping[str, Any]]) -> str | None:
+def coarsest_unit(repeated: Sequence[Mapping[str, Any]], min_units: int = 0) -> str | None:
     """The column that splits the table by unit among ``repeated_units``: the one with the fewest
-    units, the first by name on a tie; None when no column repeats."""
-    if not repeated:
+    units, the first by name on a tie, among those with at least ``min_units`` units; None when
+    none qualifies."""
+    eligible = [u for u in repeated if int(u["n_units"]) >= min_units]
+    if not eligible:
         return None
-    return str(min(repeated, key=lambda u: (int(u["n_units"]), str(u["column"])))["column"])
+    return str(min(eligible, key=lambda u: (int(u["n_units"]), str(u["column"])))["column"])
 
 
 def _unit_text(cell: object) -> str | None:
@@ -62,15 +67,76 @@ def unit_numbers(units: pd.Series) -> tuple[np.ndarray, int]:
     return numbers, count
 
 
-def exploration_mask(n_rows: int, split: Split, units: pd.Series | None = None) -> np.ndarray:
+def copy_skip(frame: pd.DataFrame, units: pd.Series | None) -> list[str]:
+    """The columns that take no part in telling a copy from another row: row identifiers and the
+    unit column (a copy entered under a fresh unit is still a copy)."""
+    skip = [str(c) for c in frame.columns if is_id_name(str(c))]
+    if units is not None and units.name is not None:
+        skip.append(str(units.name))
+    return skip
+
+
+_last_classes: tuple[weakref.ref[pd.DataFrame], tuple[str, ...], np.ndarray | None] | None = None
+
+
+def _classes_of(frame: pd.DataFrame, skip: list[str]) -> np.ndarray | None:
+    """``copy_classes`` of ``frame``, kept for the last table asked, so that the several split
+    calls on one table check its copies once. A table is not changed between split calls."""
+    global _last_classes
+    key = tuple(skip)
+    last = _last_classes
+    if last is not None and last[0]() is frame and last[1] == key:
+        return last[2]
+    classes = copy_classes(frame, skip)
+    _last_classes = (weakref.ref(frame), key, classes)
+    return classes
+
+
+def draw_numbers(
+    n_rows: int, units: pd.Series | None = None, frame: pd.DataFrame | None = None
+) -> tuple[np.ndarray, int]:
+    """The draw of each row as a number and the count of numbers. A row is its own draw, and the
+    rows of a unit share one (``unit_numbers``). With ``frame`` (the table, to tell copies) rows
+    that repeat each other above chance also share a draw, and so do the units they sit in. A
+    table with no unit and no copy numbers its rows in order."""
+    if units is not None and len(units) != n_rows:
+        raise ValueError("the unit column and the table differ in length")
+    if frame is not None and len(frame) != n_rows:
+        raise ValueError("the table and its length differ")
+    numbers, count = unit_numbers(units) if units is not None else (np.arange(n_rows), n_rows)
+    if frame is None:
+        return numbers, count
+    classes = _classes_of(frame, copy_skip(frame, units))
+    if classes is None:
+        return numbers, count
+    lowest = pd.Series(numbers).groupby(classes).transform("min").to_numpy()
+    parent = list(range(count))
+
+    def root(node: int) -> int:
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for a, b in np.unique(np.column_stack([numbers, lowest])[numbers != lowest], axis=0):
+        ra, rb = root(int(a)), root(int(b))
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    shared = np.array([root(i) for i in range(count)], dtype=np.int64)
+    return shared[numbers], count
+
+
+def exploration_mask(
+    n_rows: int, split: Split, units: pd.Series | None = None, frame: pd.DataFrame | None = None
+) -> np.ndarray:
     """True for the exploration rows. The same seed and size give the same rows in any step. A
     split by unit draws once per unit, so ``units`` (the unit column) is needed and every row of
-    a unit gets its unit's part."""
-    if split.method != "by_unit":
-        return np.random.default_rng(split.seed).random(n_rows) < split.exploration_fraction
-    if units is None or len(units) != n_rows:
+    a unit gets its unit's part. With ``frame`` copies get one draw (``draw_numbers``)."""
+    if split.method == "by_unit" and (units is None or len(units) != n_rows):
         raise ValueError("a split by unit needs the unit column of every row")
-    numbers, count = unit_numbers(units)
+    if split.method != "by_unit":
+        units = None
+    numbers, count = draw_numbers(n_rows, units, frame)
     return (np.random.default_rng(split.seed).random(count) < split.exploration_fraction)[numbers]
 
 
@@ -80,10 +146,15 @@ def mask_sha256(mask: np.ndarray) -> str:
 
 
 def make_split(
-    sha256: str, n_rows: int, options: ProfileOptions, unit: pd.Series | None = None
+    sha256: str,
+    n_rows: int,
+    options: ProfileOptions,
+    unit: pd.Series | None = None,
+    frame: pd.DataFrame | None = None,
 ) -> Split:
     """The split of a table of ``n_rows`` rows, counted from the mask itself. With ``unit`` (the
-    unit column, named by its series) the rows of a unit stay in one part."""
+    unit column, named by its series) the rows of a unit stay in one part; with ``frame`` copies
+    stay together too."""
     draft = Split(
         method="random_rows" if unit is None else "by_unit",
         unit_column=None if unit is None else str(unit.name),
@@ -92,7 +163,7 @@ def make_split(
         n_exploration=0,
         n_confirmation=0,
     )
-    mask = exploration_mask(n_rows, draft, unit)
+    mask = exploration_mask(n_rows, draft, unit, frame)
     n_exploration = int(mask.sum())
     return draft.model_copy(
         update={
@@ -126,17 +197,33 @@ def split_labels(
     seed_sha256: str,
     fractions: Mapping[str, float],
     units: pd.Series | None = None,
+    frame: pd.DataFrame | None = None,
 ) -> np.ndarray:
     """A part label per row. The exploration rows are those of ``exploration_mask``. With
     ``units`` (the unit column of every row) each unit is drawn once and keeps all its rows in one
-    part."""
+    part. With ``frame`` (the table) rows that are copies of each other are drawn once too."""
     seed = split_seed(seed_sha256)
-    if units is None:
+    if units is None and frame is None:
         return _part_draw(n_rows, seed, fractions)
-    if len(units) != n_rows:
-        raise ValueError("the unit column and the table differ in length")
-    numbers, count = unit_numbers(units)
+    numbers, count = draw_numbers(n_rows, units, frame)
     return _part_draw(count, seed, fractions)[numbers]
+
+
+def parts_shared(
+    labels: np.ndarray, units: pd.Series | None = None, frame: pd.DataFrame | None = None
+) -> dict[str, int]:
+    """How many units and how many sets of copies have rows in more than one part of ``labels``.
+    Both are 0 for a split made by ``split_labels`` with the same ``units`` and ``frame``."""
+    crossing = {"units": 0, "copies": 0}
+    parts = pd.Series(labels)
+    if units is not None:
+        numbers, _ = unit_numbers(units)
+        crossing["units"] = int((parts.groupby(numbers).nunique() > 1).sum())
+    if frame is not None:
+        classes = _classes_of(frame, copy_skip(frame, units))
+        if classes is not None:
+            crossing["copies"] = int((parts.groupby(classes).nunique() > 1).sum())
+    return crossing
 
 
 def mask_digest(labels: np.ndarray) -> str:

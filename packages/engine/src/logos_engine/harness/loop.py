@@ -204,9 +204,15 @@ def _readable(spec: "HarnessSpec", ws: Workspace) -> list[str]:
     return [name for name in ws.names() if name not in spec.hidden]
 
 
-def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[Tool[Any]]:
+def _builtins(
+    spec: "HarnessSpec",
+    ws: Workspace,
+    gave_up: list[str],
+    item: ContractItem | None = None,
+) -> list[Tool[Any]]:
     """Read-only looks at the run, and the way to hand an item to the researcher. They change no
-    research object, so they do not pass the action pipeline."""
+    research object, so they do not pass the action pipeline. ``item`` is the item of the task;
+    its ``give_up_refusal`` can refuse ``cannot_repair``."""
 
     contract_objects = {item.covers.partition(".")[0] for item in spec.contract}
 
@@ -233,6 +239,9 @@ def _builtins(spec: "HarnessSpec", ws: Workspace, gave_up: list[str]) -> list[To
         return peek(spec.contract, ws)
 
     def cannot_repair(ctx: Any, args: _GiveUpArgs) -> dict[str, str]:
+        refusal = item.give_up_refusal(ws) if item and item.give_up_refusal else ""
+        if refusal:
+            return {"error": refusal}
         gave_up.append(args.reason)
         return {"recorded": "the researcher will be asked", "next": "call finish"}
 
@@ -459,7 +468,7 @@ async def work(
                 role="stage",
                 system=spec.system_prompt,
                 task=pending["task"],
-                tools=[*wrapped, *_builtins(spec, ws, gave_up)],
+                tools=[*wrapped, *_builtins(spec, ws, gave_up, item)],
                 finish=Finish(
                     Repaired,
                     _accepted(

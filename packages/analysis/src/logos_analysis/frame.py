@@ -63,7 +63,9 @@ def rebuild_split(n_rows: int, card: DataCard, table: pd.DataFrame | None = None
     rounded = card.disclosure == "strict" and round_count(n_rows) == card.n_rows
     if n_rows != card.n_rows and not rounded:
         raise SplitMismatch("the file has a different number of rows than the card")
-    mask = exploration_mask(n_rows, card.split, units)
+    # a table of another length cannot tell copies; the digest below then decides
+    rows = table if table is not None and len(table) == n_rows else None
+    mask = exploration_mask(n_rows, card.split, units, rows)
     digest = mask_sha256(mask)
     if card.split.mask_sha256 is not None and card.split.mask_sha256 != digest:
         raise SplitMismatch("the rebuilt split differs from the card's split")

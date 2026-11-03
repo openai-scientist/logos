@@ -128,3 +128,19 @@ def test_a_report_with_nothing_to_suggest_says_so():
     bundle, _ = scenario.bundle(candidates=[])
     nxt = "\n".join(_next_lines(with_verdict(bundle, "supported", []), s.plan()))
     assert "Nothing in this report calls for a new hypothesis" in nxt
+
+
+@pytest.mark.parametrize("word", list(_VERDICT_MEANING))
+def test_each_verdict_says_what_the_researcher_may_and_may_not_write(word):
+    bundle, _ = scenario.bundle()
+    found = section(
+        results_md(with_verdict(bundle, word, []), s.plan(), SPLIT), "What this study found"
+    )
+    assert found.count("You may write: ") >= 1 and "You may not write: " in found
+
+
+def test_a_supported_verdict_does_not_say_the_interval_is_merely_not_inside_the_margin():
+    meaning = _VERDICT_MEANING["supported"]
+    assert "not inside the margin" not in meaning
+    assert "does not lie wholly inside the margin" in meaning
+    assert "does not say the effect is large" in meaning

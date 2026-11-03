@@ -82,6 +82,15 @@ def _calls() -> list[TableCall]:
             "min_cell": 5,
             "max_levels": 5,
         },
+        "covariate_screen": {
+            "exposure": {"name": "years", "kind": "numeric"},
+            "candidates": [
+                {"name": "exp", "kind": "numeric"},
+                {"name": "setting", "kind": "categorical"},
+            ],
+            "min_cell": 5,
+            "max_levels": 5,
+        },
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]
@@ -102,6 +111,12 @@ def test_every_answer_is_json_aggregates_of_the_table(raw):
     # Remote and In person (Office mapped) of Remote, In person, Hybrid
     assert by_op["overlap"]["overlap"] == pytest.approx(0.6667)
     assert by_op["relations"]["n"] == 35 and by_op["relations"]["correlation"]["n_min"] > 0
+    screen = by_op["covariate_screen"]["covariate_screen"]
+    assert screen["exposure"] == "years"
+    assert [t["column"] for t in screen["tests"]] + [s["column"] for s in screen["skipped"]] == [
+        "exp",
+        "setting",
+    ]
     recipe = by_op["recipe"]
     assert recipe["hash"] == recipe["replayed_hash"] != by_op["hash"]["hash"]
 
@@ -372,6 +387,21 @@ def test_complete_counts_the_parts_of_a_split_by_unit_and_a_missing_unit_column_
         TableAsk(filename="t.csv", calls=[TableCall(op="complete", args={"groups": [["pay"]]})]),
     )
     assert set(plain) == {"rows", "complete"}
+
+
+def test_complete_counts_the_parts_of_a_split_by_row_and_keeps_copies_whole():
+    rng = np.random.default_rng(4)
+    base = pd.DataFrame({"x": rng.normal(size=600).round(4), "y": rng.integers(0, 90, 600)})
+    frame = pd.concat([base, base.iloc[:40]], ignore_index=True)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    split = {"seed_sha256": "ab" * 32, "fractions": fractions}
+    call = TableCall(op="complete", args={"groups": [["x"]], "split": split})
+    (found,) = answer(frame, TableAsk(filename="t.csv", calls=[call]))
+    assert found["overlap"] == {"units": 0, "copies": 0}
+    labels = split_labels(len(frame), "ab" * 32, fractions, None, frame)
+    assert found["mask_digest"] == mask_digest(labels)
+    # Positive control: drawn row by row, the 40 pairs cross the parts and the digest differs.
+    assert found["mask_digest"] != mask_digest(split_labels(len(frame), "ab" * 32, fractions))
 
 
 def test_a_column_with_far_values_and_a_long_tail_is_an_extreme_in_the_answer():

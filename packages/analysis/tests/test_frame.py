@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from logos_contract import ProfileOptions
 from logos_contract.artifacts import (
     RowFilter,
     Summary,
@@ -9,7 +10,7 @@ from logos_contract.artifacts import (
     ValueLabel,
     Variable,
 )
-from logos_tables.split import exploration_mask, mask_sha256
+from logos_tables.split import exploration_mask, make_split, mask_sha256
 
 from logos_analysis.frame import SplitMismatch, build_analysis, rebuild_split
 from logos_analysis.program import estimate_program
@@ -532,3 +533,24 @@ def test_a_level_of_a_scale_column_matches_in_the_short_or_the_long_spelling(fra
     # positive control: a number no row holds keeps nothing
     nothing = experiment(population=[RowFilter(variable="age", levels=["77.0"])])
     assert len(build_analysis(frame, make_card("0" * 64), nothing, keep_all(), 1).frame) == 0
+
+
+def test_a_split_of_a_table_with_copies_is_rebuilt_from_the_table_and_the_digest_agrees(card):
+    rng = np.random.default_rng(5)
+    base = pd.DataFrame(
+        {
+            "row_id": np.arange(5000),
+            "age": rng.integers(18, 80, 5000),
+            "pay": rng.normal(50, 10, 5000).round(3),
+            "hours": rng.normal(40, 5, 5000).round(3),
+        }
+    )
+    again = base.iloc[:45].copy()
+    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    table = pd.concat([base, again], ignore_index=True)
+    made = make_split("ab" * 32, len(table), ProfileOptions(), None, table)
+    recorded = card.model_copy(update={"n_rows": len(table), "split": made})
+    assert rebuild_split(len(table), recorded, table).digest == made.mask_sha256
+    # Positive control: without the table the copies are drawn alone and the digest differs.
+    with pytest.raises(SplitMismatch, match="differs"):
+        rebuild_split(len(table), recorded)

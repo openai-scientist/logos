@@ -205,6 +205,30 @@ def _hypotheses(plan: AnalysisPlan) -> dict[str, dict[str, Any]]:
     return {h["id"]: h for h in plan.hypotheses}
 
 
+#: The metrics that never take a negative value, so a predicted sign cannot be read on them.
+_NON_NEGATIVE = frozenset({"cramers_v", "eta_squared", "epsilon_squared", "likelihood_ratio"})
+#: The metric whose estimate is a test statistic: its interval is the statistic itself.
+_NO_INTERVAL = "likelihood_ratio"
+
+
+def metric_mismatch(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str | None:
+    """Why the margin and the direction of ``rule`` cannot be held against ``estimate``, or None.
+    A result on another metric than the rule's (a fallback family), a margin on a statistic that
+    has no interval and a predicted sign on a metric that is never negative all give a number the
+    locked table was not written for."""
+    metric, own = rule.get("metric"), estimate["metric"]
+    if metric and own != metric:
+        return (
+            f"the result is on {own} but the margin and the direction of the plan are on "
+            f"{metric}, so they cannot be held against it"
+        )
+    if own == _NO_INTERVAL and rule.get("sesoi") is not None:
+        return f"{own} is a test statistic with no interval, so no margin can be held against it"
+    if own in _NON_NEGATIVE and _direction(rule) in (">0", "<0"):
+        return f"{own} is never negative, so the predicted sign cannot be read on it"
+    return None
+
+
 def _verdict(
     hypothesis: Mapping[str, Any],
     experiment_id: str,
@@ -215,11 +239,16 @@ def _verdict(
     gate: str,
     reason: str,
     tost_below: bool | None = None,
+    unreadable: str | None = None,
 ) -> dict[str, Any]:
     rule = hypothesis["decision_rule"]
     table = hypothesis.get("interpretation") or []
     estimate = (result or {}).get("estimate")
-    if estimate is None:
+    if estimate is not None and unreadable:
+        index = None
+        verdict = "inconclusive"
+        reason = f"{reason}; {unreadable}"
+    elif estimate is None:
         index = _not_computed_index(table)
         verdict = "not_computed"
         why = (result or {}).get("not_computed") or "no result was posted for this program"
@@ -301,6 +330,11 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             tost_below=(
                 equivalence_adjusted[hid] < hypotheses[hid]["decision_rule"]["alpha"]
                 if hid in equivalence_adjusted
+                else None
+            ),
+            unreadable=(
+                metric_mismatch(estimate, hypotheses[hid]["decision_rule"])
+                if (estimate := (result_of(hid) or {}).get("estimate")) is not None
                 else None
             ),
         )

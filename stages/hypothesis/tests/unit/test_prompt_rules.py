@@ -194,3 +194,9 @@ def test_a_boundary_on_a_field_the_object_lacks_is_found():
     assert boundary_problems((*rules.BOUNDARIES, bad), set_fields(), [SKEPTIC]) == [
         "old_field: not a field of the object"
     ]
+
+
+def test_the_prompt_leaves_the_covariates_to_code():
+    prompt = _squash(SYSTEM_PROMPT)
+    assert "names no covariates: code chooses them in the design stage" in prompt
+    assert "Choose covariates by this principle" not in prompt

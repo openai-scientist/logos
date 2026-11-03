@@ -62,6 +62,7 @@ from logos_hypothesis.evidence.search import (
     check_search_log,
     check_stopping,
     first_search_call,
+    refuse_early_give_up,
     search_tools,
 )
 from logos_hypothesis.handoff import (
@@ -119,9 +120,11 @@ to count the columns.
   search strings when the stopping rule asks for another round.
 - Search: run_search takes only search strings of the protocol. The PRISMA counts come from code.
   After each round, screen the new records. Run another round while the last round added as many
-  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
-  at least min_screened records are screened. After max_search_rounds rounds no round runs; if
-  the rule is still unmet, call cannot_repair on it. A source that failed has no finding: run its
+  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer, at
+  least two rounds were answered and at least min_screened records are screened. A round in which
+  no source answered does not count. After max_search_rounds rounds no round runs; if the rule is
+  still unmet, call cannot_repair on it; before that limit the call is refused on this rule. A
+  source that failed has no finding: run its
   queries again, or call cannot_repair to keep the failure as a gap of the review. A source that
   answers HTTP 429 is an external gap that code records once; do not repair it. A round whose
   queries all ran before is refused. Every exposure x outcome cell needs a search string that holds
@@ -153,14 +156,11 @@ to count the columns.
   - has a falsification with a text and a zone of two values (an open end is null) and a unit;
   - with a dataset, lists exposure and outcome columns of the dictionary, and its cell is
     testable with the dataset;
-  - with a dataset, names covariates that are columns of the dictionary; code refuses a column
-    the dictionary places after the outcome.
-  Choose covariates by this principle: a covariate is a measured cause of the exposure, of the
-  outcome or of both, measured before the exposure. It is not a variable the exposure could
-  cause (a mediator or a descendant of the exposure), and not a known instrument (a cause of
-  the exposure that reaches the outcome only through it). It is not every column: list the few
-  columns you can argue for from the cards, and do not account for the rest. Code does not test
-  this principle; it is your guidance.
+  - with a dataset, names no covariates: code chooses them in the design stage, from the columns
+    measured before the exposure that are related to it, and ignores any you name; code refuses
+    a column the dictionary places after the outcome.
+  Argue the confounders from the cards: they state what the claim assumes away, and the design
+  stage's reviewers read them. They do not choose the covariates.
   Code sets the id, the claim key, the contribution type and the prior effect range. Run
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.
@@ -252,6 +252,13 @@ def _stopping(ws: Workspace) -> CheckResult:
     )
 
 
+def _stopping_give_up(ws: Workspace) -> str:
+    limits: dict[str, Any] = ws.get("limits") or {}
+    return refuse_early_give_up(
+        ws, limits.get("max_search_rounds", HypothesisSettings().max_search_rounds)
+    )
+
+
 CONTRACT = [
     ContractItem(
         "protocol", "protocol", check_protocol, label="the plan for the literature review"
@@ -264,7 +271,11 @@ CONTRACT = [
         label="the record of the searches",
     ),
     ContractItem(
-        "stopping", "search_log", _stopping, label="the check that the search found enough"
+        "stopping",
+        "search_log",
+        _stopping,
+        label="the check that the search found enough",
+        give_up_refusal=_stopping_give_up,
     ),
     ContractItem(
         "screening",

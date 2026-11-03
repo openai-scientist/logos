@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from statistics import NormalDist
-from typing import Literal
+from typing import Any, Literal
 
 from logos_contract.handoff import SplitKind
+from logos_tables.split import coarsest_unit
 from pydantic import BaseModel
 
-SplitCode = Literal["too_few_rows", "underpowered"]
+SplitCode = Literal["too_few_rows", "underpowered", "too_few_units"]
 
 
 class SplitDecision(BaseModel):
@@ -44,15 +46,24 @@ def decide_split(
     effect_size: float,
     alpha: float,
     power: float,
-    unit: str | None = None,
+    units: Sequence[Mapping[str, Any]] = (),
+    min_units: int = 0,
 ) -> SplitDecision:
-    """The split of the rows. With ``unit`` (the column whose values repeat across rows) the parts
-    are drawn once per unit, so no unit has rows in two parts."""
+    """The split of the rows. ``units`` lists the columns whose values repeat across rows
+    (``column``, ``n_units``): the parts are then drawn once per unit of the coarsest column that
+    leaves every part at least ``min_units`` units, so no unit has rows in two parts. When no
+    column leaves a part that many units, the next smaller split is tried, and the last is no
+    split. A column marked ``found`` (it looks like a grouping, no name says so) with too few
+    values leaves a split by row; a column named like an id does not."""
     need = required_n(effect_size, alpha, power)
     e, r = exploration_fraction, reserve_fraction
 
     def decision(
-        kind: SplitKind, fractions: dict[str, float], reason: str, code: SplitCode | None = None
+        kind: SplitKind,
+        fractions: dict[str, float],
+        reason: str,
+        code: SplitCode | None = None,
+        unit: str | None = None,
     ) -> SplitDecision:
         by_unit = unit is not None and kind != SplitKind.none
         if by_unit:
@@ -80,26 +91,58 @@ def decide_split(
             "too_few_rows",
         )
     if exploring:
-        if (1 - e - r) * n_complete >= need:
-            return decision(
+        options = [
+            (
                 SplitKind.three_way,
                 {"exploration": e, "confirmation": 1 - e - r, "reserve": r},
+                (1 - e - r) * n_complete >= need,
                 f"the confirmation part keeps at least {need} rows",
+                f"a reserve would leave the confirmation part under {need} rows",
+            ),
+            (
+                SplitKind.two_way,
+                {"exploration": e, "confirmation": 1 - e},
+                True,
+                f"a reserve would leave the confirmation part under {need} rows",
+                "",
+            ),
+        ]
+    else:
+        options = [
+            (
+                SplitKind.two_way,
+                {"confirmation": 1 - r, "reserve": r},
+                (1 - r) * n_complete >= need,
+                f"the confirmation part keeps at least {need} rows",
+                f"a reserve would leave the confirmation part under {need} rows",
             )
-        return decision(
-            SplitKind.two_way,
-            {"exploration": e, "confirmation": 1 - e},
-            f"a reserve would leave the confirmation part under {need} rows",
+        ]
+    code: SplitCode | None = "underpowered"
+    reason, limit = "", ""
+    for kind, fractions, rows_enough, said, failed in options:
+        if not rows_enough:
+            reason = failed
+            continue
+        if not units:
+            return decision(kind, fractions, said)
+        smallest = min(fractions.values())
+        fit = [u for u in units if int(u["n_units"]) * smallest >= min_units]
+        if fit:
+            return decision(kind, fractions, limit or said, unit=coarsest_unit(fit))
+        top = max(units, key=lambda u: int(u["n_units"]))
+        most = int(top["n_units"])
+        reason = limit = (
+            f"the most units a column gives is {most}, and a part of {kind.value} would hold "
+            f"under {min_units} of them"
         )
-    if (1 - r) * n_complete >= need:
-        return decision(
-            SplitKind.two_way,
-            {"confirmation": 1 - r, "reserve": r},
-            f"the confirmation part keeps at least {need} rows",
-        )
-    return decision(
-        SplitKind.none,
-        {"confirmation": 1.0},
-        f"a reserve would leave the confirmation part under {need} rows",
-        "underpowered",
-    )
+        if all(u.get("found") for u in units):
+            # a column that only looks like a grouping does not cancel the split
+            return decision(
+                kind,
+                fractions,
+                f"{said}; {top['column']} looks like a grouping with only {most} values, too few "
+                "to split by, so the rows are drawn one by one and the rows of one value can sit "
+                "in two parts",
+            )
+        code = "too_few_units"
+    return decision(SplitKind.none, {"confirmation": 1.0}, reason, code)

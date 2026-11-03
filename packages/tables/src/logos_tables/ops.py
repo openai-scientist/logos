@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from logos_tables.association import association_scan
 from logos_tables.blind import leakage_flags
 from logos_tables.checks import DataCheck, order_candidates, run_check
+from logos_tables.covariate_screen import covariate_screen
 from logos_tables.harmonise import is_numeric, level_set, overlap_share
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
@@ -34,7 +35,7 @@ from logos_tables.numeric_anomalies import (
 from logos_tables.quality import missingness_patterns, profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
 from logos_tables.relations import UNKNOWN_COLUMN, relations
-from logos_tables.split import PART_NAMES, mask_digest, split_labels
+from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
 
 Answer = dict[str, Any]
 
@@ -109,7 +110,7 @@ class _Recipe(BaseModel):
 class _SplitBy(BaseModel):
     seed_sha256: str
     fractions: dict[str, float]
-    unit_column: str  # the split draws once per unit of this column
+    unit_column: str | None = None  # the split draws once per unit of this column; absent: per row
 
 
 class _Complete(BaseModel):
@@ -240,8 +241,9 @@ def _recipe(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
 
 def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     """Rows complete on each set of columns; a column the table lacks is left out of its set.
-    With ``split`` the answer also holds the rows of each part of the split by unit and the
-    digest of its part labels."""
+    With ``split`` the answer also holds the rows of each part of the split, the digest of its part
+    labels and how many units and sets of copies (``overlap``) have rows in more than one part;
+    the split keeps each unit and each set of copies whole, so both are 0."""
     a = _Complete.model_validate(args)
     counts = [
         int(frame[[c for c in group if c in frame.columns]].notna().all(axis=1).sum())
@@ -249,17 +251,18 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     ]
     answer: Answer = {"rows": len(frame), "complete": counts}
     if a.split is not None:
-        if a.split.unit_column not in frame.columns:
+        unit = a.split.unit_column
+        if unit is not None and unit not in frame.columns:
             return {"error": UNKNOWN_COLUMN}
-        labels = split_labels(
-            len(frame), a.split.seed_sha256, a.split.fractions, frame[a.split.unit_column]
-        )
+        units = None if unit is None else frame[unit]
+        labels = split_labels(len(frame), a.split.seed_sha256, a.split.fractions, units, frame)
         answer["parts"] = {
             name: int((labels == code).sum())
             for code, name in PART_NAMES.items()
             if name in a.split.fractions
         }
         answer["mask_digest"] = mask_digest(labels)
+        answer["overlap"] = parts_shared(labels, units, frame)
     return answer
 
 
@@ -386,6 +389,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "leakage": _leakage,
     "overlap": _overlap,
     "relations": relations,
+    "covariate_screen": covariate_screen,
 }
 
 

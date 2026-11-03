@@ -11,6 +11,7 @@ from logos_hypothesis.evidence.search import (
     check_search_log,
     check_stopping,
     failed_sources,
+    refuse_early_give_up,
     search_tools,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport
@@ -269,6 +270,54 @@ def test_stopping_at_the_round_limit_names_the_gap_instead_of_asking_for_a_round
     )
     open_round = check_stopping(_stopping_ws(screening), 2, max_rounds=3).reason
     assert "(1 of 3 rounds left)" in open_round and "search string that has not run" in open_round
+
+
+def _rounds_ws(log: list[dict[str, Any]], eligible_in_round_1: int) -> Workspace:
+    """A log of the given entries and a first round of ``eligible_in_round_1`` eligible papers."""
+    ws = Workspace(Ctx())  # type: ignore[arg-type]
+    ws.put("search_log", log, Actor.agent)
+    ids = [f"r{n}" for n in range(eligible_in_round_1)]
+    ws.put("records", [{"record_id": i, "found_in_round": 1} for i in ids], Actor.agent)
+    ws.put("screening", [_screen(i, True) for i in ids], Actor.agent)
+    return ws
+
+
+def _entry(round_number: int, error: str = "") -> dict[str, Any]:
+    return {"round": round_number, "query": "q", "source": "openalex", "hits": 0, "error": error}
+
+
+def test_a_last_round_that_every_source_refused_does_not_show_saturation() -> None:
+    """The second round failed with HTTP 429 on every query, so it added no record: that is no
+    sign that the search is complete."""
+    ws = _rounds_ws([_entry(1), _entry(2, "'q': HTTP 429")], eligible_in_round_1=20)
+    result = check_stopping(ws, 3, max_rounds=3)
+    assert not result.ok and "only one round was answered" in result.reason
+    answered_twice = _rounds_ws([_entry(1), _entry(2), _entry(3, "'q': HTTP 429")], 1)
+    assert check_stopping(answered_twice, 3, max_rounds=4).ok  # a refused round changes nothing
+
+
+def test_stopping_is_red_after_one_answered_round_and_green_after_two() -> None:
+    one = _rounds_ws([_entry(1)], eligible_in_round_1=1)
+    result = check_stopping(one, 3, max_rounds=5)
+    assert not result.ok and "second round needs a search string that has not run" in result.reason
+    capped = check_stopping(one, 3, max_rounds=1)
+    assert not capped.ok and "limit of 1 rounds" in capped.reason
+    two = _rounds_ws([_entry(1), _entry(2)], eligible_in_round_1=1)
+    assert check_stopping(two, 3, max_rounds=5).ok
+
+
+def test_stopping_is_red_when_no_round_was_answered() -> None:
+    ws = _rounds_ws([_entry(1, "'q': HTTP 429")], eligible_in_round_1=0)
+    result = check_stopping(ws, 3, max_rounds=3)
+    assert not result.ok and "no source answered in any round" in result.reason
+
+
+def test_a_give_up_on_the_stopping_rule_is_refused_while_a_round_is_free() -> None:
+    ws = _rounds_ws([_entry(1), _entry(2, "'q': HTTP 429")], eligible_in_round_1=20)
+    refusal = refuse_early_give_up(ws, 3)
+    assert "1 of 3 search rounds are still free" in refusal and "another item" in refusal
+    assert refuse_early_give_up(ws, 2) == ""
+    assert refuse_early_give_up(Workspace(Ctx()), 3).startswith("3 of 3")  # type: ignore[arg-type]
 
 
 def test_a_round_past_the_limit_is_refused_without_a_search() -> None:

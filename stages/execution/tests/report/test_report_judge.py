@@ -638,3 +638,58 @@ def test_an_equivalent_verdict_with_a_low_p_keeps_the_sentence_of_the_plan():
     high = by_id(judge(s.plan(), results_with(s.INCONCLUSIVE, s.estimate(0.01, -0.01, 0.03, 0.4))))
     assert high["H2"]["verdict"] == "equivalent" and high["H2"]["next_step"] == "write_paper"
     assert "not judged" not in high["H2"]["statement"]
+
+
+def _plan_with_rule(**rule):
+    raw = s.plan_json()
+    h1 = next(h for h in raw["hypotheses"] if h["id"] == "H1")
+    h1["decision_rule"].update(rule)
+    return AnalysisPlan.model_validate(raw)
+
+
+def _h1_verdict(plan, est):
+    return by_id(judge(plan, results_with(est)))["H1"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "est"),
+    [
+        # a logistic main program that fell back to chi-square: V cannot be negative, so the sign
+        # of the plan must not read "the sign is positive" against `< 0`
+        (
+            {"metric": "log_odds_ratio", "direction": "< 0", "sesoi": 0.5},
+            s.estimate(0.6, 0.5, 0.7, 0.001, metric="cramers_v"),
+        ),
+        # the same with `> 0`: V 0.6 must not read supported, V 0.2 must not read trivial
+        (
+            {"metric": "log_odds_ratio", "direction": "> 0", "sesoi": 0.5},
+            s.estimate(0.6, 0.5, 0.7, 0.001, metric="cramers_v"),
+        ),
+        (
+            {"metric": "log_odds_ratio", "direction": "> 0", "sesoi": 0.5},
+            s.estimate(0.2, 0.15, 0.25, 0.001, metric="cramers_v"),
+        ),
+        # a likelihood ratio has no interval: its interval is the statistic itself
+        (
+            {"metric": "likelihood_ratio", "direction": "≈ 0", "sesoi": 3.0},
+            s.estimate(2.0, 2.0, 2.0, 0.4, metric="likelihood_ratio"),
+        ),
+        # a predicted sign on a metric that is never negative, with the metric as planned
+        (
+            {"metric": "cramers_v", "direction": "< 0", "sesoi": 0.1},
+            s.estimate(0.3, 0.2, 0.4, 0.001, metric="cramers_v"),
+        ),
+    ],
+)
+def test_a_result_the_margin_or_sign_cannot_be_read_on_is_inconclusive_with_the_reason(rule, est):
+    verdict = _h1_verdict(_plan_with_rule(**rule), est)
+    assert verdict["verdict"] == "inconclusive"
+    assert verdict["row"] is None and verdict["next_step"] is None
+    assert verdict["statement"] == verdict["reason"]
+    assert any(w in verdict["reason"] for w in ("cannot be held", "cannot be read", "no interval"))
+
+
+def test_a_result_on_the_planned_metric_is_still_judged_by_the_table():
+    plan = _plan_with_rule(metric="linear_coefficient")
+    assert _h1_verdict(plan, s.SUPPORTED)["verdict"] == "supported"
+    assert _h1_verdict(plan, s.TRIVIAL)["verdict"] == "trivial"
