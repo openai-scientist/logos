@@ -12,6 +12,7 @@ from logos_tables.firewall import TableNames, names_of
 from logos_tables.masks import as_missing
 from logos_tables.ops import answer_calls, stored
 from logos_tables.reading import read_dataset
+from logos_tables.recipe import kept_words
 
 from logos_runner import __version__
 from logos_runner.datasets import file_sha256
@@ -25,7 +26,8 @@ def table(request: JobRequest, path: Path) -> tuple[JobResult, TableNames]:
         return JobResult(status="snapshot_changed", runner_version=__version__), TableNames()
     loaded = read_dataset(path, ask.filename, ask.max_unpacked_bytes)
     # the body of ``logos_tables.ops.answer``, with the frame kept for the level labels
-    frame = as_missing(stored(loaded.frame))
+    kept = kept_words(ask.recipe.steps) if ask.recipe is not None else None
+    frame = as_missing(stored(loaded.frame), kept)
     answers = answer_calls(frame, ask.calls, ask.recipe)
     result = JobResult(status="done", table=answers, runner_version=__version__)
     return result, names_of(frame, ask)

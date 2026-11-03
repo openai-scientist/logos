@@ -120,8 +120,7 @@ ENGINE = (
         "data.recipe:recipe_refusal",
     ),
     Rule(
-        "Every validity anomaly and every suspect_code anomaly has a recipe step or a plan "
-        "requirement.",
+        "every token_as_missing anomaly has a recipe step or a plan requirement.",
         "items:check_cleaning_recipe",
     ),
     Rule(
@@ -153,7 +152,7 @@ ENGINE = (
         "A set_invalid_missing step on a key column, or on a check that most rows fail, is refused",
         "tools.cleaning:_cut_refusal",
     ),
-    Rule("Never write that step; the fitness reasons", "tools.cleaning:_write_recipe_step"),
+    Rule("you never write a step for it", "tools.cleaning:_write_recipe_step"),
     Rule(
         "Consistency rules (one column must not exceed another) and validity rules (a range or "
         "levels) come with a source mark.",

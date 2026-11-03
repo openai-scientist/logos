@@ -12,6 +12,7 @@ from typing import Any
 
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
+from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
@@ -44,7 +45,7 @@ from logos_dataset.workspace import (
 _SHA = re.compile(r"[a-f0-9]{64}")
 #: The anomaly kinds that need a recipe step or a plan requirement. A near_copy, a scale_shift or a
 #: unit_break has none: it is stated in the fitness reasons instead.
-ANSWERED_KINDS = ("validity", "suspect_code")
+ANSWERED_KINDS = ("validity", "suspect_code", TOKEN_ANOMALY)
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")
 _SHOWN_PROBLEMS = 3
@@ -234,8 +235,8 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     asked = [a["id"] for a in open_validity if _on_question_variable(a, roles)]
     problems.append(
         _named(
-            "a recipe step or a plan requirement must answer these validity and suspect_code "
-            "anomalies",
+            "a recipe step or a plan requirement must answer these validity, suspect_code and "
+            "token_as_missing anomalies",
             [a["id"] for a in open_validity if a["id"] not in asked],
         )
         or ""

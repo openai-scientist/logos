@@ -22,6 +22,7 @@ from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 from logos_tables.harmonise import is_numeric, level_set
+from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.profiling import profile, repeat_gaps, repeated_units
 from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
@@ -30,7 +31,6 @@ from pydantic import ValidationError
 from logos_dataset import local, tables
 from logos_dataset.card import build_card
 from logos_dataset.case import objective_of, read_case
-from logos_dataset.data.recipe import duplicate_step
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
 from logos_dataset.derived import digest
 from logos_dataset.reading import read_dataset
@@ -215,7 +215,7 @@ def read_sources(
             for column, report in answers[1]["keys"].items()
         ]
         if sid == PRIMARY:
-            _primary(ctx, ws, planned[0][0], r, answers[2:], answers[0]["quality"])
+            _primary(ctx, ws, planned[0][0], r, answers[2:], answers[0])
     put(ws, "profile", quality, Actor.code)
     entries = [
         {"source_id": sid, "rows": r.info.rows, "columns": r.info.columns}
@@ -236,7 +236,10 @@ def _survey(
     structured missingness, the numeric oddities and the text variants. One job when the table is
     on a runner."""
     s = ctx.settings
-    calls = [tables.call("quality", min_cell=s.min_cell), tables.call("keys", columns=identifiers)]
+    calls = [
+        tables.call("quality", min_cell=s.min_cell, identifiers=identifiers),
+        tables.call("keys", columns=identifiers),
+    ]
     if source_id == PRIMARY:
         numeric = [v.name for v in variables if v.type == "numeric"]
         calls += [
@@ -265,7 +268,7 @@ def _primary(
     planned: Planned,
     read: _Read,
     answers: list[dict[str, Any]],
-    quality: dict[str, Any],
+    surveyed: dict[str, Any],
 ) -> None:
     """The data card draft, the first dictionary, the empty recipe and the anomalies."""
     hashed, missing, variants = answers
@@ -288,8 +291,9 @@ def _primary(
     identifiers = [v.name for v in read.variables if v.kind == "identifier"]
     oddities, limit_gaps = numeric_anomalies(missing, identifiers)
     oddities += duplicate_anomalies(
-        quality, ctx.settings.duplicate_share_max, ctx.settings.min_cell
+        surveyed["quality"], ctx.settings.duplicate_share_max, ctx.settings.min_cell
     )
+    oddities += token_anomalies(surveyed.get("token_words", []))
     gaps = [*loaded.gaps, *repeat_gaps(read.variables), *limit_gaps]
     card = build_card(
         loaded,
@@ -316,8 +320,6 @@ def _primary(
         "steps_digest": digest([]),
         "rows": hashed["rows"],
     }
-    if any(a["kind"] == "duplicate_rows" for a in oddities):
-        recipe = _drop_duplicates(ctx, ws, identifiers, read.variables) or recipe
     put(ws, "cleaning_recipe", recipe, Actor.code)
     found = [
         {
@@ -332,27 +334,6 @@ def _primary(
     ]
     put(ws, "anomalies", [], Actor.code)
     put_anomalies(ws, found + oddities + variants["variants"] + column_anomalies(read.variables))
-
-
-def _drop_duplicates(
-    ctx: RunContext, ws: Workspace, identifiers: list[str], variables: list[Variable]
-) -> dict[str, Any] | None:
-    """The recipe that drops rows equal to an earlier row in every column, written by code, or
-    None when the table cannot apply it. The step names a key column when the table has one."""
-    names = identifiers or [v.name for v in variables]
-    if not names:
-        return None
-    steps = [duplicate_step(names[0]).model_dump(mode="json")]
-    done = tables.ask_one(ctx, ws, PRIMARY, "recipe", steps=steps, checks=[])
-    if "error" in done:
-        return None
-    return {
-        "steps": steps,
-        "hash": done["hash"],
-        "replayed_hash": done["replayed_hash"],
-        "steps_digest": digest(steps),
-        "rows": done["rows"],
-    }
 
 
 _COLUMN_REASONS = {
@@ -401,11 +382,32 @@ def duplicate_anomalies(
             "kind": "duplicate_rows",
             "columns": [],
             "counts": {"n_rows": shown},
-            "text": f"{held} repeat an earlier row in every column, more than "
-            f"{share_max:.0%} of the table: the same record may be entered twice, which counts it "
-            "twice in every analysis",
+            "text": f"{held} repeat an earlier row in every column but the row identifiers, more "
+            f"than chance explains and more than {share_max:.0%} of the table: the same record "
+            "may be entered twice, which counts it twice in every analysis",
             "source": "code",
         }
+    ]
+
+
+def token_anomalies(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One anomaly per word such as ``None`` or ``NA`` that at least ``min_cell`` rows of a text
+    column hold and that was read as missing. The word may be an answer (a sleep disorder named
+    "None"): the recipe step ``keep_word_as_level`` keeps it, ``set_missing_codes`` confirms it
+    as missing. No value of a row is named."""
+    return [
+        {
+            "id": f"{TOKEN_ANOMALY}:{w['column']}:{w['levels'][0]}",
+            "kind": TOKEN_ANOMALY,
+            "columns": [w["column"]],
+            "counts": w["counts"],
+            "levels": w["levels"],
+            "text": f"{w['column']} holds the word {w['levels'][0]} in "
+            f"{w['counts']['n_rows']} rows and it was read as missing: if it is an answer, keep it "
+            "as a level; if it means no answer, confirm it as missing",
+            "source": "code",
+        }
+        for w in words
     ]
 
 

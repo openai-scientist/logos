@@ -89,8 +89,9 @@ min_cell minus 1 is never shown.
   (set_missing_codes), a failed-check step (set_invalid_missing) and a cast on a question variable
   are all such steps. To write a plan requirement, write that step anyway (set_invalid_missing
   citing the anomaly and its check, or set_missing_codes citing a suspect_code anomaly): code
-  refuses it and records the requirement. Every validity anomaly and every suspect_code anomaly
-  has a recipe step or a plan requirement. Cleaning never looks at the outcome.
+  refuses it and records the requirement. Every validity anomaly, every suspect_code anomaly and
+  every token_as_missing anomaly has a recipe step or a plan requirement.
+  Cleaning never looks at the outcome.
   A set_invalid_missing step on a key column, or on a check that most rows fail, is refused: such a
   check shows a wrong rule, so correct the rule instead. A set_invalid_missing step that would cut
   more than cut_share_max of the filled values of a categorical column is refused the same way: the
@@ -110,9 +111,15 @@ min_cell minus 1 is never shown.
   repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
   column with values far from its median (outlier_distance) or a lopsided middle (skew_max); each
   carries a plain reason, never a value of a row. Read them; they need no recipe step by you.
-  For a duplicate_rows anomaly code itself writes the step drop_duplicate_rows, which drops only
-  rows equal to an earlier row in every column; rows that share an id but differ in a value stay
-  (a repeated unit). Never write that step; the fitness reasons state how many rows it dropped.
+  A duplicate_rows anomaly counts the rows that repeat an earlier row in every column but the
+  row identifiers, above what chance explains: it is a finding for the researcher, who may have
+  entered a record twice. Cleaning never drops those rows and you never write a step for it.
+- Words read as missing: code reports a token_as_missing anomaly when a word such as None or NA
+  fills at least min_cell rows of a text column and was read as missing. The word may be an
+  answer (a sleep disorder named None). Answer it with the step keep_word_as_level (codes: the
+  word) when the context shows it is an answer, or with set_missing_codes when it means no
+  answer; ask the researcher when you cannot tell. The kept word then stays a level in every
+  later stage.
 - Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
+from collections.abc import Collection, Mapping
 from io import BytesIO
 from typing import Any
 
@@ -24,13 +25,15 @@ from logos_engine.harness import Workspace
 from logos_engine.harness.spec import WORK
 from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
+from logos_tables.recipe import kept_words
 
 from logos_dataset import local
 from logos_dataset.workspace import sources_of
 
 _KEPT = 4  # frames held in memory at once
 _lock = threading.Lock()
-_frames: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
+_Key = tuple[str, str, tuple[tuple[str, tuple[str, ...]], ...]]  # run, source, kept words
+_frames: OrderedDict[_Key, pd.DataFrame] = OrderedDict()
 
 
 def stored_name(source_id: str) -> str:
@@ -55,20 +58,24 @@ def read_raw(ctx: RunContext, source_id: str) -> pd.DataFrame:
     return pd.read_parquet(BytesIO(ctx.read_bytes(WORK, stored_name(source_id))))
 
 
-def read_table(ctx: RunContext, source_id: str) -> pd.DataFrame:
-    """The table of a source with empty cells and ``NA``-like tokens missing. The frame is
-    shared: a caller copies it before it changes it."""
-    key = (ctx.run_id, source_id)
+def read_table(
+    ctx: RunContext, source_id: str, kept: Mapping[str, Collection[str]] | None = None
+) -> pd.DataFrame:
+    """The table of a source with empty cells and ``NA``-like tokens missing, except the words
+    ``kept`` names per column (the recipe's ``keep_word_as_level`` steps). The frame is shared: a
+    caller copies it before it changes it."""
+    words = tuple(sorted((c, tuple(sorted(w))) for c, w in (kept or {}).items()))
+    key = (ctx.run_id, source_id, words)
     with _lock:
         if key in _frames:
             _frames.move_to_end(key)
             return _frames[key]
-    frame = as_missing(read_raw(ctx, source_id))
+    frame = as_missing(read_raw(ctx, source_id), kept)
     _remember(key, frame)
     return frame
 
 
-def _remember(key: tuple[str, str], frame: pd.DataFrame) -> None:
+def _remember(key: _Key, frame: pd.DataFrame) -> None:
     with _lock:
         _frames[key] = frame
         _frames.move_to_end(key)
@@ -98,7 +105,8 @@ def ask(
         return local.table(ctx, request)
     # the answers a model may see pass the firewall of the runner; one that breaks a rule is an
     # error answer
-    return answer_screened(read_table(ctx, source_id), request)
+    kept = kept_words(recipe.steps) if recipe is not None else None
+    return answer_screened(read_table(ctx, source_id, kept), request)
 
 
 def ask_one(

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 
+import numpy as np
 import pandas as pd
 import pytest
 from logos_tables.split import mask_digest, split_labels
@@ -251,7 +252,7 @@ def test_an_agent_cannot_write_the_duplicate_step(state):
     result = call(
         ctx, ws, "write_recipe_step", kind="drop_duplicate_rows", column="ResponseId", cites="x"
     )
-    assert "code drops exact duplicate rows" in result["error"]
+    assert "cleaning never drops rows" in result["error"]
 
 
 def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
@@ -643,7 +644,7 @@ def test_order_candidates_follow_the_units_of_the_dictionary(state, monkeypatch)
             "JobSat": [(x * 17) % 41 for x in base],
         }
     )
-    monkeypatch.setattr(derived.tables, "read_table", lambda _ctx, _id: frame)
+    monkeypatch.setattr(derived.tables, "read_table", lambda _ctx, _id, _kept=None: frame)
     for column in frame.columns:
         with_row(ws, column, type="numeric", role="other", unit="years")
     derived.refresh_order_candidates(ctx, ws)
@@ -835,19 +836,15 @@ def test_the_prelude_reports_the_duplicates_of_the_primary_table(tmp_path):
     assert len(duplicates) == 1 and duplicates[0]["counts"] == {"n_rows": 20}
 
 
-def test_the_prelude_drops_exact_duplicate_rows_by_code_and_states_how_many(tmp_path):
-    from logos_dataset import derived
+def test_the_prelude_reports_exact_duplicates_and_never_drops_them(tmp_path):
     from tests.fixtures import pair
 
     frame = pair.primary_frame()
-    n = len(frame)
     frame = pd.concat([frame, frame.iloc[:20]], ignore_index=True)
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     recipe = ws.get("cleaning_recipe")
-    assert [s["kind"] for s in recipe["steps"]] == ["drop_duplicate_rows"]
-    assert recipe["steps"][0]["cites"] == "duplicate_rows"
-    assert recipe["rows"] == n and recipe["hash"] == recipe["replayed_hash"]
-    assert derived.duplicates_dropped(ws) == 20
+    assert recipe["steps"] == [] and recipe["rows"] == len(frame)
+    assert derived.duplicates_dropped(ws) == 0
 
 
 def test_the_prelude_keeps_rows_that_share_an_id_but_differ(tmp_path):
@@ -862,3 +859,95 @@ def test_the_prelude_keeps_rows_that_share_an_id_but_differ(tmp_path):
     assert ws.get("cleaning_recipe")["steps"] == []
     assert derived.duplicates_dropped(ws) == 0
     assert ws.get("cleaning_recipe")["rows"] == len(frame)
+
+
+def _survey_rows(n: int, seed: int = 1) -> pd.DataFrame:
+    """Three short items, a binary exposure and a binary outcome: few answer patterns, so honest
+    respondents share a row."""
+    rng = np.random.default_rng(seed)
+    x = rng.binomial(1, 0.5, n)
+    return pd.DataFrame(
+        {
+            "x": x,
+            "y": rng.binomial(1, 0.10 + 0.30 * x),
+            "item_a": rng.integers(1, 6, n),
+            "item_b": rng.integers(1, 6, n),
+            "item_c": rng.integers(1, 6, n),
+        }
+    )
+
+
+def test_independent_respondents_who_share_a_row_stay_and_raise_no_duplicate_anomaly(tmp_path):
+    frame = _survey_rows(3000)
+    assert frame.duplicated().sum() > 1000  # the old count: more than a third of the rows
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert ws.get("cleaning_recipe")["rows"] == 3000
+    assert [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"] == []
+
+
+def test_a_copy_entered_under_a_new_row_id_is_seen_and_stays(tmp_path):
+    rng = np.random.default_rng(2)
+    frame = pd.DataFrame(
+        {f"m{i}": rng.normal(size=3000).round(3) for i in range(6)} | {"RowId": np.arange(1, 3001)}
+    )
+    copies = frame.iloc[:60].copy()  # 2 percent
+    copies["RowId"] = np.arange(3001, 3061)
+    frame = pd.concat([frame, copies], ignore_index=True)
+    ctx, ws = prepared(tmp_path, validation=False, primary=frame.to_csv(index=False).encode())
+    (found,) = [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"]
+    assert found["counts"] == {"n_rows": 60}
+    assert ws.get("cleaning_recipe")["rows"] == len(frame)
+
+
+def _disorder_table() -> bytes:
+    n = 1000
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame(
+        {
+            "disorder": ["None"] * 600 + ["Insomnia"] * 200 + ["Apnea"] * 200,
+            "age": [str(v) for v in rng.integers(20, 60, n)],
+        }
+    )
+    frame.loc[:79, "age"] = "NA"  # a number column: its NA is a missing cell, not a word
+    return frame.to_csv(index=False).encode()
+
+
+def test_a_word_in_a_text_column_is_an_anomaly_that_needs_an_answer(tmp_path):
+    ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
+    found = [a for a in ws.get("anomalies") if a["kind"] == "token_as_missing"]
+    assert [a["id"] for a in found] == ["token_as_missing:disorder:None"]
+    assert found[0]["counts"] == {"n_rows": 600} and found[0]["columns"] == ["disorder"]
+    assert "token_as_missing:disorder:None" in red(items.check_cleaning_recipe, ws)
+
+
+def test_a_kept_word_answers_the_anomaly_and_stays_a_level_after_the_recipe(tmp_path):
+    from logos_contract import TableRecipe
+    from logos_tables.recipe import kept_words
+
+    ctx, ws = prepared(tmp_path, validation=False, primary=_disorder_table())
+    before = tables.read_table(ctx, PRIMARY)
+    assert before["disorder"].isna().sum() == 600
+    done = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="keep_word_as_level",
+        column="disorder",
+        cites="token_as_missing:disorder:None",
+        codes=["None"],
+    )
+    assert done["ok"] is True and done["replay_hash_equal"] is True
+    steps = ws.get("cleaning_recipe")["steps"]
+    assert items.check_cleaning_recipe(ws).ok
+    after = tables.read_table(ctx, PRIMARY, kept_words(steps))
+    assert after["disorder"].isna().sum() == 0
+    assert after["disorder"].value_counts().to_dict() == {
+        "None": 600,
+        "Insomnia": 200,
+        "Apnea": 200,
+    }
+    assert after["age"].isna().sum() == 80  # the number column's NA stays missing
+    recipe = TableRecipe(steps=steps, checks=[])
+    (quality,) = tables.ask(ctx, ws, PRIMARY, [tables.call("quality", min_cell=5)], recipe)
+    assert quality["quality"]["columns"]["disorder"]["completeness"]["value"] == 1.0
