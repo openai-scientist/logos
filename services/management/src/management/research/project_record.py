@@ -247,6 +247,10 @@ async def record_stage_tests(db, app_state, run: ResearchRun, stage: StageRun) -
         )
     except (OSError, ValueError, ValidationError):
         bundle = None
+    # the later stages ask for these tests by the lock's split digest, so a scan or a screen is
+    # keyed by it; a bundle without one keeps the seal's digest
+    lock = (bundle.replication_package.get("lock") if bundle else None) or {}
+    mask = lock.get("split_digest") or mask
     scans = [
         e for e in (bundle.tried_ledger if bundle else []) if e.get("procedure") == SUBGROUP_SCAN
     ]
