@@ -100,3 +100,21 @@ def test_a_new_program_without_the_waiver_clears_it(asked):
     assert call(ctx, ws, "set_program", **world.PROGRAMS[0])["ok"]
     assert ws.get("waivers") == {}
     assert items.check_adjustment(ws).ok
+
+
+def test_the_lock_question_lists_each_open_problem_with_its_consequence_and_one_advice(asked):
+    from logos_experiment_design.tools.lock import LOCK_NOTE, lock_question_words, open_problems
+
+    ctx, ws, journal = asked
+    full = {**world.PROGRAMS[0], "covariates": world.COVARIATES}
+    assert call(ctx, ws, "set_program", **full)["ok"]
+    left_out = f"{LAST} is left out of the adjustment"
+    # positive control: without a waiver the matcher finds nothing
+    assert not any(left_out in p for p in open_problems(ws))
+    refused_with(journal, LOCK_PLAN, WORDS)
+    assert _waive(ctx, ws)["ok"]
+    text = lock_question_words(ws)
+    waived = [p for p in open_problems(ws) if left_out in p]
+    assert len(waived) == 1 and "can still bias the result" in waived[0]
+    assert f"- {waived[0]}" in text and "Suggested: lock only if you accept each problem" in text
+    assert text.count("Suggested:") == 1 and LOCK_NOTE in text

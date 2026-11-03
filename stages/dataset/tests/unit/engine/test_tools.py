@@ -163,6 +163,26 @@ def test_the_confirmation_question_shows_the_stated_attributes_in_plain_words(st
     assert "Larger group: all Stack Overflow users in 2025." in text
     assert "Sample stands for that group: not known." in text
     assert "a proposal until you confirm" in text and "self_selected" not in text
+    assert "answer no and type it" in text and "stays marked as not known" in text
+
+
+def test_the_confirmation_question_has_no_answer_path_when_nothing_is_unknown(state):
+    ctx, ws = state
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="self_report",
+        design="cross_section",
+        sampling="self_selected",
+        larger_set="all Stack Overflow users in 2025",
+        represents="no",
+        source="model",
+    )
+    held = next(t for t in dataset_tools() if t.tool.name == "confirm_source_attributes")
+    with bound_workspace(ws):
+        text = held.describe(held.tool.args())
+    assert "answer no and type it" not in text
 
 
 def test_source_attributes_keep_the_larger_set_and_whether_the_sample_represents_it(state):

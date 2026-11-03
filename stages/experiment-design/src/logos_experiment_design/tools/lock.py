@@ -23,6 +23,7 @@ from logos_experiment_design.workspace import (
     hypotheses_of,
     limits_of,
     mapping,
+    prior_knowledge_of,
     put,
     split_of,
 )
@@ -205,11 +206,74 @@ def plan_words(ws: Workspace) -> str:
     return "\n".join(lines)
 
 
+def open_problems(ws: Workspace) -> list[str]:
+    """Each problem the plan still carries, in a sentence with what follows from it, in plain
+    words and from state that code holds: a column left out of an adjustment at the researcher's
+    request, units kept mixed, a hypothesis set aside, results already seen in an earlier run,
+    and prior sight of the data that was not recorded."""
+    lines = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        for name in sorted(programs.waived_of(ws, hid)):
+            lines.append(
+                f"{hid}: {name} is left out of the adjustment at your request. The estimate is "
+                f"not adjusted for it, so {name} can still bias the result."
+            )
+        program = programs.current(ws, hid)
+        if program is None:
+            continue
+        dumped = program.model_dump(mode="json")
+        for u in programs.unit_limitations(ws, hid, dumped):
+            if u["how"] != "excludes":
+                lines.append(
+                    f"{hid}: {u['column']} is recorded in more than one unit and the plan keeps "
+                    "it. The estimate mixes the units, so its size is hard to read."
+                )
+        for b in programs.break_limitations(ws, hid, dumped):
+            if b["how"] != "handled":
+                lines.append(
+                    f"{hid}: {b['column']} changes sharply where {b['by']} reaches "
+                    f"{b['cut']:.0f}, which looks like a change of unit. Values on the two sides "
+                    "may not be comparable."
+                )
+    lines += [
+        f"{line} It is not in the plan, so its question stays unanswered."
+        for line in set_aside_words(ws)
+    ]
+    if not_fresh_note(ws):
+        lines.append(
+            "Earlier runs on this file already saw a result for a claim of this plan. The result "
+            "is not a fresh test of that claim."
+        )
+    if prior_knowledge_of(ws).get("status") == "not_recorded":
+        lines.append(
+            "You did not say what you had already seen of the data. A reader cannot rule out "
+            "that what you saw steered the plan."
+        )
+    return lines
+
+
+LOCK_NOTE = (
+    "Locking records the plan before any result. It does not make the plan correct: a flaw in "
+    "the plan stays in every result."
+)
+
+
 def lock_question_words(ws: Workspace) -> str:
-    """The plan in words, the hypotheses it leaves out, then the earlier-runs note when there is
-    one."""
+    """The plan in words, the hypotheses it leaves out, the earlier-runs note when there is one,
+    each open problem with what follows from it, and one recommendation."""
     aside = [f"Set aside: {line}" for line in set_aside_words(ws)]
-    return "\n".join(part for part in (plan_words(ws), *aside, not_fresh_note(ws)) if part)
+    plan = "\n".join(part for part in (plan_words(ws), *aside, not_fresh_note(ws)) if part)
+    problems = open_problems(ws)
+    if problems:
+        advice = (
+            "Suggested: lock only if you accept each problem above. To fix one first, answer no "
+            "and type which."
+        )
+        listed = "\n".join(["Open problems:", *[f"- {p}" for p in problems], advice])
+    else:
+        listed = "Open problems: none found by the checks of this stage. Suggested: lock."
+    return "\n".join(part for part in (plan, listed, LOCK_NOTE) if part)
 
 
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
