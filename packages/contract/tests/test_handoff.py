@@ -9,7 +9,9 @@ from logos_contract import (
     AnalysisPlan,
     DatasetSnapshot,
     EvidenceBundle,
+    Forecast,
     HypothesisSet,
+    Lock,
     content_hash,
     parse_schema_id,
 )
@@ -122,3 +124,37 @@ def test_bundle_candidate_needs_a_confirmation_tier():
     assert EvidenceBundle.model_validate(base | {"candidates": [ok]}).candidates
     with pytest.raises(ValidationError):
         EvidenceBundle.model_validate(base | {"candidates": [{"claim_key": "a"}]})
+
+
+_LOCK = {
+    "id": "lock1",
+    "version": 1,
+    "spec_hash": "a",
+    "program_hash": "b",
+    "golden_outputs_hash": "c",
+    "snapshot_version": 1,
+    "split_digest": "d",
+    "locked_by": "researcher",
+    "locked_at": "2026-01-01T00:00:00Z",
+}
+
+
+def test_a_lock_without_forecasts_parses_and_keeps_its_hash():
+    lock = Lock.model_validate(_LOCK)
+    assert lock.forecasts == []
+    assert "forecasts" not in lock.model_dump(mode="json")
+    assert content_hash(lock) == content_hash(Lock.model_validate(_LOCK | {"forecasts": []}))
+
+
+def test_a_lock_keeps_its_forecasts_and_bounds_each_probability():
+    forecast = {"hypothesis_id": "H1", "probability": 0.25, "reason": "small effects in the cards"}
+    lock = Lock.model_validate(_LOCK | {"forecasts": [forecast]})
+    assert lock.model_dump(mode="json")["forecasts"] == [forecast]
+    assert content_hash(lock) != content_hash(Lock.model_validate(_LOCK))
+    for probability in (0.01, 0.99):
+        assert Forecast.model_validate(forecast | {"probability": probability})
+    for probability in (0.0, 0.009, 0.991, 1.0):
+        with pytest.raises(ValidationError):
+            Forecast.model_validate(forecast | {"probability": probability})
+    with pytest.raises(ValidationError):
+        Forecast.model_validate(forecast | {"reason": ""})
