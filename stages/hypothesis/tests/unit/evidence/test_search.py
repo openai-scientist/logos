@@ -267,7 +267,8 @@ def test_stopping_at_the_round_limit_names_the_gap_instead_of_asking_for_a_round
         "the search is not saturated: the last round added 3 eligible papers; the search ran "
         "its limit of 2 rounds"
     )
-    assert "run another round" in check_stopping(_stopping_ws(screening), 2, max_rounds=3).reason
+    open_round = check_stopping(_stopping_ws(screening), 2, max_rounds=3).reason
+    assert "(1 of 3 rounds left)" in open_round and "search string that has not run" in open_round
 
 
 def test_a_round_past_the_limit_is_refused_without_a_search() -> None:

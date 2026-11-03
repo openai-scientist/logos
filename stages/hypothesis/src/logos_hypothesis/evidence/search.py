@@ -184,10 +184,12 @@ def check_stopping(
             False,
             f"the search is not saturated: the last round added {eligible} eligible papers{limit}",
         )
+    left = f" ({max_rounds - last} of {max_rounds} rounds left)" if max_rounds is not None else ""
     return CheckResult(
         False,
-        f"the last round added {eligible} eligible papers; run another round with new search "
-        "strings or accept the budget gap",
+        f"the last round added {eligible} eligible papers and the round limit is not reached"
+        f"{left}; a round needs a search string that has not run: amend the protocol with one, "
+        "lock it, search with it and screen the new records",
     )
 
 
