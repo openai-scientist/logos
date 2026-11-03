@@ -72,9 +72,9 @@ def _remember(frame: pd.DataFrame, name: str | None) -> None:
     _unit_columns[id(frame)] = (frame, name)
 
 
-def declare_unit_column(frame: pd.DataFrame, name: str) -> None:
-    """Record that ``name`` is the unit column of ``frame``, as the split of the snapshot says, so
-    that the scan and the unit-level permutation use the column the split kept whole."""
+def declare_unit_column(frame: pd.DataFrame, name: str | None) -> None:
+    """Record that ``name`` is the unit column of ``frame`` (None: no column), as the snapshot
+    says, so that the clustered fit, the scan and the unit-level permutation use that column."""
     _remember(frame, name)
 
 

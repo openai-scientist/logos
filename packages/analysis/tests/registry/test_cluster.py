@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
+from scipy import stats
 
 from logos_analysis.frame import repeated_unit_codes
 from logos_analysis.program import estimate_program, prepare
@@ -168,5 +169,102 @@ def test_all_rows_in_one_unit_cannot_be_clustered():
 
 def test_families_without_clustering_report_their_own_method():
     base = _analysis("linear_clustered")
-    assert se_method(base, AnalysisFamily.mean_difference) == "model"
     assert se_method(base, AnalysisFamily.ordinal_regression) == "model"
+    assert se_method(base, AnalysisFamily.rank_difference) == "model"
+
+
+# -- mean_difference on rows that repeat a unit --------------------------------------------------
+
+
+def _repeated_table(seed: int, units: int = 60, size: int = 5, icc: float = 0.3) -> pd.DataFrame:
+    """No effect: the exposure is fixed per unit and the outcome shares ``icc`` within a unit."""
+    rng = np.random.default_rng(seed)
+    unit = np.repeat(np.arange(units), size)
+    shared = np.repeat(rng.normal(size=units), size)
+    outcome = np.sqrt(icc) * shared + np.sqrt(1 - icc) * rng.normal(size=units * size)
+    group = np.repeat(rng.integers(0, 2, units), size)
+    return pd.DataFrame({"unit": unit, "g": np.where(group == 1, "b", "a"), "y": outcome})
+
+
+def _difference(table: pd.DataFrame, *, repeated: bool = True) -> Analysis:
+    row = IndexedExperiment(
+        experiment_id="A1", type="analysis", hypothesis_ids=["H1"], datasets=["D1"],
+        baselines=[], metrics=[], controls=[], plan_section="## A1",
+        family=AnalysisFamily.mean_difference, exposure=["g"], outcome=["y"],
+        reference_level="a",
+    )  # fmt: skip
+    units = repeated_unit_codes(table["unit"]) if repeated else None
+    return Analysis(
+        row=row,
+        frame=table[["g", "y"]],
+        levels={"g": ["a", "b"]},
+        seed=1,
+        units=units,
+        unit_column="unit" if repeated else None,
+    )
+
+
+def _cr1_by_hand(table: pd.DataFrame) -> tuple[float, float, float, int]:
+    """The coefficient of the group indicator, its CR1 standard error and its t-based p, from the
+    sandwich formula written out: (X'X)^-1 (sum_g X_g' e_g e_g' X_g) (X'X)^-1 times
+    G / (G - 1) * (n - 1) / (n - k)."""
+    x = np.column_stack([np.ones(len(table)), (table["g"] == "b").to_numpy(float)])
+    y = table["y"].to_numpy()
+    bread = np.linalg.inv(x.T @ x)
+    beta = bread @ x.T @ y
+    residual = y - x @ beta
+    meat = np.zeros((2, 2))
+    for _, rows in table.groupby("unit").indices.items():
+        score = x[rows].T @ residual[rows]
+        meat += np.outer(score, score)
+    n, k, groups = len(y), 2, table["unit"].nunique()
+    factor = groups / (groups - 1) * (n - 1) / (n - k)
+    se = float(np.sqrt(factor * (bread @ meat @ bread)[1, 1]))
+    p = float(2 * stats.t.sf(abs(beta[1] / se), groups - 1))
+    return float(beta[1]), se, p, groups
+
+
+def test_the_clustered_mean_difference_equals_the_cr1_sandwich_written_out():
+    table = _repeated_table(3)
+    value, se, p, groups = _cr1_by_hand(table)
+    result = estimate(_difference(table))
+    half = stats.t.ppf(0.975, groups - 1) * se
+    assert result.metric == "mean_difference"
+    assert result.value == pytest.approx(value, abs=1e-10)
+    assert result.se == pytest.approx(se, abs=1e-10)
+    assert result.p_value == pytest.approx(p, abs=1e-10)
+    assert result.ci_low == pytest.approx(value - half, abs=1e-10)
+    assert result.ci_high == pytest.approx(value + half, abs=1e-10)
+    assert result.df == groups - 1
+    assert result.n_used == len(table)
+    assert result.min_cell == table["g"].value_counts().min()
+    # the value is still the difference of the group means, other minus reference
+    means = table.groupby("g")["y"].mean()
+    assert result.value == pytest.approx(means["b"] - means["a"], abs=1e-10)
+
+
+def test_the_clustered_mean_difference_names_its_method_and_counts_its_units():
+    table = _repeated_table(3)
+    assert se_method(_difference(table), AnalysisFamily.mean_difference) == "cluster_cr1"
+    assert se_method(_difference(table, repeated=False), AnalysisFamily.mean_difference) == "model"
+    (check,) = [c for c in diagnose(_difference(table)) if c.check == "few_clusters"]
+    assert (check.value, check.bad) == (60.0, False)
+    assert diagnose(_difference(table, repeated=False)) == []
+
+
+def test_a_null_table_with_repeated_units_is_not_significant_more_often_than_alpha():
+    """No effect, 60 units of 5 rows, ICC 0.3. Treating the rows as independent gives a false
+    positive rate near 0.23; the clustered difference stays within alpha plus Monte Carlo error
+    (the standard error of a rate of 0.05 over 250 tables is 0.014)."""
+    tables = [_repeated_table(seed) for seed in range(250)]
+    clustered = np.mean([estimate(_difference(t)).p_value < 0.05 for t in tables])
+    independent = np.mean([estimate(_difference(t, repeated=False)).p_value < 0.05 for t in tables])
+    assert clustered <= 0.05 + 3 * 0.014
+    assert independent >= 0.15
+
+
+def test_all_rows_in_one_unit_cannot_give_a_clustered_mean_difference():
+    table = _repeated_table(3).assign(unit=0)
+    with pytest.raises(NotComputedError) as failure:
+        estimate(_difference(table))
+    assert failure.value.reason == "too_few_rows"

@@ -24,6 +24,15 @@ from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import coverage, exposure_listing
+from logos_hypothesis.evidence.claim_support import (
+    all_refuted,
+    cited_effects,
+    claim_of,
+    judge_cited,
+    sentence,
+    support_summary,
+    supported_effects,
+)
 from logos_hypothesis.evidence.evidence_map import contribution_type, prior_effect_range
 from logos_hypothesis.evidence.models import MapCell, Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
@@ -39,6 +48,12 @@ DICTIONARY_COLUMNS = ActionType(
 SELECT_SET = "hypothesis.select_set"
 
 MIN_SET = 2
+#: The labels that come from the cards of the cell; the others come from the search.
+_FROM_CARDS = {
+    ContributionType.replication,
+    ContributionType.extension,
+    ContributionType.conflict_resolution,
+}
 _SHOWN_PROBLEMS = 6
 _PRIOR_ART_PAPERS = 8
 
@@ -303,11 +318,15 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
     return CheckResult(False, shown)
 
 
-def record_hypothesis(
-    ws: Workspace, args: ProposeArgs, actor: Actor = Actor.agent
+def _draft(
+    ws: Workspace,
+    args: ProposeArgs,
+    actor: Actor,
+    verdicts: list[dict[str, Any]] | str | None = None,
 ) -> dict[str, Any]:
-    """Store a hypothesis for a cell of the map, or return the plain reason it is refused. The
-    researcher adds one the same way with ``Actor.user``."""
+    """The hypothesis as it would be stored, or ``{"error": ...}`` with the plain reason it is
+    refused. ``verdicts`` are the judgments of the cited effects against the claim (a list), the
+    reason there are none (a string), or None when no check ran."""
     if ws.get("evidence_map") is None:
         return {"error": "the evidence map is not built; call build_map first"}
     cell = _cell(ws, args.exposure, args.outcome)
@@ -315,6 +334,14 @@ def record_hypothesis(
         return {"error": f"the evidence map has no cell {args.exposure} x {args.outcome}"}
     user = actor is Actor.user
     found = _hypotheses(ws)
+    cards = ws.get("cards") or []
+    effects = cited_effects(cards, list(args.card_ids), args.exposure, args.outcome)
+    support = support_summary(effects, args.prediction, verdicts)
+    label = contribution_type(cell)
+    if all_refuted(support) and label in _FROM_CARDS:
+        # Every cited effect is answered no, so the cards do not back this claim: the cell's
+        # label would describe other claims of the same concept.
+        label = ContributionType.search_limited
     stored: dict[str, Any] = {
         "id": f"H{len(found) + 1}",
         "origin": "user" if user else "literature",
@@ -329,13 +356,16 @@ def record_hypothesis(
         "falsify": args.falsify.model_dump(mode="json"),
         "confounders": [c.model_dump(mode="json") for c in args.confounders],
         "constructs": [c.model_dump(mode="json") for c in args.constructs],
-        "contribution_type": (
-            ContributionType.user_defined if user else contribution_type(cell)
-        ).value,
+        "contribution_type": (ContributionType.user_defined if user else label).value,
         "claim_key": claim_key([args.exposure], [args.outcome], args.prediction),
         "prior_effect_range": prior_effect_range(
-            ws.get("cards") or [], list(args.card_ids), args.exposure, args.outcome
+            cards,
+            list(args.card_ids),
+            args.exposure,
+            args.outcome,
+            supported_effects(support),
         ),
+        "evidence_support": support,
         "evidence_trail": [
             {
                 "cell": {"exposure": args.exposure, "outcome": args.outcome},
@@ -349,12 +379,41 @@ def record_hypothesis(
     same = next((h["id"] for h in found if h["claim_key"] == stored["claim_key"]), None)
     if same:
         return {"error": f"{same} already makes the claim {stored['claim_key']}; propose another"}
-    ws.put("hypotheses", [*found, stored], actor)
+    return stored
+
+
+def record_hypothesis(
+    ws: Workspace,
+    args: ProposeArgs,
+    actor: Actor = Actor.agent,
+    verdicts: list[dict[str, Any]] | str | None = None,
+) -> dict[str, Any]:
+    """Store a hypothesis for a cell of the map, or return the plain reason it is refused. The
+    researcher adds one the same way with ``Actor.user``. Without ``verdicts`` no cited effect is
+    known to support the claim, so the prior effect range stays empty."""
+    stored = _draft(ws, args, actor, verdicts)
+    if "error" in stored:
+        return stored
+    ws.put("hypotheses", [*_hypotheses(ws), stored], actor)
     return {"id": stored["id"], "claim_key": stored["claim_key"]}
 
 
-def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
-    return record_hypothesis(current_workspace(), args)
+async def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
+    """Refuse a proposal the guards refuse before any model call; then judge each cited effect
+    against the hypothesis's own claim and store the hypothesis with the verdicts."""
+    ws = current_workspace()
+    first = _draft(ws, args, Actor.agent)
+    if "error" in first:
+        return first
+    protocol = Protocol.model_validate(ws.get("protocol"))
+    effects = cited_effects(ws.get("cards") or [], list(args.card_ids), args.exposure, args.outcome)
+    verdicts = await judge_cited(
+        ctx,
+        f"claim-{first['id']}",
+        claim_of(protocol, args.exposure, args.outcome, args),
+        effects,
+    )
+    return record_hypothesis(ws, args, verdicts=verdicts)
 
 
 # -- prior art ----------------------------------------------------------------------------------
@@ -547,6 +606,8 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
         f"{_columns(h, 'outcome')}; expects {_DIRECTION.get(h['prediction'], h['prediction'])}; "
         f"{h.get('claim_type') or 'claim'}; {COVARIATES_WORDS}; prior art: {_prior_art_label(h)}."
     )
+    if support := h.get("evidence_support"):
+        line += f" Evidence: {sentence(support)}."
     why = _why(h, why_limit)
     return f"{line} Why: {why}" if why else line
 
@@ -795,8 +856,13 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
     propose = Tool(
         "propose_hypothesis",
         "Propose a hypothesis on one cell of the evidence map. Code sets the id, the claim key, "
-        "the contribution type and the prior effect range. It is refused when the cell, the "
-        "cards, the dataset columns, the confounders or the falsification do not hold. Name no "
+        "the contribution type and the prior effect range. A cell groups several columns, so cite "
+        "only cards whose effect is about your own exposure and outcome columns: code counts the "
+        "cited effects by direction against your prediction and checks each quote against your "
+        "claim. The contribution type is search_limited when every cited quote contradicts the "
+        "claim, and the prior effect range holds only quotes that support it. It is refused when "
+        "the cell, the cards, the dataset columns, the confounders or the falsification do not "
+        "hold. Name no "
         "covariates: code chooses them in the design stage and ignores any named here; a column "
         "measured after the outcome is refused as a covariate.",
         ProposeArgs,

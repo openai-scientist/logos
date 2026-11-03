@@ -191,6 +191,14 @@ def split_unit(ws: Workspace) -> str | None:
     return coarsest_unit(ws.get("repeated_units") or [])
 
 
+def analysis_unit(ws: Workspace) -> str | None:
+    """The column whose units an analysis must respect: the coarsest repeated column, named or
+    found, with at least ``split_min_units`` units; None when none has that many. A found column
+    with fewer units is a grouping and stays a gap of the data card; a named one with fewer has too
+    few clusters for a cluster-robust error. It does not depend on how the split drew its parts."""
+    return coarsest_unit(ws.get("repeated_units") or [], limits_of(ws).split_min_units)
+
+
 def split_inputs(ws: Workspace) -> dict[str, Any]:
     """What the split depends on; a stored split with other inputs is stale."""
     recipe = ws.get("cleaning_recipe") or {}
@@ -199,6 +207,7 @@ def split_inputs(ws: Workspace) -> dict[str, Any]:
         "exploring": is_exploring(ws),
         "recipe": recipe.get("hash"),
         "unit": split_unit(ws),
+        "analysis_unit": analysis_unit(ws),
     }
 
 
@@ -258,6 +267,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> None:
             "parts": parts,
             "mask_digest": mask,
             "overlap": split.get("overlap"),
+            "analysis_unit": analysis_unit(ws),
             "inputs": split_inputs(ws),
         },
         Actor.code,

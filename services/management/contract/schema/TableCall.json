@@ -22,7 +22,8 @@
         "leakage",
         "overlap",
         "relations",
-        "covariate_screen"
+        "covariate_screen",
+        "unit_icc"
       ],
       "title": "Op",
       "type": "string"

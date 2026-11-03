@@ -127,6 +127,24 @@ def test_the_scan_reads_the_unit_column_the_split_named(clustered_csv):
     assert unit_column(frame) == "site"
 
 
+def _analysed(unit: str | None) -> DatasetSnapshot:
+    snapshot = _snapshot([])
+    return snapshot.model_copy(update={"split": {**snapshot.split, "analysis_unit": unit}})
+
+
+def test_the_analysis_unit_is_clustered_by_although_the_split_is_by_row(clustered_csv):
+    """75 people with two rows each in a table the split leaves whole: the snapshot's analysis
+    unit, not the split, names the cluster."""
+    frame = load_primary(clustered_csv, "clustered.csv", _snapshot([]))
+    assert unit_column(frame) is None
+    part_labels(frame, _analysed("site"))
+    assert unit_column(frame) == "site"
+    part_labels(frame, _analysed(None))  # a key set to null: no cluster, whatever the names say
+    assert unit_column(frame) is None
+    with pytest.raises(ValueError, match="school"):
+        part_labels(frame, _analysed("school"))
+
+
 def test_a_split_by_a_column_the_table_lacks_is_refused(clustered_csv):
     frame = load_primary(clustered_csv, "clustered.csv", _snapshot([]))
     with pytest.raises(ValueError, match="school"):

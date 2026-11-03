@@ -109,6 +109,7 @@ TableOp = Literal[
     "overlap",
     "relations",
     "covariate_screen",
+    "unit_icc",
 ]
 
 

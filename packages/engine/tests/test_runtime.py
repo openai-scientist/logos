@@ -90,6 +90,53 @@ async def test_cancel_ends_a_running_run_at_once_and_is_idempotent(make):
     assert (await h.pause(run_id)).status_code == 409
 
 
+async def test_delete_removes_the_run_directory_and_the_run_answers_404(make):
+    h = await make()
+    run_id = await h.create("auto")
+    await h.wait_phase(run_id, "published")
+    await h.wait_delivered(run_id)
+    directory = h.runs_root / run_id
+    fetched = directory / "inputs" / "a1"
+    fetched.parent.mkdir(parents=True, exist_ok=True)
+    fetched.write_text("one row of the table")
+    assert fetched.is_file() and (directory / "run.json").is_file()  # the matcher sees files
+
+    stranger = await h.client.delete(f"/runs/{run_id}", headers={"X-Service-Key": "wrong"})
+    assert stranger.status_code == 401 and directory.is_dir()
+    deleted = await h.client.delete(f"/runs/{run_id}", headers=h.headers)
+    assert deleted.status_code == 200
+    assert not directory.exists()
+    for call in (
+        h.client.get(f"/runs/{run_id}", headers=h.headers),
+        h.client.get(f"/runs/{run_id}/events", headers=h.headers),
+    ):
+        assert (await call).status_code == 404
+    again = await h.client.delete(f"/runs/{run_id}", headers=h.headers)
+    assert again.status_code == 404 and again.json()["code"] == "RUN_NOT_FOUND"
+    assert (await h.client.delete("/runs/run-unknown", headers=h.headers)).status_code == 404
+
+    await h.restart()  # a restart does not bring the run back
+    assert (await h.client.get(f"/runs/{run_id}", headers=h.headers)).status_code == 404
+
+
+async def test_delete_cancels_a_live_run_first(make):
+    hooks = SampleHooks(block=asyncio.Event())
+    h = await make(hooks=hooks)
+    run_id = await h.create("auto")
+    await _until(lambda: hooks.calls["write"] == 1)
+    handle = h.manager.runs[run_id]
+    assert handle.alive
+    deleted = await h.client.delete(f"/runs/{run_id}", headers=h.headers)
+    assert deleted.status_code == 200
+    assert not handle.alive and handle.store.record.phase == Phase.cancelled
+    assert not (h.runs_root / run_id).exists()
+    assert (await h.client.get(f"/runs/{run_id}", headers=h.headers)).status_code == 404
+    assert h.manager.active_runs() == 0
+    # The stage run is free again: the same stage run creates a new run.
+    hooks.block = None
+    assert await h.create("auto") != run_id
+
+
 async def test_cancel_a_run_waiting_at_a_gate(make):
     h = await make()
     run_id = await h.create("light")
@@ -169,6 +216,7 @@ async def test_service_key_is_required_on_every_route_but_health(make):
         ("POST", "/runs/x/pause"),
         ("POST", "/runs/x/resume"),
         ("POST", "/runs/x/cancel"),
+        ("DELETE", "/runs/x"),
         ("POST", "/runs/x/gates/g"),
     ]
     for method, path in routes:

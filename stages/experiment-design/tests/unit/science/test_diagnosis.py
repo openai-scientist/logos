@@ -18,6 +18,8 @@ from logos_experiment_design.science import diagnosis
 from logos_experiment_design.science.diagnosis import (
     DiagnosisError,
     DiagnosisSettings,
+    RepeatedUnits,
+    design_effect,
     diagnose,
     plant,
 )
@@ -547,3 +549,57 @@ def test_the_big_twin_has_only_the_rows_the_search_share_of_the_cap_affords():
     # 21 fits on the big twin may use 30 % of 60 s: 0.1 s a fit on 1000 rows gives 8.5 multiples
     assert diagnosis.big_size(1000, settings, 0.1) == 8_571
     assert diagnosis.big_size(1000, settings, 5.0) == 1_000  # never below the twin itself
+
+
+# -- rows that repeat a unit ---------------------------------------------------------------------
+
+UNITS = RepeatedUnits(n_units=300, icc_exposure=1.0, icc_outcome=0.6)
+UNIT_ROWS = 2_400  # 300 units of 8 rows
+UNIT_SESOI = 2.7
+FEW = DiagnosisSettings(power_reps=200, min_permutations=20)
+
+
+def reference_power_at(rows: float, sesoi: float) -> float:
+    """Pooled two-sample t power for ``rows`` independent rows with the release's sd and shares."""
+    answer = release()
+    treated = next(
+        lv["count"] for lv in answer["columns"]["group"]["levels"] if lv["label"] == "treated"
+    )
+    share = treated / answer["complete"]
+    ncp = sesoi / (
+        answer["columns"]["hours"]["sd"] * math.sqrt(1 / (rows * share) + 1 / (rows * (1 - share)))
+    )
+    df = rows - 2
+    critical = stats.t.ppf(0.975, df)
+    return float(stats.nct.sf(critical, df, ncp) + stats.nct.cdf(-critical, df, ncp))
+
+
+def test_the_design_effect_of_a_unit_level_exposure_is_one_plus_rows_less_one_times_icc():
+    assert design_effect(UNIT_ROWS, UNITS) == pytest.approx(1 + 7 * 0.6)
+    assert design_effect(UNIT_ROWS, RepeatedUnits(300, 0.5, 0.6)) == pytest.approx(1 + 7 * 0.3)
+    assert design_effect(300, UNITS) == 1.0  # one row per unit repeats nothing
+    assert design_effect(UNIT_ROWS, RepeatedUnits(300, 1.0, 0.0)) == 1.0
+
+
+def test_an_outcome_icc_of_0_6_over_300_units_of_8_rows_gives_the_power_of_462_independent_rows():
+    """The cluster-level calculation: 300 unit means of variance sd^2 (icc + (1 - icc) / 8) have
+    the information of 300 / 0.65 = 461.5 independent rows. The same rows taken as independent
+    give a power near 1."""
+    clustered = diagnose(program(), card(), draw, UNIT_ROWS, UNIT_SESOI, "> 0", FEW, UNITS)
+    independent = diagnose(program(), card(), draw, UNIT_ROWS, UNIT_SESOI, "> 0", FEW)
+    expected = reference_power_at(300 / 0.65, UNIT_SESOI)
+    assert expected == pytest.approx(0.574, abs=0.03)
+    power = clustered["power"]
+    assert abs(power["value"] - expected) <= 3 * power["mcse"] + 0.02
+    assert clustered["closed_form"]["power"] == pytest.approx(expected, abs=0.03)
+    assert independent["power"]["value"] > 0.95
+    assert clustered["repeated_units"] == {
+        "n_rows": UNIT_ROWS,
+        "n_units": 300,
+        "icc_exposure": 1.0,
+        "icc_outcome": 0.6,
+        "design_effect": pytest.approx(5.2),
+        "n_effective": 462,
+    }
+    assert any("5.20" in note for note in clustered["notes"])
+    assert "repeated_units" not in independent

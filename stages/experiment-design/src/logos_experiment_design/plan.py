@@ -22,7 +22,9 @@ from logos_experiment_design.science.noncentrality import detectable_effect
 from logos_experiment_design.workspace import (
     aside_of,
     diagnosis_alpha,
+    emulation_held,
     hypotheses_of,
+    label_limits_of,
     limits_of,
     mapping,
     prior_knowledge_of,
@@ -133,7 +135,7 @@ def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     while digits < 8 and power != needed and float(f"{power:.{digits}f}") == needed:
         digits += 1
     reason = f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}"
-    limits = diagnosis.get("label_limits") or []
+    limits = label_limits_of(ws, hid, diagnosis)
     if limits:
         return f"{reason}, but a limit keeps the label exploratory: {'; '.join(limits)}."
     return f"{reason}."
@@ -174,7 +176,11 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         **({"break_limitations": breaks} if breaks else {}),
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
-        "interpretation": interpretation(hid, shown, rule["label"]) if shown and rule else [],
+        "interpretation": (
+            interpretation(hid, shown, rule["label"], emulation_held(ws, hid))
+            if shown and rule
+            else []
+        ),
     }
 
 

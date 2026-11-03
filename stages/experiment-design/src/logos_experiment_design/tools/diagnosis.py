@@ -16,7 +16,7 @@ from logos_analysis import twin
 from logos_analysis.program import compile_program, prepare
 from logos_analysis.registry.regression import constant_covariates
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
+from logos_engine import StepError, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
@@ -37,6 +37,7 @@ from logos_experiment_design.workspace import (
     put,
     split_kind,
     split_of,
+    variables_of,
 )
 
 #: The share of the time cap after which the remaining robustness forks are not compiled.
@@ -104,6 +105,57 @@ def _release_for(ws: Workspace, args: dict[str, Any]) -> dict[str, Any]:
     found = releases.find_release(ws, args)
     assert found is not None  # the caller released every call first
     return found
+
+
+def repeated_units(
+    ctx: RunContext, ws: Workspace, program: Any, n: int
+) -> tuple[science.RepeatedUnits | None, str | None]:
+    """How the ``n`` rows of the analysis repeat the unit the snapshot names: the units they hold
+    and the share of the exposure and of the outcome that lies between units, from the data host.
+    ``(None, None)`` when the snapshot names no analysis unit. When the data host cannot say, the
+    units are ``None`` (the power stays unadjusted) and the second item states why."""
+    column = split_of(ws).get("analysis_unit")
+    if not column:
+        return None, None
+    names = [program.exposure[0], program.outcome[0]]
+    known = variables_of(ws)
+    if any(name not in known for name in names):
+        return None, (
+            f"the rows repeat the units of {column}, but the exposure or the outcome is a column "
+            "the program creates, so the share of it between units was not measured and the "
+            "power is not adjusted for the repeated units"
+        )
+    try:
+        _, answers = releases.ask(
+            ctx,
+            ws,
+            [releases.unit_icc_args(ws, name, column) for name in names],
+            op="unit_icc",
+        )
+    except StepError as exc:
+        return None, (
+            f"the rows repeat the units of {column}, but the share of the exposure and of the "
+            f"outcome between units could not be released ({exc}), so the power is not adjusted "
+            "for the repeated units"
+        )
+    found = [a.get("unit_icc") or {} for a in answers]
+    if any("icc" not in f for f in found):
+        why = next(f.get("reason") or "an error" for f in found if "icc" not in f)
+        return None, (
+            f"the rows repeat the units of {column}, but the share of the exposure or of the "
+            f"outcome between units is not defined ({why}), so the power is not adjusted for the "
+            "repeated units"
+        )
+    exposure, outcome = found
+    per_unit = exposure["n_rows"] / exposure["n_units"]
+    return (
+        science.RepeatedUnits(
+            n_units=max(2, round(n / per_unit)),
+            icc_exposure=float(exposure["icc"]),
+            icc_outcome=float(outcome["icc"]),
+        ),
+        None,
+    )
 
 
 def _compile_error(hid: str, name: str, reason: str, constant: list[str] | None = None) -> str:
@@ -229,6 +281,7 @@ def _diagnose_one(
         seconds=max(0.0, settings.diagnosis_seconds - (time.monotonic() - started)),
         golden_seed=settings.golden_seed,
     )
+    units, unit_note = repeated_units(ctx, ws, program, n)
     entry = science.diagnose(
         program,
         card,
@@ -237,7 +290,10 @@ def _diagnose_one(
         rule["sesoi"],
         rule["direction"],
         diagnosis_settings,
+        units,
     )
+    if unit_note is not None:
+        entry["notes"].append(unit_note)
     entry["power"]["n"] = analysed
     fit = rows[0][2].get("exposure_fit")
     if fit is not None and rule["direction"] != science.EQUIVALENCE:
@@ -280,13 +336,13 @@ def _diagnose_one(
     return entry
 
 
-def _settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
+def settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
     """Give the decision rule of ``hid`` the label its diagnosis allows, with the reason code
     states for it: the label follows from the diagnosed power and the limits, whatever the agent
     wrote before the diagnosis existed. True when the label changed."""
     rules = mapping(ws, "decision_rules")
     rule = rules.get(hid)
-    must = label_for(ws, entry)
+    must = label_for(ws, hid, entry)
     if rule is None or rule.get("label") == must:
         return False
     settled = {**rule, "label": must}
@@ -327,7 +383,7 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
     for hid in stored:
         entry = current_diagnosis(ws, hid)
         assert entry is not None
-        done[hid] = _summary(entry, label_for(ws, entry))
+        done[hid] = _summary(entry, label_for(ws, hid, entry))
     ids = [hid for hid in ids if hid not in stored]
     plan = _needed(ws, ids)
     if reason := _release_all(ctx, ws, plan):
@@ -340,9 +396,9 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             failed.append(str(exc) if str(exc).startswith(hid) else f"{hid}: {exc}")
             continue
         put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
-        done[hid] = _summary(entry, label_for(ws, entry))
-        if _settle_label(ws, hid, entry):
-            done[hid]["label_set_by_code"] = label_for(ws, entry)
+        done[hid] = _summary(entry, label_for(ws, hid, entry))
+        if settle_label(ws, hid, entry):
+            done[hid]["label_set_by_code"] = label_for(ws, hid, entry)
     result: dict[str, Any] = {"diagnosed": done}
     if stored:
         result["stored"] = (

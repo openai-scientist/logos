@@ -425,6 +425,58 @@ def test_a_family_that_may_not_converge_declares_a_fallback(fresh):
     assert not any("fallback" in p for p in programs.problems(ws, "H1", ok))
 
 
+def test_repeated_units_refuse_a_family_and_a_fallback_that_do_not_cluster(fresh):
+    from logos_experiment_design import programs
+
+    _, ws = fresh
+    row = {"family": "logistic_regression", "outcome": ["JobSat"], "exposure": ["RemoteWork"]}
+    fallback = {"when": "not_converged", "use": "chi_square"}
+    unclustered = {**row, "fallbacks": [fallback]}
+    assert not any("repeat the units" in p for p in programs.problems(ws, "H1", unclustered))
+    ws.put("split", {**ws.get("split"), "analysis_unit": "subject"}, Actor.code)
+    found = [p for p in programs.problems(ws, "H1", unclustered) if "subject" in p]
+    assert len(found) == 1 and "fallback chi_square" in found[0]
+    assert "linear_regression, logistic_regression, mean_difference" in found[0]
+    rank = {**unclustered, "family": "rank_difference"}
+    assert sum("subject" in p for p in programs.problems(ws, "H1", rank)) == 2
+    clustered = {**row, "fallbacks": [{"when": "not_converged", "use": "linear_regression"}]}
+    assert not any("subject" in p for p in programs.problems(ws, "H1", clustered))
+
+
+def test_the_diagnosis_asks_the_data_host_for_the_shares_between_units(fresh, monkeypatch):
+    from types import SimpleNamespace
+
+    from logos_engine import StepError
+
+    from logos_experiment_design import releases
+    from logos_experiment_design.tools import diagnosis as tool
+
+    ctx, ws = fresh
+    program = SimpleNamespace(exposure=["RemoteWork"], outcome=["JobSat"])
+    assert tool.repeated_units(ctx, ws, program, 600) == (None, None)  # no analysis unit
+    ws.put("split", {**ws.get("split"), "analysis_unit": "subject"}, Actor.code)
+    asked = []
+
+    def answer(_ctx, _ws, calls, op):
+        asked.append((op, [c["column"]["name"] for c in calls], {c["unit"] for c in calls}))
+        return "job", [
+            {"unit_icc": {"n_units": 100, "n_rows": 300, "icc": 1.0}},
+            {"unit_icc": {"n_units": 100, "n_rows": 300, "icc": 0.6}},
+        ]
+
+    monkeypatch.setattr(releases, "ask", answer)
+    units, note = tool.repeated_units(ctx, ws, program, 600)
+    assert asked == [("unit_icc", [program.exposure[0], program.outcome[0]], {"subject"})]
+    assert (units.n_units, units.icc_exposure, units.icc_outcome, note) == (200, 1.0, 0.6, None)
+
+    def refuse(*_args, **_kwargs):
+        raise StepError("RUNNER_OFFLINE", "no runner")
+
+    monkeypatch.setattr(releases, "ask", refuse)
+    units, note = tool.repeated_units(ctx, ws, program, 600)
+    assert units is None and "not adjusted" in note and "subject" in note
+
+
 def test_set_decision_rule_refuses_a_direction_against_the_prediction(fresh):
     ctx, ws = fresh
     rule = {**world.RULES[0], "direction": "< 0"}

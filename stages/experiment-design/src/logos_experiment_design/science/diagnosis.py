@@ -50,6 +50,25 @@ class DiagnosisError(Exception):
 
 
 @dataclass(frozen=True)
+class RepeatedUnits:
+    """How the rows of the analysis repeat a unit: the number of units and the share of the
+    variance of the exposure and of the outcome that lies between units (each in 0 to 1)."""
+
+    n_units: int
+    icc_exposure: float
+    icc_outcome: float
+
+
+def design_effect(rows: int, units: RepeatedUnits) -> float:
+    """The factor by which repeated units inflate the variance of a regression coefficient:
+    ``1 + (m - 1) * icc_exposure * icc_outcome`` for ``m`` rows per unit (Kish 1965; Moulton
+    1986). An exposure fixed within a unit has ``icc_exposure`` 1, which gives the design effect
+    ``1 + (m - 1) * icc`` of a trial that randomises whole units. Never below 1."""
+    per_unit = rows / units.n_units
+    return max(1.0, 1.0 + (per_unit - 1.0) * units.icc_exposure * units.icc_outcome)
+
+
+@dataclass(frozen=True)
 class DiagnosisSettings:
     alpha: float = 0.05
     power_reps: int = 200
@@ -312,6 +331,7 @@ def diagnose(
     sesoi: float,
     direction: str,
     settings: DiagnosisSettings,
+    units: RepeatedUnits | None = None,
 ) -> dict:
     """The design diagnosis of ``program`` on twins of ``n`` rows (``draw(n, seed)`` gives one).
 
@@ -326,12 +346,32 @@ def diagnose(
     run; ``planted.reps`` counts those that computed an estimate (a replicate that does not compute
     is not a detection). A program whose estimate has no interval is not diagnosed for coverage and
     bias; ``notes`` says so. Raises ``DiagnosisError`` when the program does not compute on the big
-    twin."""
+    twin.
+
+    ``units`` says that the ``n`` rows repeat a unit. A twin has independent rows, so the diagnosis
+    then runs on twins of ``n / design_effect`` rows, the rows that carry as much information as
+    the clustered ones; the result's ``repeated_units`` entry states both counts."""
     started = time.monotonic()
     sign = -1 if direction == "< 0" else 1
     equivalence = direction == EQUIVALENCE
     capped = False
     notes: list[str] = []
+    repeated = None
+    if units is not None:
+        effect = design_effect(n, units)
+        repeated = {
+            "n_rows": n,
+            "n_units": units.n_units,
+            "icc_exposure": units.icc_exposure,
+            "icc_outcome": units.icc_outcome,
+            "design_effect": effect,
+            "n_effective": max(1, round(n / effect)),
+        }
+        n = repeated["n_effective"]
+        notes.append(
+            f"repeated units: {repeated['n_rows']} rows in {units.n_units} units carry the "
+            f"information of {n} independent rows (design effect {effect:.2f})"
+        )
 
     # One fit on a twin of ``n`` rows times the program; every later phase budgets with it. The
     # twin is also the one the permutations use.
@@ -460,6 +500,7 @@ def diagnose(
         "closed_form": closed,
         "sesoi_sensitivity": sensitivity,
         "notes": notes,
+        **({} if repeated is None else {"repeated_units": repeated}),
         "fit_seconds": fit_seconds,
         "big_n": big_n,
         "golden": golden(program, card, golden_frame, golden_seed),

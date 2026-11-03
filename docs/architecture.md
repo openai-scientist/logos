@@ -234,6 +234,7 @@ stale. Run the export after every contract change, then `task verify:contract`.
 | GET | `/capabilities` | `Capabilities` |
 | POST | `/runs` | `RunCreateRequest` → `RunCreateResponse`, idempotent by `stage_run_id` |
 | GET | `/runs/{engine_run_id}` | `RunState` |
+| DELETE | `/runs/{engine_run_id}` | → last `RunState`; cancels a live run, removes the run directory and the run from the manager; later calls answer 404 |
 | GET | `/runs/{engine_run_id}/events?after=&limit=` | `EventPage` |
 | POST | `/runs/{engine_run_id}/gates/{gate_id}` | `GateAnswer` → `RunState` |
 | POST | `/runs/{engine_run_id}/pause`, `/resume`, `/cancel` | → `RunState` |
@@ -256,7 +257,8 @@ passes when no finding is `blocking`. An exhausted revision allowance or a faile
 a gate (in `light`) or the open findings (in `auto`); it never publishes as reviewed.
 
 **PI routes** (`logos_contract.pi`): the PI serves `GET /health`, `GET /capabilities`,
-`POST /consultations` (202, idempotent by `consultation_id`) and `GET /consultations/{id}`; it
+`POST /consultations` (202, idempotent by `consultation_id`), `GET /consultations/{id}` and
+`DELETE /consultations/{id}` (removes the record and the folder; 404 when unknown); it
 answers at the Platform's `/internal/pi/consultations/{id}/result` and reads artifacts from
 `/internal/pi/artifacts/{artifact_id}`.
 
@@ -658,10 +660,17 @@ the result moves under another adjustment set, loses no point of the grade, and 
 verdict. When a comparison estimate lies outside the planned interval, `adjustment_flips` (off the
 wire) states both sets and estimates and loses one point; the verdict still stands.
 `permutation_disagrees` is not raised
-when `1 / (permutation_k + 1)` is not below alpha. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
+when `1 / (permutation_k + 1)` is not below alpha, and only when the exact binomial (Clopper-Pearson,
+95%) interval of the permutation p, from the draws that fitted, lies wholly on the other side of
+alpha from the model p: one or two draws across alpha are Monte Carlo noise. The tier words
+(`reserve`, `replicated`) say that chance is unlikely to explain the candidate and that confounding
+is not tested. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
 the estimate already allows for (unequal variance under HC3 or clustered standard errors) is
 reported and costs nothing (`grade/2`: four points, minus one for
-observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). A causal claim gets
+observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). The grade counts
+method checks passed. It is not a GRADE rating of the certainty of the evidence, it names no outside
+standard, and it does not read the verdict or the interval width: `inconclusive` and `supported`
+with the same flags get the same letter. The name `grade` stays on the wire. A causal claim gets
 a `confounding_evalue` (`report/evalue.py`) for a coefficient, a mean difference or a log odds
 ratio; any other metric gets a gap with the reason. The E-value is stated on a named contrast:
 one standard deviation of a numeric exposure, or the contrast a categorical exposure was fitted
@@ -1032,6 +1041,25 @@ and posts a `ConsultationResult` to the callback.
   the reviewer's severity. The Platform counts them in `quality` and carries them as obligations.
 - The service holds no run state; it keeps one redacted file per consultation so that
   `GET /consultations/{id}` can answer after a lost callback.
+
+## Delete, retention and privacy
+
+- **Delete a project.** `delete_project_rows` removes the rows and writes one `pending_purges` row
+  for each stage run (`engine_key`, `engine_run_id`) and each consultation (`engine_key` =
+  `oversight`, the consultation id in `engine_run_id`) in the same transaction. The sweep
+  (`research/purges.py`) calls `DELETE /runs/{id}` or `DELETE /consultations/{id}`. A 404 or a 2xx
+  drops the row; an unreachable service keeps it for the next sweep. The audit rows of the project
+  keep the action and the project id, and lose their details.
+- **Retention.** The platform setting `engine_run_retention_days` (90) queues the stage runs of a
+  research run that ended longer ago than that, once (`stage_runs.engine_purged_at`). The Platform
+  record and the published artifacts stay. A rerun that names a purged `prior_engine_run_id` finds
+  no directory (`open_prior` returns nothing) and starts from the first step.
+- **Delete an account.** `DELETE /auth/me` answers 409 `ACCOUNT_OWNS_PROJECTS` while the user owns
+  a project, and 409 `LAST_PLATFORM_ADMIN` for the last admin. Otherwise it ends the sessions,
+  removes the memberships, notices and Google link, and blanks the user row (email, name, picture,
+  Google subject) so rows that point at the id stay valid.
+- **Privacy.** `docs/privacy.md` is the statement; `GET /privacy` (public) returns the same text
+  from `management/core/privacy.py`. A test keeps them equal.
 
 ## Eval
 

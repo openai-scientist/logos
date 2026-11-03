@@ -11,6 +11,7 @@ from logos_execution.report.judge import _WITHOUT_MARGIN
 from logos_execution.report.package import replicator_report
 from logos_execution.report.render import (
     _PLAIN_VERDICT,
+    _TIER_WORDS,
     _margin_note,
     _plain_claim,
     fmt,
@@ -644,3 +645,10 @@ def test_the_realised_power_is_printed_beside_the_planned_power():
     text = results_md(bundle, s.plan())
     assert "Power at the SESOI 0.5: the plan diagnosed 0.935;" in text
     assert "the standard error of this run (0.226) gives 0.388." in text
+
+
+def test_no_tier_word_calls_a_tier_strong_and_the_top_tiers_say_what_they_do_not_test():
+    for tier, words in _TIER_WORDS.items():
+        assert "strong" not in words, tier
+    for tier in ("replicated", "reserve"):
+        assert "Chance is unlikely to explain it; confounding is not tested" in _TIER_WORDS[tier]

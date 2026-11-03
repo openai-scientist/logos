@@ -50,6 +50,9 @@ class PlatformSettings(BaseModel):
     # Stages of one engine that run at once; a stage past this stays PENDING until a slot opens.
     # A stage at a researcher gate holds no slot.
     max_active_runs_per_engine: int = Field(3, ge=1)
+    # Days after a research run ends before its engines delete their copy of each stage run
+    # (inputs, step outputs, logs). The Platform keeps the record and the published artifacts.
+    engine_run_retention_days: int = Field(90, ge=1)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:

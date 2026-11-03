@@ -806,7 +806,8 @@ BOUNDARIES = (
     # Skeptic looks for a confounder the cards name and the hypothesis leaves out.
     Boundary("hypotheses.confounders", "check", "hypotheses:hypothesis_problems"),
     Boundary("hypotheses.confounders", "judge", "the Skeptic: confounding"),
-    # Code stores None; no stage sets it.
+    # Only effects of the cited cards whose quote the claim check answered supports; None when
+    # none did or the check did not run.
     Boundary("hypotheses.prior_effect_range", "derive", "hypotheses:record_hypothesis"),
     # Never set: the entry keeps the default.
     Boundary("hypotheses.sesoi_suggestion", "derive", "handoff:_entry"),
@@ -814,7 +815,8 @@ BOUNDARIES = (
     # result could fall outside of.
     Boundary("hypotheses.falsification", "bound", "hypotheses:hypothesis_problems"),
     Boundary("hypotheses.falsification", "judge", "the Skeptic: testability"),
-    # Code derives it from the gaps of the map cell. A prior-art paper found by a model makes
+    # Code derives it from the gaps of the map cell, and it is search_limited when the claim check
+    # answered no for every cited effect. A prior-art paper found by a model makes
     # it a replication only when its quote is in that paper's abstract; it is a label only.
     Boundary("hypotheses.contribution_type", "derive", "evidence.evidence_map:contribution_type"),
     Boundary("hypotheses.contribution_type", "check", "hypotheses:_prior_art"),
