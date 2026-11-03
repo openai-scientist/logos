@@ -1031,6 +1031,19 @@ def test_words_the_researcher_typed_are_followed_and_the_selection_is_not_refuse
     assert selection_gaps(ws) == []
 
 
+def test_a_question_with_two_outcomes_needs_a_hypothesis_on_each():
+    ws = _pay_workspace()
+    # the outcome the dataset stage marked first is job satisfaction, and pay is the second
+    rows = [{"column": "JobSat", "kind": "outcome", "defined_outcome": True}, {**APPROVED}]
+    rows[1].pop("defined_outcome")
+    ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
+    reason = _guard(ws, ["H1", "H2"])
+    assert reason is not None and "approved Pay as an outcome" in reason
+    assert "select H3, which read it" in reason
+    assert "reads an outcome you chose (Pay)." in _question(ws, ["H1", "H2"])
+    assert _guard(ws, ["H1", "H3"]) is None  # positive control: one hypothesis on each
+
+
 def test_a_run_with_no_approved_outcome_is_never_refused_for_one():
     ws = _pay_workspace()
     ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": []}, Actor.code)

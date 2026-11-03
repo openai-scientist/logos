@@ -195,13 +195,15 @@ def breadth_gaps(ws: Workspace) -> list[str]:
 
 
 def outcome_gaps(ws: Workspace) -> list[str]:
-    """A kept selection that reads none of the outcome the researcher approved is a known risk."""
+    """A kept selection that reads none of an outcome the researcher approved is a known risk."""
     selected = ws.get("selected_set")
-    if selected is None or (column := unread_outcome(ws, selected["ids"])) is None:
+    if selected is None:
         return []
+    the = _the_outcome(ws)
     return [
-        f"none of the selected hypotheses reads {column}, the outcome the researcher approved in "
-        "the dataset stage"
+        f"none of the selected hypotheses reads {column}, {the} the researcher approved in the "
+        "dataset stage"
+        for column in unread_outcomes(ws, selected["ids"])
     ]
 
 
@@ -553,13 +555,18 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
     return f"{line} Why: {why}" if why else line
 
 
-def approved_outcome(ws: Workspace) -> str | None:
-    """The outcome column the researcher approved in the dataset stage, or ``None``."""
+def approved_outcomes(ws: Workspace) -> list[str]:
+    """The outcome columns of the question the researcher approved in the dataset stage."""
     rows = (ws.get("snapshot") or {}).get("question_map") or []
-    return next(
-        (str(r["column"]) for r in rows if r.get("kind") == "outcome" and r.get("defined_outcome")),
-        None,
+    return list(
+        dict.fromkeys(
+            str(r["column"]) for r in rows if r.get("kind") == "outcome" and r.get("column")
+        )
     )
+
+
+def _the_outcome(ws: Workspace) -> str:
+    return "the outcome" if len(approved_outcomes(ws)) == 1 else "an outcome"
 
 
 def _reads(h: dict[str, Any], column: str) -> bool:
@@ -581,14 +588,17 @@ def _outcome_is_testable(ws: Workspace, column: str) -> bool:
     )
 
 
-def unread_outcome(ws: Workspace, ids: list[str]) -> str | None:
-    """The approved outcome when a testable target on it exists and no selected hypothesis reads
-    it. Words the researcher typed about the selection rule over it, so then ``None``."""
-    column = approved_outcome(ws)
-    if column is None or ws.researcher_words(SELECT_SET) or not _outcome_is_testable(ws, column):
-        return None
+def unread_outcomes(ws: Workspace, ids: list[str]) -> list[str]:
+    """Each approved outcome with a testable target that no selected hypothesis reads. Words the
+    researcher typed about the selection rule over them, so then none."""
+    if ws.researcher_words(SELECT_SET):
+        return []
     chosen = [h for h in _hypotheses(ws) if h["id"] in ids]
-    return None if any(_reads(h, column) for h in chosen) else column
+    return [
+        column
+        for column in approved_outcomes(ws)
+        if _outcome_is_testable(ws, column) and not any(_reads(h, column) for h in chosen)
+    ]
 
 
 def describe_selection(args: SelectArgs) -> str:
@@ -602,8 +612,12 @@ def describe_selection(args: SelectArgs) -> str:
     reasons = {d.id: d.reason for d in args.dropped}
     left_out = [i for i in by_id if i not in args.ids]
     entries = [n.model_dump() for n in args.not_studied]
-    mismatch = unread_outcome(ws, list(args.ids))
-    note = [f"None of these reads the outcome you chose ({mismatch})."] if mismatch else []
+    mismatch = unread_outcomes(ws, list(args.ids))
+    note = (
+        [f"None of these reads {_the_outcome(ws)} you chose ({', '.join(mismatch)})."]
+        if mismatch
+        else []
+    )
     text = ""
     for limit in (140, 80, 0):
         chosen = [
@@ -646,30 +660,34 @@ def describe_selection(args: SelectArgs) -> str:
 
 
 def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
-    """The first ``MAX_REFUSALS`` times a selection reads none of the approved outcome, the plain
+    """The first ``MAX_REFUSALS`` times a selection reads none of an approved outcome, the plain
     words that send the agent back. After that the selection stands and the gaps record the
     risk."""
-    column = unread_outcome(ws, ids)
+    columns = unread_outcomes(ws, ids)
     count = ws.get(OUTCOME_REFUSALS) or 0
-    if column is None or count >= MAX_REFUSALS:
+    if not columns or count >= MAX_REFUSALS:
         return None
     ws.put(OUTCOME_REFUSALS, count + 1, Actor.code)
-    readers = [h["id"] for h in _hypotheses(ws) if _reads(h, column)]
-    fix = (
-        f"select {', '.join(readers)}, which read it, beside the others"
-        if readers
-        else f"propose a hypothesis on a testable cell whose outcome is {column}, then select it"
-    )
-    return (
-        f"the researcher approved {column} as the outcome in the dataset stage, and no selected "
-        f"hypothesis reads it; {fix}. A hypothesis on another outcome may stay beside it"
-    )
+    the = _the_outcome(ws)
+    parts = []
+    for column in columns:
+        readers = [h["id"] for h in _hypotheses(ws) if _reads(h, column)]
+        fix = (
+            f"select {', '.join(readers)}, which read it, beside the others"
+            if readers
+            else f"propose a hypothesis on a testable cell with the outcome {column}, then select it"
+        )
+        parts.append(
+            f"the researcher approved {column} as {the} in the dataset stage, and no selected "
+            f"hypothesis reads it; {fix}"
+        )
+    return "; ".join(parts) + ". A hypothesis on another outcome may stay beside it"
 
 
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """A selection that ``check_selected_set`` would refuse is refused before the researcher is
     asked, with the words of that check: a person never approves what code already refuses. A
-    selection that reads none of the approved outcome is sent back the first ``MAX_REFUSALS``
+    selection that reads none of an approved outcome is sent back the first ``MAX_REFUSALS``
     times."""
     if action.name != SELECT_SET:
         return None
