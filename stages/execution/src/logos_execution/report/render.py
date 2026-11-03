@@ -15,9 +15,10 @@ from logos_execution.report.judge import P_FLOOR, REPORTED_ONLY, bad_diagnostics
 _SIGNIFICANT_DIGITS = 4
 _TIER_WORDS = {
     ConfirmationTier.replicated.value: "replicated: confirmed on the reserve rows and again on "
-    "the validation source. This is the strongest tier.",
-    ConfirmationTier.reserve.value: "reserve: confirmed on rows held back from the start. This "
-    "is a strong tier.",
+    "the validation source. Chance is unlikely to explain it; confounding is not tested by "
+    "this tier.",
+    ConfirmationTier.reserve.value: "reserve: confirmed on rows held back from the start. "
+    "Chance is unlikely to explain it; confounding is not tested by this tier.",
     ConfirmationTier.unsealed_untouched.value: "unsealed, untouched: checked only on rows that "
     "were already unsealed, with no earlier release about it. This tier is weaker than a "
     "reserve or replicated candidate.",
