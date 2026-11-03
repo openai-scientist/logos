@@ -88,4 +88,14 @@ def create_app(settings: Settings, *, jobs: Jobs | None = None) -> FastAPI:
             result=ConsultationResult.model_validate(result) if result else None,
         )
 
+    @app.delete(
+        "/consultations/{consultation_id}",
+        response_model=ConsultationState,
+        dependencies=[Depends(require_key)],
+    )
+    async def delete_consultation(consultation_id: str):
+        state = get_consultation(consultation_id)  # 404 when unknown
+        await jobs.delete(consultation_id)
+        return state
+
     return app

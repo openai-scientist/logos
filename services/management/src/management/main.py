@@ -27,6 +27,7 @@ from management.core.errors import APIError
 from management.core.health import router as health_router
 from management.core.logging import configure_logging
 from management.core.middleware import RequestProtectionMiddleware
+from management.core.privacy import router as privacy_router
 from management.core.responses import (
     ErrorResponse,
     error_response,
@@ -95,6 +96,7 @@ v1_router = APIRouter(
     responses={422: {"model": ErrorResponse, "description": "Request validation failed"}}
 )
 v1_router.include_router(health_router)
+v1_router.include_router(privacy_router)
 v1_router.include_router(auth_router)
 v1_router.include_router(auth_google_router)
 v1_router.include_router(users_router)

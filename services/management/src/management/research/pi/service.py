@@ -26,6 +26,7 @@ from management.research.models import (
 from management.research.pi import context
 from management.research.pi.authority import authority_for, run_mode
 from management.research.pi.client import PIError, PIUnavailable
+from management.research.purges import purge_pending, queue_retention_purges
 from management.research.stage_runs import append_run_event
 
 logger = logging.getLogger(__name__)
@@ -287,7 +288,8 @@ async def sweep(app_state) -> None:
     """Recover what no event triggers: a consultation that never answered, a failed one to ask
     again (auto), a review gate whose background answer was lost (for example, a restart between
     the engine event and the task), a stage whose engine could not be reached, an engine run that
-    an engine restart left paused, and a running stage whose engine lost its run."""
+    an engine restart left paused, and a running stage whose engine lost its run. It also queues
+    the engine copies that retention ends and works the pending purges."""
     if app_state.settings.pi_service is not None:
         await _sweep_consultations(app_state)
     from management.research.orchestrator import (  # noqa: PLC0415
@@ -303,6 +305,8 @@ async def sweep(app_state) -> None:
     await restart_unreached_stages(app_state)
     await resume_interrupted_runs(app_state)
     await settle_migrated_cases(app_state)
+    await queue_retention_purges(app_state)
+    await purge_pending(app_state)
 
 
 async def _sweep_consultations(app_state) -> None:

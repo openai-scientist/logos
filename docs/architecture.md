@@ -234,6 +234,7 @@ stale. Run the export after every contract change, then `task verify:contract`.
 | GET | `/capabilities` | `Capabilities` |
 | POST | `/runs` | `RunCreateRequest` → `RunCreateResponse`, idempotent by `stage_run_id` |
 | GET | `/runs/{engine_run_id}` | `RunState` |
+| DELETE | `/runs/{engine_run_id}` | → last `RunState`; cancels a live run, removes the run directory and the run from the manager; later calls answer 404 |
 | GET | `/runs/{engine_run_id}/events?after=&limit=` | `EventPage` |
 | POST | `/runs/{engine_run_id}/gates/{gate_id}` | `GateAnswer` → `RunState` |
 | POST | `/runs/{engine_run_id}/pause`, `/resume`, `/cancel` | → `RunState` |
@@ -256,7 +257,8 @@ passes when no finding is `blocking`. An exhausted revision allowance or a faile
 a gate (in `light`) or the open findings (in `auto`); it never publishes as reviewed.
 
 **PI routes** (`logos_contract.pi`): the PI serves `GET /health`, `GET /capabilities`,
-`POST /consultations` (202, idempotent by `consultation_id`) and `GET /consultations/{id}`; it
+`POST /consultations` (202, idempotent by `consultation_id`), `GET /consultations/{id}` and
+`DELETE /consultations/{id}` (removes the record and the folder; 404 when unknown); it
 answers at the Platform's `/internal/pi/consultations/{id}/result` and reads artifacts from
 `/internal/pi/artifacts/{artifact_id}`.
 
@@ -1032,6 +1034,25 @@ and posts a `ConsultationResult` to the callback.
   the reviewer's severity. The Platform counts them in `quality` and carries them as obligations.
 - The service holds no run state; it keeps one redacted file per consultation so that
   `GET /consultations/{id}` can answer after a lost callback.
+
+## Delete, retention and privacy
+
+- **Delete a project.** `delete_project_rows` removes the rows and writes one `pending_purges` row
+  for each stage run (`engine_key`, `engine_run_id`) and each consultation (`engine_key` =
+  `oversight`, the consultation id in `engine_run_id`) in the same transaction. The sweep
+  (`research/purges.py`) calls `DELETE /runs/{id}` or `DELETE /consultations/{id}`. A 404 or a 2xx
+  drops the row; an unreachable service keeps it for the next sweep. The audit rows of the project
+  keep the action and the project id, and lose their details.
+- **Retention.** The platform setting `engine_run_retention_days` (90) queues the stage runs of a
+  research run that ended longer ago than that, once (`stage_runs.engine_purged_at`). The Platform
+  record and the published artifacts stay. A rerun that names a purged `prior_engine_run_id` finds
+  no directory (`open_prior` returns nothing) and starts from the first step.
+- **Delete an account.** `DELETE /auth/me` answers 409 `ACCOUNT_OWNS_PROJECTS` while the user owns
+  a project, and 409 `LAST_PLATFORM_ADMIN` for the last admin. Otherwise it ends the sessions,
+  removes the memberships, notices and Google link, and blanks the user row (email, name, picture,
+  Google subject) so rows that point at the id stay valid.
+- **Privacy.** `docs/privacy.md` is the statement; `GET /privacy` (public) returns the same text
+  from `management/core/privacy.py`. A test keeps them equal.
 
 ## Eval
 

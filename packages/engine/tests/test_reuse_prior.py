@@ -67,6 +67,20 @@ async def test_rerun_runs_only_the_unfinished_steps_and_emits_the_event(tmp_path
     assert record.uploaded and record.gaps == []
 
 
+async def test_a_rerun_over_a_deleted_prior_run_starts_from_the_first_step(tmp_path):
+    calls: Counter = Counter()
+    async with EngineHarness(_spec(calls, fail_s3=[True, False]), tmp_path / "runs") as h:
+        first = await h.create("auto", stage_run_id="sr-1")
+        await h.wait_phase(first, "failed")
+        deleted = await h.client.delete(f"/runs/{first}", headers=h.headers)
+        assert deleted.status_code == 200
+        second = await h.create("auto", stage_run_id="sr-2", **_prior(first))
+        await h.wait_phase(second, "published")
+        await h.wait_delivered(second)
+        assert [e for e in await h.events(second) if e["type"] == "boom.run_reused"] == []
+    assert calls == {"s1": 2, "s2": 2, "s3": 2, "s4": 1}
+
+
 async def test_failed_step_keeps_no_partial_state(tmp_path):
     calls: Counter = Counter()
     async with EngineHarness(_spec(calls, fail_s3=[True, False]), tmp_path / "runs") as h:

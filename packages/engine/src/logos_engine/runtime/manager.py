@@ -46,6 +46,7 @@ RUN_NOT_FOUND = "RUN_NOT_FOUND"
 RUN_CLOSED = "RUN_CLOSED"
 RUN_NOT_PAUSED = "RUN_NOT_PAUSED"
 RUN_STOPPING = "RUN_STOPPING"  # 503: the old runner has not stopped yet; the Platform retries
+RUN_DELETE_FAILED = "RUN_DELETE_FAILED"
 GATE_NOT_OPEN = "GATE_NOT_OPEN"
 GATE_ACTION_INVALID = "GATE_ACTION_INVALID"
 GATE_OPTION_INVALID = "GATE_OPTION_INVALID"
@@ -526,6 +527,35 @@ class RunManager:
             raise ApiError(409, RUN_CLOSED, "the run has ended")
         await self._cancel(handle)
         return self.state(engine_run_id)
+
+    async def delete(self, engine_run_id: str) -> RunState:
+        """Remove the run and its directory for good, and answer with its last state. A live run
+        is cancelled first. Later calls about the run answer 404."""
+        handle = self.get(engine_run_id)
+        store = handle.store
+        if store.record.phase not in TERMINAL_PHASES:
+            await self._cancel(handle)
+        elif handle.alive:
+            assert handle.task is not None
+            handle.task.cancel()
+            await self._settle(handle)
+        if handle.alive:
+            raise ApiError(503, RUN_STOPPING, "the run is still stopping; retry the delete")
+        last = self.state(engine_run_id)
+        await self.outbox.forget(engine_run_id)
+        self.runs.pop(engine_run_id, None)
+        self.by_stage_run.pop(store.record.stage_run_id, None)
+        try:
+            await asyncio.to_thread(shutil.rmtree, store.path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            self.runs[engine_run_id] = handle
+            self.by_stage_run[store.record.stage_run_id] = engine_run_id
+            logger.exception("cannot delete run %s", engine_run_id)
+            raise ApiError(500, RUN_DELETE_FAILED, "the run directory is not removed") from None
+        await handle.platform.aclose()
+        return last
 
     async def _cancel(self, handle: RunHandle) -> None:
         handle.control.request_cancel()
