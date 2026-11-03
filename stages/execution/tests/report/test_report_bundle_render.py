@@ -564,3 +564,33 @@ def test_the_report_states_once_how_the_standard_errors_were_computed():
     text = results_md(bundle.model_copy(update={"confirmatory_results": clustered}), s.plan())
     assert text.count("## Standard errors") == 1
     assert "clustered by pupil (41 units)" in text
+
+
+def test_the_report_names_what_the_hypothesis_stage_did_not_study():
+    bundle, _ = scenario.bundle()
+    plan = s.plan().model_copy(
+        update={
+            "not_studied": [
+                {"target": "sleep x wellbeing", "reason": "the researcher cared about exams"},
+                {"target": "tutoring_attended", "reason": "no card links it to an outcome"},
+            ]
+        }
+    )
+    text = results_md(bundle, plan)
+    section = text.split("## Not studied", 1)[1].split("\n## ", 1)[0]
+    assert "- sleep x wellbeing: the researcher cared about exams" in section
+    assert "- tutoring_attended: no card links it to an outcome" in section
+    assert text.index("## Not studied") < text.index("## Next step")
+
+
+def test_a_plan_with_nothing_left_out_has_no_not_studied_section():
+    bundle, _ = scenario.bundle()
+    assert "Not studied" not in results_md(bundle, s.plan())
+
+
+def test_a_long_not_studied_list_is_cut_and_says_how_many_more():
+    bundle, _ = scenario.bundle()
+    items = [{"target": f"col{i}", "reason": "left out"} for i in range(15)]
+    text = results_md(bundle, s.plan().model_copy(update={"not_studied": items}))
+    assert "- col11: left out" in text and "col12" not in text
+    assert "- and 3 more, listed in the hypothesis set" in text

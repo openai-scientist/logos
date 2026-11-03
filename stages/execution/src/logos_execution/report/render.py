@@ -1052,6 +1052,27 @@ def _next_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     return [*lines, ""]
 
 
+_NOT_STUDIED_SHOWN = 12
+
+
+def _not_studied_lines(plan: AnalysisPlan) -> list[str]:
+    """What the hypothesis stage left untested, with its reason: this run says nothing about it."""
+    if not plan.not_studied:
+        return []
+    shown = plan.not_studied[:_NOT_STUDIED_SHOWN]
+    more = len(plan.not_studied) - len(shown)
+    return [
+        "## Not studied",
+        "",
+        "This run tested only the hypotheses above. It says nothing about these, which the "
+        "hypothesis stage left out:",
+        "",
+        *[f"- {item['target']}: {item['reason']}" for item in shown],
+        *([f"- and {more} more, listed in the hypothesis set"] if more > 0 else []),
+        "",
+    ]
+
+
 def results_md(
     bundle: EvidenceBundle, plan: AnalysisPlan, split: dict[str, Any] | None = None
 ) -> str:
@@ -1087,6 +1108,7 @@ def results_md(
     out += [""]
     out += _candidate_lines(bundle)
     out += _replicator_lines(bundle)
+    out += _not_studied_lines(plan)
     out += ["## Next step", "", f"Next step: {_next_step_words(bundle)}", ""]
     out += _next_lines(bundle, plan)
     return "\n".join(out).rstrip("\n") + "\n"
