@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from logos_contract.actions import Level
+from logos_contract.artifacts import DataCard
 from logos_contract.artifacts.discovery import Candidate, CandidateFile, Candidates
 from logos_contract.base import InteractionMode
 from logos_discovery.pipeline import DiscoveryError
@@ -17,6 +18,7 @@ from logos_engine.framing import RULE
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.publish import PlatformError
 
+from logos_dataset.card import IMPORTED_AWAY_CAVEAT, render_markdown
 from logos_dataset.engine import SYSTEM_PROMPT
 from logos_dataset.guards import public_data_guard
 from logos_dataset.prelude import PRELUDE
@@ -297,6 +299,7 @@ def importing(platform: Imports, filename: str = "s.csv") -> tuple[StubCtx, Work
     ctx.download_blocking = platform.download_blocking  # type: ignore[attr-defined]
     file = {"url": "https://zenodo.org/files/C1", "filename": filename, "format": "csv"}
     searched(ws, candidate("C1", file=file), candidate("C2"))
+    run_as(ws, InteractionMode.light)
     return ctx, ws
 
 
@@ -324,6 +327,18 @@ def test_an_import_that_broke_after_the_platform_attached_it_resumes_without_a_s
         "dv-public",
     )
     assert ws.get("sources")[0]["origin"] == "public"
+
+
+@pytest.mark.parametrize(
+    ("mode", "stated"), [(InteractionMode.auto, True), (InteractionMode.light, False)]
+)
+def test_the_card_says_when_an_import_ran_while_the_researcher_was_away(mode, stated):
+    ctx, ws = importing(Imports(pair.primary_csv()))
+    run_as(ws, mode)
+    assert call(ctx, ws, "import_public_dataset", candidate_id="C1", reason="x" * 12)["ok"]
+    card = DataCard.model_validate(ws.get("data_card"))
+    assert (IMPORTED_AWAY_CAVEAT in card.caveats) is stated
+    assert (IMPORTED_AWAY_CAVEAT in render_markdown(card)) is stated
 
 
 def test_an_unreadable_import_is_a_refusal_that_says_the_run_cannot_take_another():
