@@ -502,6 +502,7 @@ at a time; each item is a check on the workspace (`items.py`):
 | `robustness` | forks that compute, a negative control, an E-value for a causal claim, a complete-case note; code adds two comparison forks to every hypothesis whose family adjusts (`adjustment.py`): `no_adjustment` and `wide_adjustment` (every column of the dictionary that may adjust, except a near copy of an outcome), which show how the estimate moves and are never the verdict |
 | `design_diagnosis` | planted-effect recovery, permutation false-positive rate, power, bias, coverage and a golden output, on a twin, at alpha divided by the number of hypotheses of the family (the level of the worst Holm step); a heavy-tailed exposure or outcome needs a log transform or a recorded tail choice |
 | `external_validation` | each hypothesis maps its variables to the validation columns; a harmonisation with no pair and no recorded absence leaves the item open as a gap and does not hold the lock |
+| `forecasts` | one model forecast per hypothesis (`record_forecasts`): the probability, from 0.01 to 0.99, that its verdict is `supported`, with a one-line reason; it asks the student nothing and the lock keeps it (`Lock.forecasts`); no verdict, grade, gate or next step reads it |
 | `lock` | the researcher locked the plan (pinned `lock_plan`) after the renders and the paper rehearsal passed |
 
 The twin is built only from aggregates the data host releases through one table call
@@ -684,7 +685,10 @@ replication and candidate; the bundle verdict maps onto the record verdict: `con
 `equivalent` are `not_supported`, `inconclusive` is `insufficient`, `not_computed` is
 `not_tested`) and `results.md` (besides the results, it teaches the researcher from fixed words
 and the facts of the run: "How this study was done", "How to read these results" and "What you
-can do next"). Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
+can do next"). When the lock holds model forecasts, `results.md` adds a section "Model forecasts":
+code scores each with the Brier score `(p - outcome) ** 2` (`report/forecast.py`), where `supported`
+is 1, `contradicted`, `trivial` and `equivalent` are 0, and `inconclusive`, `not_computed` and a
+hypothesis with no verdict are listed as not scored. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
 `drift_tolerance`, `differential_missing_flag`, the missing-data sensitivity knobs
 (`missing_data_sensitivity_at`, `sensitivity_imputations`, `sensitivity_deltas`) and the
 `explore_*` limits (`explore_max_failed_share` among them).
