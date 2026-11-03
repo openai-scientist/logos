@@ -76,10 +76,10 @@ from logos_hypothesis.hypotheses import (
     GUARDS,
     PROPOSE,
     SELECT_SET,
-    breadth_gaps,
     check_hypotheses,
     check_selected_set,
     hypothesis_tools,
+    selection_gaps,
 )
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
@@ -172,6 +172,11 @@ to count the columns.
   with words, those words rule: follow them. The breadth floor then falls to two pairs and a
   selection below hypotheses_min is recorded as a gap that quotes the words; do not propose
   more hypotheses to reach hypotheses_min.
+  With a dataset, the question_map of the snapshot marks the outcome the researcher approved in
+  the dataset stage (defined_outcome). When a testable cell has that outcome, select at least one
+  hypothesis that reads it; code sends a selection back twice with a plain reason, then keeps it
+  and records the risk. A hypothesis on another outcome may stay beside it. Words the researcher
+  typed about the selection rule: if they drop that outcome, follow them and code does not refuse.
   Code also lists what the review could test: every exposure x outcome cell of the protocol
   whose concepts list a column, and every dictionary column that could be an exposure and is in
   no concept (not a key, not an outcome, not flagged as possible leakage). Each target without a
@@ -296,7 +301,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
-        gaps=breadth_gaps,
+        gaps=selection_gaps,
         guards=GUARDS,
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,
