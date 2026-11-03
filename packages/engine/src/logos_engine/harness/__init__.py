@@ -10,7 +10,7 @@ from .actions import (
     Outcome,
     answered_by,
 )
-from .checkpoint import Checkpoint
+from .checkpoint import Checkpoint, frame
 from .contract import (
     Actor,
     CheckResult,
@@ -80,6 +80,7 @@ __all__ = [
     "evaluate",
     "load_views",
     "flatten",
+    "frame",
     "no_fix",
     "no_unreferenced_digits",
     "object_guard",

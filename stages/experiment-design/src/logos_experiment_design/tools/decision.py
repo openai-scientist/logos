@@ -8,7 +8,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Answer, AskOption, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace, frame
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import releases
@@ -616,9 +616,40 @@ def _scale_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list
     return lines
 
 
+MARGIN_SUGGESTED = (
+    "Yes, if you can say why a change of this size would matter to a reader. With no knowledge "
+    "of the field, keep the generic small effect named above when one is shown. The plan then "
+    "says the value is a generic one that code computed, not your judgment. Do not pick a "
+    "number to get a result."
+)
+MARGIN_OTHERWISE = (
+    "Choose No and give another value. A larger value makes it easier to conclude that no "
+    "effect matters and harder to conclude that one does; a smaller value does the reverse."
+)
+MARGIN_MATTERS = (
+    "The smallest effect of interest decides every verdict of this hypothesis, and only you can "
+    "judge it (Lakens, 2017)."
+)
+
+
+def _per_unit(ws: Workspace, column: str) -> str:
+    """'each extra unit of <column>' with the unit the dictionary states, or the plain note that
+    it states none, so a margin per unit is not read in a unit the student assumed."""
+    unit = str(variables_of(ws).get(column, {}).get("unit") or "").strip()
+    stated = unit or "not stated in the dictionary, so check how the column is recorded"
+    return f"each extra unit of {column} (one unit is {stated})"
+
+
 def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> str:
-    """The question about the margin in plain words, written by code from the estimand: what
-    changes, by how much, per how much of the exposure, and what that is on the scale of the
+    """The question about the margin in the frame of a decision: the sentence that states the
+    margin, the scale lines as the data, the suggestion, the other choice and why it matters."""
+    decision, *data = _margin_lines(ctx, ws, hid, sesoi)
+    return frame(decision, " ".join(data), MARGIN_SUGGESTED, MARGIN_OTHERWISE, MARGIN_MATTERS)
+
+
+def _margin_lines(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> list[str]:
+    """The sentence that states the margin in plain words, written by code from the estimand: what
+    changes, by how much, per how much of the exposure; then the lines that give it a scale on the
     outcome."""
     metric = _metric(ws, hid) or "the metric of the program"
     estimand = mapping(ws, "estimands").get(hid) or {}
@@ -632,24 +663,23 @@ def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> s
                 f"on {exposure['variable']}"
             )
         else:
-            change = (
-                f"a change of {sesoi} in {outcome} for each extra unit of {exposure['variable']}"
-            )
+            change = f"a change of {sesoi} in {outcome} for {_per_unit(ws, exposure['variable'])}"
         lines = [f"For {hid}: {change}. Is this the smallest change worth acting on?"]
         lines += _scale_lines(ctx, ws, hid, sesoi)
         small, _ = convention_value(ws, hid)
         if len(lines) > 1 and small is not None:
             lines.append(f"A generic small effect here would be {small}.")
-        return " ".join(lines)
+        return lines
     words = measure_words(metric)
     per_unit = metric == LOG_ODDS and bool(_spread_columns(ws, hid))
+    each = (
+        _per_unit(ws, exposure["variable"])
+        if exposure.get("variable")
+        else "each extra unit of the exposure"
+    )
     lines = [
         f"For {hid}: a value of {sesoi} on {metric} ({words}), "
-        + (
-            f"for each extra unit of {exposure.get('variable') or 'the exposure'}. "
-            if per_unit
-            else "which has no units. "
-        )
+        + (f"for {each}. " if per_unit else "which has no units. ")
         + "Is this the smallest effect worth acting on?"
     ]
     if per_unit:
@@ -657,7 +687,7 @@ def margin_question(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> s
     small, _ = convention_value(ws, hid)
     if metric in SMALL_BY_METRIC and small is not None:
         lines.append(f"For scale: a generic small effect on {metric} is {small}.")
-    return " ".join(lines)
+    return lines
 
 
 def _ask_margin(ctx: RunContext, ws: Workspace, hid: str, sesoi: float) -> Answer:

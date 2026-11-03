@@ -2,6 +2,7 @@ from logos_contract.actions import CATALOGUE, ActionType, PermissionPolicy, Pres
 
 from logos_engine.harness import ActionPipeline, Actor, Checkpoint, InboxKind, Outcome
 from logos_engine.harness.actions import MAX_REFUSALS
+from logos_engine.harness.checkpoint import NOT_APPROVED_DEFAULT
 
 
 def _action(group: str) -> ActionType:
@@ -153,11 +154,12 @@ async def test_a_question_with_a_checkpoint_leads_with_the_decision(ctx, ws):
     await pipeline.submit(action, args, Actor.agent, _noop)
     question = ctx.asked[-1]
     lines = question.split("\n")
-    assert lines[0] == _CHECK.decides
-    assert lines[1] == "ids: h1, h2; primary: h1"
-    assert lines[2:] == [
-        f"Why: {_CHECK.why}",
-        f"If you approve: {_CHECK.if_approved}",
+    assert lines == [
+        f"Decision: {_CHECK.decides}",
+        "The data shows: ids: h1, h2; primary: h1",
+        f"Suggested: Approve. {_CHECK.if_approved}",
+        f"If you choose otherwise: {NOT_APPROVED_DEFAULT}",
+        f"Why it matters: {_CHECK.why}",
         f"Risk: {_CHECK.risk}",
     ]
     assert action.name not in question and "{" not in question and "None" not in question
@@ -168,7 +170,7 @@ async def test_the_text_of_a_call_is_the_content_line_of_a_checkpoint(ctx, ws):
     ctx.replies = ["approve"]
     pipeline = _checked(ctx, ws, Presence.present)
     await pipeline.submit(action, {"ids": [1]}, Actor.agent, _noop, text="these two, in order")
-    assert ctx.asked[-1].split("\n")[1] == "these two, in order"
+    assert ctx.asked[-1].split("\n")[1] == "The data shows: these two, in order"
 
 
 async def test_the_inbox_item_of_a_checkpoint_has_the_same_words(ctx, ws):
@@ -176,7 +178,7 @@ async def test_the_inbox_item_of_a_checkpoint_has_the_same_words(ctx, ws):
     pipeline = _checked(ctx, ws, Presence.away)
     await pipeline.submit(action, {"ids": ["h1"]}, Actor.agent, _noop)
     question = pipeline.inbox()[0].question
-    assert question.startswith(_CHECK.decides) and "ids: h1" in question
+    assert question.startswith(f"Decision: {_CHECK.decides}") and "ids: h1" in question
     assert "Risk: " in question and action.name not in question and "{" not in question
 
 

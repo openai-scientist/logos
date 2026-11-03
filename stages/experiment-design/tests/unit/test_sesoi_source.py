@@ -330,7 +330,8 @@ def test_the_question_for_a_margin_says_what_changes_and_how_big_it_is(tmp_path)
     spread = releases.released_sd(ws, "JobSat")
     assert spread is not None
     assert question.startswith(
-        "For H1: a difference of 0.5 in JobSat between Remote and In-person on RemoteWork. "
+        "Decision: For H1: a difference of 0.5 in JobSat between Remote and In-person on "
+        "RemoteWork. "
         "Is this the smallest change worth acting on?"
     )
     # positive control: the printed share is the sesoi over the released spread
@@ -360,7 +361,7 @@ def test_a_transformed_outcome_has_no_scale_line(tmp_path):
     ctx, ws = planned_to_rules(tmp_path)
     assert call(ctx, ws, "set_decision_rule", **world.RULES[1])["ok"]
     question = ctx.asked[-1]
-    assert question.startswith("For H2: a difference of 0.1 in ")
+    assert question.startswith("Decision: For H2: a difference of 0.1 in ")
     assert "For scale" not in question and "standard deviation" not in question
 
 
@@ -393,9 +394,12 @@ def test_a_slope_of_a_numeric_exposure_also_gives_the_change_per_standard_deviat
     monkeypatch.setattr(releases, "released_sd", lambda _ws, column: spreads[column])
     question = decision.margin_question(ctx, ws, "H1", 0.5)
     assert question.startswith(
-        "For H1: a change of 0.5 in JobSat for each extra unit of WorkExp. "
+        "Decision: For H1: a change of 0.5 in JobSat for each extra unit of WorkExp (one unit is "
+        "years). "
         "Is this the smallest change worth acting on?"
     )
+    assert "\nSuggested: " in question and "no knowledge of the field" in question
+    assert "\nIf you choose otherwise: " in question and "\nWhy it matters: " in question
     assert "JobSat has a standard deviation of 2, so 0.5 is about 0.25 of one standard" in question
     assert "One standard deviation of WorkExp is 8, a change of 4 in JobSat" in question
 
@@ -404,7 +408,7 @@ def test_a_metric_without_units_is_asked_in_the_words_of_its_own_metric(tmp_path
     ctx, ws = declined_rules(tmp_path, "H3")
     call(ctx, ws, "set_decision_rule", **world.RULES[2])
     question = ctx.asked[-1]
-    assert question.startswith("For H3: a value of 0.3 on eta_squared (")
+    assert question.startswith("Decision: For H3: a value of 0.3 on eta_squared (")
     assert (
         "has no units" in question
         and "For scale: a generic small effect on eta_squared is 0.01" in question
@@ -607,3 +611,27 @@ def test_without_a_published_correlation_on_a_readable_scale_there_is_no_literat
     assert decision.literature_value(None, "H1") == (None, None)
     _literature_world(monkeypatch, {**PUBLISHED, "low": 0.0, "high": 0.4})
     assert decision.literature_value(None, "H1") == (None, None)
+
+
+def test_a_margin_per_unit_names_the_unit_the_dictionary_states(tmp_path, monkeypatch):
+    ctx, ws = planned_to_rules(tmp_path)
+    put(
+        ws,
+        "variables",
+        [
+            {**row, "unit": "thousand steps"} if row["column"] == "WorkExp" else row
+            for row in ws.get("variables")
+        ],
+    )
+    estimand = mapping(ws, "estimands")["H1"]
+    exposure = {"variable": "WorkExp", "contrast": "per unit"}
+    put(ws, "estimands", {**mapping(ws, "estimands"), "H1": {**estimand, "exposure": exposure}})
+    monkeypatch.setattr(releases, "release_missing", lambda *_a: None)
+    monkeypatch.setattr(releases, "released_sd", lambda *_a: None)
+    question = decision.margin_question(ctx, ws, "H1", 0.5)
+    assert "each extra unit of WorkExp (one unit is thousand steps)" in question
+    put(ws, "variables", [{**row, "unit": ""} for row in ws.get("variables")])
+    question = decision.margin_question(ctx, ws, "H1", 0.5)
+    assert "(one unit is not stated in the dictionary, so check how the column is recorded)" in (
+        question
+    )

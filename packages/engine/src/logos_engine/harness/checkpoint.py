@@ -19,6 +19,7 @@ class Checkpoint:
     if_approved: str  # what approving does
     risk: str  # what can go wrong
     idea: str = ""  # the established idea behind the decision, with its source; optional
+    otherwise: str = ""  # what follows when the researcher does not approve; optional
 
 
 def _value(value: Any) -> str:
@@ -51,20 +52,42 @@ def words(args: dict[str, Any], limit: int = 300) -> str:
     return line if len(line) <= limit else line[: limit - 3] + "..."
 
 
+#: What follows a refusal when a checkpoint does not say more.
+NOT_APPROVED_DEFAULT = (
+    "Nothing is saved or run. Type what you want changed and the agent revises its call."
+)
+
+#: The labels of the frame, in order. Every question at a decision point carries them.
+FRAME_LABELS = (
+    "Decision",
+    "The data shows",
+    "Suggested",
+    "If you choose otherwise",
+    "Why it matters",
+)
+
+
+def frame(decision: str, data: str, suggested: str, otherwise: str, matters: str) -> str:
+    """The frame of every decision: the decision in one sentence, what the data shows (numbers
+    printed by code), the suggested choice with its reason, what follows from another choice, and
+    why it matters. A part without words is left out."""
+    parts = zip(FRAME_LABELS, (decision, data, suggested, otherwise, matters), strict=True)
+    return "\n".join(f"{label}: {text}" for label, text in parts if text)
+
+
 def render(checkpoint: Checkpoint, content: str, reviewing: bool = False) -> str:
-    """The question: the decision first, the content in words, then why, the idea behind it when
-    the checkpoint has one, what approving does and the risk. ``reviewing`` is for an action that
-    already ran."""
-    lead = f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides
-    lines = [lead, content] if content else [lead]
-    lines.append(f"Why: {checkpoint.why}")
-    if checkpoint.idea:
-        lines.append(f"The idea: {checkpoint.idea}")
-    lines += [
-        f"If you approve: {checkpoint.if_approved}",
-        f"Risk: {checkpoint.risk}",
-    ]
-    return "\n".join(lines)
+    """The question as the frame: the decision, the content in words, the suggestion (approve, and
+    what approving does), what another choice does, and why it matters with the idea behind it
+    when the checkpoint has one; then the risk. ``reviewing`` is for an action that already ran."""
+    matters = checkpoint.why + (f" The idea: {checkpoint.idea}" if checkpoint.idea else "")
+    text = frame(
+        f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides,
+        content,
+        f"Approve. {checkpoint.if_approved}",
+        checkpoint.otherwise or NOT_APPROVED_DEFAULT,
+        matters,
+    )
+    return f"{text}\nRisk: {checkpoint.risk}"
 
 
 # What marks text written for the code, not for the researcher: a name with an underscore (a tool,
