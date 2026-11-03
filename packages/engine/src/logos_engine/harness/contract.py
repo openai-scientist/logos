@@ -130,6 +130,10 @@ class ContractItem:
     #: What code does when the repair of this red item has ended, before the researcher is asked.
     #: True when it changed the workspace, so the item is checked again.
     last_resort: Callable[[Workspace], bool] | None = None
+    #: Asked when the agent calls ``cannot_repair`` in a task of this item. A non-empty answer
+    #: refuses the call and tells the agent what to do instead; the call is not recorded. Empty:
+    #: the item may be given up.
+    give_up_refusal: Callable[[Workspace], str] | None = None
 
     @property
     def plain_label(self) -> str:

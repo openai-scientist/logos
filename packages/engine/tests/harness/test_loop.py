@@ -110,6 +110,29 @@ async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
     assert pipeline.inbox()[-1].why == "The agent said its tools cannot repair it."
 
 
+async def test_a_give_up_the_item_refuses_is_not_recorded_and_the_item_stays_for_repair():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    item = replace(TOY.contract[0], give_up_refusal=lambda _ws: "a round is free: search again")
+    status = await work(
+        ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline, journal
+    )
+    assert journal.state.attempts == {"greeting": 3} and journal.state.cannot_repair == ""
+    assert status["greeting"].state is ItemState.needs_you
+    assert pipeline.inbox()[-1].why.startswith("It stayed unmet after 3 repair tasks.")
+
+
+async def test_a_give_up_the_item_allows_is_recorded():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    item = replace(TOY.contract[0], give_up_refusal=lambda _ws: "")
+    await work(ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline)
+    assert pipeline.inbox()[-1].why == "The agent said its tools cannot repair it."
+
+
 async def test_the_question_about_a_stuck_item_says_what_it_means_for_the_researcher():
     ctx = ToyCtx(GIVE_UP_REPLIES)
     ws = Workspace(ctx)
