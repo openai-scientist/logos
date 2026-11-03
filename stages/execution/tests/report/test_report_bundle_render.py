@@ -9,7 +9,13 @@ from logos_execution.report.bundle import _robustness
 from logos_execution.report.iceman import rate
 from logos_execution.report.judge import _WITHOUT_MARGIN
 from logos_execution.report.package import replicator_report
-from logos_execution.report.render import _PLAIN_VERDICT, _plain_claim, fmt, results_md
+from logos_execution.report.render import (
+    _PLAIN_VERDICT,
+    _margin_note,
+    _plain_claim,
+    fmt,
+    results_md,
+)
 from tests.report import scenario
 from tests.report import support as s
 
@@ -467,6 +473,31 @@ def test_the_report_prints_the_pooled_grid_beside_the_complete_case_estimate_and
     assert "Tipping point: the estimate no longer reaches" in text
 
 
+def test_with_no_tipping_point_the_report_states_the_range_tried_against_the_margin():
+    grid = [
+        {"delta_sd": d, "estimate": e, "ci_low": 0, "ci_high": 1, "p_value": 0.01}
+        for d, e in ((-1.0, 0.36), (0.0, 0.40), (1.0, 0.42))
+    ]
+    bundle, p = _with_sensitivity(
+        {
+            "hypothesis_id": "H1",
+            "status": "done",
+            "incomplete_share": 0.35,
+            "imputations": 20,
+            "outcome_sd": 1.1,
+            "sesoi": 0.2,
+            "complete_case": {"estimate": 0.4},
+            "grid": grid,
+            "tipping_point_sd": None,
+        }
+    )
+    text = results_md(bundle, p["plan"])
+    line = next(r for r in text.splitlines() if "Tipping point:" in r)
+    assert "shifts of -1 to 1 standard deviations" in line
+    assert "between 0.36 and 0.42" in line and "spread of 0.3 of the margin 0.2" in line
+    assert "none in the grid" not in text
+
+
 def test_the_report_says_why_a_sensitivity_analysis_did_not_run():
     for entry, words in (
         ({"status": "not_needed", "incomplete_share": 0.01, "share_at": 0.05}, "not run"),
@@ -500,6 +531,16 @@ def test_the_report_opens_with_the_answer_in_plain_words():
     assert any(words in found for words in _PLAIN_VERDICT.values())
     assert text.index("## What this study found") < text.index("## Summary")
     assert found.count("Requirements of earlier stages") <= 1
+
+
+def test_an_equivalence_verdict_is_worded_as_an_association_within_the_plan_margin():
+    words = _PLAIN_VERDICT["equivalent"]
+    assert "within the margin the plan set" in words and "not adjusted for unmeasured" in words
+    assert "no effect that matters" not in words
+    convention = {"decision_rule": {"sesoi_source_kind": "convention"}}
+    assert "generic convention" in _margin_note("equivalent", convention)
+    assert _margin_note("equivalent", {"decision_rule": {"sesoi_source_kind": "literature"}}) == ""
+    assert _margin_note("supported", convention) == ""
 
 
 def test_every_verdict_of_the_tables_has_plain_words():

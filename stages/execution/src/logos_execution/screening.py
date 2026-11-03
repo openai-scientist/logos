@@ -14,7 +14,7 @@ from logos_engine.harness import Workspace, load_views
 from logos_tables.harmonise import normalise_text
 
 from logos_execution import names, programs
-from logos_execution.data.candidates import untouched
+from logos_execution.data.candidates import reserve_only, untouched
 from logos_execution.data.screen import (
     KIND,
     REPLICATED_TIER,
@@ -186,7 +186,8 @@ def _replicate(
         return {"tier": None, "reason": "the validation source has too few complete rows"}
     result = {"candidate_id": card["id"], **one_sided(test, card["direction"])}
     agrees = result["sign_agrees"] and result["p_one_sided"] < alpha
-    return {**result, "tier": REPLICATED_TIER if agrees else None}
+    left_out = [c for c in card["adjusted_for"] if c in dropped or column(c) is None]
+    return reserve_only({**result, "tier": REPLICATED_TIER if agrees else None}, left_out)
 
 
 def confirm_cards(

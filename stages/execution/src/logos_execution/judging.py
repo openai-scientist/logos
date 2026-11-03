@@ -20,7 +20,7 @@ from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
-from logos_execution.report.claims import failed_musts
+from logos_execution.report.claims import data_limits, failed_musts
 from logos_execution.report.evalue import Contrast, confounding_evalue
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import (
@@ -228,6 +228,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
     ]
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
     snapshot = snapshot_of(ws)
+    limits = data_limits(snapshot)
     unmet = {
         v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
         for v in verdicts
@@ -286,6 +287,7 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             failed_musts=unmet[verdict["hypothesis_id"]]
             if verdict["experiment_id"] in mains
             else (),
+            notes=limits if verdict["experiment_id"] in mains else (),
         )
     evalues = {}
     for hypothesis in plan.hypotheses:
