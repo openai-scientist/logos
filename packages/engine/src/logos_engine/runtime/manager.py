@@ -18,6 +18,7 @@ from logos_contract import (
     TERMINAL_PHASES,
     EventClass,
     EventEnvelope,
+    FailureInfo,
     GateAnswer,
     GateKind,
     PauseReason,
@@ -51,6 +52,8 @@ GATE_OPTION_INVALID = "GATE_OPTION_INVALID"
 STAGE_KEY_UNSUPPORTED = "STAGE_KEY_UNSUPPORTED"
 CREDENTIALS_REQUIRED = "CREDENTIALS_REQUIRED"
 INVALID_SETTINGS = "INVALID_SETTINGS"
+ENGINE_RESTARTS = "ENGINE_RESTARTS"  # failure code of a run that kept killing the engine
+MAX_RESTARTS = 3
 
 
 class ApiError(Exception):
@@ -166,7 +169,21 @@ class RunManager:
             self.runs[record.engine_run_id] = handle
             self.by_stage_run[record.stage_run_id] = record.engine_run_id
             if record.phase not in TERMINAL_PHASES | {Phase.paused, Phase.awaiting_researcher}:
-                set_phase(store, Phase.paused, PauseReason.interrupted)
+                restarts = record.restarts + 1
+                store.update(restarts=restarts)
+                if restarts >= MAX_RESTARTS:
+                    finish(
+                        store,
+                        Phase.failed,
+                        FailureInfo(
+                            code=ENGINE_RESTARTS,
+                            message=f"The engine restarted {MAX_RESTARTS} times during this step, "
+                            "most likely out of memory. Rerunning would repeat it: use a smaller "
+                            "table or ask for a larger engine.",
+                        ),
+                    )
+                else:
+                    set_phase(store, Phase.paused, PauseReason.interrupted)
             self.outbox.notify(store, handle.platform)
 
     async def shutdown(self) -> None:

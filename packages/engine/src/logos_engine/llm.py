@@ -11,6 +11,7 @@ import dataclasses
 import json
 import logging
 import random
+import threading
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -46,6 +47,8 @@ class LLMConfig(BaseModel):
     #: One deadline for a call: its requests and its waits. None: ``retry_budget_sec`` plus one
     #: ``timeout_sec``.
     deadline_sec: float | None = Field(default=None, gt=0)
+    #: Model calls of one process (all its runs) in flight at once; see ``CallLimiter``.
+    max_concurrent_model_calls: int = Field(default=8, ge=1)
 
     @property
     def call_deadline(self) -> float:
@@ -209,6 +212,66 @@ def sampling(model: str, temperature: float | None, max_tokens: int) -> dict[str
     return fields
 
 
+class CallLimiter:
+    """The model calls of one process: a bounded number in flight, and one pause for all of them.
+
+    Calls run in worker threads of every run of the engine. A call takes a slot before it posts
+    and gives it back when the gateway answers. A call that gets 429 or ``Retry-After`` pauses the
+    limiter, so every call waits out the gateway's pause, not only the one that was told. The same
+    two ideas are in ``aiolimiter`` (a bounded leaky bucket for asyncio) and in ``tenacity``
+    (per-call waits, no shared state); neither fits threads that share one pause and one cap.
+    """
+
+    _SLICE = 0.5  # a waiting call looks at its run's checkpoint this often
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._cond = threading.Condition()
+        self._in_flight = 0
+        self._paused_until = 0.0
+
+    def acquire(self, limit: int, checkpoint: Callable[[], None] | None = None) -> None:
+        """Wait for a free slot (fewer than ``limit`` in flight) and for any pause to end.
+        ``checkpoint`` runs while waiting; it raises when the run must stop."""
+        while True:
+            with self._cond:
+                now = self._clock()
+                if self._in_flight < limit and now >= self._paused_until:
+                    self._in_flight += 1
+                    return
+                left = self._paused_until - now
+                self._cond.wait(min(self._SLICE, left) if left > 0 else self._SLICE)
+            if checkpoint is not None:
+                checkpoint()
+
+    def release(self) -> None:
+        with self._cond:
+            self._in_flight -= 1
+            self._cond.notify_all()
+
+    def pause(self, seconds: float) -> float:
+        """No call starts for ``seconds``; a longer pause already set stays. Returns the end."""
+        with self._cond:
+            until = self._clock() + seconds
+            self._paused_until = max(self._paused_until, until)
+            return until
+
+    def clear_pause(self, until: float) -> None:
+        """End the pause ``pause`` returned, unless another call has set a longer one since."""
+        with self._cond:
+            if self._paused_until == until:
+                self._paused_until = 0.0
+                self._cond.notify_all()
+
+    def paused_until(self) -> float:
+        with self._cond:
+            return self._paused_until
+
+
+#: The limiter every client of this process uses: one engine process, one gateway budget.
+CALL_LIMITER = CallLimiter()
+
+
 def _count(value: object) -> int | None:
     return value if _known(value) else None  # type: ignore[return-value]  # _known checks int
 
@@ -261,13 +324,16 @@ class OpenAIClient:
         transport: httpx.BaseTransport | None = None,
         recorder: Callable[[dict], None] | None = None,
         usage: UsageMeter | None = None,
+        limiter: CallLimiter | None = None,
     ):
-        """``usage``: the run's meter. The client charges what it reports (see ``complete``)."""
+        """``usage``: the run's meter. The client charges what it reports (see ``complete``).
+        ``limiter``: the process-wide call limiter (``CALL_LIMITER``)."""
         self.cfg = cfg
         self.usage = usage
         self.role = role
         self.on_call = on_call
         self.recorder = recorder
+        self.limiter = CALL_LIMITER if limiter is None else limiter
         self.max_attempts = cfg.max_retries + 1  # the default; ``complete(max_attempts=)`` per call
         self.checkpoint: Callable[[], None] | None = None
         self._usage_keys_logged = False
@@ -395,10 +461,17 @@ class OpenAIClient:
                         f"model call outlasted its deadline ({deadline:g}s): {failure}"
                     ) from failure
                 response: httpx.Response | None = None
+                # Waiting for a slot or a pause is not part of the call's own deadline.
+                self.limiter.acquire(self.cfg.max_concurrent_model_calls, self.checkpoint)
+                began += time.monotonic() - started
+                started = time.monotonic()
                 try:
-                    response = self._http.post(
-                        url, json=request, timeout=min(self.cfg.timeout_sec, left)
-                    )
+                    try:
+                        response = self._http.post(
+                            url, json=request, timeout=min(self.cfg.timeout_sec, left)
+                        )
+                    finally:
+                        self.limiter.release()
                     code = response.status_code
                     text = response.text
                 except httpx.RequestError as exc:
@@ -438,7 +511,14 @@ class OpenAIClient:
                         f"model outage outlasted the retry budget ({self.cfg.retry_budget_sec}s): "
                         f"{failure}"
                     ) from failure
-                time.sleep(delay)
+                pause = None
+                if code == 429 or _retry_after(response) is not None:
+                    pause = self.limiter.pause(delay)  # every call of the process waits it out
+                try:
+                    time.sleep(delay)
+                finally:
+                    if pause is not None:
+                        self.limiter.clear_pause(pause)
                 slept += delay
             raise ProviderUnavailable("model retry budget exhausted")  # tries >= 1
         except BaseException as exc:

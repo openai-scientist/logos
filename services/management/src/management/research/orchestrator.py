@@ -132,6 +132,8 @@ EVENT_PAGE = 500
 
 #: `config_snapshot` key of a PENDING row that waits for the charter of its run.
 AWAITS_CHARTER = "awaits_charter"
+#: `config_snapshot` key of a PENDING row that waits for a free slot of its engine.
+QUEUED = "queued_for_engine"
 
 DECISION_ACTION = {"answer": "answer_gate", "approve": "approve", "comment": "comment"}
 
@@ -416,6 +418,21 @@ async def start_stage(
             "CASE_NOT_SETTLED",
             "The research case is not settled yet. Accept the first stage to settle it.",
         )
+    queued = start_after is None and not await_charter
+    queued = queued and await _engine_is_full(db, stage.engine, pending_row)
+    if queued:
+        # The engine runs all it may: the row waits PENDING, and the sweep starts it in the order
+        # of creation once a slot opens (`start_scheduled_stages`).
+        start_after = datetime.now(UTC)
+        if pending_row is not None:
+            waiting = {k: v for k, v in (pending_row.config_snapshot or {}).items()}
+            waiting.pop(AWAITS_CHARTER, None)
+            pending_row.config_snapshot = waiting | {
+                "start_after": start_after.isoformat(),
+                QUEUED: True,
+            }
+            run.current_stage_key = stage.stage_key
+            return pending_row
     if (start_after is not None or await_charter) and pending_row is None:
         # Nothing is asked of the engine now: it may be the reason for the rerun (it is down),
         # or the stage waits for the charter. The later start (`pending_row`) fills in the
@@ -430,6 +447,7 @@ async def start_stage(
             status="PENDING",
             config_snapshot={"inputs": inputs.model_dump(mode="json", by_alias=True)}
             | ({"start_after": start_after.isoformat()} if start_after is not None else {})
+            | ({QUEUED: True} if queued else {})
             | ({AWAITS_CHARTER: True} if await_charter else {}),
         )
         run.current_stage_key = stage.stage_key
@@ -494,7 +512,7 @@ async def start_stage(
         kept = {
             k: v
             for k, v in (row.config_snapshot or {}).items()
-            if k not in ("start_after", AWAITS_CHARTER)
+            if k not in ("start_after", AWAITS_CHARTER, QUEUED)
         }
         row.config_snapshot = {**kept, **snapshot}
     if remaining <= 0:
@@ -2096,6 +2114,39 @@ def _waits_for_start(config_snapshot) -> bool:
     return bool(raw) and aware(datetime.fromisoformat(raw)) > datetime.now(UTC)
 
 
+async def _engine_is_full(db, engine_key: str, row) -> bool:
+    """True when ``engine_key`` already runs `max_active_runs_per_engine` stages, or older queued
+    stages will take the free slots first. A stage at a researcher gate holds no slot. ``row``
+    is the stage that asks (None: a new one, behind every queued stage)."""
+    limit = (await load_platform_settings(db)).max_active_runs_per_engine
+    active = await db.scalar(
+        select(func.count())
+        .select_from(StageRun)
+        .where(
+            StageRun.engine_key == engine_key,
+            StageRun.engine_run_id.is_not(None),
+            StageRun.status.in_(("PENDING", "RUNNING")),
+            StageRun.waiting_input.is_(False),
+        )
+    )
+    if active >= limit:
+        return True
+    waiting = await db.execute(
+        select(StageRun.id, StageRun.created_at, StageRun.config_snapshot).where(
+            StageRun.engine_key == engine_key,
+            StageRun.status == "PENDING",
+            StageRun.engine_run_id.is_(None),
+        )
+    )
+    ahead = sum(
+        1
+        for stage_id, created_at, snapshot in waiting
+        if (snapshot or {}).get(QUEUED)
+        and (row is None or (created_at, stage_id) < (row.created_at, row.id))
+    )
+    return active + ahead >= limit
+
+
 async def _start_pending_stages(app_state, ids: list, *, scheduled: bool) -> None:
     """Start each PENDING stage row in ``ids``, one commit per stage.
 
@@ -2163,6 +2214,7 @@ async def start_scheduled_stages(app_state) -> None:
                 StageRun.engine_unreachable_since.is_(None),
                 ResearchRun.status == "running",
             )
+            .order_by(StageRun.created_at, StageRun.id)
         )
         ids = [
             stage_id
