@@ -43,6 +43,8 @@ def engine_client(name, usage, transport, **extra):
 def run(name, answers, monkeypatch, **extra):
     """(calls made, charged tokens, whether the call raised ProviderUnavailable)."""
     monkeypatch.setattr("logos_engine.llm.time.sleep", lambda _s: None)
+    # the waits are skipped, so a clock that runs on a busy machine must not spend the deadline
+    monkeypatch.setattr("logos_engine.llm.time.monotonic", lambda: 0.0)
     queue, calls = list(answers), []
 
     def handler(request):
