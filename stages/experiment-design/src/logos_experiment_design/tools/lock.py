@@ -219,6 +219,7 @@ def open_problems(ws: Workspace) -> list[str]:
                 f"{hid}: {name} is left out of the adjustment at your request. The estimate is "
                 f"not adjusted for it, so {name} can still bias the result."
             )
+        lines += covariates.not_before_problems(ws, hid)
         program = programs.current(ws, hid)
         if program is None:
             continue

@@ -20,7 +20,7 @@ from scipy import stats
 from logos_experiment_design import covariates, items
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.report.render import render_sap
-from logos_experiment_design.tools.lock import LOCK_PLAN, plan_words
+from logos_experiment_design.tools.lock import LOCK_PLAN, open_problems, plan_words
 from logos_experiment_design.workspace import mapping, put
 from tests.support import world
 from tests.support.world import call, refused_with
@@ -397,3 +397,40 @@ def test_the_default_is_the_same_for_a_platform_file_and_a_runner_file(tmp_path)
     for hid in ("H1", "H2", "H3"):
         assert default_of(held, hid) == default_of(remote, hid)
     assert copy.deepcopy(default_of(held, "H1")) == world.COVARIATES
+
+
+# -- a related column the dictionary keeps out by time -------------------------------------------
+
+
+def test_a_not_before_column_related_to_the_exposure_is_an_open_problem_and_a_limitation(tmp_path):
+    frame = world.make_frame()
+    remote = (frame["RemoteWork"] == "Remote").to_numpy().astype(float)
+    noise = np.random.default_rng(9).normal(0, 0.5, len(frame))
+    frame["AfterCol"] = 3 * remote + noise  # related to the exposure
+    frame["ConcurrentCol"] = np.random.default_rng(3).normal(0, 1, len(frame))  # related to none
+    frame["GoodCol"] = 3 * remote + noise  # marked before: a covariate, never a problem
+    ctx, ws = world.world(tmp_path, frame=frame, snapshot=snapshot_with_extras())
+    problems = open_problems(ws)
+    assert any(p.startswith("H1: ") and "AfterCol" in p for p in problems)
+    assert any("Check when it was measured." in p for p in problems)
+    assert not any("ConcurrentCol" in p or "GoodCol" in p for p in problems)
+    assert any("AfterCol" in t and "confounded" in t for t in covariates.limitation_texts(ws, "H1"))
+    assert "AfterCol" not in default_of(ws, "H1")  # the default does not change
+    # the request names the exposure and that column only
+    (job,) = ctx.screened
+    one = [
+        i.args for i in job.table.calls if [c["name"] for c in i.args["candidates"]] == ["AfterCol"]
+    ]
+    assert one and all(a["exposure"]["name"] in {"RemoteWork", "AISelect"} for a in one)
+    assert not any(o in json.dumps(a) for a in one for o in OUTCOMES)
+
+
+def test_a_failed_answer_for_a_not_before_column_leaves_the_list_empty(tmp_path):
+    frame = world.make_frame()
+    remote = (frame["RemoteWork"] == "Remote").to_numpy().astype(float)
+    frame["AfterCol"] = 3 * remote + np.random.default_rng(9).normal(0, 0.5, len(frame))
+    _, ws = world.world(tmp_path, frame=frame, snapshot=snapshot_with_extras())
+    assert covariates.record_of(ws, "H1")["not_before"] == ["AfterCol"]  # positive control
+    record = covariates.record_of(ws, "H1")
+    put(ws, covariates.DEFAULTS, {"H1": {**record, "not_before": []}}, covariates.Actor.code)
+    assert not any("AfterCol" in p for p in open_problems(ws))

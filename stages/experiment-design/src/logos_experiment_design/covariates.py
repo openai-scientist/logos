@@ -68,6 +68,18 @@ def flagged_columns(ws: Workspace) -> set[str]:
 def candidates_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
     """The dictionary columns that may adjust the claim of ``hypothesis``, before the table's own
     bars (see the module text), in dictionary order."""
+    return _eligible(ws, hypothesis, before=True)
+
+
+def not_before_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
+    """The columns that pass every bar of ``candidates_of`` except the time axis: the dictionary
+    says they are not measured before the exposure. The outcome of any hypothesis of the set is not
+    one: the study measures it after the exposure on purpose."""
+    outcomes = {name for h in ws.get("hypotheses") or [] for name in h["outcome"]}
+    return [name for name in _eligible(ws, hypothesis, before=False) if name not in outcomes]
+
+
+def _eligible(ws: Workspace, hypothesis: dict[str, Any], before: bool) -> list[str]:
     outcomes = set(hypothesis["outcome"])
     barred = {
         *hypothesis["exposure"],
@@ -78,7 +90,9 @@ def candidates_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
     return [
         name
         for name, row in variables_of(ws).items()
-        if row.get("time_axis") == "before" and row.get("role") != "key" and name not in barred
+        if (row.get("time_axis") == "before") is before
+        and row.get("role") != "key"
+        and name not in barred
     ]
 
 
@@ -132,19 +146,57 @@ def _record(
     return record
 
 
+def _related_late(
+    ws: Workspace, asked: dict[str, str], answers: dict[str, dict[str, Any]]
+) -> list[str]:
+    """The columns the dictionary says are not measured before the exposure whose screen passed the
+    level of the default. A column whose answer is missing, an error or skipped is not listed."""
+    alpha = limits_of(ws).covariate_alpha
+    related = []
+    for name, key in asked.items():
+        answer = answers.get(key)
+        if answer is None or "error" in answer:
+            continue
+        if any(
+            t["column"] == name and t["p_value"] < alpha
+            for t in answer["covariate_screen"]["tests"]
+        ):
+            related.append(name)
+    return related
+
+
+def not_before_problems(ws: Workspace, hid: str) -> list[str]:
+    """One line per column the dictionary says is not measured before the exposure of ``hid`` and
+    that is related to the exposure: the estimate is confounded by it if the dictionary is wrong.
+    The default, the labels and the verdicts do not change."""
+    exposure = record_of(ws, hid).get("exposure") or "the exposure"
+    return [
+        f"{hid}: the dictionary says {name} is not measured before {exposure}, and {name} is "
+        f"related to {exposure}, so the plan does not adjust for it. If the dictionary is wrong, "
+        f"the estimate is confounded by it. Check when it was measured."
+        for name in record_of(ws, hid).get("not_before") or []
+    ]
+
+
 def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
     """Screen every hypothesis, write the default over its ``covariates`` and keep what was found
     (and what an agent named that is ignored) under ``default_covariates``."""
     hypotheses = list(ws.get("hypotheses") or [])
     calls: dict[str, dict[str, Any]] = {}
     wanted: dict[str, str] = {}
+    late: dict[str, dict[str, str]] = {}
     for h in hypotheses:
-        candidates = candidates_of(ws, h)
-        if len(h["exposure"]) != 1 or len(h["outcome"]) != 1 or not candidates:
+        if len(h["exposure"]) != 1 or len(h["outcome"]) != 1:
             continue
-        args = screen_args(ws, h["exposure"][0], candidates)
-        wanted[h["id"]] = releases.sha256_of(args)
-        calls.setdefault(wanted[h["id"]], args)
+        candidates = candidates_of(ws, h)
+        if candidates:
+            args = screen_args(ws, h["exposure"][0], candidates)
+            wanted[h["id"]] = releases.sha256_of(args)
+            calls.setdefault(wanted[h["id"]], args)
+        for name in not_before_of(ws, h):
+            args = screen_args(ws, h["exposure"][0], [name])
+            late.setdefault(h["id"], {})[name] = releases.sha256_of(args)
+            calls.setdefault(late[h["id"]][name], args)
     answers: dict[str, dict[str, Any]] = {}
     failure: str | None = None
     job_id: str | None = None
@@ -163,7 +215,11 @@ def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
             why = failure or _UNSEEN
         elif answer is not None and "error" in answer:
             why, answer = f"the data host answered: {answer['error']}", None
-        records[h["id"]] = {**_record(ws, h, answer, why), "job_id": job_id}
+        records[h["id"]] = {
+            **_record(ws, h, answer, why),
+            "not_before": _related_late(ws, late.get(h["id"], {}), answers),
+            "job_id": job_id,
+        }
     put(ws, DEFAULTS, records, Actor.code)
     put(
         ws,
@@ -333,6 +389,7 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
             + "; ".join(f"{item['column']} ({item['why']})" for item in left)
             + "."
         )
+    lines += not_before_problems(ws, hid)
     if record.get("ignored"):
         lines.append(
             f"The hypothesis stage named {', '.join(record['ignored'])} as covariates; the design "
