@@ -9,6 +9,7 @@ from collections.abc import Collection
 from typing import Any
 
 from logos_analysis.program import program_sha256
+from logos_analysis.registry.regression import CLUSTER_FAMILIES
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_engine.harness import Workspace
 
@@ -325,6 +326,26 @@ def unit_waiver_problems(ws: Workspace, hid: str, waived: dict[str, str]) -> lis
     return found
 
 
+def cluster_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
+    """When the snapshot names an analysis unit (a column whose units the rows repeat), the family
+    and every fallback of a program must be one that clusters its standard errors by that unit; the
+    others treat the rows as independent and report a precision the data do not have."""
+    column = mapping(ws, "split").get("analysis_unit")
+    if not column:
+        return []
+    clustering = sorted(f.value for f in CLUSTER_FAMILIES)
+    used = [
+        ("family", program.get("family")),
+        *(("fallback", f.get("use")) for f in program.get("fallbacks") or []),
+    ]
+    return [
+        f"{hid}: the rows repeat the units of {column}, and the {role} {name} does not cluster its "
+        f"standard errors by them; use one of {', '.join(clustering)}"
+        for role, name in used
+        if name not in clustering
+    ]
+
+
 def problems(
     ws: Workspace, hid: str, program: dict[str, Any], unit_waived: dict[str, str] | None = None
 ) -> list[str]:
@@ -413,6 +434,7 @@ def problems(
                 f"{column} that keeps the levels the population names (show_levels lists them)"
             )
     found += unit_problems(ws, hid, program, unit_waived)
+    found += cluster_problems(ws, hid, program)
     if family in {f.value for f in CONVERGENCE_FAMILIES} and not any(
         f.get("when") == "not_converged" for f in program.get("fallbacks") or []
     ):

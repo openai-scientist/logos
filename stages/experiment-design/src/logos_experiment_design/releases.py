@@ -195,6 +195,23 @@ def levels_args(ws: Workspace, name: str) -> dict[str, Any]:
     return with_rows(ws, args)
 
 
+def unit_icc_args(ws: Workspace, name: str, unit: str) -> dict[str, Any]:
+    """The arguments of the ``unit_icc`` call for the column ``name`` and the column ``unit`` that
+    names the units, over the rows a release may read. It names no other column."""
+    row = variables_of(ws)[name]
+    args = {
+        "column": {
+            "name": name,
+            "kind": "numeric" if row.get("type") == "numeric" else "categorical",
+            "levels": [],
+            "missing": list(row.get("missing_values") or []),
+        },
+        "unit": unit,
+        "max_levels": limits_of(ws).max_levels,
+    }
+    return with_rows(ws, args)
+
+
 def sha256_of(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()

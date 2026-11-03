@@ -91,6 +91,11 @@ def _calls() -> list[TableCall]:
             "min_cell": 5,
             "max_levels": 5,
         },
+        "unit_icc": {
+            "column": {"name": "years", "kind": "numeric"},
+            "unit": "setting",
+            "max_levels": 5,
+        },
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]

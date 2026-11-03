@@ -381,6 +381,7 @@ def test_a_table_with_a_repeated_unit_is_split_by_unit_and_no_unit_crosses_parts
     assert mask_digest(labels) == split["mask_digest"]
     assert pd.Series(labels).groupby(table["YearsCode"].to_numpy()).nunique().max() == 1
     assert decision_of(split).unit_column == "YearsCode"
+    assert split["analysis_unit"] == split["unit_column"]
 
 
 def test_the_coarsest_repeated_column_is_the_unit_and_the_choice_is_in_the_reason(state):
@@ -975,6 +976,7 @@ def test_a_repeated_person_under_any_name_is_found_and_kept_in_one_part(tmp_path
     mapped(ctx, ws)
     split = ws.get("split")
     assert (split["method"], split["unit_column"]) == ("by_unit", "subject")
+    assert split["analysis_unit"] == "subject"
     assert split["overlap"] == {"units": 0, "copies": 0} and items.check_split(ws).ok
     table = tables.read_table(ctx, PRIMARY)
     sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
@@ -1004,6 +1006,43 @@ def test_four_sites_leave_the_table_unsplit_with_the_reason_stated(state):
     assert split["parts"]["exploration"] == 0 and split["parts"]["reserve"] == 0
     assert items.check_split(ws).ok
     assert decision_of(split).code == "too_few_units"
+    assert "analysis_unit" in split and split["analysis_unit"] is None  # 4 clusters are too few
+
+
+def test_75_people_with_two_rows_each_are_an_analysis_unit_although_the_table_is_not_split(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(
+        ws,
+        "repeated_units",
+        [
+            {"column": "site_id", "n_units": 4, "n_rows": 150},
+            {"column": "person_id", "n_units": 75, "n_rows": 150},
+        ],
+    )
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split")
+    assert split["kind"] == "none" and split["analysis_unit"] == "person_id"
+
+
+def test_a_found_grouping_with_too_few_values_is_no_analysis_unit(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(
+        ws,
+        "repeated_units",
+        [{"column": "region", "n_units": 12, "n_rows": 600, "found": True}],
+    )
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split")
+    assert split["method"] == "random_rows" and split["analysis_unit"] is None
+    assert derived.analysis_unit(ws) is None and items.check_split(ws).ok
+
+
+def test_a_table_without_a_repeated_column_has_no_analysis_unit(state):
+    ctx, ws = state
+    mapped(ctx, ws)  # a state column of 50 values that no other column follows is not a unit
+    assert "analysis_unit" in ws.get("split") and ws.get("split")["analysis_unit"] is None
 
 
 def test_the_split_is_red_when_a_unit_or_a_copy_has_rows_in_two_parts(state):

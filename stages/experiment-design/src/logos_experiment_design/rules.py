@@ -124,6 +124,10 @@ ENGINE = (
         "programs:unit_waiver_problems",
     ),
     Rule(
+        "must be one that clusters its standard errors by that unit",
+        "programs:cluster_problems",
+    ),
+    Rule(
         "A variable that a population filter holds at one value is not a covariate",
         "tools.program:constant_covariate_problems",
     ),

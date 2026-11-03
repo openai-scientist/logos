@@ -36,6 +36,7 @@ from logos_tables.quality import missingness_patterns, profile_quality, text_var
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
 from logos_tables.relations import UNKNOWN_COLUMN, relations
 from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
+from logos_tables.unit_icc import unit_icc
 
 Answer = dict[str, Any]
 
@@ -390,6 +391,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "overlap": _overlap,
     "relations": relations,
     "covariate_screen": covariate_screen,
+    "unit_icc": unit_icc,
 }
 
 

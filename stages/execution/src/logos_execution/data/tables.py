@@ -66,15 +66,27 @@ def split_unit(snapshot: DatasetSnapshot) -> str | None:
 
 def part_labels(frame: pd.DataFrame, snapshot: DatasetSnapshot) -> np.ndarray:
     """The part (exploration, confirmation or reserve) of every row of the primary table. A split
-    by unit draws once per unit of its column; ``frame`` must hold that column."""
+    by unit draws once per unit of its column; ``frame`` must hold that column.
+
+    The column whose units the analyses cluster by is the snapshot's ``analysis_unit``, declared
+    on the frame whether or not the split used it; a snapshot without the key leaves the column of
+    the split, or the one the table's names suggest."""
     sha256 = str(primary_source(snapshot)["sha256"])
     unit = split_unit(snapshot)
+    fractions = snapshot.split["fractions"]
     if unit is None:
-        return split_labels(len(frame), sha256, snapshot.split["fractions"], None, frame)
-    if unit not in frame.columns:
+        labels = split_labels(len(frame), sha256, fractions, None, frame)
+    elif unit not in frame.columns:
         raise ValueError(f"the split is by unit {unit}, a column the primary table lacks")
-    declare_unit_column(frame, unit)
-    return split_labels(len(frame), sha256, snapshot.split["fractions"], frame[unit], frame)
+    else:
+        declare_unit_column(frame, unit)
+        labels = split_labels(len(frame), sha256, fractions, frame[unit], frame)
+    if "analysis_unit" in snapshot.split:
+        analysed = snapshot.split["analysis_unit"] or None
+        if analysed is not None and analysed not in frame.columns:
+            raise ValueError(f"the analysis unit is {analysed}, a column the primary table lacks")
+        declare_unit_column(frame, analysed)
+    return labels
 
 
 def part_rows(labels: np.ndarray, part: str) -> np.ndarray:

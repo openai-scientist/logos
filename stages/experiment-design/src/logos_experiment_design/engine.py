@@ -145,6 +145,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   unit_breaks item is red until then, and its reason names the column and the break. When the
   repair ends with the break still in a program, code keeps it and the plan states it as a
   limitation; the lock is not refused for it.
+  When the split of the snapshot names an analysis_unit (a column whose units the rows repeat), the
+  family and every fallback of a program must be one that clusters its standard errors by that
+  unit: linear_regression, logistic_regression or mean_difference. Code refuses any other family or
+  fallback, and its reason names the column and these families.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a
