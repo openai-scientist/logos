@@ -16,6 +16,7 @@ from logos_engine import RunContext
 from logos_engine.harness import Workspace
 
 from logos_execution import handoff, names, programs
+from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import limitation_of
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
@@ -247,6 +248,11 @@ def judge_results(ws: Workspace, contrasts: dict[str, Contrast | None] | None = 
             ),
             None,
         )
+        named = ((plan.robustness.get(hid) or {}).get("negative_control") or {}).get("variable")
+        if control is not None and named:
+            main = programs.main_program(plan, hid)
+            if control_problem(snapshot, main, named):
+                control = None  # a refused control is no evidence of bias
         verdict["flags"] = flags(
             hid,
             verdict["verdict"],

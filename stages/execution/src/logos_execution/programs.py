@@ -18,7 +18,7 @@ from logos_engine.harness import Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
 
 from logos_execution import names, run_record
-from logos_execution.data.controls import negative_control_program
+from logos_execution.data.controls import control_problem, negative_control_program
 from logos_execution.data.missingness import sensitivity_result
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
@@ -35,6 +35,7 @@ from logos_execution.workspace import (
     now,
     plan_of,
     put,
+    snapshot_of,
 )
 
 MAIN, FORK, NEGATIVE_CONTROL, SENSITIVITY = "main", "fork", "negative_control", "sensitivity"
@@ -117,11 +118,12 @@ def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperime
             ctx, ws, slot.hypothesis_id, []
         )
     assert slot.variable is not None
+    main = main_program(plan, slot.hypothesis_id)
+    if problem := control_problem(snapshot_of(ws), main, slot.variable):
+        raise NotDerived(f"the negative control of {slot.hypothesis_id} was refused: {problem}")
     try:
         card = card_for(ctx, ws, slot.hypothesis_id, [slot.variable])
-        program, _ = negative_control_program(
-            main_program(plan, slot.hypothesis_id), slot.variable, card
-        )
+        program, _ = negative_control_program(main, slot.variable, card)
     except (DataUnavailable, ValueError) as error:
         raise NotDerived(
             f"the negative control of {slot.hypothesis_id} was not derived: {error}"
