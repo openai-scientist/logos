@@ -399,9 +399,9 @@ def build(
         design_diagnosis={"releases": releases, "hypotheses": diagnosed},
         external_validation={
             "H1": {
-                "column_map": {"group": "grp", "y": "yv"},
+                "column_map": {"group": "grp", "y": "yv", "age": "agev"},
                 "source_id": "validation",
-                "unadjusted_for": ["age"],
+                "unadjusted_for": [],
                 "when": "after_primary_result",
             }
         },
