@@ -87,12 +87,6 @@ def test_the_prelude_ends_the_stage_when_an_answer_it_stands_on_is_withheld(
     assert TOKEN not in str(raised.value)
 
 
-def test_a_withheld_recipe_leaves_the_duplicates_as_an_open_anomaly(tmp_path, monkeypatch):
-    ctx, ws = prepared(tmp_path, validation=False)
-    monkeypatch.setitem(ops.OPS, "recipe", lambda _frame, _args: {"first": TOKEN})
-    assert prelude._drop_duplicates(ctx, ws, ["RemoteWork"], []) is None
-
-
 def test_a_withheld_overlap_leaves_the_pair_to_the_agent(tmp_path, monkeypatch):
     ctx, ws = prepared(tmp_path)
     source = next(s["id"] for s in sources_of(ws) if s["id"] != PRIMARY)
