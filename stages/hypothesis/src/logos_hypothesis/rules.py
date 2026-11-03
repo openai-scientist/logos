@@ -136,6 +136,10 @@ ENGINE = (
         "coverage:problems",
     ),
     Rule(
+        "you may not remove a column from the list",
+        "hypotheses:listing_of",
+    ),
+    Rule(
         "names up to 12 missing ones",
         "coverage:problems",
     ),

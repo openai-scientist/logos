@@ -43,7 +43,7 @@ def _norm(text: str) -> str:
     return " ".join(text.lower().replace("×", " x ").split())
 
 
-def _leaking(snapshot: dict[str, Any]) -> set[str]:
+def leaking(snapshot: dict[str, Any]) -> set[str]:
     return {
         column
         for check in snapshot.get("data_checks") or []
@@ -74,7 +74,7 @@ def universe(ws: Workspace, selected_ids: Collection[str]) -> list[Target]:
             )
         )
     in_concepts = {c for k in (*protocol.exposures, *protocol.outcomes) for c in k.columns}
-    skipped = in_concepts | _leaking(snapshot)
+    skipped = in_concepts | leaking(snapshot)
 
     def studies(found_in: list[dict[str, Any]], column: str) -> bool:
         return any(
