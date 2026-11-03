@@ -133,6 +133,11 @@ tasks:
     cmds:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
 
+  restore:drill:
+    desc: "Backup and restore drill in a scratch Compose project (logos-drill): migrate, seed, back up, drop, restore, verify, and prove that a changed object and a deleted row fail verification"
+    cmds:
+      - bash deploy/backup/drill/drill.sh
+
   e2e:run:
     desc: "Drive one real run through the Platform API to the end of execution and write a proof (spends model quota): task e2e:run -- --file data.csv --out runs/e2e"
     cmds:
