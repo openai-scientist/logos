@@ -99,6 +99,13 @@ class ContractItem:
     check: Callable[[Workspace], CheckResult]
     #: Items that must be met (green or not applicable) before this one gets a repair task.
     requires: tuple[str, ...] = ()
+    #: The one tool call (tool name, arguments) that alone makes this red item met, when the
+    #: workspace holds everything that call needs and the call takes no judgment: no choice of
+    #: the model changes its result. ``None`` when there is no such call. The loop makes the call
+    #: through the action pipeline before it starts an agent task, so the permission level of the
+    #: action still holds. It is made at most three times per item, and not again while the
+    #: item is red for the same reason.
+    by_code: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
 
 
 class ItemStatus(BaseModel):

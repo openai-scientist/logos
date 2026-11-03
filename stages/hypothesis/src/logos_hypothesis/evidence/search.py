@@ -112,6 +112,17 @@ def _prisma_from(ws: Workspace) -> Prisma:
     )
 
 
+def first_search_call(ws: Workspace) -> tuple[str, RunSearchArgs] | None:
+    """The first round, when the protocol is locked and no round has run: every search string of
+    the protocol, as the tool takes only those. Later rounds add strings, which is a choice of the
+    agent."""
+    protocol = ws.get("protocol")
+    if ws.get("search_log") or protocol is None or not protocol.get("locked"):
+        return None
+    strings = protocol.get("search_strings") or []
+    return ("run_search", RunSearchArgs(queries=strings)) if strings else None
+
+
 def check_search_log(ws: Workspace) -> CheckResult:
     if not ws.get("search_log"):
         return CheckResult(False, "no search round has run yet")

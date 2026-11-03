@@ -167,10 +167,12 @@ _ON_SOURCES = [
     ("harmonisation", "harmonisation", items.check_harmonisation),
     ("gap_search", "public_data", items.check_gap_search),
 ]
+#: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
+_BY_CODE = {"fitness": items.fitness_call}
 CONTRACT = [
     ContractItem("sources", "sources", items.check_sources),
     *(
-        ContractItem(key, covers, items.waits_for_a_source(check), ("sources",))
+        ContractItem(key, covers, items.waits_for_a_source(check), ("sources",), _BY_CODE.get(key))
         for key, covers, check in _ON_SOURCES
     ),
 ]

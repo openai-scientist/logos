@@ -144,6 +144,27 @@ async def run(ctx: Ctx, ws: Workspace, ids: list[str] | None = None) -> dict:
         return await tool.run(ctx, ScreenArgs(record_ids=ids or []))
 
 
+def test_code_screens_when_a_record_has_no_screening_for_the_current_criteria():
+    from logos_hypothesis.evidence.screening import screen_call
+
+    ctx = Ctx([])
+    ws = workspace(ctx, [record("r1"), record("r2")])
+    name, args = screen_call(ws)
+    assert name == "screen" and args.record_ids == []
+    ws.put("screening", [screening("r1", [decision("r1", True)])], Actor.code)
+    assert screen_call(ws) is not None  # r2 has none
+    ws.put(
+        "screening",
+        [screening(r, [decision(r, True)]) for r in ("r1", "r2")],
+        Actor.code,
+    )
+    assert screen_call(ws) is None
+    ws.put("protocol", protocol(locked=False), Actor.code)
+    assert screen_call(Workspace(ctx)) is None  # no protocol
+    ws.put("screening", [], Actor.code)
+    assert screen_call(ws) is None  # an unlocked protocol is not screened against
+
+
 def decision(record_id, include, score=0.9, reason=None, screener="first"):
     return ScreeningDecision(
         record_id=record_id, screener=screener, include=include, score=score, reason=reason

@@ -259,6 +259,27 @@ def test_check_map_is_green_after_build_and_red_after_a_tampered_count():
     assert "size x satisfaction" in result.reason
 
 
+def test_code_builds_the_map_only_when_cards_and_appraisals_are_final_and_the_map_is_stale(
+    monkeypatch,
+):
+    from logos_engine.harness import CheckResult
+
+    from logos_hypothesis.evidence import evidence_map
+    from logos_hypothesis.evidence.evidence_map import build_map_call
+
+    ws = full_workspace()
+    final = lambda _: CheckResult(True)  # noqa: E731 - the real checks are tested with the cards
+    monkeypatch.setattr(evidence_map, "check_cards", lambda _: CheckResult(False, "no card"))
+    monkeypatch.setattr(evidence_map, "check_appraisal", final)
+    assert build_map_call(ws) is None  # the cards are not final
+    monkeypatch.setattr(evidence_map, "check_cards", final)
+    assert build_map_call(ws)[0] == "build_map"
+    run_tool(ws)
+    assert build_map_call(ws) is None  # built and current
+    ws.put("appraisals", [], Actor.agent)
+    assert build_map_call(ws) is not None  # the stored map no longer matches
+
+
 def test_check_map_is_red_when_the_cards_change_after_the_build():
     ws = full_workspace()
     run_tool(ws)

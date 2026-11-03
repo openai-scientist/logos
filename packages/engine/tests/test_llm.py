@@ -345,6 +345,16 @@ def test_on_call_reports_cached_tokens():
     assert calls[-1]["tokens_cached"] == 5
 
 
+@pytest.mark.parametrize("name", ["cache_read_input_tokens", "prompt_cache_hit_tokens"])
+def test_on_call_reads_the_cache_count_a_gateway_reports_at_the_top_of_the_usage_block(name):
+    calls = []
+    body = {**OK_BODY, "usage": {**OK_BODY["usage"], name: 6}}
+    client(lambda request: httpx.Response(200, json=body), on_call=calls.append).complete(
+        MESSAGES, [TOOL]
+    )
+    assert calls[-1]["tokens_cached"] == 6
+
+
 @pytest.mark.parametrize(
     ("usage", "expected"),
     [

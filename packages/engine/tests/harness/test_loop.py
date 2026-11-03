@@ -36,6 +36,8 @@ from .toy_engine import (
     TOY,
     TOY_SPEC_PRELUDE_ONLY,
     TOY_WITH_PINNED,
+    GreetingArgs,
+    SelectArgs,
     ToyCtx,
     set_greeting_tool,
 )
@@ -48,7 +50,7 @@ def _pipeline(ctx, ws, preset=Preset.co_work, presence=Presence.present) -> Acti
 
 @pytest.fixture
 def toy_ctx() -> ToyCtx:
-    return ToyCtx(GOOD_REPLIES)
+    return ToyCtx(GOOD_REPLIES, budget=2_000)
 
 
 async def test_red_item_is_repaired_and_trace_shows_it(toy_ctx):
@@ -132,11 +134,21 @@ async def test_a_repair_task_shows_the_object_the_contract_and_the_builtin_tools
     ws.put("greeting", {"text": "Hi"}, Actor.code)
     await work(toy_ctx, TOY, ws, _pipeline(toy_ctx, ws))
     messages, tools = toy_ctx.llm.sent[0]
-    task = messages[-1]["content"]
+    task = messages[1]["content"]
     assert 'Current value of greeting: {"text": "Hi"}' in task
     assert "- greeting: red (greeting must start with Hello)" in task
     assert "Objects in the workspace: greeting" in task
     assert {"read_object", "contract_status", "cannot_repair", "set_greeting"} <= set(tools)
+
+
+async def test_a_repair_task_starts_with_the_text_every_task_shares_and_marks_a_cut_value(toy_ctx):
+    ws = Workspace(toy_ctx)
+    ws.put("greeting", {"text": "Hi" * 2_000}, Actor.code)
+    await work(toy_ctx, TOY, ws, _pipeline(toy_ctx, ws))
+    task = toy_ctx.llm.sent[0][0][1]["content"]
+    assert task.index("do not read them again") < task.index("Reason it is not met")
+    assert task.index("Objects in the workspace") < task.index("Reason it is not met")
+    assert "[cut: 4012 characters in all; read_object gives the rest]" in task
 
 
 async def test_a_repair_task_carries_the_guidance_lines_of_the_run():
@@ -145,7 +157,7 @@ async def test_a_repair_task_carries_the_guidance_lines_of_the_run():
     ws = Workspace(ctx)
     ws.put("greeting", {"text": "Hi"}, Actor.code)
     await work(ctx, TOY, ws, _pipeline(ctx, ws))
-    task = ctx.llm.sent[0][0][-1]["content"]
+    task = ctx.llm.sent[0][0][1]["content"]
     assert "Guidance from the research lead:\n- Known risk R1: control the baseline.\n" in task
     assert task.count("\n- ") >= 1 and "- 7" not in task
 
@@ -155,7 +167,7 @@ async def test_a_repair_task_without_guidance_has_no_guidance_block():
     ws = Workspace(ctx)
     ws.put("greeting", {"text": "Hi"}, Actor.code)
     await work(ctx, TOY, ws, _pipeline(ctx, ws))
-    assert "Guidance from the research lead" not in ctx.llm.sent[0][0][-1]["content"]
+    assert "Guidance from the research lead" not in ctx.llm.sent[0][0][1]["content"]
 
 
 async def test_the_prelude_runs_once_across_reruns():
@@ -446,3 +458,56 @@ async def test_the_repair_turn_limit_of_the_spec_reaches_the_agent():
     ws = Workspace(ctx)
     await work(ctx, with_fields(TOY, repair_turns=3), ws, _pipeline(ctx, ws))
     assert ctx.llm.calls == 3
+
+
+def _by_code_spec(call):
+    item = ContractItem("greeting", "greeting", TOY.contract[0].check, by_code=call)
+    return replace(TOY, contract=[item])
+
+
+async def test_an_item_with_a_call_by_code_is_repaired_with_no_agent_task():
+    ctx = ToyCtx([])
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    spec = _by_code_spec(lambda ws: ("set_greeting", GreetingArgs(text="Hello by code")))
+    status = await work(ctx, spec, ws, pipeline)
+    assert status["greeting"].state is ItemState.green and ctx.llm_calls == 0
+    assert [(e.action, e.outcome) for e in pipeline.entries()] == [
+        ("toy.set_greeting", Outcome.done)
+    ]
+
+
+async def test_a_call_by_code_that_does_not_repair_the_item_is_not_repeated_and_the_agent_follows():
+    calls: list[int] = []
+
+    def wrong(ws):
+        calls.append(1)
+        return "set_greeting", GreetingArgs(text="Goodbye")
+
+    ctx = ToyCtx(GOOD_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    status = await work(ctx, _by_code_spec(wrong), ws, pipeline)
+    assert status["greeting"].state is ItemState.green and ctx.llm_calls > 0
+    # one call per reason the item was red for (missing, then wrong), then the agent's call
+    assert [e.action for e in pipeline.entries()].count("toy.set_greeting") == 3
+    assert len(calls) == 2
+
+
+async def test_a_call_by_code_keeps_the_permission_level_of_its_action():
+    ctx = ToyCtx([])
+    ws = Workspace(ctx)
+    item = ContractItem(
+        "greeting",
+        "greeting",
+        TOY.contract[0].check,
+        by_code=lambda ws: ("select_set", SelectArgs(ids=["a"])),
+    )
+    pipeline = _pipeline(ctx, ws, presence=Presence.away)
+    journal = Journal(ctx, HarnessState(), persist=False)
+    await work(ctx, replace(TOY_WITH_PINNED, contract=[item]), ws, pipeline, journal)
+    assert ctx.llm_calls == 0
+    assert [(e.action, e.outcome) for e in pipeline.entries()] == [
+        ("toy.select_set", Outcome.queued)
+    ]
+    assert journal.state.waiting == {"greeting": ["toy.select_set"]}

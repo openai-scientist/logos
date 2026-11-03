@@ -110,8 +110,7 @@ def test_the_section_is_capped_and_keeps_the_latest_attempts():
     status = replace_status(ws)
     task = _task(TOY, TOY.contract[0], status, ws, notes)
     start = task.index("Earlier attempts at this item:")
-    end = task.index("Use read_object")
-    section = task[start:end]
+    section = task[start:]
     assert len(section) <= _EARLIER
     assert "- attempt 20:" in section and "- attempt 1:" not in section
     assert section.rstrip().endswith("call cannot_repair.")
@@ -121,7 +120,7 @@ def test_one_note_longer_than_the_cap_is_cut_but_the_section_still_fits():
     ws = Workspace(ToyCtx([]))
     notes = [AttemptNote(attempt=1, state_after="red", note="y" * 5_000)]
     task = _task(TOY, TOY.contract[0], replace_status(ws), ws, notes)
-    section = task[task.index("Earlier attempts") : task.index("Use read_object")]
+    section = task[task.index("Earlier attempts") :]
     assert len(section) <= _EARLIER and "- attempt 1: tools none;" in section
 
 

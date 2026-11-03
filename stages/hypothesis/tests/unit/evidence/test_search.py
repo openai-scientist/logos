@@ -323,6 +323,19 @@ def test_an_error_that_names_no_query_is_kept_on_its_own_entry() -> None:
     )
 
 
+def test_code_runs_the_first_round_with_every_string_of_a_locked_protocol_only() -> None:
+    from logos_hypothesis.evidence.search import first_search_call
+
+    ws, _, call = _setup([SearchReport(per_query={"q one": {"openalex": 0}})])
+    name, args = first_search_call(ws)
+    assert name == "run_search" and args.queries == ["q one", "q two"]
+    call(queries=["q one"])
+    assert first_search_call(ws) is None  # a round has run
+    unlocked, _, _ = _setup([], {**PROTOCOL, "locked": False})
+    assert first_search_call(unlocked) is None
+    assert first_search_call(_setup([], None)[0]) is None
+
+
 def test_a_source_that_failed_makes_the_search_log_red_and_a_clean_rerun_clears_it() -> None:
     clean = SearchReport(
         papers=[_paper("Alpha study")], per_query={"q one": {"openalex": 1, "arxiv": 2}}
