@@ -235,7 +235,7 @@ def test_an_item_the_agent_could_not_finish_is_in_the_question_and_the_answer_is
         inbox=[
             InboxItem(
                 id="i", kind=InboxKind.needs_you, action="toy.repair", object_ref="search_log",
-                question="Item search_log is not met: the search failed", options=[],
+                question="The agent could not finish the search.", options=[],
                 recommended="fix", why="w",
             )
         ],
@@ -244,7 +244,67 @@ def test_an_item_the_agent_could_not_finish_is_in_the_question_and_the_answer_is
     unmet = _unmet(Journal(None, state, persist=False), review)  # type: ignore[arg-type]
     assert list(unmet) == ["search_log"]
     text = question_words([], [], 0, False, list(unmet.values()))
-    assert "Item search_log is not met: the search failed" in text
-    assert "stay open as gaps" in text
+    assert "The agent could not finish the search." in text
+    assert "leaves them as gaps" in text
     review.item_answers["search_log"] = "left as a gap"
     assert _unmet(Journal(None, state, persist=False), review) == {}  # type: ignore[arg-type]
+
+
+# -- the words the researcher reads ----------------------------------------------------------
+
+INTERNAL_KEYS = ("cleaning_recipe", "set_missing_codes", "cannot_repair", "write_recipe_step")
+
+
+def _leaks(text: str) -> list[str]:
+    return [key for key in INTERNAL_KEYS if key in text] + (["κ"] if "κ" in text else [])
+
+
+def _stuck_question(note: str, missing: str, label: str = "the cleaning recipe") -> str:
+    """The text the researcher reads for one item the agent handed over, as the stage review
+    shows it next to the actions the agent did and the open problems."""
+    from logos_contract.actions import PermissionPolicy
+
+    from logos_engine.harness import ActionPipeline, InboxKind, Workspace
+    from logos_engine.harness.stage_review import question_words
+
+    from .toy_engine import ToyCtx
+
+    ctx = ToyCtx([])
+    pipeline = ActionPipeline(ctx, Workspace(ctx), PermissionPolicy(), "toy", [], lambda: None)
+    pipeline.add_needs_you("cleaning_recipe", label, note, missing, "The agent gave up.")
+    (item,) = [i for i in pipeline.inbox() if i.kind is InboxKind.needs_you]
+    assert item.object_ref == "cleaning_recipe"  # the key stays for the log
+    return item.question + "\n" + question_words(["Do a thing"], [], 0, False, [item.question])
+
+
+def test_the_matcher_finds_an_internal_key_when_one_is_present():
+    old = "Item cleaning_recipe is not met: set_missing_codes is refused; kappa κ=0.65"
+    assert _leaks(old) == ["cleaning_recipe", "set_missing_codes", "κ"]
+    assert _leaks("The agent could not finish the cleaning recipe.") == []
+
+
+def test_a_model_reason_with_a_word_of_the_code_never_reaches_the_researcher():
+    text = _stuck_question(
+        "set_missing_codes is refused; the task is specifically to repair stopping",
+        "step 2 (set_missing_codes on credits) is refused",
+    )
+    assert _leaks(text) == []
+    assert "The agent could not finish the cleaning recipe." in text
+    assert "The agent's note" not in text and "What is missing" not in text
+
+
+def test_a_plain_model_reason_shows_behind_a_prefix_that_names_the_agent():
+    text = _stuck_question("No tool can write a greeting in this language.", "")
+    assert "The agent's note: No tool can write a greeting in this language." in text
+    assert _leaks(text) == []
+
+
+def test_the_end_question_stays_near_a_thousand_characters_and_keeps_its_options_text():
+    from logos_engine.harness.stage_review import question_words
+
+    lines = [f"Do thing number {n} on your data ({n} times)" for n in range(7)]
+    risks = ["The cited card says something else than the claim. " * 6] * 5
+    unmet = ["The agent could not finish the screening. The agent's note: " + "agreement " * 30] * 2
+    text = question_words(lines, risks, 0, False, unmet)
+    assert len(text) <= 1000
+    assert text.endswith("send it back with a note that says what to change.")

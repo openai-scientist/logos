@@ -246,15 +246,45 @@ def _stopping(ws: Workspace) -> CheckResult:
 
 
 CONTRACT = [
-    ContractItem("protocol", "protocol", check_protocol),
-    ContractItem("search_log", "search_log", check_search_log, by_code=first_search_call),
-    ContractItem("stopping", "search_log", _stopping),
-    ContractItem("screening", "screening", check_screening, by_code=screen_call),
-    ContractItem("cards", "cards", check_cards, by_code=extract_call),
-    ContractItem("appraisal", "appraisals", check_appraisal, by_code=appraise_call),
-    ContractItem("evidence_map", "evidence_map", check_map, by_code=build_map_call),
-    ContractItem("hypotheses", "hypotheses", check_hypotheses),
-    ContractItem("selected_set", "selected_set", check_selected_set),
+    ContractItem(
+        "protocol", "protocol", check_protocol, label="the plan for the literature review"
+    ),
+    ContractItem(
+        "search_log",
+        "search_log",
+        check_search_log,
+        by_code=first_search_call,
+        label="the record of the searches",
+    ),
+    ContractItem(
+        "stopping", "search_log", _stopping, label="the check that the search found enough"
+    ),
+    ContractItem(
+        "screening",
+        "screening",
+        check_screening,
+        by_code=screen_call,
+        label="the screening of papers, including how well two screeners agree",
+    ),
+    ContractItem("cards", "cards", check_cards, by_code=extract_call, label="the evidence cards"),
+    ContractItem(
+        "appraisal",
+        "appraisals",
+        check_appraisal,
+        by_code=appraise_call,
+        label="the quality rating of the cards",
+    ),
+    ContractItem(
+        "evidence_map",
+        "evidence_map",
+        check_map,
+        by_code=build_map_call,
+        label="the map of the evidence",
+    ),
+    ContractItem("hypotheses", "hypotheses", check_hypotheses, label="the hypotheses"),
+    ContractItem(
+        "selected_set", "selected_set", check_selected_set, label="the choice of hypotheses"
+    ),
 ]
 ACTIONS = {
     a.name: a

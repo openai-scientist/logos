@@ -248,6 +248,20 @@ class StepArgs(BaseModel):
     check_id: str | None = None
 
 
+def _describe_step(args: StepArgs) -> str:
+    match args.kind:
+        case "set_missing_codes":
+            return f"Read {', '.join(args.codes)} as missing in {args.column}."
+        case "normalise_text":
+            return f"Tidy the spelling and spacing of the text in {args.column}."
+        case "cast":
+            return f"Read {args.column} as {args.type or 'another type'}."
+        case "set_invalid_missing":
+            return f"Set the values of {args.column} that fail its check to missing."
+        case _:
+            return f"Change {args.column} in a way the cleaning recipe does not allow."
+
+
 def _cut_refusal(ws: Workspace, args: StepArgs) -> str | None:
     """Why a cut would destroy a column: a key identifies rows, and a check that most rows fail
     shows a wrong rule, not wrong values."""
@@ -380,5 +394,6 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             WRITE_RECIPE_STEP.name,
+            describe=_describe_step,
         ),
     ]

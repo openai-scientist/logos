@@ -121,6 +121,13 @@ class ContractItem:
     #: action still holds. It is made at most three times per item, and not again while the
     #: item is red for the same reason.
     by_code: Callable[[Workspace], tuple[str, BaseModel] | None] | None = None
+    #: What the researcher calls this item, as a noun phrase that follows "finish" ("the cleaning
+    #: recipe"). Empty: the key with spaces for underscores.
+    label: str = ""
+
+    @property
+    def plain_label(self) -> str:
+        return self.label or self.key.replace("_", " ")
 
 
 class ItemStatus(BaseModel):

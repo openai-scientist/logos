@@ -514,7 +514,13 @@ async def work(
                 stuck = now.model_copy(update={"state": ItemState.needs_you, "reason": reason})
                 _emit_change(ctx, now, stuck)
                 status[item.key] = stuck
-                pipeline.add_needs_you(item.key, reason, cause, state.tried[item.key])
+                pipeline.add_needs_you(
+                    item.key,
+                    item.plain_label,
+                    gave_up[-1] if gave_up else "",
+                    now.reason,
+                    cause,
+                )
             state.status = status
             journal.save()
     return status

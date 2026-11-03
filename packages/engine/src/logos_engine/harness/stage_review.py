@@ -53,6 +53,20 @@ def done_lines(items: Sequence[InboxItem], checkpoints: Mapping[str, Checkpoint]
     ]
 
 
+def _clip(text: str, limit: int) -> str:
+    """One line cut at a word, so a long finding or reason cannot fill the question."""
+    line = " ".join(text.split())
+    if len(line) <= limit:
+        return line
+    return line[: limit - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
+#: The question stays near this many characters: the lists shrink, step by step, until it fits.
+_QUESTION_BUDGET = 1000
+#: (actions listed, problems listed, characters of one problem or open item).
+_SHRINKS = ((5, 3, 170), (4, 2, 150), (3, 2, 120), (2, 1, 100), (1, 1, 80))
+
+
 def question_words(
     lines: Sequence[str],
     risks: Sequence[str],
@@ -60,22 +74,48 @@ def question_words(
     last: bool,
     unmet: Sequence[str] = (),
 ) -> str:
+    """The question, trimmed to about ``_QUESTION_BUDGET`` characters. What is cut shows as a
+    count; the full findings stay in the review record."""
+    for shown_lines, shown_risks, width in _SHRINKS:
+        text = _question(
+            lines[:shown_lines],
+            len(lines) - shown_lines,
+            [_clip(r, width) for r in risks[:shown_risks]],
+            len(risks) - shown_risks,
+            [_clip(u, width) for u in unmet],
+            rounds,
+            last,
+        )
+        if len(text) <= _QUESTION_BUDGET:
+            return text
+    return text
+
+
+def _question(
+    lines: Sequence[str],
+    more_lines: int,
+    risks: Sequence[str],
+    more_risks: int,
+    unmet: Sequence[str],
+    rounds: int,
+    last: bool,
+) -> str:
     parts = []
     if lines:
-        parts += [
-            "The agent did this for you without asking first:",
-            *(f"- {line}" for line in lines),
-        ]
+        parts += ["The agent did this for you without asking first:", *(f"- {x}" for x in lines)]
+        if more_lines > 0:
+            parts.append(f"- and {more_lines} more kind{'s' if more_lines > 1 else ''} of action")
     if unmet:
         parts += [
-            "The agent could not finish these and asks you:",
+            "The agent could not finish these:",
             *(f"- {line}" for line in unmet),
-            "If you accept the stage, they stay open as gaps in the result. If you can say how to "
-            "settle one, send the stage back with a note.",
+            "Accepting leaves them as gaps. To settle one, send the stage back with a note.",
         ]
     if risks:
-        parts += ["The independent review found these problems and they are still open:"]
+        parts += ["The independent review left these problems open:"]
         parts += [f"- {risk}" for risk in risks]
+        if more_risks > 0:
+            parts.append(f"- and {more_risks} more")
         parts.append(CHECK_THE_FINDINGS)
     if rounds:
         parts.append(f"You have sent this stage back {rounds} time{'s' if rounds > 1 else ''}.")
