@@ -543,6 +543,13 @@ def test_an_equivalence_verdict_is_worded_as_an_association_within_the_plan_marg
     assert _margin_note("supported", convention) == ""
 
 
+def test_a_trivial_verdict_is_not_worded_as_a_real_effect():
+    words = _PLAIN_VERDICT["trivial"]
+    assert "differs from zero" in words and "whole interval lies inside the margin" in words
+    assert "too small to matter" in words and "real" not in words
+    assert "There is an effect" not in words
+
+
 def test_every_verdict_of_the_tables_has_plain_words():
     assert {*_WITHOUT_MARGIN, "not_computed"} <= set(_PLAIN_VERDICT)
 
@@ -564,6 +571,39 @@ def test_the_report_states_once_how_the_standard_errors_were_computed():
     text = results_md(bundle.model_copy(update={"confirmatory_results": clustered}), s.plan())
     assert text.count("## Standard errors") == 1
     assert "clustered by pupil (41 units)" in text
+
+
+REPEAT_NOTE = (
+    "rows repeat one unit: student_id (7879 units in 8000 rows), so the table is in long or panel "
+    "format; the linear and logistic regressions cluster their standard errors by the unit"
+)
+
+
+def _with_repeat_note(bundle, results):
+    grade = {key: {**g, "notes": [REPEAT_NOTE]} for key, g in bundle.grade.items()}
+    return bundle.model_copy(update={"grade": grade, "confirmatory_results": results})
+
+
+def test_the_repeat_note_gives_way_when_the_analysed_rows_hold_each_unit_once():
+    bundle, _ = scenario.bundle()
+    robust = [{**r, "se_method": "hc3"} for r in bundle.confirmatory_results]
+    text = results_md(_with_repeat_note(bundle, robust), s.plan())
+    assert "after the cleaning recipe each student_id has one row" in text
+    assert "so standard errors do not need clustering" in text
+    assert "rows repeat one unit" not in text and "cluster their standard errors" not in text
+
+
+def test_the_repeat_note_stays_when_the_analysis_clustered_or_did_not_say():
+    bundle, _ = scenario.bundle()
+    clustered = [
+        {**r, "se_method": "cluster_cr1", "permutation_units": {"column": "pupil", "n_units": 41}}
+        for r in bundle.confirmatory_results
+    ]
+    unsaid = [{**r, "se_method": "model"} for r in bundle.confirmatory_results]
+    for results in (clustered, unsaid):
+        text = results_md(_with_repeat_note(bundle, results), s.plan())
+        assert "rows repeat one unit: student_id (7879 units in 8000 rows)" in text
+        assert "do not need clustering" not in text
 
 
 def test_the_report_names_what_the_hypothesis_stage_did_not_study():

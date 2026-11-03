@@ -257,7 +257,7 @@ def capped_source(r: float, card_id: str) -> str:
     one: the convention, said as such."""
     return (
         f"A generic small effect that code computes. Card {card_id} reports a larger correlation "
-        f"(r = {r:.2g}), which is not the least effect that matters, so the conventional small "
+        f"(of size {r:.2g}), which is not the least effect that matters, so the conventional small "
         f"correlation (r = {SMALL_R}) sets the margin."
     )
 
@@ -271,16 +271,16 @@ def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
         capped = capped_correlation(ws, hid)
         if capped is not None and card:
             return (
-                f"convention: the card reports r = {capped:.2g}, more than a small effect, "
-                "so a generic small effect is used"
+                f"convention: the card reports a correlation of size {capped:.2g}, more than a "
+                "small effect, so a generic small effect is used"
             )
         return "convention: a generic small effect computed by code"
     if kind == "literature":
         published = _published(ws, hid)
         if published is not None and card == published[1]:
             return (
-                f"literature: the smallest r the card reports, {published[0]:.2g}; "
-                "check that it measures this pair"
+                "literature: the smallest correlation the card reports has size "
+                f"{published[0]:.2g}; check that it measures this pair"
             )
         return "literature: a value the assistant took from the card; code did not compute it"
     if kind == "instrument":

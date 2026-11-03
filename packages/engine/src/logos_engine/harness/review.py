@@ -304,7 +304,7 @@ _FINDING_LIMIT = 170
 _FIX_LIMIT = 90
 
 
-def _short(text: str, limit: int) -> str:
+def short_text(text: str, limit: int) -> str:
     """``text`` on one line, cut at the last sentence end within ``limit``, or else at a word."""
     line = " ".join(text.split())
     if len(line) <= limit:
@@ -327,8 +327,8 @@ def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
         lines.append("An independent review found these problems in what you are about to fix:")
         found = record["found"]
         lines += [
-            f"- {_short(f['failure_scenario'], _FINDING_LIMIT)} "
-            f"A change that would help: {_short(f['fix'], _FIX_LIMIT)}"
+            f"- {short_text(f['failure_scenario'], _FINDING_LIMIT)} "
+            f"A change that would help: {short_text(f['fix'], _FIX_LIMIT)}"
             for f in found[:_FINDINGS_SHOWN]
         ]
         if len(found) > _FINDINGS_SHOWN:

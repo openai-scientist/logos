@@ -38,10 +38,11 @@ def test_a_program_with_no_covariates_adjusts_for_nothing(tmp_path):
 def test_an_association_is_not_worded_as_an_effect(tmp_path):
     _, ws = world.world(tmp_path)
     lines = describe_estimands(DefineArgs.model_validate(world.ESTIMANDS), ws).splitlines()
-    assert lines[0].startswith("H1: the effect of RemoteWork (Remote compared with In-person) on ")
-    assert lines[1].startswith(
+    assert lines[0].startswith("For every hypothesis: population employed professional developers")
+    assert lines[1].startswith("H1: the effect of RemoteWork (Remote compared with In-person) on ")
+    assert lines[2].startswith(
         "H2: the association between RemoteWork and log ConvertedCompYearly "
-        "(Remote compared with In-person), in "
+        "(Remote compared with In-person)."
     )
     assert not any("these estimands" in line for line in lines)
     per_unit = DefineArgs.model_validate(
@@ -54,10 +55,9 @@ def test_an_association_is_not_worded_as_an_effect(tmp_path):
             ]
         }
     )
-    assert (
-        "the association between x and JobSat (per one more unit of x), in "
-        in describe_estimands(per_unit, ws)
-    )
+    text = describe_estimands(per_unit, ws)
+    assert "the association between x and JobSat (per one more unit of x)." in text
+    assert text.startswith("For this hypothesis: population employed professional developers")
 
 
 PUBLISHED = {"measure": "correlation", "low": -0.76, "high": -0.76, "card_ids": ["card-7"]}
@@ -89,7 +89,9 @@ def test_a_margin_the_convention_caps_is_labelled_a_convention(tmp_path, monkeyp
     assert stored["sesoi"] == decision.SMALL_R and stored["sesoi_source_kind"] == "convention"
     assert "literature" not in stored["sesoi_source"] and "0.76" in stored["sesoi_source"]
     shown = margin_source_words(ws, "H1", stored)
-    assert shown.startswith("convention:") and "0.76" in shown and "literature" not in shown
+    assert shown.startswith("convention:") and "literature" not in shown
+    assert "a correlation of size 0.76" in shown and "r = 0.76" not in shown
+    assert "of size 0.76" in stored["sesoi_source"] and "r = 0.76" not in stored["sesoi_source"]
 
 
 def test_a_margin_the_convention_caps_is_asked_like_any_convention(tmp_path, monkeypatch):
@@ -109,6 +111,7 @@ def test_a_published_margin_below_the_small_effect_stays_literature_and_shows_th
     assert stored["sesoi"] == 0.06 and stored["sesoi_source_kind"] == "literature"
     shown = margin_source_words(ws, "H1", stored)
     assert shown.startswith("literature:") and "check that it measures this pair" in shown
+    assert "has size 0.06" in shown
     assert not ctx.asked
 
 

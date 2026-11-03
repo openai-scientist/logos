@@ -119,7 +119,8 @@ def _split_words(ws: Workspace) -> str:
         f"{name} {round(share * 100)}%" + (f" ({sizes[name]} rows)" if name in sizes else "")
         for name, share in fractions.items()
     ]
-    return ", ".join(parts)
+    counted = "; the counts are of the rows with every question column filled" if sizes else ""
+    return ", ".join(parts) + counted
 
 
 def _unit_lines(ws: Workspace, hid: str) -> list[str]:

@@ -933,11 +933,29 @@ def test_the_researcher_approves_the_estimands_in_plain_words():
     from logos_experiment_design.tools.estimands import DefineArgs, describe_estimands
 
     text = describe_estimands(DefineArgs.model_validate(world.ESTIMANDS))
-    first = text.splitlines()[0]
+    lines = text.splitlines()
+    assert lines[0].startswith("For every hypothesis: population employed professional developers")
+    assert text.count("employed professional developers") == 1
+    first = lines[1]
     assert first.startswith("H1: the effect of RemoteWork (Remote compared with In-person) on ")
-    assert "It is reported as" in first and "(linear_coefficient)" in first and "{" not in text
+    assert "Reported as the adjusted difference in outcome units" in first
+    assert "linear_coefficient" not in text and "{" not in text
     assert "on this scale" not in text and ";" not in first
-    assert len(text.splitlines()) == len(world.ESTIMANDS["estimands"])
+    assert len(lines) == len(world.ESTIMANDS["estimands"]) + 1
+
+
+def test_four_estimands_with_long_texts_stay_near_fifteen_hundred_characters():
+    from logos_experiment_design.tools.estimands import DefineArgs, describe_estimands
+
+    body = copy.deepcopy(world.ESTIMANDS)
+    body["estimands"].append({**body["estimands"][0], "hypothesis_id": "H4"})
+    for e in body["estimands"]:
+        e["population"] = "employed professional developers who answered the survey in full. " * 2
+        e["summary_measure"] = "adjusted difference in mean job satisfaction. " * 12
+    text = describe_estimands(DefineArgs.model_validate(body))
+    assert len(text) <= 1500
+    assert text.count("employed professional developers") == 2
+    assert all(line.endswith(".") for line in text.splitlines())
 
 
 def test_the_events_line_of_an_estimand_appears_only_when_an_event_is_recorded():
@@ -950,9 +968,9 @@ def test_the_events_line_of_an_estimand_appears_only_when_an_event_is_recorded()
         return describe_estimands(DefineArgs.model_validate(body)).splitlines()
 
     assert all("Events after the exposure" not in x for x in lines("no_event_recorded"))
-    assert all(
-        "Events after the exposure: while on treatment." in x for x in lines("while_on_treatment")
-    )
+    shown = lines("while_on_treatment")
+    assert "Events after the exposure: while on treatment." in shown[0]
+    assert all("Events after the exposure" not in x for x in shown[1:])
 
 
 def test_a_causal_estimand_needs_a_measure_an_adjusting_family_estimates(tmp_path):
