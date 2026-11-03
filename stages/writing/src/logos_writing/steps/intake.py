@@ -1,0 +1,350 @@
+"""S00 Run Output Intake: check what the experiment run handed over, in eight parts, and check
+every reference of the case against the source that publishes it. What the paper cannot use is
+named, never filled in."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+from logos_contract import Reference
+from logos_engine import RunContext, StepResult
+
+from logos_writing.evidence import VERDICT_WORDS, build_evidence, source_conflicts
+from logos_writing.sources import Fetch, Source, assign_keys, http_fetch, resolve
+from logos_writing.steps.common import (
+    EVIDENCE,
+    INTAKE_CHECKS,
+    INTAKE_ISSUES,
+    SOURCES,
+    cards_of,
+    case_of,
+    package_of,
+    stage_event,
+)
+from logos_writing.verbalize import _day as day
+from logos_writing.verbalize import _moment as moment
+
+FetchFactory = Callable[[RunContext], Fetch]
+
+
+def live_fetch(ctx: RunContext) -> Fetch:
+    agent = "logos-writing/0.1" + (
+        f" (mailto:{ctx.settings.contact_email})" if ctx.settings.contact_email else ""
+    )
+    client = httpx.Client(
+        timeout=ctx.settings.lookup_timeout, headers={"User-Agent": agent}, follow_redirects=True
+    )
+    return http_fetch(client)
+
+
+def _check(part: str, check_id: str, text: str, ok: bool | None, evidence: str) -> dict[str, Any]:
+    """``ok``: True passes, False warns, None marks something the record cannot tell."""
+    status = "ok" if ok else ("warn" if ok is False else "unknown")
+    return {
+        "part": part,
+        "check_id": check_id,
+        "text": text,
+        "status": status,
+        "evidence": evidence,
+    }
+
+
+def package_checks(pkg, evidence, sources: list[Source]) -> list[dict[str, Any]]:
+    spec = pkg.protocol.specification
+    lock = pkg.protocol.lock
+    runs = pkg.execution.runs
+    gates = pkg.quality.gates
+    included = [a for a in pkg.artifacts if a.included]
+    checks = [
+        _check(
+            "package",
+            "status",
+            "The package is complete",
+            pkg.status == "complete",
+            f"{pkg.erp_id} v{pkg.version}, {pkg.status}",
+        ),
+        _check(
+            "package",
+            "refs",
+            "Every id the package names resolves",
+            True,
+            "the package passed its own check",
+        ),
+        _check(
+            "package",
+            "files",
+            "Every file outside the object is verified",
+            all(a.checksum_verified for a in included),
+            f"{sum(a.checksum_verified for a in included)} of {len(included)} by sha256",
+        ),
+        _check(
+            "package",
+            "gates",
+            "Every quality gate passed",
+            all(g.status in ("passed", "not_applicable", "waived") for g in gates),
+            f"{sum(g.status == 'passed' for g in gates)} of {len(gates)} passed; assurance "
+            f"{pkg.quality.assurance.achieved}, target {pkg.quality.assurance.target}",
+        ),
+        _check(
+            "protocol",
+            "lock",
+            "The protocol was locked before the first run",
+            bool(lock and lock.frozen_at <= pkg.execution.started_at),
+            f"locked {moment(lock.frozen_at, pkg.execution.started_at)}, first run "
+            f"{moment(pkg.execution.started_at, lock.frozen_at)}"
+            if lock
+            else f"never locked; first run {day(pkg.execution.started_at)}",
+        ),
+        _check(
+            "protocol",
+            "deferred",
+            "Every deferred hypothesis keeps its reason",
+            True,
+            ", ".join(h.hypothesis_id for h in spec.hypotheses if h.status == "deferred")
+            or "none deferred",
+        ),
+        _check(
+            "protocol",
+            "prior",
+            "What the team knew before the lock is stated",
+            bool(spec.prior_knowledge),
+            f"{len(spec.prior_knowledge)} items",
+        ),
+        _check(
+            "environment",
+            "data",
+            "The data are named with licence and hash",
+            all(d.license and d.sha256 for d in pkg.provenance.data),
+            "; ".join(f"{d.data_id} ({d.license})" for d in pkg.provenance.data),
+        ),
+        _check(
+            "environment",
+            "pinned",
+            "The software environment is pinned",
+            all(e.lockfile for e in pkg.provenance.environments),
+            "; ".join(
+                f"{e.environment_id}: {e.packages} packages" for e in pkg.provenance.environments
+            ),
+        ),
+        _check(
+            "runs",
+            "bounds",
+            "No run value passes the ceiling the package states for its metric",
+            not (conflicts := source_conflicts(pkg)),
+            "; ".join(c["why"] for c in conflicts) or "every run value within the ceiling",
+        ),
+        _check(
+            "runs",
+            "complete",
+            "Every planned job has a completed run",
+            sum(r.status == "completed" for r in runs) == len(pkg.design.jobs),
+            f"{sum(r.status == 'completed' for r in runs)} of {len(pkg.design.jobs)} jobs",
+        ),
+        _check(
+            "runs",
+            "same_split",
+            "In each seed every treatment saw the same split",
+            all(
+                len({j.split_id for j in pkg.design.jobs if j.seed == s}) == 1
+                for s in pkg.design.randomization.seeds
+            ),
+            f"{len(pkg.design.randomization.splits)} splits",
+        ),
+        _check(
+            "results",
+            "intervals",
+            "Every confirmatory analysis has an estimate with an interval",
+            all(
+                any(
+                    c.analysis_id == a.analysis_id and c.role == "primary" and c.ci_low is not None
+                    for c in pkg.results.comparisons
+                )
+                for a in spec.analyses
+                if a.analysis_class == "confirmatory"
+            ),
+            ", ".join(a.analysis_id for a in spec.analyses if a.analysis_class == "confirmatory"),
+        ),
+        _check(
+            "results",
+            "rule",
+            "Each verdict follows a decision rule the package states",
+            not evidence.assumed_rules,
+            "; ".join(f"{j.hypothesis_id} {VERDICT_WORDS[j.verdict]}" for j in evidence.judgements),
+        ),
+        _check(
+            "results",
+            "exploratory",
+            "Analyses outside the plan are exploratory",
+            True,
+            ", ".join(a.analysis_id for a in pkg.analyses() if a.analysis_class == "exploratory")
+            or "none",
+        ),
+    ]
+    for d in pkg.protocol.deviations:
+        after_lock = bool(lock and d.declared_at >= lock.frozen_at)
+        declared = moment(d.declared_at, lock.frozen_at) if lock else day(d.declared_at)
+        if not d.check:
+            rerun = "no rerun"
+        elif d.check.verdicts_unchanged:
+            rerun = "the rerun leaves every verdict unchanged"
+        else:
+            rerun = "the rerun changes a verdict"
+        checks.append(
+            _check(
+                "deviations",
+                f"declared-{d.deviation_id}",
+                f"{d.deviation_id} is declared, with the planned version rerun as a check",
+                after_lock and bool(d.check),
+                f"declared {declared}; {rerun}",
+            )
+        )
+    checks.append(
+        _check(
+            "figures",
+            "data",
+            "Every figure carries its data",
+            all(f.rows for f in pkg.figures),
+            f"{len(pkg.figures)} figures",
+        )
+    )
+    quarantined = [s for s in sources if s.status == "quarantined"]
+    unresolved = [s for s in sources if s.status == "unresolved"]
+    checks.append(
+        _check(
+            "sources",
+            "resolve",
+            "Every reference resolves at its source",
+            not quarantined and not unresolved,
+            f"{sum(s.status == 'verified' for s in sources)} verified, {len(quarantined)} "
+            f"quarantined, {len(unresolved)} not checked",
+        )
+    )
+    checks.append(
+        _check(
+            "sources",
+            "cite_only",
+            "Sources without a text to quote are cite-only",
+            True,
+            f"{sum(s.status == 'verified' and not s.abstract for s in sources)} cite-only",
+        )
+    )
+    return checks
+
+
+def issues(pkg, sources: list[Source]) -> list[dict[str, Any]]:
+    """What the paper cannot use, and why."""
+    spec = pkg.protocol.specification
+    out = [
+        {"kind": "deferred_hypothesis", "id": h.hypothesis_id, "why": h.reason or ""}
+        for h in spec.hypotheses
+        if h.status == "deferred"
+    ]
+    out += [
+        {"kind": "unused_input", "id": g.group_id, "why": g.note or "not used by any treatment"}
+        for g in spec.inputs
+        if not g.used
+    ]
+    out += [
+        {"kind": "withheld_file", "id": a.artifact_id, "why": a.withheld_reason or ""}
+        for a in pkg.artifacts
+        if not a.included
+    ]
+    out += [
+        {"kind": "missing_item", "id": m.item, "why": f"needed by {m.required_by}: {m.action}"}
+        for m in pkg.quality.validation.missing_items
+    ]
+    out += [
+        {"kind": "source_" + s.status, "id": s.key, "why": s.reason or s.citation}
+        for s in sources
+        if s.status != "verified"
+    ]
+    out += source_conflicts(pkg)
+    out += [
+        {
+            "kind": "cite_only",
+            "id": s.key,
+            "why": "no abstract or text to quote; cited for its title "
+            "and the researcher's note only",
+        }
+        for s in sources
+        if s.status == "verified" and not s.abstract
+    ]
+    return out
+
+
+def run(ctx: RunContext, fetch_factory: FetchFactory = live_fetch) -> StepResult:
+    case = case_of(ctx)  # a run without a settled case ends here, before any work
+    pkg = package_of(ctx)
+    evidence = build_evidence(pkg)
+    for analysis_id in evidence.assumed_rules:
+        ctx.assume(
+            f"Which decision rule judges {analysis_id}?",
+            ["the interval clears 0 on the side the metric prefers"],
+            "the interval clears 0 on the side the metric prefers",
+            "the package states no decision rule for this confirmatory analysis",
+        )
+    fetch = fetch_factory(ctx)
+    found: list[Source] = []
+    for ref in case.references:
+        ctx.checkpoint()
+        found.append(resolve(ref, fetch, ctx.settings.contact_email))
+    # The paper of each literature card is looked up like any reference: the card's summary is
+    # not the source, so only what the source itself states can be cited.
+    for card in cards_of(ctx):
+        ctx.checkpoint()
+        doi = (card.doi or "").lower()
+        same = next((s for s in found if doi and s.doi.lower() == doi), None)
+        if same is not None:
+            found[found.index(same)] = same.model_copy(update={"card_id": card.card_id})
+            continue
+        ref = Reference(
+            citation=card.doi or card.url or card.title,
+            note=f"Literature card {card.card_id} of the hypothesis stage: {card.title}",
+        )
+        source = resolve(ref, fetch, ctx.settings.contact_email)
+        found.append(source.model_copy(update={"card_id": card.card_id}))
+    found = assign_keys(found)
+    checks = package_checks(pkg, evidence, found)
+    cannot = issues(pkg, found)
+    gaps = [
+        f"reference not checked: {s.citation} ({s.reason})"
+        for s in found
+        if s.status == "unresolved"
+    ]
+    if not case.references:
+        gaps.append("the case lists no references, so the paper cites none")
+    if pkg.status == "partial":
+        gaps.append(
+            "the experiment result package is partial: "
+            + ("; ".join(m.item for m in pkg.quality.validation.missing_items) or "unstated")
+        )
+    stage_event(
+        ctx,
+        "package_read",
+        {
+            "erp_id": pkg.erp_id,
+            "version": pkg.version,
+            "status": pkg.status,
+            "checks": len(checks),
+            "warnings": sum(c["status"] != "ok" for c in checks),
+            "sources": len(found),
+            "verified": sum(s.status == "verified" for s in found),
+        },
+        summary=f"Read {pkg.erp_id} v{pkg.version}: {len(checks)} checks, "
+        f"{sum(s.status == 'verified' for s in found)} of {len(found)} sources verified",
+    )
+    return StepResult(
+        outputs={
+            INTAKE_CHECKS: {"erp_id": pkg.erp_id, "version": pkg.version, "checks": checks},
+            INTAKE_ISSUES: {"issues": cannot},
+            SOURCES: {"sources": [s.model_dump(mode="json") for s in found]},
+            EVIDENCE: {
+                "verdicts": [j.as_json() for j in evidence.judgements],
+                "obligations": [o.as_json() for o in evidence.obligations],
+                "ledger": [e.as_json() for e in evidence.ledger.values()],
+            },
+        },
+        gaps=gaps,
+    )

@@ -140,6 +140,7 @@ class RunRecord(BaseModel):
     #: A resume with a raised budget sets it to the tokens already used plus the new budget.
     token_limit: int | None = None
     uploaded: dict[str, str] = Field(default_factory=dict)  # "<name>@<sha>@<primary>" -> id
+    last_upload: dict[str, str] = Field(default_factory=dict)  # name -> sha256 of its last upload
     versions: dict[str, int] = Field(default_factory=dict)  # schema id -> last version
     incomplete: bool = False  # a limit ended the run early
     gaps: list[str] = Field(default_factory=list)

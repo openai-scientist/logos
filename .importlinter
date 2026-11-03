@@ -6,6 +6,7 @@ root_packages =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_writing
     logos_oversight
     logos_paper
     logos_contract
@@ -21,6 +22,7 @@ modules =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_writing
     logos_oversight
     logos_paper
 
@@ -34,6 +36,7 @@ forbidden_modules =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_writing
     logos_oversight
     logos_paper
 
@@ -47,6 +50,7 @@ forbidden_modules =
     logos_hypothesis
     logos_experiment_design
     logos_dataset
+    logos_writing
     logos_oversight
     logos_paper
 

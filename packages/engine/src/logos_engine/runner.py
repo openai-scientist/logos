@@ -138,6 +138,7 @@ class Runner:
         self.platform = platform
         self.control = control
         self.wake = wake
+        self._primary = spec.primary_artifact  # the run's own, once its settings end it early
         request = store.request
         settings = spec.parse_settings(request.settings)
         self.usage = usage if usage is not None else UsageMeter(store.record.usage)
@@ -173,6 +174,7 @@ class Runner:
             limits=Limits(max_auto_revisions=request.review_policy.max_auto_revisions),
             inputs=inputs,
             history=history,
+            max_loops=dict(spec.max_loops),
         )
 
     # -- entry --------------------------------------------------------------------------
@@ -294,10 +296,15 @@ class Runner:
     async def _drive(self) -> None:
         store, spec = self.store, self.spec
         self.control.check()
-        self.ctx.bind_uploader(self._upload_for_step, asyncio.get_running_loop())
+        self.ctx.bind_uploader(
+            self._upload_for_step, asyncio.get_running_loop(), self._deliver_during_step
+        )
         self.ctx.bind_platform(self.platform)
         self.ctx.bind_asker(self._ask, self._close_ask)
         await self._fetch_inputs()
+        end = self._early_end()
+        primary = end[1] if end is not None else spec.primary_artifact
+        self._primary = primary
         key: str | None = spec.steps[0].key
         while key is not None:
             self.control.check()
@@ -311,6 +318,7 @@ class Runner:
                     manifest = await self._run_step(step)
                 else:
                     await self._replay(step)
+                await self._deliver_step(step, manifest, primary)
                 where = "in a gate after"
                 override = await self._gates(step, manifest)
             except StageCapReached:
@@ -318,7 +326,28 @@ class Runner:
                 self._limit(f"token cap {self.budget.limit} reached {where} step {key}")
                 break
             key = self._advance(step, manifest, override)
-        await self._publish()
+            if (
+                end is not None
+                and step.key == end[0]
+                and (key is None or spec.index(key) > spec.index(step.key))
+            ):
+                break
+        await self._publish(primary)
+
+    def _early_end(self) -> tuple[str, str] | None:
+        """The step this run ends after and the output it then publishes, when its settings
+        end it early."""
+        if self.spec.early_end is None:
+            return None
+        end = self.spec.early_end(self.ctx)
+        if end is None:
+            return None
+        step_key, primary = end
+        if step_key not in [s.key for s in self.spec.steps]:
+            raise StepError("EARLY_END_INVALID", f"the run cannot end after {step_key!r}")
+        if primary not in self.spec.output_schemas:
+            raise StepError("EARLY_END_INVALID", f"{primary!r} is not an output of the engine")
+        return end
 
     async def _replay(self, step: Step) -> None:
         """A skipped step's content events, so a viewer of this run sees what it holds."""
@@ -385,23 +414,37 @@ class Runner:
                 "run.step_changed", payload={"from": previous}, phase=step.phase, step_key=step.key
             )
         ctx.begin(step.key)
-        try:
-            result = await self._call(step.run, ctx)
-        except RunInterrupted:
-            raise
-        except Exception as exc:  # noqa: BLE001 - reported as the step's failure
-            spent = _budget_cause(exc)
-            if spent is not None:
-                if spent is exc:
-                    raise
-                raise spent from exc
-            unavailable = _provider_cause(exc)
-            if unavailable is not None:
-                if unavailable is exc:
-                    raise
-                raise unavailable from exc
-            code = getattr(exc, "code", "STEP_FAILED")
-            raise StepError(code, f"step {step.key} failed: {type(exc).__name__}: {exc}") from exc
+        result = None
+        for attempt in (1, 2):
+            try:
+                result = await self._call(step.run, ctx)
+                break
+            except RunInterrupted:
+                raise
+            except Exception as exc:  # noqa: BLE001 - reported as the step's failure
+                spent = _budget_cause(exc)
+                if spent is not None:
+                    if spent is exc:
+                        raise
+                    raise spent from exc
+                unavailable = _provider_cause(exc)
+                if unavailable is not None:
+                    if unavailable is exc:
+                        raise
+                    raise unavailable from exc
+                if step.retryable and attempt == 1:
+                    logger.warning("step %s failed once, retrying: %s", step.key, scrub(str(exc)))
+                    ctx.emit(
+                        f"{self.spec.engine_key}.step_retry",
+                        {"error": type(exc).__name__},
+                        summary=f"Step {step.key} failed, retrying once",
+                    )
+                    ctx.begin(step.key)
+                    continue
+                code = getattr(exc, "code", "STEP_FAILED")
+                raise StepError(
+                    code, f"step {step.key} failed: {type(exc).__name__}: {exc}"
+                ) from exc
         if not isinstance(result, StepResult):
             raise StepError("STEP_RESULT_INVALID", f"step {step.key} did not return a StepResult")
         if result.next is not None:
@@ -614,6 +657,45 @@ class Runner:
             raise StepError("GATE_ARTIFACT_MISSING", f"gate draft {name!r} is not a step output")
         return await self._upload(name, found[1], primary=False)
 
+    async def _deliver_step(self, step: Step, manifest: StepManifest, primary: str) -> None:
+        """With ``deliver_each_step``: upload the declared outputs of the step but the primary.
+        An upload the Platform cannot take does not stop the run: the output goes up when the
+        step is passed again, or at the end."""
+        if not self.spec.deliver_each_step:
+            return
+        for name in self.spec.output_schemas:
+            digest = manifest.outputs.get(name)
+            if name == primary or digest is None:
+                continue
+            if digest == self.store.record.last_upload.get(name):
+                continue  # what the Platform holds already
+            try:
+                await self._deliver(name, self.store.read_output(step.key, name))
+            except PlatformClosed:
+                raise
+            except PlatformError as exc:
+                logger.warning("upload of %s after step %s failed: %s", name, step.key, exc)
+
+    async def _deliver(self, name: str, data: bytes) -> None:
+        """Upload a non-primary output unless the last upload of its name carried these bytes.
+        Bytes an earlier upload carried go up again when a later one replaced them."""
+        last = self.store.record.last_upload.get(name)
+        if last == sha256(data):
+            return
+        await self._upload(name, data, primary=False, fresh=last is not None)
+
+    async def _deliver_during_step(self, name: str, data: bytes) -> None:
+        """``ctx.deliver``: an output of the running step goes up now, as ``_deliver_step`` sends
+        it when the step is done; an upload the Platform cannot take does not stop the step."""
+        if name == self._primary:
+            raise StepError("DELIVER_PRIMARY", f"{name!r} is the primary: it goes up at the end")
+        try:
+            await self._deliver(name, data)
+        except PlatformClosed:
+            raise
+        except PlatformError as exc:
+            logger.warning("upload of %s during step %s failed: %s", name, self.ctx.step_key, exc)
+
     async def _upload_for_step(self, name: str, schema_id: str, data: bytes, primary: bool) -> str:
         """``ctx.upload``: same path as every artifact; the cache makes a repeat return one id."""
         if not self.spec.allows_schema(schema_id):
@@ -630,14 +712,18 @@ class Runner:
         primary: bool,
         metadata: dict | None = None,
         schema_id: str | None = None,
+        fresh: bool = False,
     ) -> str:
+        """Upload once per name, bytes and primary flag; ``fresh`` uploads again bytes a later
+        upload of the name replaced."""
         store = self.store
         schema_id = schema_id or self.spec.output_schemas.get(name)
         if schema_id is None:
             raise StepError("ARTIFACT_UNDECLARED", f"output {name!r} is not in output_schemas")
         record = store.record
-        cache_key = f"{name}@{sha256(data)}@{int(primary)}"
-        if cache_key in record.uploaded:
+        digest = sha256(data)
+        cache_key = f"{name}@{digest}@{int(primary)}"
+        if cache_key in record.uploaded and not fresh:
             return record.uploaded[cache_key]
         version = record.versions.get(schema_id, 0) + 1
         meta = ArtifactMeta(
@@ -646,13 +732,14 @@ class Runner:
             primary=primary,
             filename=name,
             media_type=media_type(name),
-            sha256=sha256(data),
+            sha256=digest,
             review_round=record.attempt,
             metadata=metadata or {},
         )
         artifact_id = await self.platform.push_artifact(meta, data)
         store.update(
             uploaded={**record.uploaded, cache_key: artifact_id},
+            last_upload={**record.last_upload, name: digest},
             versions={**record.versions, schema_id: version},
         )
         store.append_event(
@@ -668,7 +755,7 @@ class Runner:
         )
         return artifact_id
 
-    async def _publish(self) -> None:
+    async def _publish(self, primary_name: str) -> None:
         store, spec = self.store, self.spec
         self._flush_usage()
         record = store.record
@@ -681,16 +768,20 @@ class Runner:
             review_complete = False
         for name in spec.output_schemas:
             found = store.find_output(name, manifests)
-            if name != spec.primary_artifact and found is not None:
+            if name == primary_name or found is None:
+                continue
+            if spec.deliver_each_step:
+                await self._deliver(name, found[1])  # most went up when their step was done
+            else:
                 await self._upload(name, found[1], primary=False)
-        primary = store.find_output(spec.primary_artifact, manifests)
+        primary = store.find_output(primary_name, manifests)
         if primary is None:
             raise StepError(
                 "PRIMARY_ARTIFACT_MISSING",
-                f"no step produced {spec.primary_artifact!r} before the run ended",
+                f"no step produced {primary_name!r} before the run ended",
             )
         artifact_id = await self._upload(
-            spec.primary_artifact,
+            primary_name,
             primary[1],
             primary=True,
             metadata={

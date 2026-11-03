@@ -98,6 +98,12 @@ from management.research.project_artifact import (
 from management.research.project_budget import over_budget
 from management.research.project_record import record_decision, record_stage_tests
 from management.research.reviews import validate_gate_action
+from management.research.sample_input import (
+    attach_sample,
+    sample_artifacts,
+    sample_charter,
+    sample_refs,
+)
 from management.research.seal import data_card, latest_seal, to_contract, write_seal
 from management.research.stage_runs import (
     append_run_event,
@@ -174,9 +180,11 @@ async def start_research_run(
     pipeline_key=None,
     dataset_version=None,
     validation_version=None,
+    sample_input=False,
 ):
     """Start a run from its draft research case. Without a dataset and without a PI there is
-    nothing left to wait for, so the case is settled here.
+    nothing left to wait for, so the case is settled here. A run from sample results is settled
+    here too, on the sample's charter: it was approved on the run that produced the results.
 
     The PI reads the chosen question. A case with a problem gets its charter
     consultation first. A case without one (explore_dataset) starts the dataset stage at once;
@@ -201,7 +209,7 @@ async def start_research_run(
                 409, "ENGINE_CONTRACT_MISMATCH", "Engine does not support the pipeline stage"
             )
     await load_models(db, app_state.secret_box)
-    if dataset_version is None and not settings.pi_service:
+    if dataset_version is None and not settings.pi_service and not sample_input:
         case = settled_from_start(case)
     run = ResearchRun(
         project_id=project.id,
@@ -222,6 +230,12 @@ async def start_research_run(
     )
     db.add(run)
     await db.flush()
+    if sample_input:
+        await attach_sample(db, app_state, run)
+        # The results come with the charter of the run that produced them: none is asked for.
+        settle(run, charter=sample_charter())
+        if run.charter_status == "pending":
+            run.charter_status = "settled"
     if run.charter_status == "pending" and case.problem is not None:
         # The first stage starts when the charter is settled.
         await request_consultation(db, app_state, run, "charter")
@@ -238,7 +252,16 @@ async def start_research_run(
 
 
 async def first_stage_inputs(db, app_state, run) -> Inputs:
-    """What the first stage gets besides the case (`start_stage` adds that): the dataset."""
+    """What the first stage gets besides the case (`start_stage` adds that): the dataset, or
+    the sample results a run without results of its own was given."""
+    sample = await sample_artifacts(db, run)
+    if sample:
+        engine_key = app_state.settings.pipelines[run.pipeline_key][0].engine
+        return Inputs(
+            artifacts=sample_refs(
+                sample, lambda a, primary: artifact_ref(app_state, engine_key, a, primary=primary)
+            )
+        )
     if run.dataset_version_id is None:
         return Inputs()
     version = await db.get(DatasetVersion, run.dataset_version_id)
@@ -429,7 +452,10 @@ async def start_stage(
     models, integrations = await _engine_keys(db, app_state, caps)
     platform = await load_platform_settings(db)
     remaining = tokens_left(run)
-    engine_settings = await effective_engine_settings(db, stage.engine, caps.settings_schema)
+    engine_settings = {
+        **await effective_engine_settings(db, stage.engine, caps.settings_schema),
+        **stage.settings,
+    }
     profile = _engine_profile(run, caps)
     snapshot = {
         "models": {

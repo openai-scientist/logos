@@ -1,0 +1,239 @@
+"""S02 Evidence Ledger & Research Readiness: index every value and every quotable sentence,
+recompute what the package lets code recompute, list what is missing, and ask whether to start
+writing.
+
+The package holds the observations of every run; what it computes from them (means over runs,
+estimates averaged over seeds, the data of each figure) is recomputed here and compared. The raw
+traces stay outside the object; they are named by their checksums, which the package verified.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from statistics import mean
+
+from logos_engine import AskOption, RunContext, StepError, StepResult
+
+from logos_writing.frame import present_and_partial
+from logos_writing.sources import Source
+from logos_writing.steps.common import (
+    DATA_REPORT,
+    DECISIONS,
+    EVIDENCE_LEDGER,
+    INTAKE_ISSUES,
+    READINESS,
+    all_sources,
+    frame_of,
+    stage_event,
+)
+from logos_writing.style import split_sentences
+from logos_writing.tokens import render_value
+
+TOLERANCE = 5e-4
+
+
+def recompute(pkg) -> list[dict]:
+    """Every value the package computes from its own records, computed again."""
+    out = []
+    obs: dict[tuple[str, str], list[float]] = defaultdict(list)
+    job = {j.job_id: j for j in pkg.design.jobs}
+    treatment = {
+        r.run_id: job[r.job_id].treatment_id for r in pkg.execution.runs if r.job_id in job
+    }
+    by_run = {
+        (o.run_id, o.metric_id): o.value for o in pkg.results.observations if o.value is not None
+    }
+    for (run_id, metric), value in by_run.items():
+        obs[(treatment.get(run_id, ""), metric)].append(value)
+    for d in pkg.results.descriptives:
+        if d.metric_id and d.run_ids and d.analysis_id is None:
+            values = [by_run[(r, d.metric_id)] for r in d.run_ids if (r, d.metric_id) in by_run]
+            if len(values) == len(d.run_ids):
+                again = mean(values)
+                out.append(
+                    {
+                        "record": d.descriptive_id,
+                        "what": "mean of its runs",
+                        "package": d.value,
+                        "recomputed": round(again, 6),
+                        "match": abs(again - d.value) <= 1e-3,
+                    }
+                )
+    for c in pkg.results.comparisons:
+        if c.per_seed:
+            again = mean(c.per_seed)
+            out.append(
+                {
+                    "record": c.comparison_id,
+                    "what": "mean of the per-seed estimates",
+                    "package": c.estimate,
+                    "recomputed": round(again, 6),
+                    "match": abs(again - c.estimate) <= TOLERANCE,
+                }
+            )
+    comparisons = {c.comparison_id: c for c in pkg.results.comparisons}
+    observations = {o.observation_id: o for o in pkg.results.observations}
+    descriptives = {d.descriptive_id: d for d in pkg.results.descriptives}
+    for f in pkg.figures:
+        matched = 0
+        for row in f.rows:
+            for sid in f.source_ids:
+                rec = comparisons.get(sid) or descriptives.get(sid) or observations.get(sid)
+                value = (
+                    getattr(rec, "estimate", None)
+                    if sid in comparisons
+                    else getattr(rec, "value", None)
+                )
+                if value is not None and any(
+                    isinstance(v, int | float) and abs(v - value) <= TOLERANCE for v in row.values()
+                ):
+                    matched += 1
+                    break
+        out.append(
+            {
+                "record": f.figure_id,
+                "what": "rows found in the records it names",
+                "package": len(f.rows),
+                "recomputed": matched,
+                "match": matched == len(f.rows),
+            }
+        )
+    return out
+
+
+def spans(sources: list[Source]) -> list[dict]:
+    """Each sentence of each verified source's abstract, quotable with its location."""
+    out = []
+    for s in sources:
+        if s.status != "verified":
+            continue
+        for i, sentence in enumerate(split_sentences(s.abstract), start=1):
+            out.append({"span_id": f"{s.key}#abstract.{i}", "source": s.key, "text": sentence})
+    return out
+
+
+def run(ctx: RunContext) -> StepResult:
+    frame = frame_of(ctx, frozen=False)
+    pkg = frame.evidence.pkg
+    sources = all_sources(ctx)
+    quotes = spans(sources)
+    checks = recompute(pkg)
+    report = ctx.read_json("data_report", DATA_REPORT)
+    blocked_fields = [f for f in report["fields"] if f["status"] == "bad"]
+    present, partial = present_and_partial(report["fields"])
+    cannot = ctx.read_json("intake", INTAKE_ISSUES)["issues"]
+    ledger = [
+        {"key": k, "printed": render_value(e, None), "label": e.label, "record": e.source}
+        for k, e in frame.ledger.items()
+    ]
+    references = [
+        {
+            "key": s.key,
+            "status": s.status,
+            "via": s.via,
+            "title": s.title,
+            "doi": s.doi,
+            "url": s.url,
+            "reason": s.reason,
+            "quotable": bool(s.abstract),
+        }
+        for s in sources
+    ]
+    mismatched = [c for c in checks if not c["match"]]
+    summary = [
+        (
+            "ok" if not blocked_fields else "bad",
+            f"{present} of {len(report['fields'])} data report fields present, {partial} partial",
+        ),
+        (
+            "ok" if not mismatched else "warn",
+            f"{len(checks) - len(mismatched)} of {len(checks)} computed values match on recompute",
+        ),
+        ("ok", f"{len(ledger)} ledger values, {len(quotes)} quotable source sentences"),
+    ]
+    quarantined = [s for s in sources if s.status != "verified"]
+    if quarantined:
+        summary.append(
+            (
+                "warn",
+                f"{len(quarantined)} reference(s) not cited: "
+                + "; ".join(f"{s.key} ({s.reason})" for s in quarantined),
+            )
+        )
+    for item in cannot:
+        if item["kind"] == "missing_item":
+            summary.append(("bad", f"blocked: {item['id']}, {item['why']}"))
+        elif item["kind"] == "deferred_hypothesis":
+            summary.append(("warn", f"not argued, deferred: {item['id']}, {item['why']}"))
+    readiness = (
+        "\n".join(
+            [
+                "# Research readiness",
+                "",
+                *[f"- **{s}** {t[:1].upper() + t[1:]}" for s, t in summary],
+                "",
+                "## Recomputed",
+                "",
+                *[
+                    f"- {c['record']}: {c['what']}, {'match' if c['match'] else 'MISMATCH'}"
+                    for c in checks
+                ],
+            ]
+        )
+        + "\n"
+    )
+
+    answer = ctx.ask(
+        "Start writing from this record?",
+        [
+            AskOption(id="go", label="Start from this record, and nothing else"),
+            AskOption(id="hold", label="Hold until the record is completed"),
+        ],
+        "go",
+        "; ".join(t for _, t in summary[:4]),
+    )
+    if answer.option_id == "hold":
+        raise StepError(
+            "RECORD_HELD",
+            "The researcher held the paper until the record is completed: "
+            + (answer.text or "no reason given"),
+        )
+    gaps = [
+        f"recomputed {c['record']} ({c['what']}) does not match the package" for c in mismatched
+    ]
+    stage_event(
+        ctx,
+        "ledger_ready",
+        {
+            "values": len(ledger),
+            "spans": len(quotes),
+            "recomputed": len(checks),
+            "mismatched": len(mismatched),
+            "references": len(references),
+        },
+        summary=f"Ledger: {len(ledger)} values, {len(quotes)} source sentences; "
+        f"{len(checks) - len(mismatched)} of {len(checks)} recomputed values match",
+    )
+    return StepResult(
+        outputs={
+            EVIDENCE_LEDGER: {
+                "ledger": ledger,
+                "spans": quotes,
+                "references": references,
+                "recomputed": checks,
+                "missing": cannot,
+            },
+            READINESS: readiness,
+            DECISIONS: {
+                "decisions": [
+                    {
+                        "stop": "G0",
+                        "question": "Start writing from this record?",
+                        "answer": answer.option_id,
+                        "by": answer.by,
+                    }
+                ]
+            },
+        },
+        gaps=gaps,
+    )

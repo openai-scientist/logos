@@ -25,8 +25,8 @@ class PlatformSettings(BaseModel):
     # Evidence rounds a run may use: a send-back out of a stage that published records starts one.
     max_rounds: int = Field(3, ge=1)
     # Tokens (input + output) a run may spend: the default for a new run and the most it may have.
-    run_default_token_budget: int = Field(4_000_000, gt=0)
-    run_max_token_budget: int = Field(20_000_000, gt=0)
+    run_default_token_budget: int = Field(30_000_000, gt=0)
+    run_max_token_budget: int = Field(60_000_000, gt=0)
     # Sent to the PI service with each consultation.
     oversight_llm_timeout_seconds: float = Field(180, gt=0)
     # Sent to OpenAlex as `mailto` by the PI literature search.

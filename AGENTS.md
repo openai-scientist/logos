@@ -17,7 +17,7 @@ rebuild it here.
 
 ```text
 packages/   contract, engine, tables, discovery, analysis (logos_<name>): shared libraries, no service
-stages/     dataset, hypothesis, experiment-design, execution, paper: one HTTP engine per stage
+stages/     dataset, hypothesis, experiment-design, execution, paper, writing: one HTTP engine per stage
 services/   management (the Platform), oversight (the AI PI), runner (computes next to the data)
 eval/       scored benches with real models (logos_eval)
 scripts/    workspace tooling (lanes.py: the test selector)
@@ -43,7 +43,7 @@ Run from the repository root.
 | `task lint-imports`, `task ruff` | import rules; lint of every project |
 
 Projects: `management`, `logos-oversight`, `logos-dataset`, `logos-hypothesis`,
-`logos-experiment-design`, `logos-execution`, `logos-paper`, `logos-runner`, `logos-contract`, `logos-engine`,
+`logos-experiment-design`, `logos-execution`, `logos-paper`, `logos-writing`, `logos-runner`, `logos-contract`, `logos-engine`,
 `logos-tables`, `logos-discovery`, `logos-analysis`, `logos-eval`. The machine has little
 memory: keep xdist at `N=4` (the default; four management workers peak at about 2.5GB) and never
 run two suites at once.
@@ -156,6 +156,12 @@ Frontend impact: none. | Frontend impact: <what the frontend can notice>
   only words its verdict allows (`lexicon.py`); code-written text passes the same check, so test
   new code prose against every verdict. A citation names a card whose DOI resolved, with the
   quote that supports it. The paper reads only the five hand-off objects, never a data row.
+- **writing**: a model never types a result: every number is a ledger mark (`{{key}}`) that code
+  prints, and a typed numeral must appear in the package's own text. Verdicts come from each
+  analysis's decision rule in code (`evidence.py`), never from a model. A citation names a source
+  `sources.py` verified; an unconfirmed reference is quarantined, never cited. Claim statuses,
+  IN/OUT labels and the claim ceiling come from code (`frame.py`, `argument.py`). A new hard rule
+  goes into `paper.py` or `style.py` and the prompt of its step in `prompts.py`.
 
 ## Runner and tables (`services/runner`, `packages/tables`, `packages/analysis`)
 

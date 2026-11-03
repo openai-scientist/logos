@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from logos_contract import (
     EVIDENCE_RECORDS,
     REVIEW_FINDINGS,
+    REVISION_DIFF,
+    REVISION_RESPONSE,
     GateAnswer,
     GateKind,
     GateOption,
@@ -33,7 +35,9 @@ OUTPUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 GATE_MODES = frozenset({InteractionMode.light})
 MAX_LIGHT_GATES = 3
 # Schemas the contract owns and the Platform reads; any engine may output them.
-CONTRACT_OUTPUT_SCHEMAS = frozenset({EVIDENCE_RECORDS, REVIEW_FINDINGS})
+CONTRACT_OUTPUT_SCHEMAS = frozenset(
+    {EVIDENCE_RECORDS, REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE}
+)
 
 
 class SpecError(ValueError):
@@ -63,12 +67,14 @@ StepFn = Callable[["RunContext"], "StepResult | Awaitable[StepResult]"]
 
 @dataclass(frozen=True)
 class Step:
-    """``run`` may be sync (runs in a thread) or async."""
+    """``run`` may be sync (runs in a thread) or async. ``retryable`` allows one retry after an
+    exception."""
 
     key: str
     label: str
     phase: Phase
     run: StepFn
+    retryable: bool = False
 
 
 # question: (prompt, options) with the first option as the default.
@@ -113,6 +119,9 @@ class EngineSpec:
     activity_types: Sequence[str] = ()
     feedback_schemas: Sequence[str] = ()
     auto_revision: bool = False
+    # Upload each declared output but the primary as soon as the step that wrote it is done, and
+    # again when a rerun changes it; False uploads them once, when the run publishes.
+    deliver_each_step: bool = False
     reuses_prior_run: bool = False
     # Engine state outside the steps, copied after the engine copied the finished steps of the
     # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
@@ -129,6 +138,10 @@ class EngineSpec:
     # steps reused from a prior run), with the step key: the engine sends that step's content
     # events again (``RunContext.content`` drops what this run already sent). None: no replay.
     replay: Callable[[RunContext, str], Awaitable[None]] | None = None
+    # Where a run ends early, by its settings: the step after which it publishes and the output
+    # that is then its primary artifact. None (or a hook that returns None) runs every step and
+    # publishes ``primary_artifact``.
+    early_end: Callable[[RunContext], tuple[str, str] | None] | None = None
 
     def __post_init__(self) -> None:
         self.steps = tuple(self.steps)

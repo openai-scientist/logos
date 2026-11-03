@@ -70,7 +70,7 @@ class AccessSettings(_Section):
 
 class RunsSettings(_Section):
     mode: Literal["light", "auto"] = "light"
-    token_budget: int = Field(4_000_000, strict=True, gt=0, le=20_000_000)
+    token_budget: int = Field(30_000_000, strict=True, gt=0, le=60_000_000)
     fields: Tags = []
     starters: Literal["researchers", "managers"] = "researchers"
     concurrent: Count = "2"

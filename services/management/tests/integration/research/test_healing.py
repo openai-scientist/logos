@@ -19,7 +19,7 @@ from management.research.orchestrator import (
 from tests.helpers.identity import mutation_headers
 from tests.helpers.pi_env import pi_env
 from tests.helpers.projects import PROJECTS
-from tests.helpers.research import make_scheduled_stages_due, open_pipeline_api
+from tests.helpers.research import RUN_BUDGET, make_scheduled_stages_due, open_pipeline_api
 
 
 @pytest.fixture
@@ -350,7 +350,7 @@ async def test_recovery_is_none_while_a_stage_runs_normally(api):
 async def test_recovery_for_a_budget_stop(api):
     harness, client, _, project, run, fakes = api
     latest = (await stages(harness, run))[-1]
-    await fakes["hypothesis"].report_usage(latest.engine_run_id, tokens=4_000_000)
+    await fakes["hypothesis"].report_usage(latest.engine_run_id, tokens=RUN_BUDGET)
 
     data = await run_data(client, project, run)
     assert data["status"] == "budget_exceeded"

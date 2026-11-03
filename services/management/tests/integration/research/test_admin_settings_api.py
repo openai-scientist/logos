@@ -187,7 +187,8 @@ async def test_a_saved_row_with_dropped_keys_still_loads(admin):
     async with harness.factory() as db:
         loaded = await load_platform_settings(db)
     assert loaded.max_iterations == 4
-    assert (loaded.run_default_token_budget, loaded.run_max_token_budget) == (4_000_000, 20_000_000)
+    budgets = (loaded.run_default_token_budget, loaded.run_max_token_budget)
+    assert budgets == (30_000_000, 60_000_000)
     assert not hasattr(loaded, "engine_health_interval_seconds")
 
 

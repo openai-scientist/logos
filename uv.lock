@@ -29,6 +29,7 @@ members = [
     "logos-runner",
     "logos-tables",
     "logos-workspace",
+    "logos-writing",
     "management",
 ]
 constraints = [
@@ -1862,6 +1863,41 @@ dev = [
     { name = "pytest-split", specifier = ">=0.10,<1" },
     { name = "pytest-xdist", specifier = ">=3.6,<4" },
     { name = "ruff", specifier = ">=0.8,<1" },
+]
+
+[[package]]
+name = "logos-writing"
+version = "0.1.0"
+source = { editable = "stages/writing" }
+dependencies = [
+    { name = "httpx" },
+    { name = "logos-contract" },
+    { name = "logos-engine" },
+    { name = "matplotlib" },
+    { name = "pydantic" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "logos-contract", editable = "packages/contract" },
+    { name = "logos-engine", editable = "packages/engine" },
+    { name = "matplotlib", specifier = ">=3.9" },
+    { name = "pydantic", specifier = ">=2.6" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
+    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
+    { name = "ruff", specifier = ">=0.5" },
 ]
 
 [[package]]

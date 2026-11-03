@@ -31,6 +31,7 @@ from tests.helpers.pi_env import (
     pi_env,
 )
 from tests.helpers.projects import PROJECTS
+from tests.helpers.research import RUN_BUDGET
 
 pytestmark = pytest.mark.slow
 
@@ -564,8 +565,8 @@ async def test_secret_not_stored_in_consultation_request(tmp_path):
 async def test_consultation_tokens_count_against_the_run(tmp_path):
     async with pi_env(tmp_path, "light") as env:
         request = env.pi.of_kind("charter")[0]
-        assert request.token_budget == 4_000_000  # nothing was spent yet
-        assert request.situation.budget.limit_tokens == 4_000_000
+        assert request.token_budget == RUN_BUDGET  # nothing was spent yet
+        assert request.situation.budget.limit_tokens == RUN_BUDGET
         await env.pi.respond(
             request,
             decided(
@@ -596,7 +597,7 @@ async def test_consultation_tokens_add_to_the_stage_tokens_and_shrink_the_next_b
         outcome = next_outcome(env)
         assert outcome.consultation_id != first.consultation_id
         # The PI is asked with what the run has left after the stage's tokens.
-        assert outcome.token_budget == 4_000_000 - 10_000
+        assert outcome.token_budget == RUN_BUDGET - 10_000
         assert outcome.situation.budget.spent_tokens == 10_000
         await env.pi.respond(
             outcome,

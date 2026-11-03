@@ -62,6 +62,33 @@ class ReviewFindings(ContractModel):
         return self
 
 
+class RevisionItem(ContractModel):
+    finding_id: str
+    outcome: Literal["fixed", "rebutted", "not_fixed"]
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def validate_note(self) -> Self:
+        if self.outcome != "fixed" and not (self.note and self.note.strip()):
+            raise ValueError("rebutted and not_fixed require a note")
+        return self
+
+
+class RevisionResponse(ContractModel):
+    round: int = Field(ge=1)
+    artifact_before: str
+    artifact_after: str
+    items: list[RevisionItem]
+
+
+class RevisionDiff(ContractModel):
+    round: int = Field(ge=1)
+    artifact_before: str
+    artifact_after: str
+    format: Literal["unified"] = "unified"
+    patch: str
+
+
 class DatasetDescriptor(ContractModel):
     dataset_version_id: str
     version_number: int = Field(ge=1)

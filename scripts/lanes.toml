@@ -24,6 +24,7 @@ ignore = [
     "docs/**",
     "deploy/**",           # compose files; the images job builds the Dockerfiles
     "**/Dockerfile",
+    "stages/writing/docker/**",  # the TeX warm-up of the writing image; the images job builds it
     "**/.dockerignore",
     "**/.env.example",
     "LICENSE",
@@ -65,6 +66,9 @@ dir = "stages/hypothesis"
 
 [projects.logos-experiment-design]
 dir = "stages/experiment-design"
+
+[projects.logos-writing]
+dir = "stages/writing"
 
 [projects.logos-contract]
 dir = "packages/contract"

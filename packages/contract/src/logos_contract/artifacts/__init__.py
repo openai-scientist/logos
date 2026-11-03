@@ -57,6 +57,11 @@ from .experiment_design import (
     RowFilter,
     Transform,
 )
+from .experiment_result import (
+    PLATFORM_EXPERIMENT_RESULT,
+    ExperimentResultPackage,
+    check_result_package,
+)
 from .hypothesis import (
     HYPOTHESIS_EVIDENCE,
     HYPOTHESIS_HYPOTHESES,
@@ -146,4 +151,7 @@ __all__ = [
     "Quantity",
     "EvidenceArtifact",
     "HypothesesArtifact",
+    "PLATFORM_EXPERIMENT_RESULT",
+    "ExperimentResultPackage",
+    "check_result_package",
 ]
