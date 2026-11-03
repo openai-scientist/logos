@@ -298,6 +298,21 @@ CHECK_THE_FINDINGS = (
 )
 
 
+#: A question shows this many findings, each cut near this many characters; all stay in the record.
+_FINDINGS_SHOWN = 3
+_FINDING_LIMIT = 220
+
+
+def _short(text: str) -> str:
+    """``text`` on one line, cut at the last sentence end within the limit, or else at a word."""
+    line = " ".join(text.split())
+    if len(line) <= _FINDING_LIMIT:
+        return line
+    head = line[: _FINDING_LIMIT - 3]
+    end = max(head.rfind(mark) for mark in (". ", "? ", "! "))
+    return head[: end + 1] if end > 0 else head.rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
 def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
     """What the researcher reads before the decision: the confirmed findings of this version, or
     why the version was not reviewed. Plain sentences, no code names."""
@@ -309,10 +324,10 @@ def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
         )
     elif record["found"]:
         lines.append("An independent review found these problems in what you are about to fix:")
-        lines += [
-            f"- {f['failure_scenario']} A change that would help: {f['fix']}"
-            for f in record["found"]
-        ]
+        found = record["found"]
+        lines += [f"- {_short(f['failure_scenario'])}" for f in found[:_FINDINGS_SHOWN]]
+        if len(found) > _FINDINGS_SHOWN:
+            lines.append(f"- and {len(found) - _FINDINGS_SHOWN} more, kept with the known risks")
         lines.append("They stay known risks unless your answer addresses them.")
         lines.append(CHECK_THE_FINDINGS)
     elif not record.get("stopped") and not failed:

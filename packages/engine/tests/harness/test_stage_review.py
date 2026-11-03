@@ -17,6 +17,7 @@ from logos_engine.harness import (
     HarnessTool,
     to_engine_spec,
 )
+from logos_engine.harness.review import review_words
 from logos_engine.harness.stage_review import SEND_BACK, _note_of
 from logos_engine.testing import EngineHarness, FakeLLMFactory
 
@@ -308,3 +309,13 @@ def test_the_end_question_stays_near_a_thousand_characters_and_keeps_its_options
     text = question_words(lines, risks, 0, False, unmet)
     assert len(text) <= 1000
     assert text.endswith("send it back with a note that says what to change.")
+
+
+def test_a_question_shows_three_findings_cut_at_a_sentence_and_counts_the_rest() -> None:
+    first = "The quote does not name this population. " + "It says more about another group. " * 9
+    found = [{"failure_scenario": first, "fix": "narrow the claim"} for _ in range(5)]
+    text = review_words({"found": found}, {})
+    assert text.count("- The quote does not name this population.") == 3
+    assert "- and 2 more, kept with the known risks" in text
+    assert all(len(line) <= 220 for line in text.splitlines() if line.startswith("- "))
+    assert all(line.endswith(".") for line in text.splitlines() if line.startswith("- The"))
