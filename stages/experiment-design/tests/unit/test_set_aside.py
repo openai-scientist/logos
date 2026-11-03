@@ -109,8 +109,8 @@ def test_the_items_of_the_rest_are_met_after_a_hypothesis_is_set_aside(diagnosed
     assert call(ctx, ws, "run_diagnosis").get("error") is None
     for item in ("programs", "decision_rules", "robustness", "design_diagnosis"):
         assert getattr(items, f"check_{item}")(ws).ok, item
-    # only the validation of the hypotheses left is still to write
-    assert [u.split(":")[0] for u in items.unmet(ws)] == ["external_validation"]
+    # only the validation and the forecasts of the hypotheses left are still to write
+    assert [u.split(":")[0] for u in items.unmet(ws)] == ["external_validation", "forecasts"]
 
 
 def test_a_primary_that_is_set_aside_gives_its_place_to_the_first_hypothesis_left(
