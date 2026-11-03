@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from logos_eval.bench.answer import Answer, Sign
-from logos_eval.bench.score import Claim, Result, score_replication
+from logos_eval.bench.score import Claim, Result, score_replication, score_significance
 
 KITS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = KITS_DIR.parents[1]
@@ -214,9 +214,14 @@ def scored_tasks(name: str, kits_dir: Path = KITS_DIR) -> list[Task]:
 
 def score_r1(task: Task, answer: Answer | None) -> Result:
     """An R1 answer against the frozen SCORE label: met when the sign equals the original's and
-    p is below 0.05. A task with no stated direction cannot be scored this way."""
-    if task.kit != "r1" or task.direction is None or "criteria_met" not in task.truth:
-        raise KitError(f"{task.id} has no direction and label to score a replication")
+    p is below 0.05. A task marked ``significance`` states an interaction with no single direction
+    and is met when the test is significant at 0.05, whatever its sign."""
+    if task.kit != "r1" or "criteria_met" not in task.truth:
+        raise KitError(f"{task.id} has no label to score a replication")
+    if task.raw["claim"].get("scoring") == "significance":
+        return score_significance(answer, task.claim, criteria_met=bool(task.truth["criteria_met"]))
+    if task.direction is None:
+        raise KitError(f"{task.id} has no direction to score a replication")
     return score_replication(
         answer,
         task.claim,

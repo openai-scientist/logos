@@ -13,7 +13,14 @@ from pathlib import Path
 import pytest
 
 from logos_eval.bench.answer import Answer
-from logos_eval.bench.score import CORRECT, WRONG, Claim
+from logos_eval.bench.score import (
+    CORRECT,
+    NO_ANSWER,
+    NOTHING_TESTED,
+    WRONG,
+    Claim,
+    score_significance,
+)
 
 _PATH = Path(__file__).resolve().parents[2] / "kits" / "kits.py"
 _SPEC = importlib.util.spec_from_file_location("logos_kits", _PATH)
@@ -153,8 +160,14 @@ def test_label_list_marks_the_seven_ambiguous_rows() -> None:
     assert sum(row["criteria_met"] for row in labels) == 20
     marked = {row["study"] for row in labels if row["ambiguous"]}
     assert marked == AMBIGUOUS
-    assert all(row["confirmation"] == "unconfirmed" for row in labels if row["ambiguous"])
-    assert all(row["confirmation"] != "unconfirmed" for row in labels if not row["ambiguous"])
+    agent = "independent_agent_no_person_confirmed"
+    assert all(row["confirmation"] == agent for row in labels if row["ambiguous"])
+    assert all(row["confirmation"] != agent for row in labels if not row["ambiguous"])
+    for row in labels:
+        if row["ambiguous"]:
+            assert row["agent_label"] == row["criteria_met"], row["study"]
+            assert row["agent_status"] == "confirmed" and row["agent_quote"], row["study"]
+            assert row["score_report_id"] and row["agent_source"], row["study"]
     scored = kits.scored_tasks("r1")
     assert sum(t.truth["criteria_met"] for t in scored) == 16
     assert {t.raw["study"] for t in scored if t.truth["ambiguous"]} == AMBIGUOUS - {5}
@@ -198,7 +211,93 @@ def test_a_r1_task_scores_in_the_scorer() -> None:
     assert kits.score_r1(task, wrong_claim).state == "nothing_tested"
 
 
-def test_a_task_without_a_stated_direction_cannot_be_scored_as_a_replication() -> None:
+def _r1(study: int):
+    return next(t for t in kits.load_tasks("r1") if t.raw["study"] == study)
+
+
+def test_every_inferred_or_changed_r1_claim_carries_its_evidence() -> None:
+    for study in (3, 13, 17, 19, 28, 29, 31, 35, 37):
+        task = _r1(study)
+        check = task.raw["claim"]["check"]
+        assert check["status"] in ("verified", "fixed", "unverified"), study
+        assert check["quote"] and check["source"], study
+        assert task.raw["claim"]["basis"] != "inferred", study
+    assert _r1(31).claim.exposure == "givenprimingquestionnaire"
+    assert _r1(19).claim.outcome == "covid_growth_rate"
+    assert _r1(29).claim.exposure == "clarity:experimental"
+
+
+def test_derived_and_interaction_claims_have_a_recipe_and_a_name_the_arms_are_given() -> None:
+    for study in (2, 6, 19, 23, 29, 30, 33, 35, 39):
+        raw = _r1(study).raw["claim"]
+        assert raw["recipe"], study
+        if raw["kind"] == "interaction":
+            assert ":" in raw["exposure"], study
+
+
+def test_study_7_records_the_merge_on_state_and_year() -> None:
+    merge = _r1(7).raw["claim"]["merge"]
+    assert merge["keys"] == ["State", "year"]
+    assert merge["files"] == ["7/compiled.dta", "7/epa.dta"]
+    assert set(merge["files"]) <= set(_r1(7).files)
+
+
+def test_interaction_tasks_without_a_direction_are_scored_by_significance() -> None:
+    tasks = [t for t in kits.scored_tasks("r1") if t.direction is None]
+    assert {t.raw["study"] for t in tasks} == {23, 33, 35}
+    assert all(t.raw["claim"]["scoring"] == "significance" for t in tasks)
+    assert all(t.raw["claim"]["kind"] == "interaction" for t in tasks)
+
+
+def test_ml2_orientation_and_columns_are_recorded_against_the_original() -> None:
+    for task in kits.load_tasks("ml2"):
+        contrast = task.raw["claim"]["contrast"]
+        levels = set(task.raw["claim"]["condition_columns"])
+        assert {contrast["plus"], contrast["minus"]} == levels, task.id
+        assert contrast["quote"] and contrast["source"], task.id
+        assert task.direction == "positive", task.id
+        assert any(ch.isdigit() for ch in task.claim.outcome), f"{task.id}: a stem, not a column"
+
+
+def test_significance_rule_ignores_the_sign() -> None:
+    claim = Claim(outcome="y", exposure="a:b")
+    positive = Answer(outcome="y", exposure="a:b", estimate=0.4, p=0.01)
+    negative = Answer(outcome="y", exposure="a:b", estimate=-0.4, p=0.01)
+    assert score_significance(positive, claim, criteria_met=True).state == CORRECT
+    assert score_significance(negative, claim, criteria_met=True).state == CORRECT
+    assert score_significance(negative, claim, criteria_met=False).state == WRONG
+    quiet = Answer(outcome="y", exposure="a:b", estimate=0.4, p=0.3)
+    assert score_significance(quiet, claim, criteria_met=False).state == CORRECT
+    assert score_significance(quiet, claim, criteria_met=True).state == WRONG
+
+
+def test_significance_rule_gates() -> None:
+    claim = Claim(outcome="y", exposure="a:b")
+    assert score_significance(None, claim, criteria_met=True).state == NO_ANSWER
+    other = Answer(outcome="y", exposure="b:a", estimate=1.0, p=0.001)
+    assert score_significance(other, claim, criteria_met=True).state == NOTHING_TESTED
+    no_test = Answer(outcome="y", exposure="a:b", estimate=1.0)
+    assert score_significance(no_test, claim, criteria_met=True).state == NO_ANSWER
+    from_interval = Answer(outcome="y", exposure="a:b", ci_low=0.1, ci_high=0.9)
+    assert score_significance(from_interval, claim, criteria_met=True).state == CORRECT
+    straddling = Answer(outcome="y", exposure="a:b", ci_low=-0.1, ci_high=0.9)
+    assert score_significance(straddling, claim, criteria_met=True).state == WRONG
+
+
+def test_score_r1_scores_a_directionless_interaction_task_by_significance() -> None:
+    tasks = [t for t in kits.scored_tasks("r1") if t.direction is None]
+    assert len(tasks) == 3
+    for task in tasks:
+        met = task.truth["criteria_met"]
+        for estimate in (0.4, -0.4):
+            loud = _answer(task, estimate)
+            quiet = loud.model_copy(update={"p": 0.4})
+            assert kits.score_r1(task, loud).state == (CORRECT if met else WRONG), task.id
+            assert kits.score_r1(task, quiet).state == (WRONG if met else CORRECT), task.id
+
+
+def test_a_task_with_neither_direction_nor_significance_rule_is_not_scored() -> None:
     task = next(t for t in kits.scored_tasks("r1") if t.direction is None)
+    bare = kits.Task(**{**task.__dict__, "raw": {"claim": {}}})
     with pytest.raises(kits.KitError):
-        kits.score_r1(task, _answer(task, 1.0))
+        kits.score_r1(bare, _answer(bare, 1.0))
