@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from logos_contract import DatasetImport
-from logos_contract.actions import ActionGroup, ActionType, Level
+from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 from logos_contract.artifacts.discovery import (
     DATASET_DATA_SUGGESTIONS,
     Candidate,
@@ -34,7 +34,8 @@ from logos_discovery.pipeline import DiscoveryError, discover
 from logos_discovery.render import render, render_candidates
 from logos_engine import ProviderError, ProviderUnavailable, StageCapReached, StepError, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.framing import frame, nonce_for
+from logos_engine.harness import Actor, HarnessTool, current_workspace, policy_for
 from logos_engine.publish import PlatformClosed, PlatformError
 from logos_tables.reading import TableError
 from pydantic import BaseModel, Field
@@ -209,10 +210,13 @@ def _not_importable(candidate: Candidate, max_bytes: int) -> str | None:
     return None
 
 
-def _view(candidate: Candidate, max_bytes: int, importable: bool) -> dict[str, Any]:
+def _view(candidate: Candidate, max_bytes: int, importable: bool, nonce: str) -> dict[str, Any]:
+    """What the agent sees of a candidate. The title comes from the repository record and ``why``
+    and ``limits`` are a model's reading of it, so all three are framed. The id, the licence and
+    the numbers stay as they are: code compares them."""
     shown = {
         "id": candidate.candidate_id,
-        "title": candidate.title,
+        "title": frame(candidate.title, nonce),
         "repository": candidate.repository,
         "access": candidate.access,
         "license": candidate.license,
@@ -222,8 +226,8 @@ def _view(candidate: Candidate, max_bytes: int, importable: bool) -> dict[str, A
         "rows": candidate.n_rows,
         "columns": candidate.n_columns,
         "concept_columns": candidate.concept_columns,
-        "why": candidate.why,
-        "limits": candidate.limits,
+        "why": frame(candidate.why, nonce),
+        "limits": frame(candidate.limits, nonce),
     }
     if importable:
         shown["not_importable"] = _not_importable(candidate, max_bytes)
@@ -282,9 +286,12 @@ def _search_public_data(ctx: RunContext, args: SearchArgs) -> dict[str, Any]:
     if record["error"]:
         return {"search": record["id"], "recorded": True, "error_of_search": record["error"]}
     importable = args.reason == "no_dataset"
+    nonce = nonce_for(ctx, f"dataset.search_public_data.{record['id']}")
     return {
         "search": record["id"],
-        "candidates": [_view(c, limits.discover_max_bytes, importable) for c in found.candidates],
+        "candidates": [
+            _view(c, limits.discover_max_bytes, importable, nonce) for c in found.candidates
+        ],
         "gaps_of_search": found.gaps,
     }
 
@@ -332,11 +339,17 @@ def import_refusal(ws: Any, args: dict[str, Any]) -> tuple[str | None, Candidate
 
 
 def import_hint(args: Any) -> Level | None:
-    """A dataset without an open licence is imported only with the researcher's approval."""
-    _, candidate = import_refusal(current_workspace(), args.model_dump())
-    if candidate is None or is_open_licence(candidate.license):
+    """A public import asks the present researcher: the record is text from outside the run, and
+    the file becomes the run's primary source. While the researcher is away an open-licence import
+    goes on, so a run without data can continue; a dataset without an open licence always asks."""
+    ws = current_workspace()
+    _, candidate = import_refusal(ws, args.model_dump())
+    if candidate is None:
         return None
-    return Level.must_ask
+    present = policy_for(ws.ctx.request).presence is Presence.present
+    if present or not is_open_licence(candidate.license):
+        return Level.must_ask
+    return None
 
 
 def citation_of(candidate: Candidate) -> str | None:

@@ -25,6 +25,7 @@ from importlib import metadata
 
 from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
+from logos_engine.framing import RULE
 from logos_engine.harness import ContractItem, HarnessSpec, agent_fix, to_engine_spec
 
 from logos_dataset import handoff, items, names
@@ -40,7 +41,8 @@ ENGINE_KEY = names.ENGINE_KEY
 #: The most turns of the repair task that answers a blocking review finding.
 REPAIR_TURNS = 12
 
-SYSTEM_PROMPT = """\
+SYSTEM_PROMPT = (
+    """\
 You turn the researcher's data sources into a dataset snapshot that says what the data can and
 cannot answer. You repair one contract item at a time with your tools; code checks every item
 and tells you what is missing. You never see a data row: you see names, labels, types, value
@@ -159,7 +161,11 @@ min_cell minus 1 is never shown.
   representativeness. Found datasets are suggestions: they change nothing in the run.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
-so with cannot_repair. Finish when the item you were given is met."""
+so with cannot_repair. Finish when the item you were given is met.
+
+"""
+    + RULE
+)
 
 #: Every item but ``sources`` reads the tables: it waits for a source.
 _ON_SOURCES = [

@@ -22,6 +22,7 @@ from logos_contract.artifacts.discovery import (
     SearchBrief,
 )
 from logos_engine import Finish, RunContext, run_call_blocking
+from logos_engine.framing import RULE, frame, nonce_for
 from logos_engine.structured import SUBMIT
 
 from logos_discovery.prompts import (
@@ -386,11 +387,14 @@ def _read_file(client: httpx.Client, hit: Hit, max_bytes: int) -> Hit:
     )
 
 
-def _view(hit_id: str, hit: Hit) -> dict[str, Any]:
+def _view(hit_id: str, hit: Hit, nonce: str) -> dict[str, Any]:
+    """What the screen model sees of a hit. The title and the description are free text of the
+    repository record, so they are framed; the column names stay as they are because the model
+    answers with them by value and ``check_screen`` compares them with the listed columns."""
     return {
         "id": hit_id,
-        "title": hit.title,
-        "description": hit.description[:MAX_DESCRIPTION],
+        "title": frame(hit.title, nonce),
+        "description": frame(hit.description[:MAX_DESCRIPTION], nonce),
         "repository": hit.repository,
         "access": hit.access,
         "license": hit.license,
@@ -413,14 +417,15 @@ def _screen(
     by_id = {f"H{i}": hit for i, hit in enumerate(hits, 1)}
     names = [concept.name for concept in brief.concepts]
     columns = {hit_id: hit.columns for hit_id, hit in by_id.items()}
+    nonce = nonce_for(ctx, f"discover.{purpose}.screen.{number}")
     result = run_call_blocking(
         ctx,
         "discover.screen",
         role="stage",
-        system=SCREEN_SYSTEM,
+        system=f"{SCREEN_SYSTEM}\n{RULE}",
         task={
             "brief": brief.model_dump(mode="json"),
-            "hits": [_view(hit_id, hit) for hit_id, hit in by_id.items()],
+            "hits": [_view(hit_id, hit, nonce) for hit_id, hit in by_id.items()],
         },
         finish=Finish(
             Screened,
