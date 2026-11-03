@@ -1,6 +1,6 @@
 # Bench kits
 
-Three kits of outside truth for the bench scorer (`logos_eval.bench`). No data file is in git.
+Kits of outside truth for the bench scorer (`logos_eval.bench`). No source data file is in git.
 
 | Kit | Tasks | Truth | Licence |
 |---|---|---|---|
@@ -20,6 +20,22 @@ words for it (`claim_text`), and a block list (`block.dois`, `block.titles`) of 
 the answer. `claim.basis` tells how the columns were chosen: `column` (named in the source's own code
 or text), `derived` (built from the listed `source_columns`), `inferred` (chosen by name only),
 `codebook` (ML2 codebook). A task with `direction: null` has no direction in the source.
+
+Five more kits:
+
+| Kit | Tasks | Truth | Licence |
+|---|---|---|---|
+| `multi100` | 12 (10 "same", 2 "no effect"); 7 scorable | analyst class, direction and effect range, frozen from the Multi100 files | MIT repository, CC BY 4.0 project; each table has the original authors' terms, so tables stay in the cache |
+| `synergy` | 10 reviews | included OpenAlex ids of each review's ids file | CC0 1.0 |
+| `retraction` | 200 retracted DOIs, 200 DOIs in no snapshot row (`draw.json`) | Retraction Watch snapshot of 2026-11-02 | not stated; unconfirmed |
+| `discoverybench` | 17 | gold sentence per task; numbers checked by code | ODC-By |
+| `quotes` | 45 pairs (15 each of supports, partial, no) | the author's label under the stage prompt rules | CC0 1.0 (OpenAlex metadata) |
+
+`multi100` and `discoverybench` tasks the scorer cannot match yet are named, not hidden. A Multi100
+task has `scorable: false` and a `claim.note` when its claim has no single outcome and exposure
+column pair. A Multi100 estimate is oriented so that positive means the way the original claim goes.
+A DiscoveryBench task has no column pair; its claim is the question. The `quotes` pairs are written
+for the support judge and were not compared with `eval/fixtures/quote_support/gold.jsonl`.
 
 `r1/labels.json` lists all 39 studies. The seven ambiguous rows (2, 5, 6, 15, 17, 26, 32) are
 `unconfirmed` until an independent agent confirms them; no person confirms them. Study 5 is not in

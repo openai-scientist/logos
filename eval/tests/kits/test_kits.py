@@ -120,7 +120,7 @@ def test_every_source_file_is_pinned(name: str) -> None:
     assert kit["licence"]["id"] and kit["licence"]["statement"]
     for entry in _all_files(name):
         assert HEX64.match(entry["sha256"]), entry["name"]
-        assert "url" in entry or "parts" in entry
+        assert "url" in entry or "parts" in entry or entry.get("local")
     names = {e["name"] for e in _all_files(name)}
     for task in kit["tasks"]:
         assert set(task["files"]) <= names, task["id"]
