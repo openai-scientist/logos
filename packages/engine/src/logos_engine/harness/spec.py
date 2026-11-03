@@ -76,6 +76,9 @@ class HarnessSpec:
     handoff: tuple[str, str]  # artifact name, schema id
     build_handoff: Callable[[Workspace], ContractModel | OutputValue]
     input_schemas: Sequence[str] = ()
+    #: The inputs without which the stage cannot start; the Platform checks them when it
+    #: accepts the stage before this one.
+    required_input_schemas: Sequence[str] = ()
     settings_model: type[BaseModel] | None = None
     #: The most turns of one repair task of a contract item.
     repair_turns: int = 12
@@ -365,6 +368,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         primary_artifact=h.handoff[0],
         output_schemas={h.handoff[0]: h.handoff[1], **{n: schema for n, schema, _ in h.outputs}},
         input_schemas=h.input_schemas,
+        required_input_schemas=h.required_input_schemas,
         activity_types=[f"{key}.item", f"{key}.action", f"{key}.inbox_item", f"{key}.review"],
         settings_model=_settings_model(h),
     )

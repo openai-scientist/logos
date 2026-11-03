@@ -109,6 +109,8 @@ class EngineSpec:
     max_loops: Mapping[tuple[str, str], int] = field(default_factory=dict)
     gates: Sequence[GateSpec] = ()
     input_schemas: Sequence[str] = ()
+    # The inputs without which a run cannot start; the Platform checks them at accept.
+    required_input_schemas: Sequence[str] = ()
     profiles: Sequence[ResearchProfile] = (ResearchProfile(),)
     integrations: Sequence[str] = ()
     optional_integrations: Sequence[str] = ()
@@ -204,6 +206,8 @@ class EngineSpec:
             raise SpecError("primary_artifact must be declared in output_schemas")
         for schema in [*self.input_schemas, *self.feedback_schemas]:
             parse_schema_id(schema)
+        if missing := sorted(set(self.required_input_schemas) - set(self.input_schemas)):
+            raise SpecError(f"required inputs must be input_schemas: {', '.join(missing)}")
         for activity in self.activity_types:
             if not activity.startswith(self.engine_key + "."):
                 raise SpecError("activity_types must use the engine_key prefix")

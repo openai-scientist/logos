@@ -23,6 +23,8 @@ class Capabilities(ContractModel):
     contract_version: str
     stage_keys: list[str] = Field(min_length=1)
     input_schemas: list[str] = Field(default_factory=list)
+    # The inputs without which a run of the engine cannot start; a subset of input_schemas.
+    required_input_schemas: list[str] = Field(default_factory=list)
     output_schemas: list[OutputDecl]
     steps: list[StepInfo]
     activity_types: list[str] = Field(default_factory=list)

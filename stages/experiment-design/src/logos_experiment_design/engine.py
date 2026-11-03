@@ -249,6 +249,7 @@ def harness_spec() -> HarnessSpec:
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
         build_handoff=handoff.build_exp_plan,
         input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, names.HYPOTHESES, PLATFORM_DATASET],
+        required_input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET],
         settings_model=ExperimentDesignSettings,
         review_object=OBJECT,
         reviewed_actions={LOCK_PLAN: OBJECT},

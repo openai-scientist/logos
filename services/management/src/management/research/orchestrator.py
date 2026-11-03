@@ -895,6 +895,20 @@ async def accept_stage(
                 409, "SCHEMA_MISMATCH", "Next engine does not accept the primary artifact schema"
             )
     extra_refs = await _extra_input_refs(db, app_state, run, stage_run, artifact, next_config)
+    if next_config:
+        have = {
+            parse_schema_id(artifact.schema_id),
+            *(parse_schema_id(r.schema_id) for r in extra_refs),
+        }
+        if missing := [s for s in caps.required_input_schemas if parse_schema_id(s) not in have]:
+            raise APIError(
+                409,
+                "NEXT_STAGE_INPUT_MISSING",
+                f"The {next_config.stage_key} stage cannot start: this stage did not produce "
+                f"{', '.join(missing)}. Send this stage back so it can finish what is missing; "
+                "accepting it now would only stop the next stage at once.",
+                reason="next_stage_input_missing",
+            )
     # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
     # chosen question is the problem: read it before anything changes, so a missing one leaves the
     # stage completed. Otherwise the researcher's problem stands. A dataset stage redone after the
