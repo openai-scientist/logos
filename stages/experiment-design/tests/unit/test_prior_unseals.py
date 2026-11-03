@@ -27,7 +27,8 @@ def lock_question_words(ws) -> str:
 def test_a_first_run_has_no_note(tmp_path):
     _, ws = world.world(tmp_path)
     assert ws.get("prior_unseals") == []
-    assert not_fresh_note(ws) == "" and lock_question_words(ws) == ""
+    assert not_fresh_note(ws) == ""
+    assert "Not fresh" not in lock_question_words(ws)
 
 
 def test_the_note_says_what_not_fresh_means_and_counts_the_runs_without_naming_them(tmp_path):
@@ -39,7 +40,8 @@ def test_the_note_says_what_not_fresh_means_and_counts_the_runs_without_naming_t
             prior("unrelated->claim", "run-z"),
         ],
     )
-    note = lock_question_words(ws)
+    note = not_fresh_note(ws)
+    assert "Not fresh:" in lock_question_words(ws)
     assert note.count("Not fresh:") == 1
     assert "earlier runs already saw this result on this file" in note
     assert "H1 (remote work and job satisfaction): 3 earlier runs" in note
@@ -49,6 +51,22 @@ def test_the_note_says_what_not_fresh_means_and_counts_the_runs_without_naming_t
 def test_one_earlier_run_is_said_in_the_singular(tmp_path):
     _, ws = world.world(tmp_path, prior_unseals=[prior(KEY, "run-a")])
     assert "H1 (remote work and job satisfaction): 1 earlier run." in not_fresh_note(ws)
+
+
+def test_the_lock_question_shows_the_plan_to_a_novice(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="lock")
+    text = lock_question_words(ws)
+    first = ws.get("hypotheses")[0]["id"]
+    assert f"{first} (primary):" in text
+    assert "Adjusts for:" in text and "Smallest effect that matters:" in text
+    dag = ws.get("dags").get(first)
+    if dag:
+        assert ", ".join(dag["adjustment_set"]) in text
+    rule = ws.get("decision_rules")[first]
+    assert f"{rule['sesoi']} (from {rule['sesoi_source_kind']}:" in text
+    assert "Rows: confirmation 80% (2400 rows), reserve 20% (600 rows)." in text
+    assert "answer no and type what to change" in text and len(text) < 2500
 
 
 def test_a_claim_key_is_said_without_its_direction_or_code_marks():

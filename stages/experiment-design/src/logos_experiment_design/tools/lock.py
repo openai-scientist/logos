@@ -16,7 +16,14 @@ from logos_experiment_design import items
 from logos_experiment_design.plan import assemble, lock_for
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.prior import prior_pending
-from logos_experiment_design.workspace import hypotheses_of, put
+from logos_experiment_design.workspace import (
+    diagnosis_alpha,
+    hypotheses_of,
+    limits_of,
+    mapping,
+    put,
+    split_of,
+)
 
 LOCK_PLAN = "experiment_design.lock_plan"
 #: The call runs only when the researcher approved it, so the approving actor is the researcher.
@@ -71,6 +78,79 @@ def not_fresh_note(ws: Workspace) -> str:
     return "\n".join(lines)
 
 
+_SOURCE_SHOWN = 120
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _adjustment_words(dag: dict[str, Any] | None) -> str:
+    if dag is None:
+        return "no diagram, since the claim is not causal"
+    chosen = ", ".join(dag.get("adjustment_set") or []) or "nothing"
+    left = dag.get("residual_confounders") or []
+    return chosen + (
+        f"; causes it cannot measure and does not block: {', '.join(left)}" if left else ""
+    )
+
+
+def _split_words(ws: Workspace) -> str:
+    split = split_of(ws)
+    fractions, sizes = split.get("fractions") or {}, split.get("sizes") or {}
+    if not fractions:
+        return "no split: all rows are used for the confirmatory test"
+    parts = [
+        f"{name} {round(share * 100)}%" + (f" ({sizes[name]} rows)" if name in sizes else "")
+        for name, share in fractions.items()
+    ]
+    return ", ".join(parts)
+
+
+def plan_words(ws: Workspace) -> str:
+    """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
+    and outcome, the variables adjusted for, the smallest effect that matters with where it comes
+    from, the test level and the split of the rows. Nothing else of the plan is shown."""
+    estimands = mapping(ws, "estimands")
+    rules = mapping(ws, "decision_rules")
+    dags = mapping(ws, "dags")
+    lines = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        estimand = estimands.get(hid) or {}
+        exposure = (estimand.get("exposure") or {}).get("variable") or ", ".join(h["exposure"])
+        outcome = (estimand.get("outcome") or {}).get("variable") or ", ".join(h["outcome"])
+        rule = rules.get(hid)
+        margin = (
+            f"{rule['sesoi']} (from {rule['sesoi_source_kind']}: "
+            f"{_clip(rule['sesoi_source'], _SOURCE_SHOWN)})"
+            if rule
+            else "not set"
+        )
+        lines += [
+            f"{hid}{' (primary)' if h['primary'] else ''}: {exposure} -> {outcome}",
+            f"  Adjusts for: {_adjustment_words(dags.get(hid))}.",
+            f"  Smallest effect that matters: {margin}.",
+            f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
+        ]
+    if not lines:
+        return ""
+    alpha = limits_of(ws).alpha
+    lines.append(f"Level {alpha} for the whole study, shared across the hypotheses.")
+    lines.append(f"Rows: {_split_words(ws)}.")
+    lines.append(
+        "To change the plan, answer no and type what to change, for example which variable to "
+        "drop from an adjustment set."
+    )
+    return "\n".join(lines)
+
+
+def lock_question_words(ws: Workspace) -> str:
+    """The plan in words, then the earlier-runs note when there is one."""
+    return "\n".join(part for part in (plan_words(ws), not_fresh_note(ws)) if part)
+
+
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := lock_refusal(ws):
@@ -95,6 +175,6 @@ def lock_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             LOCK_PLAN,
-            describe=lambda args: not_fresh_note(current_workspace()),
+            describe=lambda args: lock_question_words(current_workspace()),
         )
     ]
