@@ -141,7 +141,9 @@ to count the columns.
 - Selection: select_set with at least two known hypotheses that make distinct claims, and one
   of them as the primary. Include every distinct proposed pair unless the researcher drops one;
   the selection holds at least hypotheses_min distinct pairs, or all pairs proposed when there
-  are fewer. The researcher may be asked to approve it.
+  are fewer. Every proposed hypothesis you do not select goes in dropped with a short reason in
+  plain words; code refuses a selection that leaves one out without a reason. The researcher
+  may be asked to approve it and sees these reasons.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
 say so with cannot_repair. Finish when the item you were given is met.

@@ -32,6 +32,7 @@ from logos_hypothesis.hypotheses import (
     GUARDS,
     PROPOSE,
     SELECT_SET,
+    Dropped,
     PriorArtArgs,
     ProposeArgs,
     SelectArgs,
@@ -381,14 +382,16 @@ def test_the_check_names_the_hypothesis_with_a_problem():
 # -- the selected set -----------------------------------------------------------------------------
 
 
-def select(ws: Workspace, ids: list[str], primary: str) -> dict[str, Any]:
+def select(
+    ws: Workspace, ids: list[str], primary: str, dropped: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
     tool = next(
         ht.tool
         for ht in hypothesis_tools(lambda ctx: _Literature([]))
         if ht.tool.name == "select_set"
     )
     with bound_workspace(ws):
-        return tool.run(_Ctx(), SelectArgs(ids=ids, primary=primary))
+        return tool.run(_Ctx(), SelectArgs(ids=ids, primary=primary, dropped=dropped or []))
 
 
 def two_hypotheses() -> Workspace:
@@ -401,16 +404,75 @@ def two_hypotheses() -> Workspace:
 def test_select_set_stores_the_ids_and_the_primary():
     ws = two_hypotheses()
     assert select(ws, ["H1", "H2"], "H2")["ok"]
-    assert ws.get("selected_set") == {"ids": ["H1", "H2"], "primary": "H2"}
+    assert ws.get("selected_set") == {"ids": ["H1", "H2"], "primary": "H2", "dropped": []}
     assert check_selected_set(ws).ok
 
 
-def test_the_selection_question_names_the_hypotheses_without_field_names():
+def three_hypotheses() -> Workspace:
+    ws = two_hypotheses()
+    found = copy.deepcopy(ws.get("hypotheses"))
+    found.append({**copy.deepcopy(found[1]), "id": "H3", "claim_key": "another claim"})
+    ws.put("hypotheses", found, Actor.user)
+    return ws
+
+
+def _describe(ws: Workspace, args: SelectArgs) -> str:
     held = next(
         ht for ht in hypothesis_tools(lambda ctx: _Literature([])) if ht.tool.name == "select_set"
     )
-    text = held.describe(SelectArgs(ids=["H1", "H2", "H3"], primary="H2"))
-    assert text == "Hypotheses H1, H2, H3, with H2 as the primary one."
+    with bound_workspace(ws):
+        return held.describe(args)
+
+
+def test_the_selection_question_shows_each_hypothesis_in_plain_words_and_each_one_left_out():
+    ws = three_hypotheses()
+    found = ws.get("hypotheses")
+    text = _describe(
+        ws,
+        SelectArgs(
+            ids=["H1", "H2"], primary="H1", dropped=[Dropped(id="H3", reason="It repeats H2")]
+        ),
+    )
+    first = found[0]
+    assert text.splitlines()[0] == "Selected (2), primary H1:"
+    assert first["statement"] in text and "(primary)" in text
+    assert ", ".join(first["variables"]["exposure"]) in text
+    assert "Expected: a higher exposure goes with a higher outcome" in text
+    assert "Left out (1):" in text and "Left out because: It repeats H2" in text
+    assert found[2]["statement"] in text and "variables" not in text and "{" not in text
+
+
+def test_a_long_selection_question_is_cut_and_counts_what_it_hides():
+    ws = workspace()
+    ws.put(
+        "hypotheses",
+        [
+            {**copy.deepcopy(good(ws)), "id": f"H{n}", "statement": "word " * 80}
+            for n in range(1, 31)
+        ],
+        Actor.user,
+    )
+    dropped = [Dropped(id=f"H{n}", reason="reason " * 20) for n in range(3, 31)]
+    text = _describe(ws, SelectArgs(ids=["H1", "H2"], primary="H1", dropped=dropped))
+    assert len(text) <= 2000
+    assert "Left out (28):" in text and "more left out, not shown here" in text
+
+
+def test_select_set_refuses_a_hypothesis_left_out_without_a_reason():
+    ws = three_hypotheses()
+    assert "neither selected nor dropped" in select(ws, ["H1", "H2"], "H1")["error"]
+    blank = [{"id": "H3", "reason": "  "}]
+    assert "neither selected nor dropped" in select(ws, ["H1", "H2"], "H1", blank)["error"]
+    assert ws.get("selected_set") is None
+
+
+def test_select_set_keeps_the_reason_of_a_dropped_hypothesis_and_refuses_a_stray_one():
+    ws = three_hypotheses()
+    reason = [{"id": "H3", "reason": "Same pair as H2"}]
+    stray = select(ws, ["H1", "H2"], "H1", [*reason, {"id": "H9", "reason": "x"}])
+    assert "do not exist or are selected" in stray["error"]
+    assert select(ws, ["H1", "H2"], "H1", reason)["ok"]
+    assert ws.get("selected_set")["dropped"] == reason
 
 
 @pytest.mark.parametrize(
