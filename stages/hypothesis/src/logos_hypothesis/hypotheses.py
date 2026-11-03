@@ -21,7 +21,7 @@ from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, cur
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence.evidence_map import contribution_type
+from logos_hypothesis.evidence.evidence_map import contribution_type, prior_effect_range
 from logos_hypothesis.evidence.models import MapCell, Protocol
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort, make_paper_id
@@ -272,7 +272,9 @@ def record_hypothesis(
             ContributionType.user_defined if user else contribution_type(cell)
         ).value,
         "claim_key": claim_key([args.exposure], [args.outcome], args.prediction),
-        "prior_effect_range": None,
+        "prior_effect_range": prior_effect_range(
+            ws.get("cards") or [], list(args.card_ids), args.exposure, args.outcome
+        ),
         "evidence_trail": [
             {
                 "cell": {"exposure": args.exposure, "outcome": args.outcome},

@@ -30,6 +30,7 @@ from pydantic import ValidationError
 from logos_dataset import local, tables
 from logos_dataset.card import build_card
 from logos_dataset.case import objective_of, read_case
+from logos_dataset.data.recipe import duplicate_step
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
 from logos_dataset.derived import digest
 from logos_dataset.reading import read_dataset
@@ -315,6 +316,8 @@ def _primary(
         "steps_digest": digest([]),
         "rows": hashed["rows"],
     }
+    if any(a["kind"] == "duplicate_rows" for a in oddities):
+        recipe = _drop_duplicates(ctx, ws, identifiers, read.variables) or recipe
     put(ws, "cleaning_recipe", recipe, Actor.code)
     found = [
         {
@@ -329,6 +332,27 @@ def _primary(
     ]
     put(ws, "anomalies", [], Actor.code)
     put_anomalies(ws, found + oddities + variants["variants"] + column_anomalies(read.variables))
+
+
+def _drop_duplicates(
+    ctx: RunContext, ws: Workspace, identifiers: list[str], variables: list[Variable]
+) -> dict[str, Any] | None:
+    """The recipe that drops rows equal to an earlier row in every column, written by code, or
+    None when the table cannot apply it. The step names a key column when the table has one."""
+    names = identifiers or [v.name for v in variables]
+    if not names:
+        return None
+    steps = [duplicate_step(names[0]).model_dump(mode="json")]
+    done = tables.ask_one(ctx, ws, PRIMARY, "recipe", steps=steps, checks=[])
+    if "error" in done:
+        return None
+    return {
+        "steps": steps,
+        "hash": done["hash"],
+        "replayed_hash": done["replayed_hash"],
+        "steps_digest": digest(steps),
+        "rows": done["rows"],
+    }
 
 
 _COLUMN_REASONS = {

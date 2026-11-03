@@ -44,10 +44,22 @@ _FLAG_NEXT_STEP = (
         "bias that a new test of the same design would repeat",
     ),
     (
+        "bad_diagnostic",
+        "revise_plan",
+        "a model diagnostic is bad, so the model of the plan does not fit these data and a new "
+        "test of the same model would repeat the misfit",
+    ),
+    (
         "not_robust",
         "replicate",
         "a robustness fork reaches another verdict, so the answer depends on an analysis choice "
         "that only a new test of the locked plan on new rows can settle",
+    ),
+    (
+        "permutation_disagrees",
+        "replicate",
+        "the permutation p value and the model p value reach different sides of alpha, so the "
+        "model's p value is not trusted until new rows confirm it",
     ),
 )
 

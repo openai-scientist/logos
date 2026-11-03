@@ -13,12 +13,14 @@ from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
 
+from logos_hypothesis.evidence.protocol import names_cell
 from logos_hypothesis.settings import HypothesisSettings
 
 from .models import (
     DESIGN_ORDER,
     Appraisal,
     Card,
+    Concept,
     Design,
     Effect,
     EvidenceMap,
@@ -97,12 +99,33 @@ def _mismatch_share(appraisals: list[Appraisal]) -> float | None:
     return sum(1 for a in appraisals if not a.population_match) / len(appraisals)
 
 
+#: Sources that must answer for a cell before an empty cell is called a gap of the research.
+MIN_SOURCES_FOR_GAP = 2
+
+
+def _sources_answered(
+    search_log: list[dict[str, Any]] | None, exposure: Concept, outcome: Concept
+) -> int | None:
+    """How many sources answered without an error for a search string that names the cell; None
+    when no search log was given."""
+    if search_log is None:
+        return None
+    return len(
+        {
+            e["source"]
+            for e in search_log
+            if not e.get("error") and e.get("query") and names_cell(e["query"], exposure, outcome)
+        }
+    )
+
+
 def build_map(
     protocol: Protocol,
     cards: list[Card],
     appraisals: list[Appraisal],
     snapshot: dict | None,
     conflict_minority_share: float = HypothesisSettings().conflict_minority_share,
+    search_log: list[dict[str, Any]] | None = None,
 ) -> EvidenceMap:
     appraisal_of = {a.card_id: a for a in appraisals}
     unplaced = sorted(c.card_id for c in cards if not c.effects)
@@ -145,6 +168,7 @@ def build_map(
                     risk_of_bias=dict(Counter(a.risk_of_bias for a in cell_appraisals)),
                     population_mismatch_share=_mismatch_share(cell_appraisals),
                     testable=_testable(protocol, exposure.key, outcome.key, snapshot),
+                    sources_answered=_sources_answered(search_log, exposure, outcome),
                     gaps=_gaps(
                         members,
                         cell_appraisals,
@@ -168,12 +192,43 @@ def contribution_type(cell: MapCell) -> ContributionType:
     # A cell without a card has no gaps listed when a card with no effect might belong to it;
     # it is still a cell nobody studied.
     if GapType.no_studies in gaps or cell.study_count == 0:
+        answered = cell.sources_answered
+        if answered is not None and answered < MIN_SOURCES_FOR_GAP:
+            return ContributionType.search_limited
         return ContributionType.true_gap
     if GapType.conflicting in gaps:
         return ContributionType.conflict_resolution
     if GapType.not_in_this_population in gaps or GapType.only_cross_sectional in gaps:
         return ContributionType.extension
     return ContributionType.replication
+
+
+def prior_effect_range(
+    cards: list[dict[str, Any]], card_ids: list[str], exposure: str, outcome: str
+) -> dict[str, Any] | None:
+    """The published effects of the cell in the cards a hypothesis cites, as one range, or None
+    when no cited card reports a number for the pair. Effects of different measures cannot be
+    compared, so the range is that of the measure most cards use (the first by name on a tie).
+    Every number is one a card quotes; none comes from model text."""
+    values: dict[str, list[tuple[float, str]]] = {}
+    for card in sorted(cards, key=lambda c: c["card_id"]):
+        if card["card_id"] not in card_ids:
+            continue
+        for effect in card.get("effects") or []:
+            pair = (effect["exposure"], effect["outcome"]) == (exposure, outcome)
+            if pair and effect.get("value") is not None:
+                measure = " ".join(str(effect["measure"]).lower().split())
+                values.setdefault(measure, []).append((effect["value"], card["card_id"]))
+    if not values:
+        return None
+    measure = min(values, key=lambda m: (-len({c for _, c in values[m]}), m))
+    found = values[measure]
+    return {
+        "measure": measure,
+        "low": min(v for v, _ in found),
+        "high": max(v for v, _ in found),
+        "card_ids": sorted({c for _, c in found}),
+    }
 
 
 # -- harness: tool and contract check -------------------------------------------------------------
@@ -199,6 +254,7 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
         [Appraisal.model_validate(a) for a in appraisals],
         ws.get("snapshot"),
         share,
+        ws.get("search_log"),
     )
 
 

@@ -28,7 +28,7 @@ from logos_contract.handoff import (
 from logos_engine.harness import Workspace
 
 from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
-from logos_hypothesis.evidence.search import build_prisma, failed_sources
+from logos_hypothesis.evidence.search import RATE_LIMIT, build_prisma, failed_sources
 from logos_hypothesis.hypotheses import check_selected_set
 
 LITERATURE_BASE_ID = "literature-base"
@@ -197,9 +197,16 @@ def review_restrictions(ws: Workspace) -> list[str]:
         hits[entry["source"]] = hits.get(entry["source"], 0) + entry["hits"]
         queries[entry["source"]] = queries.get(entry["source"], 0) + 1
     failed = failed_sources(log)
+    limited = failed_sources(log, rate_limited=True)
     searched = [
         f"{source} returned {hits[source]} records for {queries[source]} queries"
         + (f", {len(failed[source])} of them failed" if source in failed else "")
+        + (
+            f" (the source answered HTTP {RATE_LIMIT}, a rate limit, for {len(limited[source])} "
+            "of them: an external gap of the search, so fewer sources answered)"
+            if source in limited
+            else ""
+        )
         for source in sorted(hits)
     ]
     protocol = _protocol(ws)

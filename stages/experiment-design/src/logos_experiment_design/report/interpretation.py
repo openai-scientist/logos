@@ -25,7 +25,9 @@ def _ref(hid: str, field: str) -> str:
     return "{{ref:" + f"{hid}.{field}" + "}}"
 
 
-def _equivalence_rows(hid: str, lead: str, exploratory: bool) -> list[dict[str, Any]]:
+def _equivalence_rows(
+    hid: str, lead: str, exploratory: bool, margin_kind: str
+) -> list[dict[str, Any]]:
     """The table of a hypothesis that predicts no effect beyond the SESOI (direction "≈ 0"). The
     six verdicts keep their names: ``supported`` is equivalence, ``contradicted`` is an effect
     beyond the margin, ``trivial`` and ``equivalent`` have no separate meaning. Every row reads
@@ -39,8 +41,9 @@ def _equivalence_rows(hid: str, lead: str, exploratory: bool) -> list[dict[str, 
             "statement": (
                 f"{lead}The data support the hypothesis: the estimate is {estimate} with "
                 f"equivalence interval {interval}, and the whole interval lies inside the margin "
-                f"of {sesoi} around "
-                "zero, so the effect is equivalent to none."
+                f"of {sesoi} around zero, so the estimate is within the margin the plan set. "
+                "This is an association not adjusted for unmeasured causes, not proof of no "
+                f"effect.{margin_kind}"
             ),
             "next_step": (NextStepKind.replicate if exploratory else _NEXT_STEP["supported"]).value,
         },
@@ -108,8 +111,13 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
     direction = rule.get("direction", "> 0")
     exploratory = label == "exploratory"
     lead = "This result is exploratory. " if exploratory else ""
+    margin_kind = (
+        " The margin is a generic convention for a small effect, not a value from the field."
+        if rule.get("sesoi_source_kind") == "convention"
+        else ""
+    )
     if direction == "≈ 0":
-        return _equivalence_rows(hid, lead, exploratory)
+        return _equivalence_rows(hid, lead, exploratory, margin_kind)
     predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
     opposite = {"positive": "negative", "negative": "positive"}.get(predicted)
 
@@ -174,9 +182,11 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
                 "equivalence_interval_within_sesoi": True,
             },
             "statement": (
-                f"{lead}The data show no effect that matters: the p value is {p_value}, not "
-                f"below the adjusted level, and the equivalence interval lies inside the margin of "
-                f"{sesoi} around zero (estimate {estimate}, equivalence interval {interval90})."
+                f"{lead}The estimate lies within the margin the plan set: the p value is "
+                f"{p_value}, not below the adjusted level, and the equivalence interval lies "
+                f"inside the margin of {sesoi} around zero (estimate {estimate}, equivalence "
+                f"interval {interval90}). This is an association not adjusted for unmeasured "
+                f"causes, not proof of no effect.{margin_kind}"
             ),
             "next_step": _NEXT_STEP["equivalent"].value,
         },

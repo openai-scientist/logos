@@ -35,16 +35,21 @@ SOURCE_KINDS = ("literature", "instrument", "researcher", "convention")
 #: The metrics in the units of the outcome: an instrument scale gives them a meaning, and a
 #: convention scales them by the spread of the outcome.
 OUTCOME_UNITS = ("mean_difference", "linear_coefficient")
-#: The standardized small effect times the spread of the outcome; for the slope of a numeric
-#: exposure, divided by the spread of the exposure, so that the margin does not depend on the unit
-#: the exposure is recorded in.
+#: The standardized small effect times the spread of the outcome, for a difference between two
+#: groups (Cohen's small d).
 SMALL_STANDARDIZED = 0.2
+#: Cohen's small r. A slope of a numeric exposure is a relation per spread of the exposure, which
+#: is the scale of r, not of d (a binary exposure at d = 0.2 is about r = 0.1): its margin is r
+#: times the spread of the outcome divided by the spread of the exposure, so that it does not
+#: depend on the unit the exposure is recorded in and equals the margin of the same relation read
+#: as a correlation.
+SMALL_R = 0.1
 #: The conventional small effect of the metrics that carry no units: Cohen's small r, V and
 #: eta-squared, the small A of Vargha and Delaney (0.56) minus one half, and Cohen's small d turned
 #: into a log odds ratio (d times pi over the square root of three).
 SMALL_BY_METRIC: dict[str, float] = {
-    "pearson_r": 0.1,
-    "spearman_rho": 0.1,
+    "pearson_r": SMALL_R,
+    "spearman_rho": SMALL_R,
     "cramers_v": 0.1,
     "a12_minus_half": 0.06,
     "eta_squared": 0.01,
@@ -174,12 +179,15 @@ def _exposure_changed(ws: Workspace, hid: str, exposure: str) -> bool:
     return any(exposure in t["variables"] for t in (program.get("transforms") or []))
 
 
-def convention_value(ws: Workspace, hid: str) -> tuple[float | None, str]:
+def convention_value(ws: Workspace, hid: str, small_r: float = SMALL_R) -> tuple[float | None, str]:
     """The SESOI of the kind convention, computed from the metric and, in outcome units, from the
     released spread of the outcome and, for a slope, of the exposure; else None with the reason
-    it cannot be computed."""
+    it cannot be computed. ``small_r`` replaces the conventional small r where the metric is a
+    correlation or a slope (``literature_value`` passes a published one)."""
     metric = _metric(ws, hid)
     others = "literature, instrument or researcher"
+    if metric in ("pearson_r", "spearman_rho"):
+        return small_r, ""
     if metric in SMALL_BY_METRIC:
         return SMALL_BY_METRIC[metric], ""
     if metric not in OUTCOME_UNITS:
@@ -204,7 +212,26 @@ def convention_value(ws: Workspace, hid: str) -> tuple[float | None, str]:
     per = releases.released_sd(ws, exposure)
     if not per:
         return None, f"{hid}: the data host has released no spread of {exposure} yet"
-    return float(f"{SMALL_STANDARDIZED * spread / per:.4g}"), ""
+    return float(f"{small_r * spread / per:.4g}"), ""
+
+
+def literature_value(ws: Workspace, hid: str) -> tuple[float | None, str | None]:
+    """The SESOI that a published correlation for the pair gives, and the card that reports it; or
+    (None, None) when the cited cards report none on a scale the metric reads. The margin is the
+    smallest published |r|, put on the scale of the metric as the convention puts the small r."""
+    found = (hypothesis_of(ws, hid) or {}).get("prior_effect_range") or {}
+    if "correlation" not in str(found.get("measure") or "") or not found.get("card_ids"):
+        return None, None
+    metric = _metric(ws, hid)
+    if metric not in ("pearson_r", "spearman_rho", "linear_coefficient"):
+        return None, None
+    if metric == "linear_coefficient" and _numeric_exposure(ws, hid) is None:
+        return None, None
+    r = min(abs(found["low"]), abs(found["high"]))
+    if not 0 < r < 1:
+        return None, None
+    value, _ = convention_value(ws, hid, float(f"{r:.4g}"))
+    return value, str(found["card_ids"][0])
 
 
 def _kind_problems(ws: Workspace, hid: str, rule: dict[str, Any]) -> list[str]:
@@ -219,6 +246,12 @@ def _kind_problems(ws: Workspace, hid: str, rule: dict[str, Any]) -> list[str]:
                 f"{hid}: sesoi_card_id {rule.get('sesoi_card_id')!r} is not a card the hypothesis "
                 f"cites; the cards it cites are {', '.join(sorted(cited)) or 'none'}"
                 + ("" if cited else " (use the kind instrument, researcher or convention)")
+            ]
+        published, _ = literature_value(ws, hid)
+        if published is not None and rule.get("sesoi") != published:
+            return [
+                f"{hid}: the margin of the kind literature is {published}, which code computes "
+                "from the published correlation; it is not typed"
             ]
     elif kind == "instrument":
         return [p] if (p := instrument_problem(ws, hid)) else []
@@ -300,6 +333,28 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
         return refuse(reason)
     kind = args.sesoi_source_kind
     sesoi = args.sesoi
+    card_id = args.sesoi_card_id
+    has_range = bool((hypothesis_of(ws, hid) or {}).get("prior_effect_range"))
+    unreleased = (
+        _release_spread(ctx, ws, hid)
+        if kind in ("convention", "literature") and has_range
+        else None
+    )
+    if unreleased:
+        return refuse(unreleased)
+    published, published_card = literature_value(ws, hid)
+    if published is not None and kind == "convention":
+        return refuse(
+            f"{hid}: the cards report a correlation for this pair ({published_card}): use the "
+            "kind literature; code computes the margin from it"
+        )
+    if published is not None and kind == "literature":
+        if sesoi is not None and sesoi != published:
+            return refuse(
+                f"{hid}: the margin of the kind literature is {published}, which code computes "
+                "from the published correlation; it is not typed"
+            )
+        sesoi, card_id = published, card_id or published_card
     if kind == "convention":
         if sesoi is not None:
             return refuse(
@@ -324,8 +379,8 @@ def _set(ctx: RunContext, args: RuleArgs) -> dict[str, Any]:
             return refuse(reason)
     rule = args.model_dump(mode="json", exclude={"hypothesis_id", "sesoi_card_id"})
     rule["sesoi"] = sesoi
-    if args.sesoi_card_id is not None:
-        rule["sesoi_card_id"] = args.sesoi_card_id
+    if card_id is not None:
+        rule["sesoi_card_id"] = card_id
     if found := rule_problems(ws, hid, rule):
         return refuse(first(found))
     if revisions := _revisions(ws, hid, sesoi):

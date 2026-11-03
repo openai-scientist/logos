@@ -61,7 +61,8 @@ _PLAIN_VERDICT = {
     "supported": "The data support this.",
     "contradicted": "The data point the opposite way.",
     "trivial": "There is an effect, but it is too small to matter.",
-    "equivalent": "The data show no effect that matters.",
+    "equivalent": "The estimate lies within the margin the plan set; this is an association not "
+    "adjusted for unmeasured causes, not proof of no effect.",
     "inconclusive": "The data cannot say either way.",
     "not_computed": "The analysis gave no number, so this stays open.",
 }
@@ -69,6 +70,9 @@ _PLAIN_CAUTION = {
     "not_robust": "another reasonable analysis reaches a different answer",
     "adjustment_dependent": "the answer changes with the variables adjusted for",
 }
+CONVENTION_NOTE = (
+    " The margin is a generic convention for a small effect, not a value from the field."
+)
 ASSOCIATION_NOTE = (
     "These are associations in existing data. They do not show that one thing causes the other."
 )
@@ -272,6 +276,24 @@ def _by_name(variables: Any) -> list[tuple[str, dict[str, Any]]]:
     return sorted((row["name"], row) for row in variables)
 
 
+def _range_tried(e: dict[str, Any]) -> str:
+    """The sentence for a sensitivity analysis with no tipping point: the shifts that were tried,
+    how far the pooled estimate moved across them against the margin, and what the check cannot
+    reach, so that no tip is not read as proof that the result is safe."""
+    grid = e["grid"]
+    shifts = [row["delta_sd"] for row in grid]
+    values = [row["estimate"] for row in grid] + [e["complete_case"]["estimate"]]
+    moved = max(values) - min(values)
+    return (
+        f"none; shifts of {fmt(min(shifts))} to {fmt(max(shifts))} standard deviations of the "
+        f"outcome were tried, and across them the estimate stayed between {fmt(min(values))} and "
+        f"{fmt(max(values))}, a spread of {fmt(moved / e['sesoi'])} of the margin "
+        f"{fmt(e['sesoi'])}. "
+        "Only the imputed outcome is shifted, so this check moves a slope little unless "
+        "missingness is linked to the exposure; it does not rule out other mechanisms"
+    )
+
+
 def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
     """The missing-data sensitivity analysis of one hypothesis: what ran, the pooled estimates
     beside the complete-case one, and the tipping point or why there is no analysis."""
@@ -310,7 +332,7 @@ def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
     if e.get("tipping_point_sd") is not None:
         lines.append(f"  Tipping point: {e['limitation']}.")
     elif e.get("sesoi") is not None:
-        lines.append("  Tipping point: none in the grid.")
+        lines.append(f"  Tipping point: {_range_tried(e)}.")
     else:
         lines.append(f"  Tipping point: none; gap: {fmt(e.get('gap'))}.")
     return lines
@@ -597,6 +619,12 @@ def _tier_groups(bundle: EvidenceBundle) -> list[tuple[str, list[str]]]:
     return groups
 
 
+def _margin_note(word: str, item: dict[str, Any]) -> str:
+    """Said beside a verdict that rests on the margin when code, not the field, set the margin."""
+    kind = (item.get("decision_rule") or {}).get("sesoi_source_kind")
+    return CONVENTION_NOTE if kind == "convention" and word in ("equivalent", "trivial") else ""
+
+
 def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     """The answer in plain words, before any table: each hypothesis as the researcher wrote it,
     what the data say about it and what to read with care, then the limits they all share."""
@@ -610,7 +638,7 @@ def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
         word = verdict["verdict"]
         lines.append(
             f"- **{verdict['hypothesis_id']}.** {item.get('statement')} "
-            f"**{_PLAIN_VERDICT.get(word, word)}**"
+            f"**{_PLAIN_VERDICT.get(word, word)}**" + _margin_note(word, item)
         )
         cautions = [
             _PLAIN_CAUTION.get(flag) or _FLAG_WORDS.get(flag, flag)
@@ -633,6 +661,13 @@ def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
         for grade in bundle.grade.values()
         for must in grade.get("failed_musts") or []
     }
+    limits = {note: None for grade in bundle.grade.values() for note in grade.get("notes") or []}
+    if limits:
+        lines.append(
+            "Limits of the data, for every result below (they cost no point of the grade):"
+        )
+        lines += [f"- {note}" for note in limits]
+        lines.append("")
     if musts:
         lines.append("Requirements of earlier stages not met:")
         lines += [f"- {kind} ({source}): {reason}" for kind, source, reason in musts]

@@ -61,6 +61,16 @@ ENGINE = (
         "evidence.search:_run_search",
     ),
     Rule("A source that failed has no finding", "evidence.search:check_search_log"),
+    Rule("A source that answers HTTP 429 is an external gap", "evidence.search:failed_sources"),
+    Rule("A round whose queries all ran before is refused.", "evidence.search:_run_search"),
+    Rule(
+        "Every exposure x outcome cell needs a search string that holds the label",
+        "evidence.protocol:_refusal",
+    ),
+    Rule(
+        "A cell with no study is a true_gap only when at least two sources answered for it",
+        "evidence.evidence_map:contribution_type",
+    ),
     Rule("If kappa stays below the target", "evidence.screening:check_screening"),
     Rule("After max_search_rounds rounds no round runs", "evidence.search:_run_search"),
     Rule("The PRISMA counts come from code.", "evidence.search:build_prisma"),

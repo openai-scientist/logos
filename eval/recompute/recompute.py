@@ -126,6 +126,10 @@ def clean(
         if kind == "set_missing_codes":
             codes = {str(c) for c in step.get("codes") or []}
             out[column] = out[column].mask(out[column].astype(str).isin(codes))
+        elif kind == "drop_duplicate_rows":
+            # a row equal to an earlier row in every column goes; a row that shares an id but
+            # differs in a value stays
+            out = out.drop_duplicates().reset_index(drop=True)
         elif kind == "normalise_text":
             out[column] = out[column].map(lambda v: _plain(v) if isinstance(v, str) else v)
         elif kind == "set_invalid_missing":

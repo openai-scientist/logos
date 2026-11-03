@@ -99,3 +99,17 @@ def test_a_p_value_reads_as_a_value_whether_it_is_a_number_or_a_bound() -> None:
     assert "the p value is {{ref:H1.p_value}}, not below" in by["equivalent"]["statement"]
     for row in by.values():
         assert "p value {{ref:H1.p_value}} is" not in row["statement"]
+
+
+def test_an_equivalence_verdict_says_within_the_margin_and_names_a_convention() -> None:
+    plan_margin = {**RULE, "sesoi_source_kind": "researcher"}
+    convention = {**RULE, "sesoi_source_kind": "convention"}
+    for direction in ("> 0", "≈ 0"):
+        row = _by_verdict(interpretation("H1", {**plan_margin, "direction": direction}, "x"))
+        equivalent = row["equivalent" if direction == "> 0" else "supported"]["statement"]
+        assert "within the margin the plan set" in equivalent
+        assert "not adjusted for unmeasured causes" in equivalent
+        assert "no effect that matters" not in equivalent and "generic convention" not in equivalent
+        generic = _by_verdict(interpretation("H1", {**convention, "direction": direction}, "x"))
+        said = generic["equivalent" if direction == "> 0" else "supported"]["statement"]
+        assert "generic convention" in said and "not a value from the field" in said

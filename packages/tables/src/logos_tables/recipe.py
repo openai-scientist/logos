@@ -26,6 +26,8 @@ class RecipeStep(BaseModel):
     check_id: str | None = None
 
 
+DROP_DUPLICATES = "drop_duplicate_rows"  # ``column`` names the key column; it takes no part
+
 _CASTS = {"int": "Int64", "float": "float64", "string": "string", "category": "category"}
 
 
@@ -65,6 +67,10 @@ def apply_recipe(
             )
         elif step.kind == "cast":
             out[step.column] = _cast(out[step.column], step.type)
+        elif step.kind == DROP_DUPLICATES:
+            # only a row equal to an earlier row in every column goes; rows that share a key but
+            # differ in a value are repeated units and stay
+            out = out.drop_duplicates().reset_index(drop=True)
         elif step.kind == "set_invalid_missing":
             check = (checks or {}).get(step.check_id or "")
             if check is None or check.kind not in ("range", "levels"):

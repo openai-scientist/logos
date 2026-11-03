@@ -85,6 +85,7 @@ def fitness(
     split: SplitDecision,
     repeated: Mapping[str, Any] | None = None,
     anomalies: Sequence[Mapping[str, Any]] = (),
+    duplicates_dropped: int = 0,
 ) -> tuple[Fitness, list[str], list[str]]:
     """The verdict, one reason per limit, and the ids of the rules that fired.
 
@@ -93,7 +94,8 @@ def fitness(
     ``units`` (``column``, ``n_units``, ``n_rows``) whose values repeat and the ``time_columns``;
     a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``
     or ``scale_shift`` (``columns``, and for a shift the ``levels``) is a limit too, and so is an
-    ``outside_scope`` or ``measure_assumed`` anomaly of a question column.
+    ``outside_scope`` or ``measure_assumed`` anomaly of a question column. ``duplicates_dropped``
+    is the number of rows the recipe dropped because they repeat an earlier row in every column.
     """
     reasons: list[str] = []
     rules: list[str] = []
@@ -114,6 +116,12 @@ def fitness(
         if source_attributes.get(key) == value:
             rules.append(rule)
             reasons.append(reason)
+    if duplicates_dropped:
+        rules.append("duplicates_dropped")
+        reasons.append(
+            f"{duplicates_dropped} rows that repeat an earlier row in every column were dropped "
+            "by the cleaning recipe; rows that share an id but differ in a value were kept"
+        )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
         reasons.append(_repeat_reason(repeated))

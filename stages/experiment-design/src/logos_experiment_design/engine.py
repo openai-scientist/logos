@@ -150,7 +150,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   difference_of_proportions in (-1, 1), cramers_v, eta_squared and epsilon_squared in (0, 1). The
   SESOI is above zero and states its source. sesoi_source_kind is one of literature, instrument,
   researcher or convention; sesoi_source says why in words. The kind literature needs a
-  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). The kind
+  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). When the
+  hypothesis carries a prior_effect_range with a published correlation, code computes the margin
+  from the smallest published r, the kind literature takes no typed sesoi, and the kind convention
+  is refused. The kind
   instrument needs an outcome that is an ordered or bounded numeric scale in outcome units
   (mean_difference or linear_coefficient, no transform of the outcome), where the scale itself
   gives the meaning, as one point of a 0 to 10 scale. The kinds instrument and researcher both
@@ -160,8 +163,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   the kind researcher is then refused, and the kind instrument is kept with a limitation that
   nobody confirmed the value. The kind convention takes no sesoi: code releases the spread of the
   outcome (and of a numeric exposure for a slope), computes a generic small effect (0.2 times the
-  released spread of the outcome in outcome units, over the released spread of a numeric exposure
-  for a slope, or the conventional small effect of the metric), refuses a number you pass, and
+  released spread of the outcome in outcome units for a difference of two groups; 0.1 times it,
+  over the released spread of a numeric exposure, for a slope, the same relation as a small
+  correlation; or the conventional small effect of the metric), refuses a number you pass, and
   refuses a metric without a defensible convention; it says nothing about the field. Code asks the
   researcher once per value and hypothesis to keep it. A yes keeps it. A no is refused; then
   propose the researcher's own value with the kind researcher. With no researcher present the
@@ -185,7 +189,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   cannot widen the population: its filter on the exposure keeps no level the main program drops.
   Code adds two comparison forks, no_adjustment and wide_adjustment, to every hypothesis whose
   family adjusts for covariates: do not write them, and give your own forks other changes. They
-  show how the estimate moves under other adjustment sets and never decide the verdict.
+  show how the estimate moves under other adjustment sets and never decide the verdict. Code
+  adds a third fork, trim_exposure, to a hypothesis whose exposure is one numeric scale column:
+  it keeps the rows at or below the 99th percentile of the exposure. Unlike a comparison fork it
+  can raise not_robust, and you do not write it.
 - Design diagnosis: run_diagnosis builds a twin from aggregates the data host releases, then
   measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias
   (which counts against the plan only past its tolerance by more than power_mcse_factor Monte Carlo
