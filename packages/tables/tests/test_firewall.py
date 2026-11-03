@@ -1,0 +1,71 @@
+import json
+
+import pandas as pd
+import pytest
+from logos_contract.jobs import TableAsk, TableCall
+
+from logos_tables import ops
+from logos_tables.firewall import (
+    WITHHELD,
+    FirewallError,
+    TableNames,
+    answer_screened,
+    check_answer,
+    names_of,
+    screened,
+)
+
+TOKEN = "Zq7-cell-token-4417"
+
+
+@pytest.fixture
+def frame():
+    n = 40
+    return pd.DataFrame(
+        {
+            "name": [TOKEN] + [f"person{i}" for i in range(n - 1)],
+            "setting": ["Remote", "Office", "Hybrid", "Remote"] * (n // 4),
+            "pay": [100 + i for i in range(n)],
+        }
+    )
+
+
+def _ask(*calls: TableCall) -> TableAsk:
+    return TableAsk(filename="t.csv", calls=list(calls))
+
+
+def test_a_clean_answer_passes_unchanged(frame):
+    ask = _ask(TableCall(op="quality", args={"min_cell": 5}), TableCall(op="hash", args={}))
+    raw = ops.answer_calls(frame, ask.calls)
+    assert answer_screened(frame, ask) == raw
+    assert not any(WITHHELD in json.dumps(a) for a in raw)
+
+
+def test_a_cell_in_a_raw_answer_is_stopped(frame, monkeypatch):
+    leaking = {"rows": 40, "first": TOKEN}
+    monkeypatch.setitem(ops.OPS, "hash", lambda _frame, _args: leaking)
+    ask = _ask(TableCall(op="quality", args={"min_cell": 5}), TableCall(op="hash", args={}))
+    raw = ops.answer_calls(frame, ask.calls)
+    # positive control: the token is in the raw answer, so a clean result below means a stop
+    assert TOKEN in json.dumps(raw)
+    names = names_of(frame, ask)
+    assert TOKEN not in names.columns | names.levels
+    with pytest.raises(FirewallError):
+        check_answer(raw[1], ask, names)
+    seen = answer_screened(frame, ask)
+    assert TOKEN not in json.dumps(seen)
+    assert seen[0] == raw[0]
+    assert seen[1] == {"error": WITHHELD}
+
+
+def test_a_negative_number_is_stopped():
+    ask = _ask(TableCall(op="hash", args={}))
+    (seen,) = screened([{"rows": -3}], ask, TableNames())
+    assert seen == {"error": WITHHELD}
+
+
+def test_a_level_under_min_cell_is_not_a_label(frame):
+    rare = frame.assign(setting=["Rare"] + ["Remote"] * 39)
+    ask = _ask(TableCall(op="missingness", args={"min_cell": 5}))
+    assert "Rare" not in names_of(rare, ask).levels
+    assert "Remote" in names_of(rare, ask).levels

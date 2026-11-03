@@ -27,7 +27,9 @@ import pandas as pd
 from logos_contract import PLATFORM_DATASET, JobRequest, JobResult, TableAsk, TableCall, TableRecipe
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
-from logos_tables import ops
+from logos_tables.firewall import answer_screened
+from logos_tables.masks import as_missing
+from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 
 from logos_experiment_design import programs
@@ -324,7 +326,8 @@ def ask(
     job_id = "job-" + sha256_of(request.model_dump(mode="json", by_alias=True))[:16]
     frame = _platform_frame(ctx, ws, table)
     if frame is not None:
-        return job_id, ops.answer(frame, table)
+        # the answers pass the output firewall of the runner before any model sees them
+        return job_id, answer_screened(as_missing(stored(frame)), table)
     result = _run(ctx, request, int(ctx.settings.table_job_timeout_seconds))
     if result.table is None or len(result.table) != len(calls):
         raise StepError("RUNNER_FAILED", f"The data host sent no complete answer. {_START_RUNNER}")
