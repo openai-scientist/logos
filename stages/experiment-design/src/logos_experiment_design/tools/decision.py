@@ -19,6 +19,7 @@ from logos_experiment_design.workspace import (
     DIRECTIONS,
     LABELS,
     hypothesis_of,
+    label_limits_of,
     limits_of,
     mapping,
     put,
@@ -110,12 +111,12 @@ class RuleArgs(BaseModel):
     label_reason: str
 
 
-def label_for(ws: Workspace, entry: dict[str, Any]) -> str:
-    """The label a diagnosis allows: exploratory when its power is below min_power or when the
-    diagnosis recorded a limit (power within its Monte Carlo error of min_power, a twin whose
-    spread falls short of the release)."""
+def label_for(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
+    """The label a diagnosis allows: exploratory when its power is below min_power, or when a limit
+    of the diagnosis applies, or when the result may be seen (the researcher looked at the data, or
+    the claim is not fresh)."""
     below = entry["power"]["value"] < limits_of(ws).min_power
-    return "exploratory" if below or entry.get("label_limits") else "confirmatory"
+    return "exploratory" if below or label_limits_of(ws, hid, entry) else "confirmatory"
 
 
 def _metric(ws: Workspace, hid: str) -> str | None:
@@ -435,7 +436,7 @@ def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[
     diagnosis = current_diagnosis(ws, hid)
     if diagnosis is not None and rule.get("label") in LABELS:
         power = diagnosis["power"]["value"]
-        must = label_for(ws, diagnosis)
+        must = label_for(ws, hid, diagnosis)
         if rule["label"] != must:
             min_power = limits_of(ws).min_power
             if must == "confirmatory":
@@ -448,7 +449,7 @@ def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[
                     f"the diagnosed power {power:.3f} at the SESOI is below min_power {min_power}"
                 ]
                 why = "; ".join(
-                    (below if power < min_power else []) + (diagnosis.get("label_limits") or [])
+                    (below if power < min_power else []) + label_limits_of(ws, hid, diagnosis)
                 )
             found.append(f"{hid}: the label must be {must}: {why}")
     return found

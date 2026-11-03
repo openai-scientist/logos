@@ -280,13 +280,13 @@ def _diagnose_one(
     return entry
 
 
-def _settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
+def settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
     """Give the decision rule of ``hid`` the label its diagnosis allows, with the reason code
     states for it: the label follows from the diagnosed power and the limits, whatever the agent
     wrote before the diagnosis existed. True when the label changed."""
     rules = mapping(ws, "decision_rules")
     rule = rules.get(hid)
-    must = label_for(ws, entry)
+    must = label_for(ws, hid, entry)
     if rule is None or rule.get("label") == must:
         return False
     settled = {**rule, "label": must}
@@ -327,7 +327,7 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
     for hid in stored:
         entry = current_diagnosis(ws, hid)
         assert entry is not None
-        done[hid] = _summary(entry, label_for(ws, entry))
+        done[hid] = _summary(entry, label_for(ws, hid, entry))
     ids = [hid for hid in ids if hid not in stored]
     plan = _needed(ws, ids)
     if reason := _release_all(ctx, ws, plan):
@@ -340,9 +340,9 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             failed.append(str(exc) if str(exc).startswith(hid) else f"{hid}: {exc}")
             continue
         put(ws, "diagnosis", {**mapping(ws, "diagnosis"), hid: entry}, Actor.code)
-        done[hid] = _summary(entry, label_for(ws, entry))
-        if _settle_label(ws, hid, entry):
-            done[hid]["label_set_by_code"] = label_for(ws, entry)
+        done[hid] = _summary(entry, label_for(ws, hid, entry))
+        if settle_label(ws, hid, entry):
+            done[hid]["label_set_by_code"] = label_for(ws, hid, entry)
     result: dict[str, Any] = {"diagnosed": done}
     if stored:
         result["stored"] = (
