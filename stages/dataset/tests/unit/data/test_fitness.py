@@ -59,6 +59,20 @@ def test_not_fit_on_exposure_gap_or_few_rows():
     assert verdict == Fitness.not_fit and rules == ["too_few_rows"] and reasons == ["too few"]
 
 
+def test_a_table_with_too_few_units_to_split_is_a_limit_not_a_rejection():
+    few_units = SplitDecision(
+        kind=SplitKind.none,
+        fractions={},
+        sizes={},
+        required_n=786,
+        reason="the most units a column gives is 4",
+        code="too_few_units",
+    )
+    verdict, reasons, rules = fitness(qmap(), {}, [], few_units)
+    assert verdict == Fitness.fit_with_limits and rules == ["too_few_units"]
+    assert "the most units a column gives is 4" in reasons[0]
+
+
 def test_limits_one_reason_each():
     attrs = {"measurement": "self_report", "design": "cross_section", "sampling": "self_selected"}
     verdict, reasons, rules = fitness(

@@ -41,6 +41,26 @@ def test_a_clean_answer_passes_unchanged(frame):
     assert not any(WITHHELD in json.dumps(a) for a in raw)
 
 
+def test_the_unit_candidates_and_the_overlap_of_a_split_pass_the_firewall(frame):
+    people = pd.DataFrame(
+        {
+            "subject": [f"p{i // 2}" for i in range(400)],
+            "sex": ["f" if (i // 2) % 2 else "m" for i in range(400)],
+            "year": [1950 + (i // 2) % 50 for i in range(400)],
+            "score": [float(i) for i in range(400)],
+        }
+    )
+    split = {"seed_sha256": "ab" * 32, "fractions": {"confirmation": 0.6, "reserve": 0.4}}
+    ask = _ask(
+        TableCall(op="quality", args={"min_cell": 5}),
+        TableCall(op="complete", args={"groups": [["score"]], "split": split}),
+    )
+    raw = ops.answer_calls(people, ask.calls)
+    assert raw[0]["quality"]["unit_candidates"][0]["column"] == "subject"
+    assert raw[1]["overlap"] == {"units": 0, "copies": 0}
+    assert answer_screened(people, ask) == raw
+
+
 def test_a_cell_in_a_raw_answer_is_stopped(frame, monkeypatch):
     leaking = {"rows": 40, "first": TOKEN}
     monkeypatch.setitem(ops.OPS, "hash", lambda _frame, _args: leaking)

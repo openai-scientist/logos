@@ -68,8 +68,12 @@ def test_question_first_has_no_exploration_rows():
     assert not (labels == EXPLORATION).any() and (labels == RESERVE).any()
 
 
+def _units(**counts: int) -> list[dict]:
+    return [{"column": name, "n_units": n, "n_rows": 10_000} for name, n in counts.items()]
+
+
 def test_a_unit_makes_the_split_by_unit_and_the_reason_names_it():
-    d = decide_split(10_000, 10_000, True, **ARGS, unit="school")
+    d = decide_split(10_000, 10_000, True, **ARGS, units=_units(school=200), min_units=30)
     assert (d.method, d.unit_column) == ("by_unit", "school")
     assert "once per unit of school" in d.reason and "not exactly" in d.reason
     plain = decide_split(10_000, 10_000, True, **ARGS)
@@ -79,5 +83,40 @@ def test_a_unit_makes_the_split_by_unit_and_the_reason_names_it():
 
 
 def test_no_split_has_no_unit_to_keep_whole():
-    d = decide_split(50, 50, True, **ARGS, unit="school")
+    d = decide_split(50, 50, True, **ARGS, units=_units(school=200), min_units=30)
     assert d.kind == SplitKind.none and d.unit_column is None and d.method == "random_rows"
+
+
+def test_four_sites_are_too_few_units_for_any_split_and_the_table_is_not_split():
+    d = decide_split(10_000, 10_000, True, **ARGS, units=_units(site=4), min_units=30)
+    assert (d.kind, d.code, d.method, d.unit_column) == (
+        SplitKind.none,
+        "too_few_units",
+        "random_rows",
+        None,
+    )
+    assert d.fractions == {"confirmation": 1.0} and "4" in d.reason and "30" in d.reason
+    # Violation case: 200 units leave every part more than 30, so the split by unit stays.
+    kept = decide_split(10_000, 10_000, True, **ARGS, units=_units(site=200), min_units=30)
+    assert (kept.kind, kept.method, kept.unit_column) == (SplitKind.three_way, "by_unit", "site")
+
+
+def test_a_reserve_that_leaves_a_part_under_the_floor_is_dropped_before_the_split_is():
+    args = {**ARGS, "exploration_fraction": 0.3}
+    d = decide_split(10_000, 10_000, True, **args, units=_units(site=120), min_units=30)
+    assert d.kind == SplitKind.two_way and d.unit_column == "site"  # 0.2 of 120 is 24 units
+    assert "under 30 of them" in d.reason
+    assert set(d.fractions) == {"exploration", "confirmation"}
+    question_first = decide_split(
+        10_000, 10_000, False, **args, units=_units(site=120), min_units=30
+    )
+    assert question_first.kind == SplitKind.none and question_first.code == "too_few_units"
+
+
+def test_the_coarsest_column_with_enough_units_is_the_one_kept_whole():
+    found = _units(site=4, school=60, pupil=900)
+    d = decide_split(10_000, 10_000, True, **ARGS, units=found, min_units=30)
+    assert d.unit_column == "pupil" and d.kind == SplitKind.three_way  # 0.2 of 60 is 12
+    assert (
+        decide_split(10_000, 10_000, True, **ARGS, units=found, min_units=5).unit_column == "school"
+    )

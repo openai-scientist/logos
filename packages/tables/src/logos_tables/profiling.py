@@ -418,6 +418,11 @@ def profile(frame: pd.DataFrame, loaded: Loaded, settings: ProfileOptions) -> li
     ]
 
 
+def is_id_name(name: str) -> bool:
+    """True when a column name reads as an id, a uuid or a key."""
+    return _ID_NAME.search(name) is not None
+
+
 def _repeating_ids(variables: list[Variable]) -> list[Variable]:
     return [
         v

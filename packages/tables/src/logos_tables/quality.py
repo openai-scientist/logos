@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from logos_tables.harmonise import normalise_text
+from logos_tables.units import unit_candidates
 
 _SIZE_KEYS = ("count", "n")
 _CHANCE_SHUFFLES = 20  # column shuffles that give the count of repeated rows by chance
@@ -34,6 +35,13 @@ def repeated_rows_above_chance(frame: pd.DataFrame, identifiers: Sequence[str] =
     rows. The gap counts only above ``_CHANCE_SPREADS`` standard deviations of that baseline;
     otherwise it is 0. A strong association between columns repeats rows a little more than the
     baseline; the gap then shows a few rows, never the repeats of every respondent."""
+    codes = _pattern_codes(frame, identifiers)
+    return 0 if codes is None else _repeats_above_chance(codes)
+
+
+def _pattern_codes(frame: pd.DataFrame, identifiers: Sequence[str]) -> np.ndarray | None:
+    """The answer pattern of every row as integer codes, one column per compared column; None when
+    no column is compared."""
     skip = set(identifiers)
     names = [
         c
@@ -41,8 +49,11 @@ def repeated_rows_above_chance(frame: pd.DataFrame, identifiers: Sequence[str] =
         if c not in skip and not (len(frame) > 1 and frame[c].nunique(dropna=False) == len(frame))
     ]
     if not names or len(frame) < 2:
-        return 0
-    codes = np.column_stack([pd.factorize(frame[c])[0] for c in names])
+        return None
+    return np.column_stack([pd.factorize(frame[c])[0] for c in names])
+
+
+def _repeats_above_chance(codes: np.ndarray) -> int:
     observed = _repeat_count(codes)
     if observed == 0:
         return 0
@@ -55,6 +66,17 @@ def repeated_rows_above_chance(frame: pd.DataFrame, identifiers: Sequence[str] =
     ]
     excess = observed - float(np.mean(chance))
     return int(round(excess)) if excess > _CHANCE_SPREADS * float(np.std(chance)) else 0
+
+
+def copy_classes(frame: pd.DataFrame, identifiers: Sequence[str] = ()) -> np.ndarray | None:
+    """The class of every row among the rows identical in every compared column (as in
+    ``repeated_rows_above_chance``), numbered in order of first appearance; None when the table
+    repeats no rows above chance. A table whose rows repeat only by chance (a survey of short
+    items) has no copies to keep together."""
+    codes = _pattern_codes(frame, identifiers)
+    if codes is None or _repeats_above_chance(codes) == 0:
+        return None
+    return pd.DataFrame(codes).groupby(list(range(codes.shape[1])), sort=False).ngroup().to_numpy()
 
 
 def profile_quality(
@@ -85,6 +107,7 @@ def profile_quality(
     return {
         "rows": rows,
         "duplicate_rows": repeated_rows_above_chance(frame, identifiers),
+        "unit_candidates": unit_candidates(frame, identifiers),
         "timeliness": timeliness,
         "columns": columns,
     }

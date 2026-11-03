@@ -8,11 +8,12 @@ import copy
 import numpy as np
 import pandas as pd
 import pytest
-from logos_tables.split import mask_digest, split_labels
+from logos_tables.split import mask_digest, parts_shared, split_labels
 
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
 from logos_dataset.workspace import PRIMARY, dictionary_of, put, put_anomalies
+from tests.fixtures import pair
 from tests.support import (
     call,
     mapped,
@@ -366,7 +367,7 @@ def test_a_table_with_a_repeated_unit_is_split_by_unit_and_no_unit_crosses_parts
     mapped(ctx, ws)
     by_row = ws.get("split")
     assert (by_row["method"], by_row["unit_column"]) == ("random_rows", None)
-    put(ws, "repeated_units", [{"column": "YearsCode", "n_units": 25, "n_rows": 600}])
+    put(ws, "repeated_units", [{"column": "YearsCode", "n_units": 250, "n_rows": 600}])
     assert "out of date" in red(items.check_split, ws)
     derived.refresh_split(ctx, ws)
     split = ws.get("split")
@@ -376,7 +377,7 @@ def test_a_table_with_a_repeated_unit_is_split_by_unit_and_no_unit_crosses_parts
     assert sum(split["parts"].values()) == split["n_rows"] == 600
     table = tables.read_table(ctx, PRIMARY)
     sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
-    labels = split_labels(len(table), sha, split["fractions"], table["YearsCode"])
+    labels = split_labels(len(table), sha, split["fractions"], table["YearsCode"], table)
     assert mask_digest(labels) == split["mask_digest"]
     assert pd.Series(labels).groupby(table["YearsCode"].to_numpy()).nunique().max() == 1
     assert decision_of(split).unit_column == "YearsCode"
@@ -389,8 +390,9 @@ def test_the_coarsest_repeated_column_is_the_unit_and_the_choice_is_in_the_reaso
         ws,
         "repeated_units",
         [
-            {"column": "YearsCode", "n_units": 25, "n_rows": 600},
-            {"column": "Education", "n_units": 4, "n_rows": 600},
+            {"column": "YearsCode", "n_units": 400, "n_rows": 600},
+            {"column": "Education", "n_units": 200, "n_rows": 600},
+            {"column": "Employment", "n_units": 4, "n_rows": 600},  # too few units for a part
         ],
     )
     derived.refresh_split(ctx, ws)
@@ -951,3 +953,66 @@ def test_a_kept_word_answers_the_anomaly_and_stays_a_level_after_the_recipe(tmp_
     recipe = TableRecipe(steps=steps, checks=[])
     (quality,) = tables.ask(ctx, ws, PRIMARY, [tables.call("quality", min_cell=5)], recipe)
     assert quality["quality"]["columns"]["disorder"]["completeness"]["value"] == 1.0
+
+
+def _people_csv() -> bytes:
+    """The survey with a ``subject`` column of 300 people, two rows each, and a sex and a birth
+    year that stay the same within a person."""
+    frame = pair.primary_frame()
+    person = np.arange(len(frame)) // 2
+    rng = np.random.default_rng(1)
+    frame["subject"] = [f"p{i}" for i in person]
+    frame["sex"] = np.where(rng.random(300) < 0.5, "f", "m")[person]
+    frame["birth_year"] = rng.integers(1950, 2005, 300)[person]
+    return frame.to_csv(index=False).encode("utf-8")
+
+
+def test_a_repeated_person_under_any_name_is_found_and_kept_in_one_part(tmp_path):
+    ctx, ws = prepared(tmp_path, primary=_people_csv(), validation=False)
+    assert [u["column"] for u in ws.get("repeated_units")] == ["subject"]
+    assert any("subject repeats" in gap for gap in ws.get("data_card")["gaps"])
+    mapped(ctx, ws)
+    split = ws.get("split")
+    assert (split["method"], split["unit_column"]) == ("by_unit", "subject")
+    assert split["overlap"] == {"units": 0, "copies": 0} and items.check_split(ws).ok
+    table = tables.read_table(ctx, PRIMARY)
+    sha = next(s["sha256"] for s in ws.get("sources") if s["id"] == PRIMARY)
+    by_row = split_labels(len(table), sha, split["fractions"])
+    assert parts_shared(by_row, table["subject"])["units"] > 50  # positive control
+    labels = split_labels(len(table), sha, split["fractions"], table["subject"], table)
+    assert mask_digest(labels) == split["mask_digest"]
+    assert parts_shared(labels, table["subject"], table) == {"units": 0, "copies": 0}
+
+
+def test_four_sites_leave_the_table_unsplit_with_the_reason_stated(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(ws, "repeated_units", [{"column": "site_id", "n_units": 4, "n_rows": 600}])
+    derived.refresh_split(ctx, ws)
+    split = ws.get("split")
+    assert (split["kind"], split["code"], split["method"]) == (
+        "none",
+        "too_few_units",
+        "random_rows",
+    )
+    assert "4" in split["reason"] and set(split["parts"]) == {
+        "exploration",
+        "confirmation",
+        "reserve",
+    }
+    assert split["parts"]["exploration"] == 0 and split["parts"]["reserve"] == 0
+    assert items.check_split(ws).ok
+    assert decision_of(split).code == "too_few_units"
+
+
+def test_the_split_is_red_when_a_unit_or_a_copy_has_rows_in_two_parts(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    assert items.check_split(ws).ok  # positive control: the counted overlap is 0
+    split = ws.get("split")
+    put(ws, "split", {**split, "overlap": {"units": 2, "copies": 0}})
+    assert "2 units" in red(items.check_split, ws)
+    put(ws, "split", {**split, "overlap": {"units": 0, "copies": 3}})
+    assert "3 sets of copied rows" in red(items.check_split, ws)
+    put(ws, "split", {k: v for k, v in split.items() if k != "overlap"})
+    assert items.check_split(ws).ok  # a runner that counts nothing leaves it unchecked

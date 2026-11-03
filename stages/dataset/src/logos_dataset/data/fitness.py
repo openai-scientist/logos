@@ -122,6 +122,9 @@ def fitness(
             f"{duplicates_dropped} rows that repeat an earlier row in every column were dropped "
             "by the cleaning recipe; rows that share an id but differ in a value were kept"
         )
+    if split.code == "too_few_units":
+        rules.append("too_few_units")
+        reasons.append(f"{split.reason}; the table is not split, so no part is held back")
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
         reasons.append(_repeat_reason(repeated))

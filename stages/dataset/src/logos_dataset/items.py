@@ -287,6 +287,8 @@ def check_question_map(ws: Workspace) -> CheckResult:
 
 
 def check_split(ws: Workspace) -> CheckResult:
+    """The split is current, has its mask digest and keeps every unit and every set of copied rows
+    in one part. A runner that counts no overlap leaves it unchecked."""
     if not question_rows(ws):
         return CheckResult(True, "waits for the question map", not_applicable=True)
     split = ws.get("split")
@@ -303,6 +305,14 @@ def check_split(ws: Workspace) -> CheckResult:
         return CheckResult(False, stale)
     if not _SHA.fullmatch(str(split.get("mask_digest", ""))):
         return CheckResult(False, "the split has no mask digest")
+    shared = split.get("overlap") or {}
+    if shared.get("units") or shared.get("copies"):
+        return CheckResult(
+            False,
+            f"{shared.get('units', 0)} units and {shared.get('copies', 0)} sets of copied rows "
+            "have rows in more than one part: the split must draw each unit and each set of "
+            "copies once, so it is not usable; map_question or define_outcome decides it again",
+        )
     return CheckResult(True)
 
 
