@@ -36,6 +36,7 @@ BREAK_MIN_SHARE = 0.1  # least share of the filled rows on each side of the poin
 BREAK_LEVEL_ROWS = 5  # fewest filled rows of a level of the ordered column
 BREAK_MIN_LEVELS = 8  # fewest values of a column that orders the rows
 BREAK_MAX_LEVELS = 120  # most values of a column that orders the rows
+BREAK_MAX_ORDERS = 20  # most columns tried as the one that orders the rows
 
 
 def _numbers(series: pd.Series) -> pd.Series:
@@ -250,11 +251,11 @@ def _deviation(numbers: pd.Series) -> float:
     return float((numbers - numbers.median()).abs().median())
 
 
-def _unit_break(numbers: pd.Series, order: pd.Series) -> dict[str, Any] | None:
-    """The one jump of ``numbers`` along ``order``: the point with the largest change of the median
-    between the levels just before and just after it. It counts when that change is at least
-    ``BREAK_MIN_RATIO``, the medians within each side stay closer together than that change, and
-    the whole sides and their spreads change by the same ratio."""
+def _unit_break(numbers: pd.Series, order: pd.Series) -> tuple[float, float] | None:
+    """The ratio and the place of the one jump of ``numbers`` along ``order``: the point with the
+    largest change of the median between the levels just before and just after it. It counts when
+    that change is at least ``BREAK_MIN_RATIO``, the medians within each side stay closer together
+    than that change, and the whole sides and their spreads change by the same ratio."""
     medians = _level_medians(numbers, order)
     if len(medians) < 2 * BREAK_WINDOW or (medians <= 0).any():
         return None
@@ -283,34 +284,46 @@ def _unit_break(numbers: pd.Series, order: pd.Series) -> dict[str, Any] | None:
         return None
     if not ratio / tolerance <= _deviation(high) / _deviation(low) <= ratio * tolerance:
         return None
-    return {"cut": float(cut), "ratio": round(ratio, 1)}
+    return ratio, float(cut)
 
 
 def unit_breaks(
-    frame: pd.DataFrame, numeric: Sequence[str], max_columns: int
+    frame: pd.DataFrame,
+    numeric: Sequence[str],
+    identifiers: Sequence[str],
+    missing_codes: Mapping[str, Sequence[str]],
+    max_columns: int,
 ) -> list[dict[str, Any]]:
     """A numeric column that looks recorded in another unit from one point of an ordered column on
-    (a month, a year, a wave): the column of whole numbers of at least zero with
-    ``BREAK_MIN_LEVELS`` to ``BREAK_MAX_LEVELS`` values and the strongest such jump. A steady trend
-    has no single jump, and a change of the median alone leaves the spread as it was, so neither
-    counts."""
-    numbers = {str(c): _numbers(frame[c]) for c in numeric[:max_columns] if c in frame.columns}
+    (a month, a year, a wave): one of the first ``BREAK_MAX_ORDERS`` columns of whole numbers of at
+    least zero with ``BREAK_MIN_LEVELS`` to ``BREAK_MAX_LEVELS`` values, not an identifier, and the
+    strongest such jump. Declared missing codes are left out. A steady trend has no single jump,
+    and a change of the median alone leaves the spread as it was, so neither counts. The answer
+    names the columns and the point: the size of a jump is a relation between two columns, and it
+    stays here."""
+    numbers: dict[str, pd.Series] = {}
+    for name in numeric[:max_columns]:
+        if name in frame.columns and name not in identifiers:
+            values = _numbers(frame[name])
+            codes = {_code_of(text) for text in missing_codes.get(name, ())} - {None}
+            numbers[str(name)] = values[~values.isin(codes)]
     orders = [
         c
         for c, values in numbers.items()
         if BREAK_MIN_LEVELS <= values.nunique() <= BREAK_MAX_LEVELS
         and bool((values == values.round()).all())
         and float(values.min()) >= 0
-    ]
+    ][:BREAK_MAX_ORDERS]
     found: list[dict[str, Any]] = []
     for column, values in numbers.items():
-        breaks = [
-            {"column": column, "by": by, **hit}
+        hits = [
+            (*hit, by)
             for by in orders
             if by != column and (hit := _unit_break(values, numbers[by].reindex(frame.index)))
         ]
-        if breaks:
-            found.append(max(breaks, key=lambda hit: (hit["ratio"], hit["by"])))
+        if hits:
+            _, cut, by = max(hits)
+            found.append({"column": column, "by": by, "cut": cut})
     return found
 
 

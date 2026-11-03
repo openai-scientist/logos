@@ -631,10 +631,11 @@ those of the comparison forks. The screen holds the false discovery rate at `sca
 its tests (Benjamini-Hochberg), shared with the scans and screens that earlier runs made on the
 same rows (`prior_tests`). A pair the plan already tests is listed and never a candidate; every
 other pair under the level whose effect is above `scan_margin` standard deviations of the outcome
-gets one refit that also adjusts for up to five columns tied to both sides (a correlation from 0.1
-to 0.9 with each). A pair the refit takes away is listed under `explained_pairs` and named in
-`results.md`; such a column may be a common cause or a step on the causal way, and the record does
-not tell which. Every other pair becomes a candidate card while the settings leave room, and the
+becomes a candidate card while the settings leave room. One refit, on the same rows, also adjusts
+for up to five columns tied to both sides (a correlation from 0.1 to 0.9 with each, filled on at
+least 80% of the rows). When it turns the sign or at least halves the estimate, the record says so
+under `attenuated` and the tier tests adjust for those columns too; such a column may be a common
+cause or a step on the causal way, and the record does not tell which. The
 agent cannot drop one. Reserve
 rows and the validation source decide the tier as for other candidates; a candidate is post hoc
 and never a verdict. The record is the object `screen`.

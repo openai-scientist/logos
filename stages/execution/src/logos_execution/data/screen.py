@@ -30,10 +30,15 @@ RESERVE_TIER = "reserve"
 REPLICATED_TIER = "replicated"
 #: The refit of a candidate adds at most this many columns, each tied to the exposure and to the
 #: outcome by at least this absolute correlation. A column above the last value is nearly a copy of
-#: one side, and adjusting for a copy removes any effect, so it stays out.
+#: one side, and adjusting for a copy removes any effect, so it stays out. So does a column filled
+#: on too few rows. An estimate at this share of itself or less counts as weakened, and only this
+#: many of the strongest candidates get a refit.
 WIDER_COLUMNS = 5
 WIDER_MIN_R = 0.1
 WIDER_MAX_R = 0.9
+WIDER_MIN_FILLED = 0.8
+WIDER_KEPT = 0.5
+WIDER_REFITS = 20
 
 
 def programs_of(plan: AnalysisPlan, *, comparisons: bool = True) -> list[IndexedExperiment]:
@@ -237,20 +242,24 @@ def reaches_margin(row: Mapping[str, Any], margin: float) -> bool:
 
 
 def tied_columns(part: pd.DataFrame, exposure: str, outcome: str, others: list[str]) -> list[str]:
-    """Up to ``WIDER_COLUMNS`` of ``others`` tied to both ``exposure`` and ``outcome``: an absolute
-    correlation from ``WIDER_MIN_R`` to ``WIDER_MAX_R`` with each, the strongest first. Such a
-    column may be a common cause that the one fixed adjustment of the screen left out."""
+    """Up to ``WIDER_COLUMNS`` of ``others`` tied to both ``exposure`` and ``outcome``: filled on at
+    least ``WIDER_MIN_FILLED`` of the rows, with an absolute correlation from ``WIDER_MIN_R`` to
+    ``WIDER_MAX_R`` with each, the strongest first. Such a column may be a common cause that the
+    one fixed adjustment of the screen left out."""
     ties = part[others].corrwith(part[exposure]).abs().fillna(0.0)
     outcome_ties = part[others].corrwith(part[outcome]).abs().fillna(0.0)
+    filled = part[others].notna().mean()
     tied = [
         c
         for c in others
-        if WIDER_MIN_R <= ties[c] <= WIDER_MAX_R and WIDER_MIN_R <= outcome_ties[c] <= WIDER_MAX_R
+        if filled[c] >= WIDER_MIN_FILLED
+        and WIDER_MIN_R <= ties[c] <= WIDER_MAX_R
+        and WIDER_MIN_R <= outcome_ties[c] <= WIDER_MAX_R
     ]
     return sorted(tied, key=lambda c: (-ties[c] * outcome_ties[c], c))[:WIDER_COLUMNS]
 
 
-def explained_by(
+def attenuation(
     frame: pd.DataFrame,
     candidate: Mapping[str, Any],
     *,
@@ -259,14 +268,13 @@ def explained_by(
     exposures: Mapping[str, Any],
     categorical: set[str],
     cluster: str | None,
-    level: float,
-    margin: float,
     min_rows: int,
     min_cell: int,
 ) -> dict[str, Any] | None:
-    """The refit of ``candidate`` that also adjusts for the columns tied to both sides, when that
-    refit takes the pair away: the sign turns, the p passes ``level``, or the interval no longer
-    reaches ``margin``. None when no column is tied, the refit cannot run, or the pair stays."""
+    """What adjusting also for the columns tied to both sides does to ``candidate``, when the sign
+    turns or the estimate falls to at most ``WIDER_KEPT`` of itself. Both fits use the same rows,
+    so a loss of rows cannot look like a loss of the effect. None when no column is tied, a fit
+    cannot run, or the estimate holds."""
     exposure, outcome = candidate["exposure"], candidate["outcome"]
     usable = [c for c in others if c != exposure]
     part = _frame(
@@ -280,32 +288,31 @@ def explained_by(
     tied = tied_columns(part, exposure, outcome, usable)
     if not tied:
         return None
-    refit = fit_pair(
-        frame,
-        exposure=exposure,
-        outcome=outcome,
-        one=exposures[exposure],
-        adjust=[*adjust, *tied],
-        categorical=categorical,
-        cluster=cluster,
-        min_rows=min_rows,
-        min_cell=min_cell,
+    rows = frame.loc[part[tied].notna().all(axis=1)]
+    before, after = (
+        fit_pair(
+            rows,
+            exposure=exposure,
+            outcome=outcome,
+            one=exposures[exposure],
+            adjust=names,
+            categorical=categorical,
+            cluster=cluster,
+            min_rows=min_rows,
+            min_cell=min_cell,
+        )
+        for names in (adjust, [*adjust, *tied])
     )
-    if refit is None:
+    if before is None or after is None:
         return None
-    same_sign = refit["estimate"] * candidate["estimate"] > 0
-    if same_sign and refit["p_value"] <= level and reaches_margin(refit, margin):
+    holds = after["estimate"] * before["estimate"] > 0
+    if holds and abs(after["estimate"]) > WIDER_KEPT * abs(before["estimate"]):
         return None
     return {
-        "exposure": exposure,
-        "outcome": outcome,
-        "estimate": candidate["estimate"],
-        "q_value": candidate["q_value"],
-        "n": candidate["n"],
-        "tied_columns": tied,
-        "refit_estimate": significant(refit["estimate"]),
-        "refit_p_value": significant(refit["p_value"]),
-        "refit_n": refit["n"],
+        "columns": tied,
+        "before": significant(before["estimate"]),
+        "after": significant(after["estimate"]),
+        "n": after["n"],
     }
 
 
@@ -333,9 +340,10 @@ def screen(
     under ``near_copy_pairs``, never candidates) and the candidates, strongest first. A candidate
     is a pair outside the plan, and not a near copy, whose Benjamini-Hochberg adjusted p is at
     most the level and whose interval reaches ``margin`` standard deviations (``reaches_margin``).
-    A pair that a refit with the columns tied to both sides takes away is listed under
-    ``explained_pairs`` and is no candidate (``explained_by``). A candidate's ``one`` is the value
-    of a two-valued exposure that it counts as 1 (None for a column of numbers). The record names columns, signs and sizes; it holds no row."""
+    A candidate that the columns tied to both sides weaken says so under ``attenuated``
+    (``attenuation``), and stays a candidate. A candidate's ``one`` is the value of a two-valued
+    exposure that it counts as 1 (None for a column of numbers). The record names columns, signs
+    and sizes; it holds no row."""
     cluster = unit_column(frame)
     categorical = categorical_columns(snapshot)
     adjust = adjustment(plan, frame)
@@ -395,9 +403,7 @@ def screen(
         ),
         key=lambda r: (r["p_value"], r["exposure"], r["outcome"]),
     )
-    explained: list[dict[str, Any]] = []
-    kept: list[dict[str, Any]] = []
-    for candidate in found:
+    for candidate in found[:WIDER_REFITS]:
         fixed = adjust[candidate["outcome"]]
         near = {
             c
@@ -405,7 +411,7 @@ def screen(
             if frozenset((c, candidate["exposure"])) in copies
             or frozenset((c, candidate["outcome"])) in copies
         }
-        refit = explained_by(
+        weakened = attenuation(
             frame.loc[keep],
             candidate,
             adjust=fixed,
@@ -413,15 +419,11 @@ def screen(
             exposures=exposures,
             categorical=categorical,
             cluster=cluster,
-            level=level,
-            margin=margin,
             min_rows=min_rows,
             min_cell=min_cell,
         )
-        if refit is None:
-            kept.append(candidate)
-        else:
-            explained.append(refit)
+        if weakened is not None:
+            candidate["attenuated"] = weakened
     return {
         "ran": True,
         "fdr": fdr,
@@ -437,6 +439,5 @@ def screen(
         "skipped": answer["skipped"],
         "in_plan": in_plan,
         "near_copy_pairs": near_copies,
-        "explained_pairs": explained,
-        "candidates": kept,
+        "candidates": found,
     }

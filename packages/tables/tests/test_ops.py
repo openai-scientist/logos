@@ -290,7 +290,7 @@ def _months(factor, trend=0.0, shift=0.0, seed=7, rows=40, months=24):
 
 def test_a_column_that_jumps_with_its_spread_from_one_month_on_is_a_unit_break():
     answer = _oddities(_months(2.2))
-    assert answer["unit_breaks"] == [{"column": "weight", "by": "month", "cut": 13.0, "ratio": 2.2}]
+    assert answer["unit_breaks"] == [{"column": "weight", "by": "month", "cut": 13.0}]
     # the jump of 2.2 is no power of ten, so the scale shift rule cannot see it
     assert answer["scale_shifts"] == []
 
@@ -299,6 +299,10 @@ def test_a_column_of_negative_numbers_does_not_order_the_rows():
     frame = _months(2.2)
     frame["month"] -= 30
     assert _oddities(frame)["unit_breaks"] == []
+
+
+def test_an_identifier_does_not_order_the_rows():
+    assert _oddities(_months(2.2), identifiers=["month"])["unit_breaks"] == []
 
 
 def test_a_steady_trend_is_not_a_unit_break():

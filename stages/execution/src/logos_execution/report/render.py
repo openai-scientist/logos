@@ -495,17 +495,6 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
             + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in copies)
             + "."
         )
-    if explained := found.get("explained_pairs"):
-        lines.append(
-            "Pairs that went away when code also adjusted for other columns tied to both sides "
-            "(listed, not candidates; such a column may be a common cause or a step on the way): "
-            + "; ".join(
-                f"{p['exposure']} and {p['outcome']} (estimate {fmt(p['estimate'])}, then "
-                f"{fmt(p['refit_estimate'])} with {', '.join(p['tied_columns'])})"
-                for p in explained
-            )
-            + "."
-        )
     shown = found.get("candidates") or []
     lines += ["Screen candidates:" if shown else "Screen candidates: none."]
     for c in shown:
@@ -515,6 +504,13 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
             f"(estimate {fmt(c.get('estimate'))}, adjusted p {fmt_p(c.get('q_value'))}, "
             f"n {fmt(c.get('n'))}): {result}."
         )
+        if weak := c.get("attenuated"):
+            lines.append(
+                f"  Adjusting also for {', '.join(weak['columns'])} took the estimate from "
+                f"{fmt(weak['before'])} to {fmt(weak['after'])} on the same {fmt(weak['n'])} rows. "
+                "Such a column may be a common cause or a step on the way, so the tests of the "
+                "tier adjusted for it too."
+            )
     return [*lines, ""]
 
 

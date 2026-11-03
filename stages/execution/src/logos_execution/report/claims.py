@@ -54,7 +54,8 @@ def _named_anomalies(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> l
     return [
         a.get("text") or f"{a['kind']} on {', '.join(a['columns'])}"
         for a in snapshot.profile.get("anomalies") or []
-        if a.get("kind") in _COLUMN_ANOMALIES and columns & set(a.get("columns") or [])
+        if a.get("kind") in _COLUMN_ANOMALIES
+        and columns & set(a["columns"][:1] if a["kind"] == "unit_break" else a.get("columns") or [])
     ]
 
 

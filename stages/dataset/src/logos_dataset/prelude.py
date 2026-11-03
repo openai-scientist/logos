@@ -465,10 +465,9 @@ def numeric_anomalies(
                 "kind": "unit_break",
                 "columns": [column, by],
                 "cut": cut,
-                "ratio": item["ratio"],
-                "text": f"{column} jumps by a factor of about {item['ratio']} where {by} reaches "
-                f"{cut:g}, and its spread jumps with it: this looks like a unit change, so values "
-                "on the two sides are not comparable until you know the unit of each",
+                "text": f"{column} changes sharply where {by} reaches {cut:.0f}, and its spread "
+                "changes with it: this looks like a unit change, so values on the two sides are "
+                "not comparable until you know the unit of each",
                 "source": "code",
             }
         )

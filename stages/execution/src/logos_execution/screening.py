@@ -56,6 +56,14 @@ def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
     )
 
 
+def card_adjustment(record: dict[str, Any], candidate: dict[str, Any]) -> list[str]:
+    """What the reserve rows and the validation source adjust for: the screen's fixed set, and the
+    columns tied to both sides when they weakened the candidate."""
+    tied = (candidate.get("attenuated") or {}).get("columns") or []
+    fixed = record["adjusted_for"][candidate["outcome"]]
+    return [c for c in dict.fromkeys([*fixed, *tied]) if c != candidate["exposure"]]
+
+
 def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
     """Run the screen once, after the unseal, and keep its record as the object ``screen``. Every
     candidate becomes a candidate card while the settings leave room, the strongest first. A table
@@ -91,9 +99,7 @@ def screen_exposures(ctx: RunContext, ws: Workspace) -> None:
     mains = {h["program"]["outcome"][0]: h["id"] for h in reversed(plan.hypotheses)}
     first = len(cards) + 1
     for index, candidate in enumerate(proposed, start=first):
-        adjusted_for = [
-            c for c in record["adjusted_for"][candidate["outcome"]] if c != candidate["exposure"]
-        ]
+        adjusted_for = card_adjustment(record, candidate)
         cards.append(
             {
                 "id": f"C{index}",

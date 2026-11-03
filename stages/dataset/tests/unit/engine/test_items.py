@@ -765,13 +765,13 @@ def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
             "suspect_codes": [{"column": "Pay", "value": 999.0, "negative": True, "n_rows": None}],
             "near_copies": {"pairs": [["Pay", "WorkExp"]], "compared": 2, "limited": True},
             "scale_shifts": [{"column": "Pay", "by": "Set", "levels": ["b"], "power": 10}],
-            "unit_breaks": [{"column": "Weight", "by": "Month", "cut": 19.0, "ratio": 2.2}],
+            "unit_breaks": [{"column": "Weight", "by": "Month", "cut": 19.0}],
         }
     )
     by_kind = {a["kind"]: a for a in found}
     assert by_kind["unit_break"]["columns"] == ["Weight", "Month"]
     assert by_kind["unit_break"]["text"].startswith(
-        "Weight jumps by a factor of about 2.2 where Month reaches 19,"
+        "Weight changes sharply where Month reaches 19,"
     )
     assert (
         by_kind["suspect_code"]["id"] == "code:Pay:-999"

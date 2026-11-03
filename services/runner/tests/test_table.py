@@ -161,9 +161,7 @@ def test_a_unit_break_passes_the_firewall(tmp_path):
     request = make_request(sha256, ask)
     result, names = table(request, path)
     assert check(result, request, names) == result
-    assert result.table[0]["unit_breaks"] == [
-        {"column": "weight", "by": "month", "cut": 13.0, "ratio": 2.2}
-    ]
+    assert result.table[0]["unit_breaks"] == [{"column": "weight", "by": "month", "cut": 13.0}]
 
 
 def test_a_level_below_min_cell_is_not_a_label(tmp_path):
