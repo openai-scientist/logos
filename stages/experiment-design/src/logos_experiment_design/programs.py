@@ -196,7 +196,94 @@ def _word_scales(
     return found
 
 
-def problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
+def unit_waived_of(ws: Workspace, hid: str) -> dict[str, str]:
+    """The columns of mixed units that the researcher asked to keep in the program of ``hid``,
+    with the reason of each (name to reason)."""
+    return dict(mapping(ws, "unit_waivers").get(hid) or {})
+
+
+def _filters_away(program: dict[str, Any], shift: dict[str, Any]) -> bool:
+    """Whether a population filter on the context column keeps only levels that are not flagged."""
+    return any(
+        item["variable"] == shift["by"]
+        and item.get("levels")
+        and not set(item["levels"]) & set(shift["levels"])
+        for item in program.get("population") or []
+    )
+
+
+def unit_limitations(
+    ws: Workspace, hid: str, program: dict[str, Any], waived: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """The columns of mixed units that the program reads, each with how the plan treats it: the
+    population ``excludes`` the flagged rows, the researcher ``keeps`` them (with their reason), or
+    it is ``open``."""
+    kept = unit_waived_of(ws, hid) if waived is None else waived
+    known = variables_of(ws)
+    reads = set(read_columns(program, known))
+    found = []
+    for shift in ws.get("unit_shifts") or []:
+        if shift["column"] not in reads:
+            continue
+        if _filters_away(program, shift):
+            how = "excludes"
+        elif shift["column"] in kept:
+            how = "keeps"
+        else:
+            how = "open"
+        found.append({**shift, "how": how, "reason": kept.get(shift["column"], "")})
+    return found
+
+
+def unit_problems(
+    ws: Workspace, hid: str, program: dict[str, Any], waived: dict[str, str] | None = None
+) -> list[str]:
+    """A column that the snapshot flags as recorded in another unit in some rows may not enter a
+    program unless its population filters those rows away by the context column, or the researcher
+    typed a refusal that keeps them. A covariate on the context column does not fix a slope."""
+    return [
+        f"{hid}: {u['column']} looks recorded in another unit where {u['by']} is "
+        f"{', '.join(u['levels'])}, so its values are not comparable across rows. Add a population "
+        f"filter on {u['by']} with levels that leave those rows out (show_levels lists them); "
+        f"a covariate on {u['by']} does not fix a slope. If the researcher typed a refusal in "
+        f"this stage that asks to keep those rows, pass waived_units with {{name: "
+        f'"{u["column"]}", reason}} quoting their words'
+        for u in unit_limitations(ws, hid, program, waived)
+        if u["how"] == "open"
+    ]
+
+
+def unit_waiver_problems(ws: Workspace, hid: str, waived: dict[str, str]) -> list[str]:
+    """Why a column of mixed units may not be kept: the researcher typed no refusal in this stage,
+    the column is not flagged, or its reason does not quote them."""
+    if not waived:
+        return []
+    words = ws.researcher_words()
+    if not words:
+        return [
+            f"{hid}: a column recorded in another unit in some rows stays out of the program "
+            "unless a population filter leaves those rows out; only a refusal the researcher "
+            "typed in this stage lets it in, and they typed none"
+        ]
+    flagged = {u["column"] for u in ws.get("unit_shifts") or []}
+    found = []
+    for name, reason in waived.items():
+        if name not in flagged:
+            found.append(
+                f"{hid}: {name} is not flagged as recorded in another unit; nothing to keep"
+            )
+        elif not quotes_researcher(reason, words):
+            shown = "; ".join(f'"{w}"' for w in words)
+            found.append(
+                f"{hid}: the reason for keeping {name} must quote the researcher's words "
+                f"({QUOTE_WORDS} consecutive words of them); they wrote: {shown}"
+            )
+    return found
+
+
+def problems(
+    ws: Workspace, hid: str, program: dict[str, Any], unit_waived: dict[str, str] | None = None
+) -> list[str]:
     """What is wrong with a program of ``hid``, in plain words that name the field."""
     known = variables_of(ws)
     found: list[str] = []
@@ -281,6 +368,7 @@ def problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
                 f"({requirement['requirement']}) through {column}; add a population filter on "
                 f"{column} that keeps the levels the population names (show_levels lists them)"
             )
+    found += unit_problems(ws, hid, program, unit_waived)
     if family in {f.value for f in CONVERGENCE_FAMILIES} and not any(
         f.get("when") == "not_converged" for f in program.get("fallbacks") or []
     ):

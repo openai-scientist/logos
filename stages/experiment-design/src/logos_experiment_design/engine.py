@@ -110,6 +110,14 @@ with read_object only the objects the item at hand needs; contract_status tells 
   reason quoting four consecutive words of what they wrote. Code refuses a waiver when the
   researcher typed no refusal, and records each one as a limitation of the plan that names the
   researcher as the actor.
+  A column the snapshot flags as recorded in another unit in some rows (a scale_shift anomaly:
+  the column, the context column and the levels of the flagged rows) may not enter a program
+  unless its population has a filter on the context column with levels that leave the flagged rows
+  out; a covariate on the context column does not fix a slope. The only other way is a refusal the
+  researcher typed in this stage that asks to keep those rows: pass waived_units with an entry
+  {name, reason} for the column, the reason quoting four consecutive words of what they wrote.
+  Code refuses a program that does neither, and records the filter or the waiver as a limitation
+  of the plan and of the lock question.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a

@@ -109,6 +109,28 @@ def _split_words(ws: Workspace) -> str:
     return ", ".join(parts)
 
 
+def _unit_lines(ws: Workspace, hid: str) -> list[str]:
+    """What the plan does about a column the snapshot flags as recorded in another unit."""
+    program = programs.current(ws, hid)
+    if program is None:
+        return []
+    lines = []
+    for u in programs.unit_limitations(ws, hid, program.model_dump(mode="json")):
+        levels = ", ".join(u["levels"])
+        where = f"{u['column']} is recorded in another unit where {u['by']} is {levels}"
+        if u["how"] == "excludes":
+            lines.append(f"  Rows left out: {where}; the population excludes those rows.")
+        elif u["how"] == "keeps":
+            said = _clip(u["reason"], _SOURCE_SHOWN)
+            lines.append(
+                f"  Kept at your request: {where} (you wrote: {said}); "
+                "the estimate mixes two units."
+            )
+        else:
+            lines.append(f"  Limit: {where}; the program does not handle it.")
+    return lines
+
+
 def plan_words(ws: Workspace) -> str:
     """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
     and outcome, the variables adjusted for, the smallest effect that matters with where it comes
@@ -137,6 +159,7 @@ def plan_words(ws: Workspace) -> str:
                 "the estimate is not adjusted for it."
                 for name, reason in sorted(programs.waived_of(ws, hid).items())
             ],
+            *_unit_lines(ws, hid),
             f"  Smallest effect that matters: {margin}.",
             f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
         ]

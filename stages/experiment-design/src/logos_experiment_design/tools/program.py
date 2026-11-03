@@ -87,6 +87,13 @@ class ProgramArgs(Choice):
         "an entry only when the researcher typed a refusal in this stage and the reason quotes "
         "it. The plan records each one as a limitation, and the actor is the researcher.",
     )
+    waived_units: list[Waiver] = Field(
+        default_factory=list,
+        description="Columns the snapshot flags as recorded in another unit in some rows that the "
+        "program keeps with those rows. Code accepts an entry only when the researcher typed a "
+        "refusal in this stage and the reason quotes it. The plan records each one as a "
+        "limitation.",
+    )
     outcome: str | None = Field(
         None,
         description="Only for a score a transform makes from the estimand's outcome (for "
@@ -115,15 +122,19 @@ def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
     if hid not in mapping(ws, "estimands"):
         return refuse("define the estimands first; the program takes its variables from them")
     choice = args.model_dump(
-        mode="json", exclude={"hypothesis_id", "tail_choices", "waived_covariates"}
+        mode="json",
+        exclude={"hypothesis_id", "tail_choices", "waived_covariates", "waived_units"},
     )
     waived = {w.name: w.reason for w in args.waived_covariates}
     if found := programs.waiver_problems(ws, hid, waived):
         return refuse(first(found))
+    unit_waived = {w.name: w.reason for w in args.waived_units}
+    if found := programs.unit_waiver_problems(ws, hid, unit_waived):
+        return refuse(first(found))
     row = programs.build(ws, hid, choice)
     if found := (
         releases.level_problems(ws, hid, row)
-        or programs.problems(ws, hid, row)
+        or programs.problems(ws, hid, row, unit_waived)
         or programs.measure_problems(ws, hid, row)
         or constant_covariate_problems(hid, row)
     ):
@@ -132,6 +143,9 @@ def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
     if waived != programs.waived_of(ws, hid):
         kept = {k: v for k, v in mapping(ws, "waivers").items() if k != hid}
         put(ws, "waivers", {**kept, **({hid: waived} if waived else {})})
+    if unit_waived != programs.unit_waived_of(ws, hid):
+        kept = {k: v for k, v in mapping(ws, "unit_waivers").items() if k != hid}
+        put(ws, "unit_waivers", {**kept, **({hid: unit_waived} if unit_waived else {})})
     if args.tail_choices:
         kept = {c.variable: c.reason for c in args.tail_choices}
         put(ws, "tail_choices", {**mapping(ws, "tail_choices"), hid: kept})
@@ -152,6 +166,9 @@ def program_tools() -> list[HarnessTool]:
                 "A covariate the claim adjusts for stays in the program unless the researcher "
                 "typed a refusal in this stage that asks to drop it: then pass "
                 "waived_covariates with {name, reason} quoting their words. "
+                "A column the snapshot flags as recorded in another unit in some rows needs a "
+                "population filter on its context column that leaves those rows out, or a "
+                "typed refusal of the researcher passed in waived_units. "
                 "When no family fits, call cannot_repair.",
                 ProgramArgs,
                 _set,

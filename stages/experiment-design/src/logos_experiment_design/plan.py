@@ -107,6 +107,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     rule = mapping(ws, "decision_rules").get(hid)
     shown = _rule(ws, hid)
     program = programs.current(ws, hid)
+    units = programs.unit_limitations(ws, hid, program.model_dump(mode="json")) if program else []
     return {
         "id": hid,
         "claim_key": h["claim_key"],
@@ -128,6 +129,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "dag": mapping(ws, "dags").get(hid),
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "waived_covariates": programs.waived_of(ws, hid),
+        # absent when no program reads a column of mixed units, so a plan without one is unchanged
+        **({"unit_limitations": units} if units else {}),
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
         "interpretation": interpretation(hid, shown, rule["label"]) if shown and rule else [],

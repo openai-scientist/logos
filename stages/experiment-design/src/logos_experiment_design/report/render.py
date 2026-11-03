@@ -503,6 +503,19 @@ def render_sap(plan: AnalysisPlan) -> str:
                 for name, reason in sorted((item.get("waived_covariates") or {}).items())
             ],
             *[
+                f"- Limitation: {u['column']} looks recorded in another unit where {u['by']} is "
+                f"{', '.join(u['levels'])}; "
+                + (
+                    "the population excludes those rows."
+                    if u["how"] == "excludes"
+                    else f"the researcher asked to keep those rows ({u['reason']}), so the "
+                    "estimate mixes two units."
+                    if u["how"] == "keeps"
+                    else "nothing in the program handles it."
+                )
+                for u in item.get("unit_limitations") or []
+            ],
+            *[
                 f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "
                 "A filter on an outcome selects rows by the outcome, so the plan applies no "
                 "filter for it."

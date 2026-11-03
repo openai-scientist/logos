@@ -176,6 +176,21 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         (body["cleaning_recipe"] or {}).get("plan_requirements") or [],
         Actor.code,
     )
+    # A scale_shift anomaly lists the column first, then the column whose levels mark the rows.
+    put(
+        ws,
+        "unit_shifts",
+        [
+            {
+                "column": a["columns"][0],
+                "by": a["columns"][1],
+                "levels": list(a.get("levels") or []),
+            }
+            for a in (body.get("profile") or {}).get("anomalies") or []
+            if a.get("kind") == "scale_shift" and len(a.get("columns") or []) == 2
+        ],
+        Actor.code,
+    )
     # A column with no levels (an identifier, a measured number) cannot name a population by a
     # filter: the requirement becomes a limitation that the plan states.
     measures = {row["column"]: row.get("measure") for row in body["dictionary"] or []}

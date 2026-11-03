@@ -105,6 +105,7 @@ def snapshot_dict(
     measures: dict[str, str] | None = None,
     split_kind: str = "two_way",
     requirements: bool = True,
+    unit_shift: bool = False,
 ) -> dict[str, Any]:
     """The snapshot of the dataset stage for ``make_frame``'s table."""
     dictionary = [
@@ -166,7 +167,23 @@ def snapshot_dict(
         "table_model": {},
         "profile": {
             "quality": {},
-            "anomalies": [{"id": "check:range:ConvertedCompYearly", "kind": "range_violation"}],
+            "anomalies": [
+                {"id": "check:range:ConvertedCompYearly", "kind": "range_violation"},
+                *(
+                    [
+                        {
+                            "id": "scale:WorkExp:by:Country",
+                            "kind": "scale_shift",
+                            "columns": ["WorkExp", "Country"],
+                            "levels": ["IN"],
+                            "power": 10,
+                            "text": "WorkExp looks recorded in another unit where Country is IN",
+                        }
+                    ]
+                    if unit_shift
+                    else []
+                ),
+            ],
         },
         "dictionary": dictionary,
         "cleaning_recipe": {

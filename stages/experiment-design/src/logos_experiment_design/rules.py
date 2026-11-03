@@ -87,6 +87,14 @@ ENGINE = (
         "programs:waiver_problems",
     ),
     Rule(
+        "may not enter a program unless its population has a filter on the context column",
+        "programs:unit_problems",
+    ),
+    Rule(
+        "pass waived_units with an entry {name, reason} for the column",
+        "programs:unit_waiver_problems",
+    ),
+    Rule(
         "A variable that a population filter holds at one value is not a covariate",
         "tools.program:constant_covariate_problems",
     ),

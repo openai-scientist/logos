@@ -144,6 +144,7 @@ def check_programs(ws: Workspace) -> CheckResult:
             found.append(f"{hid}: it has no program")
             continue
         found += programs.problems(ws, hid, program) + programs.measure_problems(ws, hid, program)
+        found += programs.unit_waiver_problems(ws, hid, programs.unit_waived_of(ws, hid))
         found += releases.exposure_level_problems(ws, hid, program)
         found += constant_covariate_problems(hid, program)
         current = programs.current(ws, hid)
