@@ -12,7 +12,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
 
-from logos_experiment_design import items
+from logos_experiment_design import items, programs
 from logos_experiment_design.plan import assemble, lock_for
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.prior import prior_pending
@@ -131,6 +131,11 @@ def plan_words(ws: Workspace) -> str:
         lines += [
             f"{hid}{' (primary)' if h['primary'] else ''}: {exposure} -> {outcome}",
             f"  Adjusts for: {_adjustment_words(dags.get(hid))}.",
+            *[
+                f"  Left out at your request: {name} (you wrote: {_clip(reason, _SOURCE_SHOWN)}); "
+                "the estimate is not adjusted for it."
+                for name, reason in sorted(programs.waived_of(ws, hid).items())
+            ],
             f"  Smallest effect that matters: {margin}.",
             f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
         ]

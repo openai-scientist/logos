@@ -6,6 +6,7 @@ from logos_contract.handoff import AnalysisPlan, Fitness
 from logos_execution import judging
 from logos_execution.report import render
 from logos_execution.report.claims import (
+    COVARIATE_WAIVED,
     DATASET_FITNESS,
     EMULATION_NOT_HELD,
     POPULATION_LIMITED,
@@ -38,6 +39,7 @@ EMULATION = {
     ]
 }
 POPULATION = [{"column": "JobSat_score", "requirement": "Population: developers in US"}]
+WAIVED = {"Age": 'the researcher wrote: "drop the last variable"'}
 NOT_RECORDED = {"status": "not_recorded", "text": "", "reason": "the researcher chose not to say"}
 
 # What each failed requirement changes in the plan item or the snapshot.
@@ -46,6 +48,7 @@ KINDS = {
     EMULATION_NOT_HELD: {"item": {"dag": EMULATION}},
     POPULATION_LIMITED: {"item": {"population_limitations": POPULATION}},
     PRIOR_KNOWLEDGE_NOT_RECORDED: {"item": {"prior_knowledge": NOT_RECORDED}},
+    COVARIATE_WAIVED: {"item": {"waived_covariates": WAIVED}},
 }
 
 
@@ -95,6 +98,9 @@ def test_the_reasons_of_each_kind_say_what_failed():
     assert failed_musts(FIT, item(dag=EMULATION))[0].reason.startswith("The target trial")
     assert "JobSat_score" in failed_musts(FIT, item(population_limitations=POPULATION))[0].reason
     assert "chose not to say" in failed_musts(FIT, item(prior_knowledge=NOT_RECORDED))[0].reason
+    waived = failed_musts(FIT, item(waived_covariates=WAIVED))[0]
+    assert waived.source == "experiment_design" and "Age" in waived.reason
+    assert "drop the last variable" in waived.reason
 
 
 def test_a_population_limit_on_another_column_or_a_recorded_prior_is_not_a_failure():
@@ -116,9 +122,9 @@ def test_an_anomaly_on_a_column_the_hypothesis_reads_fails_a_requirement_and_one
     assert failed_musts(other, item()) == []
 
 
-def test_all_kinds_together_are_four_failures():
+def test_all_kinds_together_are_one_failure_each():
     both = {k: v for change in KINDS.values() for k, v in change.get("item", {}).items()}
-    assert len(failed_musts(UNFIT, item(**both))) == 4
+    assert len(failed_musts(UNFIT, item(**both))) == len(KINDS)
 
 
 @pytest.mark.parametrize("kind", list(KINDS))

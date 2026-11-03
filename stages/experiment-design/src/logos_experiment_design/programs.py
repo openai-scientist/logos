@@ -4,6 +4,7 @@ plan requirements of the snapshot."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from typing import Any
 
@@ -346,6 +347,75 @@ def fork_programs(ws: Workspace, hid: str) -> list[tuple[str, IndexedExperiment]
 
 def sha(program: IndexedExperiment) -> str:
     return program_sha256(program)
+
+
+#: Consecutive words of a researcher's refusal that a waiver reason must repeat; a shorter refusal
+#: is repeated whole.
+QUOTE_WORDS = 4
+
+
+def waived_of(ws: Workspace, hid: str) -> dict[str, str]:
+    """The covariates the researcher asked to leave out of the program of ``hid``, with the reason
+    of each (name to reason)."""
+    return dict(mapping(ws, "waivers").get(hid) or {})
+
+
+def adjusted_for(ws: Workspace, hid: str) -> set[str] | None:
+    """What the claim of ``hid`` adjusts for: the adjustment set of a causal claim (``None`` while
+    it has no diagram), else the covariates the hypothesis names."""
+    hypothesis = hypothesis_of(ws, hid)
+    if hypothesis is None:
+        return set()
+    if hypothesis["claim_type"] != "causal":
+        return set(hypothesis.get("covariates") or [])
+    dag = mapping(ws, "dags").get(hid)
+    return None if dag is None else set(dag["adjustment_set"])
+
+
+def quotes_researcher(reason: str, words: Collection[str]) -> bool:
+    """Whether ``reason`` repeats ``QUOTE_WORDS`` consecutive words of something the researcher
+    typed (all of it when it is shorter), ignoring case and punctuation."""
+    said = re.findall(r"\w+", reason.lower())
+    for typed in words:
+        tokens = re.findall(r"\w+", typed.lower())
+        size = min(QUOTE_WORDS, len(tokens))
+        if size and any(
+            tokens[i : i + size] == said[j : j + size]
+            for i in range(len(tokens) - size + 1)
+            for j in range(len(said) - size + 1)
+        ):
+            return True
+    return False
+
+
+def waiver_problems(ws: Workspace, hid: str, waived: dict[str, str]) -> list[str]:
+    """Why a covariate may not be left out of the program of ``hid``: the researcher typed no
+    refusal in this stage, the claim does not adjust for it, or its reason does not quote them."""
+    if not waived:
+        return []
+    words = ws.researcher_words()
+    if not words:
+        return [
+            f"{hid}: a covariate the claim adjusts for stays in the program; only a refusal the "
+            "researcher typed in this stage lets one out, and they typed none"
+        ]
+    adjusted = adjusted_for(ws, hid)
+    if adjusted is None:
+        return [f"{hid}: draw the causal diagram first; the waiver names a covariate of its set"]
+    found = []
+    for name, reason in waived.items():
+        if name not in adjusted:
+            found.append(
+                f"{hid}: {name} is not a covariate the claim adjusts for, so there is "
+                "nothing to waive"
+            )
+        elif not quotes_researcher(reason, words):
+            shown = "; ".join(f'"{w}"' for w in words)
+            found.append(
+                f"{hid}: the reason for leaving out {name} must quote the researcher's words "
+                f"({QUOTE_WORDS} consecutive words of them); they wrote: {shown}"
+            )
+    return found
 
 
 def fixed_variables(program: dict[str, Any]) -> set[str]:

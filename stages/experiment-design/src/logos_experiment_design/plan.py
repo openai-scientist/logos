@@ -126,6 +126,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "protocol": mapping(ws, "protocols").get(hid) or {},
         "dag": mapping(ws, "dags").get(hid),
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
+        "waived_covariates": programs.waived_of(ws, hid),
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
         "interpretation": interpretation(hid, shown, rule["label"]) if shown and rule else [],

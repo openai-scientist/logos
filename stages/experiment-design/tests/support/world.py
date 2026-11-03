@@ -17,10 +17,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, Inputs, JobRequest, JobResult, PriorUnseal
+from logos_contract.actions import Level, Presence
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet
 from logos_contract.runs import ArtifactRef
 from logos_engine import Answer, InputFile
-from logos_engine.harness import Workspace, bound_workspace
+from logos_engine.harness import Actor, Outcome, Workspace, bound_workspace
+from logos_engine.harness.actions import DecisionEntry
+from logos_engine.harness.journal import Journal
 from logos_engine.store import encode
 from logos_tables import ops
 
@@ -303,6 +306,7 @@ def world(
     frame: pd.DataFrame | None = None,
     platform_frame: pd.DataFrame | None = None,
     prior_unseals: list[PriorUnseal] | None = None,
+    journal: Journal | None = None,
     **snapshot_options: Any,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude. With ``platform_frame`` the run holds that table as the
@@ -332,11 +336,28 @@ def world(
         if platform_frame is not None
         else host(frame if frame is not None else make_frame())
     )
-    ws = Workspace(ctx)  # type: ignore[arg-type]  # a stub of the parts the code reads
+    ws = Workspace(ctx, journal)  # type: ignore[arg-type]  # a stub of the parts the code reads
     with bound_workspace(ws):
         for step in PRELUDE:
             step(ctx, ws)  # type: ignore[arg-type]
     return ctx, ws
+
+
+def refused_with(journal: Journal, action: str, typed: str) -> None:
+    """The researcher refused ``action`` and typed ``typed``, as the decision log records it."""
+    journal.state.entries.append(
+        DecisionEntry(
+            action=action,
+            level=Level.must_ask,
+            policy_version="v",
+            actor=Actor.agent,
+            presence=Presence.present,
+            args_digest="d",
+            outcome=Outcome.refused,
+            reason=f'the researcher did not approve this and wrote: "{typed}"',
+            typed=typed,
+        )
+    )
 
 
 def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:

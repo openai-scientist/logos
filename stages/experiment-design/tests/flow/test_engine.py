@@ -133,9 +133,11 @@ async def drive(
     questions: list[tuple[str, int]] | None = None,
     snapshot: dict[str, Any] | None = None,
     hypothesis_set: dict[str, Any] | None = None,
+    refuse_lock: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Approve every question the run asks until it ends; its last state and the question count.
-    ``questions`` collects each question's text and the number of review events before it."""
+    ``questions`` collects each question's text and the number of review events before it.
+    ``refuse_lock`` is what the researcher types when they first refuse the lock question."""
     run = await h.create(
         "light", inputs=create_inputs(h, snapshot, hypothesis_set), permission_policy=policy
     )
@@ -148,11 +150,17 @@ async def drive(
             if questions is not None:
                 reviews = len(h.platform.of_type("experiment_design.review"))
                 questions.append((state["open_gate"]["prompt"], reviews))
+            refusing = refuse_lock is not None and "Adjusts for" in state["open_gate"]["prompt"]
             answered = await h.answer(
-                run, state["open_gate"]["gate_id"], action="answer", option_id="approve"
+                run,
+                state["open_gate"]["gate_id"],
+                action="answer",
+                option_id="reject" if refusing else "approve",
+                **({"text": refuse_lock} if refusing else {}),
             )
             assert answered.status_code == 200, answered.text
             asked += 1
+            refuse_lock = None if refusing else refuse_lock
         await asyncio.sleep(0.02)
     else:
         pytest.fail("the run did not end")
@@ -333,6 +341,59 @@ async def test_two_renders_of_the_locked_plan_are_identical_across_runs(tmp_path
     a, b = uploaded(first), uploaded(second)
     assert a["exp_plan.md"][1] == b["exp_plan.md"][1]
     assert a["preregistration.md"][1] == b["preregistration.md"][1]
+
+
+WORDS = "Drop the last variable from the adjustment set of the primary hypothesis"
+
+
+class Waiving(ScriptedModel):
+    """When the researcher refuses the lock with WORDS, the agent leaves the last covariate out of
+    the program of H1 with a waiver, runs the diagnosis again and asks for the lock."""
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any):
+        last = messages[-1]
+        if (
+            last["role"] == "tool"
+            and WORDS in last["content"]
+            and "did not approve" in last["content"]
+        ):
+            waived = {
+                **world.PROGRAMS[0],
+                "covariates": world.COVARIATES[:-1],
+                "waived_covariates": [
+                    {"name": world.COVARIATES[-1], "reason": f'The researcher wrote: "{WORDS}"'}
+                ],
+            }
+            return self._reply(("set_program", waived), ("run_diagnosis", {}), ("lock_plan", {}))
+        return super().complete(messages, tools, **kwargs)
+
+
+async def test_the_researcher_overrides_an_adjustment_set_and_the_plan_records_it(tmp_path):
+    model = Waiving()
+    h = EngineHarness(
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings=world.FAST,
+    )
+    h.platform.job_handler = world.host(world.make_frame())
+    questions: list[tuple[str, int]] = []
+    async with await h.start():
+        state, _ = await drive(h, PRESENT, questions, refuse_lock=WORDS)
+    assert state["phase"] == "published", state
+    locks = [q for q, _ in questions if "Adjusts for" in q]
+    assert len(locks) == 2
+    # the second question quotes the words and shows what was left out
+    assert f'You wrote earlier: "{WORDS}"' in locks[1]
+    assert f"Left out at your request: {world.COVARIATES[-1]}" in locks[1]
+    files = uploaded(h)
+    assert "lock.json" in files
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    first = plan.hypotheses[0]
+    assert first["program"]["covariates"] == world.COVARIATES[:-1]
+    assert list(first["waived_covariates"]) == [world.COVARIATES[-1]]
+    assert "Limitation: the researcher asked to leave" in files["sap.md"][1].decode()
+    assert set(last_states(h).values()) == {"green"}
 
 
 async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):

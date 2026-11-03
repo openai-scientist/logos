@@ -29,7 +29,8 @@ class Choice(BaseModel):
     covariates: list[str] = Field(
         default_factory=list,
         description="Adjustment variables. For a causal claim they equal the adjustment set; for "
-        "any other claim they equal the covariates the hypothesis names.",
+        "any other claim they equal the covariates the hypothesis names; less the "
+        "waived_covariates.",
     )
     reference_level: str | None = Field(
         None, description="The exposure level the effect is measured against."
@@ -61,12 +62,30 @@ class TailChoice(BaseModel):
     )
 
 
+class Waiver(BaseModel):
+    """A covariate of the adjustment set that the program leaves out because the researcher said
+    so."""
+
+    name: str = Field(min_length=1)
+    reason: str = Field(
+        min_length=1,
+        description="The researcher's own words that ask for it, quoted (four consecutive words, "
+        "or all of them when they are shorter), and what they asked.",
+    )
+
+
 class ProgramArgs(Choice):
     hypothesis_id: str
     tail_choices: list[TailChoice] = Field(
         default_factory=list,
         description="One entry for each heavy-tailed numeric exposure or outcome that no log "
         "transform changes. Code names such a variable when the diagnosis shows its tail.",
+    )
+    waived_covariates: list[Waiver] = Field(
+        default_factory=list,
+        description="Covariates of the adjustment set that the program leaves out. Code accepts "
+        "an entry only when the researcher typed a refusal in this stage and the reason quotes "
+        "it. The plan records each one as a limitation, and the actor is the researcher.",
     )
     outcome: str | None = Field(
         None,
@@ -95,7 +114,12 @@ def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
         return refuse(reason)
     if hid not in mapping(ws, "estimands"):
         return refuse("define the estimands first; the program takes its variables from them")
-    choice = args.model_dump(mode="json", exclude={"hypothesis_id", "tail_choices"})
+    choice = args.model_dump(
+        mode="json", exclude={"hypothesis_id", "tail_choices", "waived_covariates"}
+    )
+    waived = {w.name: w.reason for w in args.waived_covariates}
+    if found := programs.waiver_problems(ws, hid, waived):
+        return refuse(first(found))
     row = programs.build(ws, hid, choice)
     if found := (
         releases.level_problems(ws, hid, row)
@@ -105,6 +129,9 @@ def _set(ctx: RunContext, args: ProgramArgs) -> dict[str, Any]:
     ):
         return refuse(first(found))
     put(ws, "programs", {**mapping(ws, "programs"), hid: row})
+    if waived != programs.waived_of(ws, hid):
+        kept = {k: v for k, v in mapping(ws, "waivers").items() if k != hid}
+        put(ws, "waivers", {**kept, **({hid: waived} if waived else {})})
     if args.tail_choices:
         kept = {c.variable: c.reason for c in args.tail_choices}
         put(ws, "tail_choices", {**mapping(ws, "tail_choices"), hid: kept})
@@ -122,6 +149,9 @@ def program_tools() -> list[HarnessTool]:
                 "must produce the estimand's effect_measure. Families that need a number as the "
                 "outcome refuse a rated (ordinal or nominal) column: add a scale_mean transform "
                 "that makes a score. Name a level only after show_levels released it. "
+                "A covariate the claim adjusts for stays in the program unless the researcher "
+                "typed a refusal in this stage that asks to drop it: then pass "
+                "waived_covariates with {name, reason} quoting their words. "
                 "When no family fits, call cannot_repair.",
                 ProgramArgs,
                 _set,

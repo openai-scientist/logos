@@ -104,7 +104,11 @@ with read_object only the objects the item at hand needs; contract_status tells 
   keeps it and the program leaves it out. For a claim that is not causal, the covariates of the
   program are exactly the covariates the hypothesis names (less a variable a population filter
   holds at one value), and a family that adjusts is chosen when it names any; never call
-  set_program with fewer.
+  set_program with fewer, except for a waiver: when the researcher typed a refusal in this stage
+  that asks to drop a covariate, pass waived_covariates with an entry {name, reason} for it, the
+  reason quoting four consecutive words of what they wrote. Code refuses a waiver when the
+  researcher typed no refusal, and records each one as a limitation of the plan that names the
+  researcher as the actor.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a

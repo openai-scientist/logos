@@ -105,7 +105,9 @@ def check_adjustment(ws: Workspace) -> CheckResult:
         if not problems and dag is not None and program is not None:
             # a variable the population filter holds at one value is conditioned on by the
             # restriction, so it is not a covariate of the program
-            chosen = set(dag["adjustment_set"]) - fixed_variables(program)
+            waived = programs.waived_of(ws, h["id"])
+            problems += programs.waiver_problems(ws, h["id"], waived)
+            chosen = set(dag["adjustment_set"]) - fixed_variables(program) - set(waived)
             problem = _adjusting_problem(
                 h["id"], program, chosen, "the adjustment set is not empty", "the adjustment set"
             )
@@ -116,7 +118,9 @@ def check_adjustment(ws: Workspace) -> CheckResult:
         program = mapping(ws, "programs").get(h["id"])
         if program is None:
             continue
-        chosen = set(h.get("covariates") or []) - fixed_variables(program)
+        waived = programs.waived_of(ws, h["id"])
+        found += programs.waiver_problems(ws, h["id"], waived)
+        chosen = set(h.get("covariates") or []) - fixed_variables(program) - set(waived)
         problem = _adjusting_problem(
             h["id"],
             program,

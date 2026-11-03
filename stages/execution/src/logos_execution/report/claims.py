@@ -13,6 +13,7 @@ DATASET_FITNESS = "dataset_fitness"
 EMULATION_NOT_HELD = "emulation_not_held"
 POPULATION_LIMITED = "population_limited"
 PRIOR_KNOWLEDGE_NOT_RECORDED = "prior_knowledge_not_recorded"
+COVARIATE_WAIVED = "covariate_waived"
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,16 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
                 "experiment_design",
                 "the population requirement on the outcome cannot be a filter and stays a "
                 "limitation: " + "; ".join(f"{r['column']}: {r['requirement']}" for r in named),
+            )
+        )
+    if waived := hypothesis.get("waived_covariates") or {}:
+        found.append(
+            FailedMust(
+                COVARIATE_WAIVED,
+                "experiment_design",
+                "the researcher asked to leave covariates out of the adjustment, so the estimate "
+                "is not adjusted for them: "
+                + "; ".join(f"{name} ({reason})" for name, reason in sorted(waived.items())),
             )
         )
     prior = hypothesis.get("prior_knowledge") or {}

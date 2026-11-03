@@ -83,6 +83,10 @@ ENGINE = (
         "tools.prior:prior_pending",
     ),
     Rule(
+        "Code refuses a waiver when the researcher typed no refusal",
+        "programs:waiver_problems",
+    ),
+    Rule(
         "A variable that a population filter holds at one value is not a covariate",
         "tools.program:constant_covariate_problems",
     ),
@@ -1174,6 +1178,7 @@ BOUNDARIES = (
     Boundary("hypotheses.program", "check", "programs:problems"),
     Boundary("hypotheses.program", "check", "items:check_programs"),
     Boundary("hypotheses.tail_choices", "check", "items:tail_problems"),
+    Boundary("hypotheses.waived_covariates", "check", "programs:waiver_problems"),
     # The label must equal what the current diagnosis allows (power against min_power and its
     # recorded limits). Before a diagnosis exists the label is not tested.
     Boundary("hypotheses.label", "check", "tools.decision:rule_problems"),

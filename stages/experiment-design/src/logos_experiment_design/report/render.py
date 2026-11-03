@@ -483,6 +483,11 @@ def render_sap(plan: AnalysisPlan) -> str:
                 for name, reason in sorted((item.get("tail_choices") or {}).items())
             ],
             *[
+                f"- Limitation: the researcher asked to leave {name} out of the adjustment "
+                f"({reason}), so the estimate is not adjusted for it."
+                for name, reason in sorted((item.get("waived_covariates") or {}).items())
+            ],
+            *[
                 f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "
                 "A filter on an outcome selects rows by the outcome, so the plan applies no "
                 "filter for it."
