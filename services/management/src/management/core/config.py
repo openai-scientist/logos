@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # Production refuses the local store unless the operator accepts it: a local volume dies with
     # its host, and only the backup service in deploy/ copies it off the host.
     allow_local_storage: bool = False
+    # Readiness answers 503 when the disk holding the local store has less free space than this.
+    readiness_min_free_bytes: int = Field(default=1024**3, ge=0)
     r2_account_id: str | None = None
     # Only for buckets with a jurisdiction (EU, FedRAMP), whose endpoint differs from the default.
     r2_endpoint_url: str | None = None
