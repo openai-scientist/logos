@@ -66,7 +66,7 @@ async def test_a_run_beyond_the_limit_stays_pending_and_starts_when_a_slot_opens
 async def test_queued_stages_start_in_the_order_they_were_created(api):
     harness, client, session, _, first, fakes = api
     engine = fakes["hypothesis"]
-    await harness.set_platform(max_active_runs_per_engine=1)
+    await harness.set_platform(max_active_runs_per_engine=1, max_active_runs_per_user=3)
     second = await new_run(client, session)
     third = await new_run(client, session)
 
