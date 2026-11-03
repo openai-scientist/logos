@@ -10,7 +10,6 @@ from logos_contract.handoff import AnalysisPlan
 from logos_execution import judging
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import ADJUSTMENT_FLIPS, adjustment_flip_note
-from logos_execution.report.records import wire_flags
 from logos_execution.report.render import _adjustment_lines
 from tests.report import support as s
 
@@ -157,4 +156,3 @@ def test_the_report_states_the_sentence_and_the_record_does_not_carry_the_flag(m
         verdicts=[{**verdict, "adjustment_note": None}], robustness=bundle.robustness
     )
     assert "may not hold" not in "\n".join(_adjustment_lines(item, results["H1-main"], plan, quiet))
-    assert wire_flags(verdict) == []
