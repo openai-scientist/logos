@@ -121,6 +121,12 @@ class EngineClient(ServiceClient):
             json=req.to_wire() if req is not None else None,
         )
 
+    async def delete_run(self, engine_run_id: str) -> RunState:
+        """Delete the run and its stored files. A live run is cancelled first."""
+        return await self._request(
+            "DELETE", paths.ENGINE_RUN.format(engine_run_id=engine_run_id), RunState
+        )
+
     async def cancel(self, engine_run_id: str) -> RunState:
         return await self._request(
             "POST", paths.ENGINE_RUN_CANCEL.format(engine_run_id=engine_run_id), RunState

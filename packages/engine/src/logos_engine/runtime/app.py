@@ -158,6 +158,10 @@ def create_app(
     def get_run(engine_run_id: str, _: None = Depends(require_key)):
         return runs.state(engine_run_id)
 
+    @app.delete(ENGINE_RUN, response_model=RunState)
+    async def delete_run(engine_run_id: str, _: None = Depends(require_key)):
+        return await runs.delete(engine_run_id)
+
     @app.get(ENGINE_RUN_EVENTS, response_model=EventPage)
     def get_events(
         engine_run_id: str,

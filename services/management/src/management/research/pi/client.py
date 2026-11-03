@@ -21,6 +21,10 @@ class PIUnavailable(PIError):
 class PIRejected(PIError):
     """The PI refused the request, or answered with something that is not the contract."""
 
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class PIClient(ServiceClient):
     label = "PI"
@@ -29,7 +33,7 @@ class PIClient(ServiceClient):
         return PIUnavailable(message)
 
     def _rejected(self, response):
-        return PIRejected(f"PI rejected the request ({response.status_code})")
+        return PIRejected(f"PI rejected the request ({response.status_code})", response.status_code)
 
     def _invalid(self):
         return PIRejected("PI returned an invalid contract response")
@@ -48,6 +52,14 @@ class PIClient(ServiceClient):
     async def get(self, consultation_id: str) -> ConsultationState:
         return await self._request(
             "GET",
+            paths.PI_CONSULTATION.format(consultation_id=consultation_id),
+            ConsultationState,
+        )
+
+    async def delete(self, consultation_id: str) -> ConsultationState:
+        """Delete the stored consultation. An unknown id answers 404 (``PIRejected``)."""
+        return await self._request(
+            "DELETE",
             paths.PI_CONSULTATION.format(consultation_id=consultation_id),
             ConsultationState,
         )

@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,16 @@ class Store:
         record["status"] = result.status
         record["result"] = result.model_dump(mode="json")
         self.write(consultation_id, record)
+
+    def delete(self, consultation_id: str) -> bool:
+        """Remove the record and the folder of one consultation; False when it is unknown."""
+        path = self._path(consultation_id)
+        folder = self.folder(consultation_id)
+        known = path.exists() or folder.exists()
+        path.unlink(missing_ok=True)
+        if folder.exists():
+            shutil.rmtree(folder)
+        return known
 
     def all_ids(self) -> list[str]:
         return [p.stem for p in self.root.glob("*.json")]
