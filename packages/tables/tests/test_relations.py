@@ -382,3 +382,25 @@ def test_rows_of_a_split_by_unit_keep_every_unit_in_one_part():
     assert kept["n"] != by_row["n"]  # positive control: the unit changes which rows are read
     with pytest.raises(ValueError, match="by unit"):
         relations(frame, {**asked, "rows": {**rows("exploration"), "unit_column": "school"}})
+
+
+def test_complete_within_counts_the_complete_rows_a_filter_keeps_and_nothing_else():
+    frame = pd.DataFrame(
+        {
+            "status": ["Employed"] * 60 + ["Student"] * 40,
+            "pay": [*range(60), *[None] * 40],
+        }
+    )
+    columns = [
+        {"name": "status", "kind": "categorical", "levels": [], "missing": []},
+        {"name": "pay", "kind": "numeric", "levels": [], "missing": []},
+    ]
+    args = {"columns": columns, "related": [], "min_cell": 5, "max_levels": 10}
+    employed = [{"variable": "status", "levels": ["Employed"], "min": None, "max": None}]
+    student = [{"variable": "status", "levels": ["Student"], "min": None, "max": None}]
+    plain = relations(frame, args)
+    assert "complete_within" not in plain  # positive control below
+    counted = relations(frame, {**args, "complete_within": employed})
+    assert counted["complete_within"] == 60
+    assert counted["columns"] == plain["columns"] and counted["complete"] == plain["complete"]
+    assert relations(frame, {**args, "complete_within": student}) == {"error": TOO_FEW_ROWS}

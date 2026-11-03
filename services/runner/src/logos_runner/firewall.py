@@ -38,6 +38,7 @@ TABLE_WORDS = frozenset(
         "n_missing", "column", "by", "kind", "levels", "variants", "id", "counts",
         "n_changed", "source", "runs", "check_id", "rows_checked", "failing", "below",
         "above", "status", "candidates", "lo", "hi", "violations", "complete", "flags",
+        "complete_within",
         "flag", "overlap", "error",
         "suspect_codes", "near_copies", "scale_shifts", "unit_breaks", "cut",
         "negative", "n_rows", "pairs",

@@ -87,8 +87,8 @@ def _exposure_levels(program: dict[str, Any]) -> set[str] | None:
 
 
 def _widened(hid: str, name: str, main: dict[str, Any], fork: dict[str, Any]) -> list[str]:
-    """Every fork is compiled on the main program's population (the twin holds only those rows),
-    so a fork may not keep an exposure level the main program's filter drops."""
+    """Every fork is compiled on the main program's population (with a split the twin holds only
+    those rows), so a fork may not keep an exposure level the main program's filter drops."""
     allowed, kept = _exposure_levels(main), _exposure_levels(fork)
     if allowed is None or (kept is not None and kept <= allowed):
         return []

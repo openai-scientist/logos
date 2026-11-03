@@ -73,6 +73,8 @@ class RelationsArgs(BaseModel):
     columns: list[Column]
     related: list[str] = []
     population: list[Filter] = []
+    # a count only: how many complete rows these filters keep, under ``complete_within``
+    complete_within: list[Filter] = []
     min_cell: int = Field(ge=1)
     max_levels: int = Field(ge=2)
     rows: Rows | None = None  # absent: every row of the table
@@ -134,10 +136,10 @@ def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
     return frame[np.isin(labels, wanted)]
 
 
-def _population(frame: pd.DataFrame, a: RelationsArgs) -> pd.DataFrame:
+def _population(frame: pd.DataFrame, a: RelationsArgs, filters: list[Filter]) -> pd.DataFrame:
     keep = pd.Series(True, index=frame.index)
     codes = {c.name: c.missing for c in a.columns}
-    for f in a.population:
+    for f in filters:
         cells = frame[f.variable]
         missing = codes.get(f.variable, [])
         if f.levels:
@@ -257,10 +259,10 @@ def _correlation(coded: dict[str, pd.Series], related: list[str], a: RelationsAr
 def relations(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = RelationsArgs.model_validate(args)
     names = [c.name for c in a.columns]
-    wanted = {*names, *a.related, *(f.variable for f in a.population)}
+    wanted = {*names, *a.related, *(f.variable for f in [*a.population, *a.complete_within])}
     if not wanted <= {str(c) for c in frame.columns} or not set(a.related) <= set(names):
         return {"error": UNKNOWN_COLUMN}
-    rows = _population(_part_rows(frame, a.rows), a)
+    rows = _population(_part_rows(frame, a.rows), a, a.population)
     if len(rows) < a.min_cell:
         return {"error": TOO_FEW_ROWS}
     columns: Answer = {}
@@ -274,12 +276,20 @@ def relations(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             coded[column.name] = values
         else:
             columns[column.name], coded[column.name] = _categorical(rows[column.name], column, a)
-    filled = int(pd.DataFrame(coded, index=rows.index).notna().all(axis=1).sum())
+    whole = pd.DataFrame(coded, index=rows.index).notna().all(axis=1)
+    filled = int(whole.sum())
     if filled < a.min_cell:
         return {"error": TOO_FEW_ROWS}
+    within: Answer = {}
+    if a.complete_within:
+        kept = int(whole.loc[_population(rows, a, a.complete_within).index].sum())
+        if kept < a.min_cell:
+            return {"error": TOO_FEW_ROWS}
+        within = {"complete_within": kept}
     return {
         "n": int(len(rows)),
         "complete": filled,
+        **within,
         "columns": columns,
         "correlation": _correlation(coded, a.related, a),
     }
