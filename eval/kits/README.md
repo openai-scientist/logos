@@ -76,6 +76,3 @@ column pair. A Multi100 estimate is oriented so that positive means the way the 
 A DiscoveryBench task has no column pair; its claim is the question. The `quotes` pairs are written
 for the support judge and were not compared with `eval/fixtures/quote_support/gold.jsonl`.
 
-`r1/labels.json` lists all 39 studies. The seven ambiguous rows (2, 5, 6, 15, 17, 26, 32) are
-`unconfirmed` until an independent agent confirms them; no person confirms them. Study 5 is not in
-the 30 (its table is over the upload limit).
