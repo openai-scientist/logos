@@ -145,7 +145,9 @@ to count the columns.
   quote is copied from the abstract and each number is in its quote. Code already makes the first
   search round, the screening, the extraction, the appraisal and the map with no ids before a
   task starts, so a task for them means that call failed or left a problem: read its reason.
-- Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
+- Evidence map: call build_map after the cards and appraisals are final. A cell whose appraised
+  cards are all high risk is never read as a replication, and code sets a certainty floor for each
+  cell that the selection question shows. Counts, gaps and
   testability come from code, never from your text.
 - Hypotheses: propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs (an
   object "limits"), fewer only when the dictionary offers fewer testable pairs. Search the

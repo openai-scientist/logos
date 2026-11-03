@@ -87,6 +87,14 @@ ENGINE = (
     Rule("appraise every card.", "evidence.appraisal:check_appraisal"),
     Rule("Counts, gaps and testability come from code", "evidence.evidence_map:build_map"),
     Rule(
+        "A cell whose appraised cards are all high risk is never read as a replication",
+        "evidence.evidence_map:contribution_type",
+    ),
+    Rule(
+        "code sets a certainty floor for each cell",
+        "evidence.evidence_map:certainty_floor",
+    ),
+    Rule(
         "sits on one cell of the evidence map, and every card it cites is in that cell",
         "hypotheses:hypothesis_problems",
     ),
@@ -713,8 +721,10 @@ METHOD_CARDS = (
             Requirement(
                 "Assess the certainty of the evidence for the main comparison.",
                 "should",
-                "missing",
-                "no certainty rating exists at any level",
+                "different",
+                "code sets a floor for each cell from the strongest design and four downgrades "
+                "(risk of bias, inconsistency, indirectness, imprecision); it judges no full "
+                "text, so it is not a GRADE rating",
             ),
         ),
     ),

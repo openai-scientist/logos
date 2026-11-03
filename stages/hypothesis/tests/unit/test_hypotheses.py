@@ -1396,3 +1396,11 @@ def test_a_change_regressed_on_its_baseline_slopes_below_zero_with_no_effect():
         (x - mean_x) ** 2 for x in first
     )
     assert slope == pytest.approx(-64 / 208, abs=0.03)
+
+
+def test_the_selection_line_shows_the_certainty_floor_and_the_high_risk_count_of_the_cell():
+    ws = workspace()
+    assert "id" in good(ws)
+    text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
+    assert "Cell: certainty floor very low" in text
+    assert "inconsistency" in text and "0 of 2 appraised cards high risk" in text

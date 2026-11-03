@@ -33,7 +33,11 @@ from logos_hypothesis.evidence.claim_support import (
     support_summary,
     supported_effects,
 )
-from logos_hypothesis.evidence.evidence_map import contribution_type, prior_effect_range
+from logos_hypothesis.evidence.evidence_map import (
+    cell_sentence,
+    contribution_type,
+    prior_effect_range,
+)
 from logos_hypothesis.evidence.models import MapCell, Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -658,6 +662,8 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
     )
     if support := h.get("evidence_support"):
         line += f" Evidence: {sentence(support)}."
+    if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
+        line += f" Cell: {cell_sentence(cell)}."
     for risk in h.get("risks") or []:
         line += f" Risk: {risk}."
     why = _why(h, why_limit)

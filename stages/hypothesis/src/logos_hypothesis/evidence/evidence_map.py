@@ -90,9 +90,48 @@ def _gaps(
         gaps.append(GapType.only_cross_sectional)
     if not any(a.population_match for a in appraisals):
         gaps.append(GapType.not_in_this_population)
+    if appraisals and all(a.risk_of_bias == "high" for a in appraisals):
+        gaps.append(GapType.high_risk_of_bias)
     if all(c.scope == "abstract" for c in cards):
         gaps.append(GapType.abstract_only)
     return gaps
+
+
+_LEVELS = ("very_low", "low", "moderate", "high")
+#: Fewer studies than this make the estimate imprecise.
+MIN_STUDIES_FOR_PRECISION = 3
+#: A share of the appraised cards at or above this downgrades for risk of bias or for a population
+#: that is not the protocol's.
+DOWNGRADE_SHARE = 0.5
+
+
+def certainty_floor(
+    strongest: Design | None,
+    appraisals: list[Appraisal],
+    gaps: list[GapType],
+    study_count: int,
+    mismatch_share: float | None,
+) -> tuple[str | None, list[str]]:
+    """The certainty a cell's evidence cannot rise above, and the downgrades that set it. The
+    start is high for a randomized trial and low for every other design; each of risk of bias,
+    inconsistency, indirectness and imprecision lowers it by one, down to very low. A cell with no
+    study has none."""
+    if strongest is None or study_count == 0:
+        return None, []
+    level = _LEVELS.index("high" if strongest is Design.rct else "low")
+    reasons: list[str] = []
+    high = sum(1 for a in appraisals if a.risk_of_bias == "high")
+    if appraisals and high / len(appraisals) >= DOWNGRADE_SHARE:
+        reasons.append(f"risk of bias: {high} of {len(appraisals)} cards high risk")
+    if GapType.conflicting in gaps:
+        reasons.append("inconsistency: the cards disagree on the direction")
+    if mismatch_share is not None and mismatch_share >= DOWNGRADE_SHARE:
+        reasons.append("indirectness: most cards study another population")
+    if study_count < MIN_STUDIES_FOR_PRECISION:
+        reasons.append(
+            f"imprecision: {study_count} studies, fewer than {MIN_STUDIES_FOR_PRECISION}"
+        )
+    return _LEVELS[max(0, level - len(reasons))], reasons
 
 
 def _mismatch_share(appraisals: list[Appraisal]) -> float | None:
@@ -165,6 +204,17 @@ def build_map(
                 (a.design for a in cell_appraisals), key=DESIGN_ORDER.index, default=None
             )
             searched = _search_of_cell(search_log, exposure, outcome)
+            gaps = _gaps(
+                members,
+                cell_appraisals,
+                directions,
+                conflict_minority_share,
+                bool(unplaced),
+            )
+            mismatch = _mismatch_share(cell_appraisals)
+            certainty, reasons = certainty_floor(
+                strongest, cell_appraisals, gaps, len(members), mismatch
+            )
             cells.append(
                 MapCell(
                     exposure=exposure.key,
@@ -174,17 +224,13 @@ def build_map(
                     directions=directions,
                     strongest_design=strongest,
                     risk_of_bias=dict(Counter(a.risk_of_bias for a in cell_appraisals)),
-                    population_mismatch_share=_mismatch_share(cell_appraisals),
+                    population_mismatch_share=mismatch,
                     testable=_testable(protocol, exposure.key, outcome.key, snapshot),
                     sources_answered=searched[0],
                     search_capped=searched[1],
-                    gaps=_gaps(
-                        members,
-                        cell_appraisals,
-                        directions,
-                        conflict_minority_share,
-                        bool(unplaced),
-                    ),
+                    gaps=gaps,
+                    certainty=certainty,
+                    certainty_reasons=reasons,
                 )
             )
     return EvidenceMap(
@@ -209,9 +255,23 @@ def contribution_type(cell: MapCell) -> ContributionType:
         return ContributionType.true_gap
     if GapType.conflicting in gaps:
         return ContributionType.conflict_resolution
-    if GapType.not_in_this_population in gaps or GapType.only_cross_sectional in gaps:
+    weak = {GapType.not_in_this_population, GapType.only_cross_sectional}
+    if gaps & (weak | {GapType.high_risk_of_bias}):
+        # Evidence that is all high risk cannot be replicated: a new study extends it.
         return ContributionType.extension
     return ContributionType.replication
+
+
+def cell_sentence(cell: MapCell) -> str:
+    """The certainty floor and the risk-of-bias count of a cell in plain words for the researcher
+    who approves a selection."""
+    if cell.certainty is None:
+        return "no study in the cell"
+    appraised = sum(cell.risk_of_bias.values())
+    text = f"certainty floor {cell.certainty.replace('_', ' ')}"
+    if cell.certainty_reasons:
+        text += f" ({'; '.join(cell.certainty_reasons)})"
+    return f"{text}; {cell.risk_of_bias.get('high', 0)} of {appraised} appraised cards high risk"
 
 
 def prior_effect_range(
@@ -300,6 +360,7 @@ def _build_map_tool(ctx: Any, args: _NoArgs) -> dict[str, Any]:
                 "directions": c.directions,
                 "gaps": [g.value for g in c.gaps],
                 "risk_of_bias": c.risk_of_bias,
+                "certainty": c.certainty,
                 "population_mismatch_share": c.population_mismatch_share,
             }
             for c in evidence_map.cells
