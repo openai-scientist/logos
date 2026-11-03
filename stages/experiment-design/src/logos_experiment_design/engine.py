@@ -166,7 +166,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). When the
   hypothesis carries a prior_effect_range with a published correlation, code computes the margin
   from the smallest published r, the kind literature takes no typed sesoi, and the kind convention
-  is refused. The kind
+  is refused. When that r is above the conventional small r (0.1), the margin is the convention
+  itself: code then records the kind convention with its own source words, asks the researcher
+  as it does for any convention, and the published r does not set the margin. The kind
   instrument needs an outcome that is an ordered or bounded numeric scale in outcome units
   (mean_difference or linear_coefficient, no transform of the outcome), where the scale itself
   gives the meaning, as one point of a 0 to 10 scale. The kinds instrument and researcher both
