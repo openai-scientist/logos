@@ -123,14 +123,14 @@ with read_object only the objects the item at hand needs; contract_status tells 
   refusal in this stage that asks to drop a covariate, pass waived_covariates with an entry
   {name, reason} for it, the reason quoting four consecutive words of what they wrote. Code
   refuses a waiver when the researcher typed no refusal, and records each one as a limitation of the
-  plan that names the researcher as the actor. To add a column code did not choose, pass added_covariates with an entry {name, reason},
-  the reason quoting four consecutive words of what the researcher typed in this stage that asks
-  for it; the column must be measured before the exposure and no key. Code refuses an addition
-  without that request, and records each one in the plan. A causal claim takes an extra column in
-  the adjustment set of its diagram instead. The plan and the lock question state the columns code
-  chose and why, the candidates left out and why, and any column an agent named that was ignored;
-  when the screen could not run for a hypothesis it states that, and the hypothesis has no
-  default covariates.
+  plan that names the researcher as the actor. To add a column code did not choose, pass
+  added_covariates with an entry {name, reason}, the reason quoting four consecutive words of
+  what the researcher typed in this stage that asks for it; the column must be measured before the
+  exposure and no key. Code refuses an addition without that request, and records each one in the
+  plan. A causal claim takes an extra column in the adjustment set of its diagram instead. The
+  plan and the lock question state the columns code chose and why, the candidates left out and
+  why, and any column an agent named that was ignored; when the screen could not run for a
+  hypothesis it states that, and the hypothesis has no default covariates.
   A column the snapshot flags as recorded in another unit in some rows (a scale_shift anomaly:
   the column, the context column and the levels of the flagged rows) may not enter a program
   unless its population has a filter on the context column with levels that leave the flagged rows
