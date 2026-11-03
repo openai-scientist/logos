@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 from logos_analysis.multiplicity import holm
 from logos_contract.handoff import AnalysisPlan
@@ -175,6 +176,7 @@ def test_flags_follow_the_rules():
         s.SUPPORTED,
         diagnostics=[{"check": "vif_above_10", "value": 12.0, "bad": True}],
         permutation_p=0.2,
+        permutation_floor=1 / 101,
         fallback="rank_family",
     )
     fork = fork_verdict(s.plan(), s.result("H1-fork-1", "H1", s.INCONCLUSIVE, kind="fork"))
@@ -287,8 +289,54 @@ def test_permutation_disagreement_is_not_raised_when_no_permutation_p_can_be_bel
     floor = 1 / 13
     main = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.1, permutation_floor=floor)
     assert flags("H1", "supported", main, [], None, 0.05) == []
-    deep = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.1, permutation_floor=1 / 101)
+    deep = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.2, permutation_floor=1 / 101)
     assert flags("H1", "supported", deep, [], None, 0.05) == ["permutation_disagrees"]
+
+
+def test_a_permutation_p_one_draw_over_alpha_is_not_a_disagreement():
+    # 100 draws, 5 as extreme: p = 6 / 101 = 0.0594 is over 0.05, but the interval of 5 of 100
+    # holds 0.05 and below
+    near = s.result("H1-main", "H1", s.SUPPORTED, permutation_p=0.0594, permutation_floor=1 / 101)
+    assert flags("H1", "supported", near, [], None, 0.05) == []
+
+
+def test_a_permutation_p_far_below_alpha_disagrees_with_a_model_p_above_it():
+    quiet = s.estimate(0.1, -0.1, 0.3, 0.2)
+    far = s.result("H1-main", "H1", quiet, permutation_p=0.0099, permutation_floor=1 / 101)
+    assert "permutation_disagrees" in flags("H1", "inconclusive", far, [], None, 0.05)
+    near = s.result("H1-main", "H1", quiet, permutation_p=0.0495, permutation_floor=1 / 101)
+    assert "permutation_disagrees" not in flags("H1", "inconclusive", near, [], None, 0.05)
+
+
+def test_failed_permutations_count_as_no_draw():
+    # 101 asked, 91 failed: 10 draws, 1 as extreme, p = 2 / 11; the interval of 1 of 10 is wide
+    thin = s.result(
+        "H1-main",
+        "H1",
+        s.SUPPORTED,
+        permutation_p=0.1818,
+        permutation_floor=1 / 101,
+        permutation_failed=91,
+    )
+    assert flags("H1", "supported", thin, [], None, 0.05) == []
+
+
+def test_the_flag_rate_at_a_true_permutation_p_of_0_04_is_under_five_percent():
+    # Seeds: numpy default_rng(173); 4000 runs of 100 draws, each draw as extreme with chance
+    # 0.04, against a model p of 0.01. The plain comparison of p with alpha would fire in about
+    # 37% of them (binom.cdf(4, 100, 0.04) = 0.629 stay below); the interval rule must stay
+    # under 5%.
+    rng = np.random.default_rng(173)
+    as_extreme = rng.binomial(100, 0.04, size=4000)
+    model = s.estimate(0.5, 0.2, 0.8, 0.01)
+    fired = plain = 0
+    for b in as_extreme:
+        p = (1 + int(b)) / 101
+        result = s.result("H1-main", "H1", model, permutation_p=p, permutation_floor=1 / 101)
+        fired += "permutation_disagrees" in flags("H1", "supported", result, [], None, 0.05)
+        plain += p >= 0.05
+    assert plain / 4000 > 0.3
+    assert fired / 4000 < 0.05
 
 
 def test_a_fork_keeps_the_holm_reason_of_its_main_when_holm_leaves_the_p_unchanged(monkeypatch):

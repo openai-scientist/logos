@@ -14,6 +14,7 @@ from typing import Any
 from logos_analysis.equivalence import tost_p
 from logos_analysis.multiplicity import holm
 from logos_contract.handoff import AnalysisPlan
+from scipy.stats import beta
 
 from logos_execution.report.claims import FailedMust
 
@@ -631,6 +632,40 @@ def bad_diagnostics(result: Mapping[str, Any] | None) -> list[str]:
     ]
 
 
+#: The confidence of the binomial interval that the permutation p must lie outside of.
+_PERMUTATION_CONFIDENCE = 0.95
+
+
+def _permutation_disagrees(main_result: Mapping[str, Any] | None, alpha: float) -> bool:
+    """Whether the permutation p and the model p reach different sides of alpha with the
+    permutation's Monte Carlo error counted. The permutation p comes from ``m`` draws, so the
+    chance that a draw is as extreme as the observed fit is only known to the exact binomial
+    (Clopper-Pearson) interval of the draws that were. The two disagree only when that whole
+    interval lies on the other side of alpha from the model p. A permutation p that fell on the
+    other side by one or two draws is noise: at a true permutation p of 0.04 and 100 draws it
+    lands above 0.05 in about a third of the runs. ``permutation_floor`` gives the draws asked
+    for and ``permutation_failed`` the draws that did not fit; without the floor there is no
+    count of draws and no comparison."""
+    result = main_result or {}
+    estimate = result.get("estimate")
+    permutation_p = result.get("permutation_p")
+    floor = result.get("permutation_floor")
+    if estimate is None or permutation_p is None or floor is None or floor >= alpha:
+        return False
+    draws = round(1 / floor) - 1 - int(result.get("permutation_failed") or 0)
+    if draws < 1:
+        return False
+    as_extreme = min(max(round(permutation_p * (draws + 1)) - 1, 0), draws)
+    tail = (1 - _PERMUTATION_CONFIDENCE) / 2
+    lower = 0.0 if as_extreme == 0 else float(beta.ppf(tail, as_extreme, draws - as_extreme + 1))
+    upper = 1.0
+    if as_extreme < draws:
+        upper = float(beta.ppf(1 - tail, as_extreme + 1, draws - as_extreme))
+    if estimate["p_value"] < alpha:
+        return lower > alpha
+    return upper < alpha
+
+
 def flags(
     hypothesis_id: str,
     main_verdict: str,
@@ -665,15 +700,7 @@ def flags(
         and control["p_value"] < alpha
     ):
         raised.append("negative_control_associated")
-    main_estimate = (main_result or {}).get("estimate")
-    permutation_p = (main_result or {}).get("permutation_p")
-    floor = (main_result or {}).get("permutation_floor")
-    if (
-        main_estimate is not None
-        and permutation_p is not None
-        and (floor is None or floor < alpha)
-        and (permutation_p < alpha) != (main_estimate["p_value"] < alpha)
-    ):
+    if _permutation_disagrees(main_result, alpha):
         raised.append("permutation_disagrees")
     if (main_result or {}).get("fallback") is not None:
         raised.append("fallback_used")

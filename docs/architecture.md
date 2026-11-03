@@ -658,10 +658,17 @@ the result moves under another adjustment set, loses no point of the grade, and 
 verdict. When a comparison estimate lies outside the planned interval, `adjustment_flips` (off the
 wire) states both sets and estimates and loses one point; the verdict still stands.
 `permutation_disagrees` is not raised
-when `1 / (permutation_k + 1)` is not below alpha. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
+when `1 / (permutation_k + 1)` is not below alpha, and only when the exact binomial (Clopper-Pearson,
+95%) interval of the permutation p, from the draws that fitted, lies wholly on the other side of
+alpha from the model p: one or two draws across alpha are Monte Carlo noise. The tier words
+(`reserve`, `replicated`) say that chance is unlikely to explain the candidate and that confounding
+is not tested. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
 the estimate already allows for (unequal variance under HC3 or clustered standard errors) is
 reported and costs nothing (`grade/2`: four points, minus one for
-observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). A causal claim gets
+observational data and one for an exploratory label; 4 A, 3 B, 2 C, else D). The grade counts
+method checks passed. It is not a GRADE rating of the certainty of the evidence, it names no outside
+standard, and it does not read the verdict or the interval width: `inconclusive` and `supported`
+with the same flags get the same letter. The name `grade` stays on the wire. A causal claim gets
 a `confounding_evalue` (`report/evalue.py`) for a coefficient, a mean difference or a log odds
 ratio; any other metric gets a gap with the reason. The E-value is stated on a named contrast:
 one standard deviation of a numeric exposure, or the contrast a categorical exposure was fitted
