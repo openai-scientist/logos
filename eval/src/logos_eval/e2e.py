@@ -60,6 +60,8 @@ DISSENT = {
         "dropped why each of the rest is left out.",
     ),
 }
+#: The files of the PI's close report that the driver saves.
+CLOSE_FILES = frozenset({"report.json", "report.md"})
 FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
 #: Polls in a row that may fail on a server error or a lost connection before the driver gives up.
 TRANSIENT_POLLS = 5
@@ -192,6 +194,9 @@ class Platform:
     def open_consultations(self, project_id: str, run_id: str) -> list[dict[str, Any]]:
         return self.data("GET", f"/projects/{project_id}/runs/{run_id}/pi")["open_consultations"]
 
+    def consultations(self, project_id: str, run_id: str) -> list[dict[str, Any]]:
+        return self.data("GET", f"/projects/{project_id}/runs/{run_id}/pi/consultations")
+
     def endorse(self, project_id: str, run_id: str, consultation_id: str) -> None:
         path = f"/projects/{project_id}/runs/{run_id}/pi/consultations/{consultation_id}/endorse"
         self.call("POST", path, json={"reason": "the scripted researcher takes the PI's advice"})
@@ -285,6 +290,9 @@ class Record:
     #: The git commit of this checkout when the run started or was resumed.
     commit: str | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
+    #: The PI's close consultation after the last stage: its status, why it failed, and whether
+    #: its report was saved.
+    close: dict[str, Any] | None = None
 
     def fail(self, stage: str | None, code: str, message: str) -> None:
         self.failure = {"stage": stage, "code": code, "message": message}
@@ -322,6 +330,7 @@ def write_run_files(record: Record, out: Path) -> None:
         "answers": record.answers,
         "failure": record.failure,
         "commit": record.commit,
+        "close": record.close,
     }
     (out / checks.RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
     lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in record.events)
@@ -330,6 +339,53 @@ def write_run_files(record: Record, out: Path) -> None:
 
 def _latest(stages: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {s["stage_key"]: s for s in stages}
+
+
+def await_close(
+    platform: Platform,
+    record: Record,
+    config: Config,
+    out: Path,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Wait, up to ``config.pi_seconds``, for the PI's close consultation after the last stage and
+    save its report (``report.json`` and ``report.md``) in the out folder. A close that failed or
+    did not come in time is recorded in ``record.close``; it does not fail the run."""
+    assert record.project_id and record.run_id
+    deadline = clock() + config.pi_seconds
+    row: dict[str, Any] | None = None
+    while clock() <= deadline:
+        found = [
+            r
+            for r in platform.consultations(record.project_id, record.run_id)
+            if r["kind"] == "close"
+        ]
+        row = found[-1] if found else None
+        if row is not None and row["status"] not in PI_NOT_DONE:
+            break
+        sleep(config.poll_seconds)
+    if row is None or row["status"] in PI_NOT_DONE:
+        record.close = {"status": row["status"] if row else "not_requested", "report": False}
+        print("the PI's close report did not arrive in time", file=sys.stderr)
+        return
+    record.close = {"status": row["status"], "failure": row.get("failure"), "report": False}
+    if row["status"] != "applied" or not row.get("stage_run_id"):
+        return
+    newest: dict[str, dict[str, Any]] = {}
+    for item in platform.artifacts(record.project_id, record.run_id, row["stage_run_id"]):
+        name = item.get("filename")
+        if name in CLOSE_FILES and (
+            name not in newest or item["created_at"] >= newest[name]["created_at"]
+        ):
+            newest[name] = item
+    for name, item in newest.items():
+        body = platform.download(record.project_id, record.run_id, item["id"])
+        if hashlib.sha256(body).hexdigest() != item["sha256"]:
+            raise PlatformError(0, "ARTIFACT_HASH", f"{name} does not match its listed sha256")
+        (out / name).write_bytes(body)
+    record.close["report"] = set(newest) == CLOSE_FILES
 
 
 def drive(
@@ -428,6 +484,7 @@ def drive(
         if any(
             s["stage_key"] == LAST_STAGE and s["stage_run_id"] in accepted for s in record.stages
         ):
+            await_close(platform, record, config, out, sleep=sleep, clock=clock)
             record.stages = platform.stages(project_id, run_id)
             record.events.extend(platform.events(project_id, run_id, seq))
             return

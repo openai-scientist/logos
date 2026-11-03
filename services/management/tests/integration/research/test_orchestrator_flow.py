@@ -37,6 +37,36 @@ async def test_schema_mismatch_rejected(pipeline):
     assert stage.status == "COMPLETED"
 
 
+def _require(harness, fakes, schemas):
+    """The next engine declares these inputs as required (the client caches capabilities)."""
+    fakes["experiment_design"].capabilities.required_input_schemas = schemas
+    harness.app.state.engines.get("experiment_design")._capabilities = None
+
+
+async def test_accept_names_a_required_input_the_stage_did_not_produce(pipeline):
+    harness, db, run, stage, fakes = pipeline
+    _require(harness, fakes, ["experiment_design.lock/v1"])
+    await publish(db, run, stage)
+    with pytest.raises(APIError) as info:
+        await accept_stage(
+            db, harness.app.state, stage, selection={}, note=None, actor="user", user_id=None
+        )
+    assert info.value.code == "NEXT_STAGE_INPUT_MISSING"
+    assert "experiment_design.lock/v1" in info.value.message
+    assert "Send this stage back" in info.value.message
+    assert stage.status == "COMPLETED"  # the stage stays open: the researcher can send it back
+
+
+async def test_accept_goes_on_when_the_stage_produced_the_required_input(pipeline):
+    harness, db, run, stage, fakes = pipeline
+    _require(harness, fakes, ["hypothesis.hypotheses/v2"])
+    await publish(db, run, stage)
+    await accept_stage(
+        db, harness.app.state, stage, selection={}, note=None, actor="user", user_id=None
+    )
+    assert stage.status == "ACCEPTED"
+
+
 async def test_failed_event_marks_failed(pipeline):
     _, db, run, stage, _ = pipeline
     await apply_engine_event(

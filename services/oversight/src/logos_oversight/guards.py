@@ -35,7 +35,6 @@ from logos_oversight.request_rules import allowed_for
 from logos_oversight.workspace import (
     ArtifactError,
     Workspace,
-    is_fix,
 )
 
 #: The Platform passes at most five hand-off lines to the next stage.
@@ -151,16 +150,11 @@ async def check(
         if blocked is not None:
             whole, ids = blocked
             risks = _strings(raw.get("handoff"), MAX_HANDOFF)
-            if whole and allowed_for(req, "send_back"):
-                raise GuardError(
-                    "the latest review has a blocking finding on the whole artifact; "
-                    "send it back instead of accepting"
-                )
             if whole and not risks:
                 raise GuardError(
-                    "the latest review has a blocking finding on the whole artifact and no "
-                    "send-back is allowed, so accept it as a known risk: name each open "
-                    "blocking finding id in `handoff`, with how the next stage must control it"
+                    "the latest review has a blocking finding on the whole artifact: accept it "
+                    "as a known risk. Name each open blocking finding id in `handoff`, with how "
+                    "the next stage must control it"
                 )
             if refused := [c for c in chosen if c in ids and not _named(c, ids[c], risks)]:
                 named = "; ".join(f"{c}: {', '.join(sorted(ids[c]))}" for c in refused)
@@ -168,7 +162,7 @@ async def check(
                     f"{refused} still have blocking review findings ({named}). Select only "
                     "ids without one; or accept one as a known risk with a handoff line "
                     "that names the id and its finding id and says how the next stage "
-                    "controls it; or send the stage back when that is allowed"
+                    "controls it"
                 )
     elif action == "send_back":
         target = decision_raw.get("target_stage_key")
@@ -228,11 +222,10 @@ async def check(
     options = _models(raw.get("options_considered"), ConsideredOption, 6)
     directives_applied = _models(raw.get("directives_applied"), DirectiveApplied, 60)
 
-    if escalate is None and not await _check_evidence(req, ws, data):
-        await _check_actionable(req, ws, action)
+    if escalate is None:
+        await _check_evidence(req, ws, data)
     if escalate is None:
         _check_directives(req, directives_applied)
-    await _check_subset(req, ws, action, options)
     claims: list[Claim] = []
     if req.kind == "close":
         _check_close(req, data["note"] or "")
@@ -293,22 +286,6 @@ def _token(value: str):
     return re.compile(rf"(?<![\w-]){re.escape(value)}(?![\w-])")
 
 
-async def _check_actionable(req: ConsultationRequest, ws: Workspace, action: str) -> None:
-    """Actionable guard: send_back, rerun or stop need a problem that revising can fix."""
-    if req.kind != "stage_outcome" or action not in ("send_back", "rerun", "stop"):
-        return
-    try:
-        findings = await ws.review_findings(req.situation.stage_key)
-    except ArtifactError:
-        return  # nothing can be verified; the agent already saw the read error
-    if any(f.get("severity") == "blocking" and is_fix(f) for f in findings):
-        return
-    raise GuardError(
-        "the open problems cannot be fixed by revising this stage; accept (a subset if needed) "
-        "and carry them in `handoff` as known risks, or set `escalate` for the researcher"
-    )
-
-
 #: The pipeline move each computed next step stands for; a step not listed goes on (`accept`).
 SUGGESTED_MOVE: dict[NextStepKind, tuple[str, str | None]] = {
     NextStepKind.revise_plan: ("send_back", "experiment_design"),
@@ -320,42 +297,28 @@ def _target(action: Any, target: Any) -> Any:
     return target if action == "send_back" else None
 
 
-async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[str, Any]) -> bool:
-    """Evidence guard: after an evidence stage, a loop-back cites a record and a departure from
-    the suggested next step is argued. True when a cited loop-back follows the suggested step:
-    the evidence is then the problem it acts on, so it needs no fixable review finding."""
+async def _check_evidence(req: ConsultationRequest, ws: Workspace, data: dict[str, Any]) -> None:
+    """Evidence guard: after an evidence stage, a departure from the suggested next step is
+    argued in the note."""
     if req.kind != "stage_outcome":
-        return False
+        return
     try:
         doc = await ws.evidence_records(req.situation.stage_key)
     except ArtifactError:
-        return False  # nothing can be verified; the agent already saw the read error
-    ids = [
-        str(r["record_id"])
-        for r in (doc or {}).get("records") or []
-        if isinstance(r, dict) and r.get("record_id")
-    ]
-    if not ids:
-        return False  # no records to cite (for example an unsealed run): the usual guards apply
-    action, note = data["action"], (data["note"] or "").strip()
-    target = data.get("target_stage_key")
-    # A send-back to the stage itself is how a stage outcome runs the stage again.
-    if action == "send_back" and target == req.situation.stage_key:
-        action, target = "rerun", None
-    if action in ("send_back", "rerun") and not any(_token(i).search(note) for i in ids):
-        raise GuardError(
-            "send_back and rerun after an evidence stage must cite a record_id from the records"
-        )
+        return  # nothing can be verified; the agent already saw the read error
+    records = (doc or {}).get("records") or []
+    if not any(isinstance(r, dict) and r.get("record_id") for r in records):
+        return  # no records (for example an unsealed run): the suggested step is not computed
     step = await ws.next_step()
     if step is None:
-        return action in ("send_back", "rerun")
-    if (action, _target(action, target)) != SUGGESTED_MOVE.get(step, ("accept", None)):
-        if not note:
-            raise GuardError(
-                f"the decision departs from the suggested next step ({step.value}); say why in note"
-            )
-        return False  # a departing loop-back also needs a fixable review finding
-    return action in ("send_back", "rerun")
+        return
+    action = data["action"]
+    if (action, _target(action, data.get("target_stage_key"))) != SUGGESTED_MOVE.get(
+        step, ("accept", None)
+    ) and not (data["note"] or "").strip():
+        raise GuardError(
+            f"the decision departs from the suggested next step ({step.value}); say why in note"
+        )
 
 
 RESEARCHER_NOTE = "Researcher's note:"
@@ -404,26 +367,6 @@ def _check_directives(req: ConsultationRequest, given: list[DirectiveApplied]) -
             f"researcher directives {missing} are not in `directives_applied`; add "
             "{entry_id, how} for each (how this decision follows it), or set `escalate` if "
             "following it would break integrity"
-        )
-
-
-async def _check_subset(
-    req: ConsultationRequest, ws: Workspace, action: str, options: list[ConsideredOption]
-) -> None:
-    """Subset guard: when part of the stage is sound, rejecting all of it must be argued."""
-    accept = allowed_for(req, "accept")
-    if req.kind != "stage_outcome" or action == "accept" or not (accept and accept.selection_key):
-        return
-    try:
-        free = await selectable(ws, req.situation.stage_key)
-    except ArtifactError:
-        return  # nothing can be verified; the agent already saw the read error
-    if not free:
-        return
-    if not any(o.action == "accept" and (o.why_not or "").strip() for o in options):
-        raise GuardError(
-            "some items are not blocked by the review: `options_considered` must include an "
-            "`accept` option (a subset) with `why_not` before you choose another action"
         )
 
 

@@ -388,6 +388,9 @@ def assert_review(files: dict[str, tuple[Any, Any]]) -> None:
         "hypotheses.json": "hypothesis.hypotheses/v2",
         "evidence.json": "hypothesis.evidence/v1",
         "literature_base.json": "hypothesis.literature_base/v1",
+        # the stage's review, published for the Platform and the PI
+        "review_findings.json": "review.findings/v1",
+        "reviewed.json": "hypothesis.reviewed/v1",
         **({"hypothesis_set.json": "hypothesis.set/v1"} if "hypothesis_set.json" in files else {}),
     }
 
@@ -402,6 +405,8 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
             "evidence.json",
             "literature_base.json",
             "hypothesis_set.json",
+            "review_findings.json",
+            "reviewed.json",
         }
         meta = files["hypotheses.json"][0]
         assert meta.metadata["gaps"] == []

@@ -24,6 +24,7 @@ STAGE_FILES = {
     "execution": [("execution.bundle/v1", "evidence_bundle.json")],
 }
 KEYS = ("dataset", "hypothesis", "experiment_design", "execution")
+REPORT_FILES = {"report.json": b'{"text": "closed"}', "report.md": b"# Closed\n"}
 SELECTION = {"key": "hypothesis_ids", "noun_singular": "hypothesis", "valid_ids": ["a", "b", "c"]}
 
 
@@ -41,6 +42,10 @@ class FakePlatform:
         self.events: list[dict[str, Any]] = []
         self.accepted: list[tuple[str, dict[str, Any]]] = []
         self.consultations: list[dict[str, Any]] = []
+        #: The PI's consultations after the last stage; by default its close is done.
+        self.close_rows: list[dict[str, Any]] = [
+            {"id": "c-close", "kind": "close", "status": "applied", "stage_run_id": "sr-close"}
+        ]
         self.thinking = 0  # polls in which the PI still works on the dataset stage's outcome
         self._open_stage()
 
@@ -113,6 +118,8 @@ class FakePlatform:
         content = request.content
         if content and request.headers["content-type"].startswith("application/json"):
             self.bodies[f"{method} {path}"] = json.loads(content)
+        if path.endswith("/pi/consultations"):
+            return self._ok(self.close_rows)
         if path.endswith("/pi"):
             if self.thinking:
                 self.thinking -= 1
@@ -168,6 +175,19 @@ class FakePlatform:
                 self.state = "gate"
                 self._open_stage()
             return self._ok({})
+        if path == f"{base}/artifacts" and request.url.params.get("stage_run_id") == "sr-close":
+            return self._ok(
+                [
+                    {
+                        "id": f"art-{name}",
+                        "filename": name,
+                        "schema_id": "pi.report/v1" if name.endswith(".json") else None,
+                        "created_at": "2026-11-01T11:00:00Z",
+                        "sha256": hashlib.sha256(body).hexdigest(),
+                    }
+                    for name, body in REPORT_FILES.items()
+                ]
+            )
         if path == f"{base}/artifacts":
             return self._ok(
                 [
@@ -181,6 +201,8 @@ class FakePlatform:
                 ]
                 + [{"id": "art-csv", "schema_id": None, "version": None, "sha256": "0" * 64}]
             )
+        if "/download" in path and path.split("/")[-2].removeprefix("art-") in REPORT_FILES:
+            return httpx.Response(200, content=REPORT_FILES[path.split("/")[-2][4:]])
         if "/download" in path:
             artifact = path.split("/")[-2].removeprefix("art-")
             names = {k.replace("/", "_"): v for fs in STAGE_FILES.values() for k, v in fs}
@@ -247,6 +269,38 @@ def test_e2e_driver_walks_a_run_through_four_stages_and_saves_only_handoff_objec
     assert dict(fake.accepted)["hypothesis"] == {"hypothesis_ids": ["a", "b", "c"]}
     assert dict(fake.accepted)["dataset"] == {}
     assert len(record.events) >= 8
+
+
+def test_e2e_driver_waits_for_the_close_and_saves_the_report(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    done = {"id": "c-close", "kind": "close", "status": "applied", "stage_run_id": "sr-close"}
+    polls = iter([[], [{**done, "status": "sent"}], [done]])
+    real = fake.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pi/consultations"):
+            fake.close_rows = next(polls, [done])
+        return real(request)
+
+    fake.handle = handle  # type: ignore[method-assign]
+    record, out = run_flow(fake, tmp_path)
+    assert record.failure is None
+    assert record.close == {"status": "applied", "failure": None, "report": True}
+    assert (out / "report.json").read_bytes() == REPORT_FILES["report.json"]
+    assert (out / "report.md").read_bytes() == REPORT_FILES["report.md"]
+    assert json.loads((out / "run.json").read_text(encoding="utf-8"))["close"]["report"] is True
+
+
+def test_e2e_driver_records_a_close_that_never_arrives_and_does_not_fail_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakePlatform()
+    fake.close_rows = []
+    record, out = run_flow(fake, tmp_path, pi_seconds=30)
+    assert record.failure is None
+    assert record.close == {"status": "not_requested", "report": False}
+    assert not (out / "report.md").exists()
+    assert "close report did not arrive" in capsys.readouterr().err
 
 
 def test_e2e_driver_sets_models_and_starts_a_dataset_first_run_without_keys_in_the_out_folder(

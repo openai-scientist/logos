@@ -54,6 +54,7 @@ def capabilities_of(spec: EngineSpec) -> Capabilities:
         contract_version=CONTRACT_VERSION,
         stage_keys=spec.stage_keys,
         input_schemas=list(spec.input_schemas),
+        required_input_schemas=list(spec.required_input_schemas),
         output_schemas=[
             OutputDecl(schema=schema, primary=name == spec.primary_artifact)
             for name, schema in spec.output_schemas.items()

@@ -193,7 +193,13 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
         "rehearsal.json",
         "release_log.json",
         "design_diagnosis.json",
+        # the stage's review, published for the Platform and the PI
+        "review_findings.json",
+        "reviewed.json",
     }
+    review_meta, review_body = files["review_findings.json"]
+    assert review_meta.schema_id == "review.findings/v1"
+    assert json.loads(review_body)["passed"] is True
     meta, plan_bytes = files["exp_plan.md"]
     assert meta.primary and meta.schema_id == names.EXP_PLAN and meta.metadata["gaps"] == []
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))

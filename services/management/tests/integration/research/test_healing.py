@@ -96,6 +96,19 @@ def test_classify_by_code(code, kind):
     assert classify(row(code), None) == kind
 
 
+def test_a_missing_input_artifact_is_a_defect_not_a_transient_platform_error():
+    missing = SimpleNamespace(
+        failure={"code": "PLATFORM_ERROR", "message": "input artifact download failed: HTTP 404"},
+        step_key="work",
+    )
+    unavailable = SimpleNamespace(
+        failure={"code": "PLATFORM_ERROR", "message": "input artifact download failed: HTTP 503"},
+        step_key="work",
+    )
+    assert classify(missing, None) == "defect"
+    assert classify(unavailable, None) == "transient"
+
+
 def test_the_same_engine_error_at_the_same_step_is_a_defect():
     assert classify(row("ENGINE_ERROR", "plan"), row("ENGINE_ERROR", "plan")) == "defect"
     assert classify(row("ENGINE_ERROR", "plan"), row("ENGINE_ERROR", "draft")) == "transient"

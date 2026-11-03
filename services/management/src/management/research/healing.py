@@ -40,6 +40,8 @@ TRANSIENT_CODES = frozenset(
         "ENGINE_ERROR",
     }
 )
+#: The engine's words when the Platform answers 404 for an input artifact.
+DOWNLOAD_MISSING = "input artifact download failed: HTTP 404"
 NEEDS_YOU_CODES = frozenset({FAILURE_ABANDONED, "CREDENTIALS_REQUIRED"})
 
 _PLAIN = {
@@ -66,6 +68,8 @@ def classify(stage, previous_failed) -> Kind:
         return "needs_you"
     if code not in TRANSIENT_CODES:
         return "defect"
+    if code == "PLATFORM_ERROR" and DOWNLOAD_MISSING in str((stage.failure or {}).get("message")):
+        return "defect"  # an input that is not there now is not there in an hour
     if (
         code == "ENGINE_ERROR"
         and previous_failed is not None

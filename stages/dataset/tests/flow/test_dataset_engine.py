@@ -355,7 +355,14 @@ async def flow(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel, int]:
 async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path):
     h, model, asked = await flow(tmp_path)
     files = uploaded(h)
-    assert set(files) == {"data_card.json", "data_card.md", "dataset_snapshot.json"}
+    assert set(files) == {
+        "data_card.json",
+        "data_card.md",
+        "dataset_snapshot.json",
+        # the stage's review, published for the Platform and the PI
+        "review_findings.json",
+        "reviewed.json",
+    }
     meta, body = files["data_card.json"]
     assert meta.primary and meta.schema_id == "dataset.data_card/v1"
     assert meta.metadata["gaps"] == []

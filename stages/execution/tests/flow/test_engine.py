@@ -187,7 +187,15 @@ async def test_a_full_run_posts_unseals_judges_explores_and_publishes(tmp_path):
         states = last_states(h)
         assert len(states) == 11 and set(states.values()) == {"green"}, states
         files = uploaded(h)
-        assert set(files) == {"evidence_bundle.json", "records.json", "results.md"}
+        # the skeptic's review reaches the Platform too
+        assert set(files) == {
+            "evidence_bundle.json",
+            "records.json",
+            "results.md",
+            "review_findings.json",
+            "reviewed.json",
+        }
+        assert files["review_findings.json"][0].schema_id == "review.findings/v1"
         meta, body = files["evidence_bundle.json"]
         assert meta.primary and meta.schema_id == names.BUNDLE and meta.metadata["gaps"] == []
         bundle = EvidenceBundle.model_validate(json.loads(body))
