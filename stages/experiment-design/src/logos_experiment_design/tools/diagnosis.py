@@ -6,7 +6,6 @@ outcome and any other variable; the diagnosis plants the effect. Every number is
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
@@ -32,7 +31,6 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     put,
-    release_log,
     split_kind,
     split_of,
 )
@@ -43,6 +41,10 @@ RUN_DIAGNOSIS = ActionType(name="experiment_design.run_diagnosis", group=ActionG
 RELATIONS_TEXT = (
     "rank correlations among the variables other than the outcome; the outcome is independent of "
     "all of them"
+)
+ALL_ROWS_TEXT = (
+    "; this run has no split, so they come from every row, and the program's filters apply to "
+    "the stand-in rows"
 )
 HINT = (
     "Change the program with set_program, then run the diagnosis again. 'levels' means one of: "
@@ -136,44 +138,6 @@ def _needed(
     return found
 
 
-def _second_population(
-    ws: Workspace, plan: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]]
-) -> str | None:
-    """With no split a release reads every row, so two releases of one outcome over two
-    populations would let a reader subtract the answers into the relation between the filter and
-    the outcome. The reason a call is refused for that, or None. With a split every release reads
-    only rows outside the confirmation part, so several populations are allowed."""
-    if split_kind(ws) != "none":
-        return None
-    outcomes = releases.outcomes_of_all(ws)
-    # a release of one column's levels has no population, so it subtracts into nothing a reader
-    # could not get from the snapshot's own marginal
-    seen = [
-        (set(e["columns"]) & outcomes, e["population"])
-        for e in release_log(ws)
-        if len(e["columns"]) > 1 or e["population"]
-    ]
-    for hid, rows in plan.items():
-        for _, _, args in rows:
-            named = {c["name"] for c in args["columns"]} & outcomes
-            for held, population in seen:
-                if named & held and releases.sha256_of(population) != releases.sha256_of(
-                    args["population"]
-                ):
-                    earlier = (
-                        json.dumps(population, separators=(",", ":")) if population else "none"
-                    )
-                    return (
-                        f"{hid}: {sorted(named & held)[0]} was already released over the "
-                        f"population {earlier}. This run has no split, so every release reads "
-                        "every row, and a second population of the same outcome would let you "
-                        "subtract the two answers into the result the plan must leave open. Keep "
-                        f"the population {earlier} in the program of {hid}."
-                    )
-            seen.append((named, args["population"]))
-    return None
-
-
 def _release_all(
     ctx: RunContext,
     ws: Workspace,
@@ -265,7 +229,8 @@ def _diagnose_one(
             **twin.fidelity(big, answer),
             **science_label.spread_gap(big, answer, measured),
         },
-        "relations": RELATIONS_TEXT,
+        "relations": RELATIONS_TEXT
+        + (ALL_ROWS_TEXT if split_kind(ws) == "none" and program.population else ""),
     }
     entry["label_limits"] = science_label.label_limits(
         power=entry["power"]["value"],
@@ -330,8 +295,6 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
         done[hid] = _summary(entry, label_for(ws, entry))
     ids = [hid for hid in ids if hid not in stored]
     plan = _needed(ws, ids)
-    if reason := _second_population(ws, plan):
-        return refuse(reason)
     if reason := _release_all(ctx, ws, plan):
         return refuse(reason)
     failed: list[str] = []

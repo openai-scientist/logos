@@ -110,6 +110,49 @@ async def test_the_agent_can_hand_an_item_to_the_researcher_at_once():
     assert pipeline.inbox()[-1].why == "The agent said its tools cannot repair it."
 
 
+async def test_the_question_about_a_stuck_item_says_what_it_means_for_the_researcher():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    item = replace(TOY.contract[0], if_stuck="The stage cannot end well without it.")
+    await work(ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline)
+    assert pipeline.inbox()[-1].question.endswith("The stage cannot end well without it.")
+
+
+async def test_a_last_resort_that_changes_nothing_leaves_the_question_to_the_researcher():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    tried = []
+
+    def last_resort(_ws):
+        tried.append(True)
+        return False
+
+    item = replace(TOY.contract[0], last_resort=last_resort)
+    status = await work(ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline)
+    assert tried == [True] and status["greeting"].state is ItemState.needs_you
+
+
+async def test_a_last_resort_that_settles_the_item_asks_the_researcher_nothing():
+    ctx = ToyCtx(GIVE_UP_REPLIES)
+    ws = Workspace(ctx)
+    pipeline = _pipeline(ctx, ws)
+    settled = []
+
+    def check(_ws):
+        return CheckResult(bool(settled), "no greeting yet")
+
+    def last_resort(_ws):
+        settled.append(True)
+        return True
+
+    item = replace(TOY.contract[0], check=check, last_resort=last_resort)
+    status = await work(ctx, replace(TOY, contract=[item, *TOY.contract[1:]]), ws, pipeline)
+    assert status["greeting"].state is ItemState.green
+    assert not [i for i in pipeline.inbox() if i.object_ref == "greeting"]
+
+
 async def test_an_item_that_waits_for_an_unmet_item_gets_no_repair_task():
     ctx = ToyCtx(GIVE_UP_REPLIES)
     ws = Workspace(ctx)

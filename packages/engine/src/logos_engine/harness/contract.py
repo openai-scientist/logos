@@ -124,6 +124,12 @@ class ContractItem:
     #: What the researcher calls this item, as a noun phrase that follows "finish" ("the cleaning
     #: recipe"). Empty: the key with spaces for underscores.
     label: str = ""
+    #: What it means for the researcher that this item stays unmet, in plain words. It joins the
+    #: question about the item.
+    if_stuck: str = ""
+    #: What code does when the repair of this red item has ended, before the researcher is asked.
+    #: True when it changed the workspace, so the item is checked again.
+    last_resort: Callable[[Workspace], bool] | None = None
 
     @property
     def plain_label(self) -> str:

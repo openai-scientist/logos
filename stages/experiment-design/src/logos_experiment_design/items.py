@@ -21,6 +21,7 @@ from logos_experiment_design.report.interpretation import interpretation_problem
 from logos_experiment_design.report.rehearsal import rehearsal, rehearsal_problems
 from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
 from logos_experiment_design.report.structure import structure_problems
+from logos_experiment_design.tools.aside import record_aside
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
@@ -332,6 +333,23 @@ def check_design_diagnosis(ws: Workspace) -> CheckResult:
     return _red([p for h in hypotheses_of(ws) for p in _diagnosis_problems(ws, h["id"])])
 
 
+def set_aside_undiagnosed(ws: Workspace) -> bool:
+    """The repair ended and the diagnosis is still unmet: leave out the hypotheses it cannot be met
+    for, so the plan locks with the others and states the gap. False when none or all of them are
+    unmet: the researcher then has to say what to do."""
+    unmet = [h["id"] for h in hypotheses_of(ws) if _diagnosis_problems(ws, h["id"])]
+    if not unmet or len(unmet) == len(hypotheses_of(ws)):
+        return False
+    for hid in unmet:
+        record_aside(
+            ws,
+            hid,
+            "code could not finish its test on the stand-in table, even after the agent changed "
+            "the program",
+        )
+    return True
+
+
 def diagnosis_call(ws: Workspace) -> tuple[str, DiagnosisArgs] | None:
     """The diagnosis of every hypothesis, when one has none for its program and decision rule:
     the call the tool makes with no hypothesis ids, which computes only those missing and returns
@@ -434,6 +452,11 @@ CONTRACT = [
         check_design_diagnosis,
         ("programs", "decision_rules", "robustness"),
         diagnosis_call,
+        label="the test of the plan on a stand-in table",
+        if_stuck="The plan cannot be locked without this test, so the analysis cannot start. Send "
+        "this stage back with fewer or simpler hypotheses; the log of the run holds the agent's "
+        "full reason.",
+        last_resort=set_aside_undiagnosed,
     ),
     ContractItem(
         "external_validation", "external_validation", check_external_validation, ("programs",)

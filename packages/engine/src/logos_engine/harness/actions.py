@@ -312,18 +312,28 @@ class ActionPipeline:
             lines.append(f"The agent said it could not do this: {note}")
         return "\n".join(lines)
 
-    def add_needs_you(self, item_key: str, label: str, note: str, missing: str, cause: str) -> None:
+    def add_needs_you(
+        self,
+        item_key: str,
+        label: str,
+        note: str,
+        missing: str,
+        cause: str,
+        if_stuck: str = "",
+    ) -> None:
         """Ask the researcher about a contract item the run could not repair. The question is
         written here: ``label`` names the item in plain words, ``note`` (what the agent said) and
         ``missing`` (what the check found) are shown only when they hold no word of the code, each
-        behind a prefix that names the speaker. ``cause`` says why the run stopped trying. The
-        tools tried stay in the journal. Such an item is ``must_ask`` at every preset: the run
-        never settles it alone."""
+        behind a prefix that names the speaker. ``cause`` says why the run stopped trying, and
+        ``if_stuck`` what that means for the researcher. The tools tried stay in the journal. Such
+        an item is ``must_ask`` at every preset: the run never settles it alone."""
         question = f"The agent could not finish {label}."
         if shown := plain_note(note):
             question += f" The agent's note: {shown}"
         elif shown := plain_note(missing):
             question += f" What is missing: {shown}"
+        if if_stuck:
+            question += f" {if_stuck}"
         self._publish(
             InboxItem(
                 id=self._next_id(),

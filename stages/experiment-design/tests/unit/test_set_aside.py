@@ -7,11 +7,11 @@ from logos_engine.harness import Actor
 
 from logos_experiment_design import items
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.report.render import render_sap
+from logos_experiment_design.report.render import aside_lines, render_sap
 from logos_experiment_design.tools import diagnosis
-from logos_experiment_design.tools.aside import aside_gaps
+from logos_experiment_design.tools.aside import aside_gaps, record_aside
 from logos_experiment_design.tools.lock import lock_question_words
-from logos_experiment_design.workspace import hypotheses_of, put
+from logos_experiment_design.workspace import aside_of, hypotheses_of, put
 from tests.support import world
 from tests.support.world import call
 
@@ -181,3 +181,38 @@ def test_a_label_that_is_already_right_is_left_alone(diagnosed):
     result = call(ctx, ws, "run_diagnosis")
     assert all("label_set_by_code" not in d for d in result["diagnosed"].values())
     assert ws.get("decision_rules") == before
+
+
+def test_code_sets_aside_a_hypothesis_whose_diagnosis_stays_unmet_and_the_others_stay(
+    diagnosed, monkeypatch
+):
+    ctx, ws = diagnosed
+    failing(monkeypatch, "H3")
+    call(ctx, ws, "run_diagnosis")
+    assert items.check_design_diagnosis(ws).ok is False
+    assert items.set_aside_undiagnosed(ws) is True
+    assert [h["id"] for h in hypotheses_of(ws)] == ["H1", "H2"]
+    # a smaller family changes the level, so the loop's call by code diagnoses the others again
+    assert items.diagnosis_call(ws) is not None
+    call(ctx, ws, "run_diagnosis")
+    assert items.check_design_diagnosis(ws).ok is True
+    assert any("H3" in line and "stand-in table" in line for line in aside_gaps(ws))
+    assert "H3" in lock_question_words(ws)
+    # nothing is left to set aside
+    assert items.set_aside_undiagnosed(ws) is False
+
+
+def test_code_sets_nothing_aside_when_no_hypothesis_has_a_met_diagnosis(diagnosed, monkeypatch):
+    ctx, ws = diagnosed
+    failing(monkeypatch, "H1", "H2", "H3")
+    call(ctx, ws, "run_diagnosis")
+    assert items.set_aside_undiagnosed(ws) is False
+    assert len(hypotheses_of(ws)) == 3
+
+
+def test_the_plan_says_a_test_that_did_not_finish_and_not_that_a_program_failed(diagnosed):
+    ctx, ws = diagnosed
+    record_aside(ws, "H3", "code could not finish its test")
+    assert aside_of(ws)["H3"]["failure"] == "not_diagnosed"
+    lines = aside_lines({"id": "H3", **aside_of(ws)["H3"]})
+    assert "did not finish" in lines and "does not compute" not in lines

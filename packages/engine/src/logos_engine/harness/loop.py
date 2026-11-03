@@ -509,6 +509,8 @@ async def work(
             cause = _stuck_cause(gave_up, now, allowance, pending["attempt"], max_attempts)
             if queued and now.state is ItemState.red:
                 state.waiting[item.key] = queued
+            elif cause and item.last_resort is not None and item.last_resort(ws):
+                status = refresh(ctx, spec, ws, status)
             elif cause:
                 reason = gave_up[-1] if gave_up else now.reason
                 stuck = now.model_copy(update={"state": ItemState.needs_you, "reason": reason})
@@ -520,6 +522,7 @@ async def work(
                     gave_up[-1] if gave_up else "",
                     now.reason,
                     cause,
+                    item.if_stuck,
                 )
             state.status = status
             journal.save()
