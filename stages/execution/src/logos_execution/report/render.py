@@ -627,6 +627,29 @@ def _margin_note(word: str, item: dict[str, Any]) -> str:
     return CONVENTION_NOTE if kind == "convention" and word in ("equivalent", "trivial") else ""
 
 
+_REPEATED_UNIT = re.compile(r"(\S+) \(\d+ units in \d+ rows\)")
+
+
+def _limit_words(note: str, bundle: EvidenceBundle) -> str:
+    """A limit of the data as the results print it. The note on rows that repeat a unit describes
+    the raw file. When the main results used no clustering although a regression ran with robust
+    standard errors, the analysed rows hold each unit once, and the note says so instead."""
+    columns = _REPEATED_UNIT.findall(note) if note.startswith("rows repeat one unit:") else []
+    results = bundle.confirmatory_results
+    once = (
+        columns
+        and not any(r.get("permutation_units") for r in results)
+        and any(r.get("se_method") == "hc3" for r in results)
+    )
+    if not once:
+        return note
+    each = columns[0] if len(columns) == 1 else f"one of {', '.join(columns)}"
+    return (
+        f"after the cleaning recipe each {each} has one row, so standard errors do not need "
+        "clustering"
+    )
+
+
 def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     """The answer in plain words, before any table: each hypothesis as the researcher wrote it,
     what the data say about it and what to read with care, then the limits they all share."""
@@ -663,7 +686,11 @@ def _found_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
         for grade in bundle.grade.values()
         for must in grade.get("failed_musts") or []
     }
-    limits = {note: None for grade in bundle.grade.values() for note in grade.get("notes") or []}
+    limits = {
+        _limit_words(note, bundle): None
+        for grade in bundle.grade.values()
+        for note in grade.get("notes") or []
+    }
     if limits:
         lines.append(
             "Limits of the data, for every result below (they cost no point of the grade):"
