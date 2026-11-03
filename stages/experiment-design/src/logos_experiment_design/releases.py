@@ -31,6 +31,7 @@ from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
+from logos_tables.recipe import kept_words
 
 from logos_experiment_design import programs
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE, RECODING, TWO_LEVEL_EXPOSURE
@@ -327,7 +328,10 @@ def ask(
     frame = _platform_frame(ctx, ws, table)
     if frame is not None:
         # the answers pass the output firewall of the runner before any model sees them
-        return job_id, answer_screened(as_missing(stored(frame)), table)
+        return job_id, answer_screened(
+            as_missing(stored(frame), kept_words(table.recipe.steps) if table.recipe else None),
+            table,
+        )
     result = _run(ctx, request, int(ctx.settings.table_job_timeout_seconds))
     if result.table is None or len(result.table) != len(calls):
         raise StepError("RUNNER_FAILED", f"The data host sent no complete answer. {_START_RUNNER}")

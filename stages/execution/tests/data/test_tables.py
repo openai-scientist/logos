@@ -50,6 +50,15 @@ def test_a_snapshot_without_steps_leaves_the_table_as_stored(csv):
     assert frame["note"].isna().all()
 
 
+def test_a_word_the_snapshot_keeps_stays_an_answer_in_the_primary_table(tmp_path):
+    path = tmp_path / "kept.csv"
+    rows = [f"{i},{'None' if i % 2 else 'Apnea'}" for i in range(40)]
+    path.write_text("id,disorder\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    keep = [{"kind": "keep_word_as_level", "column": "disorder", "cites": "a1", "codes": ["None"]}]
+    assert load_primary(path, "kept.csv", _snapshot([]))["disorder"].isna().sum() == 20
+    assert load_primary(path, "kept.csv", _snapshot(keep))["disorder"].isna().sum() == 0
+
+
 def test_the_validation_table_is_not_cleaned(csv):
     frame = load_validation(csv, "table.csv")
     assert frame["score"].isna().sum() == 0

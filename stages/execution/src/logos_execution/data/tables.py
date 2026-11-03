@@ -12,6 +12,7 @@ from logos_contract import DatasetSnapshot, TableRecipe
 from logos_tables.masks import as_missing
 from logos_tables.ops import cleaned, stored
 from logos_tables.reading import read_dataset
+from logos_tables.recipe import kept_words
 from logos_tables.split import CONFIRMATION, EXPLORATION, PART_NAMES, RESERVE, split_labels
 
 from logos_execution.data.subgroups import declare_unit_column
@@ -44,8 +45,9 @@ def cleaning_recipe(snapshot: DatasetSnapshot) -> TableRecipe | None:
 def load_primary(path: Path, filename: str, snapshot: DatasetSnapshot) -> pd.DataFrame:
     """The primary table: the file as stored, empty cells and NA tokens missing, then the
     snapshot's cleaning recipe. This is the table the runner answers table jobs over."""
-    frame = as_missing(stored(read_dataset(path, filename).frame))
     recipe = cleaning_recipe(snapshot)
+    kept = kept_words(recipe.steps) if recipe is not None else None
+    frame = as_missing(stored(read_dataset(path, filename).frame), kept)
     return frame if recipe is None else cleaned(frame, recipe)
 
 

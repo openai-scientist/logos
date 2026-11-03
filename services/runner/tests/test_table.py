@@ -139,6 +139,21 @@ def test_a_recipe_that_cannot_apply_answers_its_error_and_passes(dataset):
     assert check(result, request, names) == result
 
 
+def test_a_word_the_recipe_keeps_stays_an_answer_in_the_table_the_runner_reads(tmp_path):
+    frame = pd.DataFrame({"disorder": ["None"] * 30 + ["Apnea"] * 20, "n": range(50)})
+    path, sha256 = write_csv(frame, tmp_path)
+    calls = [TableCall(op="quality", args={"min_cell": 5})]
+    keep = {"kind": "keep_word_as_level", "column": "disorder", "cites": "a1", "codes": ["None"]}
+
+    def completeness(recipe):
+        ask = TableAsk(filename=FILENAME, recipe=recipe, calls=calls)
+        result, names = table(make_request(sha256, ask), path)
+        return result.table[0]["quality"]["columns"]["disorder"]["completeness"]["value"]
+
+    assert completeness(None) == 0.4  # positive control: without the step the word is missing
+    assert completeness(TableRecipe(steps=[keep])) == 1.0
+
+
 def test_text_variants_name_the_column_and_pass(tmp_path):
     frame = pd.DataFrame({"note": ["it’s fine"] * 6 + ["plain"] * 6, "n": range(12)})
     path, sha256 = write_csv(frame, tmp_path)
