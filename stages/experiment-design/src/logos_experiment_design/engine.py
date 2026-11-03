@@ -204,8 +204,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   the twin and another hypothesis remains. The plan then locks with the others: it states the
   hypothesis as set aside, the lock question lists it, and when it was the primary the first
   hypothesis left becomes the primary and the lock question names it. When your repair of the
-  design diagnosis ends and some hypotheses still have no met diagnosis while others do, code
-  sets those aside itself with the same effect.
+  design diagnosis ends, code itself sets aside with the same effect each hypothesis whose
+  current program is the second one that does not compute, or whose finished diagnosis of the
+  current program fails a check, as long as another hypothesis stays.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every

@@ -434,11 +434,10 @@ def _prior_lines(plan: AnalysisPlan) -> list[str]:
 
 def aside_lines(item: dict[str, Any]) -> str:
     """One hypothesis the plan leaves out, as a limitation with its reason."""
-    how = (
-        "its test on the stand-in data did not finish"
-        if item["failure"] in {"ok", "not_diagnosed"}
-        else f"its program does not compute on the stand-in data ({item['failure']})"
-    )
+    how = {
+        "ok": "its test on the stand-in data did not pass",
+        "not_diagnosed": "its test on the stand-in data did not finish",
+    }.get(item["failure"], f"its program does not compute on the stand-in data ({item['failure']})")
     line = f"- Limitation: {item['id']} is set aside; {how}. {item['reason']}"
     if item.get("was_primary"):
         line += f" It was the primary; the new primary is {item['new_primary']}."

@@ -20,6 +20,8 @@ from logos_tables.quality import suppress_counts
 
 MIN_CODE_ROWS = 5  # fewest rows that share a suspect code
 MIN_CODE_SHARE = 0.002  # least share of the non-missing rows that share a suspect code
+MAX_NEGATIVE_CODES = 3  # most different negative values that can all be codes
+MAX_NEGATIVE_SHARE = 0.25  # most of the non-missing rows that negative codes can hold
 CODE_DISTANCE = 10.0  # robust spreads between a suspect code and the rest of the column
 MAD_SCALE = 1.4826  # makes the median absolute deviation a standard deviation for normal data
 IQR_SCALE = 0.7413  # makes the interquartile range a standard deviation for normal data
@@ -61,11 +63,26 @@ def _spread(values: pd.Series) -> float:
     return IQR_SCALE * float(values.quantile(0.75) - values.quantile(0.25))
 
 
+def _lone_negatives(numbers: pd.Series, floor: int) -> set[float]:
+    """The negative values of a column that is otherwise never negative, when they are few, each
+    shared by at least ``floor`` rows and a small part of the column: they look like codes."""
+    counts = numbers[numbers < 0].value_counts()
+    if (
+        len(counts) > MAX_NEGATIVE_CODES
+        or (counts < floor).any()
+        or counts.sum() > MAX_NEGATIVE_SHARE * len(numbers)
+    ):
+        return set()
+    return {float(v) for v in counts.index}
+
+
 def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, int]]:
     """The values at one end of a column (``side`` 1 the top, -1 the bottom) that each hold at
-    least ``floor`` rows and stand more than ``CODE_DISTANCE`` spreads from every other value."""
+    least ``floor`` rows and stand more than ``CODE_DISTANCE`` spreads from every other value, or
+    are the only negative values of the column."""
     found: list[tuple[float, int]] = []
     rest = numbers
+    lone = _lone_negatives(numbers, floor) if side < 0 else set()
     while not rest.empty:
         value = float(rest.max() if side > 0 else rest.min())
         rows = int((rest == value).sum())
@@ -74,7 +91,11 @@ def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, in
             break
         spread = _spread(rest)
         nearest = float(rest.max() if side > 0 else rest.min())
-        if spread <= 0 or abs(value - nearest) <= CODE_DISTANCE * spread:
+        if spread <= 0:
+            break
+        # a shared negative value below a column that is otherwise never negative is a code,
+        # however near it stands: a spread of hundreds hides -99
+        if value not in lone and abs(value - nearest) <= CODE_DISTANCE * spread:
             break
         found.append((value, rows))
     return found
@@ -88,7 +109,8 @@ def suspect_codes(
 ) -> list[dict[str, Any]]:
     """A value at an end of a column that at least ``MIN_CODE_ROWS`` rows (and ``MIN_CODE_SHARE``
     of the filled ones) share, with more than ``CODE_DISTANCE`` robust spreads between it and every
-    other value. A value inside the column's range is never a suspect, so a rounded salary with
+    other value, or that is negative where no other value is. A value inside the column's range is
+    never a suspect, so a rounded salary with
     higher salaries above it is left alone. A declared missing code is no suspect, and a column
     whose other rows barely vary is left alone. A negative value leaves as its magnitude with
     ``negative`` true."""

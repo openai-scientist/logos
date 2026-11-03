@@ -10,7 +10,9 @@ Which rows. With a split, a release reads only the rows outside the confirmation
 answer, however many populations are asked, holds a confirmation row. Without a split every row is
 read, so a release carries no population at all: two answers over two populations, or one against
 the marginal, would subtract into the relation between the filter and the outcome. The program's
-filters then apply to the rows of the twin, as they apply to the real rows later."""
+filters then apply to the rows of the twin, as they apply to the real rows later. Such a release
+also counts the complete rows those filters keep: a count holds no value of the outcome, and the
+dry run of the execution stage reads the same count later."""
 
 from __future__ import annotations
 
@@ -121,6 +123,11 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
     columns = programs.read_columns(program, known)
     analysed = set(analysis_columns(program, known))
     outcomes = outcomes_of_all(ws)
+    filters = [
+        {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
+        for f in program.get("population") or []
+    ]
+    no_split = split_kind(ws) == "none"
     args = {
         "columns": [
             {
@@ -132,14 +139,8 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
             for name in columns
         ],
         "related": [n for n in columns if n in analysed and n not in outcomes],
-        "population": (
-            []
-            if split_kind(ws) == "none"
-            else [
-                {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
-                for f in program.get("population") or []
-            ]
-        ),
+        "population": [] if no_split else filters,
+        **({"complete_within": filters} if no_split and filters else {}),
         "min_cell": limits.min_cell,
         "max_levels": limits.max_levels,
     }

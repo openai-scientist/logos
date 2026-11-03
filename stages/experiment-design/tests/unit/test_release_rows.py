@@ -131,7 +131,23 @@ def test_the_filter_of_a_program_cuts_the_stand_in_rows_as_a_release_over_it_wou
     assert "error" not in call(ctx, ws, "set_program", **narrow)
     assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
     # fewer rows reach the analysis, so the power cannot be higher than on every row
-    assert ws.get("diagnosis")["H3"]["power"]["value"] <= wide
+    entry = ws.get("diagnosis")["H3"]
+    assert entry["power"]["value"] <= wide
+    table = ws.get("releases")[-1]
+    answer = releases.answer_of(ws, table["id"])
+    assert entry["power"]["n"] == answer["complete_within"] < answer["complete"]
+    assert entry["split"]["n_confirmation"] == entry["power"]["n"]
+    # the twin keeps about as many rows as the real filter does
+    assert entry["twin"]["n"] > entry["power"]["n"]
+
+
+def test_with_a_split_the_recorded_rows_are_the_rows_drawn(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="design_diagnosis")
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    entry = ws.get("diagnosis")["H3"]
+    assert entry["power"]["n"] == entry["twin"]["n"]
+    assert not [r for r in ws.get("releases") if "complete_within" in r["args"]]
 
 
 @pytest.mark.parametrize(

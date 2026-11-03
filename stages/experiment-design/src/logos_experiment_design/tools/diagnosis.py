@@ -117,10 +117,10 @@ def _needed(
     """Per hypothesis the programs to compile with the call that releases the data of each: the
     main program first, then the forks (a fork whose variables the main release holds shares it).
 
-    Every release of a hypothesis covers the main program's population. A fork that needs other
-    columns gets a release of its columns over that population; its own population filter is
-    applied to the twin rows by the program, never sent to the data host. Every release keeps the
-    ``rows`` argument of the main release."""
+    Every release of a hypothesis covers the main program's population (with no split: every
+    row). A fork that needs other columns gets a release of its columns over that population; its
+    own population filter is applied to the twin rows by the program, never sent to the data host.
+    Every release keeps the ``rows`` argument of the main release."""
     found: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]] = {}
     for hid in ids:
         main = mapping(ws, "programs")[hid]
@@ -147,6 +147,16 @@ def _release_all(
     return releases.release_missing(ctx, ws, [a for rows in plan.values() for _, _, a in rows])
 
 
+def _rows_to_draw(
+    program: Any, card: Any, answer: dict[str, Any], n: int, kept: int, seed: int
+) -> int:
+    """The rows to draw so that about ``kept`` of them pass the filters of the program."""
+    trial = prepare(program, card, twin.draw_twin(answer, card, n, seed), seed)
+    if isinstance(trial, str) or trial.frame.empty:
+        return n  # the compile that follows reports why this program does not run
+    return max(1, round(kept * n / len(trial.frame)))
+
+
 def _diagnose_one(
     ctx: RunContext,
     ws: Workspace,
@@ -170,6 +180,11 @@ def _diagnose_one(
 
     status: dict[str, Any] = {"program_sha256": programs.sha(program), "forks": {}}
     release, card, answer, n = twin_of(rows[0][2])
+    # with no split the filters cut the twin, and the real analysis has the rows they keep
+    kept = answer.get("complete_within")
+    if kept is not None:
+        n = _rows_to_draw(program, card, answer, n, int(kept), seed)
+    analysed = n if kept is None else int(kept)
     frame = twin.draw_twin(answer, card, n, seed)
     result = compile_program(program, card, frame, seed)
     status["main"] = result if isinstance(result, str) else "ok"
@@ -217,6 +232,7 @@ def _diagnose_one(
         rule["direction"],
         diagnosis_settings,
     )
+    entry["power"]["n"] = analysed
     big = twin.draw_twin(answer, card, entry["big_n"], seed)
     # a log transform tames the tails, so a logged column is not held to the raw spread
     logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
@@ -241,7 +257,7 @@ def _diagnose_one(
         fidelity=entry["twin"]["fidelity"],
         sd_max=settings.twin_sd_max,
     )
-    entry["split"] = split_entry(ws, n, entry["power"]["value"])
+    entry["split"] = split_entry(ws, analysed, entry["power"]["value"])
     return entry
 
 

@@ -21,7 +21,7 @@ from logos_experiment_design.report.interpretation import interpretation_problem
 from logos_experiment_design.report.rehearsal import rehearsal, rehearsal_problems
 from logos_experiment_design.report.render import render_hash, render_preregistration, render_sap
 from logos_experiment_design.report.structure import structure_problems
-from logos_experiment_design.tools.aside import record_aside
+from logos_experiment_design.tools.aside import FAILED_PROGRAMS, record_aside
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
 from logos_experiment_design.tools.diagnosis import DiagnosisArgs
@@ -35,6 +35,7 @@ from logos_experiment_design.tools.validation import validation_problems
 from logos_experiment_design.workspace import (
     digest,
     hypotheses_of,
+    hypothesis_of,
     limits_of,
     mapping,
     validation_sources_of,
@@ -333,20 +334,44 @@ def check_design_diagnosis(ws: Workspace) -> CheckResult:
     return _red([p for h in hypotheses_of(ws) for p in _diagnosis_problems(ws, h["id"])])
 
 
+def _cannot_be_diagnosed(ws: Workspace, hid: str) -> str | None:
+    """Why the test of ``hid`` will not pass, in plain words, or None. Two different programs that
+    do not compute count, as the set_aside tool requires, and so does a finished test of the current
+    program that fails a check: the agent had its repair and the numbers stand. Anything else (a
+    stale or missing test, a missing tail choice, a fault of the data host) has a repair, so code
+    does not end the hypothesis for it."""
+    program = programs.current(ws, hid)
+    if program is None:
+        return None
+    seen = mapping(ws, "compile_status").get(hid) or {}
+    if (
+        seen.get("program_sha256") == programs.sha(program)
+        and seen.get("main") != "ok"
+        and len(seen.get("failed_shas") or []) >= FAILED_PROGRAMS
+    ):
+        return f"{FAILED_PROGRAMS} different programs of it did not compute"
+    entry = current_diagnosis(ws, hid)
+    if entry is None:
+        return None
+    tails = tail_problems(ws, hid, entry, program)
+    measured = [p for p in _diagnosis_problems(ws, hid) if p not in tails]
+    return f"its test failed a check, even after the repair: {measured[0]}" if measured else None
+
+
 def set_aside_undiagnosed(ws: Workspace) -> bool:
-    """The repair ended and the diagnosis is still unmet: leave out the hypotheses it cannot be met
-    for, so the plan locks with the others and states the gap. False when none or all of them are
-    unmet: the researcher then has to say what to do."""
-    unmet = [h["id"] for h in hypotheses_of(ws) if _diagnosis_problems(ws, h["id"])]
-    if not unmet or len(unmet) == len(hypotheses_of(ws)):
+    """The repair ended and the diagnosis is still unmet: leave out the hypotheses whose test cannot
+    finish, so the plan locks with the others and states the gap. False when there is none, or when
+    no hypothesis would stay: the researcher then has to say what to do. The primary leaves last,
+    so the primary that takes its place is one that stays."""
+    found = {h["id"]: _cannot_be_diagnosed(ws, h["id"]) for h in hypotheses_of(ws)}
+    leaving = {hid: reason for hid, reason in found.items() if reason}
+    if not leaving or len(leaving) == len(found):
         return False
-    for hid in unmet:
-        record_aside(
-            ws,
-            hid,
-            "code could not finish its test on the stand-in table, even after the agent changed "
-            "the program",
-        )
+    primary_last = sorted(
+        leaving, key=lambda hid: bool((hypothesis_of(ws, hid) or {}).get("primary"))
+    )
+    for hid in primary_last:
+        record_aside(ws, hid, f"Code left it out: {leaving[hid]}.")
     return True
 
 
