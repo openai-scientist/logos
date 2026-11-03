@@ -11,7 +11,7 @@
   "commit": "fb6a804fd710764f3ad3c8b84e1323c2804c4776",
   "labels": "SCORE outcome file, OSF g5sny (https://osf.io/g5sny), as read by the public-benches audit; the repository holds no label file."
  },
- "label_notes": "Labels come from the SCORE rows plus the human report. The ambiguous rows are marked unconfirmed; an independent agent confirms them before the first run and the confirmation is recorded as no person confirmed.",
+ "label_notes": "Labels come from the SCORE rows plus the human report. The seven ambiguous rows were read again by an independent agent against the SCORE rows and the human report; each agent label equals the frozen label, and the confirmation is recorded as no person confirmed (labels.json holds the quote and the SCORE report id). A person has not confirmed them.",
  "labels_file": "labels.json",
  "files": [
   {
@@ -499,14 +499,16 @@
     ],
     "claim_text": "Use of memorization moderated the effect of school-average ability on mathematical self-concept (-.089,p<0.001; ), with an effect size of -0.157",
     "hypothesis": "The interaction of the use of memorization and school-average ability will be negative in its association with mathematical self-concept",
-    "note": "School-average ability is not a column; it is built from the table by school."
+    "note": "School-average ability is not a column; it is built from the table by school.",
+    "recipe": "school_average_ability = the mean of the students' mathematics ability within each SCHOOLID; MEMOR times school_average_ability is the interaction; the source's model has students, schools and countries as levels."
    },
    "truth": {
     "criteria_met": true,
     "label_basis": "all SCORE rows true",
-    "confirmation": "unconfirmed",
+    "confirmation": "independent_agent_no_person_confirmed",
     "ambiguous": true,
-    "conflict": "the preregistered test failed (p = .84) and the revised test is the agreed evidence"
+    "conflict": "the preregistered test failed (p = .84) and the revised test is the agreed evidence",
+    "score_report_id": "30532v1A"
    },
    "block": {
     "dois": [
@@ -526,18 +528,30 @@
     "3/initial_details.txt"
    ],
    "claim": {
-    "outcome": "COVID.12.31_08.11",
+    "outcome": "cases_per_million",
     "exposure": "Democracy index (EIU)",
     "direction": "positive",
     "kind": "main",
-    "basis": "inferred",
+    "basis": "derived",
     "source_columns": [
-     "COVID.12.31_08.11",
+     "COVID.12.31_04.03",
+     "popData2019",
      "Democracy index (EIU)"
     ],
     "claim_text": "The positive sign of democracy index indicates that more democratic countries are affected more by the disease. coefficient = 86.76467, p = 0.0001.",
     "hypothesis": "At the country level, the democracy index will be positively associated with the total number of confirmed infections per one million people.",
-    "note": "Outcome chosen by name: total confirmed cases per million over the whole period."
+    "note": "Cases per million people up to 3 April 2020, built from the case count and the population; the table has no per-million column.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "outcome": "COVID.12.31_08.11",
+      "basis": "inferred"
+     },
+     "quote": "cases_per_million = total_cases/popData2019*1000000; *Value dataset = 1 COVID cases at time frame of the original study (i.e. cases of infection per one million people on April 03 2020)",
+     "source": "3/input/replication_data/Hossain 2020 - Replication Analysis.do",
+     "open": "COVID.12.31_08.11 is a raw count of cases, not per million. The claim text names no time frame; the original study and the source's default use cases up to 3 April 2020, so the kit uses COVID.12.31_04.03. Which time frame the SCORE rows used is not recorded in the files read."
+    },
+    "recipe": "COVID.12.31_04.03 divided by popData2019, times 1000000"
    },
    "truth": {
     "criteria_met": false,
@@ -608,13 +622,15 @@
     ],
     "claim_text": "Overall, most individuals favor either scientific or religious ways of understanding, but many scientifically inclined individuals prefer certain religious accounts. Members of the post-secular category were significantly less likely than members of the traditional group to respond that humans evolved from other animals (3 percent, significant at p < 0.05 on a two-tailed test).",
     "hypothesis": "Respondents with a post-secular perspective on science and religion will be less likely than respondents with a traditional perspective on science and religion to respond that humans evolved from other animals.",
-    "note": "The post-secular and traditional classes are built from the survey items; the table has no class column."
+    "note": "The post-secular and traditional classes are built from the survey items; the table has no class column.",
+    "recipe": "The post-secular and traditional classes come from a latent class analysis of the GSS science and religion items; the report labels the classes by the criteria 'strong religious beliefs and high scores for many science and literacy questions, but not all' (post-secular) and 'strong religious beliefs and low scores for all' (traditional). The contrast is post-secular against traditional."
    },
    "truth": {
     "criteria_met": true,
     "label_basis": "SCORE rows mixed, report says successful",
-    "confirmation": "unconfirmed",
-    "ambiguous": true
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "93k7KEbX, 93k7XB8v"
    },
    "block": {
     "dois": [
@@ -649,7 +665,23 @@
     ],
     "claim_text": "State-level carbon emissions and average working hours have a strong, positive relationship, which holds across a variety of model estimation techniques and net of various political, economic, and demographic drivers of emissions. Specifically, they find that, over time, a 1 percent increase in average working hours per worker is associated with a 0.668 percent increase in emissions, holding all else constant",
     "hypothesis": "Average working hours per worker in a state will be positively associated with carbon emissions.",
-    "note": "epa is in epa.dta, not in compiled.dta: merge on State and year as the source's own script does."
+    "note": "epa is in epa.dta, not in compiled.dta: merge on State and year as the source's own script does.",
+    "merge": {
+     "files": [
+      "7/compiled.dta",
+      "7/epa.dta"
+     ],
+     "keys": [
+      "State",
+      "year"
+     ],
+     "how": "inner",
+     "adds": "epa",
+     "control_only": "7/hhsize.dta, wide by year (hhsize07 to hhsize16); the source reshapes it long and merges it on State and year; the claim does not need it",
+     "quote": "data <- merge(data, epa, by=c(\"State\", \"year\"))",
+     "source": "7/input/replication_data/Fitzgerald 2018 Script_clean v2.R",
+     "transform": "the source takes the natural log of epa and wrkhrs; the claim is in percent, and the sign does not change under the log"
+    }
    },
    "truth": {
     "criteria_met": true,
@@ -845,14 +877,22 @@
     "exposure": "imm_concern",
     "direction": "positive",
     "kind": "main",
-    "basis": "inferred",
+    "basis": "column",
     "source_columns": [
      "trstprl_rev",
      "imm_concern"
     ],
     "claim_text": "even after controlling for other predictors of trust in the political system, concerns about the effect of immigration on the national community have an impact on trust in politics, that higher concern about immigration is associated with higher distrust in politics.",
     "hypothesis": "Individuals’ concerns about immigration is positively associated with distrust in their country’s parliament.",
-    "note": "Distrust in parliament is the reversed trust item; chosen by name."
+    "note": "The source's script models trstprl_rev (reversed trust in parliament, so distrust) on imm_concern.",
+    "check": {
+     "status": "verified",
+     "before": {
+      "basis": "inferred"
+     },
+     "quote": "m1 <- lmer(trstprl_rev ~ imm_concern + happy_rev + stflife_rev + sclmeet_rev + distrust_soc + ...",
+     "source": "13/input/replication_data/data_analysis_code.R"
+    }
    },
    "truth": {
     "criteria_met": true,
@@ -931,8 +971,9 @@
    "truth": {
     "criteria_met": true,
     "label_basis": "SCORE rows mixed, report says successful",
-    "confirmation": "unconfirmed",
-    "ambiguous": true
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "mk6740k"
    },
    "block": {
     "dois": [
@@ -995,7 +1036,7 @@
     "exposure": "sd_gov",
     "direction": "negative",
     "kind": "main",
-    "basis": "inferred",
+    "basis": "column",
     "source_columns": [
      "gov_consumption",
      "sd_gov",
@@ -1003,13 +1044,23 @@
     ],
     "claim_text": "Political polarization is strongly associatedwith smaller government in democratic countries, but there is no relationship between polarization and the size ofgovernment in undemocratic countries. When the sample is restricted to strong democracies, the estimated effect of polarization on government consumption is statistically significant (coefficient in the ‘long’ specification for the “Private” measure of polarization=-18.73, heteroscedasticity robust SE=4.79, p=.01)",
     "hypothesis": "Among strong democracies (countries with a Polity IV score of 9 or greater), polarization (as measured by the SD of the “private ownership” responses) will be negatively associated with the size of government",
-    "note": "Population: countries with a Polity score of 9 or more (democ). Polarization is the SD of the private-ownership answers (sd_gov); chosen by name."
+    "note": "Population: countries with a Polity score of 9 or more (democ, chosen by name). The source's script regresses gov_consumption on sd_gov.",
+    "check": {
+     "status": "verified",
+     "before": {
+      "basis": "inferred"
+     },
+     "quote": "model <- lm(gov_consumption ~ sd_gov + mean_gov + africa + laam + asiae + col_uka + col_espa + col_otha + federal + oecd + log_gdp_per_capita + trade_share + age_15_64 + age_65_plus",
+     "source": "17/input/replication_data/analyze.R",
+     "open": "The population rule (Polity score of 9 or more) uses the column democ by name only; no codebook is in the cache. The data has one polarization column (sd_gov), so the 'private ownership' measure of the claim has no rival column."
+    }
    },
    "truth": {
     "criteria_met": false,
     "label_basis": "SCORE rows mixed, report says not replicated",
-    "confirmation": "unconfirmed",
-    "ambiguous": true
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "y050njv"
    },
    "block": {
     "dois": [
@@ -1069,19 +1120,32 @@
     "19/initial_details.txt"
    ],
    "claim": {
-    "outcome": "total_covid_per_million",
+    "outcome": "covid_growth_rate",
     "exposure": "tightness:efficiency",
     "direction": "negative",
     "kind": "interaction",
-    "basis": "inferred",
+    "basis": "derived",
     "source_columns": [
      "total_covid_per_million",
+     "country",
+     "date",
      "tightness",
      "efficiency"
     ],
     "claim_text": "Nations with efficient governments and tight cultures have been most effectiveat limiting COVID-19’s infection rate and mortality likelihood (a significant interaction betweentightness and efficiency, b = -.17, SE = .07, t(41) = -2.23, p = .031).",
     "hypothesis": "The interaction between cultural tightness and government efficiency will be negative in its association with the COVID-19 infection rate.",
-    "note": "Outcome chosen by name: the infection rate per million."
+    "note": "The infection rate is the country's exponential growth coefficient; tightness and efficiency are country-level columns.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "outcome": "total_covid_per_million",
+      "basis": "inferred"
+     },
+     "quote": "reg ltotalcases time if countryid`i' == 1 ... gen eff_tight = efficiency*tightness ... regress coeffs1 eff_tight gdp gini median_age efficiency tightness",
+     "source": "19/input/replication_data/Analysis_script_v2.do",
+     "open": "total_covid_per_million is a daily cumulative count; the infection rate of the claim is the per-country growth coefficient the script builds."
+    },
+    "recipe": "Per country, the slope of log(total_covid_per_million) on the day count, for the first 30 days from the first day above 1 case per million; Belgium, France, New Zealand, Norway, Pakistan and Venezuela dropped as in the script; then one row per country."
    },
    "truth": {
     "criteria_met": false,
@@ -1207,7 +1271,10 @@
     "source_columns": [],
     "claim_text": "To test the claim, participants evaluated\neight products (four utilitarian products and four symbolic products), with product order\ncounterbalanced and symbolic and utilitarian products intermixed. A 2 (level:\ncategory or brand) × 2 (unbranded product type: utilitarian or symbolic) mixed ANOVA on the\ndifference scores (averaged for each product type) revealed the predicted level × product type\ninteraction (F(1, 204) = 7.70, p = 0.006).",
     "hypothesis": "products predominantly associated with utilitarian attitudes at the product category level support less utilitarian and more symbolic attitudes at the brand level, while products predominantly associated with symbolic attitudes at the product category level support less symbolic and more utilitarian attitudes at the brand level",
-    "note": "A mixed ANOVA on brand-minus-category scores by product type; the source gives no direction for the interaction term. Items are the numbered _Util, _Symbol and _Bipol columns."
+    "note": "A mixed ANOVA on brand-minus-category scores by product type; the source gives no direction for the interaction term. Items are the numbered _Util, _Symbol and _Bipol columns.",
+    "scoring": "significance",
+    "scoring_reason": "The source states an interaction with no single direction, so a replication is met when the interaction test is significant at 0.05, whatever its sign.",
+    "recipe": "attitude_difference = the brand-level attitude minus the category-level attitude, averaged per product type (utilitarian or symbolic); level is category or brand, product_type is utilitarian or symbolic; the items are the numbered _Util, _Symbol and _Bipol columns."
    },
    "truth": {
     "criteria_met": true,
@@ -1298,8 +1365,9 @@
    "truth": {
     "criteria_met": false,
     "label_basis": "SCORE rows mixed, report says not replicated",
-    "confirmation": "unconfirmed",
-    "ambiguous": true
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "k17_23_1"
    },
    "block": {
     "dois": [
@@ -1323,14 +1391,23 @@
     "exposure": "treat",
     "direction": "positive",
     "kind": "group_contrast",
-    "basis": "inferred",
+    "basis": "column",
     "source_columns": [
      "effort_t1",
      "treat"
     ],
     "claim_text": "Average effort inthe first stage of the two-stage treatment is 84.8 (median = 84). Thus, subjects behave much more competitively in the multistage tournament, exerting efforts that are almost 20% higher than those of their counterparts in the one-stage treatment (average effort = 71.7, median = 75). A Mann-Whitney U-test confirms that the treatment difference is statistically significant (|z| = 2.536, p = .011, two sided)",
     "hypothesis": "One-stage tournaments are behaviorally different from multistage setups",
-    "note": "Multistage minus one-stage; the coding of treat was not checked."
+    "note": "treat is 1 for the one-stage treatment and 2 for the multistage treatment (data dictionary); positive means more effort in the multistage treatment, as in the claim (84.8 against 71.7).",
+    "check": {
+     "status": "verified",
+     "before": {
+      "basis": "inferred",
+      "note": "the coding of treat was not checked"
+     },
+     "quote": "treat,=1 if OS treatment; =2 if TS treatment; ranksum effort_t1, by(treatment)",
+     "source": "28/input/replication_data/DataDictionary.csv and the cleaning do-file"
+    }
    },
    "truth": {
     "criteria_met": false,
@@ -1357,20 +1434,37 @@
    ],
    "claim": {
     "outcome": "average",
-    "exposure": "clarity:rating_distribution",
+    "exposure": "clarity:experimental",
     "direction": "negative",
     "kind": "interaction",
-    "basis": "inferred",
+    "basis": "derived",
     "source_columns": [
      "TYPE",
      "S1_likely",
      "S1_quality",
      "S1_purchase",
-     "S1_price"
+     "Exclusion"
     ],
     "claim_text": "we found a significanteffect of the clarity  x ratingdistribution interaction on desirability (M_Bimodal/Clear = 3.8 vs.M_Bimodal/Conflicted =4.2 vs.M_Unimodal/Clear = 4.2 vs.M_Unimodal/Conflicted = 3.7; b = –.17, SE = .08, t(123)-= –2.15, p = .03",
     "hypothesis": "People find products with bimodal ratings more desirable when they experience temporary low self-concept clarity, such that there will be a significant effect of the clarity x rating predictor in the regression, reflecting a ‘crossover’ effect such that Bimodal/Clear and Unimodal/Conflicted show lower desirability ratings than Unimodal/Clear and Bimodal/Conflicted",
-    "note": "The source's SPSS pipeline regresses average on clarity, experimental and their interaction; the table has the four cells in TYPE and no column average. The items that form it were chosen by name."
+    "note": "The source's SPSS pipeline regresses average on clarity, experimental and their interaction; the table has the four cells in TYPE and no column average. The items that form it were chosen by name.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "exposure": "clarity:rating_distribution",
+      "source_columns": [
+       "TYPE",
+       "S1_likely",
+       "S1_quality",
+       "S1_purchase",
+       "S1_price"
+      ]
+     },
+     "quote": "AVERAGE Indicates the average of the participants likert scoring on S1_Likely, S1_quailty and S1_purchase. Interaction ... multiplying the Experimental contrasting code by the Clarity contrasted coding.",
+     "source": "29/input/replication_data/SCORE Data dictionary .pdf and Analysis Pipeline.pdf",
+     "open": "S1_price is not part of the average. The table is the ALL DATA sheet: it has TYPE and Exclusion, and the contrast codes are built from TYPE."
+    },
+    "recipe": "average = mean of S1_likely, S1_quality and S1_purchase; clarity = 1 for clear, -1 for conflicted; experimental = 1 for bimodal, -1 for unimodal (both from TYPE); interaction = clarity times experimental; rows with Exclusion equal to 0."
    },
    "truth": {
     "criteria_met": true,
@@ -1410,7 +1504,8 @@
     ],
     "claim_text": "The test of the selected claim is based on an interaction effect between position and the share of downloaded files from previous round (t - 1). A statistically significant and positive estimate means that if downstream participants get a higher share, they invest more in the shared infrastructure. Janssen et al. (2011) found the interaction effect to be statistically significant and positive for the 5-player game with six groups (third column, table 8) - unstandardized coefficient = 3.836, SE = .836, p < .01.",
     "hypothesis": "In a five-player public infrastructure investment game, tail-ender subjects will increase investments in public infrastructure (dependent variable) provision under the condition that they receive a fair share of the resulting resource flows from previous rounds of the game.",
-    "note": "The share downloaded in the previous round is built from the table; the source's do-file fits a mixed model by group."
+    "note": "The share downloaded in the previous round is built from the table; the source's do-file fits a mixed model by group.",
+    "recipe": "share_downloaded_prev_round = the share of downloaded files in round t-1, from playerdownloaded_files, round and id; playerrole is the position of the player."
    },
    "truth": {
     "criteria_met": true,
@@ -1437,17 +1532,27 @@
    ],
    "claim": {
     "outcome": "lndiscratelo",
-    "exposure": "treateimmigrant",
+    "exposure": "givenprimingquestionnaire",
     "direction": "negative",
     "kind": "main",
-    "basis": "inferred",
+    "basis": "column",
     "source_columns": [
      "lndiscratelo",
-     "treateimmigrant"
+     "givenprimingquestionnaire",
+     "asian"
     ],
     "claim_text": "the interest rate required by Asians to defer payment falls dramatically when Asian ethnic identity is made salient, coefficient for “Ethnicity salient” is -1.4165 with Huber-White standard errors clustered by subject of 0.3783, significant at the 1 percent level.",
     "hypothesis": "The log of the minimum continuously compounded weekly interest rate for the subject to defer payment required by Asians to defer payment falls when Asian ethnic identity is made salient.",
-    "note": "Both columns were chosen by name; treateimmigrant is read as the ethnicity-salient assignment."
+    "note": "Ethnicity salient is givenprimingquestionnaire; the population is the Asian subjects (asian equal to 1); lndiscratelo is the lower bound of the log discount rate.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "exposure": "treateimmigrant"
+     },
+     "quote": "intreg lndiscratelo lndiscratehi givenprimingquestionnaire largestakes longterm largelong if asian == 1, cluster(id)",
+     "source": "31/input/replication_data/RepTable2.do (Table 2, panel A, Asian) and the variable label treateimmigrant = TreatEimmigrant",
+     "open": "treateimmigrant is the treatment times an immigrant indicator (the footnote 10 interaction), not the ethnicity-salient assignment."
+    }
    },
    "truth": {
     "criteria_met": false,
@@ -1489,8 +1594,9 @@
    "truth": {
     "criteria_met": false,
     "label_basis": "SCORE rows mixed, report says not replicated",
-    "confirmation": "unconfirmed",
-    "ambiguous": true
+    "confirmation": "independent_agent_no_person_confirmed",
+    "ambiguous": true,
+    "score_report_id": "999g_87_1"
    },
    "block": {
     "dois": [
@@ -1522,7 +1628,10 @@
     ],
     "claim_text": "The main analysis was a 2 (condition: mortality salience vs.\ncontrol priming task) × 2 (ethnicity: European American vs. Asian American) univariate ANOVAs\non the dependent variable of the Prostitution Attitudes Scale scores, which yielded a significant\ninteractive effect on PAS (Prostitution Attitudes Scale) score, F(1, 38) = 10.263, p = .003",
     "hypothesis": "That there will be an interaction effect between ethnicity (European American vs. Asian American) and priming condition (mortality salience vs. pain control task) on participants’ Prostitution Attitudes Scale scores, such that after mortality salience, Asian American participants will show more positive attitudes toward prostitution and European American participants will show less positive attitudes toward prostitution in the mortality salience condition than in the control condition.",
-    "note": "The source states an interaction whose sign flips by group, so no single direction."
+    "note": "The source states an interaction whose sign flips by group, so no single direction.",
+    "scoring": "significance",
+    "scoring_reason": "The source states an interaction with no single direction, so a replication is met when the interaction test is significant at 0.05, whatever its sign.",
+    "recipe": "Both exposure parts are columns of the table."
    },
    "truth": {
     "criteria_met": false,
@@ -1548,20 +1657,35 @@
     "35/initial_details.txt"
    ],
    "claim": {
-    "outcome": "moral_accept",
-    "exposure": "salience",
-    "direction": "negative",
+    "outcome": "moral_acceptability_01",
+    "exposure": "salience:moral_scenario",
+    "direction": null,
     "kind": "interaction",
-    "basis": "inferred",
+    "basis": "derived",
     "source_columns": [
      "moral_accept",
      "moral_accept1",
      "salience",
-     "cond"
+     "satisfactory_manipulation_response1",
+     "participant_uid"
     ],
     "claim_text": "an ANOVA on participants’ rate of utilitarian responses across four scenarios, with mortality salience (death vs.pain) as a between-subjects factor and scenario version (harm-conflict and harm-control) as a within-subjects factor yielded a significant interaction effect, F(1, 83) = 6.89; p = .01; partialeta squared = 0.08.",
     "hypothesis": "There will be differences in utilitarian responses to moral conflicts that involve non-physical and non-lethal harm between individuals under mortality salience and a control group, such that individuals under mortality salience will have lower rates of utilitarian responding compared to a control group.",
-    "note": "Mortality salience lowers utilitarian answers; the scenario version enters as the second factor (moral_accept against moral_accept1). Columns chosen by name."
+    "note": "Interaction of salience (death or pain) with the scenario version; the claim states no sign.",
+    "check": {
+     "status": "fixed",
+     "before": {
+      "outcome": "moral_accept",
+      "exposure": "salience",
+      "direction": "negative"
+     },
+     "quote": "fit10 <- glmer(moral_acceptability_01 ~ salience*moral_scenario + (1|participant_uid), data = df2, family=binomial ...",
+     "source": "35/input/replication_data/Tremoliere_generalizability_score.Rmd",
+     "open": "The claim is the salience by scenario interaction; its text gives no sign (the sign of an interaction depends on the coding). The hypothesis sentence about lower utilitarian answers under death salience is a main effect."
+    },
+    "recipe": "One row per participant and scenario: moral_accept (scenario impartial_beneficience) and moral_accept1 (scenario partial_beneficience) stacked; moral_acceptability_01 = 0 for code 1 and 1 for code 2; rows with satisfactory_manipulation_response1 equal to 1; moral_scenario names the stacked column.",
+    "scoring": "significance",
+    "scoring_reason": "The source states an interaction with no single direction, so a replication is met when the interaction test is significant at 0.05, whatever its sign."
    },
    "truth": {
     "criteria_met": false,
@@ -1628,14 +1752,23 @@
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
-    "basis": "inferred",
+    "basis": "codebook",
     "source_columns": [
      "atot",
      "condition"
     ],
     "claim_text": "Consistent with the hypothesis, intimacy was higher in the attention condition (4.58 ± .82) than in the no attention condition (2.82 ± .79), t(27) = 5.91, p < .001, d = 2.20",
     "hypothesis": "Partner’s attention toward a target person would increase the target’s intimacy with the partner",
-    "note": "Attention minus no-attention intimacy; atot chosen by name."
+    "note": "Attention minus no attention (condition 1 minus 0); atot is the composite of the six items, with item 4 reverse scored.",
+    "check": {
+     "status": "verified",
+     "before": {
+      "basis": "inferred"
+     },
+     "quote": "atot: composite of ohtsubo items; Condition: 1 = attention condition; 0 = no attention condition",
+     "source": "37/input/replication_data/codebook.xlsx",
+     "open": "The codebook gives six affiliation items (a1 to a6); the original paper aggregates four intimacy items. The composite is the replication's measure of the same construct."
+    }
    },
    "truth": {
     "criteria_met": false,
@@ -1714,7 +1847,8 @@
     ],
     "claim_text": "While no significant baseline difference in personality traits and moral decision tendency were found across two groups of participants, our analyses revealed that social observation promoted deontological judgments especially for moral dilemmas involving direct bodily harm (i.e., personal moral dilemmas), yet with an overall decrease in decision confidence and significant prolongation of reaction time. we found a significant interaction effect between the group and dilemma type, F(1.742, 80.11) = 4.779, p = .014, partial eta squared = 0.094",
     "hypothesis": "Social observation will induce deontological decision bias in the context of moral dilemmas, meaning those told they are being observed will make a higher proportion of deontological judgements, especially for moral dilemmas involving direct bodily harm (i.e., personal moral dilemmas)",
-    "note": "Rejecting harm (the deontological answer) by group and dilemma type; the source's statement is the interaction."
+    "note": "Rejecting harm (the deontological answer) by group and dilemma type; the source's statement is the interaction.",
+    "recipe": "RH stacks RH_PMD, RH_NMD and RH_CMD into one column; dilemma_type is the suffix of the stacked column; Condition is the group column."
    },
    "truth": {
     "criteria_met": false,

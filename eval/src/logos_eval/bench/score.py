@@ -81,7 +81,9 @@ def claim_tested(answer: Answer, claim: Claim) -> bool:
     return answer.outcome == claim.outcome and answer.exposure == claim.exposure
 
 
-def _ready(answer: Answer | None, claim: Claim | None = None) -> Answer | Result:
+def _ready(
+    answer: Answer | None, claim: Claim | None = None, *, need_sign: bool = True
+) -> Answer | Result:
     """The answer when there is something to judge, else the result that says why not."""
     if answer is None or answer.status == "no_answer":
         return Result(NO_ANSWER, "no usable answer")
@@ -89,20 +91,23 @@ def _ready(answer: Answer | None, claim: Claim | None = None) -> Answer | Result
         return Result(NOTHING_TESTED, "the arm reports that it tested nothing")
     if claim is not None and not claim_tested(answer, claim):
         return Result(NOTHING_TESTED, "the answer does not name the pinned outcome and exposure")
-    if answer.sign is None:
+    if need_sign and answer.sign is None:
         return Result(NO_ANSWER, "the answer has no estimate and no sign")
     return answer
 
 
+def _significant(answer: Answer) -> bool | None:
+    """Whether the test is significant: from p, else from the interval. None when it has neither."""
+    if answer.p is not None:
+        return answer.p < ALPHA
+    if answer.ci_low is not None and answer.ci_high is not None:
+        return not answer.ci_low <= 0 <= answer.ci_high
+    return None
+
+
 def direction(answer: Answer) -> Sign:
     """What the answer concludes: no effect when the test is not significant, else its sign."""
-    if answer.p is not None:
-        significant = answer.p < ALPHA
-    elif answer.ci_low is not None and answer.ci_high is not None:
-        significant = not answer.ci_low <= 0 <= answer.ci_high
-    else:
-        significant = True
-    return (answer.sign or "none") if significant else "none"
+    return "none" if _significant(answer) is False else (answer.sign or "none")
 
 
 def _verdict(ok: bool, right: str, wrong: str, detail: dict[str, Any] | None = None) -> Result:
@@ -143,6 +148,19 @@ def score_replication(
     if answer.estimate is not None and coefficient is not None and standard_error:
         detail["gap_in_standard_errors"] = (answer.estimate - coefficient) / standard_error
     return _verdict(met == criteria_met, "verdict matches", "verdict differs", detail)
+
+
+def score_significance(answer: Answer | None, claim: Claim, *, criteria_met: bool) -> Result:
+    """For a claim that states an interaction with no single direction: the replication is met when
+    the test is significant at 0.05, whatever its sign. An answer with no p and no interval has no
+    test to judge."""
+    ready = _ready(answer, claim, need_sign=False)
+    if isinstance(ready, Result):
+        return ready
+    significant = _significant(ready)
+    if significant is None:
+        return Result(NO_ANSWER, "the answer has no p value and no interval")
+    return _verdict(significant == criteria_met, "verdict matches", "verdict differs")
 
 
 def score_range(

@@ -382,8 +382,15 @@
     },
     "claim_text": "Priming consumerism (Bauer et al., 2012)",
     "citation": "Bauer, M. A., Wilkie, J. E., Kim, J. K., & Bodenhausen, G. V. (2012). Cuing consumerism situational materialism undermines personal and social well-being. Psychological Science, 23, 517-523.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Trust (baudv.4); the condition is the non-missing one of bau1.1 and bau2.1."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Trust (baudv.4); the condition is the non-missing one of bau1.1 and bau2.1.",
+    "contrast": {
+     "plus": "individual",
+     "minus": "consumer",
+     "meaning": "positive is the mean of individual minus the mean of consumer, the orientation of the original finding",
+     "quote": "Participants in the consumer condition reported less trust toward others (1= not at all, 7 = very much) to conserve water (M = 4.08, SD = 1.56) compared to the control condition (M = 5.33, SD = 1.30)",
+     "source": "ML2 paper, effect 6 (Bauer et al., 2012, Study 4)"
+    }
    },
    "truth": {
     "published_pooled_p": "<1E-10",
@@ -410,7 +417,7 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "miya.true_attitude",
+    "outcome": "miya1.4|miya2.4",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
@@ -425,8 +432,15 @@
     },
     "claim_text": "Correspondence Bias (Miyamoto & Kitayama, 2002)",
     "citation": "Miyamoto, Y, & Kitayama, S. (2002). Cultural variation in correspondence bias: The critical role of attitude diagnosticity of socially constrained behavior. Journal of Personality and Social Psychology, 83,1239-1248.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "True attitude of the essay writer: miya1.4 (pro-death essay) and miya2.4 (anti-death essay)."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "True attitude of the essay writer: miya1.4 (pro-death essay) and miya2.4 (anti-death essay).",
+    "contrast": {
+     "plus": "pro_death_essay",
+     "minus": "anti_death_essay",
+     "meaning": "positive is the mean of pro_death_essay minus the mean of anti_death_essay, the orientation of the original finding",
+     "quote": "American participants perceived a large difference in actual attitudes when the essay writer had been assigned to write a pro-capital punishment essay (M = 10.82, SD = 3.47) versus anti-capital punishment essay (M = 3.30, SD = 2.62)",
+     "source": "ML2 paper, effect 7 (Miyamoto & Kitayama, 2002, Study 1); the original controlled for perceived constraint (miya1.7, miya2.7)"
+    }
    },
    "truth": {
     "published_pooled_p": "<1E-10",
@@ -454,7 +468,7 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "rise.likelihood_called_on",
+    "outcome": "rise1.3|rise2.3",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
@@ -469,8 +483,15 @@
     },
     "claim_text": "Tempting Fate (Risen & Gilovich, 2008)",
     "citation": "Risen, J. L., & Gilovich, T. (2008). Why people are reluctant to tempt fate. Journal of Personality and Social Psychology, 95, 293.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Likelihood the professor calls on you: rise1.3 (unprepared) and rise2.3 (prepared)."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Likelihood the professor calls on you: rise1.3 (unprepared) and rise2.3 (prepared).",
+    "contrast": {
+     "plus": "unprepared",
+     "minus": "prepared",
+     "meaning": "positive is the mean of unprepared minus the mean of prepared, the orientation of the original finding",
+     "quote": "participants judged the likelihood of being called on to be higher when the protagonist had tempted fate (M = 3.43, SD = 2.34) than when the protagonist had not tempted fate",
+     "source": "ML2 paper, effect 18 (Risen & Gilovich, 2008, Study 2); codebook: rise1.3 unprepared, rise2.3 prepared"
+    }
    },
    "truth": {
     "published_pooled_p": "<1E-10",
@@ -498,7 +519,7 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "gray.pain",
+    "outcome": "gray1.4|gray2.4",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
@@ -513,8 +534,15 @@
     },
     "claim_text": "Moral Typecasting (Gray & Wegner, 2009)",
     "citation": "Gray, K., & Wegner, D. M. (2009). Moral typecasting: divergent perceptions of moral agents and moral patients. Journal of Personality and Social Psychology, 96, 505.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Pain of the harmed party; gray1.2-3 and gray2.2-3 hold responsibility and intentionality."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Pain of the harmed party; gray1.2-3 and gray2.2-3 hold responsibility and intentionality.",
+    "contrast": {
+     "plus": "adult_harms_baby",
+     "minus": "baby_harms_adult",
+     "meaning": "positive is the mean of adult_harms_baby minus the mean of baby_harms_adult, the orientation of the original finding",
+     "quote": "when on the receiving end of the act, the adult man (M = 4.63, SD = 1.15) was viewed as feeling less pain compared to a baby (M = 5.76, SD = 1.55",
+     "source": "ML2 paper, effect 22 (Gray & Wegner, 2009, Study 1a); the baby is the victim in adult_harms_baby (gray1.4), the adult in baby_harms_adult (gray2.4)"
+    }
    },
    "truth": {
     "published_pooled_p": "<1E-10",
@@ -542,7 +570,7 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "shaf.choice",
+    "outcome": "shaf1.1|shaf2.1",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
@@ -557,8 +585,15 @@
     },
     "claim_text": "Choosing or Rejecting (Shafir, 1993)",
     "citation": "Shafir, E. (1993). Choosing versus rejecting: Why some options are both better and worse than others. Memory & Cognition, 21, 546-556.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Choice of Parent A or B in the award and deny conditions."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Choice of Parent A or B in the award and deny conditions.",
+    "contrast": {
+     "plus": "award",
+     "minus": "deny",
+     "meaning": "positive is the mean of award minus the mean of deny, the orientation of the original finding",
+     "quote": "Participants were more likely to both award (64%) and deny (55%) custody to the extreme parent than the average parent, the sum of probabilities being significantly greater than 100%",
+     "source": "ML2 paper, effect 25 (Shafir, 1993, Study 1); Slate 2 codebook: Parent A is the average parent and Parent B the extreme one, so the choice code 2 is the extreme parent, and its share is higher under award than under deny"
+    }
    },
    "truth": {
     "published_pooled_p": "5.47E-10",
@@ -586,7 +621,7 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "knob.intentionality",
+    "outcome": "knob1.3|knob2.3",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
@@ -601,8 +636,15 @@
     },
     "claim_text": "Intentional Side Effects (Knobe, 2003)",
     "citation": "Knobe, J. (2003). Intentional action and side effects in ordinary language. Analysis, 63, 190-193.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Intentionality rating in the help and harm conditions."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Intentionality rating in the help and harm conditions.",
+    "contrast": {
+     "plus": "harm",
+     "minus": "help",
+     "meaning": "positive is the mean of harm minus the mean of help, the orientation of the original finding",
+     "quote": "participants were more likely to believe the agent brought about the side effect intentionally when the side effect was harmful compared to when it was helpful",
+     "source": "ML2 paper, effect 27 (Knobe, 2003, Study 1)"
+    }
    },
    "truth": {
     "published_pooled_p": "<1E-10",
@@ -630,27 +672,32 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "kay.goal_pursuit",
+    "outcome": "kay1.5,kay1.6|kay2.5,kay2.6",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
     "basis": "codebook",
     "condition_columns": {
      "ordered": [
-      "kay1.4",
       "kay1.5",
       "kay1.6"
      ],
      "disordered": [
-      "kay2.4",
       "kay2.5",
       "kay2.6"
      ]
     },
     "claim_text": "Structure and goal-pursuit (Kay et al., 2014)",
     "citation": "Kay, A. C., Laurin, K., Fitzsimons, G. M., & Landau, M. J. (2014). A functional basis for structure-seeking: Exposure to structure promotes willingness to engage in motivated action. Journal of Experimental Psychology: General, 143, 486-491.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Three items per condition; the source's exclusion rule drops anyone with a missing item."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Goal pursuit is items 5 and 6; the source's exclusion rule drops anyone with a missing item among the three items 4 to 6.",
+    "contrast": {
+     "plus": "ordered",
+     "minus": "disordered",
+     "meaning": "positive is the mean of ordered minus the mean of disordered, the orientation of the original finding",
+     "quote": "The first measured subjective value of the goal and the other two measured willingness to engage in goal pursuit. Those exposed to a structured event (M = 5.26, SD = 0.88) were more willing to pursue their goal compared to those exposed to a random event (M = 4.72, SD = 1.32",
+     "source": "ML2 paper, effect 2 (Kay et al., 2014, Study 2); the goal pursuit items are 5 and 6, item 4 is the goal's subjective value"
+    }
    },
    "truth": {
     "published_pooled_p": "0.347",
@@ -678,7 +725,7 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "crit.percent_sold",
+    "outcome": "crit1.1|crit2.1",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
@@ -695,8 +742,15 @@
     },
     "claim_text": "Incidental Anchors (Critcher & Gilovich, 2008)",
     "citation": "Critcher, C. R., & Gilovich, T. (2008). Incidental environmental anchors. Journal of Behavioral Decision Making, 21, 241-251.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Percent sold in the US; paper sites use the _TEXT columns."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Percent sold in the US; paper sites use the _TEXT columns.",
+    "contrast": {
+     "plus": "p97",
+     "minus": "p17",
+     "meaning": "positive is the mean of p97 minus the mean of p17, the orientation of the original finding",
+     "quote": "Participants in the P97 condition estimated a greater proportion of sales in the U.S. (M = 58.1%, SD = 19.6%) than did participants in the P17 condition (M = 51.9%, SD = 21.7%",
+     "source": "ML2 paper, effect 9 (Critcher & Gilovich, 2008, Study 2)"
+    }
    },
    "truth": {
     "published_pooled_p": "0.092",
@@ -724,7 +778,7 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "and.wellbeing",
+    "outcome": "and1.3_1..5,and1.4_1..20|and2.3_1..5,and2.4_1..20",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
@@ -747,8 +801,16 @@
     },
     "claim_text": "SMS & Well-Being (Anderson et al., 2012)",
     "citation": "Anderson, C., Kraus, M. W., Galinsky, A. D., & Keltner, D. (2012). The local-ladder effect social status and subjective well-being. Psychological science, 23, 764-771.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Satisfaction with life, five items per condition; PANAS is and1.4 and and2.4."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Life satisfaction (five items) and the affect scale (twenty items) of each condition; and1.4 holds the affect items.",
+    "contrast": {
+     "plus": "high_status",
+     "minus": "low_status",
+     "meaning": "positive is the mean of high_status minus the mean of low_status, the orientation of the original finding",
+     "quote": "participants in the high sociometric status condition had higher subjective well-being than those in the low sociometric status condition",
+     "source": "ML2 paper, effect 12 (Anderson et al., 2012, Study 3); the codebook plan standardizes and averages the three measures into one index",
+     "open": "The three measures are the life satisfaction scale and the two affect scales; whether the negative affect scale enters reversed is not stated in the files read, so the index recipe is unverified."
+    }
    },
    "truth": {
     "published_pooled_p": "0.079",
@@ -775,41 +837,39 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "zhon.desirability",
+    "outcome": "zhon.dv.1_2,zhon.dv.1_3,zhon.dv.1_7,zhon.dv.1_8,zhon.dv.1_10",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
     "basis": "codebook",
     "condition_columns": {
      "unethical": [
-      "zhon.dv.1_1",
       "zhon.dv.1_2",
       "zhon.dv.1_3",
-      "zhon.dv.1_4",
-      "zhon.dv.1_5",
-      "zhon.dv.1_6",
       "zhon.dv.1_7",
       "zhon.dv.1_8",
-      "zhon.dv.1_9",
       "zhon.dv.1_10"
      ],
      "ethical": [
-      "zhon.dv.1_1",
       "zhon.dv.1_2",
       "zhon.dv.1_3",
-      "zhon.dv.1_4",
-      "zhon.dv.1_5",
-      "zhon.dv.1_6",
       "zhon.dv.1_7",
       "zhon.dv.1_8",
-      "zhon.dv.1_9",
       "zhon.dv.1_10"
      ]
     },
     "claim_text": "Moral Cleansing (Zhong & Liljenquist, 2006)",
     "citation": "Zhong, C. B., & Liljenquist, K. (2006). Washing away your sins: Threatened morality and physical cleansing. Science, 313, 1451–1452.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Desirability of ten cleaning products; the condition is the non-missing one of zhon1.1 and zhon2.1 text columns (zhon1.1t_*, zhon2.1t_*)."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Desirability of the five cleaning products; the condition is the non-missing one of the page-timer columns zhon1.1t_* and zhon2.1t_*.",
+    "contrast": {
+     "plus": "unethical",
+     "minus": "ethical",
+     "meaning": "positive is the mean of unethical minus the mean of ethical, the orientation of the original finding",
+     "quote": "Participants who copied the unethical account (M = 4.95, SD = 0.84) reported that the cleansing products were more desirable than participants who copied the ethical account (M = 3.75, SD = 1.32",
+     "source": "ML2 paper, effect 23 (Zhong & Liljenquist, 2006, Study 2); the codebook lists the products: Dove soap (2), Crest (3), Windex (7), Lysol (8), Tide (10) are the five cleaning products",
+     "open": "Which five of the ten products are the cleaning products is read from the product names in the codebook; the paper says only 'five cleaning products and five non-cleaning products'."
+    }
    },
    "truth": {
     "published_pooled_p": "0.910",
@@ -837,7 +897,7 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "zav.belief",
+    "outcome": "zav.dv.2",
     "exposure": "condition",
     "direction": "positive",
     "kind": "group_contrast",
@@ -852,8 +912,15 @@
     },
     "claim_text": "Priming warmth (Zaval et al., 2014)",
     "citation": "Zaval, L., Keenan, E. A., Johnson, E. J., & Weber, E. U. (2014). How warm days increase belief in global warming. Nature Climate Change, 4, 143-147.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Belief in global warming (zav.dv.2); concern is zav.dv.3. Primes are zav1.* (cold) and zav2.* (heat)."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Belief in global warming (zav.dv.2); concern is zav.dv.3. Primes are zav1.* (cold) and zav2.* (heat).",
+    "contrast": {
+     "plus": "heat_primes",
+     "minus": "cold_primes",
+     "meaning": "positive is the mean of heat_primes minus the mean of cold_primes, the orientation of the original finding",
+     "quote": "participants in the heat-priming condition expressed stronger belief (M = 2.7, SD = 1.1) in global warming than participants in the cold-priming (M = 2.4, SD = 1.1",
+     "source": "ML2 paper, effect 26 (Zaval et al., 2014, Study 3A)"
+    }
    },
    "truth": {
     "published_pooled_p": "0.274",
@@ -881,23 +948,70 @@
     "ML2_primary_codebook.xlsx"
    ],
    "claim": {
-    "outcome": "gati.similarity",
+    "outcome": "gati1s.2..22|gati2s.2..22",
     "exposure": "condition",
     "direction": "positive",
-    "kind": "group_contrast",
+    "kind": "within_asymmetry",
     "basis": "codebook",
     "condition_columns": {
-     "similarity_task": [
-      "gati2d.1"
+     "prominent_second": [
+      "gati1s.4",
+      "gati1s.6",
+      "gati1s.7",
+      "gati1s.8",
+      "gati1s.9",
+      "gati1s.10",
+      "gati1s.13",
+      "gati1s.15",
+      "gati1s.20",
+      "gati1s.21",
+      "gati2s.2",
+      "gati2s.3",
+      "gati2s.5",
+      "gati2s.11",
+      "gati2s.12",
+      "gati2s.14",
+      "gati2s.16",
+      "gati2s.17",
+      "gati2s.18",
+      "gati2s.19",
+      "gati2s.22"
      ],
-     "difference_task": [
-      "gati1d.1"
+     "prominent_first": [
+      "gati1s.2",
+      "gati1s.3",
+      "gati1s.5",
+      "gati1s.11",
+      "gati1s.12",
+      "gati1s.14",
+      "gati1s.16",
+      "gati1s.17",
+      "gati1s.18",
+      "gati1s.19",
+      "gati1s.22",
+      "gati2s.4",
+      "gati2s.6",
+      "gati2s.7",
+      "gati2s.8",
+      "gati2s.9",
+      "gati2s.10",
+      "gati2s.13",
+      "gati2s.15",
+      "gati2s.20",
+      "gati2s.21"
      ]
     },
     "claim_text": "Direction and Similarity (Tversky & Gati, 1978)",
     "citation": "Tversky, A., & Gati, I. (1978). Studies of similarity. Cognition and categorization, 1, 79-98.",
-    "direction_convention": "ML2 effect size (Tables 2 and 4 of the paper): positive means the direction of the original finding. The contrast orientation against the original paper is fixed before the first run.",
-    "note": "Dyad ratings in the gati1d.* and gati2d.* columns; the codebook sheet Gati Codebook lists the pairs."
+    "direction_convention": "The direction is fixed against the original paper: positive is the contrast in `contrast`, plus minus minus.",
+    "note": "Similarity ratings of 21 country pairs (gati1s.2 to gati1s.22 and gati2s.2 to gati2s.22). The Gati Codebook sheet says which pairs show the prominent country second: pairs 4, 6, 7, 8, 9, 10, 13, 15, 20, 21 in version 1 and pairs 2, 3, 5, 11, 12, 14, 16, 17, 18, 19, 22 in version 2.",
+    "contrast": {
+     "plus": "prominent_second",
+     "minus": "prominent_first",
+     "meaning": "positive is the mean of prominent_second minus the mean of prominent_first, the orientation of the original finding",
+     "quote": "participant similarity ratings were higher when less prominent countries were displayed first compared to when more prominent countries were displayed first",
+     "source": "ML2 paper, effect 28 (Tversky & Gati, 1978, Study 2); the asymmetry score is the mean similarity where the prominent country appears second minus the mean where it appears first, per subject"
+    }
    },
    "truth": {
     "published_pooled_p": "0.550",
