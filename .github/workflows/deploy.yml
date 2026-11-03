@@ -39,6 +39,8 @@ jobs:
             dockerfile: services/oversight/Dockerfile
           - image: capstone-execution
             dockerfile: stages/execution/Dockerfile
+          - image: capstone-writing
+            dockerfile: stages/writing/Dockerfile
           - image: capstone-runner
             dockerfile: services/runner/Dockerfile
     steps:

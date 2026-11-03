@@ -408,7 +408,7 @@ def drive(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
-    """Poll the started run, answer its gates and accept its stages until the execution stage is
+    """Poll the started run, answer its gates and accept its stages until the last stage is
     accepted, the run ends, a stage fails or the limit passes. Fills ``record``."""
     assert record.project_id and record.run_id
     project_id, run_id = record.project_id, record.run_id

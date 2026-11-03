@@ -69,7 +69,7 @@ def event(seq: int, stage: str, type_: str, payload: dict[str, Any] | None = Non
 
 
 def timeline(objects: dict[str, Any]) -> list[dict[str, Any]]:
-    """Events of the four stages; the execution stage unseals at seq 9 and then shows a result."""
+    """Events of the five stages; the execution stage unseals at seq 9 and then shows a result."""
     result = objects[HANDOFF_SCHEMAS[EvidenceBundle]]["confirmatory_results"][0]
     return [
         event(1, "dataset", "run.gate_opened", {"gate_id": "g1"}),
@@ -86,6 +86,7 @@ def timeline(objects: dict[str, Any]) -> list[dict[str, Any]]:
             9, "execution", "execution.action", {"action": "execution.unseal", "outcome": "done"}
         ),
         event(10, "execution", "execution.result", {"estimate": result["estimate"]}),
+        event(11, "writing", "writing.item", {"key": "paper", "state": "green"}),
     ]
 
 
@@ -428,7 +429,7 @@ def test_e2e_contract_missing_object_fails_once_execution_ended_and_not_before(
     result = checks.check_contract(saved.objects, saved.run)
     assert result.status == checks.FAIL and HANDOFF_SCHEMAS[LiteratureBase] in result.reason
     running = run_file()
-    running["stages"][-1]["status"] = "RUNNING"
+    running["stages"][3]["status"] = "RUNNING"
     assert checks.check_contract(saved.objects, running).status == checks.UNPROVEN
 
 
