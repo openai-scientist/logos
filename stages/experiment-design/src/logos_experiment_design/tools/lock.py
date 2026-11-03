@@ -267,12 +267,12 @@ def lock_question_words(ws: Workspace) -> str:
     problems = open_problems(ws)
     if problems:
         advice = (
-            "Suggested: lock only if you accept each problem above. To fix one first, answer no "
-            "and type which."
+            "Lock only if you accept each problem above. To fix one first, answer no and type "
+            "which."
         )
         listed = "\n".join(["Open problems:", *[f"- {p}" for p in problems], advice])
     else:
-        listed = "Open problems: none found by the checks of this stage. Suggested: lock."
+        listed = "Open problems: none found by the checks of this stage."
     return "\n".join(part for part in (plan, listed, LOCK_NOTE) if part)
 
 

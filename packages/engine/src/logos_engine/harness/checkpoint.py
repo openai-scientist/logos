@@ -87,7 +87,7 @@ def render(checkpoint: Checkpoint, content: str, reviewing: bool = False) -> str
     text = frame(
         f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides,
         content,
-        f"Approve. {checkpoint.if_approved}",
+        f"Approve if you accept what is shown above. {checkpoint.if_approved}",
         checkpoint.otherwise or NOT_APPROVED_DEFAULT,
         matters,
     )

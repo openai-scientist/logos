@@ -157,7 +157,7 @@ async def test_a_question_with_a_checkpoint_leads_with_the_decision(ctx, ws):
     assert lines == [
         f"Decision: {_CHECK.decides}",
         "The data shows: ids: h1, h2; primary: h1",
-        f"Suggested: Approve. {_CHECK.if_approved}",
+        f"Suggested: Approve if you accept what is shown above. {_CHECK.if_approved}",
         f"If you choose otherwise: {NOT_APPROVED_DEFAULT}",
         f"Why it matters: {_CHECK.why}",
         f"Risk: {_CHECK.risk}",

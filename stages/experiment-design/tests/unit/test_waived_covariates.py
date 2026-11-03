@@ -116,5 +116,5 @@ def test_the_lock_question_lists_each_open_problem_with_its_consequence_and_one_
     text = lock_question_words(ws)
     waived = [p for p in open_problems(ws) if left_out in p]
     assert len(waived) == 1 and "can still bias the result" in waived[0]
-    assert f"- {waived[0]}" in text and "Suggested: lock only if you accept each problem" in text
-    assert text.count("Suggested:") == 1 and LOCK_NOTE in text
+    assert f"- {waived[0]}" in text and "Lock only if you accept each problem" in text
+    assert "Suggested:" not in text and LOCK_NOTE in text
