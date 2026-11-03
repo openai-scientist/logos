@@ -7,7 +7,7 @@ from typing import Any
 
 from logos_contract import Phase
 from logos_contract.actions import CATALOGUE, ActionType
-from logos_contract.base import ContractModel
+from logos_contract.base import ContractModel, Severity
 from pydantic import BaseModel, Field, create_model
 
 from ..budget import StageCapReached
@@ -28,6 +28,7 @@ from .review import (
     review_before,
     review_loop,
     reviewed_record,
+    wire_findings,
 )
 from .stage_review import ask_stage_review, asks_at_the_end
 
@@ -192,10 +193,30 @@ def _write_records(ctx: RunContext, state: HarnessState) -> None:
         ctx.write("stage_review.json", state.stage_review.model_dump(mode="json"))
 
 
+async def _publish_findings(
+    ctx: RunContext, h: HarnessSpec, state: HarnessState, handoff: OutputValue
+) -> None:
+    """Publish the stage's review as one ``ReviewFindings``, so the Platform counts its findings,
+    carries the blocking ones as obligations and tells the PI. A review with no findings that a
+    limit cut short says nothing, so it publishes nothing."""
+    review = state.review
+    if review is None or (review.get("stopped") and not review.get("findings")):
+        return
+    findings = wire_findings(
+        review, can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled
+    )
+    await ctx.publish_review(
+        max(int(review.get("rounds") or 1), 1),
+        ("reviewed.json", f"{h.engine_key}.reviewed/v1", handoff),
+        findings,
+        not any(f.severity is Severity.blocking for f in findings),
+    )
+
+
 def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     _check(h)
 
-    def close(
+    async def close(
         ctx: RunContext, journal: Journal, ws: Workspace, *, name_limit: bool = True
     ) -> StepResult:
         """Record the review, the run's records, the hand-off and the other outputs; return the
@@ -212,11 +233,13 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             ctx.write("review.json", state.review)
         _write_records(ctx, state)
         name, _ = h.handoff
-        ctx.write(name, _body(h.build_handoff(ws)))
+        handoff = _body(h.build_handoff(ws))
+        ctx.write(name, handoff)
         for out_name, _, build in h.outputs:
             built = build(ws)
             if built is not None:
                 ctx.write(out_name, _body(built))
+        await _publish_findings(ctx, h, state, handoff)
         failed = ws.get(REVIEWERS_FAILED)
         # a review a limit cut short, or a reviewer that gave no answer, is an incomplete review
         complete = None if state.review is None else not (state.review.get("stopped") or failed)
@@ -267,7 +290,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 "stopped": str(exc),
             }
             journal.save()
-            result = close(ctx, journal, ws, name_limit=False)
+            result = await close(ctx, journal, ws, name_limit=False)
         journal.save()
         ctx.write(SNAPSHOT, journal.state.model_dump(mode="json"))
         return result
@@ -329,7 +352,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     after_revise=lambda: _recheck(ctx, journal, ws),
                     max_rounds=ctx.settings.stage_review_max_rounds,
                 )
-        return close(ctx, journal, ws)
+        return await close(ctx, journal, ws)
 
     key = h.engine_key
     return EngineSpec(

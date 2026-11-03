@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from logos_contract.base import Severity
+from logos_contract import Anchor, Finding, FindingCategory
+from logos_contract.base import FindingKind, Severity
 from pydantic import BaseModel
 
 from ..budget import BudgetExhausted, StageCapReached
@@ -224,6 +225,52 @@ def reviewed_record(ws: Workspace, obj_name: str) -> dict[str, Any] | None:
     was not reviewed before a pinned action."""
     record = (ws.get(PRE_REVIEWS) or {}).get(obj_name)
     return record if record and _same_version(ws, obj_name, record) else None
+
+
+def wire_findings(review: dict[str, Any], *, can_fix: bool) -> list[Finding]:
+    """The findings of a stage review as the wire carries them. Every known risk is blocking and
+    open; no other finding is blocking, so the Platform's blocking findings are the stage's known
+    risks, each once. A blocking finding that was repaired is not listed. A blocking finding that
+    no reviewer confirmed keeps the reviewer's words but is listed as major. A rejected finding
+    is not listed. ``can_fix`` is False when the stage has no repair for a finding: the finding
+    then needs evidence or a tool, not a revision."""
+    known = [HarnessFinding.model_validate(r) for r in review.get("known_risks", [])]
+    risk_keys = {(f.anchor, f.evidence) for f in known}
+    others = []
+    for raw in review.get("findings", []):
+        f = HarnessFinding.model_validate(raw)
+        if f.verification is Verification.rejected or (f.anchor, f.evidence) in risk_keys:
+            continue
+        if f.severity is Severity.blocking and f.verification is Verification.confirmed:
+            continue  # repaired
+        others.append(f)
+    kind = FindingKind.fix if can_fix else FindingKind.needs_evidence
+    wire: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+    for f in [*known, *others]:
+        if (f.anchor, f.evidence) in seen:
+            continue
+        seen.add((f.anchor, f.evidence))
+        severity = f.severity
+        if severity is Severity.blocking and (f.anchor, f.evidence) not in risk_keys:
+            severity = Severity.major
+        try:
+            category = FindingCategory(f.category)
+        except ValueError:
+            category = FindingCategory.other
+        wire.append(
+            Finding(
+                finding_id=f"F{len(wire) + 1}",
+                anchor=Anchor(locator=f.anchor),
+                severity=severity,
+                kind=kind,
+                category=category,
+                issue=f"{f.failure_scenario or f.evidence} (evidence: {f.evidence})",
+                suggestion=f.fix or None,
+                author="reviewer",
+            )
+        )
+    return wire
 
 
 def outcome_of(record: dict[str, Any]) -> dict[str, Any]:
