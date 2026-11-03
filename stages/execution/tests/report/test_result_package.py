@@ -351,3 +351,32 @@ def test_every_saved_run_builds_a_package_that_passes_the_check():
         assert placeholders(package.model_dump(mode="json", by_alias=True)) == [], folder
         found += 1
     assert found
+
+
+@pytest.mark.live
+@pytest.mark.skipif(not SAVED, reason="LOGOS_SAVED_RUNS names the folder of the saved runs")
+def test_the_clinic_run_states_its_exploratory_hypotheses_as_tested_and_exploratory():
+    """On ``t48/full-clinic_followup`` the plan labels H1 and H2 exploratory and the execution
+    stage judged both: the package gives each an exploratory analysis and run phase, a secondary
+    priority and a stated verdict, so a reader reads them neither as confirmatory nor untested."""
+    folder = Path(SAVED or ".") / "t48" / "full-clinic_followup" / "objects"
+    plan = saved(folder, "experiment_design.plan", AnalysisPlan)
+    bundle = saved(folder, "execution.bundle", EvidenceBundle)
+    lock = saved(folder, "experiment_design.lock", Lock)
+    snapshot = saved(folder, "dataset.snapshot", DatasetSnapshot)
+    assert plan and bundle and lock and snapshot
+    package = result_package(plan, lock, snapshot, bundle, None)
+    assert package is not None and check_result_package(package) == []
+    spec = package.protocol.specification
+    assert {a.hypothesis_ids[0]: a.analysis_class for a in spec.analyses} == {
+        "H1": "exploratory",
+        "H2": "exploratory",
+    }
+    assert {h.hypothesis_id: h.priority for h in spec.hypotheses} == {
+        "H1": "secondary",
+        "H2": "secondary",
+    }
+    phases = {r.run_id: r.phase for r in package.execution.runs}
+    assert phases["H1-main"] == phases["H2-main"] == "exploratory"
+    stated = {v.hypothesis_id: v.verdict for v in package.results.verdicts}
+    assert stated == {"H1": "supported", "H2": "supported"}
