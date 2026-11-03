@@ -21,7 +21,8 @@
             "complete",
             "leakage",
             "overlap",
-            "relations"
+            "relations",
+            "covariate_screen"
           ],
           "title": "Op",
           "type": "string"

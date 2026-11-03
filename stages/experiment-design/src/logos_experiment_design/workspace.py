@@ -52,6 +52,8 @@ LIMIT_FIELDS = (
     "min_main_figures",
     "max_levels",
     "min_cell",
+    "covariate_alpha",
+    "covariate_filled_min",
 )
 
 

@@ -328,10 +328,15 @@ async def test_the_twin_is_outcome_blind_and_the_releases_are_logged(tmp_path):
     h, _ = await start(tmp_path)
     async with h:
         await drive(h, PRESENT)
-    # one table job releases the level labels, one the spread of the outcome the margin question
+    # the first table job screens the covariates (it names the exposures and the candidates, no
+    # outcome), one releases the level labels, one the spread of the outcome the margin question
     # shows, one asks for every release of the diagnosis
-    assert len(h.platform.jobs) == 3
-    for job in h.platform.jobs:
+    screen, *rest = h.platform.jobs
+    assert len(rest) == 3
+    assert {c.op for c in screen.table.calls} == {"covariate_screen"}
+    asked = screen.model_dump_json()
+    assert "JobSat" not in asked and "ConvertedCompYearly" not in asked
+    for job in rest:
         for call in job.table.calls:
             assert call.op == "relations"
             assert not set(call.args["related"]) & {"JobSat", "ConvertedCompYearly"}
@@ -462,6 +467,8 @@ async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reac
     """WorkExp is recorded in another unit where Country is IN: H1 reads it, so its program filters
     those rows away, and the plan states it. The hypothesis stage's not_studied list rides along."""
     kept = {**world.PROGRAMS[0], "population": [{"variable": "Country", "levels": ["US", "DE"]}]}
+    # code never defaults to the flagged column, so H2 adjusts for the others only
+    unflagged = {**world.PROGRAMS[1], "covariates": world.COVARIATES[1:]}
     levels = {"variables": ["RemoteWork", "AISelect", "Country"]}
     monkeypatch.setitem(
         SCRIPT,
@@ -471,7 +478,7 @@ async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reac
     monkeypatch.setitem(
         SCRIPT,
         "programs",
-        [[turn(*(("set_program", p) for p in [kept, *world.PROGRAMS[1:]]))]],
+        [[turn(*(("set_program", p) for p in [kept, unflagged, world.PROGRAMS[2]]))]],
     )
     left = [{"target": "Remote work x Pay", "reason": "no card links them"}]
     h, _ = await start(tmp_path)

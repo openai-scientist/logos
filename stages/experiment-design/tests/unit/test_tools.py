@@ -88,6 +88,13 @@ def test_set_protocol_refuses_a_covariate_measured_after_the_outcome(tmp_path):
         if row["column"] == "WorkExp":
             row["time_axis"] = "after"
     ctx, ws = world.world(tmp_path, snapshot=snapshot)
+    assert "WorkExp" not in ws.get("hypotheses")[0]["covariates"]  # code never defaults to it
+    # a covariate of the program that the dictionary places after the outcome is still refused
+    ws.put(
+        "hypotheses",
+        [{**h, "covariates": [*h["covariates"], "WorkExp"]} for h in ws.get("hypotheses")],
+        Actor.code,
+    )
     result = call(ctx, ws, "set_protocol", hypothesis_id="H1", fields=world.TARGET_TRIAL)
     assert "WorkExp is measured after the outcome" in result["error"]
 

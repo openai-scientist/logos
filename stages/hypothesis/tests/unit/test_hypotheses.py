@@ -1101,7 +1101,10 @@ def test_the_question_renders_each_hypothesis_from_its_fields_and_stays_short():
     )
     text = _describe(ws, args)
     assert "- H1 (primary): RemoteWork -> JobSat; expects higher exposure, higher outcome;" in text
-    assert "association; covariates Age, OrgSize, RemoteWork, JobSat and 1 more;" in text
+    # whatever the agent named, the selection says code chooses the covariates at design: it never
+    # lists the agent's names (they are ignored) and never reads an empty list as "no covariates"
+    assert "association; covariates chosen by code at design;" in text
+    assert "Age, OrgSize" not in text and "no covariates" not in text
     assert "Why: remote relates to satisfaction." in text
     assert "student_id" not in text and "robust" not in text
     assert "A very long claim" not in text

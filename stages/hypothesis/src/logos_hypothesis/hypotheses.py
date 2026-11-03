@@ -81,7 +81,8 @@ class ProposeArgs(BaseModel):
     outcome: str = Field(description="Key of an outcome concept of the protocol (a map cell).")
     card_ids: list[str] = Field(default_factory=list, description="Cards of that cell it rests on.")
     variables: HypothesisVariables = Field(
-        description="Dataset columns for the exposure, the outcome and the covariates."
+        description="Dataset columns for the exposure and the outcome. Leave covariates empty: "
+        "code chooses them in the design stage and ignores any named here."
     )
     draft_estimand: Estimand
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
@@ -501,7 +502,6 @@ _DIRECTION = {
 }
 #: The most characters of the question the selection words may fill.
 _QUESTION_LIMIT = 1800
-_COVARIATES_SHOWN = 4
 _PRIOR_ART_TITLE = 60
 #: How many times a selection that reads none of an outcome of the question was sent back. It is
 #: kept in the workspace because a guard sees no decision log.
@@ -534,13 +534,9 @@ def _prior_art_label(h: dict[str, Any]) -> str:
     return str(h.get("contribution_type") or "not set").replace("_", " ")
 
 
-def _covariates(h: dict[str, Any]) -> str:
-    names = h["variables"].get("covariates") or []
-    if not names:
-        return "no covariates"
-    more = len(names) - _COVARIATES_SHOWN
-    shown = ", ".join(names[:_COVARIATES_SHOWN])
-    return f"covariates {shown}" + (f" and {more} more" if more > 0 else "")
+#: What the selection says of the covariates: the design stage's code chooses them, whatever this
+#: stage's agent named, so the selection never reads an empty list as a fact about the analysis.
+COVARIATES_WORDS = "covariates chosen by code at design"
 
 
 def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
@@ -549,7 +545,7 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
     line = (
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
         f"{_columns(h, 'outcome')}; expects {_DIRECTION.get(h['prediction'], h['prediction'])}; "
-        f"{h.get('claim_type') or 'claim'}; {_covariates(h)}; prior art: {_prior_art_label(h)}."
+        f"{h.get('claim_type') or 'claim'}; {COVARIATES_WORDS}; prior art: {_prior_art_label(h)}."
     )
     why = _why(h, why_limit)
     return f"{line} Why: {why}" if why else line
@@ -782,8 +778,9 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "propose_hypothesis",
         "Propose a hypothesis on one cell of the evidence map. Code sets the id, the claim key, "
         "the contribution type and the prior effect range. It is refused when the cell, the "
-        "cards, the dataset columns, the confounders or the falsification do not hold. A "
-        "covariate is a column of the dictionary that is not measured after the outcome.",
+        "cards, the dataset columns, the confounders or the falsification do not hold. Name no "
+        "covariates: code chooses them in the design stage and ignores any named here; a column "
+        "measured after the outcome is refused as a covariate.",
         ProposeArgs,
         _propose,
         mutates=True,
@@ -813,8 +810,8 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "dictionary_columns",
         "Every column of the dataset dictionary in one answer, without paging: column, type, "
         "time axis (before, concurrent, after or unknown, as the dictionary says) and role. "
-        "Call it first when the run has a dataset, before you choose exposures, outcomes and "
-        "covariates. It shows no data row.",
+        "Call it first when the run has a dataset, before you choose exposures and outcomes. It "
+        "shows no data row.",
         _NoArgs,
         _dictionary_columns,
     )

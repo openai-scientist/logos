@@ -48,9 +48,21 @@ ENGINE = (
         "items:check_adjustment",
     ),
     Rule(
-        "For a claim that is not causal, the covariates of the program are exactly the covariates "
-        "the hypothesis names",
+        "For a claim that is not causal, the covariates of the program are exactly the default "
+        "covariates and the columns added",
         "items:check_adjustment",
+    ),
+    Rule(
+        "code refuses a diagram whose set lacks one",
+        "covariates:diagram_gap",
+    ),
+    Rule(
+        "Code refuses an addition without that request",
+        "covariates:addition_problems",
+    ),
+    Rule(
+        "a covariate the hypothesis stage named is ignored",
+        "covariates:apply_defaults",
     ),
     Rule(
         "The diagram draws every confounder the hypothesis names",
@@ -81,6 +93,15 @@ ENGINE = (
     Rule(
         "lock_plan is refused until it has run",
         "tools.prior:prior_pending",
+    ),
+    Rule(
+        "a smaller spread gap would, if the real spread were that much larger, take the power "
+        "below min_power",
+        "science.label:label_limits",
+    ),
+    Rule(
+        "the diagnosed power is the twin's power scaled down by the variance",
+        "science.noncentrality:collinearity_entry",
     ),
     Rule(
         "Code refuses a waiver when the researcher typed no refusal",
@@ -499,7 +520,10 @@ METHOD_CARDS = (
                 "the stage asks for a causal diagram and an adjustment set that blocks every "
                 "backdoor path (science.dag:backdoor_problems), which is a stronger demand than "
                 "the disjunctive cause criterion and needs more knowledge of the causes; a cause "
-                "of the outcome alone that blocks no path is not required",
+                "of the outcome alone that blocks no path is not required. Code adds a default: "
+                "every column measured before the exposure that is related to it "
+                "(covariates:apply_defaults) must be in the set, a proxy for a cause of the "
+                "exposure; the relation with the outcome never picks a column",
             ),
             # (level assigned)
             Requirement(
@@ -1272,6 +1296,12 @@ BOUNDARIES = (
     Boundary("hypotheses.program", "check", "items:check_programs"),
     Boundary("hypotheses.tail_choices", "check", "items:tail_problems"),
     Boundary("hypotheses.waived_covariates", "check", "programs:waiver_problems"),
+    # Code chooses the default covariates from the relation of each candidate with the exposure and
+    # states the choice, the candidates left out and the names an agent gave that were ignored. A
+    # column added at the researcher's request needs words they typed; it must be measured before
+    # the exposure and no key.
+    Boundary("hypotheses.added_covariates", "check", "covariates:addition_problems"),
+    Boundary("hypotheses.covariate_notes", "derive", "covariates:limitation_texts"),
     # The label must equal what the current diagnosis allows (power against min_power and its
     # recorded limits). Before a diagnosis exists the label is not tested.
     Boundary("hypotheses.label", "check", "tools.decision:rule_problems"),

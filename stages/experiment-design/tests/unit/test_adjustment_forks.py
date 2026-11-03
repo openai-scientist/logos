@@ -43,8 +43,9 @@ def test_the_agents_own_forks_stay_and_the_floor_counts_only_them(planned):
 
 def test_a_family_without_covariates_gets_no_comparison_fork(planned):
     _, ws = planned
-    for hid in ("H2", "H3"):
-        assert not any(f.get("comparison") for f in _forks(ws, hid).values())
+    # H3 has no default covariate (its exposure is unrelated to every column), H2 adjusts
+    assert not any(f.get("comparison") for f in _forks(ws, "H3").values())
+    assert any(f.get("comparison") for f in _forks(ws, "H2").values())
 
 
 def _own_world(tmp_path):

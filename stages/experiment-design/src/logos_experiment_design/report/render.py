@@ -515,6 +515,12 @@ def render_sap(plan: AnalysisPlan) -> str:
                 for name, reason in sorted((item.get("waived_covariates") or {}).items())
             ],
             *[
+                f"- Limitation: the researcher asked to add {name} to the adjustment ({reason}); "
+                "code did not choose it, so the estimate is adjusted for it at their request."
+                for name, reason in sorted((item.get("added_covariates") or {}).items())
+            ],
+            *[f"- Covariates: {text}" for text in item.get("covariate_notes") or []],
+            *[
                 f"- Limitation: {u['column']} looks recorded in another unit where {u['by']} is "
                 f"{', '.join(u['levels'])}; "
                 + (

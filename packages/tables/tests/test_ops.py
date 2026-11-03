@@ -82,6 +82,15 @@ def _calls() -> list[TableCall]:
             "min_cell": 5,
             "max_levels": 5,
         },
+        "covariate_screen": {
+            "exposure": {"name": "years", "kind": "numeric"},
+            "candidates": [
+                {"name": "exp", "kind": "numeric"},
+                {"name": "setting", "kind": "categorical"},
+            ],
+            "min_cell": 5,
+            "max_levels": 5,
+        },
     }
     assert set(args) == set(OPS)  # every operation is exercised
     return [TableCall(op=op, args=a) for op, a in args.items()]
@@ -102,6 +111,12 @@ def test_every_answer_is_json_aggregates_of_the_table(raw):
     # Remote and In person (Office mapped) of Remote, In person, Hybrid
     assert by_op["overlap"]["overlap"] == pytest.approx(0.6667)
     assert by_op["relations"]["n"] == 35 and by_op["relations"]["correlation"]["n_min"] > 0
+    screen = by_op["covariate_screen"]["covariate_screen"]
+    assert screen["exposure"] == "years"
+    assert [t["column"] for t in screen["tests"]] + [s["column"] for s in screen["skipped"]] == [
+        "exp",
+        "setting",
+    ]
     recipe = by_op["recipe"]
     assert recipe["hash"] == recipe["replayed_hash"] != by_op["hash"]["hash"]
 

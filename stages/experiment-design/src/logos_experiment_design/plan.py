@@ -12,7 +12,7 @@ from typing import Any
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_engine.harness import Workspace
 
-from logos_experiment_design import adjustment, programs
+from logos_experiment_design import adjustment, covariates, programs
 from logos_experiment_design.pairing import unpaired
 from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
@@ -130,6 +130,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "dag": mapping(ws, "dags").get(hid),
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "waived_covariates": programs.waived_of(ws, hid),
+        "added_covariates": covariates.added_of(ws, hid),
+        "covariate_notes": covariates.limitation_texts(ws, hid),
         # absent when no program reads a column of mixed units, so a plan without one is unchanged
         **({"unit_limitations": units} if units else {}),
         **({"break_limitations": breaks} if breaks else {}),
