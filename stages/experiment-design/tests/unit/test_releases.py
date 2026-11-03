@@ -1,5 +1,7 @@
 """The arguments of a release name the missing codes of each column."""
 
+import pytest
+from logos_engine import StepError
 from logos_engine.harness import Actor
 
 from logos_experiment_design import plan, releases
@@ -62,3 +64,59 @@ def test_a_platform_answer_that_holds_a_cell_is_withheld_and_not_released(tmp_pa
     assert reason is not None and "withheld" in reason
     assert token not in reason
     assert ws.get("releases") in (None, [])
+
+
+def _platform_stored(ctx, ws, tmp_path, *, sent_file: bool):
+    """A run whose dataset the Platform stores; with ``sent_file`` it also holds a file that is not
+    the snapshot's primary source."""
+    ctx.params["dataset"]["storage"] = "platform"
+    if sent_file:
+        other = world.platform_file(tmp_path, world.make_frame().head(5))
+        assert other.ref.sha256 != ctx.params["dataset"]["sha256"]
+        ctx.inputs.append(other)
+    return releases.relations_args(ws, PROGRAM)
+
+
+def test_a_platform_file_with_another_hash_errors_at_once_and_posts_no_job(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    args = _platform_stored(ctx, ws, tmp_path, sent_file=True)
+    with pytest.raises(StepError) as raised:
+        releases.ask(ctx, ws, [args])
+    assert raised.value.code == "DATASET_CHANGED"
+    assert "runner" not in str(raised.value).lower()
+    assert "Register" in str(raised.value)
+    assert ctx.sent == []
+
+
+def test_a_platform_dataset_without_a_file_errors_at_once_and_posts_no_job(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    args = _platform_stored(ctx, ws, tmp_path, sent_file=False)
+    with pytest.raises(StepError) as raised:
+        releases.ask(ctx, ws, [args])
+    assert raised.value.code == "DATASET_CHANGED"
+    assert ctx.sent == []
+
+
+def test_a_platform_dataset_with_the_right_file_is_answered_in_the_engine(tmp_path):
+    ctx, ws = world.world(tmp_path, platform_frame=world.make_frame())
+    ctx.params["dataset"]["storage"] = "platform"
+    args = releases.relations_args(ws, PROGRAM)
+    _, answers = releases.ask(ctx, ws, [args])
+    assert len(answers) == 1 and "error" not in answers[0]
+    assert ctx.sent == []
+
+
+def test_a_local_dataset_still_posts_a_job(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    ctx.params["dataset"]["storage"] = "local"
+    args = releases.relations_args(ws, PROGRAM)
+    releases.ask(ctx, ws, [args])
+    assert len(ctx.sent) == 1
+
+
+def test_release_missing_returns_the_reason_of_a_changed_platform_file_without_a_job(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    args = _platform_stored(ctx, ws, tmp_path, sent_file=True)
+    reason = releases.release_missing(ctx, ws, [args])
+    assert reason is not None and "Register" in reason
+    assert ctx.sent == [] and ws.get("releases") in (None, [])
