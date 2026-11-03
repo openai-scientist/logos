@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 FAILURE_ENGINE_EVENTS_LOST = "ENGINE_EVENTS_LOST"
 FAILURE_ENGINE_UNREACHABLE = "ENGINE_UNREACHABLE"
 FAILURE_ABANDONED = "ABANDONED"
+#: The stage worked longer than the project's stage limit. Not transient: a rerun would hang the
+#: same way, so `classify` leaves it a defect and the stage is never rerun by itself.
+FAILURE_STAGE_TIME_LIMIT = "STAGE_TIME_LIMIT"
 
 #: How long the Platform waits before each automatic rerun of one stage.
 HEAL_WAITS = (timedelta(minutes=1), timedelta(minutes=10), timedelta(minutes=60))
@@ -259,6 +262,8 @@ def _failed_reason(stage, kind: Kind, used: int) -> str:
         )
     if code == FAILURE_ABANDONED:
         return "A project manager abandoned this run. Rerun the stage to continue."
+    if code == FAILURE_STAGE_TIME_LIMIT:
+        return str((stage.failure or {}).get("message"))
     if kind == "defect":
         return (
             f"The {stage.stage_key} stage failed with {code}{where}. This is a defect, not a "
