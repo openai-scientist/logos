@@ -145,6 +145,20 @@ def _unit_lines(ws: Workspace, hid: str) -> list[str]:
     return lines
 
 
+def _break_lines(ws: Workspace, hid: str) -> list[str]:
+    """What the plan does about a column with a unit break that the program reads."""
+    program = programs.current(ws, hid)
+    if program is None:
+        return []
+    return [
+        f"  Limit: {b['column']} changes sharply where {b['by']} reaches {b['cut']:.0f}, which "
+        "looks like a unit change; the program keeps it, so values on the two sides may be in "
+        "different units."
+        for b in programs.break_limitations(ws, hid, program.model_dump(mode="json"))
+        if b["how"] != "handled"
+    ]
+
+
 def plan_words(ws: Workspace) -> str:
     """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
     and outcome, the variables adjusted for, the smallest effect that matters with where it comes
@@ -169,6 +183,7 @@ def plan_words(ws: Workspace) -> str:
                 for name, reason in sorted(programs.waived_of(ws, hid).items())
             ],
             *_unit_lines(ws, hid),
+            *_break_lines(ws, hid),
             f"  Smallest effect that matters: {margin}.",
             f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
         ]

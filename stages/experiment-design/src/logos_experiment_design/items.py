@@ -1,4 +1,4 @@
-"""The ten contract items: one check per item, each over the workspace only.
+"""The eleven contract items: one check per item, each over the workspace only.
 
 A check never reads a table or a setting. It compares what the tools stored with what the rest of
 the workspace implies, so a value that went stale after another change reads as red. A reason names
@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-from logos_engine.harness import CheckResult, ContractItem, Workspace
+from logos_engine.harness import Actor, CheckResult, ContractItem, Workspace
 
 from logos_experiment_design import programs, releases
 from logos_experiment_design.families import ADJUSTING
@@ -38,6 +38,7 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    put,
     validation_sources_of,
 )
 
@@ -156,6 +157,35 @@ def check_programs(ws: Workspace) -> CheckResult:
         if not stale and seen["main"] != "ok":
             found.append(f"{hid}: the program does not compute on the twin ({seen['main']})")
     return _red(found)
+
+
+def check_unit_breaks(ws: Workspace) -> CheckResult:
+    if not ws.get("unit_breaks"):
+        return CheckResult(True, "the snapshot records no unit break", not_applicable=True)
+    found: list[str] = []
+    for h in hypotheses_of(ws):
+        program = programs.current(ws, h["id"])
+        if program is not None:
+            found += programs.break_problems(ws, h["id"], program.model_dump(mode="json"))
+    return _red(found)
+
+
+def keep_unit_breaks(ws: Workspace) -> bool:
+    """The repair ended and a unit break is still in a program: keep it, so the plan states it as
+    a limitation and the lock does not wait. False when nothing is open."""
+    kept = {hid: list(cols) for hid, cols in mapping(ws, "unit_breaks_kept").items()}
+    changed = False
+    for h in hypotheses_of(ws):
+        program = programs.current(ws, h["id"])
+        if program is None:
+            continue
+        for b in programs.break_limitations(ws, h["id"], program.model_dump(mode="json")):
+            if b["how"] == "open":
+                kept.setdefault(h["id"], []).append(b["column"])
+                changed = True
+    if changed:
+        put(ws, "unit_breaks_kept", kept, Actor.code)
+    return changed
 
 
 def check_decision_rules(ws: Workspace) -> CheckResult:
@@ -469,6 +499,14 @@ CONTRACT = [
     ContractItem("protocols", "protocols", check_protocols, ("estimands",)),
     ContractItem("adjustment", "dags", check_adjustment, ("estimands",)),
     ContractItem("programs", "programs", check_programs, ("estimands",)),
+    ContractItem(
+        "unit_breaks",
+        "programs",
+        check_unit_breaks,
+        ("programs",),
+        label="the columns with a unit break",
+        last_resort=keep_unit_breaks,
+    ),
     ContractItem("decision_rules", "decision_rules", check_decision_rules, ("programs",)),
     ContractItem("robustness", "robustness", check_robustness, ("programs",)),
     ContractItem(
@@ -496,6 +534,7 @@ CONTRACT = [
             "protocols",
             "adjustment",
             "programs",
+            "unit_breaks",
             "decision_rules",
             "robustness",
             "design_diagnosis",

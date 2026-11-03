@@ -118,6 +118,14 @@ with read_object only the objects the item at hand needs; contract_status tells 
   {name, reason} for the column, the reason quoting four consecutive words of what they wrote.
   Code refuses a program that does neither, and records the filter or the waiver as a limitation
   of the plan and of the lock question.
+  A column the snapshot flags as a unit_break (the column, the context column and the cut) may not
+  stay in a program as outcome, exposure or covariate unless the program's population has a filter
+  on the context column that keeps one side of the cut (a numeric range whose max is below the cut,
+  or whose min is at or above it; a filter by levels or one that spans the cut does not count), or
+  the program leaves the column out. The
+  unit_breaks item is red until then, and its reason names the column and the break. When the
+  repair ends with the break still in a program, code keeps it and the plan states it as a
+  limitation; the lock is not refused for it.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a
