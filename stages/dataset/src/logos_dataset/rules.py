@@ -191,6 +191,7 @@ class Requirement(NamedTuple):
     level: str  # "must" | "should"
     status: str  # "check" | "guidance" | "different" | "missing"
     detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
 
 
 class MethodCard(NamedTuple):
