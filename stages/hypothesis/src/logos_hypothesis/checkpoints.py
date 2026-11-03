@@ -59,8 +59,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
     ),
     "hypothesis.dictionary_columns": Checkpoint(
         decides="List the columns of the data dictionary.",
-        why="The names, types, time axes and roles of the columns guide which exposures, outcomes "
-        "and covariates a hypothesis names.",
+        why="The names, types, time axes and roles of the columns guide which exposures and "
+        "outcomes a hypothesis names.",
         if_approved="The list is read from the data dictionary. Nothing is changed.",
         risk="None beyond the cost of reading; no data row is shown.",
     ),

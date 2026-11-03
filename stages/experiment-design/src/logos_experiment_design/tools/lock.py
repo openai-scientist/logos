@@ -12,7 +12,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
 
-from logos_experiment_design import items, programs
+from logos_experiment_design import covariates, items, programs
 from logos_experiment_design.plan import assemble, lock_for
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
@@ -176,7 +176,13 @@ def plan_words(ws: Workspace) -> str:
         margin = f"{rule['sesoi']} ({margin_source_words(ws, hid, rule)})" if rule else "not set"
         lines += [
             f"{hid}{' (primary)' if h['primary'] else ''}: {exposure} -> {outcome}",
-            f"  Adjusts for: {_adjustment_words(dags.get(hid), _covariates(ws, hid))}.",
+            f"  Adjusts for: {_adjustment_words(dags.get(hid), _covariates(ws, hid))}"
+            f"{covariates.question_tag(ws, hid)}.",
+            *[
+                f"  Added at your request: {name} (you wrote: {_clip(reason, _SOURCE_SHOWN)}); "
+                "code did not choose it."
+                for name, reason in sorted(covariates.added_of(ws, hid).items())
+            ],
             *[
                 f"  Left out at your request: {name} (you wrote: {_clip(reason, _SOURCE_SHOWN)}); "
                 "the estimate is not adjusted for it."

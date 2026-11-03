@@ -153,14 +153,11 @@ to count the columns.
   - has a falsification with a text and a zone of two values (an open end is null) and a unit;
   - with a dataset, lists exposure and outcome columns of the dictionary, and its cell is
     testable with the dataset;
-  - with a dataset, names covariates that are columns of the dictionary; code refuses a column
-    the dictionary places after the outcome.
-  Choose covariates by this principle: a covariate is a measured cause of the exposure, of the
-  outcome or of both, measured before the exposure. It is not a variable the exposure could
-  cause (a mediator or a descendant of the exposure), and not a known instrument (a cause of
-  the exposure that reaches the outcome only through it). It is not every column: list the few
-  columns you can argue for from the cards, and do not account for the rest. Code does not test
-  this principle; it is your guidance.
+  - with a dataset, names no covariates: code chooses them in the design stage, from the columns
+    measured before the exposure that are related to it, and ignores any you name; code refuses
+    a column the dictionary places after the outcome.
+  Argue the confounders from the cards: they state what the claim assumes away, and the design
+  stage's reviewers read them. They do not choose the covariates.
   Code sets the id, the claim key, the contribution type and the prior effect range. Run
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.

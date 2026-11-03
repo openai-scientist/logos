@@ -25,6 +25,7 @@ from typing import Any
 
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, JobRequest, JobResult, TableAsk, TableCall, TableRecipe
+from logos_contract.jobs import TableOp
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 from logos_tables.firewall import answer_screened
@@ -321,18 +322,18 @@ def _platform_frame(ctx: RunContext, ws: Workspace, ask: TableAsk) -> pd.DataFra
 
 
 def ask(
-    ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]]
+    ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]], op: TableOp = RELATIONS
 ) -> tuple[str, list[dict[str, Any]]]:
-    """One table job with a ``relations`` call per element of ``calls``: the job's id and the
-    answers, in order. A file the Platform sent is answered in the engine, any other as a runner
-    job. Raises ``StepError`` when the job did not finish."""
+    """One table job with a call of ``op`` (``relations`` unless named) per element of ``calls``:
+    the job's id and the answers, in order. A file the Platform sent is answered in the engine, any
+    other as a runner job. Raises ``StepError`` when the job did not finish."""
     info = dataset_info(ctx, ws)
     if not info["dataset_version_id"] or not info["sha256"]:
         raise StepError("DATASET_MISSING", "The run names no dataset to release aggregates from.")
     table = TableAsk(
         filename=info["filename"] or "dataset",
         recipe=cleaning_recipe(ws),
-        calls=[TableCall(op=RELATIONS, args=args) for args in calls],
+        calls=[TableCall(op=op, args=args) for args in calls],
     )
     request = JobRequest(
         kind="table",

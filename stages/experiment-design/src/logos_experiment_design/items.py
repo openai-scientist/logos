@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 from logos_engine.harness import Actor, CheckResult, ContractItem, Workspace
 
-from logos_experiment_design import programs, releases
+from logos_experiment_design import covariates, programs, releases
 from logos_experiment_design.families import ADJUSTING
 from logos_experiment_design.plan import assemble, current_diagnosis, lock_for
 from logos_experiment_design.report.figures import figure_problems
@@ -99,7 +99,9 @@ def _adjusting_problem(
 def check_adjustment(ws: Workspace) -> CheckResult:
     causal = _causal(ws)
     others = [h for h in hypotheses_of(ws) if h["claim_type"] != "causal"]
-    if not causal and not any(h.get("covariates") for h in others):
+    if not causal and not any(
+        h.get("covariates") or covariates.added_of(ws, h["id"]) for h in others
+    ):
         return CheckResult(True, "no causal claim and no covariate", not_applicable=True)
     found: list[str] = []
     for h in causal:
@@ -111,6 +113,8 @@ def check_adjustment(ws: Workspace) -> CheckResult:
             # restriction, so it is not a covariate of the program
             waived = programs.waived_of(ws, h["id"])
             problems += programs.waiver_problems(ws, h["id"], waived)
+            if gap := covariates.diagram_gap(ws, h["id"], dag, fixed_variables(program)):
+                problems.append(gap)
             chosen = set(dag["adjustment_set"]) - fixed_variables(program) - set(waived)
             problem = _adjusting_problem(
                 h["id"], program, chosen, "the adjustment set is not empty", "the adjustment set"
@@ -124,13 +128,16 @@ def check_adjustment(ws: Workspace) -> CheckResult:
             continue
         waived = programs.waived_of(ws, h["id"])
         found += programs.waiver_problems(ws, h["id"], waived)
-        chosen = set(h.get("covariates") or []) - fixed_variables(program) - set(waived)
+        added = covariates.added_of(ws, h["id"])
+        found += covariates.addition_problems(ws, h["id"], added)
+        chosen = covariates.chosen_for_claim(ws, h) - fixed_variables(program) - set(waived)
         problem = _adjusting_problem(
             h["id"],
             program,
             chosen,
-            "the hypothesis names covariates",
-            "the covariates the hypothesis names, less any a population filter holds fixed",
+            "the plan has default covariates",
+            "the default covariates code chose and the columns the researcher added, less any a "
+            "population filter holds fixed",
             "; call set_program with those covariates",
         )
         if problem:

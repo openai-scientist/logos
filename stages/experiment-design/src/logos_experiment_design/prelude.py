@@ -15,6 +15,7 @@ from logos_engine.harness import Actor, Workspace
 from pydantic import ValidationError
 
 from logos_experiment_design import families, names
+from logos_experiment_design.covariates import prelude_covariates
 from logos_experiment_design.workspace import CLAIM_TYPES, LIMIT_FIELDS, put
 
 INVALID_PARAMS = "INVALID_PARAMS"
@@ -231,4 +232,4 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
 
 
-PRELUDE = [prelude_inputs]
+PRELUDE = [prelude_inputs, prelude_covariates]

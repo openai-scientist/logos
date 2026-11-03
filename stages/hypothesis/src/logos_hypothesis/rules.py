@@ -790,8 +790,8 @@ BOUNDARIES = (
     # construct of the cell is not tested; the card of the cell does not name columns.
     Boundary("hypotheses.exposure", "check", "hypotheses:hypothesis_problems"),
     Boundary("hypotheses.outcome", "check", "hypotheses:hypothesis_problems"),
-    # No column the dictionary places after the outcome is a covariate. That a covariate is a
-    # cause of the exposure or the outcome measured before the exposure is guidance, not tested.
+    # No column the dictionary places after the outcome is a covariate. The design stage chooses
+    # the covariates by code and ignores any named here.
     Boundary("hypotheses.covariates", "check", "hypotheses:hypothesis_problems"),
     # A closed set. Nothing tests the direction against the cards.
     Boundary("hypotheses.prediction", "bound", "hypotheses:record_hypothesis"),

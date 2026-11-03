@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from logos_tables.association import association_scan
 from logos_tables.blind import leakage_flags
 from logos_tables.checks import DataCheck, order_candidates, run_check
+from logos_tables.covariate_screen import covariate_screen
 from logos_tables.harmonise import is_numeric, level_set, overlap_share
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
@@ -386,6 +387,7 @@ OPS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], Answer]] = {
     "leakage": _leakage,
     "overlap": _overlap,
     "relations": relations,
+    "covariate_screen": covariate_screen,
 }
 
 

@@ -57,8 +57,10 @@ variables and the names of every other column; variable_rows gives the row of an
 "families" (the registry families
 that fit each hypothesis), "measures" (for each hypothesis, the effect measures a program can
 estimate, each with its families, whether they adjust for covariates and the outcome transform
-they need), "limits", "split", "plan_requirements", "population_requirements" and
-"validation_sources". Read
+they need), "default_covariates" (what code chose for each hypothesis, with the p value of each
+candidate's relation with the exposure), "limits", "split", "plan_requirements",
+"population_requirements" and "validation_sources". The covariates of every hypothesis in
+"hypotheses" are the default code chose; you do not propose covariates. Read
 with read_object only the objects the item at hand needs; contract_status tells what is missing.
 
 - Estimands: call show_levels for the categorical exposures first; the contrast levels must be
@@ -95,21 +97,37 @@ with read_object only the objects the item at hand needs; contract_status tells 
   outcome; code checks it by d-separation. The covariates of the program are exactly the
   adjustment set. The diagram draws every confounder the hypothesis names, with an edge into the
   exposure and a path to the outcome that does not go through the exposure, and the outcome
-  descends from the exposure. A confounder the dataset lacks stays a node with measured false:
-  name it in residual_confounders and code states the residual confounding in the plan. Code
+  descends from the exposure. The adjustment set holds every default covariate of the hypothesis
+  (a dictionary column measured before the exposure, no key, no near copy of the outcome, related
+  to the exposure by a test code ran), less a covariate the researcher waived and less one a
+  population filter holds at one value: code refuses a diagram whose set lacks one, so draw each as
+  a measured node and add it. The set may hold other columns too when it still blocks every
+  backdoor path; the plan lists them. A confounder the dataset lacks stays a node with measured
+  false: name it in residual_confounders and code states the residual confounding in the plan. Code
   warns of an instrument in the adjustment set and states when the data cannot show time zero.
   When a residual confounder is declared or the table does not show time zero, code states in the
   plan that the target trial emulation does not hold and that the estimate is an adjusted
   association. A
   variable that a population filter holds at one value is not a covariate: the adjustment set
-  keeps it and the program leaves it out. For a claim that is not causal, the covariates of the
-  program are exactly the covariates the hypothesis names (less a variable a population filter
-  holds at one value), and a family that adjusts is chosen when it names any; never call
-  set_program with fewer, except for a waiver: when the researcher typed a refusal in this stage
-  that asks to drop a covariate, pass waived_covariates with an entry {name, reason} for it, the
-  reason quoting four consecutive words of what they wrote. Code refuses a waiver when the
-  researcher typed no refusal, and records each one as a limitation of the plan that names the
-  researcher as the actor.
+  keeps it and the program leaves it out. Code chooses the default covariates of every hypothesis
+  before you start: a column measured before the exposure, no key, not the exposure or outcome,
+  no near copy of the outcome, and related to the exposure (its p value under the level of the
+  settings); the relation with the outcome never picks a column, and a covariate the hypothesis
+  stage named is ignored. For a claim that is not causal, the covariates of the program are
+  exactly the default covariates and the columns added (less a variable a population filter holds
+  at one value), and a family that adjusts is chosen when it has any; never call set_program with
+  fewer, except for a waiver: when the researcher typed a refusal in this stage that asks to drop
+  a covariate, pass waived_covariates with an entry {name, reason} for it, the reason quoting four
+  consecutive words of what they wrote. Code refuses a waiver when the researcher typed no
+  refusal, and records each one as a limitation of the plan that names the researcher as the
+  actor. To add a column code did not choose, pass added_covariates with an entry {name, reason},
+  the reason quoting four consecutive words of what the researcher typed in this stage that asks
+  for it; the column must be measured before the exposure and no key. Code refuses an addition
+  without that request, and records each one in the plan. A causal claim takes an extra column in
+  the adjustment set of its diagram instead. The plan and the lock question state the columns code
+  chose and why, the candidates left out and why, and any column an agent named that was ignored;
+  when the screen could not run for a hypothesis it states that, and the hypothesis has no
+  default covariates.
   A column the snapshot flags as recorded in another unit in some rows (a scale_shift anomaly:
   the column, the context column and the levels of the flagged rows) may not enter a program
   unless its population has a filter on the context column with levels that leave the flagged rows
@@ -200,8 +218,13 @@ with read_object only the objects the item at hand needs; contract_status tells 
   hypothesis's prediction ("> 0", "< 0", "!= 0", or "≈ 0" for no effect beyond the SESOI). The
   label is exploratory exactly when run_diagnosis names a label limit: the diagnosed power at the
   SESOI is below min_power, it clears min_power by less than power_mcse_factor Monte Carlo errors,
-  or a numeric column of the twin has a spread that differs from the release by more than
-  twin_sd_max. The label speaks of power only: the twin holds no confounding. run_diagnosis
+  a numeric column of the twin has a spread that differs from the release by more than
+  twin_sd_max, or a smaller spread gap would, if the real spread were that much larger, take the
+  power below min_power. When the exposure is numeric and the program has covariates, the data
+  host releases the R squared of the exposure on them, and the diagnosed power is the twin's power
+  scaled down by the variance those covariates add to the real coefficient (the twin's power stays
+  beside it in the diagnosis). The label speaks of power only: the twin holds no confounding and
+  no relation of the outcome to any covariate, so that correction is conservative. run_diagnosis
   gives the decision rule of each hypothesis it diagnoses the label the diagnosis allows, with the
   reason, and tells which label that is; it shows the power at half and double the SESOI
   for a two-group comparison. A new SESOI, a new direction or a new

@@ -108,6 +108,7 @@ TableOp = Literal[
     "leakage",
     "overlap",
     "relations",
+    "covariate_screen",
 ]
 
 
