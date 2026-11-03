@@ -418,7 +418,7 @@ copied into a published artifact.
 
 - **Prelude** (`prelude.py`): reads every source once, profiles every column, and writes the first
   data card, dictionary, table model, quality profile, anomalies (structured missingness, text
-  variants) and the empty cleaning recipe with the table's hash. A run with no dataset starts with
+  variants, a column that changes unit at one point of an ordered column) and the empty cleaning recipe with the table's hash. A run with no dataset starts with
   no source.
 - **Contract** (`items.py`, 12 items): `sources` (a hash for each source and a licence for each
   but the primary and a validation source; a validation source with no licence is a gap in the
@@ -631,7 +631,11 @@ those of the comparison forks. The screen holds the false discovery rate at `sca
 its tests (Benjamini-Hochberg), shared with the scans and screens that earlier runs made on the
 same rows (`prior_tests`). A pair the plan already tests is listed and never a candidate; every
 other pair under the level whose effect is above `scan_margin` standard deviations of the outcome
-becomes a candidate card while the settings leave room, and the agent cannot drop one. Reserve
+gets one refit that also adjusts for up to five columns tied to both sides (a correlation from 0.1
+to 0.9 with each). A pair the refit takes away is listed under `explained_pairs` and named in
+`results.md`; such a column may be a common cause or a step on the causal way, and the record does
+not tell which. Every other pair becomes a candidate card while the settings leave room, and the
+agent cannot drop one. Reserve
 rows and the validation source decide the tier as for other candidates; a candidate is post hoc
 and never a verdict. The record is the object `screen`.
 
