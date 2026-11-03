@@ -6,7 +6,7 @@ import numpy as np
 from logos_engine.harness import Actor
 from scipy.stats import norm
 
-from logos_experiment_design import items
+from logos_experiment_design import items, releases
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.workspace import put
@@ -534,7 +534,7 @@ def test_a_heavy_tailed_outcome_needs_a_recorded_choice_and_no_forced_transform(
     # a normal variable needs nothing: the matcher is silent when the tail is light
     quiet = _released_numeric(ws, "JobSat", sigma=None)
     assert items.tail_problems(ws, "H1", quiet, current) == []
-    assert items.tail_ratio({"kind": "categorical"}) is None
+    assert releases.tail_ratio({"kind": "categorical"}) is None
     # the choice to keep the raw scale is recorded with a reason, and nothing transforms it
     kept = {"variable": "JobSat", "reason": "the mean is the quantity the claim is about"}
     result = call(ctx, ws, "set_program", **program, tail_choices=[kept])

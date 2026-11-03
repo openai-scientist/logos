@@ -222,6 +222,21 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
     return [
         f"- Alpha: {fmt(rule.get('alpha'))}",
         f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",
+        *([f"- SESOI unit: {rule['sesoi_unit']}"] if rule.get("sesoi_unit") else []),
+        *(
+            [
+                f"- Smallest effect the design detects with power {fmt(rule.get('mde_power'))}: "
+                f"{fmt(rule['mde'])}, in the same unit as the SESOI"
+                + (
+                    "; the SESOI is smaller than it, so the design is not sure to find an effect "
+                    "as small as the SESOI."
+                    if rule["mde"] > rule["sesoi"]
+                    else "."
+                )
+            ]
+            if rule.get("mde") is not None
+            else []
+        ),
         f"- SESOI source kind: {fmt(rule.get('sesoi_source_kind'))}"
         + (f" (card {rule['sesoi_card_id']})" if rule.get("sesoi_card_id") else ""),
         f"- Direction: {fmt(rule.get('direction'))}",
