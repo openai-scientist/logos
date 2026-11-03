@@ -424,7 +424,9 @@ async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
             [turn(("set_program", repaired), ("run_diagnosis", {}), ("set_aside", aside))],
         ],
         # H3 is set aside, so the plan covers two hypotheses and takes two forecasts
-        "forecasts": [[turn(("record_forecasts", {"forecasts": world.FORECASTS["forecasts"][:2]}))]],
+        "forecasts": [
+            [turn(("record_forecasts", {"forecasts": world.FORECASTS["forecasts"][:2]}))]
+        ],
     }
     monkeypatch.setitem(globals(), "SCRIPT", script)
     h, _ = await start(tmp_path)
