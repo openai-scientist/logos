@@ -180,6 +180,18 @@ def test_a_column_with_two_values_whose_other_columns_vary_is_no_unit():
     assert unit_candidates(_people(), identifiers=["subject"]) == []
 
 
+def test_a_grouping_of_a_finer_repeating_column_is_no_unit():
+    frame = _people()
+    frame["age"] = frame["birth_year"].map(lambda y: 2024 - y)
+    frame["age_group"] = frame["age"] // 10
+    frame["band_label"] = "g" + frame["age_group"].astype(str)
+    frame["band_code"] = frame["age_group"] * 2
+    found = [u["column"] for u in unit_candidates(frame)]
+    assert "subject" in found
+    assert "age_group" not in found
+    assert "band_label" not in found
+
+
 def test_a_person_found_from_the_data_never_has_rows_in_two_parts():
     frame = _people()
     units = frame["subject"]

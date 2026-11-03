@@ -23,14 +23,32 @@ def _constant_within(codes: np.ndarray, rows: np.ndarray, other: pd.Series) -> b
     return bool((within <= 1).all())
 
 
+def _coarsens_a_finer_column(frame: pd.DataFrame, name: str, n_units: int) -> bool:
+    """True when another repeating column with more distinct values fixes ``name`` in every row:
+    ``name`` is then a grouping of that column (an age group of an age), not a unit."""
+    codes, _ = pd.factorize(frame[name])
+    for other in frame.columns:
+        if other == name:
+            continue
+        finer, _ = pd.factorize(frame[other])
+        valid = (finer >= 0) & (codes >= 0)
+        n_finer = len(np.unique(finer[finer >= 0]))
+        if n_finer <= n_units or n_finer * 2 > int((finer >= 0).sum()):
+            continue
+        within = pd.Series(codes[valid]).groupby(finer[valid]).nunique()
+        if bool((within <= 1).all()):
+            return True
+    return False
+
+
 def unit_candidates(frame: pd.DataFrame, identifiers: Sequence[str] = ()) -> list[dict[str, Any]]:
     """The columns whose values repeat on average at least twice and that behave as a unit: at
     least ``_MIN_SUPPORT`` other columns hold one value within every unit and differ between
     units, as a person's sex and birth year do across the person's rows. A column such as
     ``gender`` repeats too, but no other column is constant within its values. Each entry has the
-    ``column``, its number of units (``n_units``) and its valid rows (``n_rows``). A column made of
-    the repeats of a finer column (an age group beside an age) cannot be told from a unit, so the
-    researcher may see it listed. Only the first ``_SAMPLE_UNITS`` repeated units are tested."""
+    ``column``, its number of units (``n_units``) and its valid rows (``n_rows``). A column that
+    another repeating column with more values fixes (an age group beside an age) is a grouping and
+    is left out. Only the first ``_SAMPLE_UNITS`` repeated units are tested."""
     skip = set(identifiers)
     found: list[dict[str, Any]] = []
     for name in frame.columns:
@@ -55,6 +73,6 @@ def unit_candidates(frame: pd.DataFrame, identifiers: Sequence[str] = ()) -> lis
                 support += 1
                 if support == _MIN_SUPPORT:
                     break
-        if support >= _MIN_SUPPORT:
+        if support >= _MIN_SUPPORT and not _coarsens_a_finer_column(frame, name, n_units):
             found.append({"column": str(name), "n_units": n_units, "n_rows": n_valid})
     return found
