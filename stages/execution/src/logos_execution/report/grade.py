@@ -18,6 +18,25 @@ _FLAG_REASONS = {
 _NO_POINT_FLAGS = frozenset({"fallback_used", "adjustment_dependent"})
 
 
+NOT_FRESH_REASON = (
+    "not fresh: earlier runs on this dataset file already saw the result of this claim"
+)
+
+
+def lose_not_fresh_point(found: Mapping[str, Any]) -> dict[str, Any]:
+    """``found`` (a grade) with one point less and the reason that earlier runs saw the claim;
+    ``found`` itself when it is grade D with no points or already carries that reason."""
+    if NOT_FRESH_REASON in found["reasons"] or found["points"] == 0:
+        return dict(found)
+    points = found["points"] - 1
+    return {
+        **found,
+        "grade": _GRADES.get(points, "D"),
+        "points": points,
+        "reasons": [*found["reasons"], NOT_FRESH_REASON],
+    }
+
+
 def grade(
     verdict: str,
     flags: Sequence[str],
