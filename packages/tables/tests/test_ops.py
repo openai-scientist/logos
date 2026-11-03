@@ -324,6 +324,19 @@ def test_a_shared_negative_code_near_a_wide_column_is_a_suspect_code():
     assert [(f["column"], f["value"], f["negative"]) for f in found] == [("rain", 99.0, True)]
 
 
+def test_two_shared_negative_codes_near_a_wide_column_are_both_suspect_codes():
+    rng = np.random.default_rng(8)
+    rain = pd.Series([*rng.normal(870, 225, 760).clip(1).round(), *[-99.0] * 20, *[-9.0] * 20])
+    found = _oddities(pd.DataFrame({"rain": rain}))["suspect_codes"]
+    assert sorted((f["value"], f["negative"]) for f in found) == [(9.0, True), (99.0, True)]
+
+
+def test_a_small_scale_that_crosses_zero_has_no_negative_code():
+    rng = np.random.default_rng(9)
+    change = pd.Series(rng.integers(-2, 3, 800).astype(float))
+    assert _oddities(pd.DataFrame({"change": change}))["suspect_codes"] == []
+
+
 def test_a_column_that_crosses_zero_has_no_negative_code():
     rng = np.random.default_rng(9)
     change = pd.Series([*rng.normal(0, 20, 780).round(), *[-99.0] * 20])
