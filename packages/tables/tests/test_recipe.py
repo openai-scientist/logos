@@ -43,3 +43,25 @@ def test_a_missing_code_with_a_decimal_point_matches_a_whole_number_column():
     frame = pd.DataFrame({"a": pd.array([1, -99, 3], dtype="Int64")})
     out = apply_recipe(frame, [step("set_missing_codes", column="a", codes=["-99.0"])])
     assert out["a"].isna().tolist() == [False, True, False]
+
+
+def test_drop_duplicate_rows_drops_only_full_row_repeats():
+    frame = pd.DataFrame({"id": [1, 1, 2, 3, 3], "v": [5.0, 5.0, None, 7.0, 8.0]})
+    out = apply_recipe(frame, [step("drop_duplicate_rows", column="id")])
+    # the second row repeats the first in every column; id 3 repeats with another value and stays
+    assert out["id"].tolist() == [1, 2, 3, 3]
+    assert out.index.tolist() == [0, 1, 2, 3]
+
+
+def test_drop_duplicate_rows_keeps_a_key_that_repeats_with_other_values():
+    frame = pd.DataFrame({"id": [1, 1, 1, 2], "wave": [1, 2, 3, 1], "v": [4, 4, 4, 9]})
+    out = apply_recipe(frame, [step("drop_duplicate_rows", column="id")])
+    assert len(out) == 4 and frame_hash(out) == frame_hash(frame)
+
+
+def test_drop_duplicate_rows_changes_the_hash_and_the_later_row_count():
+    frame = pd.DataFrame({"id": [1, 1, 2], "v": ["a", "a", "b"]})
+    steps = [step("drop_duplicate_rows", column="id"), step("normalise_text", column="v")]
+    out = apply_recipe(frame, steps)
+    assert len(out) == 2 and frame_hash(out) != frame_hash(frame)
+    assert frame_hash(apply_recipe(frame, steps)) == frame_hash(out)

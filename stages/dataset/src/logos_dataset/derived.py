@@ -14,7 +14,7 @@ from logos_contract.handoff import Fitness
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.checks import DataCheck, compile_dictionary
-from logos_tables.recipe import RecipeStep
+from logos_tables.recipe import DROP_DUPLICATES, RecipeStep
 from logos_tables.split import PART_NAMES, coarsest_unit, mask_digest, split_labels
 
 from logos_dataset import tables
@@ -286,7 +286,17 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         decision_of(split),
         repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
         open_anomalies(anomalies_of(ws), dictionary_of(ws)),
+        duplicates_dropped(ws),
     )
+
+
+def duplicates_dropped(ws: Workspace) -> int:
+    """The rows the recipe drops as exact repeats: the rows of the file less the rows left."""
+    if not any(s.kind == DROP_DUPLICATES for s in recipe_steps(ws)):
+        return 0
+    primary = next((s for s in sources_of(ws) if s["id"] == PRIMARY), None)
+    left = (ws.get("cleaning_recipe") or {}).get("rows")
+    return max(primary["rows"] - left, 0) if primary and left is not None else 0
 
 
 def open_anomalies(

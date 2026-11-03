@@ -13,7 +13,7 @@ from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_tables.checks import DataCheck
-from logos_tables.recipe import RecipeStep
+from logos_tables.recipe import DROP_DUPLICATES, RecipeStep
 from pydantic import BaseModel, Field, ValidationError
 
 from logos_dataset import derived, tables
@@ -34,6 +34,7 @@ from logos_dataset.workspace import (
     limits_of,
     put,
     roles_of,
+    row_of,
 )
 
 PROPOSE_CHECK = ActionType(name="dataset.propose_check", group=ActionGroup.content_judgment)
@@ -257,6 +258,16 @@ def _cut_refusal(ws: Workspace, args: StepArgs) -> str | None:
     run = ((ws.get("data_checks") or {}).get("runs") or {}).get(args.check_id or "") or {}
     if (run.get("failing") or 0) * 2 > (run.get("rows_checked") or 0) > 0:
         return f"most rows fail {args.check_id}: correct the rule instead of cutting the values"
+    failing, checked = run.get("failing") or 0, run.get("rows_checked") or 0
+    column = row_of(ws, args.column) or {}
+    share_max = limits_of(ws).cut_share_max
+    if column.get("type") != "numeric" and checked and failing / checked > share_max:
+        return (
+            f"{args.check_id} would set {failing / checked:.0%} of the filled values of "
+            f"{args.column} to missing, more than the {share_max:.0%} a rule may cut from a "
+            "categorical column: the rule is probably wrong, so the values stay; correct the "
+            "rule, or leave them as a finding"
+        )
     return None
 
 
@@ -265,6 +276,8 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     if args.column not in columns_of(ws):
         return refuse(f"{args.column} is not a column of the primary table")
     known = {a["id"] for a in anomalies_of(ws)}
+    if args.kind == DROP_DUPLICATES:
+        return refuse("code drops exact duplicate rows by itself; do not write that step")
     if args.cites not in known:
         return refuse(f"anomaly {args.cites} does not exist; the anomalies are: {sorted(known)}")
     if reason := _cut_refusal(ws, args):

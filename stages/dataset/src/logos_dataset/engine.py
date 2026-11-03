@@ -92,7 +92,9 @@ min_cell minus 1 is never shown.
   refuses it and records the requirement. Every validity anomaly and every suspect_code anomaly
   has a recipe step or a plan requirement. Cleaning never looks at the outcome.
   A set_invalid_missing step on a key column, or on a check that most rows fail, is refused: such a
-  check shows a wrong rule, so correct the rule instead.
+  check shows a wrong rule, so correct the rule instead. A set_invalid_missing step that would cut
+  more than cut_share_max of the filled values of a categorical column is refused the same way: the
+  values stay and the concern stays a finding.
 - Numeric oddities: code reports three more anomalies. A suspect_code is one value that many rows
   share at an end of the column, far from every other value (set_missing_codes citing it, when
   it is a code for a missing answer). A near_copy is a pair of columns that move almost together,
@@ -106,7 +108,10 @@ min_cell minus 1 is never shown.
 - Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
   repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
   column with values far from its median (outlier_distance) or a lopsided middle (skew_max); each
-  carries a plain reason, never a value of a row. Read them; they need no recipe step.
+  carries a plain reason, never a value of a row. Read them; they need no recipe step by you.
+  For a duplicate_rows anomaly code itself writes the step drop_duplicate_rows, which drops only
+  rows equal to an earlier row in every column; rows that share an id but differ in a value stay
+  (a repeated unit). Never write that step; the fitness reasons state how many rows it dropped.
 - Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply

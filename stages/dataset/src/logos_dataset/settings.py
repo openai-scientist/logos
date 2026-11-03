@@ -30,6 +30,9 @@ class DatasetSettings(BaseModel):
     # numeric columns compared for near-copies and for a unit that changes between groups of rows;
     # with more, the first ones in file order are compared and the data card records the limit
     numeric_compare_max: int = Field(200, ge=2)
+    # share of the filled values of a categorical column that a written value cut may set to
+    # missing; a rule that cuts more is a wrong rule, and the cut is refused
+    cut_share_max: float = Field(0.05, gt=0, le=1)
     # share of identical rows above which the table gets a duplicate_rows anomaly
     duplicate_share_max: float = Field(0.01, ge=0, lt=1)
     # a numeric column has extreme values when one lies this many robust spreads from its median

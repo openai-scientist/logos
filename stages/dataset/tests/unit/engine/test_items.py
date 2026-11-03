@@ -204,6 +204,56 @@ def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_re
     assert "check:range:JobSat" not in (items.check_cleaning_recipe(ws).reason or "")
 
 
+def test_a_levels_rule_that_cuts_a_quarter_of_a_categorical_column_is_refused_and_the_values_stay(
+    state,
+):
+    ctx, ws = state
+    meanings(ws)
+    one_check(
+        ctx,
+        ws,
+        kind="levels",
+        columns=["Education"],
+        params={"allowed": ["Bachelor’s degree", "Bachelor's degree", "Master’s degree"]},
+        source_mark="model",
+    )
+    result = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="Education",
+        cites="check:levels:Education",
+        check_id="levels:Education",
+    )
+    assert "25%" in result["error"] and "5%" in result["error"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def test_a_numeric_impossible_code_below_the_share_is_still_cut(state):
+    ctx, ws = state
+    meanings(ws)
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
+    result = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="Pay",
+        cites="check:range:Pay",
+        check_id="range:Pay",
+    )
+    assert result["ok"] is True
+
+
+def test_an_agent_cannot_write_the_duplicate_step(state):
+    ctx, ws = state
+    result = call(
+        ctx, ws, "write_recipe_step", kind="drop_duplicate_rows", column="ResponseId", cites="x"
+    )
+    assert "code drops exact duplicate rows" in result["error"]
+
+
 def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
     ctx, ws = state
     meanings(ws)
@@ -716,3 +766,32 @@ def test_the_prelude_reports_the_duplicates_of_the_primary_table(tmp_path):
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     duplicates = [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"]
     assert len(duplicates) == 1 and duplicates[0]["counts"] == {"n_rows": 20}
+
+
+def test_the_prelude_drops_exact_duplicate_rows_by_code_and_states_how_many(tmp_path):
+    from logos_dataset import derived
+    from tests.fixtures import pair
+
+    frame = pair.primary_frame()
+    n = len(frame)
+    frame = pd.concat([frame, frame.iloc[:20]], ignore_index=True)
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    recipe = ws.get("cleaning_recipe")
+    assert [s["kind"] for s in recipe["steps"]] == ["drop_duplicate_rows"]
+    assert recipe["steps"][0]["cites"] == "duplicate_rows"
+    assert recipe["rows"] == n and recipe["hash"] == recipe["replayed_hash"]
+    assert derived.duplicates_dropped(ws) == 20
+
+
+def test_the_prelude_keeps_rows_that_share_an_id_but_differ(tmp_path):
+    from logos_dataset import derived
+    from tests.fixtures import pair
+
+    frame = pair.primary_frame()
+    again = frame.iloc[:20].copy()
+    again["Bonus"] = "1234.5"  # same id, another value: a repeated unit, not a copy
+    frame = pd.concat([frame, again], ignore_index=True)
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert derived.duplicates_dropped(ws) == 0
+    assert ws.get("cleaning_recipe")["rows"] == len(frame)

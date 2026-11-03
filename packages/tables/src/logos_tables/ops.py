@@ -213,11 +213,12 @@ def _recipe(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Recipe.model_validate(args)
     recipe = TableRecipe(steps=a.steps, checks=a.checks)
     try:
-        first = frame_hash(cleaned(frame, recipe))
+        out = cleaned(frame, recipe)
+        first = frame_hash(out)
         replayed = frame_hash(cleaned(frame, recipe))
     except RecipeError as exc:
         return {"error": f"a step cannot be applied ({exc})"}
-    return {"hash": first, "replayed_hash": replayed, "rows": len(frame)}
+    return {"hash": first, "replayed_hash": replayed, "rows": len(out)}
 
 
 def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:

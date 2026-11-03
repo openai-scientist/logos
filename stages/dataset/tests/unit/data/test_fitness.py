@@ -46,6 +46,12 @@ def test_fit():
     assert fitness(qmap(), {}, [], OK) == (Fitness.fit, [], [])
 
 
+def test_dropped_duplicate_rows_are_a_limit_that_states_how_many():
+    verdict, reasons, rules = fitness(qmap(), {}, [], OK, duplicates_dropped=121)
+    assert verdict == Fitness.fit_with_limits and rules == ["duplicates_dropped"]
+    assert "121 rows" in reasons[0]
+
+
 def test_not_fit_on_exposure_gap_or_few_rows():
     verdict, _, rules = fitness(qmap(exposure="gap"), {}, [], OK)
     assert verdict == Fitness.not_fit and rules == ["exposure_or_outcome_gap"]

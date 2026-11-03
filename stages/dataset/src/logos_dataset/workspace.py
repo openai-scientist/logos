@@ -39,6 +39,7 @@ LIMIT_FIELDS = (
     "leakage_threshold",
     "harmonise_min_overlap",
     "order_violation_max",
+    "cut_share_max",
     "ordinal_max_levels",
     "discover",
     "discover_passes",

@@ -610,6 +610,13 @@ def test_a_coded_ordinal_column_is_a_category_and_a_scale_one_stays_a_number():
     assert as_scale.kind["year"] == "numeric"
 
 
+def test_the_duplicate_step_drops_full_row_repeats_and_keeps_a_repeated_id_with_other_values():
+    frame = pd.DataFrame({"id": ["1", "1", "2", "2"], "v": ["a", "a", "b", "c"]})
+    recipe = {"steps": [{"kind": "drop_duplicate_rows", "column": "id", "cites": "duplicate_rows"}]}
+    out = recompute.clean(frame, recipe, [])
+    assert out["v"].tolist() == ["a", "b", "c"]
+
+
 def test_a_changed_split_digest_fails_the_check(tmp_path, world):
     changed = copy.deepcopy(world)
     changed["lock"]["split_digest"] = "0" * 64
