@@ -65,7 +65,7 @@ async def test_manager_and_admin_read_a_safe_feed_and_others_cannot(harness: Har
         # The private contact is named as changed; its value never leaves the audit log.
         assert sorted(settings_item["changes"], key=lambda c: c["field"]) == [
             {"field": "spending.billing_email", "before": None, "after": None},
-            {"field": "spending.token_limit", "before": 40_000_000, "after": 250_000},
+            {"field": "spending.token_limit", "before": 120_000_000, "after": 250_000},
         ]
         assert "fin@example.com" not in response.text
         assert "details" not in settings_item and "request_id" not in settings_item

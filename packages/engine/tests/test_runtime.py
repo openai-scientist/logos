@@ -1,6 +1,7 @@
 """Restart, pause, cancel, outbox and the service key."""
 
 import asyncio
+import json
 from collections import Counter
 from dataclasses import replace
 
@@ -212,3 +213,61 @@ async def test_capabilities_declare_steps_schemas_and_gates(make):
     primary = [o for o in caps["output_schemas"] if o["primary"]]
     assert [o["schema"] for o in primary] == ["sample.report/v1"]
     assert caps["input_schemas"] == ["sample.brief/v1"]
+
+
+async def test_a_run_that_keeps_killing_the_engine_ends_failed_at_the_third_restart(make):
+    hooks = SampleHooks(block=asyncio.Event())
+    h = await make(hooks=hooks)
+    run_id = await h.create("auto", stage_run_id="sr-loop")
+    other_id = await h.create("auto", stage_run_id="sr-other")
+    await _until(lambda: hooks.calls["write"] == 2)
+
+    for restarts in (1, 2):
+        hooks = SampleHooks(block=asyncio.Event())
+        h.spec = sample_spec(hooks)
+        await h.restart()
+        state = await h.state(run_id)
+        assert state["phase"] == "paused" and state["pause_reason"] == "interrupted"
+        assert h.manager.runs[run_id].store.record.restarts == restarts
+        assert (await h.resume(run_id, keys())).status_code == 200
+        await _until(lambda hooks=hooks: hooks.calls["write"] == 1)
+
+    await h.restart()  # the third restart inside the same step
+    state = await h.state(run_id)
+    assert state["phase"] == "failed"
+    assert state["failure"]["code"] == "ENGINE_RESTARTS"
+    assert "restarted 3 times" in state["failure"]["message"]
+    assert "out of memory" in state["failure"]["message"]
+    await h.wait_delivered(run_id)
+    assert h.platform.of_type("run.failed")[-1].payload["code"] == "ENGINE_RESTARTS"
+
+    other = h.manager.runs[other_id].store
+    assert (await h.state(other_id))["phase"] == "paused"
+    assert other.record.restarts == 1  # counted once, never resumed, so never failed
+    assert other.valid("collect") is not None  # its finished step is kept
+
+
+async def test_a_completed_step_resets_the_restart_count(make):
+    hooks = SampleHooks(block=asyncio.Event())
+    h = await make(hooks=hooks)
+    run_id = await h.create("auto")
+    await _until(lambda: hooks.calls["write"] == 1)
+
+    h.spec = sample_spec(SampleHooks())
+    await h.restart()
+    assert h.manager.runs[run_id].store.record.restarts == 1
+    assert (await h.resume(run_id, keys())).status_code == 200
+    await h.wait_phase(run_id, "published")
+    assert h.manager.runs[run_id].store.record.restarts == 0
+
+
+async def test_a_record_without_the_restart_field_reads_as_zero(make):
+    h = await make()
+    run_id = await h.create("auto")
+    await h.wait_phase(run_id, "published")
+    path = h.manager.runs[run_id].store.path / "run.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.pop("restarts", None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    await h.restart()
+    assert h.manager.runs[run_id].store.record.restarts == 0

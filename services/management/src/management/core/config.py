@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # Uploaded and produced files live in a file store: a local directory or a Cloudflare R2 bucket.
     storage_backend: Literal["local", "r2"] = "local"
     storage_local_root: str = "var/storage"
+    # Production refuses the local store unless the operator accepts it: a local volume dies with
+    # its host, and only the backup service in deploy/ copies it off the host.
+    allow_local_storage: bool = False
     r2_account_id: str | None = None
     # Only for buckets with a jurisdiction (EU, FedRAMP), whose endpoint differs from the default.
     r2_endpoint_url: str | None = None
@@ -238,6 +241,16 @@ class Settings(BaseSettings):
                 raise ValueError("Production CORS origins must use HTTPS")
             if self.app_url and not self.app_url.startswith("https://"):
                 raise ValueError("Production app_url must use HTTPS")
+            if self.connection_secret_key is None:
+                raise ValueError(
+                    "connection_secret_key is required in production: it seals every saved model "
+                    "key and connection. Keep it apart from the database backup."
+                )
+            if self.storage_backend == "local" and not self.allow_local_storage:
+                raise ValueError(
+                    "Production needs storage_backend=r2, or allow_local_storage=true to keep "
+                    "files in a local volume that is backed up off the host"
+                )
         return self
 
     @property

@@ -89,6 +89,7 @@ def row(code, step="work"):
         ("CREDENTIALS_REQUIRED", "needs_you"),
         ("STEP_OUTPUT_INVALID", "defect"),
         ("ARTIFACT_SCHEMA_INVALID", "defect"),
+        ("ENGINE_RESTARTS", "defect"),
         ("SOMETHING_NEW", "defect"),
     ],
 )
@@ -249,6 +250,16 @@ async def test_an_output_check_failure_is_not_healed_and_names_the_code_and_step
     assert "STEP_OUTPUT_INVALID" in reason and "work" in reason
     assert data["recovery"]["action"] == "rerun"
     assert await events(harness, run, "attention.required")
+
+
+async def test_a_stage_that_kept_killing_the_engine_is_not_rerun_by_itself(api):
+    harness, client, _, project, run, fakes = api
+    await fail_latest(harness, fakes, run, "ENGINE_RESTARTS")
+
+    assert await events(harness, run, "stage.healing") == []
+    assert len(await stages(harness, run)) == 1
+    data = await run_data(client, project, run)
+    assert data["status"] == "failed" and "ENGINE_RESTARTS" in data["recovery"]["reason"]
 
 
 async def test_an_abandoned_run_is_not_healed(api):
