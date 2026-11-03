@@ -12,7 +12,9 @@ import pytest
 from logos_analysis.sandbox import Limits, SandboxError
 from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle
 
+from logos_eval import prompt_arm
 from logos_eval.e2e_checks import schema_filename
+from logos_eval.env import EnvError
 from logos_eval.planted_score import score
 from logos_eval.planted_table import generate
 from logos_eval.prompt_arm import (
@@ -312,3 +314,42 @@ async def test_the_saved_folder_has_the_three_objects_and_a_run_record(
     assert (
         json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))["arm"] == "prompt_and_llm"
     )
+
+
+def test_the_command_writes_a_folder_the_planted_scorer_reads(table, tmp_path, capsys) -> None:
+    frame, truth = table
+    csv = tmp_path / "table.csv"
+    frame.to_csv(csv, index=False)
+    model = Scripted(
+        analyze("tutoring", TUTOR_CODE),
+        final(entry("H1", "R1", "tutoring_attended", "exam_score", "supported", ["No", "Yes"])),
+    )
+    argv = ["--table", str(csv), "--problem", "what helps?", "--out", str(tmp_path / "arm")]
+    code = prompt_arm.main([*argv, "--tokens", "9000"], model=model, sandbox=LocalSandbox())
+    assert code == 0 and "ended final" in capsys.readouterr().out
+    assert "what helps?" in model.seen[0][1]["content"]
+    result = score(truth, tmp_path / "arm")
+    assert result["recall"]["supported_right_sign"] == 1
+    saved = json.loads((tmp_path / "arm" / "run.json").read_text(encoding="utf-8"))
+    assert saved["commit"] == result["provenance"]["commit"]
+
+
+def test_the_command_without_a_model_credential_is_a_clear_error(
+    table, tmp_path, monkeypatch, capsys
+) -> None:
+    frame, _ = table
+    csv = tmp_path / "table.csv"
+    frame.to_csv(csv, index=False)
+
+    def refuse() -> None:
+        raise EnvError("deploy/.env lacks LOGOS_STAGE_API_KEY (variables with this prefix: none)")
+
+    monkeypatch.setattr(prompt_arm, "load_run_env", refuse)
+    code = prompt_arm.main(["--table", str(csv), "--problem", "q", "--out", str(tmp_path / "arm")])
+    assert code == 2 and "LOGOS_STAGE_API_KEY" in capsys.readouterr().err
+    assert not (tmp_path / "arm").exists()
+
+
+def test_the_command_names_a_missing_table(tmp_path, capsys) -> None:
+    code = prompt_arm.main(["--table", str(tmp_path / "x.csv"), "--problem", "q", "--out", "o"])
+    assert code == 2 and "no such file" in capsys.readouterr().err
