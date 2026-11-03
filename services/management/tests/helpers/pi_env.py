@@ -79,6 +79,11 @@ class Env(SimpleNamespace):
         tail = f"/stages/{stage['stage_run_id']}/gates/{stage['open_gate']['gate_id']}"
         return await self.client.post(self.url(tail), json=body, headers=self.csrf())
 
+    async def send_back(self, request, target="hypothesis", note=None):
+        """The researcher sends the stage of `request` back; only the researcher does."""
+        tail = f"/stages/{request.situation.stage_run_id}/send-back"
+        return await self.post(tail, target_stage_key=target, note=note, artifact_ids=[])
+
     async def start_run(self, mode="light"):
         response = await self.client.post(
             f"{PROJECTS}/{self.project['id']}/runs",

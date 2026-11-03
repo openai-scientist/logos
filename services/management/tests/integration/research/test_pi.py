@@ -18,7 +18,7 @@ from management.research.models import (
 )
 from management.research.pi import service as pi_service
 from management.research.pi.apply import _risk_stated, check_decision
-from management.research.pi.context import allowed_actions, same_stage_send_backs
+from management.research.pi.context import allowed_actions
 from management.research.pi.guidance import build_guidance
 from management.research.pi.service import add_note, flush_consultations, request_consultation
 from tests.helpers.identity import login
@@ -252,41 +252,27 @@ async def test_stage_outcome_accept_by_pi_passes_handoff_note(tmp_path):
         assert (await env.consultation(outcome)).applied_decision_id == decision.id
 
 
-async def test_stage_outcome_send_back_by_pi(tmp_path):
+async def test_the_pi_is_offered_only_accept_at_the_outcome(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
         outcome = next_outcome(env)
-        send_back = next(a for a in outcome.allowed if a.action == "send_back")
-        assert send_back.targets == ["hypothesis"]
-        response = await env.pi.respond(
-            outcome,
-            decided(
-                outcome,
-                {"action": "send_back", "target_stage_key": "hypothesis", "note": "Too broad"},
-                handoff=["Narrow to one domain"],
-            ),
+        assert [a.action for a in outcome.allowed] == ["accept"]
+        await env.pi.respond(
+            outcome, decided(outcome, {"action": "send_back", "target_stage_key": "hypothesis"})
         )
-        assert response.status_code == 200, response.text
-        second = env.fakes["hypothesis"].requests[1]
-        assert second.iteration == 2
-        assert second.inputs.feedback[0].note == "Too broad\nNarrow to one domain"
-        assert second.inputs.params["guidance"].count("Handoff: Narrow to one domain") == 1
-        (decision,) = await env.rows(StageDecision, StageDecision.action == "send_back")
-        assert decision.actor == "pi" and decision.reason == "Because the evidence says so."
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "accept")
+        assert decision.actor == "system"
+        assert await env.rows(StageDecision, StageDecision.action == "send_back") == []
 
 
 async def test_guidance_is_replaced_on_every_stage_start(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         await env.settle_charter()
+        assert (await env.post("/pi/directives", text="Prefer small models")).status_code == 201
         first = next_outcome(env)
-        await env.pi.respond(
-            first,
-            decided(
-                first,
-                {"action": "send_back", "target_stage_key": "hypothesis"},
-                handoff=["First lesson"],
-            ),
-        )
+        assert (await env.send_back(first, note="Too broad")).status_code == 200
+        guidance = env.fakes["hypothesis"].requests[1].inputs.params["guidance"]
+        assert guidance.count("Directive: Prefer small models") == 1
         second = next_outcome(env)
         await env.pi.respond(
             second,
@@ -298,7 +284,7 @@ async def test_guidance_is_replaced_on_every_stage_start(tmp_path):
         )
         guidance = env.fakes["experiment_design"].requests[0].inputs.params["guidance"]
         assert "Handoff: Second lesson" in guidance
-        assert "Handoff: First lesson" not in guidance
+        assert guidance.count("Directive: Prefer small models") == 1
 
 
 async def test_stale_result_ignored(tmp_path):
@@ -506,9 +492,7 @@ async def test_directive_in_next_request(tmp_path):
         assert response.status_code == 201, response.text
         # The first question was asked before the directive: send the stage back for the next one.
         first = next_outcome(env)
-        await env.pi.respond(
-            first, decided(first, {"action": "send_back", "target_stage_key": "hypothesis"})
-        )
+        assert (await env.send_back(first)).status_code == 200
         outcome = next_outcome(env)
         assert outcome.consultation_id != first.consultation_id
         entry = next(n for n in outcome.notebook if n.kind == "directive")
@@ -608,9 +592,7 @@ async def test_consultation_tokens_add_to_the_stage_tokens_and_shrink_the_next_b
             await db.commit()
         # The first question was asked before the tokens were spent: send the stage back.
         first = next_outcome(env)
-        await env.pi.respond(
-            first, decided(first, {"action": "send_back", "target_stage_key": "hypothesis"})
-        )
+        assert (await env.send_back(first)).status_code == 200
         outcome = next_outcome(env)
         assert outcome.consultation_id != first.consultation_id
         # The PI is asked with what the run has left after the stage's tokens.
@@ -725,10 +707,7 @@ async def test_artifact_catalogue_lists_history_and_inputs(tmp_path):
         assert ("experiment_design", "primary") in roles
         assert ("hypothesis", "input") in roles
         assert all(a.size_bytes is not None for a in second.artifacts)
-        await env.pi.respond(
-            second,
-            decided(second, {"action": "send_back", "target_stage_key": "hypothesis"}),
-        )
+        assert (await env.send_back(second)).status_code == 200
         third = next_outcome(env)
         assert ("hypothesis", "history") in {(a.stage_key, a.role) for a in third.artifacts}
 
@@ -1001,26 +980,14 @@ async def test_pi_accept_of_a_blocked_hypothesis_needs_the_id_and_the_finding(tm
         assert decision.actor == "system"
 
 
-def _allowed_at(kind, iteration, max_iterations=3, mode="light"):
-    config = SimpleNamespace(stage_key="hypothesis", loop_back_to=[])
-    app_state = SimpleNamespace(settings=SimpleNamespace(pipelines={"p": [config]}))
-    run = SimpleNamespace(pipeline_key="p", iteration=iteration, interaction_mode=mode)
+def _allowed_at(kind, iteration, mode="light"):
+    run = SimpleNamespace(iteration=iteration, interaction_mode=mode)
     stage_run = SimpleNamespace(stage_key="hypothesis", config_snapshot={})
-    return [
-        a.action
-        for a in allowed_actions(
-            app_state,
-            run,
-            kind,
-            stage_run,
-            max_iterations=max_iterations,
-            same_stage_send_backs=1,
-        )
-    ]
+    return [a.action for a in allowed_actions(run, kind, stage_run)]
 
 
-def test_a_stage_outcome_at_the_iteration_limit_offers_only_accept():
-    assert _allowed_at("stage_outcome", iteration=3) == ["accept"]
+def test_a_stage_outcome_offers_only_accept_because_only_the_researcher_sends_back():
+    assert _allowed_at("stage_outcome", iteration=1) == ["accept"]
 
 
 def test_a_failure_offers_rerun_and_stop_in_light_and_only_rerun_in_auto():
@@ -1037,19 +1004,11 @@ def test_risk_stated_matches_finding_ids_as_whole_tokens(line, stated):
 
 
 SELECT_H = {"action": "accept", "selection_key": "hypothesis_ids"}
-SEND_BACK = {"action": "send_back", "targets": ["hypothesis"]}
 
 
-@pytest.mark.parametrize(
-    ("allowed", "handoff", "escalates"),
-    [
-        ([SELECT_H, SEND_BACK], ["H1 is a known risk: F1-1"], True),
-        ([SELECT_H], [], True),
-        ([SELECT_H], ["H1 is a known risk: F1-1"], False),
-    ],
-)
-async def test_pi_accept_over_a_whole_artifact_block_needs_no_send_back_and_a_risk_line(
-    tmp_path, allowed, handoff, escalates
+@pytest.mark.parametrize("handoff", [[], ["H1 is a known risk: F1-1"]])
+async def test_pi_accept_over_a_whole_artifact_block_is_a_known_risk_not_an_escalation(
+    tmp_path, handoff
 ):
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         await env.settle_charter()
@@ -1057,21 +1016,16 @@ async def test_pi_accept_over_a_whole_artifact_block_needs_no_send_back_and_a_ri
         await env.fakes["hypothesis"].open_review_gate(engine_run_id, findings=blocking("artifact"))
         async with env.harness.factory() as db:
             stage_run = (await db.scalars(select(StageRun))).one()
-            consultation = SimpleNamespace(kind="stage_outcome", request={"allowed": allowed})
-            request = SimpleNamespace(consultation_id="x")
+            consultation = SimpleNamespace(kind="stage_outcome", request={"allowed": [SELECT_H]})
             result = decided(
-                request,
+                SimpleNamespace(consultation_id="x"),
                 {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}},
                 handoff=handoff,
             )
             escalation = await check_decision(
                 db, env.harness.app.state, consultation, stage_run, result
             )
-        if escalates:
-            assert escalation is not None and escalation.reason_code == "integrity"
-            assert "whole artifact" in escalation.message
-        else:
-            assert escalation is None
+        assert escalation is None
 
 
 async def test_pi_accept_over_a_whole_artifact_needs_evidence_block_is_allowed(tmp_path):
@@ -1095,35 +1049,6 @@ async def test_pi_accept_over_a_whole_artifact_needs_evidence_block_is_allowed(t
                 db, env.harness.app.state, consultation, stage_run, result
             )
         assert escalation is None
-
-
-async def test_a_second_send_back_to_the_same_stage_is_not_offered(tmp_path):
-    async with pi_env(tmp_path, "auto") as env:
-        await env.settle_charter()
-        first = next_outcome(env)
-        send_back = next(a for a in first.allowed if a.action == "send_back")
-        assert send_back.targets == ["hypothesis"]
-        await env.pi.respond(
-            first, decided(first, {"action": "send_back", "target_stage_key": "hypothesis"})
-        )
-        async with env.harness.factory() as db:
-            run = await db.get(ResearchRun, env.run_id)
-            stage = await db.scalar(
-                select(StageRun)
-                .where(StageRun.research_run_id == env.run_id)
-                .order_by(StageRun.created_at.desc())
-            )
-            sent_back = await same_stage_send_backs(db, run, stage)
-            allowed = allowed_actions(
-                env.harness.app.state,
-                run,
-                "stage_outcome",
-                stage,
-                max_iterations=3,
-                same_stage_send_backs=sent_back,
-            )
-        assert sent_back == 1
-        assert [a.action for a in allowed] == ["accept"]
 
 
 async def test_the_guidance_has_no_lines_from_the_case_or_the_charter(tmp_path):

@@ -57,23 +57,8 @@ RULES = (
     ),
     Rule(
         "stage_outcome",
-        "Only a problem that revising this stage can fix justifies `send_back` or `rerun`",
-        "guards:_check_actionable",
-    ),
-    Rule(
-        "stage_outcome",
-        "`send_back` and `rerun` must cite at least one `record_id` from those records in `note`.",
-        "guards:_check_evidence",
-    ),
-    Rule(
-        "stage_outcome",
         "`note` must say why you depart from the suggested step.",
         "guards:_check_evidence",
-    ),
-    Rule(
-        "stage_outcome",
-        "list an `accept` option (the subset) in `options_considered` and say in `why_not`",
-        "guards:_check_subset",
     ),
     Rule(
         "stage_outcome",
@@ -85,12 +70,6 @@ RULES = (
         "add a `handoff` line that names the item id and its blocking finding id",
         "guards:check",
     ),
-    Rule(
-        "stage_outcome",
-        "Do not choose an item only because the engine ranked it first.",
-        "content",
-    ),
-    Rule("stage_outcome", "Ask only for changes the stage can make.", "content"),
     Rule(
         "charter",
         "Code rejects `confirmatory` for the intents `explain` and `explore_dataset`.",

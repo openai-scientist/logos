@@ -930,8 +930,7 @@ decisions), `engines/` (the engine client and callbacks).
 **Evidence rounds.** A send-back out of a stage that published `evidence.records/v1` to another
 stage starts a new round (`ResearchRun.round`, sent to engines as `RunCreateRequest.round`). The
 Platform keys on the schema, never on an engine name. At `max_rounds` (a platform setting,
-default 3) the PI is offered no loop-back target from such a stage, and a researcher send-back
-answers `409 MAX_ROUNDS_REACHED`. A send-back to the same stage, and a rerun, keep the round;
+default 3) a researcher send-back out of such a stage answers `409 MAX_ROUNDS_REACHED`. A send-back to the same stage, and a rerun, keep the round;
 `iteration` counts every send-back.
 
 **Feature report.** Nothing is switched off silently. At startup the Platform logs one warning
@@ -1013,8 +1012,12 @@ and posts a `ConsultationResult` to the callback.
   (`oversight_evalue_alpha`) and keeps the false discovery rate without an independence
   assumption. It is evidence, not a verdict. When a records artifact cannot be read, the ledger
   states no product and promotes no claim.
-- The PI never ends a run. With blocking findings and no send-back allowed it accepts with one
-  hand-off line per open finding.
+- The PI is an advisor. It never ends a run and never sends a stage back: at a stage outcome it is
+  offered `accept` only, and each open blocking finding is a known risk, an obligation and one
+  hand-off line. Only the researcher sends a stage back.
+- A harness stage publishes its review as one `review.findings/v1` at its close: its known risks
+  are the only blocking findings, a repaired finding is not listed, and every other finding keeps
+  the reviewer's severity. The Platform counts them in `quality` and carries them as obligations.
 - The service holds no run state; it keeps one redacted file per consultation so that
   `GET /consultations/{id}` can answer after a lost callback.
 

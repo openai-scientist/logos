@@ -25,16 +25,13 @@ from sqlalchemy import select
 
 from management.research.case import load as load_case
 from management.research.case import profile_domain
-from management.research.models import PiConsultation, PiNote, RunArtifact, StageRun
+from management.research.models import PiNote, RunArtifact, StageRun
 from management.research.pi.authority import run_mode
 from management.research.pi.obligations import load
 from management.research.platform_settings import load_platform_settings
 from management.research.service import case_version_of
-from management.research.stage_runs import has_evidence_records
 
 NOTEBOOK_LIMIT = 40
-#: The PI may send a stage back to itself this many times per run; more is not offered.
-MAX_PI_SAME_STAGE_SEND_BACKS = 1
 
 
 def callback_base(app_state) -> str:
@@ -58,17 +55,9 @@ def artifact_url(app_state, artifact_id) -> str:
     )
 
 
-def allowed_actions(
-    app_state,
-    run,
-    kind,
-    stage_run,
-    *,
-    max_iterations,
-    same_stage_send_backs=0,
-    max_rounds=None,
-    has_records=False,
-) -> list[AllowedAction]:
+def allowed_actions(run, kind, stage_run) -> list[AllowedAction]:
+    """What the PI may decide. At a stage outcome it accepts: only the researcher sends a stage
+    back, so a serious finding becomes a known risk and an obligation, never a send-back."""
     if kind == "charter":
         return [AllowedAction(action="charter")]
     if kind == "failure":
@@ -78,22 +67,8 @@ def allowed_actions(
         return [AllowedAction(action="rerun"), AllowedAction(action="stop")]
     if kind == "close":
         return [AllowedAction(action="report")]
-    config = next(
-        c
-        for c in app_state.settings.pipelines[run.pipeline_key]
-        if c.stage_key == stage_run.stage_key
-    )
     offered = stage_run.config_snapshot.get("selection")
-    actions = [AllowedAction(action="accept", selection_key=offered["key"] if offered else None)]
-    if run.iteration < max_iterations:
-        # A stage with evidence records, at the last round, offers no loop-back to another stage.
-        out_of_rounds = has_records and max_rounds is not None and run.round >= max_rounds
-        targets = [] if out_of_rounds else list(config.loop_back_to)
-        if same_stage_send_backs < MAX_PI_SAME_STAGE_SEND_BACKS:
-            targets.append(stage_run.stage_key)
-        if targets:
-            actions.append(AllowedAction(action="send_back", targets=targets))
-    return actions
+    return [AllowedAction(action="accept", selection_key=offered["key"] if offered else None)]
 
 
 async def pipeline_view(db, app_state, run) -> list[PipelineStageView]:
@@ -172,27 +147,6 @@ async def artifact_catalogue(db, app_state, run, stage_run, kind=None) -> list[C
             )
         )
     return catalogue
-
-
-async def same_stage_send_backs(db, run, stage_run) -> int:
-    """Times the PI already sent this stage back to itself in this run."""
-    results = await db.scalars(
-        select(PiConsultation.result)
-        .join(StageRun, StageRun.id == PiConsultation.stage_run_id)
-        .where(
-            PiConsultation.research_run_id == run.id,
-            PiConsultation.kind == "stage_outcome",
-            PiConsultation.status.in_(("applied", "endorsed")),
-            PiConsultation.result.is_not(None),
-            StageRun.stage_key == stage_run.stage_key,
-        )
-    )
-    return sum(
-        1
-        for r in results
-        if (d := r.get("decision") or {}).get("action") == "send_back"
-        and d.get("target_stage_key") == stage_run.stage_key
-    )
 
 
 async def notebook_entries(db, run) -> list[NotebookEntry]:
@@ -284,18 +238,7 @@ async def build_request(
         case=case,
         profile=ResearchProfile(domain=profile_domain(case)),
         situation=situation,
-        allowed=allowed_actions(
-            app_state,
-            run,
-            kind,
-            stage_run,
-            max_iterations=max_iterations,
-            same_stage_send_backs=await same_stage_send_backs(db, run, stage_run)
-            if kind == "stage_outcome" and stage_run
-            else 0,
-            max_rounds=platform.max_rounds,
-            has_records=await has_evidence_records(db, stage_run) if stage_run else False,
-        ),
+        allowed=allowed_actions(run, kind, stage_run),
         artifacts=await artifact_catalogue(db, app_state, run, stage_run, kind),
         notebook=await notebook_entries(db, run),
         obligations=run_obligations(run, kind, stage_run),

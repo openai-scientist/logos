@@ -126,11 +126,10 @@ def briefing(
         "Pipeline:",
     ]
     for stage in s.pipeline:
-        back = f", may send back to {stage.loop_back_to}" if stage.loop_back_to else ""
         ran_on = f", ran on case version {stage.case_version}" if stage.case_version else ""
         out.append(
             f"- {stage.stage_key} (engine {stage.engine}): "
-            f"status={stage.status or 'not started'}{ran_on}{back}"
+            f"status={stage.status or 'not started'}{ran_on}"
         )
     b = s.budget
     out.append(
