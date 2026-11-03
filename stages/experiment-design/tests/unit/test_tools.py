@@ -1272,3 +1272,22 @@ def test_the_prompt_lists_the_families_by_the_number_of_exposure_levels_they_com
     }
     assert {f.value for f in MANY_LEVEL_EXPOSURE} == {"anova", "kruskal"}
     assert "anova and kruskal need three or more" in text
+
+
+def test_set_decision_rule_refuses_a_sign_on_a_metric_that_is_never_negative(fresh):
+    ctx, ws = fresh
+    estimated(ctx, ws)
+    world.decline_convention(ctx, ws, "H3")
+    for direction in ("> 0", "< 0"):
+        refused = call(ctx, ws, "set_decision_rule", **{**world.RULES[2], "direction": direction})
+        assert "never negative" in refused["error"] and "eta_squared" in refused["error"]
+    assert call(ctx, ws, "set_decision_rule", **world.RULES[2])["ok"]  # != 0 stays allowed
+
+
+def test_a_decision_rule_has_no_margin_on_a_likelihood_ratio(fresh, monkeypatch):
+    from logos_experiment_design.tools import decision
+
+    _, ws = fresh
+    monkeypatch.setattr(decision, "_metric", lambda _ws, _hid: "likelihood_ratio")
+    found = decision.rule_problems(ws, "H3", {**world.RULES[2], "sesoi": 3.0})
+    assert any("likelihood_ratio" in p and "no interval" in p for p in found)

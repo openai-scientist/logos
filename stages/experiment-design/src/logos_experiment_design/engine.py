@@ -73,7 +73,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   effect_measure is the metric of the effect and the scale of the SESOI. Each family produces
   one metric: mean_difference (mean difference), a12_minus_half (rank difference), eta_squared
   (anova), epsilon_squared (kruskal), linear_coefficient (linear regression), log_odds_ratio
-  (logistic, ordinal regression, Fisher exact), likelihood_ratio (multinomial regression),
+  (logistic, ordinal regression, Fisher exact), likelihood_ratio (multinomial regression: a test
+  statistic with no interval, so no decision rule can hold on it; choose another family),
   cramers_v (chi-square), difference_of_proportions (two proportion), log_discordant_ratio
   (McNemar), pearson_r and spearman_rho. An ordinal regression gives a log odds ratio, never
   points of the outcome: choose the effect_measure of the family you will use, and write the

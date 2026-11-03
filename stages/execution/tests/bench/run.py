@@ -13,6 +13,7 @@ from typing import Any
 from logos_analysis.registry import Analysis, NotComputedError, estimate
 from logos_contract.artifacts import AnalysisFamily
 from logos_contract.handoff import AnalysisPlan
+from logos_experiment_design.families import metric_of
 from logos_experiment_design.report.interpretation import interpretation
 
 from logos_execution.report.judge import judge
@@ -43,7 +44,7 @@ def _plan(case: Case) -> AnalysisPlan:
         rule = {
             "alpha": ALPHA,
             "direction": hypothesis.prediction,
-            "metric": analysis.row.family.value,
+            "metric": metric_of(analysis.row.family.value),
             "sesoi": hypothesis.equivalence_margin,
         }
         hypotheses.append(

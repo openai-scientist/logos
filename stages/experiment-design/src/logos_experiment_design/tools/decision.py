@@ -56,6 +56,13 @@ SMALL_BY_METRIC: dict[str, float] = {
     "epsilon_squared": 0.01,
     "log_odds_ratio": round(SMALL_STANDARDIZED * math.pi / math.sqrt(3), 3),
 }
+#: The metric whose estimate is a test statistic, not an effect size: it has no interval.
+NO_INTERVAL_METRIC = "likelihood_ratio"
+#: The metrics that never take a negative value, so a sign cannot be predicted on them.
+NON_NEGATIVE = frozenset(
+    {metric for metric, (low, _) in BOUNDS.items() if low >= 0} | {NO_INTERVAL_METRIC}
+)
+SIGNED_DIRECTIONS = ("> 0", "< 0")
 #: The option ids of the question to the researcher; they are the ids every approval gate uses.
 ACCEPT, DECLINE = "approve", "reject"
 CONVENTION_NOTE = (
@@ -90,7 +97,8 @@ class RuleArgs(BaseModel):
     )
     direction: Literal["> 0", "< 0", "!= 0", "≈ 0"] = Field(
         description="The prediction of the hypothesis (a sign, a difference of either sign, or "
-        "no effect beyond the SESOI); it must equal the prediction."
+        "no effect beyond the SESOI); it must equal the prediction. A metric that is never "
+        "negative (cramers_v, eta_squared, epsilon_squared) takes != 0 or ≈ 0 only."
     )
     label: Literal["confirmatory", "exploratory"] = Field(
         description="exploratory exactly when run_diagnosis names a label limit for the "
@@ -335,6 +343,17 @@ def rule_problems(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> list[
         found.append(f"{hid}: decision_rule.sesoi must be above zero")
     metric = _metric(ws, hid)
     sesoi = rule.get("sesoi")
+    if metric == NO_INTERVAL_METRIC:
+        found.append(
+            f"{hid}: {metric} grows with the sample size and has no interval, so no margin can be "
+            "held against it; use a family whose estimate is an effect size with an interval "
+            "(for a categorical outcome, logistic regression or chi-square)"
+        )
+    if metric in NON_NEGATIVE and rule.get("direction") in SIGNED_DIRECTIONS:
+        found.append(
+            f"{hid}: decision_rule.direction {rule['direction']} cannot hold on {metric}, which is "
+            "never negative; use != 0 or ≈ 0"
+        )
     if metric in BOUNDS and isinstance(sesoi, int | float) and sesoi > 0:
         low, high = BOUNDS[metric]
         if not low < sesoi < high:
