@@ -68,6 +68,9 @@ _FLAG_NEXT_STEP = (
 #: verdict: a fork with no covariates differs by design when the adjustment matters, so the flag
 #: changes neither the next step nor the grade.
 ADJUSTMENT_DEPENDENT = "adjustment_dependent"
+#: The flag for a comparison fork whose estimate lies outside the interval of the planned set, so
+#: the planned result may not hold. It costs a grade point and still never changes the verdict.
+ADJUSTMENT_FLIPS = "adjustment_flips"
 #: The key code gives a comparison fork in the plan (see the experiment design stage).
 COMPARISON = "comparison"
 NO_COMPARISON = (
@@ -405,6 +408,59 @@ def depends_on_adjustment(
         for other in (result.get("estimate") for _, result in comparisons)
         if other is not None
     )
+
+
+def _interval(estimate: Mapping[str, Any]) -> str:
+    return (
+        f"{estimate['value']:.4g}, interval [{estimate['ci_low']:.4g}, {estimate['ci_high']:.4g}]"
+    )
+
+
+def _set_words(covariates: Sequence[str]) -> str:
+    return ", ".join(covariates) if covariates else "no covariates"
+
+
+def adjustment_flip_note(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> str | None:
+    """The sentence for a hypothesis whose comparison fork has an estimate outside the interval of
+    the planned set (the other sign, or the same sign and further out): the planned set and each
+    such fork with their covariates, estimates and intervals, and the advice that the planned
+    result may not hold. None when no fork lies outside. Every number comes from the results."""
+    hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
+    main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
+    planned = main.get("estimate")
+    if hypothesis is None or planned is None:
+        return None
+    forks = {
+        f["name"]: f["program"]
+        for f in (plan.robustness.get(hid) or {}).get("forks") or []
+        if f.get(COMPARISON)
+    }
+    outside = [
+        (name, result["estimate"])
+        for name, result in adjustment_comparisons(plan, hid, results)
+        if depends_on_adjustment(main, [(name, result)])
+    ]
+    if not outside:
+        return None
+    program = hypothesis["program"]
+    parts = [
+        f"The planned set ({_set_words(program.get('covariates') or [])}) gives "
+        f"{_interval(planned)}."
+    ]
+    for name, estimate in outside:
+        side = "the other sign and " if estimate["value"] * planned["value"] < 0 else ""
+        parts.append(
+            f"The comparison set {name} ({_set_words(forks[name].get('covariates') or [])}) gives "
+            f"{_interval(estimate)}, {side}outside the planned interval."
+        )
+    exposure = ", ".join(program.get("exposure") or [])
+    parts.append(
+        "The planned result may not hold. Decide which of these variables were measured before "
+        f"{exposure}; the verdict of the planned set stands as the locked table gave it."
+    )
+    return " ".join(parts)
 
 
 def verdict_moves(main_verdict: str, comparisons: Sequence[Mapping[str, Any]]) -> bool:

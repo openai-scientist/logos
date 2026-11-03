@@ -20,7 +20,7 @@ from logos_contract.artifacts.evidence import (
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, LaneCandidate, Lock
 from logos_contract.jobs import Diagnostic, DiagnosticResult
 
-from logos_execution.report.judge import ADJUSTMENT_DEPENDENT
+from logos_execution.report.judge import ADJUSTMENT_DEPENDENT, ADJUSTMENT_FLIPS
 
 # The bundle verdict as the wire verdict.
 WIRE_VERDICT = {
@@ -200,9 +200,12 @@ def _replication_record(
 
 
 def wire_flags(verdict: Mapping[str, Any]) -> list[str]:
-    """The flags a record carries. That a result depends on the adjustment set is a comparison the
-    report states, not a statement about the record, so it stays out of the wire enum."""
-    return [f for f in verdict.get("flags") or [] if f != ADJUSTMENT_DEPENDENT]
+    """The flags a record carries. That a result depends on the adjustment set, or flips with it, is
+    a comparison the report states, not a statement about the record, so it stays out of the wire
+    enum."""
+    return [
+        f for f in verdict.get("flags") or [] if f not in (ADJUSTMENT_DEPENDENT, ADJUSTMENT_FLIPS)
+    ]
 
 
 def evidence_records(

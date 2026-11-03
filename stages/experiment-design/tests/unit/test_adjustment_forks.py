@@ -89,6 +89,19 @@ def test_a_column_after_the_outcome_an_identifier_and_a_date_are_not_in_the_wide
     assert {"Age", "OrgSize", "EdLevel"}.isdisjoint(wide) and "AISelect" in wide
 
 
+def test_a_column_with_the_role_filter_is_not_in_the_wide_set_and_a_real_covariate_is(tmp_path):
+    ws = _own_world(tmp_path)
+    _with_programs(ws, covariates=[])
+    assert {"OrgSize", "AISelect"} <= set(adjustment.wide_set(ws, mapping(ws, "programs")["H1"]))
+    rows = copy.deepcopy(ws.get("variables"))
+    for row in rows:
+        if row["column"] == "OrgSize":
+            row["role"] = "filter"
+    put(ws, "variables", rows, Actor.code)
+    wide = adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
+    assert "OrgSize" not in wide and "AISelect" in wide
+
+
 def test_a_near_copy_of_an_outcome_is_not_in_the_wide_set_and_another_column_is(tmp_path):
     ws = _own_world(tmp_path)
     _with_programs(ws, covariates=[])

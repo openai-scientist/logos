@@ -655,7 +655,9 @@ a fork is judged at the same Holm factor as its main program, so
 `not_robust` sees only the analysis choice the fork varies. A comparison fork (the key
 `comparison`, from experiment design) is a comparison, not a robustness check: its flag says that
 the result moves under another adjustment set, loses no point of the grade, and never changes the
-verdict; `permutation_disagrees` is not raised
+verdict. When a comparison estimate lies outside the planned interval, `adjustment_flips` (off the
+wire) states both sets and estimates and loses one point; the verdict still stands.
+`permutation_disagrees` is not raised
 when `1 / (permutation_k + 1)` is not below alpha. Each flag but `fallback_used` costs a point of the grade; a bad diagnostic
 the estimate already allows for (unequal variance under HC3 or clustered standard errors) is
 reported and costs nothing (`grade/2`: four points, minus one for
