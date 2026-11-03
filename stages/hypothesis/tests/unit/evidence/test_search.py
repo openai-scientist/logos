@@ -440,3 +440,17 @@ def test_a_true_zero_without_an_error_keeps_the_search_log_green() -> None:
     ws, _, call = _setup([report])
     call(queries=["q one"])
     assert check_search_log(ws).ok
+
+
+def test_records_read_on_a_title_alone_do_not_count_toward_the_floor() -> None:
+    # Four records are screened, two of them on a title alone: only two were read in full.
+    unread = {"title_only": True}
+    screening = [
+        _screen("a", True),
+        _screen("b", False, ExclusionReason.language),
+        {**_screen("c", False, ExclusionReason.no_abstract), **unread},
+        {**_screen("d", False, ExclusionReason.no_abstract), **unread},
+    ]
+    result = check_stopping(_stopping_ws(screening), 2, min_screened=4)
+    assert not result.ok and "2 records are screened" in result.reason
+    assert check_stopping(_stopping_ws(screening), 2, min_screened=2).ok

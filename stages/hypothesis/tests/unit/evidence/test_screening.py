@@ -27,11 +27,12 @@ from logos_hypothesis.evidence.screening import (
     _Answer,
     _Decision,
     _problems,
+    agreement_restrictions,
     check_screening,
     cohen_kappa,
-    sampled,
     screening_tools,
 )
+from logos_hypothesis.literature.models import Paper, SearchReport
 from logos_hypothesis.settings import HypothesisSettings
 
 
@@ -61,8 +62,7 @@ class Ctx:
         self.llms = {"stage": ScriptedLLM(stage), "review": ScriptedLLM(review or [])}
         self.budget = TokenBudget(1_000_000, name="stage")
         self.usage = UsageMeter(budget=self.budget)
-        # No dual-screened sample unless a test asks for one, so each test scripts every call.
-        self.settings = HypothesisSettings(**{"screening_sample": 0.0, **settings})
+        self.settings = HypothesisSettings(**settings)
         self.writes: dict[str, Any] = {}
         self._keys: dict[str, int] = {}
         self._lock = threading.Lock()
@@ -121,12 +121,13 @@ def protocol(locked: bool = True) -> dict:
     ).model_dump(mode="json")
 
 
-def record(record_id: str, abstract: str = "An empirical study.") -> dict:
+def record(record_id: str, abstract: str = "An empirical study.", doi: str = "") -> dict:
     return Record(
         record_id=record_id,
         title=f"Title {record_id}",
         abstract=abstract,
         year=2020,
+        doi=doi,
         found_in_round=1,
     ).model_dump(mode="json")
 
@@ -138,8 +139,26 @@ def workspace(ctx: Ctx, records: list[dict]) -> Workspace:
     return ws
 
 
-async def run(ctx: Ctx, ws: Workspace, ids: list[str] | None = None) -> dict:
-    tool = screening_tools()[0].tool
+class FakeLiterature:
+    """The other sources: a lookup by DOI answers with the papers it was given."""
+
+    def __init__(self, papers: list[Paper] | None = None):
+        self.papers = papers or []
+        self.asked: list[list[str]] = []
+
+    async def lookup(self, dois: list[str]) -> SearchReport:
+        self.asked.append(list(dois))
+        return SearchReport(papers=self.papers)
+
+
+async def run(
+    ctx: Ctx,
+    ws: Workspace,
+    ids: list[str] | None = None,
+    literature: FakeLiterature | None = None,
+) -> dict:
+    port = literature or FakeLiterature()
+    tool = screening_tools(lambda _ctx: port)[0].tool
     with bound_workspace(ws):
         return await tool.run(ctx, ScreenArgs(record_ids=ids or []))
 
@@ -171,11 +190,11 @@ def decision(record_id, include, score=0.9, reason=None, screener="first"):
     )
 
 
-def screening(record_id, decisions, near=False, include=True, reason=None) -> dict:
+def screening(record_id, decisions, include=True, reason=None, title_only=False) -> dict:
     return Screening(
         record_id=record_id,
         decisions=decisions,
-        near_threshold=near,
+        title_only=title_only,
         include=include,
         reason=reason,
     ).model_dump(mode="json")
@@ -185,34 +204,75 @@ def screening(record_id, decisions, near=False, include=True, reason=None) -> di
 
 
 def test_the_tool_is_one_screen_tool_on_the_screen_action():
-    [ht] = screening_tools()
+    [ht] = screening_tools(lambda _ctx: FakeLiterature())
     assert ht.tool.name == "screen" and ht.action == SCREEN.name == "hypothesis.screen"
 
 
-async def test_a_record_without_abstract_is_excluded_by_code_without_a_model_call():
-    ctx = Ctx([])
+async def test_a_record_without_abstract_and_without_doi_is_read_on_its_title_and_never_included():
+    ctx = Ctx([answer(("r1", True, 0.6, None))])
     ws = workspace(ctx, [record("r1", abstract="  ")])
-    result = await run(ctx, ws)
-    assert ctx.llm_calls == 0
-    [s] = ws.get("screening")
-    assert s["include"] is False and s["reason"] == "no_abstract" and not s["near_threshold"]
-    [d] = s["decisions"]
-    assert d["screener"] == "first" and d["score"] == 0
-    assert result["excluded"] == 1
-
-
-async def test_a_clear_batch_needs_no_review_model_and_kappa_is_none():
-    ctx = Ctx([answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design"))])
-    ws = workspace(ctx, [record("r1"), record("r2")])
-    await run(ctx, ws)
+    lit = FakeLiterature()
+    result = await run(ctx, ws, literature=lit)
+    assert lit.asked == []
+    task = ctx.llms["stage"].tasks[0]["records"][0]
+    assert "Title r1" in task["title"] and task["record_id"] == "r1"
     assert ctx.llms["review"].calls == 0
-    assert [s["include"] for s in ws.get("screening")] == [True, False]
-    assert ws.get("screening")[1]["reason"] == "wrong_design"
-    assert "kappa" in ws.names() and ws.get("kappa") is None
+    [s] = ws.get("screening")
+    assert s["title_only"] is True and s["include"] is False and s["reason"] == "no_abstract"
+    assert [d["include"] for d in s["decisions"]] == [True]
+    assert result["title_only"] == 1 and result["included"] == 0
+    assert check_screening(ws).ok
+
+
+async def test_a_title_that_does_not_fit_gives_the_screeners_own_reason():
+    ctx = Ctx([answer(("r1", False, 0.9, "wrong_population"))])
+    ws = workspace(ctx, [record("r1", abstract="")])
+    await run(ctx, ws)
+    [s] = ws.get("screening")
+    assert s["title_only"] is True and s["include"] is False
+    assert s["reason"] == "wrong_population"
+
+
+async def test_another_source_gives_the_abstract_of_a_record_that_has_none():
+    ctx = Ctx(
+        [answer(("r1", True, 0.9, None))],
+        [answer(("r1", True, 0.9, None))],
+    )
+    ws = workspace(ctx, [record("r1", abstract="", doi="10.1/ABC")])
+    lit = FakeLiterature([Paper(paper_id="", title="T", doi="10.1/abc", abstract="Found text.")])
+    result = await run(ctx, ws, literature=lit)
+    assert lit.asked == [["10.1/ABC"]] and result["abstracts_found_by_doi"] == 1
+    assert ws.get("records")[0]["abstract"] == "Found text."
+    shown = ctx.llms["stage"].tasks[0]["records"][0]["abstract"]
+    assert "Found text." in shown
+    [s] = ws.get("screening")
+    assert s["title_only"] is False and s["include"] is True and len(s["decisions"]) == 2
+
+
+async def test_a_lookup_that_finds_no_abstract_leaves_the_record_on_its_title():
+    ctx = Ctx([answer(("r1", True, 0.9, None))])
+    ws = workspace(ctx, [record("r1", abstract="", doi="10.1/abc")])
+    lit = FakeLiterature([Paper(paper_id="", title="T", doi="10.1/abc", abstract=" ")])
+    result = await run(ctx, ws, literature=lit)
+    assert result["abstracts_found_by_doi"] == 0 and result["title_only"] == 1
+    assert ws.get("screening")[0]["title_only"] is True
+
+
+async def test_every_record_of_a_small_review_has_a_second_screener_even_when_the_first_is_sure():
+    ctx = Ctx(
+        [answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design"))],
+        [answer(("r1", True, 0.9, None), ("r2", False, 0.1, "wrong_design"))],
+    )
+    ws = workspace(ctx, [record("r1"), record("r2")])
+    got = await run(ctx, ws)
+    assert [len(s["decisions"]) for s in ws.get("screening")] == [2, 2]
+    assert got["kappa"] == 1.0 and got["dual_screened_all"] is True
+    assert check_screening(ws).ok
 
 
 async def test_the_batch_size_splits_the_first_screener_calls():
     ctx = Ctx(
+        [answer(("r1", True, 0.9, None), ("r2", True, 0.9, None)), answer(("r3", True, 0.9, None))],
         [answer(("r1", True, 0.9, None), ("r2", True, 0.9, None)), answer(("r3", True, 0.9, None))],
         screening_batch=2,
     )
@@ -223,7 +283,7 @@ async def test_the_batch_size_splits_the_first_screener_calls():
 
 
 async def test_the_task_shows_the_protocol_and_the_fixed_reasons_and_the_system_names_the_rules():
-    ctx = Ctx([answer(("r1", True, 0.9, None))])
+    ctx = Ctx([answer(("r1", True, 0.9, None))], [answer(("r1", True, 0.9, None))])
     ws = workspace(ctx, [record("r1")])
     await run(ctx, ws)
     task = ctx.llms["stage"].tasks[0]
@@ -236,22 +296,8 @@ async def test_the_task_shows_the_protocol_and_the_fixed_reasons_and_the_system_
     assert outside.startswith("<<outside:") and end == outside.replace("outside", "end")
     system = ctx.llms["stage"].systems[0]
     assert "reason is required" in system and "must be null" in system
-
-
-async def test_one_near_threshold_record_calls_the_review_model_once_without_the_first_decision():
-    ctx = Ctx(
-        [answer(("r1", True, 0.95, None), ("r2", True, 0.55, None))],
-        [answer(("r2", True, 0.8, None))],
-    )
-    ws = workspace(ctx, [record("r1"), record("r2")])
-    await run(ctx, ws)
-    review = ctx.llms["review"]
-    assert review.calls == 1
-    assert [r["record_id"] for r in review.tasks[0]["records"]] == ["r2"]
-    assert "earlier_decisions" not in review.tasks[0]["records"][0]
-    s1, s2 = ws.get("screening")
-    assert not s1["near_threshold"] and len(s1["decisions"]) == 1
-    assert s2["near_threshold"] and [d["screener"] for d in s2["decisions"]] == ["first", "second"]
+    assert "abstract is empty" in system and "title alone" in system
+    assert "confidence in your own decision" in system
 
 
 async def test_a_disagreement_adds_a_third_decision_that_wins():
@@ -269,14 +315,6 @@ async def test_a_disagreement_adds_a_third_decision_that_wins():
     shown = review.tasks[1]["records"][0]["earlier_decisions"]
     assert [d["include"] for d in shown] == [True, False]
     assert review.systems[1] != review.systems[0] and "settle a disagreement" in review.systems[1]
-
-
-async def test_agreement_in_the_band_adds_no_third_decision():
-    ctx = Ctx([answer(("r1", True, 0.45, None))], [answer(("r1", True, 0.7, None))])
-    ws = workspace(ctx, [record("r1")])
-    await run(ctx, ws)
-    assert ctx.llms["review"].calls == 1
-    assert len(ws.get("screening")[0]["decisions"]) == 2
 
 
 async def test_kappa_is_written_over_all_pairs_so_far():
@@ -305,7 +343,11 @@ async def test_after_an_amendment_of_the_criteria_every_record_is_screened_again
         [
             answer(("r1", False, 0.05, "wrong_population"), ("r2", False, 0.05, "wrong_design")),
             answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design")),
-        ]
+        ],
+        [
+            answer(("r1", False, 0.05, "wrong_population"), ("r2", False, 0.05, "wrong_design")),
+            answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design")),
+        ],
     )
     ws = workspace(ctx, [record("r1"), record("r2")])
     await run(ctx, ws)
@@ -335,7 +377,7 @@ async def test_the_tool_refuses_a_missing_or_unlocked_protocol():
 
 
 async def test_the_tool_refuses_an_unknown_id_and_an_already_screened_record():
-    ctx = Ctx([answer(("r1", True, 0.9, None))])
+    ctx = Ctx([answer(("r1", True, 0.9, None))], [answer(("r1", True, 0.9, None))])
     ws = workspace(ctx, [record("r1")])
     assert "r9" in (await run(ctx, ws, ["r9"]))["error"]
     await run(ctx, ws)
@@ -420,10 +462,13 @@ def test_kappa_is_none_when_chance_agreement_is_complete():
 # -- the contract check ---------------------------------------------------------------------------
 
 
-def checked(records: list[dict], screenings: list[dict] | None, kappa: Any = "absent") -> Any:
+def checked(
+    records: list[dict], screenings: list[dict] | None, kappa: Any = "absent", limit: int = 300
+) -> Any:
     ctx = Ctx([])
     ws = Workspace(ctx)
     ws.put("records", records, Actor.code)
+    ws.put("screening_dual_limit", limit, Actor.code)
     if screenings is not None:
         ws.put("screening", screenings, Actor.code)
     if kappa != "absent":
@@ -431,13 +476,27 @@ def checked(records: list[dict], screenings: list[dict] | None, kappa: Any = "ab
     return check_screening(ws)
 
 
-def test_the_check_is_green_for_a_complete_screening():
-    s = screening("r1", [decision("r1", True)])
-    assert checked([record("r1")], [s], None).ok
+def two(record_id: str, first: bool = True, second: bool = True) -> dict:
+    """A record with two independent decisions."""
+    return screening(
+        record_id,
+        [
+            decision(record_id, first, reason=None if first else "wrong_design"),
+            decision(
+                record_id, second, reason=None if second else "wrong_design", screener="second"
+            ),
+        ],
+        include=second,
+        reason=None if second else "wrong_design",
+    )
+
+
+def test_the_check_is_green_for_a_complete_dual_screening():
+    assert checked([record("r1")], [two("r1")], 1.0).ok
 
 
 def test_the_check_is_red_when_a_record_has_no_screening():
-    result = checked([record("r1"), record("r2")], [screening("r1", [decision("r1", True)])], None)
+    result = checked([record("r1"), record("r2")], [two("r1")], None)
     assert not result.ok and "r2" in result.reason
 
 
@@ -447,28 +506,73 @@ def test_the_check_is_red_for_an_exclusion_without_a_reason():
     assert not result.ok and "no reason" in result.reason and "r1" in result.reason
 
 
-def test_the_check_is_red_for_a_near_threshold_record_with_one_decision():
-    s = screening("r1", [decision("r1", True, 0.5)], near=True)
-    result = checked([record("r1")], [s], None)
-    assert not result.ok and "second decision" in result.reason
+def test_a_small_review_with_one_record_decided_once_is_red():
+    one = screening("r2", [decision("r2", True)])
+    result = checked([record("r1"), record("r2")], [two("r1"), one], 1.0)
+    assert not result.ok and "two screeners" in result.reason and "r2" in result.reason
+    assert "r1" not in result.reason.split("have one:")[1]
+
+
+def test_a_large_review_with_two_pairs_of_thirty_records_is_red():
+    # 30 records, 2 with two decisions: 2 < ceil(0.2 * 30) = 6
+    ids = [f"r{n}" for n in range(30)]
+    screenings = [two(ids[0]), two(ids[1]), *(screening(i, [decision(i, True)]) for i in ids[2:])]
+    result = checked([record(i) for i in ids], screenings, 1.0, limit=10)
+    assert not result.ok and "2 of 30" in result.reason and "a fifth" in result.reason
+
+
+def test_a_large_review_with_a_fifth_screened_twice_is_green():
+    ids = [f"r{n}" for n in range(30)]
+    screenings = [two(i) if n < 6 else screening(i, [decision(i, True)]) for n, i in enumerate(ids)]
+    assert checked([record(i) for i in ids], screenings, 1.0, limit=10).ok
+
+
+def test_the_check_is_green_when_every_record_is_screened_twice_and_agreement_is_low():
+    # kappa 0.5 is under the target of 0.8, and the screeners cannot be asked again.
+    ctx = Ctx([])
+    ws = Workspace(ctx)
+    ids = ["r1", "r2", "r3", "r4"]
+    ws.put("records", [record(i) for i in ids], Actor.code)
+    ws.put("screening_dual_limit", 300, Actor.code)
+    ws.put("screening_kappa_target", 0.8, Actor.code)
+    # first yes on r1 r2, no on r3 r4; second yes on r1 r3, no on r2 r4: po 0.5, pe 0.5, kappa 0
+    ws.put(
+        "screening",
+        [
+            two("r1", True, True),
+            two("r2", True, False),
+            two("r3", False, True),
+            two("r4", False, False),
+        ],
+        Actor.code,
+    )
+    ws.put(
+        "kappa",
+        cohen_kappa([(True, True), (True, False), (False, True), (False, False)]),
+        Actor.code,
+    )
+    assert check_screening(ws).ok
+    assert "below the target" in " ".join(agreement_restrictions(ws))
+
+
+def test_a_record_read_on_its_title_alone_needs_no_second_screener():
+    s = screening(
+        "r1",
+        [decision("r1", True)],
+        include=False,
+        reason="no_abstract",
+        title_only=True,
+    )
+    assert checked([record("r1", abstract="")], [s], None).ok
 
 
 def test_the_check_is_red_when_kappa_was_never_written():
-    s = screening("r1", [decision("r1", True)])
-    result = checked([record("r1")], [s])
+    result = checked([record("r1")], [two("r1")])
     assert not result.ok and "kappa" in result.reason
 
 
 def test_the_check_is_red_when_kappa_is_empty_but_two_records_have_two_decisions():
-    both = [decision("r1", True, 0.5), decision("r1", True, 0.5, screener="second")]
-    other = [
-        decision("r2", False, 0.5, "wrong_design"),
-        decision("r2", True, 0.5, screener="second"),
-    ]
-    screenings = [
-        screening("r1", both, near=True),
-        screening("r2", other, near=True, include=True),
-    ]
+    screenings = [two("r1", True, True), two("r2", False, True)]
     result = checked([record("r1"), record("r2")], screenings, None)
     assert not result.ok and "kappa" in result.reason
     assert checked([record("r1"), record("r2")], screenings, 0.0).ok
@@ -479,7 +583,11 @@ async def test_new_search_strings_keep_the_screening_and_only_new_records_are_sc
         [
             answer(("r1", True, 0.95, None)),
             answer(("r2", False, 0.05, "wrong_design")),
-        ]
+        ],
+        [
+            answer(("r1", True, 0.9, None)),
+            answer(("r2", False, 0.1, "wrong_design")),
+        ],
     )
     ws = workspace(ctx, [record("r1")])
     await run(ctx, ws)
@@ -494,102 +602,125 @@ async def test_new_search_strings_keep_the_screening_and_only_new_records_are_sc
     assert check_screening(ws).ok
 
 
-def test_the_sample_is_fixed_by_record_id_and_its_share() -> None:
-    ids = [f"p-{n}" for n in range(1000)]
-    picked = [i for i in ids if sampled(i, 0.2)]
-    assert 150 < len(picked) < 250
-    assert picked == [i for i in ids if sampled(i, 0.2)]
-    assert not any(sampled(i, 0.0) for i in ids) and all(sampled(i, 1.0) for i in ids)
+# -- large reviews and low agreement -------------------------------------------------------------
 
 
-async def test_a_sampled_record_gets_a_second_screener_even_when_the_first_is_sure():
-    ctx = Ctx(
-        [answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design"))],
-        [answer(("r1", True, 0.9, None), ("r2", False, 0.1, "wrong_design"))],
-        screening_sample=1.0,
-    )
-    ws = workspace(ctx, [record("r1"), record("r2")])
-    got = await run(ctx, ws)
-    assert got["near_threshold"] == 0 and got["kappa"] == 1.0
-    stored = ws.get("screening")
-    assert [len(s["decisions"]) for s in stored] == [2, 2]
-    assert not any(s["near_threshold"] for s in stored)
-    assert check_screening(ws).ok
-
-
-# -- low agreement --------------------------------------------------------------------------------
-
-
-def _low_agreement_ctx(**settings: Any) -> Ctx:
-    # r1 and r2 are sampled for the second screener and disagree, so kappa is negative. r3 and r4
-    # are sure to the first screener and were not sampled.
+def _large_review_ctx(escalates: bool, **settings: Any) -> Ctx:
+    # Six records, a limit of zero: the second screener decides r1 and r6 (every fifth, from the
+    # first) and disagrees on both, so kappa is -1. Then it decides r2 to r5, and the third
+    # screener settles r1 and r6.
     first = answer(
         ("r1", True, 0.9, None),
         ("r2", False, 0.1, "wrong_design"),
         ("r3", True, 0.95, None),
         ("r4", False, 0.05, "wrong_design"),
+        ("r5", True, 0.9, None),
+        ("r6", False, 0.1, "wrong_design"),
     )
+    second = answer(("r1", False, 0.1, "wrong_design"), ("r6", True, 0.9, None))
+    rest = answer(
+        ("r2", False, 0.1, "wrong_design"),
+        ("r3", True, 0.9, None),
+        ("r4", False, 0.1, "wrong_design"),
+        ("r5", True, 0.9, None),
+    )
+    thirds = [answer(("r1", True, 0.9, None)), answer(("r6", False, 0.1, "wrong_design"))]
     return Ctx(
         [first],
-        [
-            answer(("r1", False, 0.1, "wrong_design"), ("r2", True, 0.9, None)),
-            answer(("r3", True, 0.9, None), ("r4", False, 0.1, "wrong_design")),
-            answer(("r1", True, 0.9, None)),
-            answer(("r2", False, 0.1, "wrong_design")),
-        ],
-        screening_band=0.0,
+        [second, rest, *thirds] if escalates else [second, *thirds],
+        screening_dual_limit=0,
         **settings,
     )
 
 
-def _sample_only(monkeypatch: pytest.MonkeyPatch, ids: set[str]) -> None:
-    monkeypatch.setattr(
-        "logos_hypothesis.evidence.screening.sampled", lambda record_id, share: record_id in ids
-    )
+def _six() -> list[dict]:
+    return [record(f"r{i}") for i in range(1, 7)]
 
 
-async def test_kappa_below_the_target_has_the_second_screener_decide_every_record(monkeypatch):
-    _sample_only(monkeypatch, {"r1", "r2"})
-    ctx = _low_agreement_ctx(screening_kappa_target=0.8)
-    ws = workspace(ctx, [record(f"r{i}") for i in range(1, 5)])
+async def test_a_large_review_screens_every_fifth_record_twice_and_all_when_kappa_is_low():
+    ctx = _large_review_ctx(True, screening_kappa_target=0.8)
+    ws = workspace(ctx, _six())
     got = await run(ctx, ws)
     stored = {s["record_id"]: s for s in ws.get("screening")}
     assert got["dual_screened_all"] is True and got["kappa_target"] == 0.8
-    assert [d["screener"] for d in stored["r3"]["decisions"]] == ["first", "second"]
-    assert [d["screener"] for d in stored["r4"]["decisions"]] == ["first", "second"]
+    assert [r["record_id"] for r in ctx.llms["review"].tasks[0]["records"]] == ["r1", "r6"]
+    assert [r["record_id"] for r in ctx.llms["review"].tasks[1]["records"]] == [
+        "r2",
+        "r3",
+        "r4",
+        "r5",
+    ]
+    assert all(len(s["decisions"]) >= 2 for s in stored.values())
+    assert check_screening(ws).ok
 
 
-async def test_kappa_at_the_target_leaves_the_other_records_to_one_screener(monkeypatch):
-    _sample_only(monkeypatch, {"r1", "r2"})
-    ctx = _low_agreement_ctx(screening_kappa_target=-1.0)
-    ws = workspace(ctx, [record(f"r{i}") for i in range(1, 5)])
+async def test_a_large_review_at_the_target_leaves_the_other_records_to_one_screener():
+    ctx = _large_review_ctx(False, screening_kappa_target=-1.0)
+    ws = workspace(ctx, _six())
     got = await run(ctx, ws)
     stored = {s["record_id"]: s for s in ws.get("screening")}
     assert got["dual_screened_all"] is False
-    assert len(stored["r3"]["decisions"]) == 1 and len(stored["r4"]["decisions"]) == 1
+    assert [r["record_id"] for r in ctx.llms["review"].tasks[0]["records"]] == ["r1", "r6"]
+    assert all(len(stored[i]["decisions"]) == 1 for i in ("r2", "r3", "r4", "r5"))
+    assert check_screening(ws).ok  # 2 of 6 is more than a fifth
 
 
-async def test_kappa_still_below_the_target_after_dual_screening_is_a_red_check_for_a_gap(
-    monkeypatch,
-):
-    _sample_only(monkeypatch, {"r1", "r2"})
-    ctx = _low_agreement_ctx(screening_kappa_target=0.8)
-    ws = workspace(ctx, [record(f"r{i}") for i in range(1, 5)])
+async def test_the_published_agreement_names_the_target_and_the_counts():
+    ctx = _large_review_ctx(True, screening_kappa_target=0.8)
+    ws = workspace(ctx, _six())
     await run(ctx, ws)
-    assert ws.get("kappa") < 0.8
-    got = check_screening(ws)
-    assert got.ok is False
-    assert "below the target 0.80" in got.reason and "cannot_repair" in got.reason
-    assert "decided every record" not in got.reason
+    [line] = agreement_restrictions(ws)
+    # r1 and r6 end on the third screener's side, but the pairs are first against second: r1 yes
+    # against no, r6 no against yes, and the four others agree (r3 r5 both yes; r2 r4 both no).
+    assert "6 of 6 records" in line and "both included 2" in line and "both excluded 2" in line
+    assert "only the first included 1" in line and "only the second included 1" in line
+    # po 4/6, first yes 3/6, second yes 3/6, pe 0.5: kappa (0.6667 - 0.5) / 0.5 = 0.33
+    assert "kappa 0.33, target 0.80, below the target" in line
 
 
-async def test_kappa_at_or_above_the_target_keeps_the_check_green():
-    ctx = Ctx(
-        [answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design"))],
-        [answer(("r1", True, 0.9, None), ("r2", False, 0.1, "wrong_design"))],
-        screening_sample=1.0,
+def test_a_review_with_no_pairs_says_so():
+    ws = workspace(Ctx([]), [record("r1")])
+    ws.put("screening", [screening("r1", [decision("r1", True)])], Actor.code)
+    assert agreement_restrictions(ws) == [
+        "Screening agreement: no record was screened by two screeners."
+    ]
+
+
+async def test_the_titles_of_records_read_on_a_title_alone_are_published():
+    ctx = Ctx([answer(("r1", True, 0.6, None))])
+    ws = workspace(ctx, [record("r1", abstract="")])
+    await run(ctx, ws)
+    [line] = agreement_restrictions(ws)
+    assert "1 records" in line and "Title r1" in line and "title alone" in line
+
+
+# -- kappa against hand-computed 2x2 tables -------------------------------------------------------
+
+
+def _table(both_yes: int, only_first: int, only_second: int, both_no: int):
+    return (
+        [(True, True)] * both_yes
+        + [(True, False)] * only_first
+        + [(False, True)] * only_second
+        + [(False, False)] * both_no
     )
-    ws = workspace(ctx, [record("r1"), record("r2")])
-    got = await run(ctx, ws)
-    assert got["dual_screened_all"] is False
-    assert check_screening(ws).ok
+
+
+def test_kappa_of_the_planted_run_table():
+    # Both yes 111, first yes second no 4, first no second yes 48, both no 82; n = 245.
+    # po = 193/245; first yes = 115/245; second yes = 159/245;
+    # pe = (115 * 159 + 130 * 86) / 245^2 = 29465 / 60025; po = 47285 / 60025;
+    # kappa = (47285 - 29465) / (60025 - 29465) = 17820 / 30560 = 0.5831
+    assert cohen_kappa(_table(111, 4, 48, 82)) == pytest.approx(0.58311, abs=1e-4)
+
+
+def test_kappa_of_a_balanced_table_with_two_disagreement_cells():
+    # 30, 10, 10, 50; n = 100: po 0.8; first yes 0.4; second yes 0.4; pe = 0.16 + 0.36 = 0.52;
+    # kappa = 0.28 / 0.48 = 0.5833
+    assert cohen_kappa(_table(30, 10, 10, 50)) == pytest.approx(0.58333, abs=1e-4)
+
+
+def test_kappa_of_a_small_table():
+    # 9, 1, 2, 8; n = 20: po 0.85; first yes 10/20; second yes 11/20;
+    # pe = 0.5 * 0.55 + 0.5 * 0.45 = 0.5; kappa = 0.35 / 0.5 = 0.7
+    assert cohen_kappa(_table(9, 1, 2, 8)) == pytest.approx(0.7)

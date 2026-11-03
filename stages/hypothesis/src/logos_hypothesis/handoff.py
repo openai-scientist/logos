@@ -28,6 +28,7 @@ from logos_contract.handoff import (
 from logos_engine.harness import Workspace
 
 from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
+from logos_hypothesis.evidence.screening import agreement_restrictions
 from logos_hypothesis.evidence.search import RATE_LIMIT, build_prisma, failed_sources
 from logos_hypothesis.hypotheses import check_selected_set
 
@@ -223,6 +224,7 @@ def review_restrictions(ws: Workspace) -> list[str]:
         restrictions.append(
             "Named in the protocol but not searched: " + ", ".join(unsearched) + "."
         )
+    restrictions.extend(agreement_restrictions(ws))
     return restrictions
 
 

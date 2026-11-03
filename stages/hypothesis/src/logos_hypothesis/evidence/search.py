@@ -175,10 +175,12 @@ def check_stopping(
             "no record is eligible yet, so the search has not found the evidence; amend the "
             "protocol (broader search strings or criteria), lock it, search and screen again",
         )
-    if len(screened) < min_screened:
+    read = sum(1 for s in ws.get("screening") or [] if not s.get("title_only"))
+    if read < min_screened:
         return CheckResult(
             False,
-            f"{len(screened)} records are screened and the review needs at least {min_screened}"
+            f"{read} records are screened and the review needs at least {min_screened}; a record "
+            "read on its title alone does not count"
             + (
                 limit
                 if capped

@@ -133,8 +133,11 @@ to count the columns.
   true_gap only when at least two sources returned hits for it, no page of them was full (hits at
   the limit) and no card without an effect exists; otherwise it is search_limited, which says the
   search was too narrow to show a gap.
-- Screening: agreement below screening_kappa_target makes the second screener decide every other
-  record of the call. If kappa stays below the target, call cannot_repair to keep it as a gap.
+- Screening: a review of at most screening_dual_limit records has every record screened by two
+  screeners; a larger one every fifth record, and every other record of the call when kappa is
+  below screening_kappa_target. The agreement is published, not repaired. A record with no abstract
+  is looked up by DOI; one still without an abstract is read on its title alone and never
+  included, and does not count toward min_screened.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
   quote is copied from the abstract and each number is in its quote. Code already makes the first
   search round, the screening, the extraction, the appraisal and the map with no ids before a
@@ -335,7 +338,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         tools=[
             *protocol_tools(),
             *search_tools(literature),
-            *screening_tools(),
+            *screening_tools(literature),
             *card_tools(),
             *appraisal_tools(),
             *map_tools(),
