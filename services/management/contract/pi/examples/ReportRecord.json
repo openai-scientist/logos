@@ -2,6 +2,7 @@
   "analysis_id": "E1",
   "confirmatory": true,
   "deviations": [],
+  "flags": [],
   "grade": "B",
   "hypothesis_ids": [
     "H1"

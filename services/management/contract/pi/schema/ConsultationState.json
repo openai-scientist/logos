@@ -940,6 +940,13 @@
           "title": "Deviations",
           "type": "array"
         },
+        "flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
         "grade": {
           "enum": [
             "A",

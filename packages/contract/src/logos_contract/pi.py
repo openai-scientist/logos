@@ -337,7 +337,9 @@ class ReportRecord(ContractModel):
     role: str
     verdict: str
     grade: Grade
+    #: True for the main program of a hypothesis. It is not the label the plan gave the hypothesis.
     confirmatory: bool
+    flags: list[str] = Field(default_factory=list)
     deviations: list[str] = Field(default_factory=list)
 
 
