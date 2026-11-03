@@ -52,12 +52,3 @@ def validation_levels(series: pd.Series, min_cell: int, max_levels: int) -> list
                 counts[text] = counts.get(text, 0) + 1
     shown = sorted((t for t, n in counts.items() if n >= min_cell), key=lambda t: (-counts[t], t))
     return shown[:max_levels]
-
-
-def pair_overlap(
-    primary_col: pd.Series, validation_col: pd.Series, value_map: Mapping[str, str] | None = None
-) -> float:
-    """The share of the primary's levels that the validation column also has."""
-    if is_numeric(primary_col) and is_numeric(validation_col):
-        return 1.0
-    return overlap_share(level_set(primary_col, value_map), level_set(validation_col))

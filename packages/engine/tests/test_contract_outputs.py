@@ -177,8 +177,8 @@ async def test_publish_review_uploads_draft_and_findings_and_anchors_them(tmp_pa
 
 
 async def test_publish_review_with_an_error_reports_it(tmp_path):
-    def review(ctx):
-        ctx.publish_review_blocking(
+    async def review(ctx):
+        await ctx.publish_review(
             1, ("plan-draft.md", "demo.plan/v1", "x"), [_finding()], False, "reviewer failed"
         )
         return StepResult(outputs={PLAN: "p"})
@@ -194,8 +194,8 @@ async def test_publish_review_with_an_error_reports_it(tmp_path):
 
 
 async def test_publish_review_rejects_a_passed_flag_that_contradicts_the_findings(tmp_path):
-    def review(ctx):
-        ctx.publish_review_blocking(1, ("d.md", "demo.plan/v1", "x"), [_finding()], True)
+    async def review(ctx):
+        await ctx.publish_review(1, ("d.md", "demo.plan/v1", "x"), [_finding()], True)
         return StepResult(outputs={PLAN: "p"})
 
     h = await _harness(tmp_path, _spec(_noop, review))

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
-from ..context import Answer, AskOption
+from ..context import AskOption
 from .checkpoint import Checkpoint, render, words
 from .contract import Actor, Workspace
 from .host import HarnessHost
@@ -59,7 +59,6 @@ class DecisionEntry(BaseModel):
     reason: str = ""
     #: What the researcher typed when they did not approve.
     typed: str = ""
-    overturned: bool = False
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -221,13 +220,6 @@ class ActionPipeline:
             and e.outcome is Outcome.refused
             and e.reason.startswith(NOT_APPROVED)
         )
-
-    def overturn(self, entry_index: int, answer: Answer) -> None:
-        """Record that the researcher rejected an action that already ran. The action is never
-        run again; undoing its effect is the caller's step."""
-        if answer.option_id != APPROVE:
-            self._entries[entry_index].overturned = True
-            self._save()
 
     def _finish(
         self,
