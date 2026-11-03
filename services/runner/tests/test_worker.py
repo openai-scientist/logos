@@ -9,7 +9,7 @@ from logos_contract import paths as wire
 from logos_runner.datasets import DatasetList, LocalDataset
 from logos_runner.settings import Settings, SettingsError
 from logos_runner.worker import Worker
-from tests.helpers import experiment, make_dry_run_request, make_request
+from tests.test_table import make_request
 
 JOB_ID = "11111111-2222-3333-4444-555555555555"
 VERSION = "00000000-0000-0000-0000-000000000001"
@@ -52,8 +52,8 @@ def worker(platform, tmp_path, path=None, sha256=None) -> Worker:
 
 @pytest.fixture
 def job(dataset):
-    path, sha256, card = dataset
-    return make_request(card, sha256, [experiment()]), path
+    path, sha256, _ = dataset
+    return make_request(sha256), path
 
 
 def test_the_worker_claims_opens_the_registered_file_computes_and_posts(job, tmp_path):
@@ -63,7 +63,7 @@ def test_the_worker_claims_opens_the_registered_file_computes_and_posts(job, tmp
     assert runner.run_once() is True
     (posted,) = platform.results
     assert posted["status"] == "done"
-    assert posted["rows"][0]["status"] == "computed"
+    assert posted["table"]
     assert platform.auth == {f"Bearer {TOKEN}"}
     assert path.exists()  # the registered file is never removed
     assert runner.run_once() is False  # the next claim finds no job (204)
@@ -104,15 +104,3 @@ def test_settings_need_the_platform_url_the_token_and_the_home():
     for missing in env:
         with pytest.raises(SettingsError, match=missing):
             Settings.from_environment({k: v for k, v in env.items() if k != missing})
-
-
-def test_a_dry_run_job_never_asks_for_a_file(dataset, tmp_path):
-    _, _, card = dataset
-    request = make_dry_run_request(card, [experiment(), experiment("E2", outcome=["absent"])])
-    platform = FakePlatform(request)
-    assert worker(platform, tmp_path).run_once() is True
-    (posted,) = platform.results
-    assert posted["status"] == "done"
-    computed, missing = posted["rows"]
-    assert computed["status"] == "computed" and computed["estimate"] is None
-    assert missing["reason"] == "missing_variable"

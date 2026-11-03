@@ -131,20 +131,11 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "p_value": 0.01,
         "n_used": 120,
     }
-    row_result = {
-        "experiment_id": "E1",
-        "status": "computed",
-        "family": "mean_difference",
-        "estimate": estimate,
-        "diagnostics": [{"check": "vif_above_10", "value": 2.1, "bad": False}],
-        "variants": [{"variant": "no_covariates", "status": "computed", "estimate": estimate}],
-        "negative_control": {"k": 20, "n_significant": 1},
-    }
+    diagnostic = {"check": "vif_above_10", "value": 2.1, "bad": False}
     job_result = {
         "status": "done",
-        "rows": [row_result],
         "runner_version": "example",
-        "split_mask_sha256": "3" * 64,
+        "table": [{"hash": "3" * 64}],
     }
     ingest_report = {
         "source": {"filename": "data.csv", "format": "csv", "sha256": "1" * 64},
@@ -171,57 +162,11 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "disclosure": "standard",
     }
-    bundle_digest = {
-        "experiment_id": "E1",
-        "sha256": "d287bb7f9d15abdc5b6e98536263815744b6ef21c8f3c839fc434ca70d8efe99",
-    }
-    bundle = bundle_digest | {"code": "print(1)"}
-    calibration = {
-        "experiment_id": "E1",
-        "passed": True,
-        "checks": [{"name": "planted", "passed": True, "estimate": 0.4, "p_value": 0.01}],
-    }
     job_request = {
-        "kind": "execute",
+        "kind": "table",
         "dataset_version_id": "d1",
         "snapshot_sha256": "1" * 64,
-        "seal_id": "seal1",
-        "spec_sha256": "4" * 64,
-        "spec": {
-            "plan_sha256": "5" * 64,
-            "experiments": [
-                {
-                    "experiment_id": "E1",
-                    "type": "analysis",
-                    "hypothesis_ids": ["H1"],
-                    "datasets": ["D1"],
-                    "baselines": [],
-                    "metrics": [],
-                    "controls": [],
-                    "outcome": ["score"],
-                    "exposure": ["group"],
-                    "plan_section": "## Experiment E1",
-                    "family": "mean_difference",
-                }
-            ],
-        },
-        "card": {
-            "title": "Example survey",
-            "n_rows": 120,
-            "n_columns": 1,
-            "source": {"filename": "data.csv", "format": "csv", "sha256": "1" * 64},
-            "variables": [
-                {
-                    "name": "score",
-                    "position": 0,
-                    "type": "numeric",
-                    "measure": "scale",
-                    "measure_source": "code",
-                    "summary": {"n_valid": 120, "n_missing": 0},
-                }
-            ],
-        },
-        "seed": 7,
+        "table": {"filename": "data.csv", "calls": [{"op": "hash"}]},
     }
     request = {
         "contract_version": c.CONTRACT_VERSION,
@@ -351,10 +296,8 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "ResearchCase": research_case,
         "CaseDataset": case_dataset,
         "Estimate": estimate,
-        "DiagnosticResult": row_result["diagnostics"][0],
-        "VariantResult": row_result["variants"][0],
-        "NegativeControl": row_result["negative_control"],
-        "RowResult": row_result,
+        "DiagnosticResult": diagnostic,
+        "NegativeControl": {"k": 20, "n_significant": 1},
         "JobResult": job_result,
         "JobLimits": {},
         "ProfileOptions": {},
@@ -381,9 +324,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "version_number": 1,
         },
         "JobRequest": job_request,
-        "Bundle": bundle,
-        "Plant": {"direction": 1, "seed": 7},
-        "ExploreAsk": {},
         "TableCall": {"op": "complete", "args": {"groups": [["score", "group"]]}},
         "TableRecipe": {
             "steps": [
@@ -408,19 +348,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "filename": "data.csv",
             "calls": [{"op": "complete", "args": {"groups": [["score", "group"]]}}],
         },
-        "Pattern": {
-            "pattern_id": "p1",
-            "outcome": "score",
-            "exposure": "group",
-            "family": "mean_difference",
-            "estimate": estimate,
-            "p_adjusted": 0.01,
-        },
-        "CalibrationCheck": calibration["checks"][0],
-        "Calibration": calibration,
-        "BundleDigest": bundle_digest,
-        "BundleSeal": {"bundles": [bundle_digest], "calibrations": [calibration]},
-        "BundleSealed": {"bundle_seal_ids": ["bs1"]},
         "EnvelopeEntry": envelope_entry,
         "EnvelopeReceipt": {"entry_id": "H1-main", "received_at": "2026-10-14T00:00:01.000000Z"},
         "UnsealRequest": {

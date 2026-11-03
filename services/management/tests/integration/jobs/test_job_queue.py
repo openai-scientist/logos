@@ -1,80 +1,32 @@
 import asyncio
-import hashlib
 import io
-import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from logos_contract import CaseDataset, JobRequest, JobResult, JobState
-from logos_contract.artifacts import DATASET_DATA_CARD, EXPERIMENT_DESIGN_EXPERIMENT_INDEX
+from logos_contract import JobRequest, JobResult, JobState
 from pydantic import SecretStr
 from sqlalchemy import func, select
 
 from management.datasets.models import Dataset, DatasetVersion
-from management.infra.file_store import iter_file, put_json
+from management.infra.file_store import iter_file
 from management.projects.removal import delete_project_rows
-from management.research.case import load
-from management.research.jobs.models import ResearchBundleSeal, ResearchSeal, RunnerJob
-from management.research.models import ResearchRun, RunArtifact
+from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.models import ResearchRun
 from tests.helpers.research import open_pipeline
 
 ENGINE_KEY = {"X-Service-Key": "test-service-key"}
 RUNNER_KEY = {"X-Service-Key": "runner-service-key-for-tests"}
 CONTENT = b"a,b\n1,2\n"
 SHA = "a" * 64
-SEALED_SNAPSHOT = "d" * 64
 REQUEST_LIMIT = 1800
-SEAL_ID = str(UUID(int=9))
-RESULT = {"status": "done", "rows": [], "runner_version": "1.0"}
+RESULT = {"status": "done", "runner_version": "1.0"}
 REQUEST = {
-    "kind": "execute",
+    "kind": "table",
     "dataset_version_id": "",
     "snapshot_sha256": SHA,
-    "seal_id": SEAL_ID,
-    "spec_sha256": "",
-    "spec": {
-        "plan_sha256": SHA,
-        "experiments": [
-            {
-                "experiment_id": "E1",
-                "type": "analysis",
-                "hypothesis_ids": ["H1"],
-                "datasets": ["D1"],
-                "baselines": [],
-                "metrics": [],
-                "controls": [],
-                "plan_section": "## Experiment E1",
-                "family": "mean_difference",
-                "reference_level": "control",
-                "event_level": "yes",
-            }
-        ],
-    },
-    "card": {
-        "title": "Survey",
-        "n_rows": 12,
-        "n_columns": 1,
-        "source": {"filename": "d.csv", "format": "csv", "sha256": SHA},
-        "variables": [
-            {
-                "name": "x",
-                "position": 0,
-                "type": "numeric",
-                "measure": "scale",
-                "measure_source": "code",
-                "summary": {"n_valid": 12, "n_missing": 0},
-            }
-        ],
-    },
-    "seed": 7,
+    "table": {"filename": "d.csv", "calls": [{"op": "hash"}]},
 }
-
-
-def spec_digest():
-    return hashlib.sha256(
-        json.dumps(REQUEST["spec"], ensure_ascii=False, separators=(",", ":")).encode()
-    ).hexdigest()
 
 
 CLAIM = "/api/v1/internal/runner/jobs/claim"
@@ -108,39 +60,17 @@ async def queue(tmp_path):
         db.add(version)
         await db.flush()
         run.dataset_version_id = version.id
-        digests = {}
-        for schema_id, body in (
-            (EXPERIMENT_DESIGN_EXPERIMENT_INDEX, REQUEST["spec"]),
-            (DATASET_DATA_CARD, REQUEST["card"]),
-        ):
-            artifact_key = f"runs/{run.id}/{uuid4()}.json"
-            stored_json = await put_json(harness.app.state.file_store, artifact_key, body)
-            digests[schema_id] = stored_json.sha256
-            db.add(
-                RunArtifact(
-                    run_id=run.id,
-                    stage_run_id=stage.id,
-                    schema_id=schema_id,
-                    version=1,
-                    kind="other",
-                    filename="a.json",
-                    content_type="application/json",
-                    storage_key=artifact_key,
-                    size_bytes=stored_json.size_bytes,
-                    sha256=stored_json.sha256,
-                )
-            )
         db.add(
             ResearchSeal(
-                id=UUID(SEAL_ID),
+                id=UUID(int=9),
                 research_run_id=run.id,
                 stage_key=stage.stage_key,
                 plan_sha256=SHA,
-                spec_sha256=digests[EXPERIMENT_DESIGN_EXPERIMENT_INDEX],
+                spec_sha256=SHA,
                 case_version=1,
                 dataset_version_id=version.id,
-                snapshot_sha256=SEALED_SNAPSHOT,
-                card_sha256=digests[DATASET_DATA_CARD],
+                snapshot_sha256=SHA,
+                card_sha256=SHA,
                 split_mask_sha256=None,
                 confirmatory=True,
             )
@@ -154,7 +84,7 @@ def jobs_path(stage, engine=None):
 
 
 def request_for(version, **more):
-    return REQUEST | {"dataset_version_id": str(version.id), "spec_sha256": spec_digest()} | more
+    return REQUEST | {"dataset_version_id": str(version.id)} | more
 
 
 async def submit(client, stage, version, **more):
@@ -217,8 +147,8 @@ async def test_submit_refuses_closed_stage_other_dataset_and_bad_body(queue):
     async with harness.client() as client:
         other = await submit(client, stage, version, dataset_version_id=str(uuid4()))
         assert other.status_code == 409 and other.json()["code"] == "JOB_DATASET_MISMATCH"
-        bad = await submit(client, stage, version, kind="other")
-        assert bad.status_code == 422
+        for kind in ("other", "execute", "dry_run", "count", "explore", "agent_trial"):
+            assert (await submit(client, stage, version, kind=kind)).status_code == 422
         await db.refresh(stage)
         stage.status = "STOPPED"
         await db.commit()
@@ -273,7 +203,7 @@ async def test_claim_hands_each_job_out_once_oldest_first(queue):
     harness, _, stage, version = queue
     async with harness.client() as client:
         first = (await submit(client, stage, version)).json()["job_id"]
-        second = (await submit(client, stage, version, seed=8)).json()["job_id"]
+        second = (await submit(client, stage, version, snapshot_sha256="b" * 64)).json()["job_id"]
         got = [(await client.post(CLAIM, headers=RUNNER_KEY)).json()["job_id"] for _ in range(2)]
         assert got == [first, second]
         assert (await client.post(CLAIM, headers=RUNNER_KEY)).status_code == 204
@@ -331,35 +261,15 @@ async def test_dataset_streams_only_for_a_running_job(queue):
         assert unknown.status_code == 404
 
 
-async def test_a_job_is_stored_with_the_sealed_spec_card_and_snapshot(queue):
+async def test_a_job_takes_its_disclosure_from_the_dataset_version(queue):
     harness, db, stage, version = queue
-    forged_spec = REQUEST["spec"] | {"plan_sha256": "f" * 64}
-    forged_card = REQUEST["card"] | {"title": "Forged"}
     async with harness.client() as client:
-        sent = await submit(
-            client,
-            stage,
-            version,
-            spec=forged_spec,
-            card=forged_card,
-            snapshot_sha256="e" * 64,
-        )
+        sent = await submit(client, stage, version, disclosure="strict")
         assert sent.status_code == 201, sent.text
         job = await db.get(RunnerJob, UUID(sent.json()["job_id"]))
     stored = JobRequest.model_validate(job.request)
-    assert stored.spec.plan_sha256 == SHA
-    assert stored.card.title == "Survey"
-    assert stored.snapshot_sha256 == SEALED_SNAPSHOT
+    assert stored.disclosure == version.disclosure != "strict"
     assert stored.dataset_version_id == str(version.id)
-
-
-async def test_a_seal_whose_artifacts_are_gone_refuses_the_job(queue):
-    harness, db, stage, version = queue
-    await db.execute(RunArtifact.__table__.delete())
-    await db.commit()
-    async with harness.client() as client:
-        refused = await submit(client, stage, version)
-    assert refused.status_code == 409 and refused.json()["code"] == "SEAL_MISMATCH"
 
 
 async def test_a_job_is_not_stale_inside_its_own_time_limit(queue):
@@ -420,277 +330,3 @@ async def test_removing_a_project_removes_its_jobs_and_seals(queue):
     await db.commit()
     assert await db.scalar(select(func.count(RunnerJob.id))) == 0
     assert await db.scalar(select(func.count(ResearchSeal.id))) == 0
-
-
-DRY_SNAPSHOT = "c" * 64
-NO_DATASET_MESSAGE = "Accept the dataset stage before experiment design runs its dry run."
-
-
-async def settle_dataset_block(db, version, *, present=True):
-    """Give the run's case the dataset block the dataset gate writes (or take it away)."""
-    seal = await db.scalar(select(ResearchSeal))
-    run = await db.get(ResearchRun, seal.research_run_id)
-    case = load(run)
-    block = (
-        CaseDataset(
-            dataset_version_id=str(version.id),
-            snapshot_sha256=DRY_SNAPSHOT,
-            card_sha256=seal.card_sha256,
-            storage="platform",
-        )
-        if present
-        else None
-    )
-    run.research_case = case.model_copy(update={"dataset": block}).model_dump(mode="json")
-    await db.commit()
-
-
-def dry_run_body(version, **more):
-    body = REQUEST | {"kind": "dry_run", "dataset_version_id": str(version.id)}
-    del body["seal_id"], body["spec_sha256"]
-    return body | more
-
-
-async def test_jobs_dry_run_needs_no_seal_and_takes_card_and_snapshot_from_the_case(queue):
-    harness, db, stage, version = queue
-    await settle_dataset_block(db, version)
-    engine_spec = REQUEST["spec"] | {"plan_sha256": "f" * 64}
-    async with harness.client() as client:
-        sent = await client.post(
-            jobs_path(stage),
-            json=dry_run_body(
-                version,
-                spec=engine_spec,
-                card=REQUEST["card"] | {"title": "Forged"},
-                snapshot_sha256="e" * 64,
-            ),
-            headers=ENGINE_KEY,
-        )
-        assert sent.status_code == 201, sent.text
-        job = await db.get(RunnerJob, UUID(sent.json()["job_id"]))
-    stored = JobRequest.model_validate(job.request)
-    assert job.kind == "dry_run"
-    assert stored.kind == "dry_run" and stored.seal_id is None
-    assert stored.spec.plan_sha256 == "f" * 64
-    assert stored.card.title == "Survey"
-    assert stored.snapshot_sha256 == DRY_SNAPSHOT
-    assert stored.dataset_version_id == str(version.id)
-
-
-async def test_jobs_dry_run_without_a_dataset_block_answers_job_no_dataset(queue):
-    harness, db, stage, version = queue
-    await settle_dataset_block(db, version, present=False)
-    async with harness.client() as client:
-        refused = await client.post(
-            jobs_path(stage), json=dry_run_body(version), headers=ENGINE_KEY
-        )
-    assert refused.status_code == 409
-    assert refused.json()["code"] == "JOB_NO_DATASET"
-    assert refused.json()["message"] == NO_DATASET_MESSAGE
-
-
-async def test_jobs_dry_run_with_a_card_missing_from_the_run_answers_job_no_dataset(queue):
-    harness, db, stage, version = queue
-    await settle_dataset_block(db, version)
-    await db.execute(RunArtifact.__table__.delete())
-    await db.commit()
-    async with harness.client() as client:
-        refused = await client.post(
-            jobs_path(stage), json=dry_run_body(version), headers=ENGINE_KEY
-        )
-    assert refused.status_code == 409 and refused.json()["code"] == "JOB_NO_DATASET"
-
-
-async def test_jobs_execute_without_a_seal_still_answers_seal_mismatch(queue):
-    harness, db, stage, version = queue
-    await settle_dataset_block(db, version)
-    async with harness.client() as client:
-        refused = await submit(client, stage, version, seal_id=str(uuid4()))
-    assert refused.status_code == 409 and refused.json()["code"] == "SEAL_MISMATCH"
-
-
-async def test_jobs_dataset_is_never_served_to_a_running_dry_run(queue):
-    harness, db, stage, version = queue
-    await settle_dataset_block(db, version)
-    async with harness.client() as client:
-        sent = await client.post(jobs_path(stage), json=dry_run_body(version), headers=ENGINE_KEY)
-        job_id = sent.json()["job_id"]
-        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
-        assert claimed.json()["job_id"] == job_id
-        refused = await client.get(runner_path(job_id, "dataset"), headers=RUNNER_KEY)
-    assert refused.status_code == 409
-    assert refused.json()["code"] == "JOB_HAS_NO_DATASET"
-    assert CONTENT not in refused.content
-
-
-CODE = "print('analysis')"
-CODE_SHA = hashlib.sha256(CODE.encode()).hexdigest()
-BUNDLE = {"experiment_id": "E1", "code": CODE, "sha256": CODE_SHA}
-CALIBRATION = {
-    "experiment_id": "E1",
-    "passed": True,
-    "checks": [
-        {"name": "planted", "passed": True, "estimate": 0.5, "p_value": 0.01},
-    ],
-}
-
-
-def bundle_seal_path(stage):
-    return f"/api/v1/internal/engines/{stage.engine_key}/runs/{stage.id}/bundle-seal"
-
-
-def bundle_seal_body(sha=CODE_SHA, calibration=CALIBRATION):
-    return {
-        "bundles": [{"experiment_id": "E1", "sha256": sha}],
-        "calibrations": [calibration],
-    }
-
-
-async def test_bundle_seal_stores_one_row_per_bundle_and_is_idempotent(queue):
-    harness, db, stage, _ = queue
-    async with harness.client() as client:
-        sealed = await client.post(
-            bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY
-        )
-        again = await client.post(
-            bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY
-        )
-    assert sealed.status_code == 201, sealed.text
-    assert again.json() == sealed.json()
-    (row,) = (await db.scalars(select(ResearchBundleSeal))).all()
-    assert sealed.json() == {"bundle_seal_ids": [str(row.id)]}
-    assert (row.seal_id, row.stage_run_id, row.experiment_id, row.sha256) == (
-        UUID(SEAL_ID),
-        stage.id,
-        "E1",
-        CODE_SHA,
-    )
-    assert row.calibration["passed"] is True
-
-
-async def test_bundle_seal_refuses_a_run_without_a_plan_seal(queue):
-    harness, db, stage, _ = queue
-    await db.execute(ResearchSeal.__table__.delete())
-    await db.commit()
-    async with harness.client() as client:
-        refused = await client.post(
-            bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY
-        )
-    assert refused.status_code == 409 and refused.json()["code"] == "BUNDLE_NO_SEAL"
-
-
-async def test_bundle_seal_refuses_once_an_execute_job_exists(queue):
-    harness, _, stage, version = queue
-    async with harness.client() as client:
-        assert (await submit(client, stage, version)).status_code == 201
-        refused = await client.post(
-            bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY
-        )
-    assert refused.status_code == 409 and refused.json()["code"] == "BUNDLE_AFTER_EXECUTE"
-
-
-async def test_bundle_seal_refuses_a_bundle_without_a_passing_calibration(queue):
-    harness, db, stage, _ = queue
-    failing = CALIBRATION | {"passed": False}
-    async with harness.client() as client:
-        for body in (
-            bundle_seal_body(calibration=failing),
-            bundle_seal_body(calibration=CALIBRATION | {"experiment_id": "E2"}),
-        ):
-            refused = await client.post(bundle_seal_path(stage), json=body, headers=ENGINE_KEY)
-            assert refused.status_code == 422
-            assert refused.json()["code"] == "BUNDLE_CALIBRATION_FAILED"
-    assert await db.scalar(select(func.count(ResearchBundleSeal.id))) == 0
-
-
-async def test_bundle_seal_cannot_change_a_sealed_bundle(queue):
-    harness, _, stage, _ = queue
-    async with harness.client() as client:
-        await client.post(bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY)
-        refused = await client.post(
-            bundle_seal_path(stage), json=bundle_seal_body(sha="9" * 64), headers=ENGINE_KEY
-        )
-    assert refused.status_code == 409 and refused.json()["code"] == "BUNDLE_ALREADY_SEALED"
-
-
-async def test_jobs_execute_takes_only_sealed_bundles(queue):
-    harness, db, stage, version = queue
-    other = {"experiment_id": "E1", "code": "x = 1", "sha256": hashlib.sha256(b"x = 1").hexdigest()}
-    async with harness.client() as client:
-        unsealed = await submit(client, stage, version, bundles=[BUNDLE])
-        await client.post(bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY)
-        changed = await submit(client, stage, version, bundles=[other])
-        accepted = await submit(client, stage, version, bundles=[BUNDLE])
-    for refused in (unsealed, changed):
-        assert refused.status_code == 409 and refused.json()["code"] == "BUNDLE_NOT_SEALED"
-    assert accepted.status_code == 201, accepted.text
-    job = await db.get(RunnerJob, UUID(accepted.json()["job_id"]))
-    assert JobRequest.model_validate(job.request).bundles[0].sha256 == CODE_SHA
-
-
-async def test_jobs_agent_trial_needs_no_seal_and_never_gets_the_dataset(queue):
-    harness, db, stage, version = queue
-    await settle_dataset_block(db, version)
-    body = dry_run_body(
-        version, kind="agent_trial", bundles=[BUNDLE], plant={"direction": 1, "seed": 3}
-    )
-    async with harness.client() as client:
-        sent = await client.post(jobs_path(stage), json=body, headers=ENGINE_KEY)
-        assert sent.status_code == 201, sent.text
-        job_id = sent.json()["job_id"]
-        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
-        assert claimed.json()["job_id"] == job_id
-        refused = await client.get(runner_path(job_id, "dataset"), headers=RUNNER_KEY)
-    stored = JobRequest.model_validate((await db.get(RunnerJob, UUID(job_id))).request)
-    assert stored.snapshot_sha256 == DRY_SNAPSHOT and stored.seal_id is None
-    assert refused.status_code == 409 and refused.json()["code"] == "JOB_HAS_NO_DATASET"
-    assert CONTENT not in refused.content
-
-
-async def test_an_explore_job_needs_the_runs_dataset_and_no_seal_and_a_runner_claims_it(queue):
-    harness, db, stage, version = queue
-    body = {
-        "kind": "explore",
-        "dataset_version_id": str(version.id),
-        "snapshot_sha256": SHA,
-        "card": REQUEST["card"],
-        "explore": {"max_pairs": 5},
-    }
-    async with harness.client() as client:
-        other = await client.post(
-            jobs_path(stage),
-            json=body | {"dataset_version_id": str(uuid4())},
-            headers=ENGINE_KEY,
-        )
-        sent = await client.post(jobs_path(stage), json=body, headers=ENGINE_KEY)
-        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
-    assert other.status_code == 409 and other.json()["code"] == "JOB_DATASET_MISMATCH"
-    assert sent.status_code == 201, sent.text
-    assert claimed.status_code == 200 and claimed.json()["job_id"] == sent.json()["job_id"]
-    stored = JobRequest.model_validate(claimed.json()["request"])
-    assert stored.kind == "explore" and stored.seal_id is None
-    assert stored.disclosure == version.disclosure
-
-
-async def test_a_table_job_needs_the_runs_dataset_and_no_seal_and_a_runner_claims_it(queue):
-    harness, db, stage, version = queue
-    body = {
-        "kind": "table",
-        "dataset_version_id": str(version.id),
-        "snapshot_sha256": SHA,
-        "table": {"filename": "d.csv", "calls": [{"op": "hash"}]},
-    }
-    async with harness.client() as client:
-        other = await client.post(
-            jobs_path(stage),
-            json=body | {"dataset_version_id": str(uuid4())},
-            headers=ENGINE_KEY,
-        )
-        sent = await client.post(jobs_path(stage), json=body, headers=ENGINE_KEY)
-        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
-    assert other.status_code == 409 and other.json()["code"] == "JOB_DATASET_MISMATCH"
-    assert sent.status_code == 201, sent.text
-    assert claimed.status_code == 200 and claimed.json()["job_id"] == sent.json()["job_id"]
-    stored = JobRequest.model_validate(claimed.json()["request"])
-    assert stored.kind == "table" and stored.seal_id is None
-    assert stored.table.calls[0].op == "hash"

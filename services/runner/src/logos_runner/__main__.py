@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 import httpx
-from logos_analysis.sandbox import DockerSandbox
 from logos_tables.reading import TableError
 
 from logos_runner.datasets import DatasetList
@@ -31,17 +30,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(settings: Settings) -> int:
-    sandbox = DockerSandbox(
-        settings.sandbox_image,
-        settings.sandbox_runtime,
-        settings.sandbox_memory,
-        settings.sandbox_cpus,
-    )
     with make_client(settings) as client:
         try:
-            Worker(
-                client, DatasetList(settings.home), sandbox, settings.sandbox_image
-            ).run_forever()
+            Worker(client, DatasetList(settings.home)).run_forever()
         except KeyboardInterrupt:
             return 0
     return 0

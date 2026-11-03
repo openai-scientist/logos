@@ -18,7 +18,7 @@ from logos_tables.reading import read_dataset
 from logos_tables.recipe import RecipeError
 
 from logos_runner import __version__
-from logos_runner.execute import file_sha256
+from logos_runner.datasets import file_sha256
 from logos_runner.firewall import TableNames
 
 DEFAULT_MIN_CELL = 5

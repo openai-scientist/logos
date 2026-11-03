@@ -11,7 +11,6 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
-    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -31,7 +30,6 @@ class RunnerJob(Base):
         CheckConstraint("state IN ('queued', 'running', 'finished')", name="ck_runner_jobs_state"),
         Index("ix_runner_jobs_state_created", "state", "created_at"),
         Index("ix_runner_jobs_stage_run", "stage_run_id"),
-        Index("ix_runner_jobs_replay_of", "replay_of_job_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -47,9 +45,6 @@ class RunnerJob(Base):
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    replay_of_job_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("runner_jobs.id", ondelete="RESTRICT")
-    )
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
@@ -78,30 +73,6 @@ class ResearchSeal(Base):
     card_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     split_mask_sha256: Mapped[str | None] = mapped_column(String(64))
     confirmatory: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-
-class ResearchBundleSeal(Base):
-    """The digest of the code a coding agent wrote for one experiment, sealed with its passing
-    calibration before any execute job of the stage run. Never changed once written."""
-
-    __tablename__ = "research_bundle_seals"
-    __table_args__ = (
-        UniqueConstraint("seal_id", "experiment_id", name="uq_research_bundle_seals_experiment"),
-    )
-
-    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    seal_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("research_seals.id", ondelete="RESTRICT"), nullable=False
-    )
-    stage_run_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="RESTRICT"), nullable=False
-    )
-    experiment_id: Mapped[str] = mapped_column(String(100), nullable=False)
-    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    calibration: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

@@ -1,4 +1,4 @@
-"""Builders for runner tests: a seeded survey file, its data card and a job request."""
+"""Builders for runner tests: a seeded survey file and its data card."""
 
 from __future__ import annotations
 
@@ -7,12 +7,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from logos_contract import JobLimits, JobRequest
 from logos_contract.artifacts import (
     DataCard,
     DataSource,
-    ExperimentIndex,
-    IndexedExperiment,
     Split,
     Summary,
     ValueLabel,
@@ -83,55 +80,4 @@ def make_card(
             _variable("liked", 3, "nominal", ["no", "yes"]),
         ],
         split=split,
-    )
-
-
-def experiment(experiment_id: str = "E1", **changes) -> IndexedExperiment:
-    fields = {
-        "experiment_id": experiment_id,
-        "type": "analysis",
-        "hypothesis_ids": ["H1"],
-        "datasets": ["D1"],
-        "baselines": [],
-        "metrics": [],
-        "controls": [],
-        "plan_section": "## E1",
-        "role": "primary",
-        "family": "mean_difference",
-        "outcome": ["y"],
-        "exposure": ["group"],
-        "reference_level": "a",
-        "rows": "confirmation",
-    }
-    return IndexedExperiment(**(fields | changes))
-
-
-def make_request(
-    card: DataCard, sha256: str, experiments: list[IndexedExperiment], **limits
-) -> JobRequest:
-    return JobRequest(
-        kind="execute",
-        dataset_version_id="00000000-0000-0000-0000-000000000001",
-        snapshot_sha256=sha256,
-        seal_id="seal-1",
-        spec_sha256="0" * 64,
-        spec=ExperimentIndex(plan_sha256="1" * 64, experiments=experiments),
-        card=card,
-        seed=SEED,
-        limits=JobLimits(**limits),
-    )
-
-
-def make_dry_run_request(
-    card: DataCard, experiments: list[IndexedExperiment], **limits
-) -> JobRequest:
-    """A dry run: no seal, no sealed spec digest, and no file behind the snapshot digest."""
-    return JobRequest(
-        kind="dry_run",
-        dataset_version_id="00000000-0000-0000-0000-000000000001",
-        snapshot_sha256="0" * 64,
-        spec=ExperimentIndex(plan_sha256="1" * 64, experiments=experiments),
-        card=card,
-        seed=SEED,
-        limits=JobLimits(**limits),
     )

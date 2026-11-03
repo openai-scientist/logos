@@ -19,8 +19,6 @@ from logos_contract import (
     REVISION_DIFF,
     REVISION_RESPONSE,
     ArtifactRef,
-    BundleSeal,
-    BundleSealed,
     DatasetImport,
     EnvelopeEntry,
     EnvelopeReceipt,
@@ -563,12 +561,6 @@ class RunContext:
         """``import_dataset`` for sync steps (run in a worker thread); never call it from async
         code."""
         return self._blocking(self.import_dataset(body))
-
-    async def seal_bundles(self, seal: BundleSeal) -> BundleSealed:
-        """Seal the digests of a coding agent's bundles through the Platform."""
-        platform = self._require_platform("seal_bundles")
-        self.checkpoint()
-        return await platform.seal_bundles(seal)
 
     async def envelope_post(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
         """Put one program result into the Platform's envelope; ``EnvelopeRefused`` on a 409."""

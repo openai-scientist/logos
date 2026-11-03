@@ -16,7 +16,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from logos_contract import EVIDENCE_RECORDS, EXECUTION_RUN, PLATFORM_DATASET
+from logos_contract import EVIDENCE_RECORDS, EXECUTION_RESULTS, PLATFORM_DATASET
 from logos_contract.artifacts import EvidenceRecords, NextStep
 from logos_contract.base import REVIEW_FINDINGS
 from sqlalchemy import select
@@ -106,7 +106,7 @@ def _fakes(harness):
         "execution": FakeEngine(
             engine_key="execution",
             stage_keys=["execution"],
-            output_schema=EXECUTION_RUN,
+            output_schema=EXECUTION_RESULTS,
             input_schemas=[PLAN, REVIEW_FINDINGS],
             callback_transport=harness.transport,
         ),

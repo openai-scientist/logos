@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from logos_analysis.counts import round_count
 from logos_contract import Disclosure, JobRequest, JobResult
 from logos_contract.artifacts import Summary, Variable
-from logos_contract.jobs import Estimate, ProfileResult, Recomputed, RowResult
+from logos_contract.jobs import ProfileResult, Recomputed
 
 if TYPE_CHECKING:
     from logos_runner.profile import Tails
@@ -91,31 +91,6 @@ def recomputed(items: list[Recomputed], tails: Tails, level: Disclosure) -> list
     ]
 
 
-def counts(values: list[int], level: Disclosure) -> list[int]:
-    return [round_count(n) for n in values] if level == "strict" else values
-
-
-def _estimate(estimate: Estimate | None) -> Estimate | None:
-    if estimate is None:
-        return None
-    return estimate.model_copy(
-        update={
-            "n_used": round_count(estimate.n_used),
-            "min_cell": _optional_count(estimate.min_cell),
-            "residual_df": _optional_count(estimate.residual_df),  # n_used less a known number
-        }
-    )
-
-
-def _row(row: RowResult) -> RowResult:
-    variants = [v.model_copy(update={"estimate": _estimate(v.estimate)}) for v in row.variants]
-    return row.model_copy(update={"estimate": _estimate(row.estimate), "variants": variants})
-
-
-def estimates(rows: list[RowResult], level: Disclosure) -> list[RowResult]:
-    return [_row(r) for r in rows] if level == "strict" else rows
-
-
 _HIDDEN = {"value": None, "reason": "not shown at this disclosure level"}
 
 
@@ -145,14 +120,6 @@ def disclose(result: JobResult, request: JobRequest, tails: Tails) -> JobResult:
         update["profile"] = profile_result(result.profile, tails, level)
     elif request.kind == "profile" and result.recomputed is not None:
         update["recomputed"] = recomputed(result.recomputed, tails, level)
-    elif request.kind == "count" and result.counts is not None:
-        update["counts"] = counts(result.counts, level)
-    elif request.kind == "execute":
-        update["rows"] = estimates(result.rows, level)
     elif request.kind == "table" and result.table is not None:
         update["table"] = table_answers(result.table, level)
-    elif request.kind == "explore" and result.patterns is not None and level == "strict":
-        update["patterns"] = [
-            p.model_copy(update={"estimate": _estimate(p.estimate)}) for p in result.patterns
-        ]
     return result.model_copy(update=update)

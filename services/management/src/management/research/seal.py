@@ -1,9 +1,7 @@
 """The seal: what a run fixed before any confirmatory number was computed.
 
 A seal is written when the experiment design stage is accepted, from the published plan, the
-experiment index, the case and the case's dataset block. It is confirmatory until a confirmatory
-seal on the same logical dataset has a finished `execute` job: the confirmation rows are used up
-by the first analysis that was allowed to look at them.
+experiment index, the case and the case's dataset block.
 """
 
 from datetime import UTC, datetime
@@ -20,7 +18,7 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.research.case import load
-from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.jobs.models import ResearchSeal
 from management.research.models import RunArtifact
 
 
@@ -31,27 +29,6 @@ async def latest_artifact(db, stage_run, schema_id: str) -> RunArtifact | None:
         .order_by(RunArtifact.version.desc())
         .limit(1)
     )
-
-
-async def sealed_artifact(db, app_state, run, schema_id: str, sha256: str, model):
-    """The run's artifact of `schema_id` with this digest, parsed as `model`. None when the run
-    has no such artifact or its stored bytes do not parse."""
-    artifact = await db.scalar(
-        select(RunArtifact)
-        .where(
-            RunArtifact.run_id == run.id,
-            RunArtifact.schema_id == schema_id,
-            RunArtifact.sha256 == sha256,
-        )
-        .limit(1)
-    )
-    if artifact is None:
-        return None
-    body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
-    try:
-        return model.model_validate_json(body)
-    except ValueError:  # pydantic's ValidationError is a ValueError
-        return None
 
 
 async def card_split_digest(app_state, card: RunArtifact) -> str | None:
@@ -87,35 +64,6 @@ async def _split_digest(db, app_state, run, card_sha256: str) -> str | None:
     return await card_split_digest(app_state, card) if card is not None else None
 
 
-async def _consumed(db, dataset_id: UUID) -> bool:
-    """True when a confirmatory seal on this logical dataset has a finished, done execute job.
-    A replay job is not counted: it reads the data again but spends nothing."""
-    confirmatory = {
-        str(seal_id)
-        for seal_id in await db.scalars(
-            select(ResearchSeal.id)
-            .join(DatasetVersion, DatasetVersion.id == ResearchSeal.dataset_version_id)
-            .where(DatasetVersion.dataset_id == dataset_id, ResearchSeal.confirmatory.is_(True))
-        )
-    }
-    if not confirmatory:
-        return False
-    jobs = await db.scalars(
-        select(RunnerJob)
-        .join(DatasetVersion, DatasetVersion.id == RunnerJob.dataset_version_id)
-        .where(
-            DatasetVersion.dataset_id == dataset_id,
-            RunnerJob.kind == "execute",
-            RunnerJob.state == "finished",
-            RunnerJob.replay_of_job_id.is_(None),
-        )
-    )
-    return any(
-        (job.result or {}).get("status") == "done" and job.request.get("seal_id") in confirmatory
-        for job in jobs
-    )
-
-
 async def write_seal(db, app_state, run, stage_run, plan: RunArtifact) -> ResearchSeal | None:
     """Seal the plan a run just accepted. None when the run has no dataset block or the stage
     published no experiment index (the stage is not an experiment design)."""
@@ -134,7 +82,7 @@ async def write_seal(db, app_state, run, stage_run, plan: RunArtifact) -> Resear
         snapshot_sha256=case.dataset.snapshot_sha256,
         card_sha256=case.dataset.card_sha256,
         split_mask_sha256=await _split_digest(db, app_state, run, case.dataset.card_sha256),
-        confirmatory=not await _consumed(db, version.dataset_id),
+        confirmatory=True,
     )
     db.add(seal)
     await db.flush()
@@ -164,12 +112,3 @@ async def latest_seal(db, run) -> ResearchSeal | None:
         .order_by(ResearchSeal.created_at.desc())
         .limit(1)
     )
-
-
-async def seal_of_run(db, run, seal_id: str) -> ResearchSeal | None:
-    try:
-        key = UUID(seal_id)
-    except ValueError:
-        return None
-    row = await db.get(ResearchSeal, key)
-    return row if row is not None and row.research_run_id == run.id else None
