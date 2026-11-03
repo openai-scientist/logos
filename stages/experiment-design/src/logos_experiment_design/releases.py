@@ -308,10 +308,13 @@ def _platform_frame(ctx: RunContext, ws: Workspace, ask: TableAsk) -> pd.DataFra
 
 
 def _platform_stored(ctx: RunContext) -> bool:
-    """Whether the Platform stores the dataset: the run names that storage, or it holds a file the
-    Platform sent."""
+    """Whether the Platform stores the dataset: the run names that storage or, when it names none,
+    it holds a file the Platform sent. A local dataset may hold a validation file of the Platform,
+    so a named storage decides."""
     storage = (ctx.params.get("dataset") or {}).get("storage")
-    return storage == "platform" or any(i.ref.schema_id == PLATFORM_DATASET for i in ctx.inputs)
+    if storage:
+        return storage == "platform"
+    return any(i.ref.schema_id == PLATFORM_DATASET for i in ctx.inputs)
 
 
 def ask(

@@ -114,6 +114,26 @@ def test_a_local_dataset_still_posts_a_job(tmp_path):
     assert len(ctx.sent) == 1
 
 
+def test_a_local_dataset_with_a_validation_file_of_the_platform_still_posts_a_job(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    ctx.params["dataset"]["storage"] = "local"
+    ctx.inputs.append(world.platform_file(tmp_path, world.make_frame().head(5)))
+    args = releases.relations_args(ws, PROGRAM)
+    releases.ask(ctx, ws, [args])
+    assert len(ctx.sent) == 1
+
+
+def test_a_run_that_names_no_storage_and_holds_another_file_errors_at_once(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    ctx.params["dataset"].pop("storage", None)
+    ctx.inputs.append(world.platform_file(tmp_path, world.make_frame().head(5)))
+    args = releases.relations_args(ws, PROGRAM)
+    with pytest.raises(StepError) as raised:
+        releases.ask(ctx, ws, [args])
+    assert raised.value.code == "DATASET_CHANGED"
+    assert ctx.sent == []
+
+
 def test_release_missing_returns_the_reason_of_a_changed_platform_file_without_a_job(tmp_path):
     ctx, ws = world.world(tmp_path)
     args = _platform_stored(ctx, ws, tmp_path, sent_file=True)
