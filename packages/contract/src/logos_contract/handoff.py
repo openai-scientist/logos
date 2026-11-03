@@ -32,6 +32,9 @@ class ContributionType(StrEnum):
     extension = "extension"
     conflict_resolution = "conflict_resolution"
     true_gap = "true_gap"
+    #: The cell is empty in this search, but fewer than two sources answered for it, so it is not
+    #: shown to be a gap of the research.
+    search_limited = "search_limited"
     user_defined = "user_defined"
 
 

@@ -10,6 +10,7 @@ from logos_hypothesis.evidence.search import (
     check_prisma,
     check_search_log,
     check_stopping,
+    failed_sources,
     search_tools,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport
@@ -271,11 +272,12 @@ def test_stopping_at_the_round_limit_names_the_gap_instead_of_asking_for_a_round
 
 def test_a_round_past_the_limit_is_refused_without_a_search() -> None:
     empty = SearchReport(papers=[], per_query={"q one": {"openalex": 0}})
-    ws, literature, call = _setup([empty] * 4)
+    strings = [f"q {n}" for n in range(6)]
+    ws, literature, call = _setup([empty] * 4, {**PROTOCOL, "search_strings": strings})
     limit = HypothesisSettings().max_search_rounds
-    for _ in range(limit):
-        assert "error" not in call(queries=["q one"])
-    refused = call(queries=["q one"])
+    for n in range(limit):
+        assert "error" not in call(queries=[strings[n]])
+    refused = call(queries=[strings[limit]])
     assert f"limit of {limit} rounds" in refused["error"]
     assert len(literature.calls) == limit
 
@@ -331,6 +333,43 @@ def test_a_source_that_failed_makes_the_search_log_red_and_a_clean_rerun_clears_
     assert got.ok is False and "arxiv failed for 1 query" in got.reason
     call(queries=["q one"])
     assert check_search_log(ws).ok
+
+
+def test_a_round_whose_queries_all_ran_before_is_refused_and_a_new_string_is_not() -> None:
+    report = SearchReport(per_query={"q one": {"openalex": 0}})
+    ws, literature, call = _setup([report, report])
+    call(queries=["q one"])
+    refused = call(queries=["q one"])
+    assert "already ran" in refused["error"] and len(literature.calls) == 1
+    assert "error" not in call(queries=["q one", "q two"])
+
+
+def _rate_limited() -> SearchReport:
+    from logos_hypothesis.literature.models import SourceStats
+
+    return SearchReport(
+        per_query={"q one": {"openalex": 0, "semantic_scholar": 0}},
+        per_source={
+            "openalex": SourceStats(),
+            "semantic_scholar": SourceStats(
+                errors=[
+                    "'q one': semantic_scholar: HTTP 429 (rate limited); circuit breaker opened"
+                ]
+            ),
+        },
+    )
+
+
+def test_a_source_that_answers_429_is_an_external_gap_and_not_an_item_to_repair() -> None:
+    ws, literature, call = _setup([_rate_limited()])
+    call(queries=["q one"])
+    assert check_search_log(ws).ok
+    assert failed_sources(ws.get("search_log"), rate_limited=True) == {
+        "semantic_scholar": ["q one"]
+    }
+    assert failed_sources(ws.get("search_log"), rate_limited=False) == {}
+    assert "error" in call(queries=["q one"])  # asking the limited source again is refused
+    assert len(literature.calls) == 1
 
 
 def test_a_true_zero_without_an_error_keeps_the_search_log_green() -> None:
