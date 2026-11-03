@@ -135,6 +135,8 @@ to count the columns.
   search was too narrow to show a gap.
 - Screening: agreement below screening_kappa_target makes the second screener decide every other
   record of the call. If kappa stays below the target, call cannot_repair to keep it as a gap.
+  Code excludes a record that a source reports as retracted, with the reason retracted, and drops
+  its card.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
   quote is copied from the abstract and each number is in its quote. Code already makes the first
   search round, the screening, the extraction, the appraisal and the map with no ids before a

@@ -201,6 +201,30 @@ async def test_a_record_without_abstract_is_excluded_by_code_without_a_model_cal
     assert result["excluded"] == 1
 
 
+async def test_a_retracted_record_is_excluded_by_code_and_never_shown_to_a_screener():
+    ctx = Ctx([answer(("r1", True, 0.9, None))])
+    kept = record("r1")
+    gone = {**record("r2"), "is_retracted": True}
+    ws = workspace(ctx, [gone, kept])
+    result = await run(ctx, ws)
+    by_id = {s["record_id"]: s for s in ws.get("screening")}
+    assert by_id["r2"]["include"] is False and by_id["r2"]["reason"] == "retracted"
+    assert by_id["r1"]["include"] is True
+    assert [r["record_id"] for r in ctx.llms["stage"].tasks[0]["records"]] == ["r1"]
+    assert "retracted" not in ctx.llms["stage"].tasks[0]["exclusion_reasons"]
+    assert result["excluded"] == 1
+
+
+def test_a_screener_cannot_give_retracted_as_a_reason():
+    problems = _problems(
+        _Answer(
+            decisions=[_Decision(record_id="r1", include=False, score=0.1, reason="retracted")]
+        ),
+        ["r1"],
+    )
+    assert problems and "not one of" in problems[0]
+
+
 async def test_a_clear_batch_needs_no_review_model_and_kappa_is_none():
     ctx = Ctx([answer(("r1", True, 0.95, None), ("r2", False, 0.05, "wrong_design"))])
     ws = workspace(ctx, [record("r1"), record("r2")])
@@ -230,7 +254,7 @@ async def test_the_task_shows_the_protocol_and_the_fixed_reasons_and_the_system_
     assert task["question"] == "Does remote work change pay?"
     assert task["inclusion"] == ["empirical study"] and task["exclusion"] == ["opinion piece"]
     assert task["peco"]["exposure"] == "remote work"
-    assert set(task["exclusion_reasons"]) == {r.value for r in ExclusionReason}
+    assert set(task["exclusion_reasons"]) == {r.value for r in ExclusionReason} - {"retracted"}
     outside, text, end = task["records"][0]["abstract"].splitlines()
     assert text == "An empirical study."
     assert outside.startswith("<<outside:") and end == outside.replace("outside", "end")

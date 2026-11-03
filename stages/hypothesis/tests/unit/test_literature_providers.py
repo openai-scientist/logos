@@ -477,3 +477,27 @@ def test_crossref_runs_by_default_and_needs_no_key() -> None:
     assert "crossref" in cfg.literature_sources
     search = build_literature(cfg, client=httpx.AsyncClient())
     assert "crossref" in [p.name for p in search._providers]
+
+
+async def test_openalex_reads_the_retraction_flag_and_asks_for_it() -> None:
+    seen: list[httpx.Request] = []
+    payload = {
+        "results": [
+            {"id": "https://openalex.org/W1", "title": "Retracted one", "is_retracted": True},
+            {"id": "https://openalex.org/W2", "title": "Sound one", "is_retracted": False},
+            {"id": "https://openalex.org/W3", "title": "No flag given"},
+        ]
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=payload)
+
+    provider = OpenAlexProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+    papers = await provider.search("q", limit=5)
+    assert "is_retracted" in seen[0].url.params["select"]
+    assert {p.title: p.is_retracted for p in papers} == {
+        "Retracted one": True,
+        "Sound one": False,
+        "No flag given": False,
+    }
