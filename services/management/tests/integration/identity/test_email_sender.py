@@ -3,6 +3,7 @@ import logging
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from pydantic import ValidationError
 
 from management.core.config import Settings
@@ -119,7 +120,12 @@ def test_deployed_settings_need_the_key_and_a_safe_link() -> None:
             **deployed,
         )
     production = settings(
-        app_env="production", resend_api_key=API_KEY, app_url="https://app.example.com", **deployed
+        app_env="production",
+        resend_api_key=API_KEY,
+        app_url="https://app.example.com",
+        connection_secret_key=Fernet.generate_key().decode(),
+        allow_local_storage=True,
+        **deployed,
     )
     assert production.app_url == "https://app.example.com"
     # A blank value from Compose means "not set".

@@ -80,17 +80,22 @@ STUDIES: dict[str, tuple[str, list[tuple[str, float, str, str]], str | None]] = 
 TITLES = list(STUDIES)
 # title -> screeners as (include, score, reason)
 SCREENERS: dict[str, dict[str, tuple[bool, float, str | None]]] = {
-    TITLES[0]: {"first": (True, 0.95, None)},
-    TITLES[1]: {"first": (True, 0.9, None)},
+    TITLES[0]: {"first": (True, 0.95, None), "second": (True, 0.9, None)},
+    TITLES[1]: {"first": (True, 0.9, None), "second": (True, 0.9, None)},
     TITLES[2]: {"first": (True, 0.6, None), "second": (True, 0.65, None)},
     TITLES[3]: {
         "first": (False, 0.45, "wrong_population"),
         "second": (True, 0.55, None),
         "third": (False, 0.3, "wrong_population"),
     },
-    TITLES[4]: {"first": (False, 0.02, "wrong_population")},
+    TITLES[4]: {
+        "first": (False, 0.02, "wrong_population"),
+        "second": (False, 0.05, "wrong_population"),
+    },
     TITLES[5]: {"first": (True, 0.55, None), "second": (True, 0.5, None)},
-    TITLES[7]: {"first": (False, 0.1, "wrong_exposure")},
+    # No abstract: only the first screener reads the title, and code never includes the record.
+    TITLES[6]: {"first": (True, 0.6, None)},
+    TITLES[7]: {"first": (False, 0.1, "wrong_exposure"), "second": (False, 0.1, "wrong_exposure")},
 }
 INCLUDED = [TITLES[0], TITLES[1], TITLES[2], TITLES[5]]
 
@@ -123,6 +128,9 @@ class FixtureLiterature:
             found += papers
             per_query[query] = {"openalex": len(papers)}
         return SearchReport(papers=found, per_query=per_query)
+
+    async def lookup(self, dois: list[str]) -> SearchReport:
+        return SearchReport(skipped=list(dois))
 
 
 # -- the scripted model ---------------------------------------------------------------------------
@@ -328,15 +336,8 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
         build_spec(kit),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
-        # The fixture search finds a handful of papers, fewer than the deployed floor, and the
-        # scripted second screener decides only the records near the threshold, so the target of
-        # agreement stays out of this flow; the unit tests of screening cover it.
-        settings={
-            "literature_inter_query_delay_sec": 0,
-            "min_screened": 1,
-            "screening_sample": 0,
-            "screening_kappa_target": -1,
-        },
+        # The fixture search finds a handful of papers, fewer than the deployed floor.
+        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1},
     )
     return await h.start(), model
 
@@ -424,7 +425,7 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
             ("remote|pay|>0", False),
         ]
         assert selected.hypotheses[0].contribution_type.value == "replication"  # prior art found
-        assert (model.structured["second"], model.structured["third"]) == (1, 1)
+        assert (model.structured["second"], model.structured["third"]) == (2, 1)
         assert h.platform.types().count("run.gate_opened") == 1
 
 

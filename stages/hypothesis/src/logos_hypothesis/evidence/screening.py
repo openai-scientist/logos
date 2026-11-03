@@ -1,16 +1,19 @@
 """Screening of the records against the protocol's eligibility criteria.
 
-The first screener decides every record that has an abstract. A record whose score lies near the
-threshold, and a fixed share of the others picked by record id, gets a second, independent
-decision from a different model; when the two disagree a third screener settles it. Code computes
-Cohen's kappa over the pairs of first and second decisions, so the agreement is measured even
-when the first screener is sure of every record. When kappa is below the target of the settings,
-the second screener decides every other record of the call too; kappa still below the target
-afterwards is a gap of the review."""
+The first screener decides every record that has an abstract. In a review of at most
+``screening_dual_limit`` records a second, independent screener decides every one of them too (the
+Cochrane rapid-review guidance asks for dual screening when a search yields a few hundred
+records); in a larger review it decides every fifth record, and every other record of the call
+when kappa is below the target of the settings. When the two disagree a third screener settles it.
+Code computes Cohen's kappa over the pairs and publishes it with the target and the 2x2 counts, so
+the reader sees how far the screeners agreed. A record with no abstract is looked up by DOI in the
+other sources; one still without an abstract is read on its title alone, is never included, and is
+kept as not read in full."""
 
 from __future__ import annotations
 
-import hashlib
+import math
+from collections.abc import Callable
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
@@ -26,6 +29,7 @@ from logos_engine.harness import (
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
+from logos_hypothesis.literature.models import LiteraturePort
 
 from .models import (
     ExclusionReason,
@@ -39,14 +43,17 @@ from .search import build_prisma
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
 
-REASONS = [reason.value for reason in ExclusionReason]
+#: The reasons a screener may give. Code alone excludes a retracted record.
+REASONS = [reason.value for reason in ExclusionReason if reason is not ExclusionReason.retracted]
 
 _RULES = (
     "Answer with one decision for every record shown, and no other record: record_id, include "
-    "(true or false), score (0 to 1, your confidence that the record meets the inclusion "
-    "criteria and none of the exclusion criteria) and reason. When include is false, reason is "
-    "required and is exactly one of: " + ", ".join(REASONS) + ". When include is true, reason "
-    "must be null. Judge from the title, year and abstract only. " + RULE
+    "(true or false), score (0 to 1, your confidence in your own decision) and reason. When "
+    "include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
+    "When include is true, reason must be null. Judge from the title, year and abstract only. A "
+    "record whose abstract is empty is judged from its title alone: answer include true only when "
+    "the title alone fits the criteria; code keeps such a record as not read in full and never "
+    "includes it. " + RULE
 )
 FIRST_SYSTEM = (
     "You are the first screener of a rapid review. You decide, record by record, whether a paper "
@@ -219,11 +226,9 @@ def valid_versions(ws: Workspace, protocol: Protocol) -> set[int]:
     return same | {protocol.version}
 
 
-def sampled(record_id: str, share: float) -> bool:
-    """Whether a record is in the dual-screened sample; the same id always gives the same
-    answer."""
-    digest = hashlib.sha256(record_id.encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big") / 2**64 < share
+#: Every this-many-th record of a large review is screened by two screeners: a fifth, the least
+#: share the Cochrane rapid-review guidance (recommendation 8) names.
+DUAL_EVERY = 5
 
 
 def _pairs(decision_lists: list[list[ScreeningDecision]]) -> list[tuple[bool, bool]]:
@@ -240,7 +245,15 @@ def _kappa_of(screenings: list[Screening]) -> float | None:
     return cohen_kappa(_pairs([s.decisions for s in screenings]))
 
 
-async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
+def _abstracts_by_doi(records: list[Record], papers: list[Any]) -> dict[str, str]:
+    """The abstract that another source gave for each record, by record id."""
+    by_doi = {p.doi.lower(): p.abstract for p in papers if p.doi and p.abstract.strip()}
+    return {r.record_id: by_doi[r.doi.lower()] for r in records if r.doi.lower() in by_doi}
+
+
+async def _screen(
+    ctx: Any, args: ScreenArgs, literature: Callable[[Any], LiteraturePort]
+) -> dict[str, Any]:
     ws = current_workspace()
     raw = ws.get("protocol")
     if raw is None:
@@ -269,42 +282,60 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
     if not todo:
         return {"error": "Every record already has a screening."}
 
-    band = ctx.settings.screening_band
     size = ctx.settings.screening_batch
     decisions: dict[str, list[ScreeningDecision]] = {}
-    near: set[str] = set()
 
-    judged: list[Record] = []
+    # Code excludes a retracted record; no screener reads it.
+    live = [r for r in todo if not r.is_retracted]
     for record in todo:
-        if record.abstract.strip():
-            judged.append(record)
-        else:
+        if record.is_retracted:
             decisions[record.record_id] = [
                 ScreeningDecision(
                     record_id=record.record_id,
                     screener="first",
                     include=False,
                     score=0,
-                    reason=ExclusionReason.no_abstract,
+                    reason=ExclusionReason.retracted,
                 )
             ]
 
-    for n, batch in enumerate(_batches(judged, size), start=1):
-        got = await _decide(
-            ctx, f"screen-first-{n}", "stage", FIRST_SYSTEM, protocol, batch, "first"
+    # A record with no abstract is asked of the other sources by DOI before it is read.
+    blank = [r for r in live if not r.abstract.strip() and r.doi]
+    found: dict[str, str] = {}
+    if blank:
+        report = await literature(ctx).lookup([r.doi for r in blank])
+        found = _abstracts_by_doi(blank, report.papers)
+    if found:
+        todo = [
+            r.model_copy(update={"abstract": found[r.record_id]}) if r.record_id in found else r
+            for r in todo
+        ]
+        live = [r for r in todo if not r.is_retracted]
+        updated = {r.record_id: r for r in todo}
+        ws.put(
+            "records",
+            [updated.get(r.record_id, r).model_dump(mode="json") for r in records],
+            Actor.code,
         )
-        if isinstance(got, str):
-            return {"error": got}
-        for d in got:
-            decisions[d.record_id] = [d]
-            if abs(d.score - 0.5) <= band:
-                near.add(d.record_id)
+    judged = [r for r in live if r.abstract.strip()]
+    titled = [r for r in live if not r.abstract.strip()]
+
+    for stem, group in (("screen-first", judged), ("screen-title", titled)):
+        for n, batch in enumerate(_batches(group, size), start=1):
+            got = await _decide(ctx, f"{stem}-{n}", "stage", FIRST_SYSTEM, protocol, batch, "first")
+            if isinstance(got, str):
+                return {"error": got}
+            for d in got:
+                decisions[d.record_id] = [d]
 
     by_id = {r.record_id: r for r in judged}
-    share = ctx.settings.screening_sample
-    checked = near | {r.record_id for r in judged if sampled(r.record_id, share)}
     target = ctx.settings.screening_kappa_target
+    limit = ctx.settings.screening_dual_limit
     ws.put("screening_kappa_target", target, Actor.code)
+    ws.put("screening_dual_limit", limit, Actor.code)
+    # A small review has every record screened twice; a large one every fifth, picked by position,
+    # so the share is exact and no hash decides it.
+    checked = {r.record_id for r in (judged if len(records) <= limit else judged[::DUAL_EVERY])}
 
     async def second_screen(records: list[Record]) -> str | None:
         for n, batch in enumerate(_batches(records, size), start=1):
@@ -353,18 +384,20 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
             return {"error": got}
         decisions[record_id].append(got[0])
 
+    title_ids = {r.record_id for r in titled}
     added = []
     for record in todo:
         ds = decisions[record.record_id]
         last = ds[-1]
+        unread = record.record_id in title_ids
         added.append(
             Screening(
                 protocol_version=protocol.version,
                 record_id=record.record_id,
                 decisions=ds,
-                near_threshold=record.record_id in near,
-                include=last.include,
-                reason=last.reason,
+                title_only=unread,
+                include=last.include and not unread,
+                reason=ExclusionReason.no_abstract if unread and last.include else last.reason,
             )
         )
     # A new screening of a record replaces the one made against an older protocol version; the
@@ -381,22 +414,26 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
         "screened": len(added),
         "included": sum(s.include for s in added),
         "excluded": sum(not s.include for s in added),
-        "near_threshold": len(near),
+        "abstracts_found_by_doi": len(found),
+        "title_only": len(titled),
         "third_screener": sum(1 for s in added if len(s.decisions) == 3),
         "kappa": kappa,
         "kappa_target": target,
-        "dual_screened_all": escalated,
+        "dual_screened_all": escalated or len(records) <= limit,
     }
 
 
-def screening_tools() -> list[HarnessTool]:
+def screening_tools(literature: Callable[[Any], LiteraturePort]) -> list[HarnessTool]:
+    async def run(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
+        return await _screen(ctx, args, literature)
+
     screen = Tool(
         "screen",
         "Screen records against the locked protocol's eligibility criteria. record_ids lists "
         "the records to screen; empty means every record not yet screened against the current "
         "protocol's eligibility criteria (after an amendment of the criteria, all of them).",
         ScreenArgs,
-        _screen,
+        run,
     )
     return [HarnessTool(screen, SCREEN.name)]
 
@@ -439,21 +476,64 @@ def check_screening(ws: Workspace) -> CheckResult:
     unreasoned = [s.record_id for s in screenings if not s.include and s.reason is None]
     if unreasoned:
         return CheckResult(False, f"these excluded records have no reason: {', '.join(unreasoned)}")
-    thin = [s.record_id for s in screenings if s.near_threshold and len(s.decisions) < 2]
-    if thin:
+    read = [s for s in screenings if not s.title_only and s.reason is not ExclusionReason.retracted]
+    single = [s.record_id for s in read if len(s.decisions) < 2]
+    limit = ws.get("screening_dual_limit") or 0
+    if len(records) <= limit:
+        if single:
+            return CheckResult(
+                False,
+                f"the review has {len(records)} records, at most {limit}, so every record with an "
+                f"abstract needs two screeners; these have one: {', '.join(single)}",
+            )
+    elif len(read) - len(single) < math.ceil(len(read) / DUAL_EVERY):
         return CheckResult(
-            False, f"these records near the threshold need a second decision: {', '.join(thin)}"
+            False,
+            f"{len(read) - len(single)} of {len(read)} records with an abstract have two "
+            "screeners; at least a fifth of them need two",
         )
     if "kappa" not in ws.names():
         return CheckResult(False, "the agreement between the screeners (kappa) is not computed")
     if ws.get("kappa") is None and _kappa_of(screenings) is not None:
         return CheckResult(False, "kappa is empty although at least two records have two decisions")
-    target = ws.get("screening_kappa_target")
-    kappa = ws.get("kappa")
-    if kappa is not None and target is not None and kappa < target:
-        return CheckResult(
-            False,
-            f"the screeners agree at kappa {kappa:.2f}, below the target {target:.2f}; call "
-            "cannot_repair to keep the low agreement as a gap of the review",
-        )
     return CheckResult(True)
+
+
+def agreement_restrictions(ws: Workspace) -> list[str]:
+    """What the screening leaves open, in words written by code: the agreement of the two
+    screeners with its 2x2 counts and target, and the records read on a title alone."""
+    screenings = [Screening.model_validate(s) for s in ws.get("screening") or []]
+    lines: list[str] = []
+    read = [s for s in screenings if not s.title_only]
+    pairs = _pairs([s.decisions for s in read])
+    if read and not pairs:
+        lines.append("Screening agreement: no record was screened by two screeners.")
+    elif pairs:
+        both_yes = sum(1 for a, b in pairs if a and b)
+        only_first = sum(1 for a, b in pairs if a and not b)
+        only_second = sum(1 for a, b in pairs if b and not a)
+        both_no = len(pairs) - both_yes - only_first - only_second
+        kappa = cohen_kappa(pairs)
+        target = ws.get("screening_kappa_target")
+        line = (
+            f"Screening agreement: {len(pairs)} of {len(read)} records with an abstract had two "
+            f"independent screeners (both included {both_yes}; only the first included "
+            f"{only_first}; only the second included {only_second}; both excluded {both_no}); "
+            "Cohen's kappa "
+        )
+        line += "is not defined for these counts" if kappa is None else f"{kappa:.2f}"
+        if target is not None:
+            line += f", target {target:.2f}"
+            if kappa is not None and kappa < target:
+                line += ", below the target"
+        lines.append(line + ".")
+    unread = [s.record_id for s in screenings if s.title_only]
+    if unread:
+        titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
+        lines.append(
+            f"No source gave an abstract for {len(unread)} records, so they were read on their "
+            "title alone, none was included and none counts toward the screened records: "
+            + "; ".join(titles.get(i, i) for i in unread)
+            + "."
+        )
+    return lines

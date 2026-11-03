@@ -80,7 +80,7 @@ async def test_month_follows_the_project_timezone_and_counts_tokens(pipeline):
         ("gpt-x", 1250),
         ("claude-y", 750),
     ]
-    assert usage.budget.status == "uncapped" and usage.budget.enforced is False
+    assert usage.budget.status == "within_budget" and usage.budget.enforced is True
 
     september = await read_usage(db, run.project_id, "2026-09", now=NOW)
     assert september.totals.tokens == 9000 and september.budget is None

@@ -221,9 +221,15 @@ def _file(folder: Path, name: str, content: bytes) -> InputFile:
 
 
 def build(
-    folder: Path, *, reserve: float = 0.3, comparison: bool = False, extra: str | None = None
+    folder: Path,
+    *,
+    reserve: float = 0.3,
+    exploration: float = 0.2,
+    comparison: bool = False,
+    extra: str | None = None,
 ) -> World:
-    """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve).
+    """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
+    ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
     With ``comparison`` the plan holds the two adjustment-set forks that the design stage adds to
     H1; ``extra`` adds the column ``pilot`` (see ``make_frame``)."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -235,7 +241,11 @@ def build(
         {"primary_column": c, "validation_column": v, "value_map": {}, "overlap": 1.0}
         for c, v in [*columns, *([("pilot", "pilot_v")] if extra else [])]
     ]
-    fractions = {"exploration": 0.2, **({"reserve": reserve} if reserve else {})}
+    fractions = {
+        **({"exploration": exploration} if exploration else {}),
+        **({"reserve": reserve} if reserve else {}),
+        **({} if exploration or reserve else {"confirmation": 1.0}),
+    }
     snapshot_body = {
         "id": "dataset-snapshot",
         "version": 1,
@@ -256,7 +266,10 @@ def build(
         ],
         "dictionary": [*DICTIONARY, *([PILOT] if extra else [])],
         "cleaning_recipe": {},
-        "split": {"kind": "three_way", "fractions": fractions},
+        "split": {
+            "kind": "three_way" if fractions != {"confirmation": 1.0} else "none",
+            "fractions": fractions,
+        },
         "source_roles": {"primary": "primary", "validation": "validation"},
         "fitness": "fit",
     }

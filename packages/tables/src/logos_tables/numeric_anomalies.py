@@ -23,6 +23,9 @@ MIN_CODE_SHARE = 0.002  # least share of the non-missing rows that share a suspe
 MAX_NEGATIVE_CODES = 3  # most different negative values that can all be codes
 MAX_NEGATIVE_SHARE = 0.25  # most of the non-missing rows that negative codes can hold
 CODE_DISTANCE = 10.0  # robust spreads between a suspect code and the rest of the column
+PATTERN_GAP_STEPS = 2.0  # steps of the column's own grid between a pattern code and the next value
+PATTERN_ZERO_DISTANCE = 4.0  # robust spreads between a zero code and the median of the column
+PATTERN_MAX_SHARE = 0.05  # most of the non-missing rows that a pattern code can hold
 MAD_SCALE = 1.4826  # makes the median absolute deviation a standard deviation for normal data
 IQR_SCALE = 0.7413  # makes the interquartile range a standard deviation for normal data
 NEAR_COPY_R = 0.98  # least absolute Pearson correlation of two columns that move together
@@ -76,10 +79,28 @@ def _lone_negatives(numbers: pd.Series, floor: int) -> set[float]:
     return {float(v) for v in counts.index}
 
 
+def _is_pattern_code(value: float, side: int, rest: pd.Series, total: int, rows: int) -> bool:
+    """A value that looks typed in as a code: all nines (9, 99, 999) above every other value, or
+    zero below every other value and more than ``PATTERN_ZERO_DISTANCE`` spreads under the median.
+    It holds a small part of the column and stands at least ``PATTERN_GAP_STEPS`` steps of the
+    column's own grid (the median gap between neighbouring distinct values) from the next value,
+    so a scale that runs on to 99 does not count. Such a code can lie within ten spreads."""
+    if rows > PATTERN_MAX_SHARE * total:
+        return False
+    steps = np.diff(np.sort(rest.unique()))
+    nearest = float(rest.max() if side > 0 else rest.min())
+    if steps.size == 0 or abs(value - nearest) < PATTERN_GAP_STEPS * float(np.median(steps)):
+        return False
+    if side > 0:
+        return value > 0 and value.is_integer() and set(str(int(value))) == {"9"}
+    return value == 0 and float(rest.median()) > PATTERN_ZERO_DISTANCE * _spread(rest)
+
+
 def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, int]]:
     """The values at one end of a column (``side`` 1 the top, -1 the bottom) that each hold at
     least ``floor`` rows and stand more than ``CODE_DISTANCE`` spreads from every other value, or
-    are the only negative values of the column."""
+    are the only negative values of the column, or look typed in as a code
+    (``_is_pattern_code``)."""
     found: list[tuple[float, int]] = []
     rest = numbers
     lone = _lone_negatives(numbers, floor) if side < 0 else set()
@@ -95,7 +116,12 @@ def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, in
             break
         # a shared negative value below a column that is otherwise never negative is a code,
         # however near it stands: a spread of hundreds hides -99
-        if value not in lone and abs(value - nearest) <= CODE_DISTANCE * spread:
+        far = abs(value - nearest) > CODE_DISTANCE * spread
+        if (
+            value not in lone
+            and not far
+            and not _is_pattern_code(value, side, rest, len(numbers), rows)
+        ):
             break
         found.append((value, rows))
     return found
@@ -109,7 +135,8 @@ def suspect_codes(
 ) -> list[dict[str, Any]]:
     """A value at an end of a column that at least ``MIN_CODE_ROWS`` rows (and ``MIN_CODE_SHARE``
     of the filled ones) share, with more than ``CODE_DISTANCE`` robust spreads between it and every
-    other value, or that is negative where no other value is. A value inside the column's range is
+    other value, or that is negative where no other value is, or that is a short row of nines above
+    the rest of the column or a zero far below it. A value inside the column's range is
     never a suspect, so a rounded salary with
     higher salaries above it is left alone. A declared missing code is no suspect, and a column
     whose other rows barely vary is left alone. A negative value leaves as its magnitude with

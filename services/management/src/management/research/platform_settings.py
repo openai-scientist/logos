@@ -27,6 +27,16 @@ class PlatformSettings(BaseModel):
     # Tokens (input + output) a run may spend: the default for a new run and the most it may have.
     run_default_token_budget: int = Field(30_000_000, gt=0)
     run_max_token_budget: int = Field(60_000_000, gt=0)
+    # Who may sign up: an address on none of these domains gets no account and no code. Empty
+    # means any domain. An existing user signs in whatever the list says.
+    allowed_signup_domains: list[str] = []
+    # Runs in progress (not finished or stopped) one user may have, and the Platform may have.
+    max_active_runs_per_user: int = Field(2, ge=1)
+    max_active_runs_total: int = Field(10, ge=1)
+    # Tokens (input + output) the ledger may hold in a calendar month (UTC) for one user's runs
+    # and for the whole Platform. Four default runs per user.
+    user_monthly_token_limit: int = Field(120_000_000, gt=0)
+    platform_monthly_token_limit: int = Field(1_000_000_000, gt=0)
     # Sent to the PI service with each consultation.
     oversight_llm_timeout_seconds: float = Field(180, gt=0)
     # Sent to OpenAlex as `mailto` by the PI literature search.
@@ -37,6 +47,9 @@ class PlatformSettings(BaseModel):
     project_brief_chars: int = Field(6000, ge=500)
     # Stage runs in which a review finding kind recurs before the brief lists it as a lesson.
     project_lesson_min_runs: int = Field(3, ge=2)
+    # Stages of one engine that run at once; a stage past this stays PENDING until a slot opens.
+    # A stage at a researcher gate holds no slot.
+    max_active_runs_per_engine: int = Field(3, ge=1)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:

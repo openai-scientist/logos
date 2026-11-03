@@ -1,6 +1,8 @@
 """The origin of the SESOI is typed and checked: a card the hypothesis cites, the scale of the
 instrument, a recorded reply of the researcher, or a convention that code computes."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from logos_engine import AskLimitReached
@@ -64,9 +66,9 @@ def test_literature_names_a_card_the_hypothesis_cites(tmp_path):
     assert "card-9" in unknown and "card-7" in unknown
     missing = call(ctx, ws, "set_decision_rule", **asked)["error"]
     assert "sesoi_card_id None is not a card" in missing
-    assert call(ctx, ws, "set_decision_rule", **asked, sesoi_card_id="card-7")["ok"]
-    stored = ws.get("decision_rules")["H1"]
-    assert stored["sesoi_source_kind"] == "literature" and stored["sesoi_card_id"] == "card-7"
+    # the card is cited, but no quote of it gives the number: a typed value is refused
+    typed = call(ctx, ws, "set_decision_rule", **asked, sesoi_card_id="card-7")["error"]
+    assert "is not in any quote" in typed and ws.get("decision_rules") is None
 
 
 def test_literature_is_refused_when_the_hypothesis_cites_no_card(tmp_path):
@@ -167,7 +169,9 @@ def _slope_world(monkeypatch, spreads, *, measure="scale", transforms=()):
     monkeypatch.setattr(
         decision, "mapping", lambda _ws, key: {"H1": program} if key == "programs" else {}
     )
+    monkeypatch.setattr(decision, "limits_of", lambda _ws: SimpleNamespace(tail_ratio_limit=6.0))
     monkeypatch.setattr(releases, "released_sd", lambda _ws, column: spreads.get(column))
+    monkeypatch.setattr(releases, "released_tail_ratio", lambda _ws, _column: None)
 
 
 def test_the_convention_of_a_slope_does_not_depend_on_the_unit_of_the_exposure(monkeypatch):
@@ -259,19 +263,23 @@ def test_a_typed_convention_value_fails_the_check(tmp_path):
     assert any("which code computes" in p for p in found)
 
 
-def test_the_plan_states_the_kind_and_the_card(tmp_path):
+def test_the_plan_states_the_kind_and_the_card(tmp_path, monkeypatch):
     hypothesis_set = world.set_dict()
     hypothesis_set["hypotheses"][0]["evidence_trail"] = [
         {"cell": {"exposure": "x", "outcome": "y"}, "card_ids": ["card-7"]}
     ]
+    hypothesis_set["hypotheses"][0]["prior_effect_range"] = {
+        "measure": "correlation",
+        "low": 0.06,
+        "high": 0.2,
+        "card_ids": ["card-7"],
+    }
     ctx, ws = planned_to_rules(tmp_path, hypothesis_set=hypothesis_set)
-    call(
-        ctx,
-        ws,
-        "set_decision_rule",
-        **{**rule(0, "literature"), "sesoi": 0.5},
-        sesoi_card_id="card-7",
+    read = decision._metric
+    monkeypatch.setattr(
+        decision, "_metric", lambda w, hid: "pearson_r" if hid == "H1" else read(w, hid)
     )
+    assert call(ctx, ws, "set_decision_rule", **rule(0, "literature"), sesoi_card_id="card-7")["ok"]
     call(ctx, ws, "set_decision_rule", **world.RULES[1])
     shown = {h["id"]: h["decision_rule"] for h in assemble(ws).hypotheses}
     assert (

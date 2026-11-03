@@ -17,10 +17,11 @@ from typing import Any
 
 import pandas as pd
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ExtraSource
+from logos_contract.actions import Presence
 from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, policy_for
 from logos_tables.harmonise import is_numeric, level_set
 from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.profiling import profile, repeat_gaps, repeated_units
@@ -356,6 +357,9 @@ def _primary(
         read.info.rows,
         split=read.split,
         disclosure=read.disclosure,
+        imported_away=(
+            planned.origin == "public" and policy_for(ws.ctx.request).presence is Presence.away
+        ),
     )
     card.access.append(
         AccessRecord(actor="code", what="data checks and missingness patterns", rows="all")

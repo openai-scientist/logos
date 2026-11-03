@@ -10,7 +10,6 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-import numpy as np
 from logos_engine.harness import Actor, CheckResult, ContractItem, Workspace
 
 from logos_experiment_design import covariates, programs, releases
@@ -231,18 +230,6 @@ def null_count(entry: dict[str, Any]) -> int:
     return int(entry["null"]["permutations"])
 
 
-def tail_ratio(column: dict[str, Any]) -> float | None:
-    """The 1st-to-99th percentile range over the interquartile range of a released numeric
-    column; None when the release holds no spread to compare."""
-    quantiles = column.get("quantiles") or {}
-    if column.get("kind") != "numeric" or not quantiles.get("levels"):
-        return None
-    low, q1, q3, high = np.interp(
-        [0.01, 0.25, 0.75, 0.99], quantiles["levels"], quantiles["values"]
-    )
-    return float((high - low) / (q3 - q1)) if q3 > q1 else None
-
-
 def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) -> list[str]:
     """A heavy-tailed numeric exposure or outcome needs a recorded choice: a log transform of it
     in the program, or a tail choice saying why it stays on its raw scale. Code does not force
@@ -255,7 +242,7 @@ def tail_problems(ws: Workspace, hid: str, entry: dict[str, Any], program: Any) 
     limit = limits_of(ws).tail_ratio_limit
     found: list[str] = []
     for name in dict.fromkeys([*program.exposure, *program.outcome]):
-        ratio = tail_ratio(columns.get(name) or {})
+        ratio = releases.tail_ratio(columns.get(name) or {})
         if ratio is None or ratio <= limit or name in logged or name in recorded:
             continue
         found.append(

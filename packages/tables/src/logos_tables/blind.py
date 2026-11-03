@@ -11,6 +11,7 @@ import pandas as pd
 from logos_tables.harmonise import is_numeric
 
 _MAX_LEVELS = 50
+_BIN_ROWS = 20  # fewest rows per quantile bin of a numeric column read against a category
 FLAG = "near-perfect prediction: leakage suspect"
 
 
@@ -26,6 +27,14 @@ def _cramers_v(a: pd.Series, b: pd.Series) -> float | None:
     return float(np.sqrt(chi2 / (table.sum() * (min(table.shape) - 1))))
 
 
+def _binned(numbers: pd.Series) -> pd.Series:
+    """The column in at most ``_MAX_LEVELS`` bins of equal row counts, each of at least
+    ``_BIN_ROWS`` rows; tied edges merge bins. Fewer, wider bins would let a category cut from the
+    column straddle the bin edges and read as a partial association."""
+    bins = min(_MAX_LEVELS, max(2, int(numbers.notna().sum()) // _BIN_ROWS))
+    return pd.qcut(numbers, bins, duplicates="drop").astype(object)
+
+
 def _association(frame: pd.DataFrame, outcome: str, column: str) -> float | None:
     a, b = frame[outcome], frame[column]
     if pd.api.types.is_numeric_dtype(a) and pd.api.types.is_numeric_dtype(b):
@@ -33,6 +42,12 @@ def _association(frame: pd.DataFrame, outcome: str, column: str) -> float | None
         both = pd.concat([a, b], axis=1).dropna()
         value = both.iloc[:, 0].rank().corr(both.iloc[:, 1].rank())
         return None if pd.isna(value) else abs(float(value))
+    # a category cut from a number is a function of it: the number side is binned so that the
+    # pair is read as two categories
+    if pd.api.types.is_numeric_dtype(a) and a.nunique() > _MAX_LEVELS:
+        a = _binned(a)
+    if pd.api.types.is_numeric_dtype(b) and b.nunique() > _MAX_LEVELS:
+        b = _binned(b)
     if a.nunique() > _MAX_LEVELS or b.nunique() > _MAX_LEVELS:
         return None
     return _cramers_v(a, b)

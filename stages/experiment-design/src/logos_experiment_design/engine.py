@@ -190,7 +190,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   difference_of_proportions in (-1, 1), cramers_v, eta_squared and epsilon_squared in (0, 1). The
   SESOI is above zero and states its source. sesoi_source_kind is one of literature, instrument,
   researcher or convention; sesoi_source says why in words. The kind literature needs a
-  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). When the
+  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids), and a card whose
+  published correlation code reads for the pair: with none, the number you type is in no quote and
+  the kind literature is refused. When the
   hypothesis carries a prior_effect_range with a published correlation, code computes the margin
   from the smallest published r, the kind literature takes no typed sesoi, and the kind convention
   is refused. When that r is above the conventional small r (0.1), the margin is the convention
@@ -208,7 +210,12 @@ with read_object only the objects the item at hand needs; contract_status tells 
   released spread of the outcome in outcome units for a difference of two groups; 0.1 times it,
   over the released spread of a numeric exposure, for a slope, the same relation as a small
   correlation; or the conventional small effect of the metric), refuses a number you pass, and
-  refuses a metric without a defensible convention; it says nothing about the field. Code asks the
+  refuses a metric without a defensible convention; it says nothing about the field. For a log odds
+  ratio of a numeric exposure the convention is the small value of the metric divided by the
+  released spread of the exposure (the value is per unit of the exposure, so it does not depend on
+  the unit it is recorded in). The convention is refused on a raw column whose tails are heavy (its
+  1st-to-99th percentile range over its interquartile range is above tail_ratio_limit), because a
+  share of its spread grows with the tail; a tail choice does not lift that refusal. Code asks the
   researcher once per value and hypothesis to keep it. A yes keeps it. A no is refused; then
   propose the researcher's own value with the kind researcher. With no researcher present the
   value is kept and the plan states that nobody confirmed it. While code can compute the

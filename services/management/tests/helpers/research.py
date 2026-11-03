@@ -138,6 +138,12 @@ def lifecycle(kind, *, phase=None, payload=None, seq=1):
     )
 
 
+async def spend(db, stage, total, seq):
+    """The stage reports a running total of `total` tokens."""
+    payload = {"usage": {"stage": {"input_tokens": total, "output_tokens": 0}}}
+    await apply_engine_event(db, stage, lifecycle("run.cost", payload=payload, seq=seq))
+
+
 @asynccontextmanager
 async def open_pipeline(tmp_path):
     async with open_harness(tmp_path, **engine_overrides()) as harness:
