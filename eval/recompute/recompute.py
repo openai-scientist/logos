@@ -970,12 +970,12 @@ def run(csv: Path, snapshot: dict, plan: dict, lock: dict, bundle: dict) -> dict
     source = _primary_source(snapshot)
     stated_sha = source.get("sha256")
     checks.append(_check("file_sha256", stated_sha, file_sha256(csv)))
-    table = clean(
-        read_table(csv),
-        snapshot.get("cleaning_recipe") or {},
-        [c for c in snapshot.get("data_checks") or [] if "origin" in c],
-    )
-    checks.append(_check("file_rows", source.get("rows"), len(table)))
+    raw = read_table(csv)
+    checks.append(_check("file_rows", source.get("rows"), len(raw)))
+    recipe = snapshot.get("cleaning_recipe") or {}
+    table = clean(raw, recipe, [c for c in snapshot.get("data_checks") or [] if "origin" in c])
+    if "rows" in recipe:
+        checks.append(_check("rows_after_cleaning", recipe["rows"], len(table)))
     fractions = (snapshot.get("split") or {}).get("fractions")
     if not fractions:
         raise Unproven("the snapshot states no split fractions")

@@ -81,6 +81,8 @@ _MIN_DIGITS = 5
 #: A cell of the input table is a leak candidate when it is at least this long and this rare.
 _CELL_MIN_LENGTH = 8
 _ID_MIN_LENGTH = 6
+#: A count of model tokens in the timeline: a long whole number that may equal a row id by chance.
+_TOKEN_COUNT = re.compile(r'"\w*tokens\w*": \d+')
 _CELL_MAX_COUNT = 2
 _CELL_SAMPLE = 300
 
@@ -749,7 +751,7 @@ def out_text(out: Path) -> str:
     for path in sorted(out.rglob("*")):
         if path.is_file() and path.name not in (PROOF_JSON, PROOF_MD):
             parts.append(path.read_text(encoding="utf-8", errors="replace"))
-    return "\n".join(parts)
+    return _TOKEN_COUNT.sub("", "\n".join(parts))
 
 
 def check_no_row_leak(csv_path: Path | None, out: Path) -> Check:

@@ -338,6 +338,8 @@ def test_e2e_leak_check_looks_for_row_ids_of_a_purely_numeric_table(tmp_path: Pa
     numeric.write_text("id,x\n100123,1.5\n100124,2.5\n", encoding="utf-8")
     (out / "notes.txt").write_text("an estimate of 0.1001234 and 7100123", encoding="utf-8")
     assert checks.check_no_row_leak(numeric, out).status == checks.PASS
+    (out / "notes.txt").write_text('{"input_tokens": 100124}', encoding="utf-8")
+    assert checks.check_no_row_leak(numeric, out).status == checks.PASS
     (out / "notes.txt").write_text('{"student_id": 100124}', encoding="utf-8")
     found = checks.check_no_row_leak(numeric, out)
     assert found.status == checks.FAIL and found.detail["leaked"] == 1
