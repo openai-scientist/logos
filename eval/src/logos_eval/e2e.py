@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import HANDOFF_SCHEMAS
 
@@ -313,7 +314,7 @@ def save_objects(platform: Platform, record: Record, stage: dict[str, Any], out:
     """Download the hand-off objects of a completed stage: the newest version of each schema. No
     other file is downloaded, so no dataset file reaches the out folder."""
     assert record.project_id and record.run_id
-    wanted = set(HANDOFF_SCHEMAS.values())
+    wanted = {*HANDOFF_SCHEMAS.values(), PLATFORM_EXPERIMENT_RESULT}
     newest: dict[str, dict[str, Any]] = {}
     for item in platform.artifacts(record.project_id, record.run_id, stage["stage_run_id"]):
         schema = item.get("schema_id")

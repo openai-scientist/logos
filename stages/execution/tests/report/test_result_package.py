@@ -380,3 +380,29 @@ def test_the_clinic_run_states_its_exploratory_hypotheses_as_tested_and_explorat
     assert phases["H1-main"] == phases["H2-main"] == "exploratory"
     stated = {v.hypothesis_id: v.verdict for v in package.results.verdicts}
     assert stated == {"H1": "supported", "H2": "supported"}
+
+
+def test_a_package_that_cannot_be_built_is_a_gap_and_never_fails_the_run(monkeypatch):
+    from types import SimpleNamespace
+
+    from logos_execution.report import result_package as module
+
+    stored = {}
+    ws = SimpleNamespace(
+        ctx=SimpleNamespace(params={}),
+        get=stored.get,
+        put=lambda key, value, actor: stored.__setitem__(key, value),
+    )
+    for name in ("plan_of", "lock_of", "snapshot_of"):
+        monkeypatch.setattr(module, name, lambda _ws: None)
+    monkeypatch.setattr(module, "mapping", lambda _ws, _key: {})
+    monkeypatch.setattr(module.handoff, "build_bundle", lambda _ws: None)
+
+    def broken(*_args):
+        raise ValueError("bad shape")
+
+    monkeypatch.setattr(module, "result_package", broken)
+    assert module.build_package(ws) is None
+    assert module.package_gaps(ws) == [
+        "no result package for the writing stage: ValueError: bad shape"
+    ]

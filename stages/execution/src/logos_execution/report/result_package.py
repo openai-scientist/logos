@@ -23,7 +23,7 @@ from logos_analysis.registry.core import CI_LEVEL
 from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 
 from logos_execution import handoff
 from logos_execution.programs import MAIN, slots
@@ -1005,17 +1005,32 @@ def _finish(package: ExperimentResultPackage) -> ExperimentResultPackage:
     return package.model_copy(update={"quality": quality})
 
 
+_PACKAGE_GAP = "result_package_gap"
+
+
+def package_gaps(ws: Workspace) -> list[str]:
+    """The reason the run published no result package, when building it failed."""
+    gap = ws.get(_PACKAGE_GAP)
+    return [gap] if gap else []
+
+
 def build_package(ws: Workspace) -> dict[str, Any] | None:
     """The package of the run as the engine publishes it, or None when the plan has nothing to
-    state results for."""
+    state results for. A package that fails its own shape is not published and is recorded as a
+    gap: the computed results of the run stand without it."""
     case = (ws.ctx.params or {}).get("case") or {}
     question = ((case.get("problem") or {}).get("text")) or None
-    built = result_package(
-        plan_of(ws),
-        lock_of(ws),
-        snapshot_of(ws),
-        handoff.build_bundle(ws),
-        mapping(ws, "run_record") or None,
-        question,
-    )
+    try:
+        built = result_package(
+            plan_of(ws),
+            lock_of(ws),
+            snapshot_of(ws),
+            handoff.build_bundle(ws),
+            mapping(ws, "run_record") or None,
+            question,
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
+        ws.put(_PACKAGE_GAP, reason, Actor.code)
+        return None
     return None if built is None else built.model_dump(mode="json", by_alias=True)
