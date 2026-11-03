@@ -145,6 +145,7 @@ ENGINE = (
         "The kinds instrument and researcher both need a recorded reply",
         "tools.decision:_confirm_margin",
     ),
+    Rule("the kind literature takes no typed sesoi", "tools.decision:literature_value"),
     Rule("the kind instrument is kept with a limitation", "plan:_rule"),
     Rule(
         "The kind convention takes no sesoi: code releases the spread of the outcome",
@@ -191,6 +192,11 @@ ENGINE = (
         "Code adds two comparison forks, no_adjustment and wide_adjustment, to every hypothesis "
         "whose family adjusts for covariates",
         "adjustment:comparison_forks",
+    ),
+    Rule(
+        "Code adds a third fork, trim_exposure, to a hypothesis whose exposure is one numeric "
+        "scale column",
+        "adjustment:trim_fork",
     ),
     Rule("refuses a second population of an outcome", "tools.diagnosis:_second_population"),
     Rule("is not met; make the program cheaper", "items:check_design_diagnosis"),

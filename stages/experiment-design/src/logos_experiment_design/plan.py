@@ -148,7 +148,7 @@ def _robustness(ws: Workspace) -> dict[str, Any]:
             ]
             + [
                 {**f, "program": f["program"].model_dump(mode="json")}
-                for f in adjustment.comparison_forks(ws, hid)
+                for f in adjustment.code_forks(ws, hid)
             ],
         }
     return result
@@ -195,7 +195,7 @@ def program_hashes(ws: Workspace) -> list[str]:
         if main is not None:
             found.append(programs.sha(main))
         found += [programs.sha(p) for _, p in programs.fork_programs(ws, h["id"])]
-        found += [programs.sha(f["program"]) for f in adjustment.comparison_forks(ws, h["id"])]
+        found += [programs.sha(f["program"]) for f in adjustment.code_forks(ws, h["id"])]
     return sorted(found)
 
 
