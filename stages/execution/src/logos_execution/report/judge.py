@@ -233,9 +233,10 @@ def _below_margin_clause(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -
     """The sentence a ``supported`` verdict carries when the estimate is smaller than the margin:
     the interval then still holds sizes below the margin, so the data show a difference from zero
     and not that it reaches the margin. Empty when the rule has no margin or the estimate reaches
-    it. The verdict word is the plan's; only this clause is added."""
+    it, or when the hypothesis predicts no effect beyond the margin, whose ``supported`` is
+    equivalence. The verdict word is the plan's; only this clause is added."""
     sesoi = rule.get("sesoi")
-    if sesoi is None or abs(estimate["value"]) >= sesoi:
+    if sesoi is None or _direction(rule) == "≈0" or abs(estimate["value"]) >= sesoi:
         return ""
     return (
         f" The estimate {estimate['value']:.3g} is smaller than the margin {sesoi:.3g}, and the "

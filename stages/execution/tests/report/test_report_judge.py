@@ -711,6 +711,16 @@ def test_a_supported_estimate_below_the_margin_says_the_size_is_not_shown():
     assert "not that it reaches the margin" in verdict["statement"]
 
 
+def test_an_equivalence_hypothesis_has_no_below_margin_clause():
+    from logos_execution.report.judge import _below_margin_clause
+
+    estimate = {"value": 0.01, "ci_low": -0.02, "ci_high": 0.04}
+    assert _below_margin_clause(estimate, {"sesoi": 0.07, "direction": "≈ 0"}) == ""
+    assert "smaller than the margin" in _below_margin_clause(
+        estimate, {"sesoi": 0.07, "direction": "> 0"}
+    )
+
+
 def test_a_supported_estimate_beyond_the_margin_has_no_clause():
     verdict = by_id(judge(_plan_with_margin(0.07), results_with(s.SUPPORTED)))["H1"]
     assert verdict["verdict"] == "supported"
