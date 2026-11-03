@@ -125,6 +125,8 @@ class Paper:
     bib_key: str = ""
     #: ISO publication date when the source gives one (``year`` alone otherwise).
     published: str = ""
+    #: True when the source says the work is retracted; False when it says nothing.
+    is_retracted: bool = False
 
     def is_published_by(self, cutoff: date) -> bool:
         """False when the paper is known to be dated after ``cutoff`` (the day itself counts as
@@ -172,6 +174,7 @@ class Paper:
             "url": self.url,
             "cite_key": self.cite_key,
             "published": self.published,
+            "is_retracted": self.is_retracted,
             "source_records": [r.to_dict() for r in self.source_records],
         }
 
@@ -208,6 +211,7 @@ class Paper:
             source_records=records,
             bib_key=str(data.get("cite_key", "")),
             published=str(data.get("published", "")),
+            is_retracted=bool(data.get("is_retracted", False)),
         )
 
 

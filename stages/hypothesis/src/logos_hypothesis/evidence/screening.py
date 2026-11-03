@@ -39,7 +39,8 @@ from .search import build_prisma
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
 
-REASONS = [reason.value for reason in ExclusionReason]
+#: The reasons a screener may give. Code alone excludes a retracted record.
+REASONS = [reason.value for reason in ExclusionReason if reason is not ExclusionReason.retracted]
 
 _RULES = (
     "Answer with one decision for every record shown, and no other record: record_id, include "
@@ -276,7 +277,17 @@ async def _screen(ctx: Any, args: ScreenArgs) -> dict[str, Any]:
 
     judged: list[Record] = []
     for record in todo:
-        if record.abstract.strip():
+        if record.is_retracted:
+            decisions[record.record_id] = [
+                ScreeningDecision(
+                    record_id=record.record_id,
+                    screener="first",
+                    include=False,
+                    score=0,
+                    reason=ExclusionReason.retracted,
+                )
+            ]
+        elif record.abstract.strip():
             judged.append(record)
         else:
             decisions[record.record_id] = [

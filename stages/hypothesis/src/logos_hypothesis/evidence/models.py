@@ -24,6 +24,7 @@ class ExclusionReason(StrEnum):
     no_abstract = "no_abstract"
     out_of_date_range = "out_of_date_range"
     language = "language"
+    retracted = "retracted"
 
 
 class GapType(StrEnum):
@@ -118,6 +119,8 @@ class Record(_Record):
     abstract: str = ""
     year: int = 0
     doi: str = ""
+    #: Whether a source reports the work as retracted; code excludes such a record.
+    is_retracted: bool = False
     found_in_round: int = Field(ge=1)
 
 

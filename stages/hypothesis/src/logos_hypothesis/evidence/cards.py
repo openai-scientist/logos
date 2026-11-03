@@ -169,6 +169,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     protocol = Protocol.model_validate(raw)
     records = {r.record_id: r for r in (Record.model_validate(x) for x in ws.get("records") or [])}
     included = _included_ids(ws)
+    included_set = set(included)
     cards = [Card.model_validate(x) for x in ws.get("cards") or []]
     have = {c.record_id for c in cards}
     if args.record_ids:
@@ -204,9 +205,11 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             failed.append({"record_id": record_id, "reason": result.reason})
             continue
         new[record_id] = _build(card_id, record_id, result.output)
-    if new:
-        kept = [c for c in cards if c.record_id not in new]
+    # A card of a record that is no longer included (a retraction) is dropped with the rest.
+    kept = [c for c in cards if c.record_id not in new and c.record_id in included_set]
+    if new or len(kept) != len([c for c in cards if c.record_id not in new]):
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
+    if new:
         await check_cards_support(ctx, ws, list(new.values()), protocol)
     return {"extracted": [c.card_id for c in new.values()], "failed": failed}
 
@@ -228,8 +231,10 @@ def extract_call(ws: Workspace) -> tuple[str, ExtractArgs] | None:
     if ws.get("protocol") is None:
         return None
     have = {c["record_id"] for c in ws.get("cards") or []}
+    included = _included_ids(ws)
+    stale = any(r not in included for r in have)
     return (
-        ("extract_cards", ExtractArgs()) if any(r not in have for r in _included_ids(ws)) else None
+        ("extract_cards", ExtractArgs()) if stale or any(r not in have for r in included) else None
     )
 
 
@@ -246,7 +251,13 @@ def check_cards(ws: Workspace) -> CheckResult:
     missing = [r for r in _included_ids(ws) if r not in have]
     if missing:
         problems.append(f"included records without a card: {missing}")
+    included = set(_included_ids(ws))
     for card in cards:
+        if card.record_id not in included:
+            problems.append(
+                f"{card.card_id}: its record {card.record_id} is excluded, so the card must go"
+            )
+            continue
         record = records.get(card.record_id)
         if record is None:
             problems.append(f"{card.card_id}: its record {card.record_id} is not stored")
