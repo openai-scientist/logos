@@ -6,9 +6,10 @@ from collections import Counter
 from dataclasses import replace
 
 from logos_contract import Phase
+from logos_contract.paths import ENGINE_RUN_FINISH
 
 from logos_engine.spec import Step, StepResult
-from logos_engine.testing import SampleHooks, sample_spec
+from logos_engine.testing import EngineHarness, FakeLLMFactory, SampleHooks, sample_spec
 from logos_engine.testing.harness import keys
 
 
@@ -319,3 +320,39 @@ async def test_a_record_without_the_restart_field_reads_as_zero(make):
     path.write_text(json.dumps(data), encoding="utf-8")
     await h.restart()
     assert h.manager.runs[run_id].store.record.restarts == 0
+
+
+async def test_finish_during_a_later_step_publishes_the_primary_with_the_gap(tmp_path):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def review(ctx):
+        started.set()
+        await release.wait()
+        ctx.llm("review").complete("review the report")  # the closed budget refuses this call
+        return StepResult()
+
+    base = sample_spec()
+    spec = replace(base, steps=[*base.steps[:2], Step("review", "Review", Phase.reviewing, review)])
+    factory = FakeLLMFactory({"review": ["PASS"]})
+    async with EngineHarness(spec, tmp_path / "runs", client_factory=factory) as h:
+        run_id = await h.create("auto")
+        async with asyncio.timeout(5):
+            await started.wait()  # `write` already wrote the primary output
+        gap = "This stage reached its time limit of 60 minutes, so it ended on what it had."
+        asked = await h.post(ENGINE_RUN_FINISH, run_id, {"gap": gap})
+        assert asked.status_code == 200
+        release.set()
+        await h.wait_phase(run_id, "published")
+        await h.wait_delivered(run_id)
+
+        primary = [(m, c) for m, c in h.platform.artifacts.values() if m.primary]
+        assert len(primary) == 1
+        meta, content = primary[0]
+        assert content == b"ok [narrow]"
+        assert meta.metadata["review_complete"] is False
+        assert meta.metadata["gaps"] == [gap]
+        assert h.manager.runs[run_id].store.record.incomplete is True
+        ended = await h.post(ENGINE_RUN_FINISH, run_id, {"gap": gap})
+        assert ended.status_code == 409 and ended.json()["code"] == "RUN_CLOSED"
+        unknown = await h.post(ENGINE_RUN_FINISH, "run-unknown", {"gap": gap})
+        assert unknown.status_code == 404

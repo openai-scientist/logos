@@ -57,6 +57,9 @@ class PlatformSettings(BaseModel):
     # pass after this many seconds; what it did not reach waits for the next pass.
     sweep_engine_concurrency: int = Field(5, ge=1)
     sweep_pass_seconds: int = Field(60, ge=1)
+    # Seconds a stage over its time limit has to end on its best output after the engine is asked;
+    # past that the Platform fails it with STAGE_TIME_LIMIT and cancels the engine run.
+    stage_finish_grace_seconds: int = Field(300, ge=1)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:

@@ -20,6 +20,7 @@ from logos_contract import (
     OutputDecl,
     RunCreateRequest,
     RunCreateResponse,
+    RunFinishRequest,
     RunResumeRequest,
     RunState,
     StepInfo,
@@ -28,6 +29,7 @@ from logos_contract.paths import (
     ENGINE_RUN,
     ENGINE_RUN_CANCEL,
     ENGINE_RUN_EVENTS,
+    ENGINE_RUN_FINISH,
     ENGINE_RUN_GATE,
     ENGINE_RUN_PAUSE,
     ENGINE_RUN_RESUME,
@@ -186,6 +188,10 @@ def create_app(
         engine_run_id: str, body: RunResumeRequest | None = None, _: None = Depends(require_key)
     ):
         return await runs.resume(engine_run_id, body)
+
+    @app.post(ENGINE_RUN_FINISH, response_model=RunState)
+    async def finish(engine_run_id: str, body: RunFinishRequest, _: None = Depends(require_key)):
+        return await runs.finish(engine_run_id, body.gap)
 
     @app.post(ENGINE_RUN_CANCEL, response_model=RunState)
     async def cancel(engine_run_id: str, _: None = Depends(require_key)):

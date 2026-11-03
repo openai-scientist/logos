@@ -74,6 +74,7 @@ class RunHandle:
     #: is charged when its worker thread ends, after the next runner may have started.
     usage: UsageMeter | None = None
     task: asyncio.Task[None] | None = None
+    runner: Runner | None = None  # the runner of ``task``
 
     @property
     def alive(self) -> bool:
@@ -390,6 +391,7 @@ class RunManager:
             wake=handle.wake,
             usage=handle.usage,
         )
+        handle.runner = runner
         handle.task = asyncio.get_running_loop().create_task(runner.run())
 
     # -- reads --------------------------------------------------------------------------
@@ -518,6 +520,23 @@ class RunManager:
             step = self.spec.step(record.step_key) if record.step_key else self.spec.steps[0]
             set_phase(store, step.phase)
         self._spawn(handle)
+        return self.state(engine_run_id)
+
+    async def finish(self, engine_run_id: str, gap: str) -> RunState:
+        """Ask the stage to end on the best output it has, with ``gap`` in its gaps. The request
+        is stored, so a restart keeps it, and a second call changes nothing. A paused run is
+        resumed so that it reaches the end; one with no keys waits for the Platform's resume."""
+        handle = self.get(engine_run_id)
+        store = handle.store
+        if store.record.phase in TERMINAL_PHASES:
+            raise ApiError(409, RUN_CLOSED, "the run has ended")
+        if store.record.finish_gap is None:
+            store.update(finish_gap=gap)
+        if handle.alive and handle.runner is not None:
+            handle.runner.budget.close()
+        handle.wake.set()
+        if store.record.phase == Phase.paused and handle.secrets is not None:
+            return await self.resume(engine_run_id, None)
         return self.state(engine_run_id)
 
     async def cancel(self, engine_run_id: str) -> RunState:

@@ -8,6 +8,7 @@ from logos_contract import (
     CONTRACT_VERSION,
     EXTRA_SOURCES_PARAM,
     FAILURE_ENGINE_RUN_LOST,
+    FAILURE_STAGE_TIME_LIMIT,
     PLATFORM_DATASET,
     TERMINAL_PHASES,
     Anchor,
@@ -30,7 +31,7 @@ from logos_contract import (
     parse_schema_id,
     paths,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 
 from management.access.service import ensure_writable_project, lock_project_scope
 from management.audit.service import record_audit
@@ -62,7 +63,6 @@ from management.research.engines.client import (
 from management.research.healing import (
     FAILURE_ENGINE_EVENTS_LOST,
     FAILURE_ENGINE_UNREACHABLE,
-    FAILURE_STAGE_TIME_LIMIT,
     after_stage_failed,
     aware,
 )
@@ -2012,17 +2012,18 @@ async def detect_lost_engine_runs(app_state) -> None:
       called the Platform again.
     - Nothing new for `STALL_AFTER` while the engine works: record `stage.stalled` once.
 
-    - Worked longer than the project's `stage_limit`: the engine is asked to cancel and the stage
-      fails with `STAGE_TIME_LIMIT`.
+    - Worked longer than the project's `stage_limit`: the engine is asked to finish, so the stage
+      ends on its best output; one the engine has not ended after the grace fails with
+      `STAGE_TIME_LIMIT` and the engine is asked to cancel.
 
     The engines are asked at the same time, a few stage runs of one engine at once, so a slow
     engine does not hold the others. A pass ends after `sweep_pass_seconds`; the stage runs it did
     not reach are asked on a later pass. Every task opens its own session. An engine that cannot
     be reached is skipped: it is asked again on a later sweep.
 
-    The limit check runs before the engines are asked and is outside the `sweep_pass_seconds`
-    bound: it reads the events of each running stage once, so it grows with the number of running
-    stages and does not call an engine except to cancel a stage over its limit.
+    The limit check runs before the engines are asked. It reads the events of each running stage
+    once, so it grows with the number of running stages; its engine calls (finish, cancel) go
+    through the same bounded asking, so a hung engine does not hold the sweep.
     """
     async with app_state.session_factory() as db:
         platform = await load_platform_settings(db)
@@ -2177,12 +2178,17 @@ async def _stage_time_worked(db, stage_id, created_at: datetime, now: datetime) 
 
 async def enforce_stage_limits(app_state) -> None:
     """End each running stage that worked longer than its project's `stage_limit` (30, 60 or 120
-    minutes; `none` never ends one): the engine is asked to cancel and the stage fails with
-    `STAGE_TIME_LIMIT`, which the Platform does not rerun by itself. What the stage already
-    published stays. Stages at a gate are left alone: they wait for a person."""
+    minutes; `none` never ends one). First the engine is asked to finish: the stage ends on its
+    best output with the gap recorded, and the time of the request is stored on the stage run.
+    The request is repeated each sweep, because the engine may have been down. A stage the engine
+    has not ended `stage_finish_grace_seconds` after the request fails with `STAGE_TIME_LIMIT`
+    and the engine is asked to cancel; the Platform does not rerun it by itself. What the stage
+    already published stays. Stages at a gate are left alone: they wait for a person, unless they
+    were already asked to finish."""
     now = datetime.now(UTC)
-    over: list[tuple] = []
+    work: list[tuple] = []
     async with app_state.session_factory() as db:
+        platform = await load_platform_settings(db)
         rows = list(
             await db.execute(
                 select(
@@ -2191,18 +2197,22 @@ async def enforce_stage_limits(app_state) -> None:
                     StageRun.engine_key,
                     StageRun.engine_run_id,
                     StageRun.created_at,
+                    StageRun.finish_asked_at,
                     ResearchRun.project_id,
                 )
                 .join(ResearchRun, ResearchRun.id == StageRun.research_run_id)
                 .where(
                     StageRun.status == "RUNNING",
                     StageRun.engine_run_id.is_not(None),
-                    StageRun.waiting_input.is_not(True),
+                    or_(
+                        StageRun.waiting_input.is_not(True),
+                        StageRun.finish_asked_at.is_not(None),
+                    ),
                 )
             )
         )
         limits: dict = {}
-        for stage_id, run_id, engine_key, engine_run_id, created_at, project_id in rows:
+        for stage_id, run_id, engine_key, engine_run_id, created_at, asked_at, project_id in rows:
             if project_id not in limits:
                 limits[project_id] = (await effective_section(db, project_id, "runs"))[
                     "stage_limit"
@@ -2210,15 +2220,53 @@ async def enforce_stage_limits(app_state) -> None:
             if limits[project_id] == "none":
                 continue
             minutes = int(limits[project_id])
-            if await _stage_time_worked(db, stage_id, created_at, now) > timedelta(minutes=minutes):
-                over.append((stage_id, run_id, engine_key, engine_run_id, minutes))
-    for stage_id, run_id, engine_key, engine_run_id, minutes in over:
+            candidate = (stage_id, run_id, engine_key, engine_run_id, minutes)
+            if asked_at is not None:
+                grace = timedelta(seconds=platform.stage_finish_grace_seconds)
+                work.append((*candidate, "ask" if now - aware(asked_at) <= grace else "end"))
+            elif await _stage_time_worked(db, stage_id, created_at, now) > timedelta(
+                minutes=minutes
+            ):
+                await db.execute(
+                    update(StageRun).where(StageRun.id == stage_id).values(finish_asked_at=now)
+                )
+                work.append((*candidate, "ask"))
+        await db.commit()
+
+    async def act(item) -> None:
+        stage_id, run_id, engine_key, engine_run_id, minutes, action = item
         try:
-            await _end_stage_over_limit(
-                app_state, stage_id, run_id, engine_key, engine_run_id, minutes
-            )
+            if action == "ask":
+                await _ask_stage_to_finish(app_state, stage_id, engine_key, engine_run_id, minutes)
+            else:
+                await _end_stage_over_limit(
+                    app_state, stage_id, run_id, engine_key, engine_run_id, minutes
+                )
         except Exception:  # noqa: BLE001 - one stage must not stop the others
             logger.warning("Ending stage run %s at its time limit failed", stage_id, exc_info=True)
+
+    await ask_engines(
+        work,
+        act,
+        per_engine=platform.sweep_engine_concurrency,
+        seconds=platform.sweep_pass_seconds,
+    )
+
+
+async def _ask_stage_to_finish(app_state, stage_id, engine_key, engine_run_id, minutes) -> None:
+    gap = (
+        f"This stage reached its time limit of {minutes} minutes, so it ended on what it had "
+        "finished. The work after that point was not done."
+    )
+    try:
+        await app_state.engines.get(engine_key).finish(engine_run_id, gap)
+    except EngineUnavailable:
+        logger.warning("Engine could not be asked to finish stage run %s; asking again", stage_id)
+    except EngineRejected as exc:
+        # 404 and 409: the lost-run and replay checks of the sweep settle a run the engine lost
+        # or has ended.
+        if exc.status_code not in {404, 409}:
+            logger.warning("Engine refused to finish stage run %s at its limit: %s", stage_id, exc)
 
 
 async def _end_stage_over_limit(app_state, stage_id, run_id, engine_key, engine_run_id, minutes):
