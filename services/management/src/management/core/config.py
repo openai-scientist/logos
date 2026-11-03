@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     # Data connections to external databases. Without a key the feature is off: nothing can be
     # stored or tested, but existing rows can still be listed.
     connection_secret_key: SecretStr | None = None
+    # Where the Platform posts one JSON body when a stage stalls, a stage runs out of automatic
+    # reruns or the API error rate is high. It holds a token, so it is never logged or returned.
+    alert_webhook_url: SecretStr | None = None
     # Lets a connection point at a loopback or private address. Local development and tests only.
     connection_allow_private_hosts: bool = False
     connection_connect_timeout_seconds: float = Field(default=10, ge=1, le=60)
@@ -169,6 +172,7 @@ class Settings(BaseSettings):
         "google_picker_app_id",
         "default_admin_email",
         "connection_secret_key",
+        "alert_webhook_url",
         "monitoring_error_rate_alert_threshold_percent",
         "monitoring_error_rate_alert_recovery_percent",
         "monitoring_error_rate_alert_min_samples",

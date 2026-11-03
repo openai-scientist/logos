@@ -1,13 +1,16 @@
 """Self-healing: transient stage failures are rerun by the Platform, defects are not; the
 watchdog repairs stages the callbacks lost; `recovery` tells the researcher what is going on."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
+import httpx
 import pytest
 from sqlalchemy import select, update
 
+from management.monitoring.webhook import AlertWebhook
 from management.research.healing import MAX_HEALS, classify
 from management.research.models import RunEvent, StageDecision, StageRun
 from management.research.orchestrator import (
@@ -67,6 +70,19 @@ async def fail_latest(harness, fakes, run, code, message="It broke"):
 async def start_due(harness, run):
     await make_scheduled_stages_due(harness, run["id"])
     await start_scheduled_stages(harness.app.state)
+
+
+def install_alert_webhook(harness):
+    """Point the Platform's alert webhook at a fake that records every post."""
+    posts: list[dict] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        posts.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    hook = AlertWebhook("https://hooks.example.com/t", transport=httpx.MockTransport(answer))
+    harness.app.state.alert_webhook = hook
+    return hook, posts
 
 
 # --- classify ----------------------------------------------------------------------------------
@@ -184,6 +200,7 @@ async def test_a_heal_records_a_system_decision_with_the_reason(api):
 
 async def test_three_heals_then_the_fourth_failure_hands_the_stage_to_the_researcher(api):
     harness, client, _, project, run, fakes = api
+    hook, posts = install_alert_webhook(harness)
     for attempt in range(1, MAX_HEALS + 1):
         await fail_latest(harness, fakes, run, "PROVIDER_UNAVAILABLE")
         assert len(await events(harness, run, "stage.healing")) == attempt
@@ -200,6 +217,9 @@ async def test_three_heals_then_the_fourth_failure_hands_the_stage_to_the_resear
     assert data["recovery"]["state"] == "needs_you" and data["recovery"]["action"] == "rerun"
     assert "PROVIDER_UNAVAILABLE" not in data["recovery"]["reason"]  # plain words
     assert await events(harness, run, "attention.required")  # light mode: the researcher is told
+    await hook.drain()
+    assert [post["kind"] for post in posts] == ["stage.heal_exhausted"]  # once, after three heals
+    assert posts[0]["project_id"] == project["id"]
 
 
 async def test_a_manual_rerun_after_the_heals_ran_out_gets_a_fresh_set(api):
@@ -330,11 +350,16 @@ async def age_stage_events(harness, run, minutes):
 
 
 async def test_a_quiet_stage_with_an_active_engine_is_flagged_once(api):
-    harness, _, _, _, run, _ = api
+    harness, _, _, project, run, _ = api
+    hook, posts = install_alert_webhook(harness)
     await age_stage_events(harness, run, STALL_AFTER.total_seconds() / 60 + 5)
 
     await detect_lost_engine_runs(harness.app.state)
     await detect_lost_engine_runs(harness.app.state)
+    await hook.drain()
+
+    assert [post["kind"] for post in posts] == ["stage.stalled"]
+    assert posts[0]["project_id"] == project["id"] and posts[0]["stage_id"]
 
     stalled = await events(harness, run, "stage.stalled")
     assert len(stalled) == 1

@@ -55,6 +55,7 @@ from management.monitoring.router.admin_log_monitoring import router as admin_lo
 from management.monitoring.router.admin_overview import router as admin_overview_router
 from management.monitoring.router.admin_usage import router as admin_usage_router
 from management.monitoring.stream import MonitoringHub
+from management.monitoring.webhook import AlertWebhook
 from management.notifications.email_dispatch import dispatch_forever
 from management.notifications.notification_stream import NotificationHub
 from management.notifications.preferences_router import router as notification_preferences_router
@@ -178,6 +179,9 @@ def create_app(
     invite_candidates_hub = InviteCandidatesHub(app_engine)
     run_event_hub = RunEventHub(app_engine)
     monitoring_hub = MonitoringHub(app_engine)
+    alert_webhook = AlertWebhook(
+        settings.alert_webhook_url.get_secret_value() if settings.alert_webhook_url else None
+    )
     alert_evaluator = MonitoringAlertEvaluator(
         app_session_factory,
         environment=settings.app_env,
@@ -186,6 +190,7 @@ def create_app(
         minimum_samples=settings.monitoring_error_rate_alert_min_samples,
         lookback_seconds=settings.monitoring_error_rate_alert_lookback_seconds,
         stream_hub=monitoring_hub,
+        alert_webhook=alert_webhook,
     )
     monitoring_telemetry = MonitoringTelemetry(
         app_session_factory,
@@ -219,6 +224,7 @@ def create_app(
             notice_emails.cancel()
             sweeper.cancel()
             set_sink(None)
+            await alert_webhook.drain()
             try:
                 await monitoring_telemetry.close()
             finally:
@@ -259,6 +265,7 @@ def create_app(
     app.state.google_oauth = build_google_oauth(settings)
     app.state.google_drive_oauth = build_google_drive_oauth(settings)
     app.state.webhook_sender = WebhookSender()
+    app.state.alert_webhook = alert_webhook
     # The httpx transport that downloads public dataset files; None means the network.
     app.state.public_download_transport = None
     app.state.notification_hub = notification_hub

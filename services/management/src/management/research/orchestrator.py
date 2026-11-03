@@ -2082,6 +2082,14 @@ async def _record_stall(app_state, stage_id, state) -> None:
             },
             actor="system",
         )
+        app_state.alert_webhook.send_after_commit(
+            db,
+            "stage.stalled",
+            f"A stage has shown nothing for {int(quiet.total_seconds() // 60)} minutes "
+            "while its engine is still working.",
+            project_id=run.project_id,
+            stage_id=stage.id,
+        )
         await db.commit()
 
 
