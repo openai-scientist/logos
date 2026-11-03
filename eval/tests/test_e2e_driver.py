@@ -369,6 +369,50 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
         e2e.decide({**other, "default_option_id": "missing"})
 
 
+def _pinned(words: str) -> dict[str, Any]:
+    return {
+        "kind": "question",
+        "prompt": f"{words}.\nWhy: it matters.",
+        "options": [{"option_id": "approve"}, {"option_id": "reject"}, {"option_id": "other"}],
+        "default_option_id": "approve",
+    }
+
+
+def test_e2e_the_dissenting_researcher_says_no_once_to_the_lock_and_once_to_the_selection() -> None:
+    lock, select = (_pinned(e2e.DISSENT[k][0]) for k in ("lock", "select"))
+    still = {"lock", "select"}
+    body, rule = e2e.decide(lock, still)
+    assert body["option_id"] == "other" and "adjustment set" in body["text"]
+    assert rule.startswith("dissent lock") and still == {"select"}
+    # asked again, the lock is approved
+    assert e2e.decide(lock, still)[0] == {"action": "answer", "option_id": "approve"}
+    body, rule = e2e.decide(select, still)
+    assert body["option_id"] == "other" and "fewer hypotheses" in body["text"]
+    assert still == set()
+    assert e2e.decide(select, still)[0]["option_id"] == "approve"
+
+
+def test_e2e_without_dissent_every_pinned_question_is_approved_as_before() -> None:
+    for kind in ("lock", "select"):
+        assert e2e.decide(_pinned(e2e.DISSENT[kind][0]))[0] == {
+            "action": "answer",
+            "option_id": "approve",
+        }
+
+
+def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
+    other = {**_pinned("Pick a column"), "default_option_id": "reject"}
+    still = {"lock", "select"}
+    assert e2e.decide(other, still)[0]["option_id"] == "reject" and still == {"lock", "select"}
+    assert e2e.decide({"kind": "artifact_review"}, still)[0] == {"action": "approve"}
+
+
+def test_e2e_the_dissent_flag_is_read_from_the_command_line() -> None:
+    base = ["--file", "t.csv", "--out", "o"]
+    assert e2e.parse_args(base).dissent is False
+    assert e2e.parse_args([*base, "--dissent"]).dissent is True
+
+
 def test_e2e_the_stage_review_question_is_accepted_by_its_recommended_option() -> None:
     from logos_engine.harness.stage_review import SEND_BACK, question_words
 

@@ -45,7 +45,21 @@ AWAITING_RESEARCHER = "awaiting_researcher"
 PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
-PRIOR_KNOWLEDGE = "what have you already seen of this data"
+PRIOR_KNOWLEDGE = "have you already looked at this dataset"
+#: The dissenting researcher (``--dissent``): the opening words of the question, and the reason it
+#: types the one time it says no. Each reason fits any plan.
+DISSENT = {
+    "lock": (
+        "Lock the whole analysis plan",
+        "Drop the last variable from the adjustment set of the primary hypothesis: it may be "
+        "measured after the exposure.",
+    ),
+    "select": (
+        "Choose which hypotheses go on to experiment design",
+        "Select fewer hypotheses: keep the primary one and the strongest other one, and say in "
+        "dropped why each of the rest is left out.",
+    ),
+}
 FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
 #: Polls in a row that may fail on a server error or a lost connection before the driver gives up.
 TRANSIENT_POLLS = 5
@@ -208,15 +222,27 @@ class Platform:
 # -- the scripted researcher ----------------------------------------------------------------
 
 
-def decide(gate: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def decide(gate: dict[str, Any], dissent: set[str] | None = None) -> tuple[dict[str, Any], str]:
     """The answer to an open gate and the rule that gave it. A review gate is approved. The pinned
     selection and lock questions are approved: the question offers approve or reject on the
     agent's own call, so the first two hypotheses cannot be picked here. Any other question takes
-    the recommended option."""
+    the recommended option.
+
+    ``dissent`` names the pinned questions ("lock", "select") the researcher still answers with a
+    typed reason instead of an approval; each is taken out of the set when it is used, so every
+    question is refused once and approved when it comes again."""
     if gate.get("kind") != "question":
         return {"action": "approve"}, "review gate: approve"
     options = [o["option_id"] for o in gate.get("options") or []]
     prompt = gate.get("prompt") or ""
+    for kind, (words, reason) in DISSENT.items():
+        pinned = SELECT_SET if kind == "select" else LOCK_PLAN
+        asked = prompt.startswith(words) or f"Allow {pinned}" in prompt
+        if dissent and kind in dissent and asked and "other" in options:
+            dissent.discard(kind)
+            return {"action": "answer", "option_id": "other", "text": reason}, (
+                f"dissent {kind}: say no once with a typed reason"
+            )
     for pinned in (SELECT_SET, LOCK_PLAN):
         if pinned in prompt and "approve" in options:
             return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
@@ -245,6 +271,8 @@ class Config:
     poll_seconds: float = 10.0
     email: str = DEFAULT_EMAIL
     pi_seconds: float = 600.0
+    #: Say no once to the lock and once to the selection, each with a typed reason.
+    dissent: bool = False
 
 
 @dataclass
@@ -322,6 +350,11 @@ def drive(
     held: dict[str, float] = {}
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
     accepted: set[str] = set()
+    # a resumed run does not say no a second time to a question it already refused
+    refused = {a.get("rule", "") for a in record.answers}
+    dissent = {
+        k for k in DISSENT if config.dissent and not any(f"dissent {k}" in r for r in refused)
+    }
     selections: dict[str, dict[str, Any]] = {}
     seq = 0
     bad_polls = 0
@@ -366,7 +399,7 @@ def drive(
             sid, key = stage["stage_run_id"], stage["stage_key"]
             gate = stage.get("open_gate")
             if gate and (sid, gate["gate_id"]) not in answered:
-                body, rule = decide(gate)
+                body, rule = decide(gate, dissent)
                 platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
                 answered.add((sid, gate["gate_id"]))
                 record.answers.append(
@@ -494,6 +527,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--resume", help="project_id:run_id of a run whose failed stage to start again"
     )
     parser.add_argument("--poll", type=float, default=10.0, help="seconds between polls")
+    parser.add_argument(
+        "--dissent",
+        action="store_true",
+        help="say no once to the lock and once to the hypothesis selection, each with a typed "
+        "reason; every other question takes its usual answer",
+    )
     return parser.parse_args(argv)
 
 
@@ -510,7 +549,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except EnvError as exc:
         print(f"models: {exc}", file=sys.stderr)
         return 2
-    config = Config(args.problem, args.domain, args.hours * 3600, args.poll, args.email)
+    config = Config(
+        args.problem, args.domain, args.hours * 3600, args.poll, args.email, dissent=args.dissent
+    )
     record = Record()
     platform = Platform(args.url, args.origin)
     tag = time.strftime("%Y%m%d-%H%M%S")
