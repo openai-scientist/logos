@@ -179,6 +179,24 @@ async def test_fourth_ask_in_a_step_is_refused(tmp_path):
         assert h.platform.types().count("run.gate_opened") == 3
 
 
+async def test_the_ask_limit_is_a_setting_of_the_run(tmp_path):
+    async def run(ctx):
+        got = []
+        for i in range(3):
+            try:
+                got.append((await ctx.ask_async(f"Q{i}", OPTS, "a", "w")).option_id)
+            except AskLimitReached:
+                got.append("limit")
+        return StepResult(outputs={"out.md": json.dumps(got)})
+
+    async with EngineHarness(spec(run), tmp_path / "runs", settings={"ask_limit": 1}) as h:
+        run_id = await h.create("light")
+        gate = await next_gate(h, run_id)
+        await h.answer(run_id, gate["gate_id"], action="answer", option_id="b")
+        await finished(h, run_id)
+        assert output(h) == ["b", "limit", "limit"]
+
+
 async def test_a_permission_ask_is_not_limited_and_does_not_spend_the_limit(tmp_path):
     async def run(ctx):
         got = []

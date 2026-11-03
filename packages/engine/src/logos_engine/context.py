@@ -311,7 +311,7 @@ REVISION_RESPONSE_FILE = "revision_response.json"
 Uploader = Callable[[str, str, bytes, bool], Awaitable[str]]
 # (output name, bytes): delivers a declared output of the step now. Bound by the runner.
 Deliverer = Callable[[str, bytes], Awaitable[None]]
-MAX_ASKS = 3  # per step
+MAX_ASKS = 3  # per step; the limit when the settings have no ``ask_limit``
 ASKED_FILE = "asked.json"
 
 
@@ -890,7 +890,7 @@ class RunContext:
             n = self._asked
             entries = self._read_asked()
             spent = sum(e.get("counted", True) for e in entries[:n])
-            if counted and spent >= MAX_ASKS:
+            if counted and spent >= getattr(self.settings, "ask_limit", MAX_ASKS):
                 raise AskLimitReached("limit reached: decide and say so in your output")
             self._asked += 1
             fresh = n >= len(entries) or entries[n]["question"] != question

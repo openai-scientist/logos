@@ -27,7 +27,8 @@ def test_capabilities_carry_the_merged_schema_with_defaults():
 def test_an_engine_without_a_model_still_has_the_base_settings():
     spec = replace(sample_spec(), settings_model=None)
     assert spec.settings_cls is EngineBaseSettings
-    assert set(capabilities_of(spec).settings_schema["properties"]) == {"stage_max_tokens"}
+    properties = capabilities_of(spec).settings_schema["properties"]
+    assert set(properties) == {"stage_max_tokens", "ask_limit"}
 
 
 def test_a_settings_model_needs_defaults():
@@ -46,7 +47,12 @@ async def test_ctx_settings_is_the_typed_instance_with_defaults_filled(make):
     seen = hooks.settings[0]
     assert (seen.tone, seen.max_words, seen.stage_max_tokens) == ("formal", 100, 2_000_000)
     stored = json.loads((h.runs_root / run_id / "request.json").read_text())
-    assert stored["settings"] == {"tone": "formal", "max_words": 100, "stage_max_tokens": 2_000_000}
+    assert stored["settings"] == {
+        "tone": "formal",
+        "max_words": 100,
+        "stage_max_tokens": 2_000_000,
+        "ask_limit": 3,
+    }
 
 
 @pytest.mark.parametrize(

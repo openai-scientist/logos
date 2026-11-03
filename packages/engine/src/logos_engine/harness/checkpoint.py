@@ -5,6 +5,10 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+#: The defaults of the settings ``note_limit`` and ``content_limit``.
+NOTE_LIMIT = 160
+CONTENT_LIMIT = 300
+
 # Keys that name the object an action works on, not something the researcher decides.
 _QUIET = frozenset({"id", "object_ref"})
 
@@ -40,7 +44,7 @@ def _shown(value: Any) -> bool:
     return value is not None and value != "" and value != [] and value != {}
 
 
-def words(args: dict[str, Any], limit: int = 300) -> str:
+def words(args: dict[str, Any], limit: int = CONTENT_LIMIT) -> str:
     """The arguments of a call in one short line: no field names of the code, no braces and no
     empty field."""
     parts = []
@@ -98,10 +102,9 @@ _INTERNAL = re.compile(
     r"|\b(?:tasks?|repair(?:s|ed|ing)?|contract|workspace|items?|schema|validator|guard)\b",
     re.IGNORECASE,
 )
-_NOTE_LIMIT = 160
 
 
-def plain_note(text: str, limit: int = _NOTE_LIMIT) -> str | None:
+def plain_note(text: str, limit: int = NOTE_LIMIT) -> str | None:
     """Words the agent wrote, fit to show the researcher behind a prefix that names the agent as
     the speaker: one line, cut at a word. ``None`` when the text holds a word of the code (see
     ``_INTERNAL``) or is empty; such a note stays in the log only."""

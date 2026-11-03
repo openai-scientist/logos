@@ -60,6 +60,11 @@ class HarnessSettings(BaseModel):
     #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
     #: stays as the prelude and the tools left it and the hand-off names the gap.
     repair_enabled: bool = True
+    #: The most characters of the agent's note, or of what a check found missing, that a
+    #: question shows the researcher when a step could not finish.
+    note_limit: int = Field(160, ge=40)
+    #: The most characters of the call, in words, that a question shows the researcher.
+    content_limit: int = Field(300, ge=100)
 
 
 @dataclass(frozen=True)
@@ -299,6 +304,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             journal,
             h.checkpoints,
             lambda action: before_ask(ctx, ws, pipeline, action),
+            note_limit=ctx.settings.note_limit,
+            content_limit=ctx.settings.content_limit,
         )
         result = StepResult()
         try:
@@ -343,7 +350,16 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 journal.save()
         policy = policy_for(ctx.request)
         pipeline = ActionPipeline(
-            ctx, ws, policy, h.engine_key, h.guards, lambda: None, journal, h.checkpoints
+            ctx,
+            ws,
+            policy,
+            h.engine_key,
+            h.guards,
+            lambda: None,
+            journal,
+            h.checkpoints,
+            note_limit=ctx.settings.note_limit,
+            content_limit=ctx.settings.content_limit,
         )
         # with repair off a blocking finding is not repaired: it stays a known risk
         fix = h.fix if ctx.settings.repair_enabled else no_fix
