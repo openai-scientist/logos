@@ -118,10 +118,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   that is related to the exposure is not adjusted for; code lists it in the open problems of the
   lock question and in the limitations, and you do not add it. For a claim that is not causal,
   the covariates of the program are exactly the default covariates and the columns added (less a
-  variable a population filter holds at one value), and a family that adjusts is chosen when it has any; never call set_program with
-  fewer, except for a waiver: when the researcher typed a refusal in this stage that asks to drop
-  a covariate, pass waived_covariates with an entry {name, reason} for it, the reason quoting four
-  consecutive words of what they wrote. Code refuses a waiver when the researcher typed no
+  variable a population filter holds at one value), and a family that adjusts is chosen when it
+  has any; never call set_program with fewer, except for a waiver: when the researcher typed a
+  refusal in this stage that asks to drop a covariate, pass waived_covariates with an entry
+  {name, reason} for it, the reason quoting four consecutive words of what they wrote. Code refuses a waiver when the researcher typed no
   refusal, and records each one as a limitation of the plan that names the researcher as the
   actor. To add a column code did not choose, pass added_covariates with an entry {name, reason},
   the reason quoting four consecutive words of what the researcher typed in this stage that asks
