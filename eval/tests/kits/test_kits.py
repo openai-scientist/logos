@@ -284,7 +284,20 @@ def test_significance_rule_gates() -> None:
     assert score_significance(straddling, claim, criteria_met=True).state == WRONG
 
 
-def test_a_task_without_a_stated_direction_cannot_be_scored_as_a_replication() -> None:
+def test_score_r1_scores_a_directionless_interaction_task_by_significance() -> None:
+    tasks = [t for t in kits.scored_tasks("r1") if t.direction is None]
+    assert len(tasks) == 3
+    for task in tasks:
+        met = task.truth["criteria_met"]
+        for estimate in (0.4, -0.4):
+            loud = _answer(task, estimate)
+            quiet = loud.model_copy(update={"p": 0.4})
+            assert kits.score_r1(task, loud).state == (CORRECT if met else WRONG), task.id
+            assert kits.score_r1(task, quiet).state == (WRONG if met else CORRECT), task.id
+
+
+def test_a_task_with_neither_direction_nor_significance_rule_is_not_scored() -> None:
     task = next(t for t in kits.scored_tasks("r1") if t.direction is None)
+    bare = kits.Task(**{**task.__dict__, "raw": {"claim": {}}})
     with pytest.raises(kits.KitError):
-        kits.score_r1(task, _answer(task, 1.0))
+        kits.score_r1(bare, _answer(bare, 1.0))
