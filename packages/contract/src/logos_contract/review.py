@@ -62,33 +62,6 @@ class ReviewFindings(ContractModel):
         return self
 
 
-class RevisionItem(ContractModel):
-    finding_id: str
-    outcome: Literal["fixed", "rebutted", "not_fixed"]
-    note: str | None = None
-
-    @model_validator(mode="after")
-    def validate_note(self) -> Self:
-        if self.outcome != "fixed" and not (self.note and self.note.strip()):
-            raise ValueError("rebutted and not_fixed require a note")
-        return self
-
-
-class RevisionResponse(ContractModel):
-    round: int = Field(ge=1)
-    artifact_before: str
-    artifact_after: str
-    items: list[RevisionItem]
-
-
-class RevisionDiff(ContractModel):
-    round: int = Field(ge=1)
-    artifact_before: str
-    artifact_after: str
-    format: Literal["unified"] = "unified"
-    patch: str
-
-
 class DatasetDescriptor(ContractModel):
     dataset_version_id: str
     version_number: int = Field(ge=1)
@@ -106,22 +79,6 @@ class ResearchProfile(ContractModel):
     @property
     def is_base(self) -> bool:
         return self.domain is None and self.research_type is None
-
-
-class PipelineRecommendation(ContractModel):
-    action: Literal["proceed", "refine", "pivot"]
-    target_stage_key: str | None = None
-    selection: dict[str, list[str]] = Field(default_factory=dict)
-    profile: ResearchProfile | None = None
-    outcome: Literal["positive", "negative", "inconclusive"] | None = None
-    reason: str
-    evidence_artifact_ids: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_target(self) -> Self:
-        if self.action != "proceed" and not self.target_stage_key:
-            raise ValueError("refine and pivot require target_stage_key")
-        return self
 
 
 class PipelineFeedback(ContractModel):

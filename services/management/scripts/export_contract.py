@@ -457,19 +457,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "findings": [finding],
             "passed": True,
         },
-        "RevisionItem": {"finding_id": "F1-1", "outcome": "fixed"},
-        "RevisionResponse": {
-            "round": 1,
-            "artifact_before": "a1",
-            "artifact_after": "a2",
-            "items": [{"finding_id": "F1-1", "outcome": "fixed"}],
-        },
-        "RevisionDiff": {
-            "round": 1,
-            "artifact_before": "a1",
-            "artifact_after": "a2",
-            "patch": "-old\n+new",
-        },
         "DatasetDescriptor": {
             "dataset_version_id": "d1",
             "version_number": 1,
@@ -479,12 +466,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "download_url": "http://platform.test/data/d1",
         },
         "ResearchProfile": {},
-        "PipelineRecommendation": {
-            "action": "proceed",
-            "selection": {"hypothesis_ids": ["H1", "H2"]},
-            "reason": "Review passed",
-            "outcome": "inconclusive",
-        },
         "PipelineFeedback": {"source_stage_key": "experiment_design", "note": "Revisit baseline"},
         "TokenUsage": {"input_tokens": 10, "output_tokens": 2},
         "RunUsage": {"usage": {"stage": {"input_tokens": 10, "output_tokens": 2}}},

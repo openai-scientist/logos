@@ -16,8 +16,6 @@ from typing import Any, Literal, TypeVar
 
 from logos_contract import (
     REVIEW_FINDINGS,
-    REVISION_DIFF,
-    REVISION_RESPONSE,
     ArtifactRef,
     DatasetImport,
     EnvelopeEntry,
@@ -35,9 +33,6 @@ from logos_contract import (
     ResearchProfile,
     ReviewCompleted,
     ReviewFindings,
-    RevisionDiff,
-    RevisionItem,
-    RevisionResponse,
     RunCreateRequest,
     UnsealRequest,
     UnsealResult,
@@ -303,10 +298,8 @@ class Secrets:
 # The settings are the engine's settings model for this run (see EngineSpec.settings_model).
 ClientFactory = Callable[[ModelRole, ModelConfig, UsageMeter, Any], Any]
 _T = TypeVar("_T")
-#: File names of the review artifacts that ``publish_review`` and ``publish_revision`` upload.
+#: File name of the review artifact that ``publish_review`` uploads.
 REVIEW_FINDINGS_FILE = "review_findings.json"
-REVISION_DIFF_FILE = "revision_diff.json"
-REVISION_RESPONSE_FILE = "revision_response.json"
 # (name, schema id, bytes, primary) -> the Platform artifact id. Bound by the runner.
 Uploader = Callable[[str, str, bytes, bool], Awaitable[str]]
 MAX_ASKS = 3  # per step
@@ -760,28 +753,6 @@ class RunContext:
         )
         self.review_completed(round, passed, findings_id, error)
         return findings_id
-
-    async def publish_revision(
-        self,
-        round: int,
-        before_id: str,
-        after_id: str,
-        diff: str,
-        response: Sequence[RevisionItem],
-    ) -> None:
-        """Publish a revision of the round: the unified ``diff`` between the two uploaded drafts
-        and the answer to each finding. Upload the two drafts first (``upload``)."""
-        wire = RevisionDiff(
-            round=round, artifact_before=before_id, artifact_after=after_id, patch=diff
-        )
-        answer = RevisionResponse(
-            round=round,
-            artifact_before=before_id,
-            artifact_after=after_id,
-            items=list(response),
-        )
-        await self.upload(REVISION_DIFF_FILE, REVISION_DIFF, wire.model_dump(mode="json"))
-        await self.upload(REVISION_RESPONSE_FILE, REVISION_RESPONSE, answer.model_dump(mode="json"))
 
     def publish_review_blocking(
         self,

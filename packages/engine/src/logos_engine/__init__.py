@@ -23,8 +23,6 @@ from .agent import (
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
     REVIEW_FINDINGS_FILE,
-    REVISION_DIFF_FILE,
-    REVISION_RESPONSE_FILE,
     Answer,
     AskLimitReached,
     AskOption,
@@ -100,8 +98,6 @@ __all__ = [
     "run_call_blocking",
     "json_object",
     "REVIEW_FINDINGS_FILE",
-    "REVISION_DIFF_FILE",
-    "REVISION_RESPONSE_FILE",
     "Answer",
     "AskLimitReached",
     "AskOption",

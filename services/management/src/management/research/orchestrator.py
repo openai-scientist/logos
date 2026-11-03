@@ -8,7 +8,6 @@ from logos_contract import (
     EXTRA_SOURCES_PARAM,
     FAILURE_ENGINE_RUN_LOST,
     PLATFORM_DATASET,
-    REVISION_RESPONSE,
     TERMINAL_PHASES,
     Anchor,
     ArtifactRef,
@@ -24,7 +23,6 @@ from logos_contract import (
     PipelineFeedback,
     ResearchCase,
     ResearchProfile,
-    RevisionResponse,
     RunCreateRequest,
     RunResumeRequest,
     RunUsage,
@@ -1268,10 +1266,6 @@ async def _stage_runs(db, run):
     )
 
 
-#: How a revision response item counts in `iteration.summary`.
-_ANSWER_OF = {"fixed": "fixed", "rebutted": "declined", "not_fixed": "needs_redo"}
-
-
 def _open_counts(review) -> dict[str, int]:
     """Open findings of a review by severity; a closed (fixed or resolved) one is not counted."""
     counts = {"blocking": 0, "major": 0, "minor": 0}
@@ -1288,45 +1282,12 @@ async def _latest_review_or_none(db, app_state, stage_run):
         return None
 
 
-async def _revision_outcomes(db, app_state, stage_run) -> dict[str, str]:
-    """The last outcome per finding id over every revision response of the stage run, oldest
-    first: a later automatic round that answers only reviewer ids keeps the researcher's."""
-    artifacts = await db.scalars(
-        select(RunArtifact)
-        .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == REVISION_RESPONSE)
-        .order_by(RunArtifact.version)
-    )
-    outcomes: dict[str, str] = {}
-    for artifact in artifacts:
-        try:
-            body = b"".join(
-                [chunk async for chunk in app_state.file_store.open(artifact.storage_key)]
-            )
-            response = RevisionResponse.model_validate_json(body)
-        except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
-            continue
-        outcomes |= {item.finding_id: item.outcome for item in response.items}
-    return outcomes
-
-
 async def append_iteration_summary(db, app_state, run, stage_run) -> None:
-    """Record how a revised or redone stage stands: its open findings (from its last review), how
-    the engine answered the findings the researcher sent, and the same open counts for the stage's
-    previous completion. Display only: it decides nothing."""
+    """Record how a revised or redone stage stands: its open findings (from its last review) and
+    the same open counts for the stage's previous completion. No engine answers a finding the
+    researcher sent, so `answered` and `needs_redo_ids` stay at zero and empty; the keys stay for
+    the wire. Display only: it decides nothing."""
     review = await _latest_review_or_none(db, app_state, stage_run)
-    sent = {
-        finding.finding_id
-        for feedback in Inputs.model_validate(stage_run.config_snapshot["inputs"]).feedback
-        for finding in feedback.findings
-    }
-    answered = {"fixed": 0, "declined": 0, "needs_redo": 0}
-    needs_redo_ids: list[str] = []
-    outcomes = await _revision_outcomes(db, app_state, stage_run) if sent else {}
-    for finding_id, outcome in outcomes.items():
-        if finding_id in sent:
-            answered[_ANSWER_OF[outcome]] += 1
-            if outcome == "not_fixed":
-                needs_redo_ids.append(finding_id)
     previous_open = None
     earlier = await db.scalars(
         select(StageRun)
@@ -1351,8 +1312,8 @@ async def append_iteration_summary(db, app_state, run, stage_run) -> None:
             "iteration": stage_run.iteration,
             "stage_key": stage_run.stage_key,
             "open": _open_counts(review) if review else None,  # no review: nothing to judge
-            "answered": answered,
-            "needs_redo_ids": needs_redo_ids,
+            "answered": {"fixed": 0, "declined": 0, "needs_redo": 0},
+            "needs_redo_ids": [],
             "previous": {"open": previous_open} if previous_open else None,
         },
     )

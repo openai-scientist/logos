@@ -284,8 +284,8 @@ engine with a gate, settings and a review is `packages/engine/tests/test_extensi
 `ctx.read_text/read_json/read_bytes(step, name)`, `ctx.input(schema_id)`, `ctx.params`,
 `ctx.settings`, `ctx.integrations`, `ctx.emit("<engine_key>.<event>", payload)`, `ctx.assume(...)`,
 `ctx.checkpoint()` (raises when the run is paused or cancelled; call it between slow units),
-`ctx.usage`, `ctx.budget`, `ctx.upload(...)`, `ctx.publish_review(...)`,
-`ctx.publish_revision(...)`. Blocking twins (`*_blocking`) serve sync steps.
+`ctx.usage`, `ctx.budget`, `ctx.upload(...)`, `ctx.publish_review(...)`. Blocking twins
+(`*_blocking`) serve sync steps.
 
 **What the skeleton guarantees.**
 
@@ -1029,8 +1029,7 @@ too; their keys arrive with the request.
 
 **Add an output**: name it `<engine_key>.<artifact>/vN`, list it in `output_schemas`, and let a
 later stage read it through `input_schemas` and `ctx.input(schema_id)`. Only the contract's
-`review.findings/v1`, `revision.diff/v1`, `revision.response/v1` and `evidence.records/v1` may use another
-prefix. A
+`review.findings/v1` and `evidence.records/v1` may use another prefix. A
 change to a published schema is a new version.
 
 ## Configuration and deployment
