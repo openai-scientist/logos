@@ -30,6 +30,64 @@ def test_only_check_rows_without_a_proof_count_as_unproved():
     assert conformance.unproved(rows) == 1
 
 
+class FullReq(NamedTuple):
+    text: str
+    level: str
+    status: str
+    detail: str = ""
+    proof: str = ""
+
+
+class Card(NamedTuple):
+    step: str
+    requirements: tuple
+
+
+def _section(lines: list[str], title: str) -> list[str]:
+    start = lines.index(title) + 1
+    end = start
+    while end < len(lines) and lines[end] != "":
+        end += 1
+    return lines[start:end]
+
+
+def test_method_report_lists_each_section_and_leaves_out_the_rest():
+    cards = {
+        "s": [
+            Card(
+                "step",
+                (
+                    FullReq("bare must", "must", "check"),
+                    FullReq("proved must", "must", "check", proof="a.py::t"),
+                    FullReq("bare should", "should", "check"),
+                    FullReq("odd must", "must", "different", "we use X"),
+                    FullReq("gone must", "must", "missing", "no source"),
+                    FullReq("gone should", "should", "missing", "skip"),
+                    FullReq("advice", "must", "guidance"),
+                ),
+            )
+        ]
+    }
+    lines = conformance.method_report(cards)
+    unproved = _section(lines, "must rows with status check and no proof: 1")
+    assert unproved == ["  s/step: bare must"]
+    counts = _section(lines, "rows by status")
+    assert "  check        3" in counts and "  missing      2" in counts
+    assert "  no proof     2" in counts
+    gaps = _section(lines, "must rows that differ or are missing")
+    assert gaps == [
+        "  s/step: [different] odd must -- we use X",
+        "  s/step: [missing] gone must -- no source",
+    ]
+
+
+def test_method_report_sections_are_empty_when_nothing_matches():
+    cards = {"s": [Card("step", (FullReq("proved", "must", "check", proof="a.py::t"),))]}
+    lines = conformance.method_report(cards)
+    assert _section(lines, "must rows with status check and no proof: 0") == []
+    assert _section(lines, "must rows that differ or are missing") == []
+
+
 def test_a_proof_that_names_a_real_test_passes(workspace):
     assert conformance.check_proofs(workspace, ["libs/lib/tests/test_real.py::test_it_holds"]) == []
 

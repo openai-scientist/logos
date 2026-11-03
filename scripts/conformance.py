@@ -37,6 +37,34 @@ def unproved(requirements) -> int:
     return sum(1 for r in requirements if r.status == "check" and not r.proof)
 
 
+def method_report(cards_by_stage: dict) -> list[str]:
+    """Lines for the three method sections: unproved ``must`` checks, counts, ``must`` gaps."""
+    entries = [
+        (stage, card.step, req)
+        for stage, cards in cards_by_stage.items()
+        for card in cards
+        for req in card.requirements
+    ]
+    by_status = Counter(req.status for _, _, req in entries)
+    open_must = [
+        f"  {stage}/{step}: {req.text}"
+        for stage, step, req in entries
+        if req.level == "must" and req.status == "check" and not req.proof
+    ]
+    lines = [f"must rows with status check and no proof: {len(open_must)}", *open_must]
+    lines += ["", "rows by status"]
+    lines += [f"  {status:<9} {by_status[status]:>4}" for status in STATUSES]
+    no_proof = sum(unproved(c.requirements) for cs in cards_by_stage.values() for c in cs)
+    lines += [f"  {'no proof':<9} {no_proof:>4}"]
+    lines += ["", "must rows that differ or are missing"]
+    lines += [
+        f"  {stage}/{step}: [{req.status}] {req.text} -- {req.detail}"
+        for stage, step, req in entries
+        if req.level == "must" and req.status in ("different", "missing")
+    ]
+    return lines
+
+
 def row(label: str, standard: str, counted: Counter, missing_proof: int) -> str:
     cells = [f"{counted[(level, status)]:>3}" for level in LEVELS for status in STATUSES]
     return f"{label:<22} {standard[:48]:<48} " + " ".join(cells) + f" {missing_proof:>6}"
@@ -109,8 +137,8 @@ def main(argv: list[str]) -> int:
     )
     proofs: list[str] = []
     grand = 0
-    for stage, module in STAGES.items():
-        cards = importlib.import_module(module).METHOD_CARDS
+    all_cards = {s: importlib.import_module(m).METHOD_CARDS for s, m in STAGES.items()}
+    for stage, cards in all_cards.items():
         print(f"\n{stage}")
         total: Counter = Counter()
         missing = 0
@@ -122,7 +150,8 @@ def main(argv: list[str]) -> int:
             print(row(card.step, card.standard, found, unproved(card.requirements)))
         print(row("all steps", "", total, missing))
         grand += missing
-    print(f"\n{grand} check rows name no proof")
+    print(f"\n{grand} check rows name no proof\n")
+    print("\n".join(method_report(all_cards)))
     if "--check" not in argv:
         return 0
     problems = check_proofs(ROOT, proofs)
