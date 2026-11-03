@@ -290,8 +290,23 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
         stored = list(ws.get("plan_requirements") or [])
         if requirement.model_dump() not in stored:
             put(ws, "plan_requirements", [*stored, requirement.model_dump()], Actor.agent)
-        return refuse(f"{reason}; recorded as a plan requirement")
-    steps = [*derived.recipe_steps(ws), step]
+        kept = [s for s in derived.recipe_steps(ws) if not _same_step(s, step)]
+        if len(kept) == len(derived.recipe_steps(ws)):
+            return refuse(f"{reason}; recorded as a plan requirement")
+        # The step was accepted while the column was not a question variable and the column
+        # changed role since: the requirement now answers the anomaly, so the step leaves the
+        # recipe.
+        return _store_recipe(ctx, ws, kept, withdrawn=True)
+    return _store_recipe(ctx, ws, [*derived.recipe_steps(ws), step])
+
+
+def _same_step(left: RecipeStep, right: RecipeStep) -> bool:
+    return (left.kind, left.column, left.cites) == (right.kind, right.column, right.cites)
+
+
+def _store_recipe(
+    ctx: RunContext, ws: Workspace, steps: list[RecipeStep], withdrawn: bool = False
+) -> dict[str, Any]:
     dumped = [s.model_dump(mode="json") for s in steps]
     checks = [c.model_dump(mode="json") for c in derived.all_checks(ws)]
     hashed = tables.ask_one(ctx, ws, PRIMARY, "recipe", steps=dumped, checks=checks)
@@ -310,7 +325,14 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
         },
     )
     derived.refresh_split(ctx, ws)
-    return {"ok": True, "steps": len(steps), "replay_hash_equal": first == replayed}
+    result: dict[str, Any] = {
+        "ok": True,
+        "steps": len(steps),
+        "replay_hash_equal": first == replayed,
+    }
+    if withdrawn:
+        result["withdrawn"] = "the step left the recipe; the plan requirement answers the anomaly"
+    return result
 
 
 def cleaning_tools() -> list[HarnessTool]:
