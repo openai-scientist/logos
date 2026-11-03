@@ -14,6 +14,7 @@ from logos_execution.data.results import program_result
 from logos_execution.report.grade import grade
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
+    ADJUSTMENT_FLIPS,
     adjustment_comparisons,
     depends_on_adjustment,
     flags,
@@ -21,7 +22,6 @@ from logos_execution.report.judge import (
     judge,
     verdict_moves,
 )
-from logos_execution.report.records import wire_flags
 from logos_execution.report.render import results_md
 from logos_execution.workspace import mapping
 from tests.data.builders import program, survey_card
@@ -144,10 +144,9 @@ def test_the_flag_loses_no_grade_point_and_keeps_the_next_step(done):
     assert verdicts["H1"]["next_step"] == "write_paper"
 
 
-def test_a_record_holds_only_flags_the_wire_allows():
+def test_the_wire_allows_every_flag_a_verdict_can_carry():
     allowed = typing.get_args(typing.get_args(EvidenceRecord.model_fields["flags"].annotation)[0])
-    assert ADJUSTMENT_DEPENDENT not in allowed and "not_robust" in allowed
-    assert wire_flags({"flags": [ADJUSTMENT_DEPENDENT, "not_robust"]}) == ["not_robust"]
+    assert {ADJUSTMENT_DEPENDENT, ADJUSTMENT_FLIPS, "not_robust"} <= set(allowed)
 
 
 def test_a_verdict_that_moves_under_a_comparison_set_is_found():
