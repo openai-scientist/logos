@@ -215,18 +215,25 @@ def contribution_type(cell: MapCell) -> ContributionType:
 
 
 def prior_effect_range(
-    cards: list[dict[str, Any]], card_ids: list[str], exposure: str, outcome: str
+    cards: list[dict[str, Any]],
+    card_ids: list[str],
+    exposure: str,
+    outcome: str,
+    supported: set[tuple[str, int]] | None = None,
 ) -> dict[str, Any] | None:
     """The published effects of the cell in the cards a hypothesis cites, as one range, or None
     when no cited card reports a number for the pair. Effects of different measures cannot be
     compared, so the range is that of the measure most cards use (the first by name on a tie).
-    Every number is one a card quotes; none comes from model text."""
+    Every number is one a card quotes; none comes from model text. With ``supported`` (the card id
+    and 1-based number of each effect whose quote supports the claim), only those effects count."""
     values: dict[str, list[tuple[float, str]]] = {}
     for card in sorted(cards, key=lambda c: c["card_id"]):
         if card["card_id"] not in card_ids:
             continue
-        for effect in card.get("effects") or []:
+        for number, effect in enumerate(card.get("effects") or [], start=1):
             pair = (effect["exposure"], effect["outcome"]) == (exposure, outcome)
+            if supported is not None and (card["card_id"], number) not in supported:
+                continue
             if pair and effect.get("value") is not None:
                 measure = " ".join(str(effect["measure"]).lower().split())
                 values.setdefault(measure, []).append((effect["value"], card["card_id"]))

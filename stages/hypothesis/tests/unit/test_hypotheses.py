@@ -20,6 +20,7 @@ from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
 from logos_hypothesis.checkpoints import CHECKPOINTS
+from logos_hypothesis.evidence.claim_support import direction_against
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -1110,3 +1111,186 @@ def test_the_question_renders_each_hypothesis_from_its_fields_and_stays_short():
     assert "A very long claim" not in text
     assert len(text) <= 1800
     assert len(render(CHECKPOINTS[SELECT_SET], text)) <= 2500
+
+
+# -- the cited cards against the claim ------------------------------------------------------------
+
+BUNDLE = Protocol(
+    version=1,
+    question="What lowers exam scores?",
+    peco=Peco(population="students", exposure="routine", comparator="none", outcome="exam"),
+    exposures=[
+        Concept(key="routine", label="Daily routine", columns=["commute_minutes", "bedtime_hour"])
+    ],
+    outcomes=[Concept(key="exam", label="Exam score", columns=["exam_score"])],
+    inclusion=["empirical"],
+    exclusion=["editorial"],
+    sources=["openalex"],
+    search_strings=["routine exam"],
+    locked=True,
+)
+BUNDLE_SNAPSHOT = {
+    "id": "snap",
+    "version": 1,
+    "dictionary": [{"column": c} for c in ("commute_minutes", "bedtime_hour", "exam_score")],
+    "question_map": [],
+}
+BEDTIME_CARD = Card(
+    card_id="b1",
+    record_id="rb1",
+    effects=[
+        Effect(
+            exposure="routine",
+            outcome="exam",
+            measure="correlation",
+            value=0.21,
+            direction="positive",
+            quote="late bedtime was associated with higher CEE score",
+        )
+    ],
+)
+
+
+def bundle_workspace() -> Workspace:
+    """A cell that holds one card about bedtime; the hypothesis below is about commuting."""
+    ws = Workspace(_Ctx())  # type: ignore[arg-type]
+    appraisal = Appraisal(
+        card_id="b1", design=Design.cohort, risk_of_bias="low", population_match=True, reason="x"
+    )
+    ws.put("protocol", BUNDLE.model_dump(mode="json"), Actor.code)
+    ws.put("snapshot", BUNDLE_SNAPSHOT, Actor.code)
+    ws.put("cards", [BEDTIME_CARD.model_dump(mode="json")], Actor.code)
+    cells = build_map(BUNDLE, [BEDTIME_CARD], [appraisal], BUNDLE_SNAPSHOT)
+    ws.put("evidence_map", cells.model_dump(mode="json"), Actor.code)
+    return ws
+
+
+def commute_args() -> ProposeArgs:
+    return args(
+        statement="Longer commutes lower exam scores.",
+        exposure="routine",
+        outcome="exam",
+        card_ids=["b1"],
+        prediction="< 0",
+        variables={"exposure": ["commute_minutes"], "outcome": ["exam_score"], "covariates": []},
+        confounders=[{"name": "sleep", "card_ids": ["b1"]}],
+        constructs=[],
+    )
+
+
+def judged(verdict: str) -> Reply:
+    reason = "the quote is about bedtime, not commuting"
+    return tool_reply(
+        ("finish", {"judgments": [{"id": "1", "verdict": verdict, "reason": reason}]})
+    )
+
+
+async def propose_tool(ws: Workspace, ctx: _Ctx, proposal: ProposeArgs) -> dict[str, Any]:
+    tool = next(
+        ht.tool for ht in hypothesis_tools(lambda c: _Literature([])) if ht.action == PROPOSE.name
+    )
+    with bound_workspace(ws):
+        return await tool.run(ctx, proposal)
+
+
+def test_a_card_on_another_exposure_of_the_bundle_still_gives_a_replication_without_the_check():
+    """The cell alone cannot tell commuting from bedtime: this is the label the check replaces."""
+    ws = bundle_workspace()
+    assert "id" in record_hypothesis(ws, commute_args())
+    assert ws.get("hypotheses")[0]["contribution_type"] == "replication"
+
+
+async def test_a_cited_quote_that_the_claim_check_answers_no_gives_no_replication_and_no_range():
+    ws = bundle_workspace()
+    ctx = _Ctx([judged("no")])
+    assert "id" in await propose_tool(ws, ctx, commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["contribution_type"] == ContributionType.search_limited.value
+    assert h["prior_effect_range"] is None
+    assert h["evidence_support"]["directions"] == {"same": 0, "opposite": 1, "other": 0}
+    assert [v["verdict"] for v in h["evidence_support"]["verdicts"]] == ["no"]
+    claim = ctx.llm.tasks[0]["items"][0]["claim"]
+    assert "commute_minutes" in claim and "exam_score" in claim and "direction negative" in claim
+
+
+async def test_a_supporting_quote_keeps_the_label_and_the_range():
+    ws = bundle_workspace()
+    assert "id" in await propose_tool(ws, _Ctx([judged("supports")]), commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["contribution_type"] == "replication"
+    assert h["prior_effect_range"] == {
+        "measure": "correlation",
+        "low": 0.21,
+        "high": 0.21,
+        "card_ids": ["b1"],
+    }
+
+
+async def test_a_partial_quote_keeps_the_label_but_gives_no_range():
+    ws = bundle_workspace()
+    assert "id" in await propose_tool(ws, _Ctx([judged("partial")]), commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["contribution_type"] == "replication" and h["prior_effect_range"] is None
+
+
+async def test_a_check_that_gives_no_answer_is_kept_as_a_gap_and_does_not_refuse_the_proposal():
+    ws = bundle_workspace()
+    ctx = _Ctx([tool_reply(("finish", {"judgments": []}))])
+    assert "id" in await propose_tool(ws, ctx, commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["evidence_support"]["judged"] is False
+    assert "no valid answer" in h["evidence_support"]["gap"]
+    assert h["prior_effect_range"] is None
+
+
+async def test_a_turned_off_check_is_a_gap_and_calls_no_model():
+    ws = bundle_workspace()
+    ctx = _Ctx()
+    ctx.settings = HypothesisSettings(check_quote_support=False)
+    assert "id" in await propose_tool(ws, ctx, commute_args())
+    assert ctx.llm.calls == 0
+    assert "turned off" in ws.get("hypotheses")[0]["evidence_support"]["gap"]
+
+
+async def test_a_refused_proposal_costs_no_model_call():
+    ws = bundle_workspace()
+    ctx = _Ctx()
+    refused = await propose_tool(ws, ctx, commute_args().model_copy(update={"confounders": []}))
+    assert "confounder" in refused["error"] and ctx.llm.calls == 0
+
+
+async def test_a_hypothesis_that_cites_no_card_in_a_cell_with_cards_is_search_limited():
+    ws = bundle_workspace()
+    assert "id" in await propose_tool(
+        ws, _Ctx(), commute_args().model_copy(update={"card_ids": []})
+    )
+    assert ws.get("hypotheses")[0]["contribution_type"] == "search_limited"
+
+
+@pytest.mark.parametrize(
+    ("prediction", "direction", "expected"),
+    [
+        ("> 0", "positive", "same"),
+        ("> 0", "negative", "opposite"),
+        ("< 0", "positive", "opposite"),
+        ("< 0", "negative", "same"),
+        ("> 0", "null", "other"),
+        ("< 0", "mixed", "other"),
+        ("!= 0", "negative", "same"),
+        ("!= 0", "null", "opposite"),
+        ("≈ 0", "null", "same"),
+        ("≈ 0", "positive", "opposite"),
+    ],
+)
+def test_a_cited_effect_is_counted_by_direction_against_the_prediction(
+    prediction, direction, expected
+):
+    assert direction_against(prediction, direction) == expected
+
+
+async def test_the_selection_question_shows_the_counts_of_the_cited_effects():
+    ws = bundle_workspace()
+    await propose_tool(ws, _Ctx([judged("no")]), commute_args())
+    text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
+    assert "Evidence: 0 cited effects as expected, 1 opposite, 0 other; quotes 0 support" in text
+    assert "1 no" in text
