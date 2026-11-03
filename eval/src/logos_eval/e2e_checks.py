@@ -13,6 +13,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 import subprocess
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -79,6 +80,7 @@ _ESTIMATE_FIELDS = ("value", "ci_low", "ci_high", "ci90_low", "ci90_high", "p_va
 _MIN_DIGITS = 5
 #: A cell of the input table is a leak candidate when it is at least this long and this rare.
 _CELL_MIN_LENGTH = 8
+_ID_MIN_LENGTH = 6
 _CELL_MAX_COUNT = 2
 _CELL_SAMPLE = 300
 
@@ -712,11 +714,25 @@ def rare_cells(csv_path: Path) -> list[str]:
         for row in reader:
             for cell in row:
                 cell = cell.strip()
-                if len(cell) >= _CELL_MIN_LENGTH and not _is_numeric_text(cell):
+                if _is_identifier(cell) or (
+                    len(cell) >= _CELL_MIN_LENGTH and not _is_numeric_text(cell)
+                ):
                     counts[cell] += 1
     rare = [cell for cell, n in counts.items() if n <= _CELL_MAX_COUNT]
     rare.sort(key=lambda cell: hashlib.sha256(cell.encode()).hexdigest())
     return rare[:_CELL_SAMPLE]
+
+
+def _is_identifier(text: str) -> bool:
+    """A long whole number: an id of a row, which a purely numeric table still holds."""
+    return text.isdigit() and len(text) >= _ID_MIN_LENGTH
+
+
+def _found(cell: str, text: str) -> bool:
+    """An id counts only as a whole number, so ``100123`` is not found inside ``0.1001234``."""
+    if _is_identifier(cell):
+        return re.search(rf"(?<![\d.]){cell}(?![\d.])", text) is not None
+    return cell in text
 
 
 def _is_numeric_text(text: str) -> bool:
@@ -745,13 +761,13 @@ def check_no_row_leak(csv_path: Path | None, out: Path) -> Check:
     except (OSError, UnicodeDecodeError, csv.Error) as exc:
         return Check("row_leak", title, UNPROVEN, f"the table cannot be read: {type(exc).__name__}")
     if not cells:
-        return Check("row_leak", title, UNPROVEN, "the table has no rare string cell to look for")
+        return Check("row_leak", title, UNPROVEN, "the table has no rare cell or id to look for")
     text = out_text(out)
     # Positive control: the same scan must find a cell planted in a copy of the text.
     planted = cells[0]
-    if planted not in f"{text}\n{planted}":
+    if not _found(planted, f"{text}\n{planted}"):
         return Check("row_leak", title, UNPROVEN, "the scan did not find a planted cell")
-    leaked = [cell for cell in cells if cell in text]
+    leaked = [cell for cell in cells if _found(cell, text)]
     detail = {"cells_sampled": len(cells), "leaked": len(leaked)}
     if leaked:
         return Check(
@@ -761,7 +777,7 @@ def check_no_row_leak(csv_path: Path | None, out: Path) -> Check:
         "row_leak",
         title,
         PASS,
-        f"none of {len(cells)} rare string cells is in the folder; the scan finds a planted cell",
+        f"none of {len(cells)} rare cells is in the folder; the scan finds a planted cell",
         detail,
     )
 

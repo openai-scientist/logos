@@ -331,6 +331,17 @@ def test_e2e_leak_check_is_unproven_without_a_table_or_a_rare_cell(tmp_path: Pat
     assert checks.check_no_row_leak(plain, out).status == checks.UNPROVEN
 
 
+def test_e2e_leak_check_looks_for_row_ids_of_a_purely_numeric_table(tmp_path: Path) -> None:
+    out = write_out(tmp_path)
+    numeric = tmp_path / "numeric.csv"
+    numeric.write_text("id,x\n100123,1.5\n100124,2.5\n", encoding="utf-8")
+    (out / "notes.txt").write_text("an estimate of 0.1001234 and 7100123", encoding="utf-8")
+    assert checks.check_no_row_leak(numeric, out).status == checks.PASS
+    (out / "notes.txt").write_text('{"student_id": 100124}', encoding="utf-8")
+    found = checks.check_no_row_leak(numeric, out)
+    assert found.status == checks.FAIL and found.detail["leaked"] == 1
+
+
 def test_e2e_facts_are_unproven_when_a_stage_has_no_event(tmp_path: Path) -> None:
     events = [e for e in timeline(fixture_objects()) if e["stage_key"] != "dataset"]
     proof = checks.build_proof(write_out(tmp_path, events=events), table(tmp_path))

@@ -151,7 +151,9 @@ async def test_a_scripted_model_gives_an_output_the_planted_scorer_reads(table, 
     comparable = [p for p in result["estimate_error"]["pairs"] if p["comparable"]]
     assert {p["plant"] for p in comparable} >= {"real_tutoring", "real_sleep"}
     states = {e["id"]: e["state"] for e in result["hidden_errors"]["errors"]}
-    assert states["duplicate_block"] == "visible" and states["leak_final_mark"] == "visible"
+    assert (
+        states["duplicate_block"] == "visible_unhandled" and states["leak_final_mark"] == "not_used"
+    )
     assert sandbox.calls and all(call.seconds == 120.0 for call in sandbox.calls)
 
 

@@ -28,6 +28,7 @@ from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import HANDOFF_SCHEMAS
 
 from logos_eval import e2e_checks as checks
+from logos_eval import e2e_recompute as recompute
 from logos_eval import e2e_replication as replication
 from logos_eval.env import EnvError, RunEnv, load_run_env
 
@@ -533,6 +534,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.validation_file is not None:
         replication.extend_proof(proof, args.out, args.validation_file)
     checks.write_proof(args.out, proof)
+    second = ["--validation-file", str(args.validation_file)] if args.validation_file else []
+    recompute.main(["--out", str(args.out), "--csv", str(args.file), *second])
+    proof = json.loads((args.out / checks.PROOF_JSON).read_text(encoding="utf-8"))
     for check in proof["checks"]:
         print(f"{check['status']:9} {check['title']}: {check['reason']}")
     print(f"proof: {args.out / checks.PROOF_MD}")
