@@ -152,7 +152,7 @@ def interpretation(hid: str, rule: dict[str, Any], label: str) -> list[dict[str,
                 f"{lead}The estimate is {estimate} with interval {interval}. It differs from "
                 f"zero, but the equivalence test, adjusted for the family, shows the effect "
                 f"inside the margin of {sesoi} around zero (equivalence interval {interval90}), "
-                "so the difference is too small to matter."
+                f"so the difference is smaller than the margin the plan set.{margin_kind}"
             ),
             "next_step": _NEXT_STEP["trivial"].value,
         },

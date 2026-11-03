@@ -23,6 +23,7 @@ from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from logos_contract import PLATFORM_DATASET, JobRequest, JobResult, TableAsk, TableCall, TableRecipe
 from logos_contract.jobs import TableOp
@@ -224,6 +225,28 @@ def released_sd(ws: Workspace, name: str) -> float | None:
     column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
     spread = (column or {}).get("sd")
     return float(spread) if spread is not None and spread > 0 else None
+
+
+def tail_ratio(column: dict[str, Any]) -> float | None:
+    """The 1st-to-99th percentile range over the interquartile range of a released numeric
+    column; None when the release holds no spread to compare."""
+    quantiles = column.get("quantiles") or {}
+    if column.get("kind") != "numeric" or not quantiles.get("levels"):
+        return None
+    low, q1, q3, high = np.interp(
+        [0.01, 0.25, 0.75, 0.99], quantiles["levels"], quantiles["values"]
+    )
+    return float((high - low) / (q3 - q1)) if q3 > q1 else None
+
+
+def released_tail_ratio(ws: Workspace, name: str) -> float | None:
+    """The tail ratio of ``name`` that the marginal release of its spread holds; None when that
+    release was not made or holds no quantiles."""
+    entry = find_release(ws, spread_args(ws, name))
+    if entry is None:
+        return None
+    column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
+    return tail_ratio(column or {})
 
 
 def released_quantile(ws: Workspace, name: str, level: int) -> float | None:

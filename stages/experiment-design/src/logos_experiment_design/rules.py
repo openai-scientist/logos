@@ -187,6 +187,15 @@ ENGINE = (
         "tools.decision:_confirm_margin",
     ),
     Rule("the kind literature takes no typed sesoi", "tools.decision:literature_value"),
+    Rule("the kind literature is refused", "tools.decision:_kind_problems"),
+    Rule(
+        "The convention is refused on a raw column whose tails are heavy",
+        "tools.decision:_tail_reason",
+    ),
+    Rule(
+        "divided by the released spread of the exposure",
+        "tools.decision:_log_odds_convention",
+    ),
     Rule("the margin is the convention itself", "tools.decision:capped_correlation"),
     Rule("the kind instrument is kept with a limitation", "plan:_rule"),
     Rule(
@@ -1316,10 +1325,15 @@ BOUNDARIES = (
     Boundary(
         "hypotheses.decision_rule.sesoi_source_kind", "check", "tools.decision:_kind_problems"
     ),
-    # The number must be above zero and inside the bounds of its metric. For a literature source
-    # nothing tests that the number is the one the card gives. An instrument source is asked of the
-    # researcher like a researcher source; with nobody present the plan states a limitation.
+    # The number must be above zero and inside the bounds of its metric. A literature source is
+    # accepted only when code reads a published correlation of a cited card and computes the number
+    # from it; a typed number is refused, as the hand-off holds no card text to find it in. An
+    # instrument source is asked of the researcher like a researcher source; with nobody present
+    # the plan states a limitation.
     Boundary("hypotheses.decision_rule.sesoi", "check", "tools.decision:rule_problems"),
+    # The unit of the margin and the smallest effect the diagnosed power detects come from code.
+    Boundary("hypotheses.decision_rule.sesoi_unit", "derive", "plan:margin_unit"),
+    Boundary("hypotheses.decision_rule.mde", "derive", "plan:_rule"),
     # The words are only tested for presence; the Methodologist checks that the rule matches
     # its source.
     Boundary("hypotheses.decision_rule.sesoi_source", "bound", "tools.decision:rule_problems"),

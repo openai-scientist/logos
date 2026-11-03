@@ -39,6 +39,21 @@ def scaled_power(power: float, alpha: float, factor: float, reps: int) -> float:
     return float(stats.norm.cdf(noncentrality * factor - z_alpha))
 
 
+def detectable_effect(
+    sesoi: float, power: float, alpha: float, target_power: float, reps: int
+) -> float | None:
+    """The smallest effect a two-sided test of level ``alpha`` detects with ``target_power``,
+    given the ``power`` it has at ``sesoi``. The noncentrality of the test is proportional to the
+    effect, so the effect that reaches the target is the SESOI times the ratio of the two
+    noncentralities. ``power`` is clipped half a replicate from 0 and 1 as in ``scaled_power``.
+    None when the power is so low that the test has no positive noncentrality to scale."""
+    edge = 0.5 / max(1, reps)
+    z_alpha = stats.norm.ppf(1.0 - alpha / 2.0)
+    have = z_alpha + stats.norm.ppf(min(max(power, edge), 1.0 - edge))
+    need = z_alpha + stats.norm.ppf(target_power)
+    return float(sesoi * need / have) if have > 0 else None
+
+
 def twin_r2(frame: pd.DataFrame, answer: dict[str, Any], fit: dict[str, Any]) -> float | None:
     """The R squared of the exposure on the covariates of ``fit`` among the rows of the twin
     ``frame`` (text cells; numeric columns are read as numbers), as the release computes it."""
