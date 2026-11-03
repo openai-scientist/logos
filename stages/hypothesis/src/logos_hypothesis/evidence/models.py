@@ -24,6 +24,7 @@ class ExclusionReason(StrEnum):
     no_abstract = "no_abstract"
     out_of_date_range = "out_of_date_range"
     language = "language"
+    retracted = "retracted"
 
 
 class GapType(StrEnum):
@@ -118,6 +119,8 @@ class Record(_Record):
     abstract: str = ""
     year: int = 0
     doi: str = ""
+    #: Whether a source reports the work as retracted; code excludes such a record.
+    is_retracted: bool = False
     found_in_round: int = Field(ge=1)
 
 
@@ -147,15 +150,20 @@ class ScreeningDecision(_Record):
 
 
 class Screening(_Record):
-    """Every decision on one record and the final one. A record near the threshold has two
-    independent decisions; a disagreement adds a third screener or the user."""
+    """Every decision on one record and the final one. A record with an abstract has two
+    independent decisions (a sample of them in a large review); a disagreement adds a third
+    screener."""
 
     record_id: str
     #: The protocol version the record was screened against; an amendment of the eligibility
     #: criteria screens it again.
     protocol_version: int = Field(1, ge=1)
     decisions: list[ScreeningDecision] = Field(min_length=1)
-    near_threshold: bool
+    #: Kept so that a stored screening of an earlier version still loads; always false now.
+    near_threshold: bool = False
+    #: The record has no abstract, so one screener read its title alone. It is never included:
+    #: one the title fits is kept as not read in full, with the reason ``no_abstract``.
+    title_only: bool = False
     include: bool
     reason: ExclusionReason | None = None
 

@@ -14,7 +14,7 @@ from logos_hypothesis.evidence.search import (
     refuse_early_give_up,
     search_tools,
 )
-from logos_hypothesis.literature.models import Paper, SearchReport
+from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
 from logos_hypothesis.settings import HypothesisSettings
 
 PROTOCOL = {"version": 1, "locked": True, "year_min": 2010, "search_strings": ["q one", "q two"]}
@@ -440,3 +440,69 @@ def test_a_true_zero_without_an_error_keeps_the_search_log_green() -> None:
     ws, _, call = _setup([report])
     call(queries=["q one"])
     assert check_search_log(ws).ok
+
+
+def _retracted(title: str, doi: str = "", retracted: bool = True) -> Paper:
+    return Paper(
+        paper_id="", title=title, doi=doi, abstract="abstract", year=2020, is_retracted=retracted
+    )
+
+
+def test_a_retracted_paper_becomes_a_flagged_record_and_a_sound_one_does_not() -> None:
+    report = SearchReport(
+        papers=[_retracted("Alpha study"), _retracted("Beta study", retracted=False)],
+        per_query={"q one": {"openalex": 2}},
+    )
+    ws, _, call = _setup([report])
+    call(queries=["q one"])
+    assert {r["title"]: r["is_retracted"] for r in ws.get("records")} == {
+        "Alpha study": True,
+        "Beta study": False,
+    }
+
+
+def test_a_later_report_of_a_retraction_excludes_the_screened_record_and_counts_it() -> None:
+    first = SearchReport(
+        papers=[_retracted("Alpha study", "10.1/a", False)], per_query={"q one": {"openalex": 1}}
+    )
+    later = SearchReport(
+        papers=[_retracted("Alpha study", "10.1/a")], per_query={"q two": {"openalex": 1}}
+    )
+    ws, _, call = _setup([first, later])
+    call(queries=["q one"])
+    [record] = ws.get("records")
+    ws.put("screening", [_screen(record["record_id"], True)], Actor.agent)
+    call(queries=["q two"])
+    [screening] = ws.get("screening")
+    assert screening["include"] is False and screening["reason"] == "retracted"
+    assert ws.get("records")[0]["is_retracted"] is True
+    assert ws.get("prisma")["excluded_by_reason"] == {"retracted": 1}
+
+
+def test_a_source_that_fails_or_stays_silent_keeps_a_stored_retraction() -> None:
+    first = SearchReport(
+        papers=[_retracted("Alpha study", "10.1/a")], per_query={"q one": {"openalex": 1}}
+    )
+    failed = SearchReport(
+        papers=[_retracted("Alpha study", "10.1/a", False)],
+        per_query={"q two": {"openalex": 0}},
+        per_source={"openalex": SourceStats(errors=["'q two': timeout"])},
+    )
+    ws, _, call = _setup([first, failed])
+    call(queries=["q one"])
+    result = call(queries=["q two"])
+    assert ws.get("records")[0]["is_retracted"] is True
+    assert result["provider_errors"]
+    assert ws.get("search_log")[-1]["error"]
+def test_records_read_on_a_title_alone_do_not_count_toward_the_floor() -> None:
+    # Four records are screened, two of them on a title alone: only two were read in full.
+    unread = {"title_only": True}
+    screening = [
+        _screen("a", True),
+        _screen("b", False, ExclusionReason.language),
+        {**_screen("c", False, ExclusionReason.no_abstract), **unread},
+        {**_screen("d", False, ExclusionReason.no_abstract), **unread},
+    ]
+    result = check_stopping(_stopping_ws(screening), 2, min_screened=4)
+    assert not result.ok and "2 records are screened" in result.reason
+    assert check_stopping(_stopping_ws(screening), 2, min_screened=2).ok

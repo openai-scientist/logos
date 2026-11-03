@@ -23,7 +23,7 @@ from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import coverage
+from logos_hypothesis import coverage, exposure_listing
 from logos_hypothesis.evidence.evidence_map import contribution_type, prior_effect_range
 from logos_hypothesis.evidence.models import MapCell, Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
@@ -615,11 +615,26 @@ def unread_outcomes(ws: Workspace, ids: list[str]) -> list[dict[str, Any]]:
     return found
 
 
+EXPOSURE_LISTING = "exposure_listing"
+
+
+def listing_of(ws: Workspace, ids: list[str]) -> list[dict[str, str]]:
+    """The state of every dictionary column that could be an exposure, given the selected ``ids``.
+    Empty without a dataset snapshot."""
+    snapshot = ws.get("snapshot")
+    if snapshot is None:
+        return []
+    chosen = [h for h in _hypotheses(ws) if h["id"] in ids]
+    outcomes = {c for need in outcome_needs(ws) for c in need["columns"]}
+    return exposure_listing.build(snapshot, chosen, outcomes)
+
+
 def describe_selection(args: SelectArgs) -> str:
     """The selection in plain words for the researcher who approves it: each selected hypothesis
     from its stored fields (exposure, outcome, expected direction, claim kind, covariates, prior
     art label) with at most one short model sentence, then each one left out with the agent's
-    reason, then the targets the review did not study. A selection that reads none of the outcome
+    reason, then the targets the review did not study and the columns code lists as candidates or
+    leaves out. A selection that reads none of the outcome
     the researcher approved says so first. Long text is cut so the question stays short."""
     ws = current_workspace()
     by_id = {h["id"]: h for h in _hypotheses(ws)}
@@ -645,6 +660,7 @@ def describe_selection(args: SelectArgs) -> str:
             for i in args.ids
         ]
         studied_rows, studied_head = coverage.question_rows(ws, entries, args.ids, 200)
+        listed = exposure_listing.question_lines(listing_of(ws, list(args.ids)), limit * 2)
         shown, shown_studied = len(left_out), len(studied_rows)
         while True:
             rows = [
@@ -664,6 +680,7 @@ def describe_selection(args: SelectArgs) -> str:
                     *chosen,
                     *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
                     *([studied_head, *studied] if studied_rows else []),
+                    *listed,
                 ]
             )
             if len(text) <= _QUESTION_LIMIT or shown == shown_studied == 0:
@@ -739,6 +756,7 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     if left_out:
         chosen["not_studied"] = left_out
     ws.put("selected_set", chosen, Actor.agent)
+    ws.put(EXPOSURE_LISTING, listing_of(ws, list(args.ids)), Actor.code)
     return {"ok": True, "ids": args.ids, "primary": args.primary}
 
 
@@ -801,7 +819,10 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "proposed when there are fewer. Every proposed hypothesis you do not select goes in "
         "dropped with a short reason. Every testable target with no hypothesis goes in "
         "not_studied with a short reason: a protocol cell ('exposure label x outcome label') or "
-        "a dataset column that is in no concept; one entry may list many targets.",
+        "a dataset column that is in no concept; one entry may list many targets. Code also lists "
+        "every dictionary column that could be an exposure as named, not tested or left out with "
+        "a reason, shows the list to the researcher and publishes it; you cannot remove a column "
+        "from it, and you may propose a hypothesis on a listed column.",
         SelectArgs,
         _select_set,
         mutates=True,

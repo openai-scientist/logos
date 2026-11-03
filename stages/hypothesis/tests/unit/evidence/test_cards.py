@@ -376,6 +376,31 @@ def test_check_cards_rechecks_a_stored_card_against_its_abstract():
     assert "card-r2: effect 1: value 0.42 is not in its quote" in result.reason
 
 
+def test_a_card_of_a_record_now_excluded_turns_check_cards_red():
+    ws = _checked([_card(), _card(card_id="card-r2", record_id="r2")])
+    screening = ws.get("screening")
+    screening[1] = {**screening[1], "include": False, "reason": "retracted"}
+    ws.put("screening", screening, Actor.code)
+    result = check_cards(ws)
+    assert not result.ok
+    assert "card-r2: its record r2 is excluded" in result.reason
+
+
+async def test_extraction_drops_the_card_of_an_excluded_record_even_when_nothing_is_new():
+    ctx = _Ctx([])
+    from logos_hypothesis.evidence.cards import extract_call
+
+    ws = _checked([_card(), _card(card_id="card-r2", record_id="r2")])
+    screening = ws.get("screening")
+    screening[1] = {**screening[1], "include": False, "reason": "retracted"}
+    ws.put("screening", screening, Actor.code)
+    assert extract_call(ws) is not None
+    result = await _run_tool(ctx, ws)
+    assert result["extracted"] == []
+    assert {c["record_id"] for c in ws.get("cards")} == {"r1"}
+    assert check_cards(ws).ok
+
+
 def test_check_cards_needs_the_protocol():
     ws = Workspace(_Ctx([]))
     assert not check_cards(ws).ok

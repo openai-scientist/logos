@@ -411,3 +411,18 @@ def test_what_the_selection_did_not_study_travels_in_the_set_and_an_empty_one_is
     plain = result.model_copy(update={"not_studied": []})
     assert "not_studied" not in plain.model_dump(mode="json", by_alias=True)
     assert content_hash(plain) != content_hash(result)
+
+
+def test_the_published_map_carries_the_listing_of_candidate_exposures():
+    ws = workspace()
+    ws.put(
+        "exposure_listing",
+        [
+            {"column": "age", "state": "candidate", "why": ""},
+            {"column": "pid", "state": "left_out", "why": "a key"},
+        ],
+        Actor.code,
+    )
+    text = " ".join(build_literature_base(ws).evidence_map["restrictions"])
+    assert "Candidates no selected hypothesis names (1): age." in text
+    assert "Left out by code (1): a key: pid." in text

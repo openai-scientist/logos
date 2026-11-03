@@ -18,7 +18,7 @@ def _tools():
     return [
         *protocol_tools(),
         *search_tools(lambda ctx: None),
-        *screening_tools(),
+        *screening_tools(lambda ctx: None),
         *card_tools(),
         *appraisal_tools(),
         *map_tools(),

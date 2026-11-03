@@ -14,7 +14,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence.models import Prisma, Record, SearchEntry
+from logos_hypothesis.evidence.models import ExclusionReason, Prisma, Record, SearchEntry
 from logos_hypothesis.literature.models import (
     LiteraturePort,
     Paper,
@@ -175,10 +175,12 @@ def check_stopping(
             "no record is eligible yet, so the search has not found the evidence; amend the "
             "protocol (broader search strings or criteria), lock it, search and screen again",
         )
-    if len(screened) < min_screened:
+    read = sum(1 for s in ws.get("screening") or [] if not s.get("title_only"))
+    if read < min_screened:
         return CheckResult(
             False,
-            f"{len(screened)} records are screened and the review needs at least {min_screened}"
+            f"{read} records are screened and the review needs at least {min_screened}; a record "
+            "read on its title alone does not count"
             + (
                 limit
                 if capped
@@ -259,10 +261,31 @@ def _new_records(
                 abstract=paper.abstract,
                 year=paper.year,
                 doi=normalise_doi(paper.doi),
+                is_retracted=paper.is_retracted,
                 found_in_round=round_number,
             )
         )
     return added
+
+
+def _flag_retracted(
+    papers: list[Paper], records: list[dict[str, Any]], screening: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The records and screenings after a source reported a known record as retracted: the record
+    is marked and its screening becomes an exclusion for that reason. A source that reports
+    nothing, or fails, changes nothing: a stored retraction is never withdrawn."""
+    retracted = {key for p in papers if p.is_retracted for key in _keys(p.doi, p.title)}
+    if not retracted:
+        return records, screening
+    hit = {r["record_id"] for r in records if retracted & set(_keys(r["doi"], r["title"]))}
+    marked = [{**r, "is_retracted": True} if r["record_id"] in hit else r for r in records]
+    excluded = [
+        {**s, "include": False, "reason": ExclusionReason.retracted.value}
+        if s["record_id"] in hit
+        else s
+        for s in screening
+    ]
+    return marked, excluded
 
 
 def _entries(
@@ -351,8 +374,11 @@ def _run_search(
         limit = ctx.settings.literature_max_results_per_query
         entries = _entries(report, round_number, today, limit)
         added = _new_records(report.papers, records, round_number)
+        marked, screening = _flag_retracted(report.papers, records, ws.get("screening") or [])
         ws.put("search_log", [*log, *entries], Actor.agent)
-        ws.put("records", [*records, *(r.model_dump(mode="json") for r in added)], Actor.agent)
+        ws.put("records", [*marked, *(r.model_dump(mode="json") for r in added)], Actor.agent)
+        if screening != (ws.get("screening") or []):
+            ws.put("screening", screening, Actor.code)
         ws.put("prisma", _prisma_from(ws).model_dump(mode="json"), Actor.agent)
         return {
             "round": round_number,

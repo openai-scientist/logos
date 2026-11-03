@@ -383,14 +383,28 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
     has_reserve = bool((data.labels == RESERVE_PART).any())
     part = names.RESERVE if has_reserve else names.CONFIRMATION
     prior_reserve = prior_tests(load_views(ctx), "reserve", lock_of(ws).split_digest)
-    tests = confirm(
-        built,
-        data.primary,
-        part_rows(data.labels, part),
-        alpha,
-        seed,
-        limits_of(ws).explore_max_candidates,
-        prior_reserve_tests=prior_reserve,
+    testable = screening.rows_left_to_test(data.labels)
+    tests = (
+        confirm(
+            built,
+            data.primary,
+            part_rows(data.labels, part),
+            alpha,
+            seed,
+            limits_of(ws).explore_max_candidates,
+            prior_reserve_tests=prior_reserve,
+        )
+        if testable
+        else [
+            {
+                "candidate_id": c["id"],
+                "computed": False,
+                "reason": screening.NO_ROWS_LEFT,
+                "p_adjusted": None,
+                "tier": None,
+            }
+            for c in built
+        ]
     )
     releases = [
         *plan.design_diagnosis.get("releases", []),
@@ -403,6 +417,7 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
         rows=part_rows(data.labels, part),
         part=part,
         has_reserve=has_reserve,
+        testable=testable,
         alpha=alpha,
         prior_reserve_tests=prior_reserve,
         releases=releases,
@@ -430,7 +445,11 @@ def _confirm(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
                 "test": test,
                 "replication": replication,
                 **({"gaps": gaps} if gaps else {}),
-                "outcome": f"tier {tier}" if tier else f"not confirmed on the {part} rows",
+                "outcome": f"tier {tier}"
+                if tier
+                else (
+                    screening.NO_ROWS_LEFT if not testable else f"not confirmed on the {part} rows"
+                ),
             },
         }
     cards = [{**c, **done[c["id"]]} if c["id"] in done else c for c in found.get("cards", [])]
@@ -489,9 +508,11 @@ def exploration_tools() -> list[HarnessTool]:
                 "confirm_candidates",
                 "Have code test every candidate that has no tier: on the reserve rows, then on "
                 "the validation source; without reserve rows, the rule for rows already "
-                "unsealed. Each one-sided p is multiplied by explore_max_candidates (Bonferroni "
-                "over the most candidates a run may have), whatever the round, so confirming one "
-                "candidate at a time costs nothing. Code sets the tier.",
+                "unsealed; with neither exploration nor reserve rows there is nothing to test "
+                "it on, so it gets no tier. Each one-sided p is multiplied by "
+                "explore_max_candidates (Bonferroni over the most candidates a run may have), "
+                "whatever the round, so confirming one candidate "
+                "at a time costs nothing. Code sets the tier.",
                 ConfirmArgs,
                 _confirm,
                 mutates=True,
