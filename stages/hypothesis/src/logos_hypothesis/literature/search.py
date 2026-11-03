@@ -18,6 +18,7 @@ import httpx
 from logos_hypothesis.literature.dedup import deduplicate
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
 from logos_hypothesis.literature.providers.arxiv import ArxivProvider
+from logos_hypothesis.literature.providers.crossref import CrossrefProvider
 from logos_hypothesis.literature.providers.http import ProviderError
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
 from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
@@ -327,6 +328,8 @@ def build_literature(
                     **common,
                 )
             )
+        elif name == "crossref":
+            providers.append(CrossrefProvider(http, **common))
         elif name == "semantic_scholar":
             providers.append(
                 SemanticScholarProvider(

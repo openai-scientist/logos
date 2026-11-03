@@ -12,12 +12,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-LITERATURE_SOURCES = ("openalex", "semantic_scholar", "arxiv")
+LITERATURE_SOURCES = ("openalex", "crossref", "semantic_scholar", "arxiv")
 
 
 class HypothesisSettings(BaseModel):
     # -- literature
-    literature_sources: list[Literal["openalex", "semantic_scholar", "arxiv"]] = Field(
+    literature_sources: list[Literal["openalex", "crossref", "semantic_scholar", "arxiv"]] = Field(
         default_factory=lambda: list(LITERATURE_SOURCES), min_length=1
     )
     literature_max_results_per_query: int = Field(20, ge=1)
