@@ -6,7 +6,9 @@ attempts, the results, the data of every figure, provenance and quality. Large f
 predictions, models, the plan as written) stay outside the object; ``artifacts`` names each one
 with its sha256.
 
-The package states results, never verdicts: the writing stage applies the decision rule itself.
+The package states results. It may also carry the verdict of each hypothesis, decided by its
+producer under the locked rule (``results.verdicts``); without them the reader applies the
+decision rule itself.
 A finished package never changes; a correction is a new version that names the one it supersedes.
 
 The models check shape. :func:`check_result_package` checks what shape cannot: every id a part
@@ -33,6 +35,7 @@ __all__ = [
     "ExperimentResultPackage",
     "FigureData",
     "HypothesisPlan",
+    "HypothesisVerdict",
     "MetricDefinition",
     "Observation",
     "Specification",
@@ -184,7 +187,7 @@ class Specification(_Open):
     population: str
     claim_kind: Literal["predictive", "descriptive", "explanatory", "causal"]
     classification: Classification
-    assurance_target: AssuranceLevel
+    assurance_target: AssuranceLevel | None = None  # None: no level was defined for the plan
     units: list[ExperimentalUnit]
     factors: list[Factor]
     inputs: list[InputGroup]
@@ -411,6 +414,18 @@ class AddedAnalysis(AnalysisPlan):
     reason: str
 
 
+class HypothesisVerdict(_Open):
+    """The verdict a producer decided for one hypothesis under the rule it locked before the
+    outcome was seen. ``reason`` says why in the producer's words; the ids name the analyses and
+    comparisons it rests on."""
+
+    hypothesis_id: str = Field(min_length=1)
+    verdict: Literal["supported", "not_shown", "contradicted", "equivalent", "trivial"]
+    reason: str
+    analysis_ids: list[str]
+    comparison_ids: list[str]
+
+
 class Results(_Open):
     observations: list[Observation]
     descriptives: list[Descriptive]
@@ -419,6 +434,8 @@ class Results(_Open):
     flags: list[Flag]
     failures: list[Failure]
     added_analyses: list[AddedAnalysis]
+    #: Empty when the producer states results only; the reader then applies the decision rule.
+    verdicts: list[HypothesisVerdict] = Field(default_factory=list)
 
 
 # ---------- artifacts, figures, provenance ----------
@@ -508,7 +525,7 @@ class GateResult(_Open):
 
 
 class Assurance(_Open):
-    target: AssuranceLevel
+    target: AssuranceLevel | None = None
     achieved: AssuranceLevel | None  # decided from the evidence, never copied from the target
     unmet: list[str]
     conditions: list[str]
@@ -737,6 +754,15 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
         elif c.ci_low is not None and c.ci_high is not None:
             if not c.ci_low <= c.estimate <= c.ci_high:
                 problems.append(f"{where}: the estimate lies outside its interval")
+    judged: set[str] = set()
+    for v in res.verdicts:
+        where = f"verdict of {v.hypothesis_id}"
+        known(where, "hypothesis", [v.hypothesis_id], hypotheses)
+        if v.hypothesis_id in judged:
+            problems.append(f"{where} appears twice")
+        judged.add(v.hypothesis_id)
+        known(where, "analysis", list(v.analysis_ids), analyses)
+        known(where, "comparison", list(v.comparison_ids), comparisons)
     for c in res.checks:
         known(f"check {c.check_id}", "analysis", [c.analysis_id], analyses)
     for f in res.flags:
