@@ -438,6 +438,44 @@ async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
     assert set(last_states(h).values()) == {"green"}
 
 
+async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reaches_the_plan(
+    tmp_path, monkeypatch
+):
+    """WorkExp is recorded in another unit where Country is IN: H1 reads it, so its program filters
+    those rows away, and the plan states it. The hypothesis stage's not_studied list rides along."""
+    kept = {**world.PROGRAMS[0], "population": [{"variable": "Country", "levels": ["US", "DE"]}]}
+    levels = {"variables": ["RemoteWork", "AISelect", "Country"]}
+    monkeypatch.setitem(
+        SCRIPT,
+        "estimands",
+        [[turn(("show_levels", levels), ("define_estimands", world.ESTIMANDS))]],
+    )
+    monkeypatch.setitem(
+        SCRIPT,
+        "programs",
+        [[turn(*(("set_program", p) for p in [kept, *world.PROGRAMS[1:]]))]],
+    )
+    left = [{"target": "Remote work x Pay", "reason": "no card links them"}]
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(
+            h,
+            PRESENT,
+            snapshot=world.snapshot_dict(unit_shift=True),
+            hypothesis_set={**world.set_dict(), "not_studied": left},
+        )
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert plan.hypotheses[0]["unit_limitations"][0]["how"] == "excludes"
+    assert "unit_limitations" not in plan.hypotheses[1]
+    assert (
+        "WorkExp looks recorded in another unit where Country is IN" in files["sap.md"][1].decode()
+    )
+    assert plan.not_studied == left
+    assert set(last_states(h).values()) == {"green"}
+
+
 async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):
     h, _ = await start(tmp_path)
     async with h:

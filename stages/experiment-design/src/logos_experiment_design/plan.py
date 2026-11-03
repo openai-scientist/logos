@@ -193,6 +193,7 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         figure_slots=figure_slots(hypotheses),
         family_structure=family_structure(hypotheses, limits_of(ws).alpha),
         set_aside=[{"id": hid, **record} for hid, record in aside_of(ws).items()],
+        not_studied=list(ws.get("not_studied") or []),
     )
 
 
