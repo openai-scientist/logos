@@ -172,9 +172,10 @@ to count the columns.
   with words, those words rule: follow them. The breadth floor then falls to two pairs and a
   selection below hypotheses_min is recorded as a gap that quotes the words; do not propose
   more hypotheses to reach hypotheses_min.
-  With a dataset, the question_map of the snapshot lists the outcomes the researcher approved in
-  the dataset stage. For each of them with a testable cell, select at least one hypothesis that
-  reads it; code sends a selection back twice with a plain reason, then keeps it and records the
+  With a dataset, the question_map of the snapshot lists the outcome requirements of the question.
+  For each of them with a testable cell, select at least one hypothesis that reads the outcome
+  the researcher defined for it or, without one, any of its columns; code sends a selection back
+  twice with a plain reason, then keeps it and records the
   risk. A hypothesis on another outcome may stay beside them. Words the researcher typed about
   the selection rule: if they drop an outcome, follow them and code does not refuse.
   Code also lists what the review could test: every exposure x outcome cell of the protocol

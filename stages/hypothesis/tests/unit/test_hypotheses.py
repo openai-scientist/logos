@@ -1038,10 +1038,38 @@ def test_a_question_with_two_outcomes_needs_a_hypothesis_on_each():
     rows[1].pop("defined_outcome")
     ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
     reason = _guard(ws, ["H1", "H2"])
-    assert reason is not None and "approved Pay as an outcome" in reason
+    assert reason is not None and "the question names Pay as an outcome" in reason
+    assert "approved Pay" not in reason  # the researcher defined only job satisfaction
     assert "select H3, which read it" in reason
-    assert "reads an outcome you chose (Pay)." in _question(ws, ["H1", "H2"])
+    assert "reads an outcome the question names (Pay)." in _question(ws, ["H1", "H2"])
     assert _guard(ws, ["H1", "H3"]) is None  # positive control: one hypothesis on each
+
+
+def test_one_requirement_mapped_to_two_columns_needs_one_hypothesis_and_names_no_approval():
+    ws = _pay_workspace()
+    rows = [
+        {"requirement": "Satisfaction", "column": "JobSat", "kind": "outcome"},
+        {"requirement": "Satisfaction", "column": "Pay", "kind": "outcome"},
+    ]
+    ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
+    assert _guard(ws, ["H1", "H2"]) is None  # H1 reads JobSat, which answers the requirement
+
+
+def test_the_column_the_researcher_defined_alone_answers_its_requirement():
+    ws = _pay_workspace()
+    rows = [
+        {"requirement": "Satisfaction", "column": "JobSat", "kind": "outcome"},
+        {
+            "requirement": "Satisfaction",
+            "column": "Pay",
+            "kind": "outcome",
+            "defined_outcome": True,
+        },
+    ]
+    ws.put("snapshot", {**WIDE_SNAPSHOT, "question_map": rows}, Actor.code)
+    reason = _guard(ws, ["H1", "H2"])
+    assert reason is not None and "approved Pay as the outcome" in reason
+    assert _guard(ws, ["H1", "H3"]) is None
 
 
 def test_a_run_with_no_approved_outcome_is_never_refused_for_one():
