@@ -76,7 +76,8 @@ ENGINE = (
         ),
         "evidence.evidence_map:contribution_type",
     ),
-    Rule("If kappa stays below the target", "evidence.screening:check_screening"),
+    Rule("has every record screened by two screeners", "evidence.screening:check_screening"),
+    Rule("read on its title alone and never included", "evidence.screening:_screen"),
     Rule("After max_search_rounds rounds no round runs", "evidence.search:_run_search"),
     Rule("The PRISMA counts come from code.", "evidence.search:build_prisma"),
     Rule(
@@ -497,10 +498,8 @@ METHOD_CARDS = (
             Requirement(
                 "Screen at least a fifth of the records twice, independently.",
                 "should",
-                "different",
-                "a hash of the record id picks the sample, so it is a fifth only in expectation, "
-                "and records near the threshold are added; no check holds the share to the "
-                "setting",
+                "check",
+                "evidence.screening:check_screening",
             ),
             Requirement(
                 "Compute the agreement (Cohen's kappa) of the two screeners on the records "
@@ -513,9 +512,10 @@ METHOD_CARDS = (
                 "When agreement is low, screen dually until agreement is good.",
                 "should",
                 "different",
-                "below the target kappa the second screener decides every other record of that "
-                "call, once, with no repeat until agreement is reached; kappa still below the "
-                "target is flagged as a gap of the review",
+                "a review of at most screening_dual_limit records has every record screened by "
+                "two screeners; a larger one has every fifth record screened by two and, below "
+                "the target kappa, every other record of that call; the agreement with its 2x2 "
+                "counts is published as a restriction",
             ),
         ),
     ),

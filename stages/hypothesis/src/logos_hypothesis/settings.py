@@ -38,14 +38,13 @@ class HypothesisSettings(BaseModel):
     min_screened: int = Field(20, ge=0)
     #: Most search rounds of one review; an unmet stopping rule after them is a gap.
     max_search_rounds: int = Field(3, ge=1)
-    #: A first-screener score within this distance of 0.5 gets a second, independent screener.
-    screening_band: float = Field(0.2, ge=0, le=0.5)
-    #: Share of the other screened records that also gets a second screener, for the agreement.
-    screening_sample: float = Field(0.2, ge=0, le=1)
-    #: Agreement (Cohen's kappa) between the first and second screener below which the second
-    #: screener also decides every other record of the call; kappa still below it afterwards is a
-    #: gap of the review. The Cochrane rapid-review guidance gives 0.8 as the example of good
-    #: agreement.
+    #: A review with at most this many records has every record screened by two screeners; a
+    #: larger one has every fifth record screened by two, and by all when the agreement is low.
+    screening_dual_limit: int = Field(300, ge=0)
+    #: Agreement (Cohen's kappa) between the first and second screener below which, in a
+    #: large review, the second screener also decides every other record of the call. The review
+    #: states the agreement and this target. The Cochrane rapid-review guidance gives 0.8 as the
+    #: example of good agreement.
     screening_kappa_target: float = Field(0.8, ge=-1, le=1)
     #: Records per screening call.
     screening_batch: int = Field(10, ge=1)
