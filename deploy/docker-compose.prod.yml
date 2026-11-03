@@ -131,7 +131,11 @@ services:
     # this container is stopped and restarted; without one the whole host runs out of memory.
     mem_limit: ${API_MEMORY_LIMIT:-1g}
     stop_grace_period: 40s
-    environment: *platform-environment
+    environment:
+      <<: *platform-environment
+      # Uvicorn trusts X-Forwarded-For only from this address, so each user gets a sign-in
+      # throttle bucket of their own. See deploy/.env.example.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:?Set FORWARDED_ALLOW_IPS to the tunnel address}
     depends_on:
       db:
         condition: service_healthy
