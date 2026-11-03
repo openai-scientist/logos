@@ -97,8 +97,8 @@ def test_the_record_holds_names_numbers_and_levels_of_candidates_only(planted):
     screen = ws.get("screen")
     assert set(screen) == {
         "ran", "fdr", "prior_scans", "level", "margin", "rows", "outcomes", "adjusted_for",
-        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs", "candidates",
-        "room",
+        "cluster", "exposures", "tests", "skipped", "in_plan", "near_copy_pairs",
+        "explained_pairs", "candidates", "room",
     }  # fmt: skip
     for entry in [*screen["in_plan"], *screen["candidates"]]:
         assert {"estimate", "p_value", "q_value", "n", "effect"} <= set(entry)
@@ -301,6 +301,50 @@ def test_an_outcome_and_its_near_copy_are_listed_and_never_a_candidate(planted):
     assert ("y_copy", "y") not in pairs
     # positive controls: the same copy not named by the snapshot, and the planted effect, stay
     assert ("y_lookalike", "y") in pairs and ("pilot", "y") in pairs
+
+
+def _with_common_cause(w, frame):
+    snapshot = DatasetSnapshot.model_validate(copy.deepcopy(w.snapshot))
+    plan = AnalysisPlan.model_validate(copy.deepcopy(w.plan))
+    keep = np.ones(len(frame), dtype=bool)
+    return screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+
+
+def test_a_pair_a_measured_common_cause_explains_is_listed_and_a_real_effect_stays(planted):
+    rng = np.random.default_rng(5)
+    frame = planted.frame.copy()
+    # the outcome moves with the common cause, the fake exposure follows it and does nothing
+    cause = (frame["y"] - frame["y"].mean()) / frame["y"].std()
+    frame["cause"] = (cause + rng.normal(0, 1.0, len(frame))).round(4)
+    frame["follows"] = (frame["cause"] + rng.normal(0, 1.0, len(frame))).round(4)
+    record = _with_common_cause(planted, frame)
+    explained = {(p["exposure"], p["outcome"]): p for p in record["explained_pairs"]}
+    pairs = {(c["exposure"], c["outcome"]) for c in record["candidates"]}
+    assert ("follows", "y") in explained and ("follows", "y") not in pairs
+    assert "cause" in explained[("follows", "y")]["tied_columns"]
+    assert abs(explained[("follows", "y")]["refit_estimate"]) < abs(
+        explained[("follows", "y")]["estimate"]
+    )
+    # positive controls: the cause itself and the planted effect stay candidates
+    assert ("cause", "y") in pairs and ("pilot", "y") in pairs
+
+
+def test_results_name_a_pair_that_a_common_cause_explains():
+    from logos_execution.report.render import _screen_lines
+
+    pair = {
+        "exposure": "visits", "outcome": "change", "estimate": -1.1, "q_value": 1e-5, "n": 900,
+        "tied_columns": ["baseline"], "refit_estimate": -0.01, "refit_p_value": 0.8, "refit_n": 900,
+    }  # fmt: skip
+    bundle = type(
+        "Bundle",
+        (),
+        {"diagnostics": [{"kind": "exposure_screen", "ran": True, "explained_pairs": [pair]}]},
+    )()
+    text = "\n".join(_screen_lines(bundle))
+    assert "visits and change (estimate -1.1, then -0.01 with baseline)" in text
 
 
 def test_the_validation_test_clusters_by_the_unit_the_table_repeats():

@@ -28,6 +28,11 @@ ENGINE = (
         "data.screen:plan_pairs",
     ),
     Rule(
+        "A pair that goes away when code also adjusts for up to five other columns tied to both "
+        "sides is listed as explained, never a candidate",
+        "data.screen:explained_by",
+    ),
+    Rule(
         "Code proposes every other pair under that level with an effect above scan_margin "
         "standard deviations of the outcome as a candidate while the settings leave room, and "
         "you cannot drop one.",

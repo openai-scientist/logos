@@ -65,7 +65,9 @@ Order of work:
   same adjustment for every column: the covariates of that outcome. It holds the false discovery
   rate at scan_fdr across all its tests (Benjamini-Hochberg), shared with the screens and scans
   that earlier runs made on the same rows. A pair the plan already tests is listed, never a
-  candidate. Code proposes every other pair under that level with an effect above scan_margin
+  candidate. A pair that goes away when code also adjusts for up to five other columns tied to both
+  sides is listed as explained, never a candidate: such a column may be a common cause.
+  Code proposes every other pair under that level with an effect above scan_margin
   standard deviations of the outcome as a candidate while the settings leave room, and you cannot
   drop one. Read the object "screen" and its candidates first. Its candidates take the same
   confirm_candidates test as the others, and they are post hoc: never a verdict.

@@ -495,6 +495,17 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
             + "; ".join(f"{p['exposure']} and {p['outcome']}" for p in copies)
             + "."
         )
+    if explained := found.get("explained_pairs"):
+        lines.append(
+            "Pairs that went away when code also adjusted for other columns tied to both sides "
+            "(listed, not candidates; such a column may be a common cause or a step on the way): "
+            + "; ".join(
+                f"{p['exposure']} and {p['outcome']} (estimate {fmt(p['estimate'])}, then "
+                f"{fmt(p['refit_estimate'])} with {', '.join(p['tied_columns'])})"
+                for p in explained
+            )
+            + "."
+        )
     shown = found.get("candidates") or []
     lines += ["Screen candidates:" if shown else "Screen candidates: none."]
     for c in shown:
