@@ -159,7 +159,9 @@ ENGINE = (
         "items:check_data_checks",
     ),
     Rule("Record these entries with record_no_rule, only when no bound makes sense", "content"),
-    Rule("Each step cites an existing anomaly.", "data.recipe:recipe_refusal"),
+    Rule("Each step cites an existing anomaly of its own", "data.recipe:recipe_refusal"),
+    Rule("lists that anomaly's value among its codes", "data.recipe:recipe_refusal"),
+    Rule("A check that reads no row (a range on a text or date column)", "items:check_data_checks"),
     Rule("It never cuts or selects rows", "data.recipe:recipe_refusal"),
     Rule("Cleaning never looks at the outcome.", "content"),
     Rule(
