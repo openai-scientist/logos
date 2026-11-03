@@ -22,14 +22,15 @@ STAGE_FILES = {
         ("experiment_design.lock/v1", "lock.json"),
     ],
     "execution": [("execution.bundle/v1", "evidence_bundle.json")],
+    "writing": [],
 }
-KEYS = ("dataset", "hypothesis", "experiment_design", "execution")
+KEYS = ("dataset", "hypothesis", "experiment_design", "execution", "writing")
 REPORT_FILES = {"report.json": b'{"text": "closed"}', "report.md": b"# Closed\n"}
 SELECTION = {"key": "hypothesis_ids", "noun_singular": "hypothesis", "valid_ids": ["a", "b", "c"]}
 
 
 class FakePlatform:
-    """A Platform with four stages. Each stage opens one gate; answering it completes the stage;
+    """A Platform with five stages. Each stage opens one gate; answering it completes the stage;
     accepting it starts the next."""
 
     def __init__(
@@ -274,14 +275,14 @@ def run_flow(fake: FakePlatform, tmp_path: Path, **config: Any) -> tuple[e2e.Rec
     return record, out
 
 
-def test_e2e_driver_walks_a_run_through_four_stages_and_saves_only_handoff_objects(
+def test_e2e_driver_walks_a_run_through_five_stages_and_saves_only_handoff_objects(
     tmp_path: Path,
 ) -> None:
     fake = FakePlatform()
     record, out = run_flow(fake, tmp_path)
     assert record.failure is None
     assert [k for k, _ in fake.accepted] == list(KEYS)
-    assert [s["status"] for s in record.stages] == ["ACCEPTED"] * 4
+    assert [s["status"] for s in record.stages] == ["ACCEPTED"] * 5
     assert {p.name for p in (out / "objects").iterdir()} == {
         "dataset.snapshot.v1.json",
         "hypothesis.set.v1.json",

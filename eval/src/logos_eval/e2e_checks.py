@@ -38,7 +38,7 @@ from logos_contract.handoff import (
 from pydantic import ValidationError
 
 PASS, FAIL, UNPROVEN = "pass", "fail", "unproven"
-STAGES = ("dataset", "hypothesis", "experiment_design", "execution")
+STAGES = ("dataset", "hypothesis", "experiment_design", "execution", "writing")
 RUN_FILE = "run.json"
 EVENTS_FILE = "events.jsonl"
 OBJECTS_DIR = "objects"
@@ -170,7 +170,7 @@ def _latest_stages(run: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def check_stages(run: Mapping[str, Any]) -> Check:
-    title = "Each of the four stages ended and was accepted"
+    title = "Each of the five stages ended and was accepted"
     if not run:
         return Check("stages", title, UNPROVEN, f"{RUN_FILE} was not saved")
     latest = _latest_stages(run)
@@ -181,7 +181,7 @@ def check_stages(run: Mapping[str, Any]) -> Check:
     bad = {key: state for key, state in states.items() if state != "ACCEPTED"}
     if bad:
         return Check("stages", title, FAIL, "not accepted: " + _pairs(bad), detail)
-    return Check("stages", title, PASS, "all four stages are ACCEPTED", detail)
+    return Check("stages", title, PASS, "all five stages are ACCEPTED", detail)
 
 
 def _pairs(values: Mapping[str, Any]) -> str:

@@ -70,8 +70,8 @@ x-platform-environment: &platform-environment
   INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
   # Engines and the AI PI, as JSON. Their addresses are the service names below; the service
   # keys must equal the *_SERVICE_KEY values given to each service. Unset: the full stack.
-  ENGINES: ${ENGINES:-{"dataset":{"base_url":"http://dataset:8000","service_key":"${DATASET_SERVICE_KEY:?Set DATASET_SERVICE_KEY}","timeout_seconds":30},"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}","timeout_seconds":30},"experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:?Set EXPERIMENT_DESIGN_SERVICE_KEY}","timeout_seconds":30},"execution":{"base_url":"http://execution:8000","service_key":"${EXECUTION_SERVICE_KEY:?Set EXECUTION_SERVICE_KEY}","timeout_seconds":30}}}
-  PIPELINES: ${PIPELINES:-{"default":[{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]}],"dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]}]}}
+  ENGINES: ${ENGINES:-{"dataset":{"base_url":"http://dataset:8000","service_key":"${DATASET_SERVICE_KEY:?Set DATASET_SERVICE_KEY}","timeout_seconds":30},"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}","timeout_seconds":30},"experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:?Set EXPERIMENT_DESIGN_SERVICE_KEY}","timeout_seconds":30},"execution":{"base_url":"http://execution:8000","service_key":"${EXECUTION_SERVICE_KEY:?Set EXECUTION_SERVICE_KEY}","timeout_seconds":30},"writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:?Set WRITING_SERVICE_KEY}","timeout_seconds":30}}}
+  PIPELINES: ${PIPELINES:-{"default":[{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]}],"dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]},{"stage_key":"writing","engine":"writing","loop_back_to":["execution"]}]}}
   DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-dataset_first}
   DATASET_PIPELINE: ${DATASET_PIPELINE:-dataset_first}
   PI_SERVICE: ${PI_SERVICE:-{"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:?Set OVERSIGHT_SERVICE_KEY}","timeout_seconds":30}}
@@ -271,6 +271,19 @@ services:
       - execution_runs:/app/project/runs
     healthcheck: *engine-health
 
+  writing:
+    <<: *service
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-writing:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
+    mem_limit: ${WRITING_MEMORY_LIMIT:-1g}
+    environment:
+      WRITING_SERVICE_KEY: ${WRITING_SERVICE_KEY:?Set WRITING_SERVICE_KEY}
+      WRITING_PORT: "8000"
+      WRITING_RUNS_ROOT: /app/project/runs
+    volumes:
+      - writing_runs:/app/project/runs
+    healthcheck: *engine-health
+
   oversight:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-oversight:${IMAGE_TAG:-latest}
@@ -302,4 +315,5 @@ volumes:
   hypothesis_runs:
   experiment_design_runs:
   execution_runs:
+  writing_runs:
   oversight_runs:
