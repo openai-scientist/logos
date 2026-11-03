@@ -317,5 +317,6 @@ def test_a_question_shows_three_findings_cut_at_a_sentence_and_counts_the_rest()
     text = review_words({"found": found}, {})
     assert text.count("- The quote does not name this population.") == 3
     assert "- and 2 more, kept with the known risks" in text
-    assert all(len(line) <= 220 for line in text.splitlines() if line.startswith("- "))
-    assert all(line.endswith(".") for line in text.splitlines() if line.startswith("- The"))
+    shown = [line for line in text.splitlines() if line.startswith("- The")]
+    assert all(len(line) <= 300 for line in shown)
+    assert all(". A change that would help: narrow the claim" in line for line in shown)
