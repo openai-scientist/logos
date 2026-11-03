@@ -1,0 +1,192 @@
+"""What the review could test and what the selection leaves out.
+
+Code computes the testable universe from saved objects: every exposure x outcome cell of the
+protocol whose concepts list a column, and every dictionary column that could be an exposure and
+belongs to no protocol concept. A selection must account for each target: a hypothesis exists on
+it, or ``not_studied`` names it with a reason. The reason is free text; code never adds a
+hypothesis and never judges a reason."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from logos_engine.harness import Workspace
+
+from logos_hypothesis.evidence.models import Protocol
+from logos_hypothesis.evidence.protocol import cells_to_search
+
+#: Dictionary roles of a column that could be an exposure. A key, an outcome and any other role
+#: (a filter, free text) never is.
+EXPOSURE_ROLES = ("exposure", "covariate")
+#: Most targets one refusal names, so the agent reads a short list.
+SHOWN = 12
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    kind: Literal["cell", "column"]
+    #: Other spellings code accepts for the target (the keys of a cell).
+    aliases: tuple[str, ...]
+    #: A hypothesis exists on it (selected or dropped with a reason).
+    proposed: bool
+    #: A selected hypothesis studies it.
+    selected: bool
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().replace("×", " x ").split())
+
+
+def _leaking(snapshot: dict[str, Any]) -> set[str]:
+    return {
+        column
+        for check in snapshot.get("data_checks") or []
+        if check.get("kind") == "leakage_flag"
+        for column in check.get("columns") or []
+    }
+
+
+def universe(ws: Workspace, selected_ids: Collection[str]) -> list[Target]:
+    """Every target of the review, cells first, then columns in dictionary order. Empty without a
+    dataset snapshot or a protocol."""
+    snapshot, raw = ws.get("snapshot"), ws.get("protocol")
+    if snapshot is None or raw is None:
+        return []
+    protocol = Protocol.model_validate(raw)
+    hypotheses = ws.get("hypotheses") or []
+    chosen = [h for h in hypotheses if h["id"] in selected_ids]
+    found: list[Target] = []
+    for exposure, outcome in cells_to_search(protocol.exposures, protocol.outcomes, True):
+        pair = (exposure.key, outcome.key)
+        found.append(
+            Target(
+                name=f"{exposure.label} x {outcome.label}",
+                kind="cell",
+                aliases=(f"{exposure.key} x {outcome.key}",),
+                proposed=any((h["exposure"], h["outcome"]) == pair for h in hypotheses),
+                selected=any((h["exposure"], h["outcome"]) == pair for h in chosen),
+            )
+        )
+    in_concepts = {c for k in (*protocol.exposures, *protocol.outcomes) for c in k.columns}
+    skipped = in_concepts | _leaking(snapshot)
+
+    def studies(found_in: list[dict[str, Any]], column: str) -> bool:
+        return any(
+            column in (*h["variables"]["exposure"], *h["variables"]["outcome"]) for h in found_in
+        )
+
+    for row in snapshot.get("dictionary") or []:
+        column = str(row.get("column"))
+        if row.get("role") in EXPOSURE_ROLES and column not in skipped:
+            found.append(
+                Target(
+                    name=column,
+                    kind="column",
+                    aliases=(),
+                    proposed=studies(hypotheses, column),
+                    selected=studies(chosen, column),
+                )
+            )
+    return found
+
+
+def _parts(raw: str | list[str], known: dict[str, Target]) -> list[str]:
+    """The targets one entry names: a list as it is, a string whole when it is one target, else cut
+    at commas and semicolons."""
+    if isinstance(raw, list):
+        return [p.strip() for p in raw if p.strip()]
+    if _norm(raw) in known:
+        return [raw.strip()]
+    return [p.strip() for p in re.split(r"[;,]", raw) if p.strip()]
+
+
+def resolve(
+    ws: Workspace, entries: list[dict[str, Any]], selected_ids: Collection[str]
+) -> tuple[list[dict[str, str]], list[str]]:
+    """The entries as one ``{target, reason}`` per target, with the name code uses, and the
+    names that are no target. Without a universe nothing resolves and nothing is unknown."""
+    targets = universe(ws, selected_ids)
+    if not targets:
+        return [], []
+    known = {_norm(n): t for t in targets for n in (t.name, *t.aliases)}
+    resolved: dict[str, dict[str, str]] = {}
+    unknown: list[str] = []
+    for entry in entries:
+        for part in _parts(entry.get("target") or "", known):
+            target = known.get(_norm(part))
+            if target is None:
+                unknown.append(part)
+            else:
+                resolved.setdefault(
+                    target.name, {"target": target.name, "reason": str(entry.get("reason") or "")}
+                )
+    return list(resolved.values()), unknown
+
+
+def _listed(names: list[str]) -> str:
+    more = len(names) - SHOWN
+    return "; ".join(names[:SHOWN]) + (f"; and {more} more" if more > 0 else "")
+
+
+def problems(
+    ws: Workspace, entries: list[dict[str, Any]], selected_ids: Collection[str]
+) -> list[str]:
+    """Why ``not_studied`` does not account for the universe: a target with no hypothesis and no
+    entry, an entry that is no target or that a selected hypothesis studies, or an empty reason."""
+    targets = universe(ws, selected_ids)
+    if not targets:
+        return []
+    resolved, unknown = resolve(ws, entries, selected_ids)
+    named = {r["target"] for r in resolved}
+    found: list[str] = []
+    if unknown:
+        found.append(
+            f"not_studied names things that are not targets: {_listed(unknown)}; name a cell "
+            "as 'exposure label x outcome label' or a dataset column"
+        )
+    if empty := [r["target"] for r in resolved if not r["reason"].strip()]:
+        found.append(f"not_studied gives no reason for: {_listed(empty)}")
+    if studied := [t.name for t in targets if t.selected and t.name in named]:
+        found.append(f"not_studied lists targets a selected hypothesis studies: {_listed(studied)}")
+    if missing := [t.name for t in targets if not t.proposed and t.name not in named]:
+        found.append(
+            f"{len(missing)} testable targets are neither studied nor in not_studied: "
+            f"{_listed(missing)}; list each in not_studied with a short reason (one entry may "
+            "list many columns with one reason)"
+        )
+    return found
+
+
+def clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def question_rows(
+    ws: Workspace, entries: list[dict[str, Any]], selected_ids: Collection[str], reason_limit: int
+) -> tuple[list[str], str]:
+    """The not-studied entries for the question the researcher answers: one row for each cell and
+    one row for each reason shared by columns, with a header that counts them."""
+    resolved, _ = resolve(ws, entries, selected_ids)
+    if not resolved:
+        return [], ""
+    kinds = {t.name: t.kind for t in universe(ws, selected_ids)}
+    cells = [r for r in resolved if kinds[r["target"]] == "cell"]
+    columns = [r for r in resolved if kinds[r["target"]] == "column"]
+    rows = [f"- {r['target']}: {clip(r['reason'], reason_limit)}" for r in cells]
+    by_reason: dict[str, list[str]] = {}
+    for r in columns:
+        by_reason.setdefault(r["reason"], []).append(r["target"])
+    rows += [
+        f"- {clip(', '.join(names), 100)}: {clip(reason, reason_limit)}"
+        for reason, names in by_reason.items()
+    ]
+    header = (
+        f"Not studied ({len(resolved)}: {len(cells)} cells, {len(columns)} columns). "
+        "Type a request to add one:"
+    )
+    return rows, header

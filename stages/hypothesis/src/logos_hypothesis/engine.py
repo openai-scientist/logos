@@ -172,6 +172,19 @@ to count the columns.
   with words, those words rule: follow them. The breadth floor then falls to two pairs and a
   selection below hypotheses_min is recorded as a gap that quotes the words; do not propose
   more hypotheses to reach hypotheses_min.
+  Code also lists what the review could test: every exposure x outcome cell of the protocol
+  whose concepts list a column, and every dictionary column that could be an exposure and is in
+  no concept (not a key, not an outcome, not flagged as possible leakage). Each target without a
+  hypothesis goes in not_studied with a short reason: target is the cell as "exposure label x
+  outcome label" or the column name, or a list of targets that share one reason. Code refuses
+  a selection that leaves a target unaccounted and names up to 12 missing ones. The researcher
+  sees these targets and their reasons and may type a request to add one. A typed request to add
+  a target rules over every size of the set: propose a hypothesis on it and select it, however
+  many pairs the set already holds. A column that is in no concept has no cell yet: amend the
+  protocol with a concept that lists the column and a search string that names its cell, lock
+  it, search, screen, extract cards, appraise and build the map again, then propose. You never
+  add a hypothesis on your own to shrink not_studied: the reason is yours to write and the
+  science is the researcher's to choose.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
 say so with cannot_repair. Finish when the item you were given is met.

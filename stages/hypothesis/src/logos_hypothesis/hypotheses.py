@@ -21,6 +21,7 @@ from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, cur
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
+from logos_hypothesis import coverage
 from logos_hypothesis.evidence.evidence_map import contribution_type, prior_effect_range
 from logos_hypothesis.evidence.models import MapCell, Protocol
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -91,12 +92,25 @@ class Dropped(BaseModel):
     reason: str = Field(description="Why this hypothesis is left out, in one short plain sentence.")
 
 
+class NotStudied(BaseModel):
+    target: str | list[str] = Field(
+        description="A cell as 'exposure label x outcome label', or a dataset column; a list "
+        "names many targets that share the reason."
+    )
+    reason: str = Field(description="Why the review does not study it, in one short sentence.")
+
+
 class SelectArgs(BaseModel):
     ids: list[str]
     primary: str
     dropped: list[Dropped] = Field(
         default_factory=list,
         description="Every proposed hypothesis you do not select, each with a short reason.",
+    )
+    not_studied: list[NotStudied] = Field(
+        default_factory=list,
+        description="Every testable target with no hypothesis (a protocol cell, or a dataset "
+        "column that is in no concept), each with a short reason.",
     )
 
 
@@ -418,7 +432,11 @@ def _prior_art(
 
 
 def _set_problems(
-    ws: Workspace, ids: list[str], primary: str, dropped: list[dict[str, Any]]
+    ws: Workspace,
+    ids: list[str],
+    primary: str,
+    dropped: list[dict[str, Any]],
+    not_studied: list[dict[str, Any]],
 ) -> list[str]:
     by_id = {h["id"]: h for h in _hypotheses(ws)}
     problems: list[str] = []
@@ -448,7 +466,7 @@ def _set_problems(
         )
     if primary not in ids:
         problems.append(f"the primary hypothesis {primary!r} must be one of the selected ones")
-    return problems
+    return problems + coverage.problems(ws, not_studied, ids)
 
 
 _DIRECTION = {
@@ -480,10 +498,13 @@ def _chosen_line(h: dict[str, Any], primary: bool, limit: int) -> str:
 def describe_selection(args: SelectArgs) -> str:
     """The selection in plain words for the researcher who approves it: each selected hypothesis
     with its statement, exposure, outcome and expected direction, then each one left out with the
-    agent's reason. Long text is cut so the question stays under about 2,000 characters."""
-    by_id = {h["id"]: h for h in _hypotheses(current_workspace())}
+    agent's reason, then the targets the review did not study (counts, and a row for each cell or
+    group of columns). Long text is cut so the question stays under about 2,000 characters."""
+    ws = current_workspace()
+    by_id = {h["id"]: h for h in _hypotheses(ws)}
     reasons = {d.id: d.reason for d in args.dropped}
     left_out = [i for i in by_id if i not in args.ids]
+    entries = [n.model_dump() for n in args.not_studied]
     text = ""
     for limit in (200, 120, 60):
         chosen = [
@@ -492,7 +513,8 @@ def describe_selection(args: SelectArgs) -> str:
             else f"- {i}: not a proposed hypothesis"
             for i in args.ids
         ]
-        shown = len(left_out)
+        studied_rows, studied_head = coverage.question_rows(ws, entries, args.ids, limit // 2)
+        shown, shown_studied = len(left_out), len(studied_rows)
         while True:
             rows = [
                 f'- {i}: "{_clip(by_id[i]["statement"], limit)}" Left out because: '
@@ -501,16 +523,23 @@ def describe_selection(args: SelectArgs) -> str:
             ]
             if more := len(left_out) - shown:
                 rows.append(f"- and {more} more left out, not shown here")
+            studied = studied_rows[:shown_studied]
+            if more := len(studied_rows) - shown_studied:
+                studied.append(f"- and {more} more not studied, not shown here")
             text = "\n".join(
                 [
                     f"Selected ({len(args.ids)}), primary {args.primary}:",
                     *chosen,
                     *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
+                    *([studied_head, *studied] if studied_rows else []),
                 ]
             )
-            if len(text) <= _QUESTION_LIMIT or shown == 0:
+            if len(text) <= _QUESTION_LIMIT or shown == shown_studied == 0:
                 break
-            shown -= 1
+            if shown_studied >= shown:
+                shown_studied -= 1
+            else:
+                shown -= 1
         if len(text) <= _QUESTION_LIMIT:
             break
     return text
@@ -522,7 +551,13 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     if action.name != SELECT_SET:
         return None
     ids, primary = list(args.get("ids") or []), str(args.get("primary") or "")
-    problems = _set_problems(current_workspace(), ids, primary, list(args.get("dropped") or []))
+    problems = _set_problems(
+        current_workspace(),
+        ids,
+        primary,
+        list(args.get("dropped") or []),
+        list(args.get("not_studied") or []),
+    )
     return "; ".join(problems) or None
 
 
@@ -532,9 +567,13 @@ GUARDS = [select_guard]
 def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws = current_workspace()
     dropped = [d.model_dump() for d in args.dropped]
-    if problems := _set_problems(ws, args.ids, args.primary, dropped):
+    entries = [n.model_dump() for n in args.not_studied]
+    if problems := _set_problems(ws, args.ids, args.primary, dropped, entries):
         return {"error": "; ".join(problems)}
-    chosen = {"ids": list(args.ids), "primary": args.primary, "dropped": dropped}
+    left_out, _ = coverage.resolve(ws, entries, args.ids)
+    chosen: dict[str, Any] = {"ids": list(args.ids), "primary": args.primary, "dropped": dropped}
+    if left_out:
+        chosen["not_studied"] = left_out
     ws.put("selected_set", chosen, Actor.agent)
     return {"ok": True, "ids": args.ids, "primary": args.primary}
 
@@ -544,7 +583,11 @@ def check_selected_set(ws: Workspace) -> CheckResult:
     if selected is None:
         return CheckResult(False, "no set of hypotheses is selected; call select_set")
     problems = _set_problems(
-        ws, selected["ids"], selected["primary"], selected.get("dropped") or []
+        ws,
+        selected["ids"],
+        selected["primary"],
+        selected.get("dropped") or [],
+        selected.get("not_studied") or [],
     )
     return CheckResult(False, "; ".join(problems)) if problems else CheckResult(True)
 
@@ -591,7 +634,9 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "Select the hypotheses to hand to experiment design and name the primary one. The "
         "selection holds at least hypotheses_min distinct exposure-outcome pairs, or every pair "
         "proposed when there are fewer. Every proposed hypothesis you do not select goes in "
-        "dropped with a short reason.",
+        "dropped with a short reason. Every testable target with no hypothesis goes in "
+        "not_studied with a short reason: a protocol cell ('exposure label x outcome label') or "
+        "a dataset column that is in no concept; one entry may list many targets.",
         SelectArgs,
         _select_set,
         mutates=True,

@@ -386,7 +386,11 @@ def test_the_check_names_the_hypothesis_with_a_problem():
 
 
 def select(
-    ws: Workspace, ids: list[str], primary: str, dropped: list[dict[str, str]] | None = None
+    ws: Workspace,
+    ids: list[str],
+    primary: str,
+    dropped: list[dict[str, str]] | None = None,
+    not_studied: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     tool = next(
         ht.tool
@@ -394,7 +398,15 @@ def select(
         if ht.tool.name == "select_set"
     )
     with bound_workspace(ws):
-        return tool.run(_Ctx(), SelectArgs(ids=ids, primary=primary, dropped=dropped or []))
+        return tool.run(
+            _Ctx(),
+            SelectArgs(
+                ids=ids,
+                primary=primary,
+                dropped=dropped or [],
+                not_studied=not_studied or [],
+            ),
+        )
 
 
 def two_hypotheses() -> Workspace:
@@ -739,6 +751,9 @@ def propose_pair(ws: Workspace, exposure: str, outcome: str, prediction: str = "
 
 
 PAIRS = [("remote", "satisfaction"), ("remote", "pay"), ("size", "satisfaction"), ("age", "pay")]
+#: The two cells of the wide protocol that PAIRS leaves without a hypothesis.
+UNPROPOSED = ["Age x Job satisfaction", "Organisation size x Pay"]
+UNTESTED = [{"target": UNPROPOSED, "reason": "no card links them"}]
 
 
 def test_a_pool_of_two_is_red_when_the_dictionary_offers_more_and_names_the_floor():
@@ -793,11 +808,16 @@ def test_the_selection_holds_the_floor_capped_by_the_pool():
         "2 distinct exposure-outcome pairs" in refused["error"] and "at least 4" in refused["error"]
     )
     assert ws.get("selected_set") is None
-    assert select(ws, ["H1", "H2", "H3", "H4"], "H1")["ok"]
+    assert select(ws, ["H1", "H2", "H3", "H4"], "H1", not_studied=UNTESTED)["ok"]
     short = wide_workspace()
     for pair in PAIRS[:2]:
         propose_pair(short, *pair)
-    assert select(short, ["H1", "H2"], "H1")["ok"]  # the pool holds two pairs, so two suffice
+    rest = [
+        *UNTESTED,
+        {"target": "Organisation size x Job satisfaction; Age x Pay", "reason": "no card"},
+    ]
+    # the pool holds two pairs, so two suffice
+    assert select(short, ["H1", "H2"], "H1", not_studied=rest)["ok"]
 
 
 def _refused_with_words(journal: Journal, words: str) -> None:
@@ -827,7 +847,13 @@ def test_a_researcher_who_asked_for_fewer_keeps_the_floor_from_adding_hypotheses
     words = "Select fewer hypotheses: keep the primary and the strongest other one."
     _refused_with_words(journal, words)
     assert check_hypotheses(ws).ok
-    assert select(ws, ["H1", "H2"], "H1")["ok"]
+    everything_else = [
+        {
+            "target": [*UNPROPOSED, "Organisation size x Job satisfaction", "Age x Pay"],
+            "reason": "the researcher asked for fewer",
+        }
+    ]
+    assert select(ws, ["H1", "H2"], "H1", not_studied=everything_else)["ok"]
     assert breadth_gaps(ws) == [
         "the selection holds 2 exposure-outcome pairs, fewer than the 4 that hypotheses_min "
         f'asks, because the researcher wrote: "{words}"'
@@ -840,7 +866,7 @@ def test_a_selection_that_meets_the_floor_leaves_no_gap_even_with_words():
     for pair in PAIRS:
         propose_pair(ws, *pair)
     _refused_with_words(journal, "use the strongest ones")
-    assert select(ws, ["H1", "H2", "H3", "H4"], "H1")["ok"]
+    assert select(ws, ["H1", "H2", "H3", "H4"], "H1", not_studied=UNTESTED)["ok"]
     assert breadth_gaps(ws) == []
 
 

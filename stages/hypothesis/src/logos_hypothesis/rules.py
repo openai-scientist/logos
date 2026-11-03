@@ -126,6 +126,14 @@ ENGINE = (
         "select_set with at least two known hypotheses that make distinct claims",
         "hypotheses:_set_problems",
     ),
+    Rule(
+        "Each target without a hypothesis goes in not_studied with a short reason",
+        "coverage:problems",
+    ),
+    Rule(
+        "names up to 12 missing ones",
+        "coverage:problems",
+    ),
 )
 
 CARDS = (
@@ -754,6 +762,9 @@ BOUNDARIES = (
     # the candidates before the set is selected.
     Boundary("hypotheses", "check", "hypotheses:check_selected_set"),
     Boundary("hypotheses", "judge", "the Skeptic: overclaim"),
+    # Code lists the targets and refuses a selection that leaves one unaccounted; the reason is the
+    # agent's free text and no code tests the words.
+    Boundary("not_studied", "check", "coverage:problems"),
     # Free text. Only the Skeptic reads it; no code tests the words.
     Boundary("hypotheses.statement", "judge", "the Skeptic: overclaim"),
     # The id is given by code when the hypothesis is stored and travels to the next stage.

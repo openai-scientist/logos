@@ -555,8 +555,11 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
             [("cannot_repair", {"reason": "the question names remote work and two outcomes"})],
         ],
     )
+    left = [{"target": "Remote work x Country of work", "reason": "the question does not ask"}]
     monkeypatch.setitem(
-        SCRIPT, "selected_set", [[("select_set", {"ids": ["H1", "H2"], "primary": "H1"})]]
+        SCRIPT,
+        "selected_set",
+        [[("select_set", {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left})]],
     )
     h, _ = await start(tmp_path)
     async with h:
@@ -567,3 +570,29 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
         assert last_states(h)["hypotheses"] == "needs_you"
         selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
         assert len(selected.hypotheses) == 2
+
+
+async def test_a_selection_must_account_for_every_testable_column_before_it_is_published(
+    tmp_path, monkeypatch
+):
+    """Age is a dictionary column that could be an exposure and is in no concept: the selection
+    names it in not_studied with a reason, and the published set carries both."""
+    snapshot = json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
+    for row in snapshot["dictionary"]:
+        if row["column"] == "Age":
+            row["role"] = "covariate"
+    monkeypatch.setitem(globals(), "snapshot_bytes", lambda: json.dumps(snapshot).encode())
+    reason = "no card links age to satisfaction or pay"
+    selection = {
+        "ids": ["H1", "H2"],
+        "primary": "H1",
+        "not_studied": [{"target": "Age", "reason": reason}],
+    }
+    monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+        assert selected.not_studied == [{"target": "Age", "reason": reason}]
+        assert last_states(h)["selected_set"] == "green"

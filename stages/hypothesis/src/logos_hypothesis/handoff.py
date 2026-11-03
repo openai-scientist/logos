@@ -292,4 +292,5 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         version=1,
         pinned={**_pinned(ws), base.id: content_hash(base)},
         hypotheses=[_entry(by_id[i], selection["primary"]) for i in selection["ids"]],
+        not_studied=list(selection.get("not_studied") or []),
     )

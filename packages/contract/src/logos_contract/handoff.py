@@ -137,6 +137,12 @@ class HypothesisEntry(ContractModel):
 
 class HypothesisSet(HandoffObject):
     hypotheses: list[HypothesisEntry]
+    #: What the review could have tested and did not, each ``{target, reason}``: a cell
+    #: ("sleep x wellbeing") or a dataset column. Left out when empty, so a set saved without it
+    #: keeps the hash it had before the field existed.
+    not_studied: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def validate_set(self) -> Self:
@@ -165,6 +171,11 @@ class AnalysisPlan(HandoffObject):
     #: The hypotheses of the set that the plan leaves out, each with the reason (id, reason,
     #: failure, was_primary, new_primary).
     set_aside: list[dict[str, Any]] = Field(default_factory=list)
+    #: What the hypothesis stage left untested, each ``{target, reason}``, copied from the
+    #: hypothesis set. Left out when empty, so a plan without it keeps its hash.
+    not_studied: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class Lock(HandoffObject):
