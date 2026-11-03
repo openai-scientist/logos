@@ -62,6 +62,7 @@ from management.identity.service import (
 from management.infra.email_sender import EmailSender, get_email_sender
 from management.infra.file_store import FileStore, get_file_store
 from management.projects.models import Project, ProjectMembership
+from management.research.models import PlatformSettingsRow
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
@@ -138,6 +139,15 @@ async def _signed_in_by_email(
     return await start_session(db, response, settings, user)
 
 
+async def _may_sign_up(db: AsyncSession, email: str) -> bool:
+    """The address is on one of the domains the admin allows, or the list is empty. Reads the
+    saved row directly: identity does not import the research feature that owns the settings."""
+    row = await db.get(PlatformSettingsRow, 1)
+    saved = row.values.get("allowed_signup_domains") if row else None
+    allowed = {d.strip().lstrip("@").lower() for d in saved or [] if isinstance(d, str)}
+    return not allowed or email.rsplit("@", 1)[-1].lower() in allowed
+
+
 @router.post(
     "/email/start",
     response_model=ApiResponse[VerificationPending],
@@ -163,6 +173,8 @@ async def start_email_sign_in(
     answer = ok(_pending(settings, body.email), "If the address can sign in, a code is on its way")
     user = await _find_user(db, body.email)
     if user is None:
+        if not await _may_sign_up(db, body.email):
+            return answer  # no account and no code; the answer is the same for every address
         user = User(
             email=body.email,
             email_normalized=normalize_email(body.email),
