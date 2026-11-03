@@ -222,6 +222,7 @@ services:
   dataset:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-dataset:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
     mem_limit: ${DATASET_MEMORY_LIMIT:-1g}
     environment:
       DATASET_SERVICE_KEY: ${DATASET_SERVICE_KEY:?Set DATASET_SERVICE_KEY}
@@ -234,6 +235,7 @@ services:
   hypothesis:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-hypothesis:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
     mem_limit: ${HYPOTHESIS_MEMORY_LIMIT:-1g}
     environment:
       HYPOTHESIS_SERVICE_KEY: ${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}
@@ -246,6 +248,7 @@ services:
   experiment-design:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-experiment-design:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
     mem_limit: ${EXPERIMENT_DESIGN_MEMORY_LIMIT:-1g}
     environment:
       EXPERIMENT_DESIGN_SERVICE_KEY: ${EXPERIMENT_DESIGN_SERVICE_KEY:?Set EXPERIMENT_DESIGN_SERVICE_KEY}
@@ -258,6 +261,7 @@ services:
   execution:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-execution:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
     mem_limit: ${EXECUTION_MEMORY_LIMIT:-512m}
     environment:
       EXECUTION_SERVICE_KEY: ${EXECUTION_SERVICE_KEY:?Set EXECUTION_SERVICE_KEY}
@@ -270,6 +274,7 @@ services:
   oversight:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-oversight:${IMAGE_TAG:-latest}
+    stop_grace_period: 60s
     mem_limit: ${OVERSIGHT_MEMORY_LIMIT:-512m}
     environment:
       OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:?Set OVERSIGHT_SERVICE_KEY}
