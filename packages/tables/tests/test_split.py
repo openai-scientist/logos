@@ -273,3 +273,23 @@ def test_a_floor_of_units_leaves_a_few_sites_out_of_the_choice():
     assert coarsest_unit(found) == "site"
     assert coarsest_unit(found, min_units=30) == "subject"
     assert coarsest_unit(found[:1], min_units=30) is None
+
+
+def test_the_copies_of_one_table_are_checked_once_across_split_calls(monkeypatch):
+    from logos_tables import split as split_module
+
+    calls = []
+    real = split_module.copy_classes
+    monkeypatch.setattr(
+        split_module, "copy_classes", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+    frame = _with_copies()
+    first = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame)
+    again = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame)
+    parts_shared(first, None, frame)
+    assert np.array_equal(first, again) and len(calls) == 1
+    # Another table with other copies gets its own classes, not the kept ones.
+    other = _with_copies().iloc[10:].reset_index(drop=True)
+    other_labels = split_labels(len(other), "ab" * 32, THREE_WAY, None, other)
+    assert len(calls) == 2 and parts_shared(other_labels, None, other)["copies"] == 0
+    assert len(calls) == 2

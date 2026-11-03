@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import weakref
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -66,13 +67,29 @@ def unit_numbers(units: pd.Series) -> tuple[np.ndarray, int]:
     return numbers, count
 
 
-def _copy_skip(frame: pd.DataFrame, units: pd.Series | None) -> list[str]:
+def copy_skip(frame: pd.DataFrame, units: pd.Series | None) -> list[str]:
     """The columns that take no part in telling a copy from another row: row identifiers and the
     unit column (a copy entered under a fresh unit is still a copy)."""
     skip = [str(c) for c in frame.columns if is_id_name(str(c))]
     if units is not None and units.name is not None:
         skip.append(str(units.name))
     return skip
+
+
+_last_classes: tuple[weakref.ref[pd.DataFrame], tuple[str, ...], np.ndarray | None] | None = None
+
+
+def _classes_of(frame: pd.DataFrame, skip: list[str]) -> np.ndarray | None:
+    """``copy_classes`` of ``frame``, kept for the last table asked, so that the several split
+    calls on one table check its copies once. A table is not changed between split calls."""
+    global _last_classes
+    key = tuple(skip)
+    last = _last_classes
+    if last is not None and last[0]() is frame and last[1] == key:
+        return last[2]
+    classes = copy_classes(frame, skip)
+    _last_classes = (weakref.ref(frame), key, classes)
+    return classes
 
 
 def draw_numbers(
@@ -89,7 +106,7 @@ def draw_numbers(
     numbers, count = unit_numbers(units) if units is not None else (np.arange(n_rows), n_rows)
     if frame is None:
         return numbers, count
-    classes = copy_classes(frame, _copy_skip(frame, units))
+    classes = _classes_of(frame, copy_skip(frame, units))
     if classes is None:
         return numbers, count
     lowest = pd.Series(numbers).groupby(classes).transform("min").to_numpy()
@@ -203,7 +220,7 @@ def parts_shared(
         numbers, _ = unit_numbers(units)
         crossing["units"] = int((parts.groupby(numbers).nunique() > 1).sum())
     if frame is not None:
-        classes = copy_classes(frame, _copy_skip(frame, units))
+        classes = _classes_of(frame, copy_skip(frame, units))
         if classes is not None:
             crossing["copies"] = int((parts.groupby(classes).nunique() > 1).sum())
     return crossing

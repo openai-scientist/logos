@@ -264,9 +264,14 @@ def _survey(
 
 def _found_units(variables: list[Variable], quality: dict[str, Any]) -> list[dict[str, Any]]:
     """The columns not named like an id whose values repeat and whose other columns stay constant
-    within a value (``unit_candidates`` of the quality answer; an older runner answers none)."""
+    within a value (``unit_candidates`` of the quality answer; an older runner answers none),
+    each marked ``found``: a column with too few values to split by does not cancel the split."""
     named = {u["column"] for u in repeated_units(variables)}
-    return [u for u in quality.get("unit_candidates") or [] if u["column"] not in named]
+    return [
+        {**u, "found": True}
+        for u in quality.get("unit_candidates") or []
+        if u["column"] not in named
+    ]
 
 
 def _repeated(variables: list[Variable], quality: dict[str, Any]) -> list[dict[str, Any]]:
@@ -277,8 +282,8 @@ def _repeated(variables: list[Variable], quality: dict[str, Any]) -> list[dict[s
 def _found_unit_gaps(variables: list[Variable], quality: dict[str, Any]) -> list[str]:
     return [
         f"{u['column']} repeats and other columns stay constant within its values, so it looks "
-        "like a unit of observation: the split keeps each of its values in one part, and the "
-        "analyses that treat rows as independent do not account for it"
+        "like a unit of observation: the rows of one value stay in one part only when the split "
+        "is by this column, and the analyses that treat rows as independent do not account for it"
         for u in _found_units(variables, quality)
     ]
 

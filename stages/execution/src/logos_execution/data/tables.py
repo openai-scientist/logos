@@ -70,11 +70,11 @@ def part_labels(frame: pd.DataFrame, snapshot: DatasetSnapshot) -> np.ndarray:
     sha256 = str(primary_source(snapshot)["sha256"])
     unit = split_unit(snapshot)
     if unit is None:
-        return split_labels(len(frame), sha256, snapshot.split["fractions"])
+        return split_labels(len(frame), sha256, snapshot.split["fractions"], None, frame)
     if unit not in frame.columns:
         raise ValueError(f"the split is by unit {unit}, a column the primary table lacks")
     declare_unit_column(frame, unit)
-    return split_labels(len(frame), sha256, snapshot.split["fractions"], frame[unit])
+    return split_labels(len(frame), sha256, snapshot.split["fractions"], frame[unit], frame)
 
 
 def part_rows(labels: np.ndarray, part: str) -> np.ndarray:

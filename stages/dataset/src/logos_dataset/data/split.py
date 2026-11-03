@@ -53,7 +53,8 @@ def decide_split(
     (``column``, ``n_units``): the parts are then drawn once per unit of the coarsest column that
     leaves every part at least ``min_units`` units, so no unit has rows in two parts. When no
     column leaves a part that many units, the next smaller split is tried, and the last is no
-    split."""
+    split. A column marked ``found`` (it looks like a grouping, no name says so) with too few
+    values leaves a split by row; a column named like an id does not."""
     need = required_n(effect_size, alpha, power)
     e, r = exploration_fraction, reserve_fraction
 
@@ -128,10 +129,20 @@ def decide_split(
         fit = [u for u in units if int(u["n_units"]) * smallest >= min_units]
         if fit:
             return decision(kind, fractions, limit or said, unit=coarsest_unit(fit))
-        most = max(int(u["n_units"]) for u in units)
+        top = max(units, key=lambda u: int(u["n_units"]))
+        most = int(top["n_units"])
         reason = limit = (
             f"the most units a column gives is {most}, and a part of {kind.value} would hold "
             f"under {min_units} of them"
         )
+        if all(u.get("found") for u in units):
+            # a column that only looks like a grouping does not cancel the split
+            return decision(
+                kind,
+                fractions,
+                f"{said}; {top['column']} looks like a grouping with only {most} values, too few "
+                "to split by, so the rows are drawn one by one and the rows of one value can sit "
+                "in two parts",
+            )
         code = "too_few_units"
     return decision(SplitKind.none, {"confirmation": 1.0}, reason, code)

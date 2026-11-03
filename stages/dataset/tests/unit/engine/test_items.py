@@ -970,6 +970,7 @@ def _people_csv() -> bytes:
 def test_a_repeated_person_under_any_name_is_found_and_kept_in_one_part(tmp_path):
     ctx, ws = prepared(tmp_path, primary=_people_csv(), validation=False)
     assert [u["column"] for u in ws.get("repeated_units")] == ["subject"]
+    assert ws.get("repeated_units")[0]["found"] is True
     assert any("subject repeats" in gap for gap in ws.get("data_card")["gaps"])
     mapped(ctx, ws)
     split = ws.get("split")

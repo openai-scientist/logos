@@ -120,3 +120,36 @@ def test_the_coarsest_column_with_enough_units_is_the_one_kept_whole():
     assert (
         decide_split(10_000, 10_000, True, **ARGS, units=found, min_units=5).unit_column == "school"
     )
+
+
+def _found(**counts: int) -> list[dict]:
+    return [{**u, "found": True} for u in _units(**counts)]
+
+
+def test_columns_found_with_too_few_values_keep_the_split_by_row():
+    geography = _found(state=50, region=4, division=9)
+    d = decide_split(100_000, 100_000, True, **ARGS, units=geography, min_units=30)
+    assert (d.kind, d.method, d.unit_column, d.code) == (
+        SplitKind.three_way,
+        "random_rows",
+        None,
+        None,
+    )
+    assert "state looks like a grouping with only 50 values" in d.reason
+    assert "two parts" in d.reason and d.sizes == decide_split(100_000, 100_000, True, **ARGS).sizes
+
+
+def test_a_found_column_with_enough_values_is_still_the_unit():
+    d = decide_split(10_000, 10_000, True, **ARGS, units=_found(subject=500), min_units=30)
+    assert (d.kind, d.method, d.unit_column) == (SplitKind.three_way, "by_unit", "subject")
+
+
+def test_four_sites_found_by_their_values_keep_a_row_split_and_say_so():
+    d = decide_split(10_000, 10_000, True, **ARGS, units=_found(site=4), min_units=30)
+    assert (d.kind, d.method, d.code) == (SplitKind.three_way, "random_rows", None)
+    assert "site looks like a grouping with only 4 values" in d.reason
+    named = decide_split(10_000, 10_000, True, **ARGS, units=_units(site_id=4), min_units=30)
+    assert (named.kind, named.code) == (SplitKind.none, "too_few_units")
+    both = [*_units(site_id=4), *_found(state=50)]
+    mixed = decide_split(10_000, 10_000, True, **ARGS, units=both, min_units=30)
+    assert (mixed.kind, mixed.code) == (SplitKind.none, "too_few_units")

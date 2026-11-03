@@ -2,6 +2,8 @@ import numpy as np
 import pandas as pd
 import pytest
 from logos_contract import DatasetSnapshot
+from logos_contract.jobs import TableAsk, TableCall
+from logos_tables.ops import answer
 from logos_tables.split import CONFIRMATION, RESERVE, mask_digest, split_labels
 
 from logos_execution.data.subgroups import unit_column
@@ -129,3 +131,35 @@ def test_a_split_by_a_column_the_table_lacks_is_refused(clustered_csv):
     frame = load_primary(clustered_csv, "clustered.csv", _snapshot([]))
     with pytest.raises(ValueError, match="school"):
         part_labels(frame, _by_unit("school"))
+
+
+def _copies_csv(path):
+    rng = np.random.default_rng(5)
+    base = pd.DataFrame(
+        {
+            "row_id": np.arange(5000),
+            "age": rng.integers(18, 80, 5000),
+            "pay": rng.normal(50, 10, 5000).round(3),
+            "hours": rng.normal(40, 5, 5000).round(3),
+        }
+    )
+    again = base.iloc[:45].copy()
+    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    pd.concat([base, again], ignore_index=True).to_csv(path, index=False)
+    return path
+
+
+def test_the_labels_of_a_table_with_copies_agree_with_the_digest_the_split_was_recorded_with(
+    tmp_path,
+):
+    snapshot = _snapshot([])
+    frame = load_primary(_copies_csv(tmp_path / "copies.csv"), "copies.csv", snapshot)
+    fractions = snapshot.split["fractions"]
+    split = {"seed_sha256": SHA, "fractions": fractions}
+    call = TableCall(op="complete", args={"groups": [["pay"]], "split": split})
+    (recorded,) = answer(frame, TableAsk(filename="copies.csv", calls=[call]))
+    labels = part_labels(frame, snapshot)
+    assert len(frame) == 5045 and mask_digest(labels) == recorded["mask_digest"]
+    assert recorded["overlap"] == {"units": 0, "copies": 0}
+    # Positive control: drawn row by row, the table gives another digest.
+    assert mask_digest(split_labels(len(frame), SHA, fractions)) != recorded["mask_digest"]

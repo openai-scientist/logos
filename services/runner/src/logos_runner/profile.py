@@ -60,7 +60,11 @@ def profile(request: JobRequest, path: Path) -> tuple[JobResult, Tails]:
         variables=variables,
         n_rows=len(frame),
         split=make_split(
-            loaded.source.sha256, len(frame), ask.options, None if unit is None else frame[unit]
+            loaded.source.sha256,
+            len(frame),
+            ask.options,
+            None if unit is None else frame[unit],
+            frame,
         ),
         disclosure=request.disclosure,
     )
