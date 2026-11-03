@@ -57,6 +57,10 @@ _REGISTER_AGAIN = (
     "The file changed after it was registered. Register it again with logos-runner add, then "
     "start a new run with it."
 )
+_PLATFORM_FILE_CHANGED = (
+    "The dataset file of this run is not the file the snapshot was built from, or the run holds no "
+    "file. Register the dataset again, then start a new run with it."
+)
 #: The keys of a data check that the table operations read.
 _CHECK_KEYS = ("id", "kind", "columns", "params", "source_mark")
 _KEPT = 2  # platform files held in memory at once
@@ -321,6 +325,16 @@ def _platform_frame(ctx: RunContext, ws: Workspace, ask: TableAsk) -> pd.DataFra
     return frame
 
 
+def _platform_stored(ctx: RunContext) -> bool:
+    """Whether the Platform stores the dataset: the run names that storage or, when it names none,
+    it holds a file the Platform sent. A local dataset may hold a validation file of the Platform,
+    so a named storage decides."""
+    storage = (ctx.params.get("dataset") or {}).get("storage")
+    if storage:
+        return storage == "platform"
+    return any(i.ref.schema_id == PLATFORM_DATASET for i in ctx.inputs)
+
+
 def ask(
     ctx: RunContext, ws: Workspace, calls: list[dict[str, Any]]
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -349,6 +363,10 @@ def ask(
             as_missing(stored(frame), kept_words(table.recipe.steps) if table.recipe else None),
             table,
         )
+    if _platform_stored(ctx):
+        # a Platform-stored file has no runner: a file that is not the source's will not change
+        # by waiting
+        raise StepError("DATASET_CHANGED", _PLATFORM_FILE_CHANGED)
     result = _run(ctx, request, int(ctx.settings.table_job_timeout_seconds))
     if result.table is None or len(result.table) != len(calls):
         raise StepError("RUNNER_FAILED", f"The data host sent no complete answer. {_START_RUNNER}")
