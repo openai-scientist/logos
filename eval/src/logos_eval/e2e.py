@@ -66,6 +66,8 @@ FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
 #: Polls in a row that may fail on a server error or a lost connection before the driver gives up.
 TRANSIENT_POLLS = 5
 EVENT_PAGE = 1000
+#: The code of the Platform's refusal to accept a stage whose result the next stage cannot use.
+NEXT_INPUT_MISSING = "NEXT_STAGE_INPUT_MISSING"
 
 
 class PlatformError(RuntimeError):
@@ -204,6 +206,14 @@ class Platform:
     def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/rerun"
         self.call("POST", path, json={"reason": "the driver resumed a failed stage"})
+
+    def send_back(
+        self, project_id: str, run_id: str, stage_run_id: str, stage_key: str, why: str
+    ) -> None:
+        """Send a completed stage back to itself as the researcher, with ``why`` as the note."""
+        path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/send-back"
+        body = {"target_stage_key": stage_key, "note": why[:2000], "reason": why[:2000]}
+        self.call("POST", path, json=body)
 
     def accept(
         self, project_id: str, run_id: str, stage_run_id: str, selection: dict[str, list[str]]
@@ -406,6 +416,7 @@ def drive(
     held: dict[str, float] = {}
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
     accepted: set[str] = set()
+    sent_back: set[str] = set()  # stage runs the driver sent back; their revisions are new runs
     # a resumed run does not say no a second time to a question it already refused
     refused = {a.get("rule", "") for a in record.answers}
     dissent = {
@@ -469,6 +480,8 @@ def drive(
                     }
                 )
                 print(f"answered {key} {gate['gate_id']}: {rule}")
+            if sid in sent_back:
+                continue
             if stage["status"] == "ACCEPTED" and sid not in accepted:  # the PI's advice accepted it
                 save_objects(platform, record, stage, out)
                 accepted.add(sid)
@@ -478,7 +491,29 @@ def drive(
                     continue
                 save_objects(platform, record, stage, out)
                 chosen = offered_ids(selections[sid]) if sid in selections else {}
-                platform.accept(project_id, run_id, sid, chosen)
+                try:
+                    platform.accept(project_id, run_id, sid, chosen)
+                except PlatformError as exc:
+                    if exc.code != NEXT_INPUT_MISSING:
+                        raise
+                    # The stage lacks what the next one needs. The researcher sends it back once,
+                    # with the Platform's words as the reason; the same refusal after that is the
+                    # finding.
+                    if any(a["stage"] == key and a["kind"] == "send_back" for a in record.answers):
+                        record.fail(key, exc.code, exc.message)
+                        return
+                    platform.send_back(project_id, run_id, sid, key, exc.message)
+                    sent_back.add(sid)
+                    record.answers.append(
+                        {
+                            "stage": key,
+                            "kind": "send_back",
+                            "rule": f"send back: {exc.code}",
+                            "prompt": exc.message[:300],
+                        }
+                    )
+                    print(f"sent {key} back: {exc.code}")
+                    continue
                 accepted.add(sid)
                 print(f"accepted {key}")
         if any(
