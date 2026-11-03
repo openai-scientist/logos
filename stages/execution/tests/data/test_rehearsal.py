@@ -314,3 +314,34 @@ def test_on_a_table_with_no_split_rare_levels_are_merged_over_the_population_row
     _site_release(plan, [])
     whole = cards(plan, _snapshot(), table, 3)["H1"]
     assert "w" in {v.value for v in whole.variable("site").values}
+
+
+TOKEN = "Zq7-cell-token-4417"
+
+
+def _leaking_relations(monkeypatch) -> None:
+    real = OPS["relations"]
+    monkeypatch.setitem(OPS, "relations", lambda f, a: {**real(f, a), "first": TOKEN})
+
+
+def test_a_release_answer_that_holds_a_cell_is_withheld_from_the_card_and_the_rehearsal(
+    frame, monkeypatch
+):
+    plan = _plan(frame)  # made before the table operation is replaced
+    _leaking_relations(monkeypatch)
+    # positive control: the token is in the raw answer of the operation
+    assert TOKEN in json.dumps(OPS["relations"](frame, ARGS))
+    (entry,) = rehearse(plan, _snapshot(), frame, 5)
+    assert entry["answer_equal"] is False and entry["golden_equal"] is False
+    assert entry["problem"] and "withheld" in entry["problem"]
+    assert cards(plan, _snapshot(), frame, 5) == {}
+    assert TOKEN not in json.dumps(entry)
+
+
+def test_a_withheld_answer_gives_no_card_extension(frame, monkeypatch):
+    plan = _plan(frame)
+    base = cards(plan, _snapshot(), frame, 5)["H1"]
+    _leaking_relations(monkeypatch)
+    with pytest.raises(ValueError, match="withheld") as raised:
+        extend_card(plan, "H1", base, _snapshot(), frame, "site", 5)
+    assert TOKEN not in str(raised.value)

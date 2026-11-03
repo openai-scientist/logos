@@ -219,24 +219,29 @@ def confirm_cards(
     family = max(limits.explore_max_candidates, 1) + max(prior_reserve_tests, 0)
     done: dict[str, dict[str, Any]] = {}
     for card in waiting:
-        found = fit_pair(
-            data.primary.loc[rows],
-            exposure=card["exposure"],
-            outcome=card["outcome"],
-            one=card["one"],
-            adjust=card["adjusted_for"],
-            categorical=nominal,
-            cluster=cluster,
-            min_rows=limits.scan_min_rows,
-            min_cell=limits.min_cell,
-        )
+        try:
+            found = fit_pair(
+                data.primary.loc[rows],
+                exposure=card["exposure"],
+                outcome=card["outcome"],
+                one=card["one"],
+                adjust=card["adjusted_for"],
+                categorical=nominal,
+                cluster=cluster,
+                min_rows=limits.scan_min_rows,
+                min_cell=limits.min_cell,
+            )
+            blocked = None
+        except ValueError as error:  # the output firewall withheld the answer of the test
+            found, blocked = None, str(error)
         tier: str | None = None
         replication = None
         if found is None:
             test: dict[str, Any] = {
                 "candidate_id": card["id"],
                 "computed": False,
-                "reason": f"{card['exposure']} and {card['outcome']} do not have enough complete "
+                "reason": blocked
+                or f"{card['exposure']} and {card['outcome']} do not have enough complete "
                 f"rows on the {part} rows",
                 "p_adjusted": None,
             }

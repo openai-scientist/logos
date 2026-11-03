@@ -20,11 +20,13 @@ from logos_contract.jobs import TableAsk
 
 from logos_tables.blind import FLAG
 from logos_tables.harmonise import normalise_text
-from logos_tables.ops import answer_calls, cleaned
+from logos_tables.ops import OPS, answer_calls, cleaned, exposure_scan, impute_sensitivity
 from logos_tables.recipe import RecipeError
 from logos_tables.relations import TOO_FEW_ROWS, UNKNOWN_COLUMN
 
 DEFAULT_MIN_CELL = 5
+# only ``missingness`` and ``relations`` name levels; the other operations need no label
+_LEVEL_OPS = ("missingness", "relations")
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
 
@@ -152,7 +154,11 @@ def check_answer(answer: dict[str, Any], ask: TableAsk, names: TableNames) -> No
     """Every number of ``answer`` finite and not negative (``_unsigned`` names the exceptions);
     every string and key a column, a level label, a digest, a word of the operations or a string
     of the request. ``FirewallError`` when one rule breaks."""
-    asked = _request_strings(ask.model_dump(mode="json"))
+    _check(answer, _request_strings(ask.model_dump(mode="json")), names)
+
+
+def _check(answer: dict[str, Any], asked: set[str], names: TableNames) -> None:
+    """The rule walk of ``check_answer``, with ``asked`` the strings of the request."""
 
     def allowed(text: str) -> bool:
         return (
@@ -260,8 +266,7 @@ def names_of(frame: pd.DataFrame, ask: TableAsk) -> TableNames:
     of the table and of its cleaned form."""
     min_cell = min_cell_of(ask)
     columns = {str(c) for c in frame.columns}
-    # only ``missingness`` and ``relations`` name levels; the other operations need no label
-    labelled = any(call.op in ("missingness", "relations") for call in ask.calls)
+    labelled = any(call.op in _LEVEL_OPS for call in ask.calls)
     levels = level_labels(frame, min_cell) if labelled else set()
     if labelled and ask.recipe is not None:
         # a recipe that cannot apply answers every call with its error; no label is shown
@@ -274,3 +279,27 @@ def answer_screened(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
     """``answer_calls`` over ``frame`` (missing cells already missing) with the firewall applied
     to each answer: the answers a model may see for a table the engine holds."""
     return screened(answer_calls(frame, ask.calls, ask.recipe), ask, names_of(frame, ask))
+
+
+# The operations a stage calls directly on a frame it holds. ``TableOp`` in the contract lists
+# only the first kind, so a runner cannot be asked for the other two.
+_UNLISTED = {"exposure_scan": exposure_scan, "impute_sensitivity": impute_sensitivity}
+
+
+def screened_call(frame: pd.DataFrame, op: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The answer of operation ``op`` over ``frame`` (missing cells already missing), with the
+    rules of ``answer_screened``: the strings of ``args`` and the columns of ``frame`` are
+    allowed, level labels only for the operations that name levels, at the floor ``min_cell`` of
+    ``args`` or ``DEFAULT_MIN_CELL``, whichever is larger. An answer that breaks a rule is
+    replaced by an error answer that names no cell; a clean answer comes back unchanged."""
+    found = args.get("min_cell")
+    floor = found if isinstance(found, int) and not isinstance(found, bool) else 0
+    min_cell = max(DEFAULT_MIN_CELL, floor)
+    levels = level_labels(frame, min_cell) if op in _LEVEL_OPS else set()
+    names = TableNames(frozenset(str(c) for c in frame.columns), frozenset(levels))
+    answer = (_UNLISTED.get(op) or OPS[op])(frame, args)
+    try:
+        _check(answer, _request_strings(args), names)
+    except FirewallError:
+        return {"error": WITHHELD}
+    return answer

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from logos_contract.artifacts.project import ProjectViews, TriedCount
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
+from logos_tables import firewall
 
 from logos_execution import screening
 from logos_execution.data.screen import SCREEN, adjustment, level_of, reaches_margin, screen
@@ -15,6 +16,10 @@ from logos_execution.data.subgroups import PROCEDURE
 from logos_execution.workspace import lock_of, mapping, put
 from tests.data.builders import clustered
 from tests.support import world
+
+TOKEN = "Zq7-cell-token-4417"
+# sorts after the other value of ``pilot``, so it is the value the screen counts as 1
+RARE = "zz-rare-cell-4417"
 
 
 @pytest.fixture(scope="module")
@@ -367,3 +372,69 @@ def test_the_validation_test_clusters_by_the_unit_the_table_repeats():
     assert screening.validation_cluster(frame, {"group", "y"}) == "school_id"
     assert screening.validation_cluster(frame, {"school_id", "y"}) is None
     assert screening.validation_cluster(frame.drop(columns="school_id"), {"y"}) is None
+
+
+def _rare_valued(planted, count: int) -> tuple:
+    """The planted table with ``pilot`` holding a token that no other column has in ``count`` rows,
+    and ``y`` raised where the token stands."""
+    frame = planted.frame.copy()
+    frame["pilot"] = "no"
+    frame.loc[frame.index[:count], "pilot"] = RARE
+    frame["y"] = (frame["y"] + 0.8 * (frame["pilot"] == RARE)).round(4)
+    plan = AnalysisPlan.model_validate(planted.plan)
+    snapshot = DatasetSnapshot.model_validate(planted.snapshot)
+    keep = np.ones(len(frame), dtype=bool)
+    found = screen(
+        frame, keep, plan, snapshot, fdr=0.05, margin=0.2, min_rows=30, min_cell=5, prior_scans=0
+    )
+    return frame, found
+
+
+def test_a_value_in_fewer_rows_than_the_floor_never_reaches_a_candidate(planted):
+    frame, found = _rare_valued(planted, 3)
+    assert RARE in frame["pilot"].to_list()  # the matcher finds the token where it is
+    assert not any(c["exposure"] == "pilot" for c in found["candidates"])
+    assert RARE not in json.dumps(found, default=str)
+    # positive control: the same token in as many rows as the floor needs is a candidate's ``one``
+    _, shown = _rare_valued(planted, 120)
+    (candidate,) = [c for c in shown["candidates"] if c["exposure"] == "pilot"]
+    assert candidate["one"] == RARE
+
+
+def test_a_screen_the_firewall_withheld_is_recorded_without_the_cell_and_without_candidates(
+    planted, monkeypatch
+):
+    real = firewall._UNLISTED["exposure_scan"]
+    raw: list[dict] = []
+
+    def leaking(frame, args):
+        found = real(frame, args)
+        raw.append({"exposure_scan": {**found["exposure_scan"], "first": TOKEN}})
+        return raw[-1]
+
+    monkeypatch.setitem(firewall._UNLISTED, "exposure_scan", leaking)
+    ctx, ws = unsealed(planted)
+    # positive control: the token is in the raw answer of the operation
+    assert TOKEN in json.dumps(raw)
+    record = ws.get("screen")
+    assert record == {"ran": False, "gaps": ["the screen failed: ValueError"]}
+    assert TOKEN not in json.dumps(record)
+    assert mapping(ws, "candidates").get("cards", []) == []
+
+
+def test_a_confirmation_the_firewall_withheld_is_recorded_as_a_test_that_cannot_run(
+    planted, monkeypatch
+):
+    ctx, ws = unsealed(planted)
+    real = firewall._UNLISTED["exposure_scan"]
+    monkeypatch.setitem(
+        firewall._UNLISTED,
+        "exposure_scan",
+        lambda f, a: {"exposure_scan": {**real(f, a)["exposure_scan"], "first": TOKEN}},
+    )
+    world.call(ctx, ws, "confirm_candidates")
+    card = mapping(ws, "candidates")["cards"][0]
+    assert card["tier"] is None
+    assert card["confirmation"]["test"]["computed"] is False
+    assert "withheld" in card["confirmation"]["test"]["reason"]
+    assert TOKEN not in json.dumps(card)
