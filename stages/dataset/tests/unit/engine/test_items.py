@@ -1017,3 +1017,72 @@ def test_the_split_is_red_when_a_unit_or_a_copy_has_rows_in_two_parts(state):
     assert "3 sets of copied rows" in red(items.check_split, ws)
     put(ws, "split", {k: v for k, v in split.items() if k != "overlap"})
     assert items.check_split(ws).ok  # a runner that counts nothing leaves it unchecked
+
+
+def test_a_step_on_another_column_cannot_answer_a_suspect_code(state):
+    ctx, ws = state
+    put_anomalies(ws, [CODE])
+    found = call(
+        ctx, ws, "write_recipe_step", kind="normalise_text", column="Education", cites=CODE["id"]
+    )
+    assert "concerns Pay, not Education" in found["error"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
+    # the same step citing the anomaly of its own column is accepted
+    ok = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="normalise_text",
+        column="Education",
+        cites="text:Education",
+    )
+    assert ok.get("ok"), ok
+
+
+def test_a_missing_code_step_must_list_the_value_of_the_suspect_code_it_answers(state):
+    ctx, ws = state
+    put_anomalies(ws, [CODE])
+    found = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_missing_codes",
+        column="Pay",
+        codes=["998"],
+        cites=CODE["id"],
+    )
+    assert "lists that value among its codes" in found["error"]
+    assert CODE["id"] in red(items.check_cleaning_recipe, ws)
+    ok = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_missing_codes",
+        column="Pay",
+        codes=["998.0", "999.0"],
+        cites=CODE["id"],
+    )
+    assert ok.get("ok"), ok
+
+
+def test_a_range_that_reads_no_row_covers_nothing(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    with_row(ws, "RemoteWork", type="numeric", role="covariate")
+    one_check(
+        ctx,
+        ws,
+        kind="range",
+        columns=["RemoteWork"],
+        params={"min": 0, "max": 9},
+        source_mark="model",
+    )
+    one_check(ctx, ws, kind="not_missing", columns=["JobSat"], source_mark="model")
+    put(ws, "leakage", {"outcome": "JobSat", "flags": []})
+    stored = ws.get("data_checks")
+    assert stored["runs"]["range:RemoteWork"]["rows_checked"] == 0  # a text column
+    reason = red(items.check_data_checks, ws)
+    assert "range:RemoteWork" in reason and "read no row" in reason
+    assert "RemoteWork" in items._unexamined(ws, stored["checks"])[0]
+    assert "no data check covers these question columns: RemoteWork" in reason

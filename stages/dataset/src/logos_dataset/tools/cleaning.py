@@ -292,7 +292,8 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     ws = current_workspace()
     if args.column not in columns_of(ws):
         return refuse(f"{args.column} is not a column of the primary table")
-    known = {a["id"] for a in anomalies_of(ws)}
+    by_id = {a["id"]: a for a in anomalies_of(ws)}
+    known = set(by_id)
     if args.kind == DROP_DUPLICATES:
         return refuse("a duplicate is a finding for the researcher; cleaning never drops rows")
     if args.cites not in known:
@@ -300,7 +301,7 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     if reason := _cut_refusal(ws, args):
         return refuse(reason)
     step = RecipeStep(**args.model_dump())
-    if reason := recipe_refusal(step, known, roles_of(ws)):
+    if reason := recipe_refusal(step, known, roles_of(ws), by_id):
         requirement = refusal_requirement(step, reason)
         if requirement is None:
             return refuse(reason)

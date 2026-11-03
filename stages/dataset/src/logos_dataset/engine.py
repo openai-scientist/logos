@@ -77,7 +77,8 @@ min_cell minus 1 is never shown.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
   return counts of failing rows. Every question column is covered by at least one check. A failing
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
-  (a range or levels) come with a source mark.
+  (a range or levels) come with a source mark. A check that reads no row (a range on a text or
+  date column) covers nothing.
   Every numeric exposure, outcome or covariate has a range check with min and max, or a no_bound
   entry with a reason. Record these entries with record_no_rule, only when no bound makes sense
   for the data. Code also reports order candidates, pairs of numeric columns with the same unit
@@ -85,7 +86,9 @@ min_cell minus 1 is never shown.
   the smaller); you may add a not_greater check for one. A question variable (exposure or
   outcome) needs a plausible range: it has no no_bound entry, and values outside the range become a
   plan requirement, not a cleaning step.
-- Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly. It never cuts
+- Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly of its own
+  column, and a set_missing_codes step that answers a suspect_code anomaly lists that anomaly's
+  value among its codes; any other step is refused. It never cuts
   or selects rows and never sets a value of a question variable (exposure or outcome) to missing:
   such a step is refused and kept as a requirement for the analysis plan. A missing-code step
   (set_missing_codes), a failed-check step (set_invalid_missing) and a cast on a question variable

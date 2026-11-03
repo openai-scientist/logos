@@ -482,3 +482,43 @@ def test_a_keep_step_without_a_word_cannot_apply():
         ),
     )
     assert "names no word" in found["error"]
+
+
+def _codes(values):
+    return [
+        (f["value"], f["negative"], f["n_rows"])
+        for f in _oddities(pd.DataFrame({"x": values}))["suspect_codes"]
+    ]
+
+
+def test_a_nine_above_a_likert_scale_is_a_suspect_code():
+    rng = np.random.default_rng(10)
+    x = rng.integers(1, 6, 1000).astype(float)
+    x[:10] = 9
+    assert _codes(x) == [(9.0, False, 10)]
+
+
+def test_a_ninety_nine_just_above_the_ages_is_a_suspect_code():
+    rng = np.random.default_rng(11)
+    x = rng.integers(18, 96, 1000).astype(float)
+    x[:10] = 99
+    assert _codes(x) == [(99.0, False, 10)]
+
+
+def test_zeros_far_below_a_measure_are_a_suspect_code():
+    x = np.random.default_rng(12).normal(120, 25, 1000).round()
+    x[:8] = 0
+    assert _codes(x) == [(0.0, False, 8)]
+
+
+def test_a_nine_that_is_an_answer_inside_a_wider_scale_is_not_a_suspect_code():
+    rng = np.random.default_rng(13)
+    x = rng.integers(1, 11, 1000).astype(float)
+    assert _codes(x) == []
+
+
+def test_a_nine_pattern_under_the_row_floor_is_not_a_suspect_code():
+    rng = np.random.default_rng(14)
+    x = rng.integers(1, 6, 1000).astype(float)
+    x[:4] = 9
+    assert _codes(x) == []

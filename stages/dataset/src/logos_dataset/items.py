@@ -209,10 +209,11 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     steps = recipe.get("steps", [])
     anomalies = anomalies_of(ws)
     known = {a["id"] for a in anomalies}
+    by_id = {a["id"]: a for a in anomalies}
     roles = roles_of(ws)
     problems: list[str] = []
     for number, raw in enumerate(steps, 1):
-        reason = recipe_refusal(RecipeStep.model_validate(raw), known, roles)
+        reason = recipe_refusal(RecipeStep.model_validate(raw), known, roles, by_id)
         if reason:
             problems.append(
                 f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}"
@@ -316,6 +317,12 @@ def check_split(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
+def _reads_no_row(ws: Workspace, entry: dict[str, Any]) -> bool:
+    """A check that ran and found no row to judge (a range on a text column, say) covers nothing."""
+    run = ((ws.get("data_checks") or {}).get("runs") or {}).get(entry["id"]) or {}
+    return run.get("rows_checked") == 0
+
+
 def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None]:
     """Numeric question columns without a two-sided range, unless a "no bound" entry with a reason
     says why. A question variable (exposure or outcome) can have no "no bound" entry."""
@@ -335,6 +342,7 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         e["columns"][0]
         for e in entries
         if e["kind"] == "range"
+        and not _reads_no_row(ws, e)
         and e.get("source_mark")
         and e["params"].get("min") is not None
         and e["params"].get("max") is not None
@@ -373,7 +381,14 @@ def check_data_checks(ws: Workspace) -> CheckResult:
         )
     )
     problems += _unexamined(ws, entries)
-    covered = {c for e in entries for c in e["columns"]}
+    problems.append(
+        _named(
+            "these checks read no row, so they cover nothing; set the rule on a column that "
+            "holds values of its kind",
+            [e["id"] for e in entries if _reads_no_row(ws, e)],
+        )
+    )
+    covered = {c for e in entries if not _reads_no_row(ws, e) for c in e["columns"]}
     uncovered = [c for c in question_columns(ws) if c not in covered]
     problems.append(_named("no data check covers these question columns", uncovered))
     outcome = outcome_column(ws)
