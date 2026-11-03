@@ -1,8 +1,8 @@
 """The verdict of each hypothesis, by the locked interpretation table and fixed rules.
 
 Every function is pure: it reads the plan and the result dicts and computes no statistic except
-the Holm adjustment. The wording and the next step of a verdict come from the table row that
-holds; code only decides which row that is.
+the Holm adjustment and the equivalence p value. The wording and the next step of a verdict come
+from the table row that holds; code only decides which row that is.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from logos_analysis.equivalence import tost_p
 from logos_analysis.multiplicity import holm
 from logos_contract.handoff import AnalysisPlan
 
@@ -111,16 +112,36 @@ def _sign_fact(value: float, direction: str) -> str:
     return "none"
 
 
-def _facts(estimate: Mapping[str, Any], rule: Mapping[str, Any], p_below: bool) -> dict[str, Any]:
+def tost_p_value(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> float | None:
+    """The p value of the two one-sided tests against the margin of the rule, from the standard
+    error of the estimate; None when the rule has no margin or the result has no standard error."""
+    sesoi, se = rule.get("sesoi"), estimate.get("se")
+    if sesoi is None or se is None:
+        return None
+    return tost_p(estimate["value"], se, sesoi, estimate.get("df"))
+
+
+def _facts(
+    estimate: Mapping[str, Any],
+    rule: Mapping[str, Any],
+    p_below: bool,
+    tost_below: bool | None = None,
+) -> dict[str, Any]:
+    """The facts a table row can name. ``tost_below`` says whether the equivalence p value, adjusted
+    for the family, is below alpha; with none (the result has no standard error) the interval of
+    level 1 - 2 alpha decides, which is the same test without the adjustment."""
     low, high = estimate["ci_low"], estimate["ci_high"]
     low90, high90 = estimate["ci90_low"], estimate["ci90_high"]
     sesoi = rule.get("sesoi")
     has_margin = sesoi is not None
+    equivalence_within = has_margin and -sesoi < low90 and high90 < sesoi
     return {
         "p_below_adjusted_alpha": p_below,
         "sign": _sign_fact(estimate["value"], _direction(rule)),
         "interval_within_sesoi": has_margin and -sesoi < low and high < sesoi,
-        "equivalence_interval_within_sesoi": has_margin and -sesoi < low90 and high90 < sesoi,
+        "equivalence_interval_within_sesoi": equivalence_within,
+        "tost_p_below_adjusted_alpha": has_margin
+        and (equivalence_within if tost_below is None else tost_below),
         "interval_outside_sesoi": has_margin and (low > sesoi or high < -sesoi),
         "equivalence_interval_outside_sesoi": has_margin and (low90 > sesoi or high90 < -sesoi),
     }
@@ -193,6 +214,7 @@ def _verdict(
     p_below: bool,
     gate: str,
     reason: str,
+    tost_below: bool | None = None,
 ) -> dict[str, Any]:
     rule = hypothesis["decision_rule"]
     table = hypothesis.get("interpretation") or []
@@ -203,7 +225,7 @@ def _verdict(
         why = (result or {}).get("not_computed") or "no result was posted for this program"
         reason = f"no estimate: {why}"
     else:
-        index = _row_index(table, _facts(estimate, rule, p_below))
+        index = _row_index(table, _facts(estimate, rule, p_below, tost_below))
         verdict = table[index]["verdict"] if index is not None else "inconclusive"
         if index is None:
             reason = f"{reason}; no row of the interpretation table holds"
@@ -238,7 +260,10 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     Holm adjusts the p value of every hypothesis, the primary included, so no verdict depends on
     the order of the family. The primary only carries the gate label ``primary`` and is reported
     first; every other hypothesis carries ``open``. A hypothesis without a p keeps its place in the
-    Holm family with p = 1.
+    Holm family with p = 1. The equivalence p values (two one-sided tests against each margin) of
+    the hypotheses that have a margin and a standard error form a second Holm family, so that
+    the chance of declaring any equivalence falsely stays at alpha however many hypotheses the
+    plan holds.
     """
     structure = plan.family_structure
     order = list(structure["order"])
@@ -255,6 +280,13 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
     raw = [own_p(hid) if own_p(hid) is not None else 1.0 for hid in order]
     adjusted = dict(zip(order, holm(raw), strict=True))
     reason = HOLM.format(n=len(order))
+    equivalence = {
+        hid: p
+        for hid in order
+        if (estimate := (result_of(hid) or {}).get("estimate")) is not None
+        and (p := tost_p_value(estimate, hypotheses[hid]["decision_rule"])) is not None
+    }
+    equivalence_adjusted = dict(zip(equivalence, holm(list(equivalence.values())), strict=True))
     verdicts: dict[str, dict[str, Any]] = {}
     for hid in order:
         p_adj = adjusted[hid] if own_p(hid) is not None else None
@@ -266,6 +298,11 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             p_below=p_adj is not None and p_adj < hypotheses[hid]["decision_rule"]["alpha"],
             gate="primary" if hid == primary else "open",
             reason=reason,
+            tost_below=(
+                equivalence_adjusted[hid] < hypotheses[hid]["decision_rule"]["alpha"]
+                if hid in equivalence_adjusted
+                else None
+            ),
         )
     return [verdicts[hid] for hid in order]
 
@@ -316,6 +353,20 @@ def sesoi_sensitivity(
     return found
 
 
+def _tost_below(
+    estimate: Mapping[str, Any] | None,
+    hypothesis: Mapping[str, Any],
+    own_scale: bool,
+    adjustment: float,
+) -> bool | None:
+    """Whether the equivalence p value of a fork, times the adjustment of its main program, is
+    below alpha; None when no margin can be read (no estimate, another scale, no standard error)."""
+    if estimate is None or own_scale:
+        return None
+    p = tost_p_value(estimate, hypothesis["decision_rule"])
+    return None if p is None else min(1.0, p * adjustment) < hypothesis["decision_rule"]["alpha"]
+
+
 def fork_verdict(
     plan: AnalysisPlan,
     result: Mapping[str, Any],
@@ -349,6 +400,7 @@ def fork_verdict(
         p_below=adjusted is not None and adjusted < alpha,
         gate="open" if adjusts else "none",
         reason=HOLM.format(n=_family_size(plan)) if adjusts else NO_ADJUSTMENT,
+        tost_below=_tost_below(estimate, hypothesis, own_scale, adjustment),
     )
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True

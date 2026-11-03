@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
+from scipy import stats
 
 from logos_analysis.registry import Analysis, NotComputedError, estimate
 
@@ -156,3 +157,11 @@ def test_a_perfect_correlation_stays_finite():
     got = estimate(case("pearson", frame=frame))
     assert got.value == pytest.approx(1.0)
     assert got.ci_low == pytest.approx(1.0) and got.ci_high == pytest.approx(1.0)
+
+
+def test_the_welch_estimate_carries_the_standard_error_and_degrees_of_freedom_of_its_interval():
+    got = estimate(case("mean_difference"))
+    assert got.se is not None and got.df is not None
+    half = stats.t.ppf(0.975, got.df) * got.se
+    assert got.ci_low == pytest.approx(got.value - half)
+    assert got.ci_high == pytest.approx(got.value + half)

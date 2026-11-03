@@ -79,6 +79,8 @@ def _estimate(
     n_used: int,
     residual_df: int | None = None,
     min_cell: int | None = None,
+    se: float | None = None,
+    df: float | None = None,
 ) -> Estimate:
     numbers = (value, *ci, *ci90, p_value)
     if not all(math.isfinite(x) for x in numbers):
@@ -94,6 +96,8 @@ def _estimate(
         n_used=n_used,
         residual_df=residual_df,
         min_cell=min_cell,
+        se=se if se is not None and se > 0 else None,
+        df=df,
     )
 
 
@@ -127,6 +131,8 @@ def mean_difference(analysis: Analysis) -> Estimate:
             float(p_value),
             len(other) + len(reference),
             min_cell=min(sizes),
+            se=se,
+            df=float(df),
         ),
         "mean_difference",
     )
@@ -162,6 +168,7 @@ def rank_difference(analysis: Analysis) -> Estimate:
             p_value,
             n1 + n2,
             min_cell=min(n1, n2),
+            se=se,
         ),
         "a12_minus_half",
     )

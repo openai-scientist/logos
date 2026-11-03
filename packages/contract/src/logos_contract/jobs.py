@@ -193,6 +193,11 @@ class Estimate(ContractModel):
     n_used: int
     min_cell: int | None = None  # smallest cell count a table family used
     residual_df: int | None = None
+    # The standard error of ``value`` and the degrees of freedom of its t law (none: normal law),
+    # set by the families whose interval is value +/- a quantile * se. The equivalence test reads
+    # them; a result without ``se`` is read through its 1 - 2*alpha interval alone.
+    se: float | None = Field(default=None, gt=0)
+    df: float | None = Field(default=None, gt=0)
 
 
 class DiagnosticResult(ContractModel):

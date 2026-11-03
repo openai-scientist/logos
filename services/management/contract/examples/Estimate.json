@@ -3,10 +3,12 @@
   "ci90_low": 0.15,
   "ci_high": 0.7,
   "ci_low": 0.1,
+  "df": null,
   "metric": "mean_difference",
   "min_cell": null,
   "n_used": 120,
   "p_value": 0.01,
   "residual_df": null,
+  "se": null,
   "value": 0.4
 }
