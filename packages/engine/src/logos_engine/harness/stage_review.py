@@ -13,7 +13,7 @@ from .checkpoint import Checkpoint
 from .contract import Actor, ItemState, Workspace
 from .host import HarnessHost
 from .journal import Journal, StageReview
-from .review import CHECK_THE_FINDINGS, HarnessFinding, Verification, _short
+from .review import CHECK_THE_FINDINGS, HarnessFinding, Verification, short_text
 
 SEND_BACK = "send_back"
 #: The workspace object that keeps the researcher's notes, written only for a researcher's reply.
@@ -63,8 +63,8 @@ def _open_item(text: str, width: int) -> str:
     for prefix in (" The agent's note: ", " What is missing: "):
         head, found, _ = line.partition(prefix)
         if found:
-            return _short(head, width)
-    return _short(line, width)
+            return short_text(head, width)
+    return short_text(line, width)
 
 
 #: The question stays near this many characters: the lists shrink, step by step, until it fits.
@@ -86,7 +86,7 @@ def question_words(
         text = _question(
             lines[:shown_lines],
             len(lines) - shown_lines,
-            [_short(r, width) for r in risks[:shown_risks]],
+            [short_text(r, width) for r in risks[:shown_risks]],
             len(risks) - shown_risks,
             [_open_item(u, width) for u in unmet],
             rounds,

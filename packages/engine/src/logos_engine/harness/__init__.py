@@ -41,6 +41,7 @@ from .review import (
     ReviewOutcome,
     Verification,
     review_loop,
+    short_text,
 )
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
 
@@ -86,6 +87,7 @@ __all__ = [
     "project_tools",
     "references_resolve",
     "review_loop",
+    "short_text",
     "to_engine_spec",
     "work",
 ]
