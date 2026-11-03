@@ -2,7 +2,10 @@
 on it by simulation.
 
 The releases come from the data host through one table job. The twin holds no relation between the
-outcome and any other variable; the diagnosis plants the effect. Every number is computed here."""
+outcome and any other variable; the diagnosis plants the effect. When the exposure is numeric and
+the program has covariates, the data host also releases the R squared of the exposure on them, and
+the power the twin measures is taken down by the variance the twin lacks. Every number is computed
+here."""
 
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from logos_experiment_design.plan import current_diagnosis
 from logos_experiment_design.plan import label_reason as plan_label_reason
 from logos_experiment_design.science import diagnosis as science
 from logos_experiment_design.science import label as science_label
+from logos_experiment_design.science import noncentrality
 from logos_experiment_design.tools.common import first, refuse, unknown_hypothesis
 from logos_experiment_design.tools.decision import label_for
 from logos_experiment_design.workspace import (
@@ -37,6 +41,8 @@ from logos_experiment_design.workspace import (
 
 #: The share of the time cap after which the remaining robustness forks are not compiled.
 FORK_SHARE = 0.2
+#: The fewest rows of the twin whose R squared of the exposure is compared with the release's.
+FIT_ROWS = 20_000
 RUN_DIAGNOSIS = ActionType(name="experiment_design.run_diagnosis", group=ActionGroup.read_compute)
 RELATIONS_TEXT = (
     "rank correlations among the variables other than the outcome; the outcome is independent of "
@@ -233,6 +239,18 @@ def _diagnose_one(
         diagnosis_settings,
     )
     entry["power"]["n"] = analysed
+    fit = rows[0][2].get("exposure_fit")
+    if fit is not None and rule["direction"] != science.EQUIVALENCE:
+        # the twin holds a categorical covariate only through the rank of its level codes, so the
+        # real standard error of the exposure is larger than the twin's when the two are related
+        wide = twin.draw_twin(answer, card, max(n, FIT_ROWS), seed)
+        noncentrality.collinearity_entry(
+            entry,
+            diagnosis_settings.alpha,
+            fit,
+            answer.get("exposure_r2"),
+            noncentrality.twin_r2(wide, answer, fit),
+        )
     big = twin.draw_twin(answer, card, entry["big_n"], seed)
     # a log transform tames the tails, so a logged column is not held to the raw spread
     logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
@@ -256,6 +274,7 @@ def _diagnose_one(
         mcse_factor=settings.power_mcse_factor,
         fidelity=entry["twin"]["fidelity"],
         sd_max=settings.twin_sd_max,
+        alpha=None if rule["direction"] == science.EQUIVALENCE else diagnosis_settings.alpha,
     )
     entry["split"] = split_entry(ws, analysed, entry["power"]["value"])
     return entry

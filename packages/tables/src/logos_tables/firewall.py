@@ -34,8 +34,9 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 #: ``text_variants``), ``numeric_anomalies.py``, ``imputation.py`` (the sensitivity answer, whose
 #: signed numbers are a size and a ``negative`` flag), ``keys.py``, ``checks.py`` (``CheckRun``,
 #: ``order_candidates``), ``blind.py``, ``association.py`` (the ``exposure_scan`` answer) and
-#: ``relations.py``, and their fixed values (the ``pass`` and ``fail`` status, a
-#: kind, a reason, the ``numeric`` and ``categorical`` kinds, the ``spearman`` method).
+#: ``relations.py`` (its ``exposure_r2`` answer included), and their fixed values (the ``pass``
+#: and ``fail`` status, a kind, a reason, the ``numeric`` and ``categorical`` kinds, the
+#: ``spearman`` method).
 TABLE_WORDS = frozenset(
     {
         "quality", "rows", "duplicate_rows", "timeliness", "columns", "completeness",
@@ -53,7 +54,7 @@ TABLE_WORDS = frozenset(
         "not measured from the rows", FLAG,
         "n", "quantiles", "values", "mean", "sd", "integer", "label", "count", "merged",
         "correlation", "matrix", "n_min", "method", "spearman", "numeric", "categorical",
-        "parts", "mask_digest",
+        "parts", "mask_digest", "exposure_r2", "r2",
         "imputed", "imputations", "outcome_sd", "complete_case", "grid", "reaches", "tipping",
         "abs", "estimate", "ci_low", "ci_high", "p_value", "df", "fmi", "delta",
         "too_few_rows", "categorical_missing", "no_exposure_variation", "unknown_variable",
