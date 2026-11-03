@@ -443,7 +443,7 @@ def test_the_parts_of_a_split_by_unit_pass_the_firewall(dataset):
     request = make_request(sha256, ask)
     result, names = table(request, path)
     (found,) = result.table
-    assert set(found) == {"rows", "complete", "parts", "mask_digest"}
+    assert set(found) == {"rows", "complete", "parts", "mask_digest", "overlap"}
     assert check(result, request, names) == result
 
 

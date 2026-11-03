@@ -389,6 +389,21 @@ def test_complete_counts_the_parts_of_a_split_by_unit_and_a_missing_unit_column_
     assert set(plain) == {"rows", "complete"}
 
 
+def test_complete_counts_the_parts_of_a_split_by_row_and_keeps_copies_whole():
+    rng = np.random.default_rng(4)
+    base = pd.DataFrame({"x": rng.normal(size=600).round(4), "y": rng.integers(0, 90, 600)})
+    frame = pd.concat([base, base.iloc[:40]], ignore_index=True)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    split = {"seed_sha256": "ab" * 32, "fractions": fractions}
+    call = TableCall(op="complete", args={"groups": [["x"]], "split": split})
+    (found,) = answer(frame, TableAsk(filename="t.csv", calls=[call]))
+    assert found["overlap"] == {"units": 0, "copies": 0}
+    labels = split_labels(len(frame), "ab" * 32, fractions, None, frame)
+    assert found["mask_digest"] == mask_digest(labels)
+    # Positive control: drawn row by row, the 40 pairs cross the parts and the digest differs.
+    assert found["mask_digest"] != mask_digest(split_labels(len(frame), "ab" * 32, fractions))
+
+
 def test_a_column_with_far_values_and_a_long_tail_is_an_extreme_in_the_answer():
     x = pd.Series(np.random.default_rng(3).lognormal(0, 2, 500))
     (found,) = _oddities(pd.DataFrame({"income": x}))["extremes"]

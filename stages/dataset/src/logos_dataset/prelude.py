@@ -281,6 +281,32 @@ def _survey(
     return answers, gaps
 
 
+def _found_units(variables: list[Variable], quality: dict[str, Any]) -> list[dict[str, Any]]:
+    """The columns not named like an id whose values repeat and whose other columns stay constant
+    within a value (``unit_candidates`` of the quality answer; an older runner answers none),
+    each marked ``found``: a column with too few values to split by does not cancel the split."""
+    named = {u["column"] for u in repeated_units(variables)}
+    return [
+        {**u, "found": True}
+        for u in quality.get("unit_candidates") or []
+        if u["column"] not in named
+    ]
+
+
+def _repeated(variables: list[Variable], quality: dict[str, Any]) -> list[dict[str, Any]]:
+    """The columns that repeat a unit: those named like an id, then those found from the data."""
+    return [*repeated_units(variables), *_found_units(variables, quality)]
+
+
+def _found_unit_gaps(variables: list[Variable], quality: dict[str, Any]) -> list[str]:
+    return [
+        f"{u['column']} repeats and other columns stay constant within its values, so it looks "
+        "like a unit of observation: the rows of one value stay in one part only when the split "
+        "is by this column, and the analyses that treat rows as independent do not account for it"
+        for u in _found_units(variables, quality)
+    ]
+
+
 def _primary(
     ctx: RunContext,
     ws: Workspace,
@@ -314,7 +340,13 @@ def _primary(
         surveyed["quality"], ctx.settings.duplicate_share_max, ctx.settings.min_cell
     )
     oddities += token_anomalies(surveyed.get("token_words", []))
-    gaps = [*loaded.gaps, *repeat_gaps(read.variables), *limit_gaps, *withheld]
+    gaps = [
+        *loaded.gaps,
+        *repeat_gaps(read.variables),
+        *_found_unit_gaps(read.variables, surveyed["quality"]),
+        *limit_gaps,
+        *withheld,
+    ]
     card = build_card(
         loaded,
         read.variables,
@@ -330,7 +362,7 @@ def _primary(
     )
     put(ws, "data_card", card, Actor.code)
     put(ws, "dictionary", [_row(v) for v in read.variables], Actor.code)
-    put(ws, "repeated_units", repeated_units(read.variables), Actor.code)
+    put(ws, "repeated_units", _repeated(read.variables, surveyed["quality"]), Actor.code)
     put(ws, "plan_requirements", [], Actor.code)
     put(ws, "data_checks", {"checks": [], "runs": {}}, Actor.code)
     recipe = {

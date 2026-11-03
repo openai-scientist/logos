@@ -191,3 +191,32 @@ def test_profile_splits_a_repeated_unit_whole(tmp_path):
     plain_path, plain_sha = write_csv(survey(), tmp_path / "plain")
     plain, _ = profile(ask_request(plain_sha), plain_path)
     assert (plain.profile.split.method, plain.profile.split.unit_column) == ("random_rows", None)
+
+
+def test_profile_draws_the_copies_of_a_row_once(tmp_path):
+    import numpy as np
+    import pandas as pd
+    from logos_tables.reading import read_dataset
+    from logos_tables.split import exploration_mask, mask_sha256
+
+    from tests.helpers import write_csv
+
+    rng = np.random.default_rng(5)
+    base = pd.DataFrame(
+        {
+            "row_id": np.arange(5000),
+            "age": rng.integers(18, 80, 5000),
+            "pay": rng.normal(50, 10, 5000).round(3),
+            "hours": rng.normal(40, 5, 5000).round(3),
+        }
+    )
+    again = base.iloc[:45].copy()
+    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    path, sha256 = write_csv(pd.concat([base, again], ignore_index=True), tmp_path)
+    result, _ = profile(ask_request(sha256), path)
+    split = result.profile.split
+    table = read_dataset(path, FILENAME).frame
+    assert result.profile.n_rows == 5045
+    assert mask_sha256(exploration_mask(5045, split, None, table)) == split.mask_sha256
+    # Positive control: drawn row by row, the table gives another digest.
+    assert mask_sha256(exploration_mask(5045, split)) != split.mask_sha256

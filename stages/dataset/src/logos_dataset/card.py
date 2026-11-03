@@ -44,6 +44,7 @@ def build_card(
         source = source.model_copy(update={"dataset_version_id": dataset["dataset_version_id"]})
     unit = coarsest_unit(repeated_units(variables))
     units = loaded.frame[unit] if unit is not None and unit in loaded.frame.columns else None
+    rows = loaded.frame if len(loaded.frame) == n_rows else None  # a table not read has no copies
     return DataCard(
         title=dataset.get("name") or PurePosixPath(source.filename).stem,
         description=dataset.get("description") or None,
@@ -53,7 +54,7 @@ def build_card(
         source=source,
         variables=variables,
         access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
-        split=split or make_split(source.sha256, n_rows, settings, units),
+        split=split or make_split(source.sha256, n_rows, settings, units, rows),
         caveats=[SCALE_EXTREMES_CAVEAT],
         gaps=gaps,
         disclosure=disclosure,

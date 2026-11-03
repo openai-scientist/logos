@@ -797,3 +797,30 @@ def test_a_result_clustered_by_a_unit_is_recomputed_with_the_same_standard_error
     record["permutation_units"] = {"column": "Absent", "n_units": 3}
     _, lost = execute(tmp_path / "lost", world)
     assert status_of(lost, "H1-main") == "unproven"
+
+
+def test_the_script_and_the_pipeline_draw_the_copies_of_a_row_alike():
+    from logos_tables.split import split_labels
+
+    rng = np.random.default_rng(5)
+    base = pd.DataFrame(
+        {
+            "row_id": np.arange(5000),
+            "age": rng.integers(18, 80, 5000),
+            "pay": rng.normal(50, 10, 5000).round(3),
+            "hours": rng.normal(40, 5, 5000).round(3),
+            "site": [f"s{i % 400}" for i in range(5000)],
+        }
+    )
+    again = base.iloc[:45].copy()
+    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    again["site"] = [f"c{i}" for i in range(45)]  # and under another unit
+    frame = pd.concat([base, again], ignore_index=True)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    sha = "cd" * 32
+    plain = frame.drop(columns="site")  # a copy under another unit is a copy only by its unit
+    for units, table in ((None, plain), (frame["site"], frame)):
+        mine = recompute.part_labels(len(frame), sha, fractions, units, table)
+        assert np.array_equal(mine, split_labels(len(frame), sha, fractions, units, table))
+        # Positive control: without the table the copies are drawn alone and the labels differ.
+        assert not np.array_equal(mine, recompute.part_labels(len(frame), sha, fractions, units))

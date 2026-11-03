@@ -17,6 +17,9 @@ class DatasetSettings(BaseModel):
     reserve_fraction: float = Field(0.2, ge=0, lt=1)
     # complete rows below this leave no split: the confirmation part would be a limitation
     split_min_rows: int = Field(200, ge=1)
+    # a split by unit gives every part at least this many units (a few units give standard errors
+    # that cannot be trusted); with fewer units the table is not split
+    split_min_units: int = Field(30, ge=2)
     split_effect_size: float = Field(0.2, gt=0)  # standardised effect the confirmation part detects
     split_alpha: float = Field(0.05, gt=0, lt=1)  # two-sided level of that power calculation
     split_power: float = Field(0.8, gt=0, lt=1)  # power of that calculation
