@@ -486,3 +486,49 @@ def test_a_subset_that_empties_clusters_still_computes_under_the_design(frame):
     assert set(analysis.design.cluster[analysis.design.strata == "1"]) == {"1"}
     result = estimate_program(analysis)
     assert result.residual_df is not None and result.residual_df >= 1
+
+
+def _credits_card(spelled: str):
+    """A card whose ordinal numeric column lists its levels as whole numbers written ``spelled``."""
+    card = make_card("0" * 64)
+    levels = [ValueLabel(value=spelled.format(n)) for n in (12, 15, 18)]
+    credits = Variable(
+        name="credits",
+        position=4,
+        type="numeric",
+        measure="ordinal",
+        measure_source="code",
+        values=levels,
+        summary=Summary(n_valid=N_ROWS, n_missing=0),
+    )
+    return card.model_copy(update={"variables": [*card.variables, credits]})
+
+
+@pytest.mark.parametrize(("cells", "spelled"), [("{}", "{}"), ("{}.0", "{}"), ("{}.0", "{}.0")])
+def test_a_plan_names_a_whole_number_level_in_either_spelling(frame, cells, spelled):
+    """The twin writes 12 where the real table writes 12.0; a program written from the real
+    labels must select the same rows on both."""
+    chosen = np.random.default_rng(3).choice([12, 15, 18], N_ROWS)
+    frame["credits"] = [cells.format(n) for n in chosen]
+    row = experiment(
+        family="linear_regression",
+        exposure=["credits"],
+        reference_level="12.0",
+        population=[RowFilter(variable="credits", levels=["12.0", "15.0"])],
+    )
+    analysis = build_analysis(frame, _credits_card(spelled), row, keep_all(), 1)
+    complete = ~frame["y"].isin(["-99", "-99.0"]).to_numpy()
+    assert len(analysis.frame) == int((np.isin(chosen, [12, 15]) & complete).sum())
+    assert analysis.row.reference_level in set(analysis.frame["credits"])
+    assert not isinstance(estimate_program(analysis), str)
+
+
+def test_a_level_of_a_scale_column_matches_in_the_short_or_the_long_spelling(frame):
+    frame["age"] = ["40", "41.0"] * (N_ROWS // 2)
+    for named in (["40.0"], ["40"]):
+        row = experiment(population=[RowFilter(variable="age", levels=named)])
+        kept = build_analysis(frame, make_card("0" * 64), row, keep_all(), 1).frame
+        assert len(kept) > 0
+    # positive control: a number no row holds keeps nothing
+    nothing = experiment(population=[RowFilter(variable="age", levels=["77.0"])])
+    assert len(build_analysis(frame, make_card("0" * 64), nothing, keep_all(), 1).frame) == 0

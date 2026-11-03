@@ -116,6 +116,49 @@ def merged_label(variable: Variable) -> str | None:
     return None
 
 
+def _short(label: str) -> str:
+    """A number written as text in its short form (``12.0`` is ``12``); other text as it is."""
+    try:
+        return number_text(float(label))
+    except (ValueError, OverflowError):
+        return label
+
+
+def _spelled(label: str, levels: list[str]) -> str:
+    """``label`` as the card spells the whole number it names: a program written from the real
+    table's labels (``12.0``) names the same level on a twin whose cells say ``12``."""
+    if label in levels:
+        return label
+    short = _short(label)
+    return next((level for level in levels if _short(level) == short), label)
+
+
+def _in_card_spelling(row: IndexedExperiment, variables: dict[str, Variable]) -> IndexedExperiment:
+    """``row`` with the levels of its population filters, its reference level and its event level
+    spelled as the card spells them. A level of a variable that a transform rewrites is left."""
+    rewritten = {n for t in row.transforms for n in (*t.variables, t.into) if n}
+
+    def levels_of(name: str) -> list[str]:
+        return card_levels(variables[name]) if name in variables else []
+
+    changes: dict[str, object] = {}
+    population = [
+        c.model_copy(update={"levels": [_spelled(x, levels_of(c.variable)) for x in c.levels]})
+        if c.levels
+        else c
+        for c in row.population
+    ]
+    if population != row.population:
+        changes["population"] = population
+    for field, names in (("reference_level", row.exposure), ("event_level", row.outcome)):
+        label = getattr(row, field)
+        if label is None or len(names) != 1 or names[0] in rewritten:
+            continue
+        if (spelled := _spelled(label, levels_of(names[0]))) != label:
+            changes[field] = spelled
+    return row.model_copy(update=changes) if changes else row
+
+
 def _numeric_column(series: pd.Series, variable: Variable) -> pd.Series:
     if _is_numeric(series):
         numbers = series.astype(float)
@@ -347,6 +390,7 @@ def build_analysis(
     Raises ``NotComputedError``: ``missing_variable`` when the card or the file lacks a variable
     the row names, ``unsupported`` for a date variable."""
     variables = {v.name: v for v in card.variables}
+    row = _in_card_spelling(row, variables)
     produced = {t.into for t in row.transforms if t.into} - set(variables)
     needed = {
         *(n for n in row_variables(row) if n not in produced),
@@ -442,13 +486,12 @@ def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variab
     if condition.levels:
         if variable.measure == "scale":
             text = _texts(_numeric_column(kept[name], variable))
-        else:
-            # A plan's population names real levels, and the release behind the card may have
-            # hidden some of them as rare; those rows stay in the stated population.
-            text = _categorical_column(kept[name], variable)
-            named = _categorical_column(kept[name], variable, place_unlisted=False)
-            return text.isin(condition.levels) | named.isin(condition.levels)
-        return text.isin(condition.levels)
+            return text.isin({_short(x) for x in condition.levels})
+        # A plan's population names real levels, and the release behind the card may have
+        # hidden some of them as rare; those rows stay in the stated population.
+        text = _categorical_column(kept[name], variable)
+        named = _categorical_column(kept[name], variable, place_unlisted=False)
+        return text.isin(condition.levels) | named.isin(condition.levels)
     numbers = _numeric_column(kept[name], variable)
     inside = numbers.notna()
     if condition.min is not None:
