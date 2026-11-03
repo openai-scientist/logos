@@ -27,9 +27,10 @@ from logos_contract.handoff import (
 )
 from logos_engine.harness import Workspace
 
+from logos_hypothesis import exposure_listing
 from logos_hypothesis.evidence.models import Card, EvidenceMap, Protocol, Record
 from logos_hypothesis.evidence.search import RATE_LIMIT, build_prisma, failed_sources
-from logos_hypothesis.hypotheses import check_selected_set
+from logos_hypothesis.hypotheses import EXPOSURE_LISTING, check_selected_set
 
 LITERATURE_BASE_ID = "literature-base"
 HYPOTHESIS_SET_ID = "hypothesis-set"
@@ -223,7 +224,7 @@ def review_restrictions(ws: Workspace) -> list[str]:
         restrictions.append(
             "Named in the protocol but not searched: " + ", ".join(unsearched) + "."
         )
-    return restrictions
+    return [*restrictions, *exposure_listing.record_lines(ws.get(EXPOSURE_LISTING) or [])]
 
 
 def _published_map(ws: Workspace) -> EvidenceMap:

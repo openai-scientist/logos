@@ -192,6 +192,12 @@ to count the columns.
   it, search, screen, extract cards, appraise and build the map again, then propose. You never
   add a hypothesis on your own to shrink not_studied: the reason is yours to write and the
   science is the researcher's to choose.
+  Code lists every dictionary column that could be an exposure, from the dictionary alone: named
+  by a selected hypothesis, a candidate that no selected hypothesis names, or left out with a
+  reason (a key, an outcome of the question, measured after the outcome, a near copy of an
+  outcome, flagged as possible leakage). The researcher sees the columns not tested and the
+  columns left out, and the full list is published. You may propose a hypothesis on a listed
+  column; you may not remove a column from the list, and the list adds and drops no hypothesis.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
 say so with cannot_repair. Finish when the item you were given is met.
