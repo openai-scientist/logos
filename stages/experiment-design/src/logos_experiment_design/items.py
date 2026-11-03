@@ -23,6 +23,7 @@ from logos_experiment_design.report.render import render_hash, render_preregistr
 from logos_experiment_design.report.structure import structure_problems
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
+from logos_experiment_design.tools.diagnosis import DiagnosisArgs
 from logos_experiment_design.tools.estimands import estimand_problems
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
@@ -325,6 +326,14 @@ def check_design_diagnosis(ws: Workspace) -> CheckResult:
     return _red([p for h in hypotheses_of(ws) for p in _diagnosis_problems(ws, h["id"])])
 
 
+def diagnosis_call(ws: Workspace) -> tuple[str, DiagnosisArgs] | None:
+    """The diagnosis of every hypothesis, when one has none for its program and decision rule:
+    the call the tool makes with no hypothesis ids, which computes only those missing and returns
+    the others as stored."""
+    missing = [h["id"] for h in hypotheses_of(ws) if current_diagnosis(ws, h["id"]) is None]
+    return ("run_diagnosis", DiagnosisArgs()) if missing else None
+
+
 def unharmonised(ws: Workspace) -> list[str]:
     """The validation sources whose harmonisation has no pair and no recorded absence. That is no
     answer: every column would read as having no counterpart and the plan would name no validation
@@ -412,6 +421,7 @@ CONTRACT = [
         "diagnosis",
         check_design_diagnosis,
         ("programs", "decision_rules", "robustness"),
+        diagnosis_call,
     ),
     ContractItem(
         "external_validation", "external_validation", check_external_validation, ("programs",)

@@ -313,6 +313,18 @@ def test_a_new_direction_or_level_stales_the_diagnosis(planned):
         restore()
 
 
+def test_code_runs_the_diagnosis_only_for_a_plan_that_has_none_current(planned):
+    _, ws = planned
+    assert items.diagnosis_call(ws) is None  # every diagnosis matches the plan
+    restore = edited_diagnosis(ws, "H1", lambda rule, entry: rule.update(direction="!= 0"))
+    try:
+        name, args = items.diagnosis_call(ws)  # a changed plan runs again
+        assert name == "run_diagnosis" and args.hypothesis_ids == []
+    finally:
+        restore()
+    assert items.diagnosis_call(ws) is None
+
+
 def test_every_hypothesis_is_diagnosed_at_alpha_divided_by_the_family_size(planned):
     _, ws = planned
     hypotheses = ws.get("hypotheses")
