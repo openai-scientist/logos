@@ -694,13 +694,13 @@ class _State:
     memo: dict[str, str] = field(default_factory=dict)  # call key -> result ref
     begun: set[tuple[int, int]] = field(default_factory=set)  # mutating calls started
     last_prompt: tuple[int, int] | None = None  # (prompt tokens, prompt chars) of the last call
-    metrics: dict[str, int] = field(
+    metrics: dict[str, int | None] = field(
         default_factory=lambda: {
             "tool_calls": 0,
             "tool_errors": 0,
             "memo_hits": 0,
             "truncated_replies": 0,
-            "cached_tokens": 0,
+            "cached_tokens": None,  # None until a reply reports it: unknown is not zero
             "failed_calls": 0,
         }
     )
@@ -740,7 +740,8 @@ class _Fold:
         usage = record.get("usage") or {}
         if usage.get("prompt") is not None:
             s.last_prompt = (usage["prompt"], record["prompt_chars"])
-        s.metrics["cached_tokens"] += usage.get("cached") or 0
+        if usage.get("cached") is not None:
+            s.metrics["cached_tokens"] = (s.metrics["cached_tokens"] or 0) + usage["cached"]
         if reply.finish_reason == "length":
             s.metrics["truncated_replies"] += 1
         over = bool(record.get("over"))
@@ -1214,7 +1215,7 @@ class _Agent[T: BaseModel]:
                 "turn": turn.number,
                 "prompt_tokens": usage.input_tokens if usage else 0,
                 "completion_tokens": usage.output_tokens if usage else 0,
-                "cached_tokens": (usage.cached_tokens or 0) if usage else 0,
+                "cached_tokens": usage.cached_tokens if usage else None,
                 "projected_prompt": turn.projected,
                 "finish_reason": turn.reply.finish_reason,
                 "tools": [c.name for c in turn.reply.tool_calls],
