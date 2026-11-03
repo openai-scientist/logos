@@ -664,16 +664,20 @@ async def test_a_run_without_data_imports_an_open_public_dataset_and_hands_it_of
     assert last_states(h)["sources"] == "green"
 
 
-async def test_a_public_dataset_without_an_open_licence_waits_for_the_researcher(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("licence", ["CC-BY-4.0", "CC-BY-NC-4.0"])
+async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_the_licence(
+    tmp_path, monkeypatch, licence
 ):
-    _, _, plain = await public_run(
-        tmp_path / "open", monkeypatch, Search(candidate("C1")), PUBLIC_SCRIPT
-    )
-    closed = Search(candidate("C1", license="CC-BY-NC-4.0"))
-    h, state, asked = await public_run(tmp_path / "nc", monkeypatch, closed, PUBLIC_SCRIPT)
+    search = Search(candidate("C1", license=licence))
+    h, state, asked = await public_run(tmp_path, monkeypatch, search, PUBLIC_SCRIPT)
     assert state["phase"] == "published", state
-    assert asked == plain + 1  # the import was a question; the researcher approved it
+    (imported,) = [
+        e.payload
+        for e in h.platform.of_type("dataset.action")
+        if e.payload["action"] == "dataset.import_public_data"
+    ]
+    assert (imported["level"], imported["outcome"]) == ("must_ask", "done")
+    assert asked >= 1  # the researcher approved it
     assert len(h.platform.imports) == 1
 
 
