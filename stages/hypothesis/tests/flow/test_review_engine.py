@@ -33,6 +33,7 @@ CASE = {
 POLICY = {"presets": {"hypothesis": "autopilot"}, "presence": "present"}
 ROUND_1 = "remote work job satisfaction developers"
 ROUND_2 = "remote work pay developers"
+ROUND_3 = "remote work pay developers survey"
 
 # -- the literature -------------------------------------------------------------------------------
 
@@ -137,7 +138,7 @@ PROTOCOL = {
     "exposures": [{"key": "remote", "label": "Remote work", "columns": ["RemoteWork"]}],
     "outcomes": [
         {"key": "satisfaction", "label": "Job satisfaction", "columns": ["JobSat"]},
-        {"key": "pay", "label": "Yearly pay", "columns": ["ConvertedCompYearly"]},
+        {"key": "pay", "label": "Pay", "columns": ["ConvertedCompYearly"]},
     ],
     "inclusion": ["empirical study of developers"],
     "exclusion": ["editorial", "not about developers"],
@@ -180,7 +181,9 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
     "search_log": [[("run_search", {"queries": [ROUND_1]})]],
     "stopping": [
         [("screen", {})],
-        [("run_search", {"queries": [ROUND_2]})],
+        [("write_protocol", {**PROTOCOL, "search_strings": [ROUND_1, ROUND_2, ROUND_3]})],
+        [("lock_protocol", {})],
+        [("run_search", {"queries": [ROUND_3]})],
         [("screen", {})],
     ],
     "cards": [[("extract_cards", {})]],
@@ -364,7 +367,7 @@ def assert_review(files: dict[str, tuple[Any, Any]]) -> None:
     """What every run must hold, whatever the mode."""
     base = LiteratureBase.model_validate(files["literature_base.json"][1])
     prisma = Prisma.model_validate(base.prisma_flow)
-    assert (prisma.identified, prisma.duplicates_removed, prisma.screened) == (11, 3, 8)
+    assert (prisma.identified, prisma.duplicates_removed, prisma.screened) == (12, 4, 8)
     assert (prisma.included, prisma.excluded) == (4, 4)
     assert check_prisma(prisma, len(base.screening)) == []
     assert {k.value: v for k, v in prisma.excluded_by_reason.items()} == {
@@ -528,8 +531,21 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
             *PROTOCOL["outcomes"],
             {"key": "country", "label": "Country of work", "columns": ["Country"]},
         ],
+        "search_strings": [*PROTOCOL["search_strings"], "remote work country of work developers"],
     }
+    longer = {**wide, "search_strings": [*wide["search_strings"], ROUND_3]}
     monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
+    monkeypatch.setitem(
+        SCRIPT,
+        "stopping",
+        [
+            [("screen", {})],
+            [("write_protocol", longer)],
+            [("lock_protocol", {})],
+            [("run_search", {"queries": [ROUND_3]})],
+            [("screen", {})],
+        ],
+    )
     monkeypatch.setitem(
         SCRIPT,
         "hypotheses",
