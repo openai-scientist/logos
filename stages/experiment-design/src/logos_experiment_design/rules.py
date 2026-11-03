@@ -256,6 +256,7 @@ class Requirement(NamedTuple):
     level: str  # "must" | "should"
     status: str  # "check" | "guidance" | "different" | "missing"
     detail: str  # "module:function" for check; the reason for different or missing; "" for guidance
+    proof: str = ""  # "path::test" from the repo root: a test with reference value and violation
 
 
 class MethodCard(NamedTuple):
@@ -499,6 +500,7 @@ METHOD_CARDS = (
                 "must",
                 "check",
                 "science.dag:backdoor_problems",
+                "stages/experiment-design/tests/unit/science/test_dag.py::test_mediator_is_refused",
             ),
             # (level assigned)
             Requirement(
@@ -548,6 +550,8 @@ METHOD_CARDS = (
                 "must",
                 "check",
                 "science.dag:backdoor_problems",
+                "stages/experiment-design/tests/unit/science/test_dag.py"
+                "::test_an_unmeasured_confounder_locks_only_when_it_is_declared_as_residual",
             ),
             # (level assigned)
             Requirement(
