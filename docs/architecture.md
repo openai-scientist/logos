@@ -1115,6 +1115,15 @@ change to a published schema is a new version.
   `.github/workflows/deploy.yml` pushes after CI passes on `main`. A `migrate` service runs
   `alembic upgrade head` before the API starts. The API sits behind a TLS proxy that must not
   buffer SSE streams.
+- **Alerts** (`management/monitoring/webhook.py`). With `ALERT_WEBHOOK_URL` set, the Platform
+  posts one JSON body (`kind`, `project_id`, `stage_id`, `time`, `message`) when `stage.stalled`
+  or `stage.heal_exhausted` is recorded and when the API error-rate alert opens. The post runs
+  after the commit that records the event, in its own task with a 5 second timeout, so it is sent
+  once, a slow webhook never delays the sweep, and a failure is logged without the URL. The body
+  holds no artifact content, project name or key. It is its own path, not the project
+  integration queue, because that queue is per project. A host that is down sends nothing: the
+  operator must also set an uptime check of `/api/v1/health/ready` from outside the host. This
+  repository cannot set that check up.
 - **Backup** (`deploy/backup/`, the `backup` service of the production stack). Every night at
   `BACKUP_HOUR_UTC` it writes one set: a `pg_dump -Fc` of the database, a copy of the stored
   files, and `manifest.tsv` (alembic revision, row count per table, sha256 per object). It

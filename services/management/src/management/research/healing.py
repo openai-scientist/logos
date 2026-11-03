@@ -156,6 +156,13 @@ async def after_stage_failed(db, app_state, run, stage, *, was: str) -> bool:
     code, used = failure_code(stage), await heals_used(db, stage)
     if used >= MAX_HEALS:
         append_run_event(db, run, stage, "stage.heal_exhausted", {"attempts": used, "code": code})
+        app_state.alert_webhook.send_after_commit(
+            db,
+            "stage.heal_exhausted",
+            f"A stage failed again after {used} automatic reruns and now waits for a person.",
+            project_id=run.project_id,
+            stage_id=stage.id,
+        )
         if run.interaction_mode == "auto":  # in light mode the caller raises the attention
             await notify_project_members(
                 db,
