@@ -63,16 +63,14 @@ def aside_problem(ws: Workspace, hid: str) -> str | None:
     return None
 
 
-def _set(ctx: RunContext, args: AsideArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    hid = args.hypothesis_id
-    if problem := aside_problem(ws, hid):
-        return refuse(problem)
+def record_aside(ws: Workspace, hid: str, reason: str) -> None:
+    """Leave ``hid`` out of the plan; when it was the primary, the first one left takes its role."""
     was_primary = bool((hypothesis_of(ws, hid) or {}).get("primary"))
     remaining = [h["id"] for h in hypotheses_of(ws) if h["id"] != hid]
+    status = mapping(ws, "compile_status").get(hid) or {}
     record: dict[str, Any] = {
-        "reason": args.reason.strip(),
-        "failure": mapping(ws, "compile_status")[hid]["main"],
+        "reason": reason,
+        "failure": status.get("main", "not_diagnosed"),
         "was_primary": was_primary,
         "new_primary": remaining[0] if was_primary else None,
     }
@@ -85,7 +83,15 @@ def _set(ctx: RunContext, args: AsideArgs) -> dict[str, Any]:
             "programs",
             {**mapping(ws, "programs"), record["new_primary"]: {**stored, "role": "primary"}},
         )
-    return {"ok": True, "set_aside": hid, "new_primary": record["new_primary"]}
+
+
+def _set(ctx: RunContext, args: AsideArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid = args.hypothesis_id
+    if problem := aside_problem(ws, hid):
+        return refuse(problem)
+    record_aside(ws, hid, args.reason.strip())
+    return {"ok": True, "set_aside": hid, "new_primary": aside_of(ws)[hid]["new_primary"]}
 
 
 def set_aside_words(ws: Workspace) -> list[str]:

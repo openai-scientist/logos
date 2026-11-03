@@ -8,7 +8,9 @@ is the result the plan has to leave open.
 
 Which rows. With a split, a release reads only the rows outside the confirmation part, so no
 answer, however many populations are asked, holds a confirmation row. Without a split every row is
-read, and ``run_diagnosis`` allows one population per outcome."""
+read, so a release carries no population at all: two answers over two populations, or one against
+the marginal, would subtract into the relation between the filter and the outcome. The program's
+filters then apply to the rows of the twin, as they apply to the real rows later."""
 
 from __future__ import annotations
 
@@ -130,10 +132,14 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
             for name in columns
         ],
         "related": [n for n in columns if n in analysed and n not in outcomes],
-        "population": [
-            {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
-            for f in program.get("population") or []
-        ],
+        "population": (
+            []
+            if split_kind(ws) == "none"
+            else [
+                {"variable": f["variable"], "levels": f["levels"], "min": f["min"], "max": f["max"]}
+                for f in program.get("population") or []
+            ]
+        ),
         "min_cell": limits.min_cell,
         "max_levels": limits.max_levels,
     }

@@ -203,7 +203,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   with the reason. Code allows it only when two different programs of that hypothesis failed on
   the twin and another hypothesis remains. The plan then locks with the others: it states the
   hypothesis as set aside, the lock question lists it, and when it was the primary the first
-  hypothesis left becomes the primary and the lock question names it.
+  hypothesis left becomes the primary and the lock question names it. When your repair of the
+  design diagnosis ends and some hypotheses still have no met diagnosis while others do, code
+  sets those aside itself with the same effect.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
@@ -227,9 +229,8 @@ with read_object only the objects the item at hand needs; contract_status tells 
   on power and false-positive rate only. The twin is outcome-blind: you never ask for a relation
   with an outcome, and the tool never does. run_diagnosis returns the stored diagnosis, computing
   nothing, when the program and the decision rule have not changed. Releases read only the rows
-  outside the confirmation part; when the run has no split they read every row, and then
-  run_diagnosis refuses a second population of an outcome that was already released over another
-  one: keep the population of the earlier release. A diagnosis stopped at its
+  outside the confirmation part; when the run has no split they read every row with no population,
+  and the filters of the program apply to the stand-in rows. A diagnosis stopped at its
   time cap or below the counts the limits name is not met; make the program cheaper (fewer
   covariates or levels, or a cheaper family).
 - External validation: with a validation source, each hypothesis maps the variables of its

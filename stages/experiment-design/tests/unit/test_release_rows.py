@@ -1,5 +1,5 @@
 """A release never reads a confirmation row, so no number an agent can learn before the lock
-holds the confirmatory result. Without a split the guard is one population per outcome."""
+holds the confirmatory result. Without a split a release carries no population at all."""
 
 import pytest
 from logos_engine.harness import Actor
@@ -89,37 +89,49 @@ def test_without_a_split_a_release_reads_every_row(tmp_path):
     assert "rows" not in entry["args"]
 
 
-def test_without_a_split_a_second_population_of_an_outcome_is_refused(tmp_path):
+def test_without_a_split_programs_with_two_populations_both_get_a_diagnosis(tmp_path):
     ctx, ws = world.world(tmp_path, split_kind="none")
     world.fill(ctx, ws, until="design_diagnosis")
-    revised(ctx, ws, "Remote")
-    program = {**world.PROGRAMS[2], "population": population("In-person")}
-    assert "error" not in call(ctx, ws, "set_program", **program)
-    refused = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])["error"]
-    assert "JobSat" in refused and "Remote" in refused and "Keep the population" in refused
-    assert not [r for r in ws.get("releases") if r["population"] == population("In-person")]
-    # the earlier population stays allowed
-    again = {**world.PROGRAMS[2], "population": population("Remote")}
-    assert "error" not in call(ctx, ws, "set_program", **again)
-    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    for level in ("Remote", "In-person"):
+        program = {**world.PROGRAMS[2], "population": population(level)}
+        assert "error" not in call(ctx, ws, "set_program", **program)
+        result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+        assert "error" not in result, result
+    entry = ws.get("diagnosis")["H3"]
+    assert "the program's filters apply to the stand-in rows" in entry["twin"]["relations"]
 
 
-def test_without_a_split_the_levels_of_an_outcome_do_not_fix_its_population(tmp_path):
+def test_without_a_split_no_release_holds_an_outcome_over_a_population(tmp_path):
     ctx, ws = world.world(tmp_path, split_kind="none")
     world.fill(ctx, ws, until="design_diagnosis")
-    assert "error" not in call(ctx, ws, "show_levels", variables=["JobSat"])
-    revised(ctx, ws, "Remote")
-    assert [r for r in ws.get("releases") if r["population"] == population("Remote")]
-
-
-def test_without_a_split_a_population_after_a_release_without_one_is_refused(tmp_path):
-    ctx, ws = world.world(tmp_path, split_kind="none")
-    world.fill(ctx, ws, until="design_diagnosis")
-    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H1"])
+    assert "error" not in call(ctx, ws, "run_diagnosis")
     program = {**world.PROGRAMS[2], "population": population("Remote")}
     assert "error" not in call(ctx, ws, "set_program", **program)
-    refused = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])["error"]
-    assert "JobSat" in refused and "none" in refused
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    logged = ws.get("releases")
+    assert any("JobSat" in r["columns"] for r in logged)  # positive control
+    assert not [r for r in logged if r["population"]]
+    assert not [r for r in logged if r["args"]["population"]]
+
+
+def test_with_a_split_a_release_keeps_the_population_of_the_program(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="design_diagnosis")
+    assert revised(ctx, ws, "Remote")["population"] == population("Remote")
+
+
+def test_the_filter_of_a_program_cuts_the_stand_in_rows_as_a_release_over_it_would(tmp_path):
+    ctx, ws = world.world(tmp_path, split_kind="none")
+    world.fill(ctx, ws, until="design_diagnosis")
+    open_program = {**world.PROGRAMS[2]}
+    assert "error" not in call(ctx, ws, "set_program", **open_program)
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    wide = ws.get("diagnosis")["H3"]["power"]["value"]
+    narrow = {**world.PROGRAMS[2], "population": population("Remote")}
+    assert "error" not in call(ctx, ws, "set_program", **narrow)
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    # fewer rows reach the analysis, so the power cannot be higher than on every row
+    assert ws.get("diagnosis")["H3"]["power"]["value"] <= wide
 
 
 @pytest.mark.parametrize(

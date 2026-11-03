@@ -219,7 +219,15 @@ ENGINE = (
         "scale column",
         "adjustment:trim_fork",
     ),
-    Rule("refuses a second population of an outcome", "tools.diagnosis:_second_population"),
+    Rule(
+        "when the run has no split they read every row with no population",
+        "releases:relations_args",
+    ),
+    Rule(
+        "When your repair of the design diagnosis ends and some hypotheses still have no met "
+        "diagnosis while others do, code sets those aside itself",
+        "items:set_aside_undiagnosed",
+    ),
     Rule("is not met; make the program cheaper", "items:check_design_diagnosis"),
     Rule(
         "each hypothesis maps the variables of its program to the validation columns",

@@ -432,17 +432,24 @@ def _prior_lines(plan: AnalysisPlan) -> list[str]:
     ]
 
 
+def aside_lines(item: dict[str, Any]) -> str:
+    """One hypothesis the plan leaves out, as a limitation with its reason."""
+    how = (
+        "its test on the stand-in data did not finish"
+        if item["failure"] in {"ok", "not_diagnosed"}
+        else f"its program does not compute on the stand-in data ({item['failure']})"
+    )
+    line = f"- Limitation: {item['id']} is set aside; {how}. {item['reason']}"
+    if item.get("was_primary"):
+        line += f" It was the primary; the new primary is {item['new_primary']}."
+    return line
+
+
 def _aside_lines(plan: AnalysisPlan) -> list[str]:
     """The hypotheses of the set that the plan leaves out, each as a limitation with its reason."""
     lines = []
     for item in plan.set_aside:
-        line = (
-            f"- Limitation: {item['id']} is set aside; its program does not compute on the "
-            f"stand-in data ({item['failure']}). {item['reason']}"
-        )
-        if item.get("was_primary"):
-            line += f" It was the primary; the new primary is {item['new_primary']}."
-        lines.append(line)
+        lines.append(aside_lines(item))
     return [*lines, ""] if lines else []
 
 
