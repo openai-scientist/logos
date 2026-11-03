@@ -206,8 +206,9 @@ def _shown(decision: ScreeningDecision) -> dict[str, Any]:
     }
 
 
-# An amendment of these fields alone changes where the review searches, not what is eligible.
-_SEARCH_FIELDS = {"version", "locked", "sources", "search_strings"}
+# An amendment of these fields alone changes where the review searches or why it changed, not what
+# is eligible.
+_SEARCH_FIELDS = {"version", "locked", "sources", "search_strings", "amendment_reason"}
 
 
 def _criteria(protocol: Protocol) -> dict[str, Any]:

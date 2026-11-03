@@ -56,6 +56,11 @@ class WriteProtocolArgs(BaseModel):
     sources: list[str] = Field(min_length=1)
     search_strings: list[str] = Field(min_length=1)
     year_min: int = 0
+    amendment_reason: str = Field(
+        "",
+        description="Why this version differs from the one before, in a plain sentence. Required "
+        "for any edit made after screening began; leave empty for the first version.",
+    )
 
 
 class NoArgs(BaseModel):
@@ -74,6 +79,11 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
             + ", ".join(empty)
             + "; write a phrase for each (who is studied, what exposes them, what they are "
             "compared with, what is measured)"
+        )
+    if ws.get("screening") and not args.amendment_reason.strip():
+        return (
+            "screening has begun, so this edit is an amendment: say in amendment_reason why the "
+            "protocol changes (what the screening showed and what the change fixes)"
         )
     concepts = [*args.exposures, *args.outcomes]
     keys = [c.key for c in concepts]

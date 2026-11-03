@@ -23,7 +23,7 @@ from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import coverage, exposure_listing
+from logos_hypothesis import column_logic, coverage, exposure_listing
 from logos_hypothesis.evidence.claim_support import (
     all_refuted,
     cited_effects,
@@ -33,7 +33,11 @@ from logos_hypothesis.evidence.claim_support import (
     support_summary,
     supported_effects,
 )
-from logos_hypothesis.evidence.evidence_map import contribution_type, prior_effect_range
+from logos_hypothesis.evidence.evidence_map import (
+    cell_sentence,
+    contribution_type,
+    prior_effect_range,
+)
 from logos_hypothesis.evidence.models import MapCell, Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -223,8 +227,22 @@ def outcome_gaps(ws: Workspace) -> list[str]:
     ]
 
 
+def risk_gaps(ws: Workspace) -> list[str]:
+    """The column-logic risks of the selected hypotheses, kept because the researcher accepted the
+    selection with them."""
+    selected = ws.get("selected_set")
+    if selected is None:
+        return []
+    return [
+        f"{h['id']}: {risk}"
+        for h in _hypotheses(ws)
+        if h["id"] in selected["ids"]
+        for risk in h.get("risks") or []
+    ]
+
+
 def selection_gaps(ws: Workspace) -> list[str]:
-    return breadth_gaps(ws) + outcome_gaps(ws)
+    return breadth_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws)
 
 
 def _after_outcome(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:
@@ -257,6 +275,7 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
         if unknown := sorted(named - set(dictionary)):
             problems.append(f"these variables are not in the dataset dictionary: {unknown}")
         problems += _after_outcome(h, dictionary)
+        problems += column_logic.refusals(variables, dictionary)
         if not variables["exposure"] or not variables["outcome"]:
             problems.append("list the dataset columns of the exposure and of the outcome")
         if not cell.testable:
@@ -318,6 +337,39 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
     return CheckResult(False, shown)
 
 
+#: The claims whose column risks were already sent back once, as ``claim_key:kind``. It is kept in
+#: the workspace because a guard sees no decision log.
+RISKS_SENT_BACK = "risks_sent_back"
+
+
+def _column_risks(ws: Workspace, stored: dict[str, Any], user: bool) -> str | None:
+    """Write the column risks of a hypothesis on it. The first time an agent proposes a claim with
+    a risk the proposal is sent back with the reason; the same claim again is kept with the risk
+    shown to the researcher. A hypothesis the researcher adds is never sent back."""
+    snapshot = ws.get("snapshot")
+    if snapshot is None:
+        stored["risks"] = []
+        return None
+    found = column_logic.risks(
+        stored["variables"], _dictionary(snapshot), coverage.leaking(snapshot)
+    )
+    stored["risks"] = [text for _, text in found]
+    sent: list[str] = ws.get(RISKS_SENT_BACK) or []
+    fresh = [(kind, text) for kind, text in found if f"{stored['claim_key']}:{kind}" not in sent]
+    if user or not fresh:
+        return None
+    ws.put(
+        RISKS_SENT_BACK,
+        [*sent, *(f"{stored['claim_key']}:{kind}" for kind, _ in fresh)],
+        Actor.code,
+    )
+    return (
+        "; ".join(text for _, text in fresh)
+        + ". Propose a different exposure or outcome, or propose the same claim again to keep it "
+        "with this risk shown to the researcher"
+    )
+
+
 def _draft(
     ws: Workspace,
     args: ProposeArgs,
@@ -376,6 +428,8 @@ def _draft(
     }
     if problems := hypothesis_problems(stored, ws):
         return {"error": "; ".join(problems)}
+    if refusal := _column_risks(ws, stored, user):
+        return {"error": refusal}
     same = next((h["id"] for h in found if h["claim_key"] == stored["claim_key"]), None)
     if same:
         return {"error": f"{same} already makes the claim {stored['claim_key']}; propose another"}
@@ -608,6 +662,10 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
     )
     if support := h.get("evidence_support"):
         line += f" Evidence: {sentence(support)}."
+    if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
+        line += f" Cell: {cell_sentence(cell)}."
+    for risk in h.get("risks") or []:
+        line += f" Risk: {risk}."
     why = _why(h, why_limit)
     return f"{line} Why: {why}" if why else line
 

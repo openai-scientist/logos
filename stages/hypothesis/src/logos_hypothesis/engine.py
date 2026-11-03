@@ -114,7 +114,8 @@ to count the columns.
   and comparable ones (for example other occupations or a general workforce when the target is
   one profession); how well each study's population matches is judged in the appraisal and shown
   as a gap of the evidence map, so do not exclude for population what can inform the question.
-  An edit after screening is an amendment; every version stays in the record. Lock it, then
+  An edit after screening is an amendment and needs amendment_reason, the reason the protocol
+  changes; code refuses it without one. Every version stays in the record. Lock it, then
   screen: new search strings or sources keep the screening done so far, and a change of the
   eligibility criteria screens every record again. Amend when screening keeps nothing, and add
   search strings when the stopping rule asks for another round.
@@ -144,7 +145,9 @@ to count the columns.
   quote is copied from the abstract and each number is in its quote. Code already makes the first
   search round, the screening, the extraction, the appraisal and the map with no ids before a
   task starts, so a task for them means that call failed or left a problem: read its reason.
-- Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
+- Evidence map: call build_map after the cards and appraisals are final. A cell whose appraised
+  cards are all high risk is never read as a replication, and code sets a certainty floor for each
+  cell that the selection question shows. Counts, gaps and
   testability come from code, never from your text.
 - Hypotheses: propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs (an
   object "limits"), fewer only when the dictionary offers fewer testable pairs. Search the
@@ -164,6 +167,11 @@ to count the columns.
   - with a dataset, names no covariates: code chooses them in the design stage, from the columns
     measured before the exposure that are related to it, and ignores any you name; code refuses
     a column the dictionary places after the outcome.
+  - with a dataset, an exposure column is not a key, not measured after the outcome, not the
+    outcome itself and not a covariate; code refuses it. A column flagged as possible leakage as
+    the exposure, and a change score as the outcome of an exposure that measures the same thing
+    (a change regressed on its own start, regression to the mean), are sent back once; proposed
+    again they are kept and the researcher sees the risk.
   Argue the confounders from the cards: they state what the claim assumes away, and the design
   stage's reviewers read them. They do not choose the covariates.
   Code sets the id, the claim key, the contribution type and the prior effect range. A cell

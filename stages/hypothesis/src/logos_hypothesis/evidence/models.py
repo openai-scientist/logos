@@ -33,6 +33,7 @@ class GapType(StrEnum):
     only_cross_sectional = "only_cross_sectional"
     not_in_this_population = "not_in_this_population"
     abstract_only = "abstract_only"
+    high_risk_of_bias = "high_risk_of_bias"
 
 
 class Design(StrEnum):
@@ -89,6 +90,9 @@ class Protocol(_Record):
     sources: list[str] = Field(min_length=1)
     search_strings: list[str] = Field(min_length=1)
     year_min: int = 0
+    #: Why this version differs from the one before; empty on the first version, required for an
+    #: edit made after screening began.
+    amendment_reason: str = ""
     locked: bool = False
 
 
@@ -258,6 +262,11 @@ class MapCell(_Record):
     #: when no search log was given.
     search_capped: bool | None = None
     gaps: list[GapType] = Field(default_factory=list)
+    #: A floor the cell's evidence cannot rise above, set by code from the strongest design and the
+    #: downgrades named in ``certainty_reasons``; None for a cell with no study. It is not a
+    #: GRADE rating: nothing here is judged from a full text.
+    certainty: Literal["high", "moderate", "low", "very_low"] | None = None
+    certainty_reasons: list[str] = Field(default_factory=list)
 
 
 class EvidenceMap(_Record):
