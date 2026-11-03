@@ -58,6 +58,10 @@ _RULES = (
     "accepted only when the item's check passes. If your tools cannot repair it, call "
     "cannot_repair with the reason, then finish.\n"
 )
+_STANDING = (
+    "The researcher wrote these words when they refused an action of this stage. They stand "
+    "for the whole stage: follow them. When you cannot, say why through cannot_repair.\n"
+)
 _EARLIER_HEADER = "Earlier attempts at this item:"
 _EARLIER_RULE = (
     "Do not repeat an approach that already failed; if no other approach is left, call "
@@ -299,6 +303,7 @@ def _task(
     ws: Workspace,
     notes: Sequence[AttemptNote] = (),
     guidance: Sequence[str] = (),
+    standing: Sequence[str] = (),
 ) -> str:
     obj = item.covers.partition(".")[0]
     value = ws.get(obj)
@@ -314,6 +319,7 @@ def _task(
         for row in peek(spec.contract, ws)
     )
     brief = "".join(f"- {line}\n" for line in guidance)
+    words = "".join(f'- "{line}"\n' for line in standing)
     # The text that is the same in every task comes first, so a provider that caches the start of
     # a prompt serves it from the cache; what differs per item follows.
     return (
@@ -321,6 +327,7 @@ def _task(
         f"{_RULES}"
         f"Objects in the workspace: {', '.join(_readable(spec, ws)) or 'none yet'}\n"
         + (f"Guidance from the research lead:\n{brief}" if brief else "")
+        + (f"{_STANDING}{words}" if words else "")
         + f"Reason it is not met: {status.reason or 'no reason given'}\n"
         f"Field it covers: {item.covers}\n"
         f"Current value of {obj}: {shown}\n"
@@ -430,7 +437,13 @@ async def work(
                     "item": item.key,
                     "attempt": state.attempts.get(item.key, 0) + 1,
                     "task": _task(
-                        spec, item, red, ws, state.notes.get(item.key, []), _guidance(ctx)
+                        spec,
+                        item,
+                        red,
+                        ws,
+                        state.notes.get(item.key, []),
+                        _guidance(ctx),
+                        ws.researcher_words(),
                     ),
                     "max_tokens": max(1, allowance - red.spent_tokens),
                     "used_before": ctx.budget.used,
@@ -467,6 +480,7 @@ async def work(
             status[item.key] = red.model_copy(update={"spent_tokens": red.spent_tokens + spent})
             status = refresh(ctx, spec, ws, status)
             now = status[item.key]
+            state.cannot_repair = gave_up[-1] if gave_up else ""
             state.notes.setdefault(item.key, []).append(
                 AttemptNote(
                     attempt=pending["attempt"],

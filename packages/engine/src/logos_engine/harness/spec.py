@@ -110,6 +110,9 @@ class HarnessSpec:
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.
     stage_review: bool = False
+    #: Gaps the stage states from its workspace even when every contract item is met, such as a
+    #: floor it did not apply because the researcher's words said otherwise.
+    gaps: Callable[[Workspace], list[str]] | None = None
 
 
 def _check(h: HarnessSpec) -> None:
@@ -263,7 +266,10 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         failed = ws.get(REVIEWERS_FAILED)
         # a review a limit cut short, or a reviewer that gave no answer, is an incomplete review
         complete = None if state.review is None else not (state.review.get("stopped") or failed)
-        return StepResult(gaps=_gaps(state, failed, name_limit), review_complete=complete)
+        gaps = _gaps(state, failed, name_limit)
+        if h.gaps is not None:
+            gaps = list(dict.fromkeys([*gaps, *h.gaps(ws)]))
+        return StepResult(gaps=gaps, review_complete=complete)
 
     async def before_ask(
         ctx: RunContext, ws: Workspace, pipeline: ActionPipeline, action: ActionType

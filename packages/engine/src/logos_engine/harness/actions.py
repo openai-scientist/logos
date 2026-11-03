@@ -287,6 +287,8 @@ class ActionPipeline:
         asking: bool,
         notes: str = "",
     ) -> str:
+        if asking and (history := self._history(action)):
+            notes = f"{notes}\n{history}" if notes else history
         checkpoint = self._checkpoints.get(action.name)
         if checkpoint is not None:
             content = text or words(args)
@@ -296,6 +298,19 @@ class ActionPipeline:
         shown = text or describe(action, args)
         question = f"Allow {shown}?" if asking else f"Review {shown}"
         return f"{question}\n{notes}" if notes else question
+
+    def _history(self, action: ActionType) -> str:
+        """What the researcher wrote when they refused this action before, and why the agent's
+        latest repair task said it could not meet the request: the researcher sees that their
+        words were heard and what came of them."""
+        lines: list[str] = []
+        same = (e.typed for e in self._entries if e.action == action.name and e.typed)
+        if written := list(dict.fromkeys(same)):
+            lines.append("You wrote earlier: " + "; ".join(f'"{w}"' for w in written))
+        reason = self._journal.state.cannot_repair if self._journal else ""
+        if reason:
+            lines.append(f"The agent said it could not do this: {reason}")
+        return "\n".join(lines)
 
     def add_needs_you(self, item_key: str, reason: str, cause: str, tried: Sequence[str]) -> None:
         """Ask the researcher about a contract item the run could not repair; ``cause`` says why

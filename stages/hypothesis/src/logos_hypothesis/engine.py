@@ -76,6 +76,7 @@ from logos_hypothesis.hypotheses import (
     GUARDS,
     PROPOSE,
     SELECT_SET,
+    breadth_gaps,
     check_hypotheses,
     check_selected_set,
     hypothesis_tools,
@@ -167,7 +168,10 @@ to count the columns.
   the selection holds at least hypotheses_min distinct pairs, or all pairs proposed when there
   are fewer. Every proposed hypothesis you do not select goes in dropped with a short reason in
   plain words; code refuses a selection that leaves one out without a reason. The researcher
-  may be asked to approve it and sees these reasons.
+  may be asked to approve it and sees these reasons. When the researcher refused a selection
+  with words, those words rule: follow them. The breadth floor then falls to two pairs and a
+  selection below hypotheses_min is recorded as a gap that quotes the words; do not propose
+  more hypotheses to reach hypotheses_min.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
 say so with cannot_repair. Finish when the item you were given is met.
@@ -279,6 +283,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
+        gaps=breadth_gaps,
         guards=GUARDS,
         reviewers=[SKEPTIC],
         system_prompt=SYSTEM_PROMPT,

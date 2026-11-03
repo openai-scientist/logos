@@ -6,13 +6,15 @@ import threading
 from typing import Any
 
 import pytest
-from logos_contract.actions import CATALOGUE, PermissionPolicy, Presence, Preset
+from logos_contract.actions import CATALOGUE, Level, PermissionPolicy, Presence, Preset
 from logos_contract.handoff import ContributionType
 from logos_engine import UsageMeter
 from logos_engine.agent import Reply
 from logos_engine.budget import TokenBudget
 from logos_engine.context import Answer
 from logos_engine.harness import ActionPipeline, Actor, Outcome, Workspace, bound_workspace
+from logos_engine.harness.actions import DecisionEntry
+from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
@@ -36,6 +38,7 @@ from logos_hypothesis.hypotheses import (
     PriorArtArgs,
     ProposeArgs,
     SelectArgs,
+    breadth_gaps,
     check_hypotheses,
     check_selected_set,
     hypothesis_problems,
@@ -701,9 +704,9 @@ COLUMNS = {"remote": "RemoteWork", "size": "OrgSize", "age": "Age", "satisfactio
 COLUMNS["pay"] = "Pay"
 
 
-def wide_workspace(wanted: int | None = None) -> Workspace:
+def wide_workspace(wanted: int | None = None, journal: Journal | None = None) -> Workspace:
     """Six testable pairs; ``wanted`` is the ``hypotheses_min`` of the run when given."""
-    ws = Workspace(_Ctx())  # type: ignore[arg-type]
+    ws = Workspace(_Ctx(), journal)  # type: ignore[arg-type]
     ws.put("protocol", WIDE_PROTOCOL.model_dump(mode="json"), Actor.code)
     ws.put("snapshot", WIDE_SNAPSHOT, Actor.code)
     ws.put("cards", [c.model_dump(mode="json") for c in CARDS], Actor.code)
@@ -795,6 +798,50 @@ def test_the_selection_holds_the_floor_capped_by_the_pool():
     for pair in PAIRS[:2]:
         propose_pair(short, *pair)
     assert select(short, ["H1", "H2"], "H1")["ok"]  # the pool holds two pairs, so two suffice
+
+
+def _refused_with_words(journal: Journal, words: str) -> None:
+    journal.state.entries.append(
+        DecisionEntry(
+            action=SELECT_SET,
+            level=Level.must_ask,
+            policy_version="v",
+            actor=Actor.agent,
+            presence=Presence.present,
+            args_digest="d",
+            outcome=Outcome.refused,
+            reason=f'the researcher did not approve this and wrote: "{words}"',
+            typed=words,
+        )
+    )
+
+
+def test_a_researcher_who_asked_for_fewer_keeps_the_floor_from_adding_hypotheses():
+    journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
+    ws = wide_workspace(journal=journal)
+    for pair in PAIRS[:2]:
+        propose_pair(ws, *pair)
+    assert not check_hypotheses(ws).ok  # no words yet: the floor of four asks for more
+    assert breadth_gaps(ws) == []
+
+    words = "Select fewer hypotheses: keep the primary and the strongest other one."
+    _refused_with_words(journal, words)
+    assert check_hypotheses(ws).ok
+    assert select(ws, ["H1", "H2"], "H1")["ok"]
+    assert breadth_gaps(ws) == [
+        "the selection holds 2 exposure-outcome pairs, fewer than the 4 that hypotheses_min "
+        f'asks, because the researcher wrote: "{words}"'
+    ]
+
+
+def test_a_selection_that_meets_the_floor_leaves_no_gap_even_with_words():
+    journal = Journal(_Ctx(), HarnessState(), persist=False)  # type: ignore[arg-type]
+    ws = wide_workspace(journal=journal)
+    for pair in PAIRS:
+        propose_pair(ws, *pair)
+    _refused_with_words(journal, "use the strongest ones")
+    assert select(ws, ["H1", "H2", "H3", "H4"], "H1")["ok"]
+    assert breadth_gaps(ws) == []
 
 
 # -- a selection that the floor refuses is never put to the researcher ----------------------------

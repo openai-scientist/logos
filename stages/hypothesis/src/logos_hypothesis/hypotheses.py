@@ -135,8 +135,11 @@ def _offered_pairs(ws: Workspace) -> int:
 
 
 def _wanted_pairs(ws: Workspace) -> int:
+    """``hypotheses_min``. It falls to the smallest set when the researcher refused a selection
+    with words: the researcher's words rule, and the breadth they gave up is a recorded gap."""
     limits = ws.get("limits") or {}
-    return limits.get("hypotheses_min", HypothesisSettings().hypotheses_min)
+    asked = limits.get("hypotheses_min", HypothesisSettings().hypotheses_min)
+    return MIN_SET if ws.researcher_words(SELECT_SET) else asked
 
 
 def _pool_floor(ws: Workspace) -> int:
@@ -149,6 +152,25 @@ def _selection_floor(ws: Workspace) -> int:
     """The least number of distinct pairs a selection holds: ``hypotheses_min``, capped by the
     pairs of the pool."""
     return min(_wanted_pairs(ws), len({_pair(h) for h in _hypotheses(ws)}))
+
+
+def breadth_gaps(ws: Workspace) -> list[str]:
+    """A selection that holds fewer pairs than ``hypotheses_min`` because the researcher refused
+    a selection with words is a gap that quotes them."""
+    words = ws.researcher_words(SELECT_SET)
+    selected = ws.get("selected_set")
+    if not words or selected is None:
+        return []
+    asked = (ws.get("limits") or {}).get("hypotheses_min", HypothesisSettings().hypotheses_min)
+    by_id = {h["id"]: h for h in _hypotheses(ws)}
+    held = len({_pair(by_id[i]) for i in selected["ids"] if i in by_id})
+    floor = min(asked, _offered_pairs(ws))
+    if held >= floor:
+        return []
+    return [
+        f"the selection holds {held} exposure-outcome pairs, fewer than the {floor} that "
+        f'hypotheses_min asks, because the researcher wrote: "{words[-1]}"'
+    ]
 
 
 def _after_outcome(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:

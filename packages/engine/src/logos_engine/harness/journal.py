@@ -63,6 +63,9 @@ class HarnessState(BaseModel):
     #: Red items whose last repair task queued an action for the away researcher, with the
     #: actions: they get no new task in this run, since only the researcher's answer can help.
     waiting: dict[str, list[str]] = Field(default_factory=dict)
+    #: The reason of the agent's latest ``cannot_repair`` call in this stage; empty when its latest
+    #: repair task did not give up. The next question to the researcher shows it.
+    cannot_repair: str = ""
     review: dict[str, Any] | None = None
     stage_review: StageReview | None = None
 
