@@ -597,3 +597,43 @@ def test_a_run_without_project_views_tests_at_the_bar_of_a_first_run(unsealed, m
     monkeypatch.setattr(exploration_tools, "subgroup_scan", scan)
     world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
     assert seen == {"scans": 0}
+
+
+def _unsplit(tmp_path, planted=None):
+    ctx, ws = world.prepared(world.build(tmp_path, reserve=0, exploration=0, extra=planted))
+    assert world.call(ctx, ws, "request_unseal")["ok"]
+    return ctx, ws
+
+
+def test_a_plan_with_no_split_locks_and_scans_on_its_only_rows(tmp_path):
+    ctx, ws = _unsplit(tmp_path)
+    entry = world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    assert entry["part"] == "confirmation"
+
+
+def test_a_candidate_scanned_on_the_rows_that_would_test_it_gets_no_tier(tmp_path):
+    ctx, ws = _unsplit(tmp_path)
+    world.call(ctx, ws, "explore", hypothesis_id="H1", modifiers=["site"])
+    world.call(ctx, ws, "propose_candidate", ledger_index=0, statement="Site s differs.")
+    assert world.call(ctx, ws, "confirm_candidates") == {"candidates": {"C1": None}}
+    card = next(c for c in mapping(ws, "candidates")["cards"] if c["id"] == "C1")
+    assert card["tier"] is None
+    assert card["confirmation"]["outcome"].startswith("no rows left to test it")
+    assert card["confirmation"]["test"]["computed"] is False
+    assert card["confirmation"]["replication"] is None
+    assert card["iceman"]["interaction_p"] is None
+
+
+def test_a_screen_card_on_a_split_with_no_part_to_test_it_gets_no_tier(tmp_path):
+    ctx, ws = _unsplit(tmp_path, "planted")
+    cards = mapping(ws, "candidates")["cards"]
+    assert cards, "the planted table gives the screen a candidate"
+    result = world.call(ctx, ws, "confirm_candidates")
+    assert set(result["candidates"].values()) == {None}
+    for card in mapping(ws, "candidates")["cards"]:
+        assert card["confirmation"]["outcome"].startswith("no rows left to test it")
+
+
+def test_a_split_with_exploration_rows_and_no_reserve_keeps_its_unsealed_tier(tmp_path):
+    ctx, ws = _unreserved(tmp_path)
+    assert world.call(ctx, ws, "confirm_candidates") == {"candidates": {"C1": "unsealed_untouched"}}

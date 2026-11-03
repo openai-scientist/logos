@@ -12,6 +12,7 @@ from logos_analysis.program import significant
 from logos_engine import RunContext
 from logos_engine.harness import Workspace, load_views
 from logos_tables.harmonise import normalise_text
+from logos_tables.split import EXPLORATION, RESERVE
 
 from logos_execution import names, programs
 from logos_execution.data.candidates import reserve_only, untouched
@@ -40,6 +41,17 @@ from logos_execution.workspace import (
     snapshot_of,
     validation_frame,
 )
+
+NO_ROWS_LEFT = (
+    "no rows left to test it: the scan chose this candidate on the same rows a test would use"
+)
+
+
+def rows_left_to_test(labels: np.ndarray) -> bool:
+    """Whether some rows differ from the rows the scan chose on. A scan reads the exploration rows,
+    or the confirmation rows when there are none; a split with neither exploration nor reserve rows
+    leaves the test only the rows that chose the candidate."""
+    return bool(((labels == EXPLORATION) | (labels == RESERVE)).any())
 
 
 def _statement(candidate: dict[str, Any], adjusted_for: list[str]) -> str:
@@ -204,6 +216,7 @@ def confirm_cards(
     rows: np.ndarray,
     part: str,
     has_reserve: bool,
+    testable: bool,
     alpha: float,
     prior_reserve_tests: int,
     releases: list[dict[str, Any]],
@@ -220,6 +233,8 @@ def confirm_cards(
     done: dict[str, dict[str, Any]] = {}
     for card in waiting:
         try:
+            if not testable:
+                raise ValueError(NO_ROWS_LEFT)
             found = fit_pair(
                 data.primary.loc[rows],
                 exposure=card["exposure"],
@@ -266,7 +281,9 @@ def confirm_cards(
                 "seed": None,
                 "test": test,
                 "replication": replication,
-                "outcome": f"tier {tier}" if tier else f"not confirmed on the {part} rows",
+                "outcome": f"tier {tier}"
+                if tier
+                else (NO_ROWS_LEFT if not testable else f"not confirmed on the {part} rows"),
             },
         }
     return done
