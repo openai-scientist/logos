@@ -1158,6 +1158,7 @@ BOUNDARIES = (
     Boundary("version", "derive", "plan:assemble"),
     Boundary("pinned", "derive", "plan:assemble"),
     Boundary("hypotheses", "derive", "plan:assemble"),
+    Boundary("not_studied", "derive", "plan:assemble"),
     Boundary("set_aside", "derive", "plan:assemble"),
     Boundary("set_aside", "check", "tools.aside:aside_problem"),
     Boundary("hypotheses.claim_type", "derive", "plan:_hypothesis"),
