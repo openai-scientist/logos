@@ -47,6 +47,9 @@ class PlatformSettings(BaseModel):
     project_brief_chars: int = Field(6000, ge=500)
     # Stage runs in which a review finding kind recurs before the brief lists it as a lesson.
     project_lesson_min_runs: int = Field(3, ge=2)
+    # Stages of one engine that run at once; a stage past this stays PENDING until a slot opens.
+    # A stage at a researcher gate holds no slot.
+    max_active_runs_per_engine: int = Field(3, ge=1)
 
     @model_validator(mode="after")
     def validate_budgets(self) -> Self:

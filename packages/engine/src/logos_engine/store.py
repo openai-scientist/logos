@@ -127,6 +127,8 @@ class RunRecord(BaseModel):
     loops: dict[str, int] = Field(default_factory=dict)
     provider_pauses: int = 0  # consecutive provider pauses on the current step
     provider_step: str | None = None  # the step that paused; its completion resets the count
+    #: Engine restarts while the run was in progress since a step last completed.
+    restarts: int = 0
     pause_reason: PauseReason | None = None
     failure: FailureInfo | None = None
     open_gate: Gate | None = None
@@ -223,6 +225,8 @@ class RunStore:
         write_atomic(
             self.step_dir(manifest.step) / "manifest.json", manifest.model_dump_json().encode()
         )
+        if self.record.restarts:
+            self.update(restarts=0)  # a step finished: the engine is not stuck in a crash loop
 
     def valid(self, step_key: str) -> StepManifest | None:
         """The manifest when its outputs and its upstream inputs still have their recorded hashes.
