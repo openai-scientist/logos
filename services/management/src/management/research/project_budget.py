@@ -66,7 +66,11 @@ async def send_budget_alerts(db: AsyncSession, project_id: UUID) -> None:
 
 
 async def _active_runs(db: AsyncSession, user_id: UUID | None) -> int:
-    query = select(func.count(ResearchRun.id)).where(active_run_filter())
+    """Runs that count toward the run limits. A run waiting for its researcher's review uses no
+    engine and no tokens, so a student who leaves runs unfinished is not locked out."""
+    query = select(func.count(ResearchRun.id)).where(
+        active_run_filter(), ResearchRun.status != "awaiting_review"
+    )
     if user_id is not None:
         query = query.where(ResearchRun.created_by_user_id == user_id)
     return int(await db.scalar(query) or 0)
