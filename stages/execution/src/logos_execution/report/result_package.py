@@ -24,8 +24,10 @@ from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_engine.harness import Actor, Workspace
+from logos_tables.split import split_seed
 
 from logos_execution import handoff
+from logos_execution.data.tables import primary_source
 from logos_execution.programs import MAIN, slots
 from logos_execution.report.render import _FLAG_WORDS
 from logos_execution.workspace import base_seed, lock_of, mapping, plan_of, snapshot_of
@@ -53,6 +55,9 @@ _GATES = (
 )
 #: Flags that say a robustness check or a diagnostic of the result failed.
 _ROBUSTNESS_FLAGS = ("not_robust", "bad_diagnostic", "negative_control_associated")
+#: The diagnostics that bear on independence of the rows; a negative control bears on leakage.
+#: The other diagnostics (variance, collinearity, convergence) are not about either.
+_INDEPENDENCE_CHECKS = ("few_clusters",)
 #: How serious a deviation is, by the type code gave it: a result left out changes what the plan
 #: gets; a rerun or a reported change does not by itself.
 _SEVERITY = {"result_not_used": "major"}
@@ -317,13 +322,17 @@ def _specification(
 
 
 def _flow_descriptives(
-    figures: Sequence[Mapping[str, Any]], hypothesis_of: Mapping[str, str]
+    figures: Sequence[Mapping[str, Any]], hypothesis_of: Mapping[str, str], run_ids: set[str]
 ) -> list[dict[str, Any]]:
+    """The row counts of each step of a program that has a run in the package; a dry run of a
+    program that never posted names no run."""
     found: list[dict[str, Any]] = []
     for figure in figures:
         if figure.get("chart_key") != "flow_diagram":
             continue
         for experiment_id, steps in (figure["data"].get("programs") or {}).items():
+            if experiment_id not in run_ids:
+                continue
             for i, step in enumerate(steps):
                 if isinstance(step.get("rows"), int):
                     found.append(
@@ -541,6 +550,10 @@ def result_package(
         missing.add(
             "split method", "design.randomization", "record the split method in the snapshot"
         )
+    # The draw counts from the digest of the primary file. Without one the seed field (an integer
+    # in the contract) holds the run's base seed and the digest is already named missing.
+    primary_sha = str(primary_source(snapshot).get("sha256"))
+    draw_seed = split_seed(primary_sha) if _SHA.match(primary_sha) else base_seed(lock)
     design = {
         "matrix_id": f"MX-{lock.program_hash[:8]}",
         "ees_version": plan.version,
@@ -554,7 +567,7 @@ def result_package(
             "splits": [
                 {
                     "split_id": _SPLIT_ID,
-                    "seed": base_seed(lock),
+                    "seed": draw_seed,
                     "method": str(split_method or _NOT_PROVIDED),
                     "hash": lock.split_digest,
                     "n_train": 0,
@@ -632,6 +645,8 @@ def result_package(
                 fork.get("change"),
                 None,
             )
+        elif entry.get("kind") == "fork" and eid in run_ids and entry.get("not_computed"):
+            failed[eid] = _failure(eid, entry["not_computed"], attempts, "data")
     for slot in slots(plan, sensitivity=True):
         run = next((r for r in runs if r["run_id"] == slot.entry_id), None)
         if run and run["status"] in {"failed", "skipped", "cancelled"}:
@@ -698,7 +713,7 @@ def result_package(
                 }
             )
 
-    descriptives = _flow_descriptives(bundle.tables_and_figures, hypothesis_of)
+    descriptives = _flow_descriptives(bundle.tables_and_figures, hypothesis_of, run_ids)
     deviations = _deviations(bundle, sorted(run_ids))
     if bundle.candidates:
         missing.add(
@@ -883,7 +898,17 @@ def _gates(
     planned = [h for h in spec["hypotheses"] if h["status"] == "planned"]
     planned_ids = [h["hypothesis_id"] for h in planned]
     answered = {v["hypothesis_id"] for v in results["verdicts"]}
-    violated = [c for c in results["checks"] if c["status"] == "violated"]
+    controls = {
+        e["experiment_id"] for e in bundle.robustness if e.get("kind") == "negative_control"
+    }
+    independence = [
+        c
+        for c in results["checks"]
+        if c["check_id"] in controls
+        or any(c["check_id"].endswith(f"-{name}") for name in _INDEPENDENCE_CHECKS)
+    ]
+    leakage_checked = any(c["status"] in ("met", "violated") for c in independence)
+    violated = [c for c in independence if c["status"] == "violated"]
     forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
     weak = [f for f in flags if any(f["flag_id"].endswith(x) for x in _ROBUSTNESS_FLAGS)]
     deviations = package["protocol"]["deviations"]
@@ -925,17 +950,18 @@ def _gates(
         ),
         gate(
             4,
-            not violated,
+            not violated if leakage_checked else None,
             [c["check_id"] for c in violated],
-            "no diagnostic or negative control was violated",
-            "; ".join(c["assumption"] for c in violated),
+            "no check of independence or negative control was violated",
+            "; ".join(c["assumption"] for c in violated)
+            or "no negative control or check of independence was recorded",
         ),
         gate(
             5,
-            not major,
+            not major if deviations else None,
             [d["deviation_id"] for d in deviations],
             f"{len(deviations)} deviation(s) declared, none that leaves a result out",
-            "a deviation left a result out",
+            "a deviation left a result out" if deviations else "no deviation record was kept",
         ),
         _gate(
             *_GATES[5],
@@ -983,14 +1009,15 @@ def _gate(
 
 
 def _finish(package: ExperimentResultPackage) -> ExperimentResultPackage:
-    """Set the last gate from the check of the package itself, then list the gates not passed."""
+    """Set the last gate from the check of the package itself, then list the gates not passed. A
+    package that fails its own check is not published: the error is recorded as a gap by
+    ``build_package``."""
     problems = check_result_package(package)
+    if problems:
+        raise ValueError("; ".join(problems[:5]))
     gates = list(package.quality.gates)
     gates[-1] = gates[-1].model_copy(
-        update={
-            "status": "failed" if problems else "passed",
-            "rationale": "; ".join(problems[:5]) or "every id of the package resolves",
-        }
+        update={"status": "passed", "rationale": "every id of the package resolves"}
     )
     assurance = package.quality.assurance.model_copy(
         update={

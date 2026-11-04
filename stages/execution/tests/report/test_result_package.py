@@ -260,10 +260,10 @@ def test_each_gate_is_set_from_the_record_it_names(done):
     quiet = [{**d, "bad": False} for d in bundle.diagnostics]
     clean = built(ws, bundle=bundle.model_copy(update={"diagnostics": quiet}))
     assert gate(clean, "QG04").status == "passed" and gate(clean, "QG04").evidence_refs == []
-    diagnostics = [*quiet, {"experiment_id": "H1-main", "check": "vif", "bad": True}]
+    diagnostics = [*quiet, {"experiment_id": "H1-main", "check": "few_clusters", "bad": True}]
     flagged = built(ws, bundle=bundle.model_copy(update={"diagnostics": diagnostics}))
     assert gate(flagged, "QG04").status == "failed"
-    assert gate(flagged, "QG04").evidence_refs == ["H1-main-vif"]
+    assert gate(flagged, "QG04").evidence_refs == ["H1-main-few_clusters"]
     # a hypothesis without a verdict fails QG09
     fewer = [v for v in bundle.verdicts if v["hypothesis_id"] != "H2"]
     silent = built(ws, bundle=bundle.model_copy(update={"verdicts": fewer}))
@@ -406,3 +406,120 @@ def test_a_package_that_cannot_be_built_is_a_gap_and_never_fails_the_run(monkeyp
     assert module.package_gaps(ws) == [
         "no result package for the writing stage: ValueError: bad shape"
     ]
+
+
+def test_gates_without_a_record_are_pending_and_heteroscedasticity_does_not_fail_leakage(done):
+    _, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    no_controls = [e for e in bundle.robustness if e.get("kind") != "negative_control"]
+    bare = bundle.model_copy(
+        update={"diagnostics": [], "robustness": no_controls, "deviation_log": []}
+    )
+    package = built(ws, bundle=bare)
+    assert gate(package, "QG04").status == "pending"
+    assert gate(package, "QG05").status == "pending"
+    spread = [{"experiment_id": "H1-main", "check": "heteroscedasticity", "bad": True}]
+    package = built(ws, bundle=bare.model_copy(update={"diagnostics": spread}))
+    assert gate(package, "QG04").status == "pending"
+    # positive control: an independence check that is bad fails the same gate
+    clusters = [{"experiment_id": "H1-main", "check": "few_clusters", "bad": True}]
+    package = built(ws, bundle=bare.model_copy(update={"diagnostics": clusters}))
+    assert gate(package, "QG04").status == "failed"
+
+
+def test_a_fork_that_was_not_computed_is_a_failure_and_no_comparison(done):
+    _, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    forks = [e for e in bundle.robustness if e.get("kind") == "fork"]
+    assert forks
+    target = forks[0]["experiment_id"]
+    changed = [
+        {**e, "estimate": None, "not_computed": "no rows left"}
+        if e.get("experiment_id") == target and e.get("kind") == "fork"
+        else e
+        for e in bundle.robustness
+    ]
+    package = built(ws, bundle=bundle.model_copy(update={"robustness": changed}))
+    (failure,) = [f for f in package.results.failures if f.run_id == target]
+    assert failure.category == "data" and failure.detail == "no rows left"
+    assert target not in {c.comparison_id for c in package.results.comparisons}
+    assert check_result_package(package) == []
+
+
+def test_the_bundle_carries_not_computed_of_a_fork(done):
+    _, ws = done
+    result = mapping(ws, "run_record")  # the run is real; the bundle is rebuilt from its results
+    assert result
+    from logos_execution.report.bundle import _robustness
+
+    verdict = {
+        "hypothesis_id": "H2",
+        "experiment_id": "H2-fork-1",
+        "verdict": "inconclusive",
+        "p": None,
+    }
+    results = {"H2-fork-1": {"kind": "fork", "estimate": None, "not_computed": "no rows left"}}
+    (entry,) = _robustness([verdict], results, {"H2-main"}, {}, {}, [])
+    assert entry["not_computed"] == "no rows left"
+
+
+def test_the_recorded_split_seed_is_the_seed_of_the_draw(done):
+    from logos_tables.split import split_seed
+
+    from logos_execution.data.tables import primary_source
+
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    package = built(ws)
+    (split,) = package.design.randomization.splits
+    assert split.seed == split_seed(primary_source(snapshot)["sha256"])
+
+
+def _flow_with(bundle: EvidenceBundle, program: str) -> EvidenceBundle:
+    figures = [
+        {
+            **f,
+            "data": {
+                **f["data"],
+                "programs": {**f["data"]["programs"], program: [{"step": "x", "rows": 5}]},
+            },
+        }
+        if f.get("chart_key") == "flow_diagram"
+        else f
+        for f in bundle.tables_and_figures
+    ]
+    return bundle.model_copy(update={"tables_and_figures": figures})
+
+
+def test_a_program_with_no_run_has_no_descriptive_and_the_package_passes_its_check(done):
+    _, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    program = "H2-fork-1"
+    runs = [r for r in record["runs"] if r["run_id"] != program]
+    receipts = {
+        k: v
+        for k, v in bundle.replication_package["envelope_result_sha256"].items()
+        if k != program
+    }
+    stripped = bundle.model_copy(
+        update={
+            "replication_package": {
+                **bundle.replication_package,
+                "envelope_result_sha256": receipts,
+            }
+        }
+    )
+    package = built(ws, bundle=_flow_with(stripped, program), record={**record, "runs": runs})
+    assert program not in {r.run_id for r in package.execution.runs}
+    assert not any(d.descriptive_id.startswith(f"{program}-") for d in package.results.descriptives)
+    assert check_result_package(package) == []
+
+
+def test_a_package_that_fails_its_own_check_is_not_published_and_is_a_gap(done, monkeypatch):
+    from logos_execution.report import result_package as module
+
+    _, ws = done
+    monkeypatch.setattr(module, "check_result_package", lambda _package: ["id X does not resolve"])
+    assert module.build_package(ws) is None
+    (gap,) = module.package_gaps(ws)
+    assert "id X does not resolve" in gap
