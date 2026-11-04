@@ -4,6 +4,8 @@ named, never filled in."""
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 from collections.abc import Callable
 from typing import Any
 
@@ -29,12 +31,31 @@ from logos_writing.verbalize import _moment as moment
 FetchFactory = Callable[[RunContext], Fetch]
 
 
+def _refuse_inside_the_network(request: httpx.Request) -> None:
+    """Runs before every request of a lookup, each redirect included: a host that is or resolves to
+    an address that is not public is refused. A host that does not resolve is left to the request,
+    which then fails as any unreachable service does."""
+    host = request.url.host
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, request.url.port or 443)}
+    except OSError:
+        return
+    for address in addresses:
+        if not ipaddress.ip_address(address.split("%")[0]).is_global:
+            raise httpx.ConnectError(
+                f"refused a lookup inside the network: {host}", request=request
+            )
+
+
 def live_fetch(ctx: RunContext) -> Fetch:
     agent = "logos-writing/0.1" + (
         f" (mailto:{ctx.settings.contact_email})" if ctx.settings.contact_email else ""
     )
     client = httpx.Client(
-        timeout=ctx.settings.lookup_timeout, headers={"User-Agent": agent}, follow_redirects=True
+        timeout=ctx.settings.lookup_timeout,
+        headers={"User-Agent": agent},
+        follow_redirects=True,
+        event_hooks={"request": [_refuse_inside_the_network]},
     )
     return http_fetch(client)
 
