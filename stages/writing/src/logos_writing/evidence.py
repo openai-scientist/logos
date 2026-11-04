@@ -24,13 +24,15 @@ from logos_contract.artifacts.experiment_result import (
 )
 from logos_contract.artifacts.hypothesis import HypothesesArtifact
 
-Verdict = Literal["supported", "not_shown", "contradicted", "deferred", "untested"]
+Verdict = Literal[
+    "supported", "not_shown", "contradicted", "equivalent", "trivial", "deferred", "untested"
+]
 Kind = Literal["number", "estimate", "interval", "bound", "count", "share", "word"]
 #: The words a count is printed with when nothing better names its unit.
 RECORDS = "records"
 
 #: The verdicts a test can reach; deferred and untested hypotheses were never tested.
-TESTED = ("supported", "not_shown", "contradicted")
+TESTED = ("supported", "not_shown", "contradicted", "equivalent", "trivial")
 #: Beyond this many tested hypotheses, the abstract and the conclusion name the primary ones and
 #: count the rest together ("two of the five planned hypotheses were not shown").
 MAX_NAMED_VERDICTS = 3
@@ -39,6 +41,8 @@ VERDICT_WORDS: dict[str, str] = {
     "supported": "supported",
     "not_shown": "not shown",
     "contradicted": "contradicted",
+    "equivalent": "equivalent",
+    "trivial": "trivial",
     "deferred": "deferred",
     "untested": "not tested",
 }
@@ -451,6 +455,7 @@ def judge_hypotheses(
 ) -> tuple[list[Judgement], list[str]]:
     spec = pkg.protocol.specification
     primary = {c.analysis_id: c for c in pkg.results.comparisons if c.role == "primary"}
+    declared = {v.hypothesis_id: v for v in pkg.results.verdicts}
     judgements: list[Judgement] = []
     assumed: list[str] = []
     for h in spec.hypotheses:
@@ -464,6 +469,20 @@ def judge_hypotheses(
                     [],
                     [],
                     f"deferred: {h.reason}",
+                )
+            )
+            continue
+        if (row := declared.get(h.hypothesis_id)) is not None:
+            # The producer decided this verdict under the rule it locked; it is not decided again.
+            judgements.append(
+                Judgement(
+                    h.hypothesis_id,
+                    h.statement,
+                    h.priority,
+                    row.verdict,
+                    row.analysis_ids,
+                    row.comparison_ids,
+                    row.reason,
                 )
             )
             continue
