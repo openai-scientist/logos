@@ -1980,7 +1980,9 @@ async def engine_pause_resume(
 
 async def _sweep_candidates(app_state):
     """Running stage runs to ask their engine about: every one that is quiet for `STALL_AFTER`,
-    and a random sample (`LOST_RUN_CHECKS_PER_SWEEP`) of the others."""
+    and a random sample (`LOST_RUN_CHECKS_PER_SWEEP`) of the others. A stage at a gate is quiet
+    because a person has not answered, so it counts among the others: it is asked (an engine that
+    lost the run is found) without taking more than its share of the pass."""
     async with app_state.session_factory() as db:
         newest = (
             select(RunEvent.stage_run_id, func.max(RunEvent.created_at).label("at"))
@@ -1997,19 +1999,19 @@ async def _sweep_candidates(app_state):
                     StageRun.last_source_seq,
                     StageRun.created_at,
                     newest.c.at,
+                    StageRun.waiting_input,
                 )
                 .outerjoin(newest, newest.c.stage_run_id == StageRun.id)
                 .where(
                     StageRun.status == "RUNNING",
                     StageRun.engine_run_id.is_not(None),
-                    StageRun.waiting_input.is_not(True),  # a stage at a gate waits for a person
                 )
                 .order_by(func.random())  # a pass cut short does not leave the same stages last
             )
         )
     cutoff = datetime.now(UTC) - STALL_AFTER
-    quiet = [row[:5] for row in rows if aware(row[6] or row[5]) < cutoff]
-    others = [row[:5] for row in rows if aware(row[6] or row[5]) >= cutoff]
+    quiet = [row[:5] for row in rows if not row[7] and aware(row[6] or row[5]) < cutoff]
+    others = [row[:5] for row in rows if row[7] or aware(row[6] or row[5]) >= cutoff]
     return quiet + others[:LOST_RUN_CHECKS_PER_SWEEP]
 
 
@@ -2342,7 +2344,7 @@ async def _record_stall(app_state, stage_id, state) -> None:
         app_state.notification_hub.bind(db)
         app_state.run_event_hub.bind(db)
         stage = await db.get(StageRun, stage_id)
-        if stage is None or stage.status != "RUNNING":
+        if stage is None or stage.status != "RUNNING" or stage.waiting_input:
             return
         events = await db.execute(
             select(RunEvent.type, RunEvent.created_at).where(RunEvent.stage_run_id == stage_id)

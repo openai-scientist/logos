@@ -67,6 +67,7 @@ from management.identity.service import (
     _session_details,
     _user_profile,
     masked_email,
+    may_sign_up,
     record_profile_update,
     start_session,
 )
@@ -79,7 +80,7 @@ from management.projects.models import (
     Project,
     ProjectMembership,
 )
-from management.research.models import PlatformSettingsRow
+from management.runners.models import Runner
 
 logger = logging.getLogger(__name__)
 
@@ -158,15 +159,6 @@ async def _signed_in_by_email(
     return await start_session(db, response, settings, user)
 
 
-async def _may_sign_up(db: AsyncSession, email: str) -> bool:
-    """The address is on one of the domains the admin allows, or the list is empty. Reads the
-    saved row directly: identity does not import the research feature that owns the settings."""
-    row = await db.get(PlatformSettingsRow, 1)
-    saved = row.values.get("allowed_signup_domains") if row else None
-    allowed = {d.strip().lstrip("@").lower() for d in saved or [] if isinstance(d, str)}
-    return not allowed or email.rsplit("@", 1)[-1].lower() in allowed
-
-
 @router.post(
     "/email/start",
     response_model=ApiResponse[VerificationPending],
@@ -192,7 +184,7 @@ async def start_email_sign_in(
     answer = ok(_pending(settings, body.email), "If the address can sign in, a code is on its way")
     user = await _find_user(db, body.email)
     if user is None:
-        if not await _may_sign_up(db, body.email):
+        if not await may_sign_up(db, body.email):
             return answer  # no account and no code; the answer is the same for every address
         user = User(
             email=body.email,
@@ -477,6 +469,13 @@ async def delete_my_account(
         delete(NotificationPreference).where(NotificationPreference.user_id == user.id),
     ):
         await db.execute(statement.execution_options(synchronize_session=False))
+    # A runner the user registered must stop working with the account.
+    await db.execute(
+        update(Runner)
+        .where(Runner.created_by_user_id == user.id, Runner.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
     # The row stays so that what the user made in other people's projects, and the audit log,
     # keep pointing at an id. Nothing that names the person stays on it.
     anonymous = f"deleted-{user.id.hex}@deleted.invalid"

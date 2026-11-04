@@ -1,6 +1,6 @@
 """A stage that works longer than the project's stage limit is asked to finish, and fails and is not
 rerun by itself only when the engine does not end it within the grace; a stage at a researcher
-gate is not asked by the sweep."""
+gate is asked like the others but is never recorded as stalled."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -190,7 +190,7 @@ async def test_time_at_a_gate_does_not_count(api, opened_ago, closed_ago, ends):
     assert (after.finish_asked_at is not None) is ends
 
 
-async def test_a_stage_at_a_gate_is_not_asked_and_is_when_it_is_not(api):
+async def test_a_quiet_stage_at_a_gate_is_asked_only_within_the_sample(api, monkeypatch):
     harness, _, _, _, run, _ = api
     await started_minutes_ago(harness, run, 30)  # quiet for longer than the stall time
     stage = await latest_stage(harness, run)
@@ -200,4 +200,39 @@ async def test_a_stage_at_a_gate_is_not_asked_and_is_when_it_is_not(api):
 
     await gate_between(harness, run, 10, None)
     asked = [candidate[0] for candidate in await _sweep_candidates(harness.app.state)]
-    assert stage.id not in asked
+    assert stage.id in asked  # at a gate it is asked too, as one of the sampled stages
+
+    monkeypatch.setattr("management.research.orchestrator.LOST_RUN_CHECKS_PER_SWEEP", 0)
+    asked = [candidate[0] for candidate in await _sweep_candidates(harness.app.state)]
+    assert stage.id not in asked  # not in the always-asked quiet group
+
+
+async def test_a_stage_at_a_gate_whose_engine_lost_the_run_is_marked_lost(api):
+    harness, _, _, _, run, fakes = api
+    stage = await latest_stage(harness, run)
+    await gate_between(harness, run, 10, None)
+    fakes["hypothesis"].forget(stage.engine_run_id)
+
+    await detect_lost_engine_runs(harness.app.state)
+
+    assert "stage.healing" in await event_types(harness, run)
+
+
+async def test_a_quiet_stage_at_a_gate_gets_no_stall_record(api):
+    harness, _, _, _, run, _ = api
+    await started_minutes_ago(harness, run, 30)
+    await gate_between(harness, run, 20, None)
+
+    await detect_lost_engine_runs(harness.app.state)
+    assert "stage.stalled" not in await event_types(harness, run)
+
+    # Positive control: the same quiet stage without the gate is recorded as stalled.
+    stage = await latest_stage(harness, run)
+    async with harness.factory() as db:
+        await db.execute(
+            update(StageRun).where(StageRun.id == stage.id).values(waiting_input=False)
+        )
+        await db.commit()
+    await started_minutes_ago(harness, run, 30)
+    await detect_lost_engine_runs(harness.app.state)
+    assert "stage.stalled" in await event_types(harness, run)
