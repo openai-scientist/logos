@@ -83,6 +83,20 @@ async def test_total_active_runs_at_the_limit_refuse_any_user(harness: Harness) 
     assert code(await run_in(third, third_session, third_project)) == (409, "PLATFORM_RUN_LIMIT")
 
 
+async def test_a_run_waiting_for_review_leaves_its_slot_in_both_limits(harness: Harness) -> None:
+    await harness.set_platform(max_active_runs_per_user=1, max_active_runs_total=1)
+    client, session, projects = await user_with_projects(harness, "alice", 2)
+    first = (await run_in(client, session, projects[0])).json()["data"]
+    assert code(await run_in(client, session, projects[1])) == (409, "PLATFORM_RUN_LIMIT")
+
+    async with harness.factory() as db:
+        (await db.get(ResearchRun, UUID(first["id"]))).status = "awaiting_review"
+        await db.commit()
+    assert (await run_in(client, session, projects[1])).status_code == 201
+    # The project of that run stays busy: only the two limits changed.
+    assert code(await run_in(client, session, projects[0])) == (409, "PLATFORM_RUN_LIMIT")
+
+
 async def test_ledger_over_the_user_limit_refuses_that_user_only(harness: Harness) -> None:
     await harness.set_platform(user_monthly_token_limit=1000)
     client, session, projects = await user_with_projects(harness, "alice", 2)
