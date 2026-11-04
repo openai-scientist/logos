@@ -1749,7 +1749,9 @@ async def stop_research_run(
     decided_by=None,
     consultation_id=None,
 ):
-    """Cancel the open stage on its engine; the stage becomes STOPPED and the run `stopped`."""
+    """Cancel the open stage on its engine; the stage becomes STOPPED and the run `stopped`.
+    A run still open with no open stage (it waits for its first charter) has nothing to cancel:
+    it only ends, and there is no stage for a decision row, so this returns None."""
     stage = await db.scalar(
         select(StageRun)
         .where(
@@ -1760,7 +1762,29 @@ async def stop_research_run(
         .limit(1)
     )
     if stage is None:
-        raise APIError(409, "RUN_FINISHED", "Run has no stage to stop")
+        if not run_active(run):
+            raise APIError(409, "RUN_FINISHED", "Run has no stage to stop")
+        before = run.status
+        run.status, run.finished_at = "stopped", datetime.now(UTC)
+        append_run_event(
+            db,
+            run,
+            None,
+            "decision.recorded",
+            {"action": "stop"} | ({"reason": reason} if reason else {}),
+            actor=actor,
+        )
+        record_audit(
+            db,
+            actor_user_id=user_id,
+            action="run.status_changed",
+            resource_type="run",
+            resource_id=run.id,
+            project_id=run.project_id,
+            details={"before": before, "after": "stopped"},
+        )
+        await db.flush()
+        return None
     run_id, stage_id, engine_run_id = run.id, stage.id, stage.engine_run_id
     engine_key, running = stage.engine_key, stage.status in {"PENDING", "RUNNING"}
     # The engine calls back while it cancels; commit first to release the row locks.
