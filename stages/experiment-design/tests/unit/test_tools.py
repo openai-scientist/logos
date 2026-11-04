@@ -679,6 +679,33 @@ def test_run_diagnosis_reuses_a_release_with_identical_arguments(tmp_path):
     assert len(ctx.sent) == 2 and len(ws.get("releases")) == 3  # the levels job and one diagnosis
 
 
+def test_the_recorded_twin_size_redraws_the_golden_twin_when_units_repeat(tmp_path, monkeypatch):
+    from logos_analysis import twin
+    from logos_analysis.program import golden
+
+    from logos_experiment_design import programs
+    from logos_experiment_design.science.diagnosis import RepeatedUnits
+    from logos_experiment_design.tools import diagnosis as tool
+    from logos_experiment_design.workspace import limits_of
+
+    ctx, ws = small_world(tmp_path)
+    # every unit holds four rows, so the twin shrinks to a quarter of the rows of the analysis
+    monkeypatch.setattr(
+        tool,
+        "repeated_units",
+        lambda _ctx, _ws, _program, n: (RepeatedUnits(max(2, n // 4), 1.0, 1.0), None),
+    )
+    assert "error" not in call(ctx, ws, "run_diagnosis", hypothesis_ids=["H3"])
+    entry = ws.get("diagnosis")["H3"]
+    rows = entry["repeated_units"]["n_rows"]
+    assert entry["twin"]["n"] == entry["repeated_units"]["n_effective"] < rows
+    answer = ws.get("release_answers")[entry["twin"]["releases"][0]]
+    card = twin.twin_card(answer, ws.get("variables"), limits_of(ws).min_cell)
+    drawn = twin.draw_twin(answer, card, entry["twin"]["n"], entry["twin"]["seed"])
+    again = golden(programs.current(ws, "H3"), card, drawn, entry["twin"]["seed"])
+    assert again["sha256"] == entry["golden"]["sha256"]
+
+
 def test_run_diagnosis_asks_for_nothing_on_the_outcome_of_another_hypothesis(planned):
     ctx, ws = planned
     for request in ctx.sent:

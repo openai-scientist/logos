@@ -313,7 +313,9 @@ def _diagnose_one(
     measured = [v for v in dict.fromkeys([*program.exposure, *program.outcome]) if v not in logged]
     entry["twin"] = {
         "releases": [release["id"]],
-        "n": n,
+        # the rows the golden twin has: repeated units shrink it to the rows that carry as much
+        # information as the clustered ones, and the rehearsal draws the twin again at this size
+        "n": (entry.get("repeated_units") or {}).get("n_effective", n),
         "seed": seed,
         "fidelity": {
             **twin.fidelity(big, answer),
