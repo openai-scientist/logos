@@ -482,6 +482,16 @@ def test_flagged_columns_become_anomalies_with_a_plain_reason(settings):
     assert "nominal" in found[0]["text"]
 
 
+def test_a_column_of_personal_data_becomes_an_anomaly(settings):
+    from logos_dataset.prelude import column_anomalies
+
+    emails = [f"person{i}@example.com" for i in range(300)]
+    found = column_anomalies([_profile_one(pd.DataFrame({"contact": emails}), settings)])
+    assert ("possible_pii:contact", "possible_pii", ["contact"]) in [
+        (a["id"], a["kind"], a["columns"]) for a in found
+    ]
+
+
 def test_the_card_splits_a_repeated_unit_whole_and_says_so(settings):
     from logos_tables.split import exploration_mask
 

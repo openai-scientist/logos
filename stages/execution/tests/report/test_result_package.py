@@ -475,6 +475,24 @@ def test_the_recorded_split_seed_is_the_seed_of_the_draw(done):
     assert split.seed == split_seed(primary_source(snapshot)["sha256"])
 
 
+def test_a_column_of_personal_data_marks_the_data_as_personal(done):
+    _, ws = done
+    snapshot = snapshot_of(ws)
+    flagged = snapshot.model_copy(
+        update={
+            "profile": {
+                **snapshot.profile,
+                "anomalies": [
+                    *snapshot.profile.get("anomalies", []),
+                    {"id": "possible_pii:contact", "kind": "possible_pii", "columns": ["contact"]},
+                ],
+            }
+        }
+    )
+    assert not any(d.personal_data for d in built(ws).provenance.data)
+    assert any(d.personal_data for d in built(ws, snapshot=flagged).provenance.data)
+
+
 def _flow_with(bundle: EvidenceBundle, program: str) -> EvidenceBundle:
     figures = [
         {

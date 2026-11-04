@@ -397,11 +397,14 @@ _COLUMN_REASONS = {
     "reads categorical and numeric columns, so do not use it as a variable of the analysis",
     "measure_assumed": "{name} holds whole numbers, read as an ordered scale: they may be codes "
     "of a nominal scale (for example region 1, 2, 3), so confirm the measure before you use it",
+    "possible_pii": "{name} may identify a person (its name or values look like personal data), "
+    "so check that you may use it and leave it out of the analysis unless you need it",
 }
 
 
 def column_anomalies(variables: list[Variable]) -> list[dict[str, Any]]:
-    """One anomaly per column that the profile flagged as free text or as an assumed measure."""
+    """One anomaly per column that the profile flagged as free text, as an assumed measure or as
+    possible personal data."""
     return [
         {
             "id": f"{kind}:{v.name}",
