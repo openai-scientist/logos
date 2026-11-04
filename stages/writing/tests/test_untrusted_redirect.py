@@ -55,6 +55,12 @@ def test_a_lookup_that_redirects_to_a_private_address_is_refused(monkeypatch, ta
     assert private not in hosts, f"the lookup followed a redirect to {private}"
 
 
+def test_a_host_label_over_63_characters_is_refused_not_raised_as_a_unicode_error():
+    request = httpx.Request("GET", "https://" + "a" * 64 + ".example.com/works/1")
+    with pytest.raises(httpx.ConnectError, match="invalid host"):
+        intake._refuse_inside_the_network(request)
+
+
 def test_a_lookup_that_redirects_to_a_public_service_still_works(monkeypatch):
     """Positive control: the guard must leave an ordinary public redirect alone."""
     hosts = _client_that_answers(monkeypatch, _redirecting_to("https://doi.org/10.1/x"))

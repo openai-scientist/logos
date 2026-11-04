@@ -34,10 +34,15 @@ FetchFactory = Callable[[RunContext], Fetch]
 def _refuse_inside_the_network(request: httpx.Request) -> None:
     """Runs before every request of a lookup, each redirect included: a host that is or resolves to
     an address that is not public is refused. A host that does not resolve is left to the request,
-    which then fails as any unreachable service does."""
+    which then fails as any unreachable service does. A host that cannot be encoded for the
+    lookup (a label over 63 characters) is refused too."""
     host = request.url.host
     try:
         addresses = {info[4][0] for info in socket.getaddrinfo(host, request.url.port or 443)}
+    except UnicodeError:
+        raise httpx.ConnectError(
+            f"refused a lookup with an invalid host: {host[:80]}", request=request
+        ) from None
     except OSError:
         return
     for address in addresses:
