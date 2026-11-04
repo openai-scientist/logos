@@ -271,3 +271,26 @@ def test_the_plan_says_a_test_that_did_not_finish_and_not_that_a_program_failed(
     assert aside_of(ws)["H3"]["failure"] == "not_diagnosed"
     lines = aside_lines({"id": "H3", **aside_of(ws)["H3"]})
     assert "did not finish" in lines and "does not compute" not in lines
+
+
+def _student_h3(ws):
+    put(
+        ws,
+        "hypotheses",
+        [{**h, "origin": "student"} if h["id"] == "H3" else h for h in ws.get("hypotheses")],
+    )
+
+
+def test_neither_the_agent_nor_code_sets_aside_the_claim_the_student_stated(diagnosed, monkeypatch):
+    ctx, ws = diagnosed
+    _student_h3(ws)
+    failing(monkeypatch, "H3")
+    call(ctx, ws, "run_diagnosis")
+    repair(ctx, ws, "H3")
+    call(ctx, ws, "run_diagnosis")
+    assert len(ws.get("compile_status")["H3"]["failed_shas"]) == 2  # a plain H3 is set aside now
+    refused = call(ctx, ws, "set_aside", hypothesis_id="H3", reason="too few rows")
+    assert "claim the student stated" in refused["error"]
+    assert items.set_aside_undiagnosed(ws) is False
+    assert [h["id"] for h in hypotheses_of(ws)] == ["H1", "H2", "H3"]
+    assert aside_of(ws) == {}

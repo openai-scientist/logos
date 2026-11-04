@@ -42,6 +42,8 @@ class Origin(StrEnum):
     literature = "literature"
     data = "data"
     user = "user"
+    #: The claim the student stated before the review, as the first hypothesis.
+    student = "student"
 
 
 class ConfirmationTier(StrEnum):

@@ -64,6 +64,25 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The list is read from the data dictionary. Nothing is changed.",
         risk="None beyond the cost of reading; no data row is shown.",
     ),
+    "hypothesis.state_claim": Checkpoint(
+        decides="State the claim you want tested, or skip and let the review propose the claims.",
+        why="A claim you fix before the review is a confirmatory test. The review adds the claims "
+        "it finds in the literature beside yours.",
+        if_approved="Your claim joins the review as the first hypothesis, in your name. No step "
+        "removes it.",
+        risk="A column that is a key, is measured after the outcome or repeats the outcome makes "
+        "a weak claim. The checks show this, and the claim stays until you choose otherwise.",
+        otherwise="Skip: the review proposes the claims itself and records that you stated none.",
+    ),
+    "hypothesis.record_claim": Checkpoint(
+        decides="Store the claim you stated as a hypothesis.",
+        why="The claim enters the review with the same fields as every hypothesis, written by "
+        "code from your answer.",
+        if_approved="The claim is saved as the first hypothesis. Code checks it like any other "
+        "and lists each check it fails as a known gap.",
+        risk="A claim with no supporting paper fails the checks that need one. It is kept and "
+        "the gap is shown.",
+    ),
     "hypothesis.propose": Checkpoint(
         decides="Propose a hypothesis on one cell of the evidence map.",
         why="A hypothesis is a claim that your data can test. It must rest on the cards.",
@@ -87,7 +106,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="Choose which hypotheses go on to experiment design, and which one is primary.",
         why="Only the chosen hypotheses are designed and tested. The primary one carries the "
         "main claim of the study.",
-        if_approved="The set is handed to the next stage.",
+        if_approved="The set is handed to the next stage. A claim you stated is always in it, "
+        "even when it fails a check that the question shows.",
         risk="A choice made because a result looks promising, or one that is too wide, weakens "
         "what the study can claim.",
     ),

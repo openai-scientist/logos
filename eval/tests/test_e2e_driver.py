@@ -534,6 +534,36 @@ def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
     assert e2e.decide({"kind": "artifact_review"}, still)[0] == {"action": "approve"}
 
 
+def _claim_question() -> dict[str, Any]:
+    return {
+        "kind": "question",
+        "prompt": f"Decision: {e2e.STATE_CLAIM_WORDS}, or skip.\nThe data shows: 12 columns.",
+        "options": [{"option_id": "state"}, {"option_id": "skip"}, {"option_id": "other"}],
+        "default_option_id": "skip",
+    }
+
+
+def test_e2e_the_claim_question_is_answered_with_the_given_claim_and_skipped_without_one() -> None:
+    claim = {"outcome": "JobSat", "exposure": "RemoteWork", "direction": "> 0"}
+    body, rule = e2e.decide(_claim_question(), None, claim)
+    assert body == {"action": "answer", "option_id": "state", "params": claim}
+    assert rule == "state the claim of the student"
+    assert e2e.decide(_claim_question())[0] == {"action": "answer", "option_id": "skip"}
+    # a claim does not change the answer to any other question
+    other = {**_pinned("Pick a column"), "default_option_id": "reject"}
+    assert e2e.decide(other, None, claim)[0]["option_id"] == "reject"
+
+
+def test_e2e_the_claim_flag_is_read_from_the_command_line() -> None:
+    base = ["--file", "t.csv", "--out", "o"]
+    assert e2e.parse_args(base).claim is None
+    assert e2e.parse_args([*base, "--claim", "JobSat", "RemoteWork", "> 0"]).claim == [
+        "JobSat",
+        "RemoteWork",
+        "> 0",
+    ]
+
+
 def test_e2e_the_dissent_flag_is_read_from_the_command_line() -> None:
     base = ["--file", "t.csv", "--out", "o"]
     assert e2e.parse_args(base).dissent is False

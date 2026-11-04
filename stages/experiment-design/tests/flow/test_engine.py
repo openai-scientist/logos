@@ -266,6 +266,24 @@ async def test_a_hypothesis_keeps_the_id_it_had_at_the_hypothesis_gate(tmp_path,
     assert "H3" not in files["sap.md"][1].decode()
 
 
+async def test_the_claim_the_student_stated_stays_in_the_plan_up_to_the_lock(tmp_path):
+    body = world.set_dict()
+    body["hypotheses"][1]["origin"] = "student"
+    stated = body["hypotheses"][1]
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(h, PRESENT, hypothesis_set=body)
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    assert "lock.json" in files
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert [x.get("origin") for x in plan.hypotheses] == [None, "student", None]
+    claim = plan.hypotheses[1]
+    assert (claim["statement"], claim["claim_key"]) == (stated["statement"], stated["claim_key"])
+    assert plan.set_aside == []
+    assert stated["statement"] in files["sap.md"][1].decode()
+
+
 async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tmp_path):
     snapshot = world.snapshot_dict()
     (validation,) = [s for s in snapshot["sources"] if s["role"] == "validation"]

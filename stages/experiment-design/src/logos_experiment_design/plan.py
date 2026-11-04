@@ -154,6 +154,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "statement": h["statement"],
         "claim_type": h["claim_type"],
         "role": "primary" if h["primary"] else "secondary",
+        # left out unless the student stated the claim, so every other plan keeps its hash
+        **({"origin": h["origin"]} if h.get("origin") == "student" else {}),
         "label": rule["label"] if rule else None,
         "label_reason": label_reason(ws, hid, rule),
         # a requirement on the outcome is never a filter; the plan states it as a limitation

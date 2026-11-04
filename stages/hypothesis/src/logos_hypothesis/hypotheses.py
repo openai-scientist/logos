@@ -50,6 +50,8 @@ DICTIONARY_COLUMNS = ActionType(
     name="hypothesis.dictionary_columns", group=ActionGroup.read_compute
 )
 SELECT_SET = "hypothesis.select_set"
+#: The origin of the claim the student stated before the review. No step drops it.
+STUDENT = "student"
 
 MIN_SET = 2
 #: The labels that come from the cards of the cell; the others come from the search.
@@ -168,6 +170,31 @@ def _pair(h: dict[str, Any]) -> tuple[str, str]:
     return h["exposure"], h["outcome"]
 
 
+def student_ids(ws: Workspace) -> list[str]:
+    """The ids of the claims the student stated."""
+    return [h["id"] for h in _hypotheses(ws) if h.get("origin") == STUDENT]
+
+
+def with_student(ws: Workspace, ids: list[str]) -> list[str]:
+    """``ids`` with each claim of the student in front when it is missing: the claim is selected
+    before the agent chooses."""
+    return [*(i for i in student_ids(ws) if i not in ids), *ids]
+
+
+def known_gaps(ws: Workspace) -> None:
+    """Write on each claim of the student the checks it fails. Such a claim is kept; the failed
+    checks stay on its record, in the question and in the gaps of the stage."""
+    found = _hypotheses(ws)
+    if not any(h.get("origin") == STUDENT for h in found):
+        return
+    updated = [
+        {**h, "known_gaps": hypothesis_problems(h, ws)} if h.get("origin") == STUDENT else h
+        for h in found
+    ]
+    if updated != found:
+        ws.put("hypotheses", updated, Actor.code)
+
+
 def _offered_pairs(ws: Workspace) -> int:
     """How many exposure-outcome pairs of the map the dataset can test (all of them without a
     dataset)."""
@@ -241,8 +268,22 @@ def risk_gaps(ws: Workspace) -> list[str]:
     ]
 
 
+def student_gaps(ws: Workspace) -> list[str]:
+    """The checks a claim of the student fails. The claim stays in the set; the checks are known
+    gaps, and a claim with no supporting card has no confounder to name, so it always shows one."""
+    selected = ws.get("selected_set")
+    if selected is None:
+        return []
+    return [
+        f"{h['id']}: the claim you stated is kept although it fails this check: {problem}"
+        for h in _hypotheses(ws)
+        if h.get("origin") == STUDENT and h["id"] in selected["ids"]
+        for problem in hypothesis_problems(h, ws)
+    ]
+
+
 def selection_gaps(ws: Workspace) -> list[str]:
-    return breadth_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws)
+    return breadth_gaps(ws) + outcome_gaps(ws) + risk_gaps(ws) + student_gaps(ws)
 
 
 def _after_outcome(h: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> list[str]:
@@ -329,6 +370,8 @@ def check_hypotheses(ws: Workspace) -> CheckResult:
     if repeated := sorted({k for k in keys if keys.count(k) > 1}):
         problems.append(f"claim keys are not distinct: {repeated}")
     for h in found:
+        if h.get("origin") == STUDENT:
+            continue  # the student keeps the claim; its failed checks are known gaps
         problems += [f"{h['id']}: {p}" for p in hypothesis_problems(h, ws)]
     if not problems:
         return CheckResult(True)
@@ -587,6 +630,8 @@ def _set_problems(
     stray = [str(d.get("id")) for d in dropped if d.get("id") not in by_id or d.get("id") in ids]
     if stray:
         problems.append(f"dropped lists hypotheses that do not exist or are selected: {stray}")
+    if absent := [i for i in student_ids(ws) if i not in ids]:
+        problems.append(f"{absent} is the claim the student stated, so it is always selected")
     if len(ids) < MIN_SET:
         problems.append(f"select at least {MIN_SET} hypotheses")
     if unknown := [i for i in ids if i not in by_id]:
@@ -607,7 +652,7 @@ def _set_problems(
     return problems + coverage.problems(ws, not_studied, ids)
 
 
-_DIRECTION = {
+DIRECTION_WORDS = {
     "> 0": "higher exposure, higher outcome",
     "< 0": "higher exposure, lower outcome",
     "!= 0": "a difference in either direction",
@@ -616,6 +661,8 @@ _DIRECTION = {
 #: The most characters of the question the selection words may fill.
 _QUESTION_LIMIT = 1800
 _PRIOR_ART_TITLE = 60
+#: The most characters of the failed checks of the student's claim that the question shows.
+_STUDENT_PROBLEMS = 300
 #: How many times a selection that reads none of an outcome of the question was sent back. It is
 #: kept in the workspace because a guard sees no decision log.
 OUTCOME_REFUSALS = "outcome_refusals"
@@ -657,9 +704,17 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int) -> str:
     sentence of its statement, when that sentence is short."""
     line = (
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
-        f"{_columns(h, 'outcome')}; expects {_DIRECTION.get(h['prediction'], h['prediction'])}; "
+        f"{_columns(h, 'outcome')}; expects "
+        f"{DIRECTION_WORDS.get(h['prediction'], h['prediction'])}; "
         f"{h.get('claim_type') or 'claim'}; {COVARIATES_WORDS}; prior art: {_prior_art_label(h)}."
     )
+    if h.get("origin") == STUDENT:
+        line += " This is the claim you stated; it is always selected."
+        if problems := hypothesis_problems(h, current_workspace()):
+            line += (
+                f" It fails these checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}. "
+                "Approving keeps it with these gaps."
+            )
     if support := h.get("evidence_support"):
         line += f" Evidence: {sentence(support)}."
     if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
@@ -758,9 +813,10 @@ def describe_selection(args: SelectArgs) -> str:
     ws = current_workspace()
     by_id = {h["id"]: h for h in _hypotheses(ws)}
     reasons = {d.id: d.reason for d in args.dropped}
-    left_out = [i for i in by_id if i not in args.ids]
+    ids = with_student(ws, list(args.ids))
+    left_out = [i for i in by_id if i not in ids]
     entries = [n.model_dump() for n in args.not_studied]
-    mismatch = unread_outcomes(ws, list(args.ids))
+    mismatch = unread_outcomes(ws, ids)
     one = len(outcome_needs(ws)) == 1
     note = (
         [
@@ -776,10 +832,10 @@ def describe_selection(args: SelectArgs) -> str:
             _chosen_line(by_id[i], i == args.primary, limit)
             if i in by_id
             else f"- {i}: not a proposed hypothesis"
-            for i in args.ids
+            for i in ids
         ]
-        studied_rows, studied_head = coverage.question_rows(ws, entries, args.ids, 200)
-        listed = exposure_listing.question_lines(listing_of(ws, list(args.ids)), limit * 2)
+        studied_rows, studied_head = coverage.question_rows(ws, entries, ids, 200)
+        listed = exposure_listing.question_lines(listing_of(ws, ids), limit * 2)
         shown, shown_studied = len(left_out), len(studied_rows)
         while True:
             rows = [
@@ -794,7 +850,7 @@ def describe_selection(args: SelectArgs) -> str:
                 studied.append(f"- and {more} more not studied, not shown here")
             text = "\n".join(
                 [
-                    f"Selected ({len(args.ids)}), primary {args.primary}:",
+                    f"Selected ({len(ids)}), primary {args.primary}:",
                     *note,
                     *chosen,
                     *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
@@ -841,6 +897,12 @@ def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
     return "; ".join(parts) + ". A hypothesis on another outcome may stay beside it"
 
 
+def _kept_dropped(ws: Workspace, dropped: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``dropped`` without the claim of the student: no step drops it."""
+    held = student_ids(ws)
+    return [d for d in dropped if d.get("id") not in held]
+
+
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """A selection that ``check_selected_set`` would refuse is refused before the researcher is
     asked, with the words of that check: a person never approves what code already refuses. A
@@ -848,12 +910,13 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     times."""
     if action.name != SELECT_SET:
         return None
-    ids, primary = list(args.get("ids") or []), str(args.get("primary") or "")
+    ws = current_workspace()
+    ids, primary = with_student(ws, list(args.get("ids") or [])), str(args.get("primary") or "")
     problems = _set_problems(
-        current_workspace(),
+        ws,
         ids,
         primary,
-        list(args.get("dropped") or []),
+        _kept_dropped(ws, list(args.get("dropped") or [])),
         list(args.get("not_studied") or []),
     )
     if problems:
@@ -866,17 +929,19 @@ GUARDS = [select_guard]
 
 def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws = current_workspace()
-    dropped = [d.model_dump() for d in args.dropped]
+    ids = with_student(ws, list(args.ids))
+    dropped = _kept_dropped(ws, [d.model_dump() for d in args.dropped])
     entries = [n.model_dump() for n in args.not_studied]
-    if problems := _set_problems(ws, args.ids, args.primary, dropped, entries):
+    if problems := _set_problems(ws, ids, args.primary, dropped, entries):
         return {"error": "; ".join(problems)}
-    left_out, _ = coverage.resolve(ws, entries, args.ids)
-    chosen: dict[str, Any] = {"ids": list(args.ids), "primary": args.primary, "dropped": dropped}
+    left_out, _ = coverage.resolve(ws, entries, ids)
+    chosen: dict[str, Any] = {"ids": ids, "primary": args.primary, "dropped": dropped}
     if left_out:
         chosen["not_studied"] = left_out
     ws.put("selected_set", chosen, Actor.agent)
-    ws.put(EXPOSURE_LISTING, listing_of(ws, list(args.ids)), Actor.code)
-    return {"ok": True, "ids": args.ids, "primary": args.primary}
+    ws.put(EXPOSURE_LISTING, listing_of(ws, ids), Actor.code)
+    known_gaps(ws)
+    return {"ok": True, "ids": ids, "primary": args.primary}
 
 
 def check_selected_set(ws: Workspace) -> CheckResult:
@@ -938,9 +1003,11 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
     )
     select = Tool(
         "select_set",
-        "Select the hypotheses to hand to experiment design and name the primary one. The "
-        "selection holds at least hypotheses_min distinct exposure-outcome pairs, or every pair "
-        "proposed when there are fewer. Every proposed hypothesis you do not select goes in "
+        "Select the hypotheses to hand to experiment design and name the primary one. The claim "
+        "the student stated (origin student) is always selected by code and counts as one "
+        "hypothesis; it is never dropped. The selection holds at least hypotheses_min distinct "
+        "exposure-outcome pairs, or every pair proposed when there are fewer. Every proposed "
+        "hypothesis you do not select goes in "
         "dropped with a short reason. Every testable target with no hypothesis goes in "
         "not_studied with a short reason: a protocol cell ('exposure label x outcome label') or "
         "a dataset column that is in no concept; one entry may list many targets. Code also lists "
