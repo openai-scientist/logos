@@ -82,6 +82,7 @@ CATALOGUE: Mapping[str, ActionType] = {
         ActionGroup.pinned,
         "dataset.define_outcome",
         "dataset.join_public_data",
+        "hypothesis.state_claim",
         "hypothesis.select_set",
         "experiment_design.define_estimand",
         "experiment_design.lock_plan",

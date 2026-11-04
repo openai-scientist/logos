@@ -42,6 +42,8 @@ def aside_problem(ws: Workspace, hid: str) -> str | None:
     """Why ``hid`` may not be set aside now, or None."""
     if reason := unknown_hypothesis(ws, hid):
         return reason
+    if (hypothesis_of(ws, hid) or {}).get("origin") == "student":
+        return f"{hid} is the claim the student stated, so the plan keeps it and states its gaps"
     if ws.get("lock") is not None:
         return "the plan is locked already"
     current = programs.current(ws, hid)

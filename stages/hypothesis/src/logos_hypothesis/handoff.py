@@ -116,7 +116,7 @@ def _hypothesis(h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
         claim_type=h["claim_type"],
         confounders=[c["name"] for c in h["confounders"]],
         constructs=[Construct(**c) for c in h["constructs"]],
-        origin="literature",
+        origin="student" if h["origin"] == "student" else "literature",
         new_reason=RESEARCHER_REASON if by_researcher else None,
     )
 

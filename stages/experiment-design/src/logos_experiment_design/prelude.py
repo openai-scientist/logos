@@ -34,6 +34,7 @@ _HYPOTHESIS_FIELDS = (
     "evidence_trail",
     "prior_effect_range",
     "falsification",
+    "origin",
 )
 
 

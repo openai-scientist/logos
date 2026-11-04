@@ -85,6 +85,13 @@ from logos_hypothesis.hypotheses import (
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.settings import HypothesisSettings
+from logos_hypothesis.student_claim import (
+    RECORD_CLAIM,
+    STATE_CLAIM,
+    ask_claim,
+    claim_call,
+    student_tools,
+)
 
 ENGINE_KEY = names.ENGINE_KEY
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
@@ -174,6 +181,13 @@ to count the columns.
     again they are kept and the researcher sees the risk.
   Argue the confounders from the cards: they state what the claim assumes away, and the design
   stage's reviewers read them. They do not choose the covariates.
+  When the object "student_claim" has status stated, the student gave an outcome column, an
+  exposure column and a direction before the review. Code stores that claim as the first
+  hypothesis with origin student, writing every field, before you propose; you do not write,
+  change or drop it, and it counts as one known hypothesis. Propose the other hypotheses beside
+  it, and list its two columns in concepts of the protocol so that it sits on a cell of the map.
+  It cites no card, so it fails the checks that need one; such a check never removes it, and the
+  failed check stays a known gap on its record.
   Code sets the id, the claim key, the contribution type and the prior effect range. A cell
   groups several columns: cite only cards whose effect is about your own exposure and outcome
   columns. Code counts the cited effects by direction against your prediction and checks each
@@ -186,7 +200,9 @@ to count the columns.
   the selection holds at least hypotheses_min distinct pairs, or all pairs proposed when there
   are fewer. Every proposed hypothesis you do not select goes in dropped with a short reason in
   plain words; code refuses a selection that leaves one out without a reason. The researcher
-  may be asked to approve it and sees these reasons. When the researcher refused a selection
+  may be asked to approve it and sees these reasons. Code selects the claim of the student
+  whatever ids you give, never lets it into dropped, and shows the researcher each check it fails;
+  the researcher can keep it. When the researcher refused a selection
   with words, those words rule: follow them. The breadth floor then falls to two pairs and a
   selection below hypotheses_min is recorded as a gap that quotes the words; do not propose
   more hypotheses to reach hypotheses_min.
@@ -322,7 +338,13 @@ CONTRACT = [
         by_code=build_map_call,
         label="the map of the evidence",
     ),
-    ContractItem("hypotheses", "hypotheses", check_hypotheses, label="the hypotheses"),
+    ContractItem(
+        "hypotheses",
+        "hypotheses",
+        check_hypotheses,
+        by_code=claim_call,
+        label="the hypotheses",
+    ),
     ContractItem(
         "selected_set", "selected_set", check_selected_set, label="the choice of hypotheses"
     ),
@@ -339,6 +361,8 @@ ACTIONS = {
         PROPOSE,
         CHECK_PRIOR_ART,
         DICTIONARY_COLUMNS,
+        STATE_CLAIM,
+        RECORD_CLAIM,
     )
 }
 
@@ -354,7 +378,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         engine_key=ENGINE_KEY,
         version=__version__,
         contract=CONTRACT,
-        prelude=[_prelude_question, _prelude_snapshot],
+        prelude=[_prelude_question, _prelude_snapshot, ask_claim],
         tools=[
             *protocol_tools(),
             *search_tools(literature),
@@ -362,6 +386,7 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
             *card_tools(),
             *appraisal_tools(),
             *map_tools(),
+            *student_tools(),
             *hypothesis_tools(literature),
         ],
         actions=ACTIONS,

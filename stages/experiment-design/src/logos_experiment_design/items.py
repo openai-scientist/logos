@@ -387,7 +387,11 @@ def set_aside_undiagnosed(ws: Workspace) -> bool:
     finish, so the plan locks with the others and states the gap. False when there is none, or when
     no hypothesis would stay: the researcher then has to say what to do. The primary leaves last,
     so the primary that takes its place is one that stays."""
-    found = {h["id"]: _cannot_be_diagnosed(ws, h["id"]) for h in hypotheses_of(ws)}
+    # the claim the student stated is never left out by code: it stays red for the researcher
+    found = {
+        h["id"]: None if h.get("origin") == "student" else _cannot_be_diagnosed(ws, h["id"])
+        for h in hypotheses_of(ws)
+    }
     leaving = {hid: reason for hid, reason in found.items() if reason}
     if not leaving or len(leaving) == len(found):
         return False

@@ -47,6 +47,9 @@ PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
 PRIOR_KNOWLEDGE = "have you already looked at this dataset"
+#: The decision words of the question that asks for the student's claim, and its option to state.
+STATE_CLAIM_WORDS = "State the claim you want tested"
+STATE_CLAIM_OPTION = "state"
 #: The dissenting researcher (``--dissent``): the opening words of the question, and the reason it
 #: types the one time it says no. Each reason fits any plan.
 DISSENT = {
@@ -238,11 +241,16 @@ class Platform:
 # -- the scripted researcher ----------------------------------------------------------------
 
 
-def decide(gate: dict[str, Any], dissent: set[str] | None = None) -> tuple[dict[str, Any], str]:
+def decide(
+    gate: dict[str, Any],
+    dissent: set[str] | None = None,
+    claim: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], str]:
     """The answer to an open gate and the rule that gave it. A review gate is approved. The pinned
     selection and lock questions are approved: the question offers approve or reject on the
-    agent's own call, so the first two hypotheses cannot be picked here. Any other question takes
-    the recommended option.
+    agent's own call, so the first two hypotheses cannot be picked here. The question for the
+    student's claim is answered with ``claim`` (outcome, exposure, direction) when it is given.
+    Any other question takes the recommended option.
 
     ``dissent`` names the pinned questions ("lock", "select") the researcher still answers with a
     typed reason instead of an approval; each is taken out of the set when it is used, so every
@@ -259,6 +267,11 @@ def decide(gate: dict[str, Any], dissent: set[str] | None = None) -> tuple[dict[
             return {"action": "answer", "option_id": "other", "text": reason}, (
                 f"dissent {kind}: say no once with a typed reason"
             )
+    if claim and STATE_CLAIM_WORDS in prompt and STATE_CLAIM_OPTION in options:
+        return (
+            {"action": "answer", "option_id": STATE_CLAIM_OPTION, "params": dict(claim)},
+            "state the claim of the student",
+        )
     for pinned in (SELECT_SET, LOCK_PLAN):
         if pinned in prompt and "approve" in options:
             return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
@@ -289,6 +302,8 @@ class Config:
     pi_seconds: float = 600.0
     #: Say no once to the lock and once to the selection, each with a typed reason.
     dissent: bool = False
+    #: The claim of the student (outcome, exposure, direction) that answers the claim question.
+    claim: dict[str, str] | None = None
 
 
 @dataclass
@@ -467,7 +482,7 @@ def drive(
             sid, key = stage["stage_run_id"], stage["stage_key"]
             gate = stage.get("open_gate")
             if gate and (sid, gate["gate_id"]) not in answered:
-                body, rule = decide(gate, dissent)
+                body, rule = decide(gate, dissent, config.claim)
                 platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
                 answered.add((sid, gate["gate_id"]))
                 record.answers.append(
@@ -626,6 +641,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="say no once to the lock and once to the hypothesis selection, each with a typed "
         "reason; every other question takes its usual answer",
     )
+    parser.add_argument(
+        "--claim",
+        nargs=3,
+        metavar=("OUTCOME", "EXPOSURE", "DIRECTION"),
+        help="the claim of the student: two columns of the table and a direction ('> 0', "
+        "'< 0', '!= 0' or '≈ 0'); without it the claim question is skipped",
+    )
     return parser.parse_args(argv)
 
 
@@ -642,8 +664,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     except EnvError as exc:
         print(f"models: {exc}", file=sys.stderr)
         return 2
+    claim = (
+        dict(zip(("outcome", "exposure", "direction"), args.claim, strict=True))
+        if args.claim
+        else None
+    )
     config = Config(
-        args.problem, args.domain, args.hours * 3600, args.poll, args.email, dissent=args.dissent
+        args.problem,
+        args.domain,
+        args.hours * 3600,
+        args.poll,
+        args.email,
+        dissent=args.dissent,
+        claim=claim,
     )
     record = Record()
     platform = Platform(args.url, args.origin)

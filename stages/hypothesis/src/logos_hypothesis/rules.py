@@ -154,6 +154,18 @@ ENGINE = (
         "hypotheses:_set_problems",
     ),
     Rule(
+        "Code stores that claim as the first hypothesis with origin student, writing every field",
+        "student_claim:student_hypothesis",
+    ),
+    Rule(
+        "Code selects the claim of the student whatever ids you give, never lets it into dropped",
+        "hypotheses:with_student",
+    ),
+    Rule(
+        "such a check never removes it, and the failed check stays a known gap on its record",
+        "hypotheses:known_gaps",
+    ),
+    Rule(
         "Each target without a hypothesis goes in not_studied with a short reason",
         "coverage:problems",
     ),
@@ -856,6 +868,9 @@ BOUNDARIES = (
     Boundary("hypotheses.contribution_type", "derive", "evidence.evidence_map:contribution_type"),
     Boundary("hypotheses.contribution_type", "check", "hypotheses:_prior_art"),
     Boundary("hypotheses.origin", "derive", "hypotheses:record_hypothesis"),
+    # A claim the student stated is stored by code with origin student; a selection always holds it
+    # and no step drops it.
+    Boundary("hypotheses.origin", "check", "hypotheses:_set_problems"),
     # Code builds the trail from the cell and the cards of the proposal; the cards must be in
     # that cell.
     Boundary("hypotheses.evidence_trail", "check", "hypotheses:hypothesis_problems"),

@@ -108,7 +108,7 @@ class Hypothesis(_Open):
     claim_type: Literal["association", "causal", "prediction"] = "association"
     confounders: list[str] = Field(default_factory=list)  # variables of the card
     constructs: list[Construct] = Field(default_factory=list)
-    origin: Literal["literature", "data"] = "literature"
+    origin: Literal["literature", "data", "student"] = "literature"
     pattern_ids: list[str] = Field(default_factory=list)  # Pattern.pattern_id values, origin "data"
     # why a claim already tested as not supported or trivial is proposed again
     new_reason: str | None = None

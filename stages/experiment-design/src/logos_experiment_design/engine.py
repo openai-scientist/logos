@@ -253,7 +253,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   hypothesis left becomes the primary and the lock question names it. When your repair of the
   design diagnosis ends, code itself sets aside with the same effect each hypothesis whose
   current program is the second one that does not compute, or whose finished diagnosis of the
-  current program fails a check, as long as another hypothesis stays.
+  current program fails a check, as long as another hypothesis stays. A hypothesis with origin
+  student is the claim the student stated: set_aside refuses it and code never sets it aside, so
+  repair its program until it computes, or call cannot_repair and the researcher decides.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every

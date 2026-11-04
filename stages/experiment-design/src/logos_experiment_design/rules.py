@@ -275,6 +275,10 @@ ENGINE = (
         "effect each hypothesis whose current program is the second one that does not compute",
         "items:set_aside_undiagnosed",
     ),
+    Rule(
+        "set_aside refuses it and code never sets it aside",
+        "tools.aside:aside_problem",
+    ),
     Rule("is not met; make the program cheaper", "items:check_design_diagnosis"),
     Rule(
         "each hypothesis maps the variables of its program to the validation columns",
@@ -1279,6 +1283,7 @@ BOUNDARIES = (
     Boundary("set_aside", "check", "tools.aside:aside_problem"),
     Boundary("hypotheses.claim_type", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.role", "derive", "plan:_hypothesis"),
+    Boundary("hypotheses.origin", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.outcome_requirements", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.population_limitations", "derive", "prelude:prelude_inputs"),
     # Only the researcher's recorded reply enters; an agent's text is never a reply.
