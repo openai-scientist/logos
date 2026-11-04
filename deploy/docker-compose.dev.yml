@@ -186,7 +186,7 @@ services:
       <<: *keys
       WRITING_PORT: "8000"
     ports:
-      - "127.0.0.1:${WRITING_PORT:-8005}:8000"
+      - "127.0.0.1:${WRITING_PORT:-8007}:8000"
     volumes:
       # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
       - logos_writing_runs:/app/project/runs
