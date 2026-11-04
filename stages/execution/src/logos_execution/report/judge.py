@@ -396,6 +396,7 @@ def realised_power(
         se = ((results.get(verdict["experiment_id"]) or {}).get("estimate") or {}).get("se")
         if (
             hypotheses[hid].get("label") == "exploratory"
+            or rule.get("direction") == "≈ 0"
             or rule.get("sesoi") is None
             or planned is None
             or not se

@@ -777,6 +777,18 @@ def test_no_realised_power_without_a_standard_error_or_a_diagnosis():
     assert realised_power(bare, results, judge(bare, results)) == {}
 
 
+def test_an_equivalence_hypothesis_has_no_realised_power():
+    body = s.plan_json()
+    body["design_diagnosis"] = {"hypotheses": {"H1": {"alpha": 0.0125, "power": {"value": 0.9}}}}
+    results = results_with({**s.SUPPORTED, "se": 0.2259})
+    for direction, kept in (("≈ 0", False), ("> 0", True)):
+        for h in body["hypotheses"]:
+            if h["id"] == "H1":
+                h["decision_rule"]["direction"] = direction
+        plan = AnalysisPlan.model_validate(body)
+        assert ("H1" in realised_power(plan, results, judge(plan, results))) is kept
+
+
 def _plan_with_margin(margin):
     raw = s.plan_json()
     for h in raw["hypotheses"]:
