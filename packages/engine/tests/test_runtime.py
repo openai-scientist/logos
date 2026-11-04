@@ -8,6 +8,7 @@ from dataclasses import replace
 from logos_contract import Phase
 from logos_contract.paths import ENGINE_RUN_FINISH
 
+from logos_engine.runtime.manager import MAX_RESTARTS
 from logos_engine.spec import Step, StepResult
 from logos_engine.testing import EngineHarness, FakeLLMFactory, SampleHooks, sample_spec
 from logos_engine.testing.harness import keys
@@ -274,14 +275,14 @@ async def test_a_run_that_keeps_killing_the_engine_ends_failed_at_the_third_rest
     for restarts in (1, 2):
         hooks = SampleHooks(block=asyncio.Event())
         h.spec = sample_spec(hooks)
-        await h.restart()
+        await h.restart(killed=True)
         state = await h.state(run_id)
         assert state["phase"] == "paused" and state["pause_reason"] == "interrupted"
         assert h.manager.runs[run_id].store.record.restarts == restarts
         assert (await h.resume(run_id, keys())).status_code == 200
         await _until(lambda hooks=hooks: hooks.calls["write"] == 1)
 
-    await h.restart()  # the third restart inside the same step
+    await h.restart(killed=True)  # the third restart inside the same step
     state = await h.state(run_id)
     assert state["phase"] == "failed"
     assert state["failure"]["code"] == "ENGINE_RESTARTS"
@@ -303,11 +304,29 @@ async def test_a_completed_step_resets_the_restart_count(make):
     await _until(lambda: hooks.calls["write"] == 1)
 
     h.spec = sample_spec(SampleHooks())
-    await h.restart()
+    await h.restart(killed=True)
     assert h.manager.runs[run_id].store.record.restarts == 1
     assert (await h.resume(run_id, keys())).status_code == 200
     await h.wait_phase(run_id, "published")
     assert h.manager.runs[run_id].store.record.restarts == 0
+
+
+async def test_clean_shutdowns_during_one_step_do_not_count_as_restarts(make):
+    hooks = SampleHooks(block=asyncio.Event())
+    h = await make(hooks=hooks)
+    run_id = await h.create("auto")
+    await _until(lambda: hooks.calls["write"] == 1)
+
+    for _ in range(MAX_RESTARTS):
+        hooks = SampleHooks(block=asyncio.Event())
+        h.spec = sample_spec(hooks)
+        await h.restart()  # a deploy: shutdown marks the run, startup recovers it
+        state = await h.state(run_id)
+        assert state["phase"] == "paused" and state["pause_reason"] == "interrupted"
+        record = h.manager.runs[run_id].store.record
+        assert record.restarts == 0 and record.clean_stop is False
+        assert (await h.resume(run_id, keys())).status_code == 200
+        await _until(lambda hooks=hooks: hooks.calls["write"] == 1)
 
 
 async def test_a_record_without_the_restart_field_reads_as_zero(make):

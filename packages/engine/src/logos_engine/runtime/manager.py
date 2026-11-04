@@ -170,8 +170,11 @@ class RunManager:
             record = store.record
             self.runs[record.engine_run_id] = handle
             self.by_stage_run[record.stage_run_id] = record.engine_run_id
+            clean = record.clean_stop
+            if clean:
+                store.update(clean_stop=False)
             if record.phase not in TERMINAL_PHASES | {Phase.paused, Phase.awaiting_researcher}:
-                restarts = record.restarts + 1
+                restarts = record.restarts if clean else record.restarts + 1
                 store.update(restarts=restarts)
                 if restarts >= MAX_RESTARTS:
                     finish(
@@ -189,11 +192,16 @@ class RunManager:
             self.outbox.notify(store, handle.platform)
 
     async def shutdown(self) -> None:
-        """Stop tasks without changing any run: the next startup recovers them."""
-        tasks = [h.task for h in self.runs.values() if h.alive]
+        """Stop tasks and mark each stopped run as cleanly stopped: the next startup recovers it
+        without counting a restart. A process killed without this call still counts."""
+        stopped = [h for h in self.runs.values() if h.alive]
+        tasks = [h.task for h in stopped if h.task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for handle in stopped:
+            if handle.store.record.phase not in TERMINAL_PHASES:
+                handle.store.update(clean_stop=True)
         await self.outbox.close()
         for handle in self.runs.values():
             await handle.platform.aclose()

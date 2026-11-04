@@ -129,6 +129,8 @@ class RunRecord(BaseModel):
     provider_step: str | None = None  # the step that paused; its completion resets the count
     #: Engine restarts while the run was in progress since a step last completed.
     restarts: int = 0
+    #: ``shutdown`` stopped the runner on purpose; the next startup does not count a restart.
+    clean_stop: bool = False
     pause_reason: PauseReason | None = None
     failure: FailureInfo | None = None
     open_gate: Gate | None = None
