@@ -24,6 +24,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from logos_eval.e2e_checks import FAIL
 from logos_eval.planted_score import score
 from logos_eval.planted_table import generate
 
@@ -76,6 +77,13 @@ def score_run(truth_file: Path, run_dir: Path, out: Path) -> int:
     out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     print(result["verdict"]["line"])
     print(result["note"])
+    if result["provenance"]["freeze"] == FAIL:
+        print(
+            f"the run's commit {result['provenance']['commit'] or 'unknown'} is not the frozen "
+            f"commit {result['provenance']['frozen_commit']}",
+            file=sys.stderr,
+        )
+        return 1
     return 0 if result["verdict"]["status"] == "pass" else 1
 
 

@@ -26,7 +26,8 @@ only: no row and no cell value.
 
 - That the plan asks the right question, or that the data are valid.
 - That the confidence interval method is the right one: the script uses the method it names
-  (HC3 for a linear coefficient, Welch for a mean difference, Hanley and McNeil for a rank
+  (HC3 for a linear coefficient, or CR1 clustered by the repeated unit when the result names
+  `se_method` `cluster_cr1`; Welch for a mean difference; Hanley and McNeil for a rank
   difference). A different published method shows as a `mismatch`.
 - Anything about a program it cannot reproduce. That program is `unproven` and the exit is
   nonzero. Not covered: ordinal, multinomial, anova, kruskal, chi-square, Fisher, McNemar,

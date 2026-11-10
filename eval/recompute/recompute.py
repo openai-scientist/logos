@@ -126,6 +126,10 @@ def clean(
         if kind == "set_missing_codes":
             codes = {str(c) for c in step.get("codes") or []}
             out[column] = out[column].mask(out[column].astype(str).isin(codes))
+        elif kind == "drop_duplicate_rows":
+            # a row equal to an earlier row in every column goes; a row that shares an id but
+            # differs in a value stays
+            out = out.drop_duplicates().reset_index(drop=True)
         elif kind == "normalise_text":
             out[column] = out[column].map(lambda v: _plain(v) if isinstance(v, str) else v)
         elif kind == "set_invalid_missing":
@@ -156,22 +160,72 @@ def clean(
 # -- the split ---------------------------------------------------------------------------------
 
 
-def part_labels(n_rows: int, sha256: str, fractions: dict[str, float]) -> np.ndarray:
+def _unit_ids(units: pd.Series) -> tuple[np.ndarray, int]:
+    """The unit of each row as a number, and how many units there are. A unit is the cell as
+    stripped text with a number written ``7.0`` as ``7``; the distinct units are numbered in the
+    sorted order of that text. A row with an empty or missing cell is a unit of its own, numbered
+    after the others in row order."""
+    texts: list[str | None] = []
+    for cell in units:
+        text = None if pd.isna(cell) else str(cell).strip()
+        if text:
+            try:
+                number = float(text)
+            except ValueError:
+                number = math.nan
+            if math.isfinite(number):
+                text = str(int(number)) if number.is_integer() else repr(number)
+        texts.append(text or None)
+    order = {text: i for i, text in enumerate(sorted({t for t in texts if t is not None}))}
+    ids = np.empty(len(texts), dtype=np.int64)
+    count = len(order)
+    for row, text in enumerate(texts):
+        if text is None:
+            ids[row] = count
+            count += 1
+        else:
+            ids[row] = order[text]
+    return ids, count
+
+
+def part_labels(
+    n_rows: int, sha256: str, fractions: dict[str, float], units: pd.Series | None = None
+) -> np.ndarray:
     """A part per row (0 exploration, 1 confirmation, 2 reserve), drawn from the file's digest:
     the first eight hex digits seed a generator; the exploration rows are the first draw; the
-    reserve rows are a second draw, seeded with the pair (seed, 1), among the rest."""
+    reserve rows are a second draw, seeded with the pair (seed, 1), among the rest. With ``units``
+    (the unit column of every row) each unit is drawn once, in the sorted order of its text, and
+    every row of the unit gets its part."""
     seed = int(sha256[:8], 16)
     explore = float(fractions.get("exploration", 0.0))
     reserve = float(fractions.get("reserve", 0.0))
-    labels = np.full(n_rows, CONFIRMATION, dtype=np.int8)
-    is_exploration = np.zeros(n_rows, dtype=bool)
+    if units is None:
+        draws, ids = n_rows, None
+    else:
+        ids, draws = _unit_ids(units)
+    labels = np.full(draws, CONFIRMATION, dtype=np.int8)
+    is_exploration = np.zeros(draws, dtype=bool)
     if explore:
-        is_exploration = np.random.default_rng(seed).random(n_rows) < explore
+        is_exploration = np.random.default_rng(seed).random(draws) < explore
         labels[is_exploration] = EXPLORATION
     if reserve:
-        draw = np.random.default_rng([seed, 1]).random(n_rows) < reserve / (1 - explore)
+        draw = np.random.default_rng([seed, 1]).random(draws) < reserve / (1 - explore)
         labels[draw & ~is_exploration] = RESERVE
-    return labels
+    return labels if ids is None else labels[ids]
+
+
+def _units_of(frame: pd.DataFrame, column: str | None) -> pd.Series | None:
+    """The unit column a split by unit names; None for a split by row."""
+    if column is None:
+        return None
+    if column not in frame.columns:
+        raise Unproven(f"the split is by unit {column}, a column the file lacks")
+    return frame[column]
+
+
+def _snapshot_unit(split: dict[str, Any]) -> str | None:
+    """The unit column of a snapshot's split; None when it is by row or states no method."""
+    return split.get("unit_column") if split.get("method") == "by_unit" else None
 
 
 def labels_digest(labels: np.ndarray) -> str:
@@ -267,7 +321,12 @@ class Release:
             codes = {"exploration": EXPLORATION, "confirmation": CONFIRMATION, "reserve": RESERVE}
             if not set(asked["parts"]) <= set(codes):
                 raise Unproven("the release names a part of the split this script does not know")
-            labels = part_labels(len(frame), str(asked["seed_sha256"]), asked["fractions"])
+            labels = part_labels(
+                len(frame),
+                str(asked["seed_sha256"]),
+                asked["fractions"],
+                _units_of(frame, asked.get("unit_column")),
+            )
             read = frame[np.isin(labels, [codes[p] for p in asked["parts"]])]
         rows = read[_in_population(read, args.get("population") or [])]
         for column in args["columns"]:
@@ -481,12 +540,26 @@ def _outcome_numbers(frame: pd.DataFrame, program: dict[str, Any]) -> np.ndarray
     return outcome.astype(float).to_numpy()
 
 
-def linear_regression(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str, Any]:
+#: The CR1 factor G / (G - 1) * (n - 1) / (n - k) of Liang and Zeger (1986), as Stata and
+#: ``sandwich::vcovCL(type = "HC1")`` apply it.
+CR1 = {"use_correction": True, "df_correction": True}
+#: The name a published result gives to standard errors clustered by a repeated unit.
+CLUSTERED = "cluster_cr1"
+
+
+def linear_regression(
+    frame: pd.DataFrame, program: dict[str, Any], units: np.ndarray | None = None
+) -> dict[str, Any]:
     exog, smallest = _design(frame, program)
     y = _outcome_numbers(frame, program)
     if len(y) - np.linalg.matrix_rank(exog) < 1:
         raise Unproven("too few rows for the model")
-    fit = OLS(y, exog).fit(cov_type="HC3", use_t=True)
+    if units is None:
+        fit = OLS(y, exog).fit(cov_type="HC3", use_t=True)
+        df = float(fit.df_resid)
+    else:
+        fit = OLS(y, exog).fit(cov_type="cluster", cov_kwds={"groups": units, **CR1}, use_t=True)
+        df = float(len(np.unique(units)) - 1)
     return _wald(
         "linear_coefficient",
         float(fit.params[1]),
@@ -494,12 +567,14 @@ def linear_regression(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str,
         float(fit.pvalues[1]),
         int(fit.nobs),
         program["alpha"],
-        float(fit.df_resid),
+        df,
         smallest,
     )
 
 
-def logistic_regression(frame: pd.DataFrame, program: dict[str, Any]) -> dict[str, Any]:
+def logistic_regression(
+    frame: pd.DataFrame, program: dict[str, Any], units: np.ndarray | None = None
+) -> dict[str, Any]:
     exog, _ = _design(frame, program)
     outcome = frame[program["outcome"][0]]
     event = program.get("event_level")
@@ -509,7 +584,16 @@ def logistic_regression(frame: pd.DataFrame, program: dict[str, Any]) -> dict[st
     y = (outcome.astype(str) == event).astype(float).to_numpy()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        fit = Logit(y, exog).fit(method="newton", maxiter=200, disp=0)
+        fit = Logit(y, exog).fit(
+            method="newton",
+            maxiter=200,
+            disp=0,
+            **(
+                {}
+                if units is None
+                else {"cov_type": "cluster", "cov_kwds": {"groups": units, **CR1}}
+            ),
+        )
     if not fit.mle_retvals.get("converged", True):
         raise Unproven("the logistic fit did not converge")
     exposure = frame[program["exposure"][0]]
@@ -678,11 +762,27 @@ FAMILIES: dict[str, Callable[[pd.DataFrame, dict[str, Any]], dict[str, Any]]] = 
     "pearson": lambda f, p: _correlation(f, p, "pearson_r"),
     "spearman": lambda f, p: _correlation(f, p, "spearman_rho"),
 }
+CLUSTERED_FAMILIES = ("linear_regression", "logistic_regression")
 #: Fields a family's published record does not carry in a comparable form.
 SKIPPED_FIELDS = {"pearson": ("min_cell",), "spearman": ("min_cell",)}
 
 
 # -- comparison --------------------------------------------------------------------------------
+
+
+def _units(record: dict[str, Any], family: str, frame: pd.DataFrame, table: pd.DataFrame):
+    """The number of the repeated unit of each analysed row when the published result says its
+    standard errors are clustered by unit; None otherwise (a saved result without the field has
+    HC3 standard errors)."""
+    if record.get("se_method") != CLUSTERED:
+        return None
+    column = (record.get("permutation_units") or {}).get("column")
+    if family not in (CLUSTERED_FAMILIES) or column not in table.columns:
+        raise Unproven("the published result clusters by a unit this script cannot rebuild")
+    codes, _ = pd.factorize(table[column].loc[frame.index])
+    missing = codes < 0
+    top = int(codes.max()) + 1 if len(codes) else 0
+    return np.where(missing, top + np.cumsum(missing) - 1, codes)
 
 
 def _close(a: float, b: float, rel: float, floor: float) -> bool:
@@ -789,7 +889,12 @@ def recompute_program(
         if isinstance(release, Unproven):
             raise release
         frame, program = analysed_frame(program, table, labels, release)
-        found = FAMILIES[family](frame, program)
+        units = _units(record, family, frame, table)
+        found = (
+            FAMILIES[family](frame, program)
+            if units is None
+            else FAMILIES[family](frame, program, units)
+        )
         fields = compare(family, published, found)
         fields.append(
             {
@@ -842,7 +947,9 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
     if "linear_regression" in families:
         found.append(
             "The bundle does not state the standard error of a linear coefficient; this script "
-            "assumes HC3 with a t reference on the residual degrees of freedom. Another "
+            "assumes HC3 with a t reference on the residual degrees of freedom, or, when the "
+            "published result names se_method cluster_cr1, standard errors clustered by its unit "
+            "column with the CR1 factor and a t reference on the units less one. Another "
             "variant would show as a mismatch of the interval and the p value only."
         )
     if "rank_difference" in families:
@@ -863,16 +970,21 @@ def run(csv: Path, snapshot: dict, plan: dict, lock: dict, bundle: dict) -> dict
     source = _primary_source(snapshot)
     stated_sha = source.get("sha256")
     checks.append(_check("file_sha256", stated_sha, file_sha256(csv)))
-    table = clean(
-        read_table(csv),
-        snapshot.get("cleaning_recipe") or {},
-        [c for c in snapshot.get("data_checks") or [] if "origin" in c],
-    )
-    checks.append(_check("file_rows", source.get("rows"), len(table)))
+    raw = read_table(csv)
+    checks.append(_check("file_rows", source.get("rows"), len(raw)))
+    recipe = snapshot.get("cleaning_recipe") or {}
+    table = clean(raw, recipe, [c for c in snapshot.get("data_checks") or [] if "origin" in c])
+    if "rows" in recipe:
+        checks.append(_check("rows_after_cleaning", recipe["rows"], len(table)))
     fractions = (snapshot.get("split") or {}).get("fractions")
     if not fractions:
         raise Unproven("the snapshot states no split fractions")
-    labels = part_labels(len(table), str(stated_sha), fractions)
+    labels = part_labels(
+        len(table),
+        str(stated_sha),
+        fractions,
+        _units_of(table, _snapshot_unit(snapshot.get("split") or {})),
+    )
     checks.append(_check("split_digest", lock.get("split_digest"), labels_digest(labels)))
     parts = (snapshot.get("split") or {}).get("parts") or {}
     for part, code in (

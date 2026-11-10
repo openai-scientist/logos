@@ -24,6 +24,7 @@ STAGE_FILES = {
     "execution": [("execution.bundle/v1", "evidence_bundle.json")],
 }
 KEYS = ("dataset", "hypothesis", "experiment_design", "execution")
+REPORT_FILES = {"report.json": b'{"text": "closed"}', "report.md": b"# Closed\n"}
 SELECTION = {"key": "hypothesis_ids", "noun_singular": "hypothesis", "valid_ids": ["a", "b", "c"]}
 
 
@@ -31,7 +32,17 @@ class FakePlatform:
     """A Platform with four stages. Each stage opens one gate; answering it completes the stage;
     accepting it starts the next."""
 
-    def __init__(self, fail_stage: str | None = None, error_on: tuple[str, str] | None = None):
+    def __init__(
+        self,
+        fail_stage: str | None = None,
+        error_on: tuple[str, str] | None = None,
+        input_missing: dict[str, int] | None = None,
+    ):
+        #: Stage key to the number of accepts the Platform refuses with NEXT_STAGE_INPUT_MISSING.
+        self.input_missing = dict(input_missing or {})
+        self.revision: dict[str, int] = {}  # sends back by stage key; each makes a new stage run
+        self.sent_back: list[tuple[str, dict[str, Any]]] = []
+        self.accept_calls: list[str] = []
         self.calls: list[tuple[str, str]] = []
         self.bodies: dict[str, Any] = {}
         self.stage_index = 0
@@ -40,9 +51,19 @@ class FakePlatform:
         self.error_on = error_on
         self.events: list[dict[str, Any]] = []
         self.accepted: list[tuple[str, dict[str, Any]]] = []
+        self.consultations: list[dict[str, Any]] = []
+        #: The PI's consultations after the last stage; by default its close is done.
+        self.close_rows: list[dict[str, Any]] = [
+            {"id": "c-close", "kind": "close", "status": "applied", "stage_run_id": "sr-close"}
+        ]
+        self.thinking = 0  # polls in which the PI still works on the dataset stage's outcome
         self._open_stage()
 
     # -- state -----------------------------------------------------------------------------
+
+    def sid(self, key: str) -> str:
+        n = self.revision.get(key, 0)
+        return f"sr-{key}" + (f"-{n + 1}" if n else "")
 
     def _open_stage(self) -> None:
         key = KEYS[self.stage_index]
@@ -62,7 +83,7 @@ class FakePlatform:
                 "seq": len(self.events) + 1,
                 "type": "run.gate_opened",
                 "stage_key": key,
-                "stage_run_id": f"sr-{key}",
+                "stage_run_id": self.sid(key),
                 "ts": "2026-11-01T10:00:00Z",
                 "payload": gate,
             }
@@ -83,7 +104,7 @@ class FakePlatform:
                 gate = self.events[-1]["payload"]
             rows.append(
                 {
-                    "stage_run_id": f"sr-{key}",
+                    "stage_run_id": self.sid(key),
                     "stage_key": key,
                     "status": status,
                     "open_gate": gate,
@@ -111,6 +132,17 @@ class FakePlatform:
         content = request.content
         if content and request.headers["content-type"].startswith("application/json"):
             self.bodies[f"{method} {path}"] = json.loads(content)
+        if path.endswith("/pi/consultations"):
+            return self._ok(self.close_rows)
+        if path.endswith("/pi"):
+            if self.thinking:
+                self.thinking -= 1
+                row = {"id": "c9", "kind": "stage_outcome", "status": "sent"}
+                return self._ok({"open_consultations": [{**row, "stage_key": "dataset"}]})
+            rows, self.consultations = self.consultations, []
+            return self._ok({"open_consultations": rows})
+        if "/pi/consultations/" in path:
+            return self._ok({"status": "endorsed"})
         if path == "/auth/email/start":
             return self._ok({})
         if path == "/auth/email/verify":
@@ -149,7 +181,24 @@ class FakePlatform:
                  "stage_run_id": f"sr-{key}", "ts": "2026-11-01T10:05:00Z", "payload": {}}
             )  # fmt: skip
             return self._ok({})
+        if path.endswith("/send-back"):
+            self.sent_back.append((key, json.loads(request.content)))
+            self.revision[key] = self.revision.get(key, 0) + 1
+            self.state = "done"  # the revised stage is completed again
+            return self._ok({})
         if path.endswith("/accept"):
+            self.accept_calls.append(key)
+            if self.input_missing.get(key):
+                self.input_missing[key] -= 1
+                message = f"The next stage cannot start: {key} did not produce its input."
+                return httpx.Response(
+                    409,
+                    json={
+                        "success": False,
+                        "message": message,
+                        "error": {"code": "NEXT_STAGE_INPUT_MISSING"},
+                    },
+                )
             self.accepted.append((key, json.loads(request.content)["selection"]))
             self.state = "accepted"
             if self.stage_index < len(KEYS) - 1:
@@ -157,6 +206,19 @@ class FakePlatform:
                 self.state = "gate"
                 self._open_stage()
             return self._ok({})
+        if path == f"{base}/artifacts" and request.url.params.get("stage_run_id") == "sr-close":
+            return self._ok(
+                [
+                    {
+                        "id": f"art-{name}",
+                        "filename": name,
+                        "schema_id": "pi.report/v1" if name.endswith(".json") else None,
+                        "created_at": "2026-11-01T11:00:00Z",
+                        "sha256": hashlib.sha256(body).hexdigest(),
+                    }
+                    for name, body in REPORT_FILES.items()
+                ]
+            )
         if path == f"{base}/artifacts":
             return self._ok(
                 [
@@ -170,6 +232,8 @@ class FakePlatform:
                 ]
                 + [{"id": "art-csv", "schema_id": None, "version": None, "sha256": "0" * 64}]
             )
+        if "/download" in path and path.split("/")[-2].removeprefix("art-") in REPORT_FILES:
+            return httpx.Response(200, content=REPORT_FILES[path.split("/")[-2][4:]])
         if "/download" in path:
             artifact = path.split("/")[-2].removeprefix("art-")
             names = {k.replace("/", "_"): v for fs in STAGE_FILES.values() for k, v in fs}
@@ -232,10 +296,83 @@ def test_e2e_driver_walks_a_run_through_four_stages_and_saves_only_handoff_objec
     assert "select_set" in by_stage["hypothesis"]["rule"]
     assert by_stage["dataset"]["answer"]["option_id"] == "other"
     assert by_stage["dataset"]["rule"] == "recommended option"
-    # The gate's offered ids are the selection at accept: the first two.
-    assert dict(fake.accepted)["hypothesis"] == {"hypothesis_ids": ["a", "b"]}
+    # The gate's offered ids are the selection at accept: every one.
+    assert dict(fake.accepted)["hypothesis"] == {"hypothesis_ids": ["a", "b", "c"]}
     assert dict(fake.accepted)["dataset"] == {}
     assert len(record.events) >= 8
+
+
+def test_e2e_driver_sends_a_stage_back_once_when_the_next_stage_lacks_its_input(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform(input_missing={"hypothesis": 1})
+    record, _ = run_flow(fake, tmp_path)
+    assert record.failure is None
+    # the refused accept, the send-back to the stage itself, then the accept of the revision
+    assert fake.accept_calls.count("hypothesis") == 2
+    ((key, body),) = fake.sent_back
+    assert key == "hypothesis" and body["target_stage_key"] == "hypothesis"
+    assert "did not produce its input" in body["note"] and body["reason"] == body["note"]
+    assert [k for k, _ in fake.accepted] == list(KEYS)
+    sent = [a for a in record.answers if a["kind"] == "send_back"]
+    assert [(a["stage"], a["rule"]) for a in sent] == [
+        ("hypothesis", "send back: NEXT_STAGE_INPUT_MISSING")
+    ]
+
+
+def test_e2e_driver_records_the_failure_when_the_stage_is_still_refused_after_the_send_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakePlatform(input_missing={"hypothesis": 5})
+    record, out = run_flow(fake, tmp_path)
+    assert len(fake.sent_back) == 1 and fake.accept_calls.count("hypothesis") == 2
+    assert record.failure is not None
+    assert record.failure["stage"] == "hypothesis"
+    assert record.failure["code"] == "NEXT_STAGE_INPUT_MISSING"
+    assert "did not produce its input" in record.failure["message"]
+    assert "code=NEXT_STAGE_INPUT_MISSING" in capsys.readouterr().err
+    assert [k for k, _ in fake.accepted] == ["dataset"]
+    saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert saved["failure"]["code"] == "NEXT_STAGE_INPUT_MISSING"
+
+
+def test_e2e_driver_does_not_send_back_for_another_refusal(tmp_path: Path) -> None:
+    fake = FakePlatform(error_on=("POST", "/projects/p1/runs/r1/stages/sr-dataset/accept"))
+    with pytest.raises(e2e.PlatformError, match="NOPE"):
+        run_flow(fake, tmp_path)
+    assert fake.sent_back == []
+
+
+def test_e2e_driver_waits_for_the_close_and_saves_the_report(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    done = {"id": "c-close", "kind": "close", "status": "applied", "stage_run_id": "sr-close"}
+    polls = iter([[], [{**done, "status": "sent"}], [done]])
+    real = fake.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pi/consultations"):
+            fake.close_rows = next(polls, [done])
+        return real(request)
+
+    fake.handle = handle  # type: ignore[method-assign]
+    record, out = run_flow(fake, tmp_path)
+    assert record.failure is None
+    assert record.close == {"status": "applied", "failure": None, "report": True}
+    assert (out / "report.json").read_bytes() == REPORT_FILES["report.json"]
+    assert (out / "report.md").read_bytes() == REPORT_FILES["report.md"]
+    assert json.loads((out / "run.json").read_text(encoding="utf-8"))["close"]["report"] is True
+
+
+def test_e2e_driver_records_a_close_that_never_arrives_and_does_not_fail_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakePlatform()
+    fake.close_rows = []
+    record, out = run_flow(fake, tmp_path, pi_seconds=30)
+    assert record.failure is None
+    assert record.close == {"status": "not_requested", "report": False}
+    assert not (out / "report.md").exists()
+    assert "close report did not arrive" in capsys.readouterr().err
 
 
 def test_e2e_driver_sets_models_and_starts_a_dataset_first_run_without_keys_in_the_out_folder(
@@ -297,6 +434,20 @@ def _frozen(fake: FakePlatform):
     return handle
 
 
+def test_e2e_takes_the_advice_of_a_pi_consultation_that_waits_for_the_researcher(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    fake.consultations = [
+        {"id": "c1", "kind": "charter", "status": "awaiting_researcher", "stage_key": None},
+        {"id": "c2", "kind": "failure", "status": "sent", "stage_key": "dataset"},
+    ]
+    record, _ = run_flow(fake, tmp_path)
+    assert ("POST", "/projects/p1/runs/r1/pi/consultations/c1/endorse") in fake.calls
+    assert ("POST", "/projects/p1/runs/r1/pi/consultations/c2/endorse") not in fake.calls
+    assert {"stage": None, "kind": "charter", "rule": "endorse PI"} in record.answers
+
+
 def test_e2e_an_api_error_carries_its_status_and_stable_code(tmp_path: Path) -> None:
     fake = FakePlatform(error_on=("POST", "/projects"))
     platform = signed_in(fake)
@@ -327,6 +478,13 @@ def test_e2e_sign_in_without_a_code_and_without_a_terminal_asks_for_the_flag(
 
 def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_option() -> None:
     assert e2e.decide({"kind": "artifact_review"})[0] == {"action": "approve"}
+    prior = {
+        "kind": "question",
+        "prompt": f"{e2e.PRIOR_KNOWLEDGE} of this data?",
+        "options": [{"option_id": "approve"}, {"option_id": "reject"}],
+        "default_option_id": "reject",
+    }
+    assert e2e.decide(prior)[0]["option_id"] == "approve"  # the script has seen no value
     lock = {"kind": "question", "prompt": "Allow experiment_design.lock_plan?", "options": [
         {"option_id": "approve", "label": "A"}, {"option_id": "reject", "label": "R"}],
         "default_option_id": "reject"}  # fmt: skip
@@ -335,3 +493,150 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
     assert e2e.decide(other)[0]["option_id"] == "reject"
     with pytest.raises(e2e.PlatformError):
         e2e.decide({**other, "default_option_id": "missing"})
+
+
+def _pinned(words: str) -> dict[str, Any]:
+    return {
+        "kind": "question",
+        "prompt": f"{words}.\nWhy: it matters.",
+        "options": [{"option_id": "approve"}, {"option_id": "reject"}, {"option_id": "other"}],
+        "default_option_id": "approve",
+    }
+
+
+def test_e2e_the_dissenting_researcher_says_no_once_to_the_lock_and_once_to_the_selection() -> None:
+    lock, select = (_pinned(e2e.DISSENT[k][0]) for k in ("lock", "select"))
+    still = {"lock", "select"}
+    body, rule = e2e.decide(lock, still)
+    assert body["option_id"] == "other" and "adjustment set" in body["text"]
+    assert rule.startswith("dissent lock") and still == {"select"}
+    # asked again, the lock is approved
+    assert e2e.decide(lock, still)[0] == {"action": "answer", "option_id": "approve"}
+    body, rule = e2e.decide(select, still)
+    assert body["option_id"] == "other" and "fewer hypotheses" in body["text"]
+    assert still == set()
+    assert e2e.decide(select, still)[0]["option_id"] == "approve"
+
+
+def test_e2e_without_dissent_every_pinned_question_is_approved_as_before() -> None:
+    for kind in ("lock", "select"):
+        assert e2e.decide(_pinned(e2e.DISSENT[kind][0]))[0] == {
+            "action": "answer",
+            "option_id": "approve",
+        }
+
+
+def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
+    other = {**_pinned("Pick a column"), "default_option_id": "reject"}
+    still = {"lock", "select"}
+    assert e2e.decide(other, still)[0]["option_id"] == "reject" and still == {"lock", "select"}
+    assert e2e.decide({"kind": "artifact_review"}, still)[0] == {"action": "approve"}
+
+
+def test_e2e_the_dissent_flag_is_read_from_the_command_line() -> None:
+    base = ["--file", "t.csv", "--out", "o"]
+    assert e2e.parse_args(base).dissent is False
+    assert e2e.parse_args([*base, "--dissent"]).dissent is True
+
+
+def test_e2e_the_stage_review_question_is_accepted_by_its_recommended_option() -> None:
+    from logos_engine.harness.stage_review import SEND_BACK, question_words
+
+    stage = {
+        "kind": "question",
+        "prompt": question_words(["Search the literature"], ["A gap in the search."], 0, False),
+        "options": [{"option_id": "approve"}, {"option_id": SEND_BACK}, {"option_id": "other"}],
+        "default_option_id": "approve",
+    }
+    body, rule = e2e.decide(stage)
+    assert body == {"action": "answer", "option_id": "approve"} and rule == "recommended option"
+
+
+class _ResumePlatform:
+    def __init__(self, stages: list[dict[str, Any]]) -> None:
+        self.listed = stages
+        self.started: list[str] = []
+
+    def set_models(self, env: Any) -> None:
+        pass
+
+    def stages(self, project_id: str, run_id: str) -> list[dict[str, Any]]:
+        return self.listed
+
+    def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
+        self.started.append(stage_run_id)
+
+
+def test_resume_starts_only_the_failed_stage_of_the_named_run() -> None:
+    platform = _ResumePlatform(
+        [
+            {"stage_run_id": "a", "stage_key": "dataset", "status": "ACCEPTED"},
+            {"stage_run_id": "b", "stage_key": "execution", "status": "FAILED"},
+        ]
+    )
+    record = e2e.Record()
+    e2e.resume(platform, record, None, "project:run")  # type: ignore[arg-type]
+    assert (record.project_id, record.run_id, platform.started) == ("project", "run", ["b"])
+
+
+def test_resume_of_a_run_with_no_failed_stage_drives_it_on_and_starts_nothing_again(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    platform = signed_in(fake)
+    record = e2e.Record()
+    e2e.resume(platform, record, env(), "p1:r1")
+    assert (record.project_id, record.run_id) == ("p1", "r1")
+    assert not [c for c in fake.calls if c[0] == "POST" and "rerun" in c[1]]
+
+
+def test_the_command_line_config_fills_the_email_it_was_given() -> None:
+    config = e2e.Config("question", [], 1.0, 2.0, "someone@example.com")
+    assert config.email == "someone@example.com" and config.pi_seconds == 600.0
+
+
+def test_a_validation_file_is_uploaded_to_the_same_project_and_its_version_is_sent(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    platform = signed_in(fake)
+    first, second = tmp_path / "a.csv", tmp_path / "b.csv"
+    first.write_text("a,b\n1,2\n", encoding="utf-8")
+    second.write_text("a,b\n3,4\n", encoding="utf-8")
+    record = e2e.Record()
+    e2e.start(platform, record, env(), first, e2e.Config(), "tag", second)
+    uploads = [call for call in fake.calls if call == ("POST", "/projects/p1/datasets")]
+    assert len(uploads) == 2
+    body = fake.bodies["POST /projects/p1/runs"]
+    assert body["dataset_version_id"] == "v1" and body["validation_dataset_version_id"] == "v1"
+
+
+def test_a_run_without_a_validation_file_sends_no_validation_field(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    run_flow(fake, tmp_path)
+    assert "validation_dataset_version_id" not in fake.bodies["POST /projects/p1/runs"]
+    assert e2e.parse_args(["--file", "a.csv", "--out", "o"]).validation_file is None
+    parsed = e2e.parse_args(["--file", "a.csv", "--out", "o", "--validation-file", "b.csv"])
+    assert parsed.validation_file == Path("b.csv")
+
+
+def test_the_commit_of_the_checkout_is_saved_in_run_json_when_the_run_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(e2e.checks, "git_head", lambda: "a" * 40)
+    record, out = run_flow(FakePlatform(), tmp_path)
+    assert record.commit == "a" * 40
+    assert json.loads((out / e2e.checks.RUN_FILE).read_text(encoding="utf-8"))["commit"] == "a" * 40
+
+
+@pytest.mark.parametrize(("pi_seconds", "waits"), [(1000.0, True), (0.0, False)])
+def test_e2e_waits_for_the_pi_before_it_accepts_a_stage_and_the_wait_has_a_limit(
+    tmp_path: Path, pi_seconds: float, waits: bool
+) -> None:
+    fake = FakePlatform()
+    fake.thinking = 40
+    record, _ = run_flow(fake, tmp_path, pi_seconds=pi_seconds)
+    assert record.failure is None
+    first = next(i for i, c in enumerate(fake.calls) if c[0] == "POST" and "/accept" in c[1])
+    polls = sum(1 for c in fake.calls[:first] if c[1].endswith("/pi"))
+    assert (polls > 40) is waits

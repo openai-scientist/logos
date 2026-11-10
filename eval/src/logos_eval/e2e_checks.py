@@ -8,11 +8,13 @@ researcher's answers and any failure), ``events.jsonl`` (the event timeline) and
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 import json
 import math
-import sys
+import re
+import subprocess
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -55,6 +57,9 @@ CHECKED_HANDOFF = (
 _ENDED = frozenset({"COMPLETED", "ACCEPTED", "FAILED"})
 PROOF_JSON = "proof.json"
 PROOF_MD = "proof.md"
+#: The file that names the frozen commit when no argument does; absent means not frozen.
+FROZEN_FILE = Path(__file__).resolve().parents[2] / "frozen_commit"
+NOT_FROZEN = "not_frozen"
 
 UNSEAL_ACTION = "execution.unseal"
 #: Keys that hold an estimate, an interval or a p-value of a result.
@@ -75,6 +80,9 @@ _ESTIMATE_FIELDS = ("value", "ci_low", "ci_high", "ci90_low", "ci90_high", "p_va
 _MIN_DIGITS = 5
 #: A cell of the input table is a leak candidate when it is at least this long and this rare.
 _CELL_MIN_LENGTH = 8
+_ID_MIN_LENGTH = 6
+#: A count of model tokens in the timeline: a long whole number that may equal a row id by chance.
+_TOKEN_COUNT = re.compile(r'"\w*tokens\w*": \d+')
 _CELL_MAX_COUNT = 2
 _CELL_SAMPLE = 300
 
@@ -466,20 +474,49 @@ def _main_ids(plan: AnalysisPlan) -> dict[str, str]:
     return {h["id"]: h["program"]["experiment_id"] for h in plan.hypotheses}
 
 
+def replayed_verdicts(
+    plan: AnalysisPlan, bundle: EvidenceBundle, snapshot: DatasetSnapshot
+) -> list[dict[str, Any]]:
+    """The main verdicts as the stage writes them: the judge on the saved plan and results, then
+    the next step changed by the flags of the bundle and by a requirement of an earlier stage
+    that failed, read from the saved snapshot."""
+    from logos_execution.report.claims import failed_musts
+    from logos_execution.report.judge import (
+        judge,
+        next_step_after_failed_musts,
+        next_step_after_flags,
+    )
+
+    results = {r.get("experiment_id"): r for r in bundle.confirmatory_results}
+    reported = {v.get("experiment_id"): v for v in bundle.verdicts}
+    recomputed = judge(plan, results)
+    for verdict in recomputed:
+        saved = reported.get(verdict["experiment_id"]) or {}
+        flagged = {**verdict, "flags": saved.get("flags") or []}
+        next_step_after_flags(flagged)
+        verdict.update({k: v for k, v in flagged.items() if k != "flags"})
+        hypothesis = next(h for h in plan.hypotheses if h["id"] == verdict["hypothesis_id"])
+        next_step_after_failed_musts(verdict, failed_musts(snapshot, hypothesis))
+    return recomputed
+
+
 def check_verdicts(objects: Mapping[str, Any]) -> Check:
     title = "Each verdict equals the judge recomputed on the saved plan and results"
     plan, e_plan = _load(objects, AnalysisPlan)
     bundle, e_bundle = _load(objects, EvidenceBundle)
-    if plan is None or bundle is None:
-        return Check("verdicts", title, UNPROVEN, "; ".join(e for e in (e_plan, e_bundle) if e))
+    snapshot, e_snapshot = _load(objects, DatasetSnapshot)
+    if plan is None or bundle is None or snapshot is None:
+        return Check(
+            "verdicts", title, UNPROVEN, "; ".join(e for e in (e_plan, e_bundle, e_snapshot) if e)
+        )
     results = {r.get("experiment_id"): r for r in bundle.confirmatory_results}
     reported = {v.get("experiment_id"): v for v in bundle.verdicts}
     try:
-        from logos_execution.report.judge import judge
+        from logos_execution.report.judge import judge  # noqa: F401
     except ImportError as exc:
         return _nearest_verdicts(title, plan, reported, results, type(exc).__name__)
     try:
-        recomputed = judge(plan, results)
+        recomputed = replayed_verdicts(plan, bundle, snapshot)
     except (KeyError, TypeError, ValueError, IndexError) as exc:
         return Check(
             "verdicts", title, FAIL, f"the judge cannot run on the saved plan: {type(exc).__name__}"
@@ -679,11 +716,25 @@ def rare_cells(csv_path: Path) -> list[str]:
         for row in reader:
             for cell in row:
                 cell = cell.strip()
-                if len(cell) >= _CELL_MIN_LENGTH and not _is_numeric_text(cell):
+                if _is_identifier(cell) or (
+                    len(cell) >= _CELL_MIN_LENGTH and not _is_numeric_text(cell)
+                ):
                     counts[cell] += 1
     rare = [cell for cell, n in counts.items() if n <= _CELL_MAX_COUNT]
     rare.sort(key=lambda cell: hashlib.sha256(cell.encode()).hexdigest())
     return rare[:_CELL_SAMPLE]
+
+
+def _is_identifier(text: str) -> bool:
+    """A long whole number: an id of a row, which a purely numeric table still holds."""
+    return text.isdigit() and len(text) >= _ID_MIN_LENGTH
+
+
+def _found(cell: str, text: str) -> bool:
+    """An id counts only as a whole number, so ``100123`` is not found inside ``0.1001234``."""
+    if _is_identifier(cell):
+        return re.search(rf"(?<![\d.]){cell}(?![\d.])", text) is not None
+    return cell in text
 
 
 def _is_numeric_text(text: str) -> bool:
@@ -700,7 +751,7 @@ def out_text(out: Path) -> str:
     for path in sorted(out.rglob("*")):
         if path.is_file() and path.name not in (PROOF_JSON, PROOF_MD):
             parts.append(path.read_text(encoding="utf-8", errors="replace"))
-    return "\n".join(parts)
+    return _TOKEN_COUNT.sub("", "\n".join(parts))
 
 
 def check_no_row_leak(csv_path: Path | None, out: Path) -> Check:
@@ -712,13 +763,13 @@ def check_no_row_leak(csv_path: Path | None, out: Path) -> Check:
     except (OSError, UnicodeDecodeError, csv.Error) as exc:
         return Check("row_leak", title, UNPROVEN, f"the table cannot be read: {type(exc).__name__}")
     if not cells:
-        return Check("row_leak", title, UNPROVEN, "the table has no rare string cell to look for")
+        return Check("row_leak", title, UNPROVEN, "the table has no rare cell or id to look for")
     text = out_text(out)
     # Positive control: the same scan must find a cell planted in a copy of the text.
     planted = cells[0]
-    if planted not in f"{text}\n{planted}":
+    if not _found(planted, f"{text}\n{planted}"):
         return Check("row_leak", title, UNPROVEN, "the scan did not find a planted cell")
-    leaked = [cell for cell in cells if cell in text]
+    leaked = [cell for cell in cells if _found(cell, text)]
     detail = {"cells_sampled": len(cells), "leaked": len(leaked)}
     if leaked:
         return Check(
@@ -728,7 +779,7 @@ def check_no_row_leak(csv_path: Path | None, out: Path) -> Check:
         "row_leak",
         title,
         PASS,
-        f"none of {len(cells)} rare string cells is in the folder; the scan finds a planted cell",
+        f"none of {len(cells)} rare cells is in the folder; the scan finds a planted cell",
         detail,
     )
 
@@ -923,11 +974,69 @@ def check_facts(saved: Saved) -> tuple[Check, dict[str, dict[str, Any]], list[di
     )
 
 
+# -- provenance ----------------------------------------------------------------------------
+
+
+def frozen_commit(value: str | Path | None = None) -> str | None:
+    """The frozen commit: ``value`` is the commit or a file that holds it; without a value the
+    ``FROZEN_FILE`` is read. ``None`` means no freeze."""
+    if value is not None and not Path(str(value)).is_file():
+        return str(value).strip() or None
+    path = FROZEN_FILE if value is None else Path(str(value))
+    return path.read_text(encoding="utf-8").strip() or None if path.is_file() else None
+
+
+def git_head() -> str | None:
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "HEAD"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
+def provenance(
+    scorer_file: Path, frozen: str | Path | None = None, run_commit: str | None = None
+) -> dict[str, Any]:
+    """The git commit, the hash of the scorer file and whether the commit is the frozen one.
+
+    The commit is the one the driver saved when the run started (``run_commit``); a saved run
+    without it falls back to the HEAD of this checkout at the time of the call.
+
+    ``freeze`` is ``not_frozen`` when no frozen commit is given, else ``pass`` or ``fail``."""
+    commit = run_commit or git_head()
+    frozen_sha = frozen_commit(frozen)
+    freeze = NOT_FROZEN if frozen_sha is None else PASS if commit == frozen_sha else FAIL
+    return {
+        "commit": commit,
+        "scorer_file": scorer_file.name,
+        "scorer_sha256": hashlib.sha256(scorer_file.read_bytes()).hexdigest(),
+        "frozen_commit": frozen_sha,
+        "freeze": freeze,
+    }
+
+
+def check_freeze(info: Mapping[str, Any]) -> Check:
+    title = "The run's commit is the frozen commit"
+    if info["freeze"] == PASS:
+        return Check("freeze", title, PASS, f"commit {info['commit']} is the frozen commit")
+    reason = f"commit {info['commit'] or 'unknown'} differs from the frozen {info['frozen_commit']}"
+    return Check("freeze", title, FAIL, reason)
+
+
 # -- the proof -----------------------------------------------------------------------------
 
 
-def build_proof(out: Path, csv_path: Path | None) -> dict[str, Any]:
+def build_proof(
+    out: Path, csv_path: Path | None, frozen: str | Path | None = None
+) -> dict[str, Any]:
     saved = load_saved(out)
+    info = provenance(Path(__file__), frozen, saved.run.get("commit"))
     facts_check, facts, verdicts = check_facts(saved)
     checks = [
         check_stages(saved.run),
@@ -940,8 +1049,11 @@ def build_proof(out: Path, csv_path: Path | None) -> dict[str, Any]:
         check_no_row_leak(csv_path, out),
         facts_check,
     ]
+    if info["freeze"] != NOT_FROZEN:
+        checks.append(check_freeze(info))
     return {
         "run_id": saved.run.get("run_id"),
+        "provenance": info,
         "contract_version": CONTRACT_VERSION,
         "overall": rollup(c.status for c in checks),
         "checks": [asdict(c) for c in checks],
@@ -959,6 +1071,18 @@ def exit_code(proof: Mapping[str, Any]) -> int:
 def render_markdown(proof: Mapping[str, Any]) -> str:
     lines = [f"# End-to-end proof of run {proof.get('run_id') or 'unknown'}", ""]
     lines.append(f"Overall: **{proof['overall']}**")
+    info = proof.get("provenance")
+    if info:
+        lines += [
+            "",
+            f"Commit: {info['commit'] or 'unknown'}. Scorer {info['scorer_file']}: "
+            f"sha256 {info['scorer_sha256']}.",
+        ]
+        lines.append(
+            "Not frozen: no frozen commit was given, so the commit is not checked."
+            if info["freeze"] == NOT_FROZEN
+            else f"Frozen commit: {info['frozen_commit']} ({info['freeze']})."
+        )
     lines += ["", "| Check | Result | Reason |", "| --- | --- | --- |"]
     for check in proof["checks"]:
         reason = str(check["reason"]).replace("|", "/")
@@ -1009,7 +1133,8 @@ def render_markdown(proof: Mapping[str, Any]) -> str:
         )
     lines += ["", "## Answers of the scripted researcher", ""]
     for a in proof["researcher_answers"]:
-        lines.append(f"- {a['stage']} / {a['gate_id']}: {a['rule']} -> {json.dumps(a['answer'])}")
+        place = a.get("gate_id") or a["kind"]  # taking the PI's advice answers no gate
+        lines.append(f"- {a['stage']} / {place}: {a['rule']} -> {json.dumps(a.get('answer'))}")
     return "\n".join(lines) + "\n"
 
 
@@ -1021,14 +1146,15 @@ def write_proof(out: Path, proof: Mapping[str, Any]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Rebuild the proof of a saved out folder: ``python -m logos_eval.e2e_checks OUT [CSV]``."""
-    args = list(sys.argv[1:] if argv is None else argv)
-    if not args:
-        print("usage: python -m logos_eval.e2e_checks OUT [CSV]", file=sys.stderr)
-        return 2
-    out = Path(args[0])
-    proof = build_proof(out, Path(args[1]) if len(args) > 1 else None)
-    write_proof(out, proof)
+    """Rebuild the proof of a saved out folder:
+    ``python -m logos_eval.e2e_checks OUT [CSV] [--frozen COMMIT_OR_FILE]``."""
+    parser = argparse.ArgumentParser(prog="logos_eval.e2e_checks", description=main.__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("csv", type=Path, nargs="?")
+    parser.add_argument("--frozen", help="the frozen commit, or a file that holds it")
+    args = parser.parse_args(argv)
+    proof = build_proof(args.out, args.csv, args.frozen)
+    write_proof(args.out, proof)
     return exit_code(proof)
 
 

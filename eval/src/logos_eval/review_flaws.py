@@ -2,7 +2,9 @@
 
 Each seeded flaw is a JSON edit of a real stage output (``fixtures/review_flaws/flaws.json``). For
 every flaw the bench shows the edited output to the stage's own reviewer (the same system prompt,
-duty, taxonomy and output size, built by ``object_guard`` from the stage's own text) and scores the
+duty, taxonomy and output size, built by ``object_guard`` from the stage's own text, with the
+stored records the stage lets its reviewer read, built from the run's files by ``bench_records``)
+and scores the
 findings by code: a finding catches the flaw when it is anchored at the edited field or its text
 holds one of the flaw's terms; any other finding on that case is noise. Unedited outputs, reviewed
 several times, measure the false alarms. With two passes, pass two sees the output and the findings
@@ -16,6 +18,14 @@ deploy/.env.
 ``DIR`` holds the clean outputs of one run: ``hypothesis.set.v1.json``,
 ``hypothesis.literature_base.v1.json``, ``dataset.snapshot.v1.json``,
 ``experiment_design.plan.v1.json`` and ``execution.bundle.v1.json``.
+
+Every flaw edit names fields by position, so a flaw file fits one chain of outputs: ``flaws.json``
+fits the survey chain, ``flaws_planted.json`` the planted student-table chain (hypothesis, dataset
+and plan flaws only; pass ``--flaws``). Besides recall, the report gives the precision of the
+findings, the false alarms on the clean controls, and whether a finding that names a flaw would
+reach the question the gate puts to the researcher. A live gate is not run, so "reached" is read
+from the text the gate would show (see ``reached_question``). A stage with few flaws is reported
+as a small set.
 """
 
 from __future__ import annotations
@@ -37,16 +47,18 @@ from logos_engine.harness import bound_workspace, object_guard
 # the text normaliser and the output cutter of the guard: the bench must judge a quote and a cut
 # exactly as the guard does
 from logos_engine.harness.guard import _normal, _shown, flatten
-from logos_engine.harness.review import REVIEWERS_FAILED, Verification
+from logos_engine.harness.review import REVIEWERS_FAILED, Verification, review_words
 
 from logos_eval.env import bench_model
 from logos_eval.quote_support import build_host
 
 DEFAULT_FLAWS = Path(__file__).resolve().parents[2] / "fixtures" / "review_flaws" / "flaws.json"
-#: Most tokens one bench run may spend (about 80 calls; the dataset and plan outputs are the
-#: largest, near 15 000 tokens each).
+#: Most tokens one bench run may spend (about 80 reviews; the dataset and plan outputs are the
+#: largest, near 15 000 tokens each, and a review that reads sends them again for each read).
 DEFAULT_BUDGET = 2_000_000
 DEFAULT_CONTROLS = 3
+#: A stage with fewer seeded flaws than this is reported as a small set: read its rates as counts.
+SMALL_SET = 10
 #: The key that carries the findings of pass one into the object pass two reads.
 EARLIER = "earlier_review"
 _SECOND_PASS_DUTY = (
@@ -114,6 +126,8 @@ class Reviewed:
     duty: str
     object_name: str
     max_chars: int
+    #: The stored records the reviewer may read, as the stage lists them (see ``bench_records``).
+    records: Mapping[str, Any] = field(default_factory=dict)
 
 
 # -- the flaws ------------------------------------------------------------------------------------
@@ -202,7 +216,7 @@ def _read(directory: Path, name: str) -> Any:
 
 
 def _hypothesis_object(directory: Path) -> dict[str, Any]:
-    """The selected hypotheses and the cards they cite, in the order of first citation."""
+    """The selected hypotheses as candidates and the cards they cite, in order of first citation."""
     selected = _read(directory, "hypothesis.set.v1.json")["hypotheses"]
     stored = _read(directory, "hypothesis.literature_base.v1.json")["evidence_cards"]
     by_id = {c["card_id"]: c for c in stored}
@@ -210,7 +224,7 @@ def _hypothesis_object(directory: Path) -> dict[str, Any]:
     for entry in selected:
         for step in entry["evidence_trail"]:
             cited += [c for c in step.get("card_ids") or [] if c not in cited]
-    return {"hypotheses": selected, "evidence_cards": [by_id[c] for c in cited if c in by_id]}
+    return {"candidates": selected, "evidence_cards": [by_id[c] for c in cited if c in by_id]}
 
 
 def base_object(spec: StageSpec, directory: Path) -> dict[str, Any]:
@@ -223,15 +237,77 @@ def base_object(spec: StageSpec, directory: Path) -> dict[str, Any]:
     if "anomalies" in module._ORDER:
         stored = {**stored, "anomalies": stored["profile"]["anomalies"]}
     try:
-        return {key: stored[key] for key in module._ORDER}
+        shown = {key: stored[key] for key in module._ORDER}
     except KeyError as exc:
         raise FlawError(f"{spec.objects[0]} has no {exc.args[0]!r}") from exc
+    if spec.key == "experiment-design":
+        # the stage shows the time zero of each causal claim right after the hypotheses
+        shown = {
+            "hypotheses": shown.pop("hypotheses"),
+            "time_zero": _time_zero(stored, directory),
+            **shown,
+        }
+    return shown
 
 
-def reviewed_parts(spec: StageSpec) -> Reviewed:
+def _time_zero(plan: Mapping[str, Any], directory: Path) -> dict[str, Any]:
+    """The ``time_zero`` part of the plan the reviewer is shown, from the plan and the dictionary of
+    the dataset snapshot: for each causal claim, the time zero its protocol states and the time
+    axis of its exposure."""
+    axes = {
+        row["column"]: row.get("time_axis")
+        for row in _read(directory, "dataset.snapshot.v1.json")["dictionary"]
+    }
+    found: dict[str, Any] = {}
+    for h in plan["hypotheses"]:
+        if h["claim_type"] != "causal":
+            continue
+        exposure = ((h["estimand"] or {}).get("exposure") or {}).get("variable")
+        found[h["id"]] = {
+            "stated": (h["protocol"] or {}).get("time_zero", ""),
+            "exposure": exposure,
+            "exposure_time_axis": axes.get(exposure),
+        }
+    return found
+
+
+def bench_records(spec: StageSpec, directory: Path) -> dict[str, Any]:
+    """The records a stage's reviewer may read, built from the files of one run under the names the
+    stage lists: hypothesis ``cards`` (the papers' abstracts are not in the files, so ``papers``
+    is missing), dataset ``profile``, experiment-design ``profile`` and ``dictionary`` (the
+    decision rules and SESOI statements are inside the plan the reviewer is shown). Execution
+    reads none."""
+    if spec.key == "hypothesis":
+        cards = _read(directory, "hypothesis.literature_base.v1.json")["evidence_cards"]
+        return {"cards": {c["card_id"]: c for c in cards}}
+    if spec.key in ("dataset", "experiment-design"):
+        snapshot = _read(directory, "dataset.snapshot.v1.json")
+        found: dict[str, Any] = {"profile": snapshot["profile"]}
+        if spec.key == "experiment-design":
+            found["dictionary"] = {row["column"]: row for row in snapshot["dictionary"]}
+        return found
+    return {}
+
+
+def reviewed_parts(spec: StageSpec, directory: Path | None = None) -> Reviewed:
     module = importlib.import_module(spec.module)
     guard = getattr(module, spec.guard)
-    return Reviewed(guard.name, guard.taxonomy, module.DUTY, module.OBJECT, module.MAX_CHARS)
+    records = bench_records(spec, directory) if directory is not None else {}
+    return Reviewed(
+        guard.name, guard.taxonomy, module.DUTY, module.OBJECT, module.MAX_CHARS, records
+    )
+
+
+def _case_records(reviewed: Reviewed, obj: Mapping[str, Any]) -> dict[str, Any]:
+    """The records of a case. A card the case's object carries replaces the stored one, so a flaw
+    seeded in a card is not contradicted by the clean file."""
+    found = dict(reviewed.records)
+    if "cards" in found:
+        found["cards"] = {
+            **found["cards"],
+            **{c["card_id"]: c for c in obj.get("evidence_cards", [])},
+        }
+    return found
 
 
 # -- one review -----------------------------------------------------------------------------------
@@ -247,6 +323,8 @@ class Found:
     fix: str
     #: How the flaw was matched: ``path``, ``terms`` or ``None`` (noise).
     match: str | None = None
+    #: The verdict of the reviewer's own check: ``confirmed`` or ``plausible``.
+    verification: str = ""
 
 
 @dataclass
@@ -281,6 +359,30 @@ def _leaf_of(lines: Mapping[str, str], path: str, evidence: str) -> str | None:
     quote = _normal(evidence).strip(". ")
     under = [p for p, t in lines.items() if p.startswith(path + ".") and quote in _normal(t)]
     return under[0] if len(under) == 1 and quote else None
+
+
+def question_words(findings: Sequence[Found]) -> str:
+    """The words the gate would put before the researcher for these findings, built by the
+    harness's own ``review_words``: only the confirmed findings, each as its failure scenario and
+    its fix, with no anchor and no evidence."""
+    shown = [
+        {"failure_scenario": f.failure_scenario, "fix": f.fix}
+        for f in findings
+        if f.verification == Verification.confirmed.value
+    ]
+    return review_words({"found": shown}, {})
+
+
+def reached_question(flaw: Flaw, findings: Sequence[Found]) -> tuple[bool, bool]:
+    """Two offline readings of "the finding reached the question". The first: a finding that names
+    the flaw was confirmed, so the gate would show it. The second: the words the gate shows (not the
+    anchor) also hold a term of the flaw. A live gate is not run: this is the text the gate would
+    show, not the question as a researcher sees it."""
+    named = [f for f in findings if f.match is not None]
+    if not any(f.verification == Verification.confirmed.value for f in named):
+        return False, False
+    shown = question_words(named).lower()
+    return True, any(term.lower() in shown for term in flaw.expected_terms)
 
 
 def classify(flaw: Flaw, lines: Mapping[str, str], found: Found) -> str | None:
@@ -318,6 +420,7 @@ async def review_pass(
         ]
         shown = {EARLIER: notes, **obj}
         duty += _SECOND_PASS_DUTY
+    records = _case_records(reviewed, obj)
     guard = object_guard(
         reviewed.name,
         set(reviewed.taxonomy),
@@ -325,6 +428,7 @@ async def review_pass(
         lambda _ws: shown,
         object_name=reviewed.object_name,
         max_chars=reviewed.max_chars,
+        records=lambda _ws: records,
     )
     workspace = _Workspace()
     result = PassResult()
@@ -343,7 +447,8 @@ async def review_pass(
                 if path.split(".")[0] == EARLIER:
                     result.dropped += 1
                     continue
-                if await guard.verify(host, item) is Verification.rejected:
+                verdict = await guard.verify(host, item)
+                if verdict is Verification.rejected:
                     result.dropped += 1
                     continue
                 result.findings.append(
@@ -354,6 +459,7 @@ async def review_pass(
                         item.evidence,
                         item.failure_scenario,
                         item.fix,
+                        verification=verdict.value,
                     )
                 )
         finally:
@@ -376,6 +482,10 @@ class CaseResult:
     visible: bool
     first: PassResult
     second: PassResult | None = None
+    #: Pass one only (the gate reviews a version once): a confirmed finding names the flaw, and its
+    #: words also hold a term of the flaw. See ``reached_question``.
+    in_question: bool = False
+    reached: bool = False
 
 
 def _visible(reviewed: Reviewed, flaw: Flaw, edited: Mapping[str, Any]) -> bool:
@@ -413,6 +523,8 @@ async def run_case(
         True if flaw is None else _visible(reviewed, flaw, edited),
         first,
     )
+    if flaw is not None:
+        case.in_question, case.reached = reached_question(flaw, first.findings)
     if passes == 2:
         case.second = await review_pass(host, reviewed, edited, first.findings)
         _score_pass(flaw, lines, case.second)
@@ -462,6 +574,17 @@ def score(cases: Sequence[CaseResult], passes: int) -> dict[str, Any]:
                 sum(len(c.first.findings) for c in clean), len(clean)
             ),
         }
+        found_all = sum(len(c.first.findings) for c in group)
+        matched = sum(f.match is not None for c in group for f in c.first.findings)
+        row |= {
+            "small_set": len(flawed) < SMALL_SET,
+            "findings_pass1": found_all,
+            "matched_findings_pass1": matched,
+            "in_question_pass1": sum(c.in_question for c in flawed),
+            "reached_pass1": sum(c.reached for c in flawed),
+        }
+        row["precision_pass1"] = _ratio(matched, found_all)
+        row["reached_rate_pass1"] = _ratio(row["reached_pass1"], len(flawed))
         row["recall_pass1"] = _ratio(row["caught_pass1"], len(flawed))
         row["recall_visible_pass1"] = _ratio(row["caught_visible_pass1"], len(visible))
         if passes == 2:
@@ -487,6 +610,8 @@ def score(cases: Sequence[CaseResult], passes: int) -> dict[str, Any]:
             "visible": c.visible,
             "caught_pass1": _caught(c, both=False) if c.kind == "flaw" else None,
             "caught_both": _caught(c, both=True) if c.kind == "flaw" and c.second else None,
+            "in_question": c.in_question if c.kind == "flaw" else None,
+            "reached": c.reached if c.kind == "flaw" else None,
             "pass1": _pass_dict(c.first),
             "pass2": _pass_dict(c.second),
         }
@@ -508,6 +633,7 @@ def _pass_dict(result: PassResult | None) -> dict[str, Any] | None:
                 "severity": f.severity,
                 "path": f.path,
                 "match": f.match,
+                "verification": f.verification,
                 "evidence": f.evidence,
             }
             for f in result.findings
@@ -525,16 +651,31 @@ def render(report: Mapping[str, Any]) -> str:
     lines = [
         "## Pass one",
         "",
-        "| stage | flaws (visible) | recall | recall visible | noise / flaw "
-        "| findings / clean | tokens |",
-        "|---|---|---|---|---|---|---|",
+        "| stage | flaws (visible) | recall | recall visible | precision | in question "
+        "| reached question | noise / flaw | findings / clean | tokens |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, r in stages.items():
         lines.append(
             f"| {name} | {r['flaws']} ({r['flaws_visible']}) | {cell(r['recall_pass1'])} | "
-            f"{cell(r['recall_visible_pass1'])} | {cell(r['noise_per_flaw_pass1'])} | "
+            f"{cell(r['recall_visible_pass1'])} | {cell(r['precision_pass1'])} | "
+            f"{r['in_question_pass1']} | {r['reached_pass1']} | "
+            f"{cell(r['noise_per_flaw_pass1'])} | "
             f"{cell(r['findings_per_control_pass1'])} | {r['tokens_pass1']} |"
         )
+    lines += [
+        "",
+        "Precision is the share of all findings (flaw cases and clean controls) that name a seeded "
+        "flaw. In question: a confirmed finding names the flaw, so the gate would show it. Reached "
+        "question: the words the gate shows (scenario and fix, no anchor) also hold a term of the "
+        "flaw. Both are read offline from the text the gate would show; no gate was run.",
+    ]
+    lines += [
+        f"Small flaw set: {name} has {r['flaws']} seeded flaw(s) (fewer than {SMALL_SET}); "
+        "read its rates as counts."
+        for name, r in stages.items()
+        if name != "all" and r["small_set"]
+    ]
     if report["passes"] == 2:
         lines += [
             "",
@@ -619,7 +760,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         flaws = [f for f in load_flaws(args.flaws) if not args.stage or f.stage in args.stage]
         stage_keys = sorted({f.stage for f in flaws})
         objects = {k: base_object(STAGES[k], args.objects) for k in stage_keys}
-        reviewed = {k: reviewed_parts(STAGES[k]) for k in stage_keys}
+        reviewed = {k: reviewed_parts(STAGES[k], args.objects) for k in stage_keys}
         for flaw in flaws:  # a flaw that does not apply fails before any model call
             apply_edits(objects[flaw.stage], flaw)
     except (FlawError, OSError, ImportError) as exc:

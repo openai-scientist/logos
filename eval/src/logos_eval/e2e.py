@@ -28,6 +28,8 @@ from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import HANDOFF_SCHEMAS
 
 from logos_eval import e2e_checks as checks
+from logos_eval import e2e_recompute as recompute
+from logos_eval import e2e_replication as replication
 from logos_eval.env import EnvError, RunEnv, load_run_env
 
 DEFAULT_URL = "http://127.0.0.1:8080/api/v1"
@@ -38,12 +40,34 @@ DEFAULT_PROBLEM = (
 )
 INTENT = {"kind": "explain", "text": "Understand what relates to the outcome in this table"}
 LAST_STAGE = checks.STAGES[-1]
+#: A PI consultation that waits for the researcher to take its advice.
+AWAITING_RESEARCHER = "awaiting_researcher"
+PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
+PRIOR_KNOWLEDGE = "have you already looked at this dataset"
+#: The dissenting researcher (``--dissent``): the opening words of the question, and the reason it
+#: types the one time it says no. Each reason fits any plan.
+DISSENT = {
+    "lock": (
+        "Lock the whole analysis plan",
+        "Drop the last variable from the adjustment set of the primary hypothesis: it may be "
+        "measured after the exposure.",
+    ),
+    "select": (
+        "Choose which hypotheses go on to experiment design",
+        "Select fewer hypotheses: keep the primary one and the strongest other one, and say in "
+        "dropped why each of the rest is left out.",
+    ),
+}
+#: The files of the PI's close report that the driver saves.
+CLOSE_FILES = frozenset({"report.json", "report.md"})
 FINISHED = ("completed", "failed", "budget_exceeded", "stopped")
 #: Polls in a row that may fail on a server error or a lost connection before the driver gives up.
 TRANSIENT_POLLS = 5
 EVENT_PAGE = 1000
+#: The code of the Platform's refusal to accept a stage whose result the next stage cannot use.
+NEXT_INPUT_MISSING = "NEXT_STAGE_INPUT_MISSING"
 
 
 class PlatformError(RuntimeError):
@@ -124,7 +148,12 @@ class Platform:
         return envelope["meta"]["upload"]["version_id"]
 
     def start_run(
-        self, project_id: str, version_id: str, problem: str, domains: list[str]
+        self,
+        project_id: str,
+        version_id: str,
+        problem: str,
+        domains: list[str],
+        validation_version_id: str | None = None,
     ) -> dict[str, Any]:
         body = {
             "problem": problem,
@@ -133,6 +162,8 @@ class Platform:
             "domains": domains,
             "interaction_mode": "light",
         }
+        if validation_version_id is not None:
+            body["validation_dataset_version_id"] = validation_version_id
         return self.data("POST", f"/projects/{project_id}/runs", json=body)
 
     # -- one run -----------------------------------------------------------------------------
@@ -162,6 +193,28 @@ class Platform:
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/gates/{gate_id}"
         self.call("POST", path, json=body)
 
+    def open_consultations(self, project_id: str, run_id: str) -> list[dict[str, Any]]:
+        return self.data("GET", f"/projects/{project_id}/runs/{run_id}/pi")["open_consultations"]
+
+    def consultations(self, project_id: str, run_id: str) -> list[dict[str, Any]]:
+        return self.data("GET", f"/projects/{project_id}/runs/{run_id}/pi/consultations")
+
+    def endorse(self, project_id: str, run_id: str, consultation_id: str) -> None:
+        path = f"/projects/{project_id}/runs/{run_id}/pi/consultations/{consultation_id}/endorse"
+        self.call("POST", path, json={"reason": "the scripted researcher takes the PI's advice"})
+
+    def rerun(self, project_id: str, run_id: str, stage_run_id: str) -> None:
+        path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/rerun"
+        self.call("POST", path, json={"reason": "the driver resumed a failed stage"})
+
+    def send_back(
+        self, project_id: str, run_id: str, stage_run_id: str, stage_key: str, why: str
+    ) -> None:
+        """Send a completed stage back to itself as the researcher, with ``why`` as the note."""
+        path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/send-back"
+        body = {"target_stage_key": stage_key, "note": why[:2000], "reason": why[:2000]}
+        self.call("POST", path, json=body)
+
     def accept(
         self, project_id: str, run_id: str, stage_run_id: str, selection: dict[str, list[str]]
     ) -> dict[str, Any]:
@@ -184,18 +237,32 @@ class Platform:
 # -- the scripted researcher ----------------------------------------------------------------
 
 
-def decide(gate: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def decide(gate: dict[str, Any], dissent: set[str] | None = None) -> tuple[dict[str, Any], str]:
     """The answer to an open gate and the rule that gave it. A review gate is approved. The pinned
     selection and lock questions are approved: the question offers approve or reject on the
     agent's own call, so the first two hypotheses cannot be picked here. Any other question takes
-    the recommended option."""
+    the recommended option.
+
+    ``dissent`` names the pinned questions ("lock", "select") the researcher still answers with a
+    typed reason instead of an approval; each is taken out of the set when it is used, so every
+    question is refused once and approved when it comes again."""
     if gate.get("kind") != "question":
         return {"action": "approve"}, "review gate: approve"
     options = [o["option_id"] for o in gate.get("options") or []]
     prompt = gate.get("prompt") or ""
+    for kind, (words, reason) in DISSENT.items():
+        pinned = SELECT_SET if kind == "select" else LOCK_PLAN
+        asked = prompt.startswith(words) or f"Allow {pinned}" in prompt
+        if dissent and kind in dissent and asked and "other" in options:
+            dissent.discard(kind)
+            return {"action": "answer", "option_id": "other", "text": reason}, (
+                f"dissent {kind}: say no once with a typed reason"
+            )
     for pinned in (SELECT_SET, LOCK_PLAN):
         if pinned in prompt and "approve" in options:
             return {"action": "answer", "option_id": "approve"}, f"{pinned}: approve"
+    if PRIOR_KNOWLEDGE in prompt and "approve" in options:
+        return {"action": "answer", "option_id": "approve"}, "prior knowledge: none seen"
     recommended = gate.get("default_option_id")
     if recommended not in options:
         raise PlatformError(0, "NO_RECOMMENDED_OPTION", f"gate {gate.get('gate_id')} has none")
@@ -203,8 +270,9 @@ def decide(gate: dict[str, Any]) -> tuple[dict[str, Any], str]:
 
 
 def offered_ids(selection: dict[str, Any]) -> dict[str, list[str]]:
-    """The first two ids a gate offers, under the key the accept route expects."""
-    return {selection["key"]: list(selection["valid_ids"])[:2]}
+    """Every id a gate offers, under the key the accept route expects: a researcher who drops
+    nothing."""
+    return {selection["key"]: list(selection["valid_ids"])}
 
 
 # -- the driver ---------------------------------------------------------------------------------
@@ -217,6 +285,9 @@ class Config:
     limit_seconds: float = 3 * 3600
     poll_seconds: float = 10.0
     email: str = DEFAULT_EMAIL
+    pi_seconds: float = 600.0
+    #: Say no once to the lock and once to the selection, each with a typed reason.
+    dissent: bool = False
 
 
 @dataclass
@@ -226,7 +297,12 @@ class Record:
     stages: list[dict[str, Any]] = field(default_factory=list)
     answers: list[dict[str, Any]] = field(default_factory=list)
     failure: dict[str, Any] | None = None
+    #: The git commit of this checkout when the run started or was resumed.
+    commit: str | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
+    #: The PI's close consultation after the last stage: its status, why it failed, and whether
+    #: its report was saved.
+    close: dict[str, Any] | None = None
 
     def fail(self, stage: str | None, code: str, message: str) -> None:
         self.failure = {"stage": stage, "code": code, "message": message}
@@ -263,6 +339,8 @@ def write_run_files(record: Record, out: Path) -> None:
         "stages": record.stages,
         "answers": record.answers,
         "failure": record.failure,
+        "commit": record.commit,
+        "close": record.close,
     }
     (out / checks.RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
     lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in record.events)
@@ -271,6 +349,53 @@ def write_run_files(record: Record, out: Path) -> None:
 
 def _latest(stages: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {s["stage_key"]: s for s in stages}
+
+
+def await_close(
+    platform: Platform,
+    record: Record,
+    config: Config,
+    out: Path,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Wait, up to ``config.pi_seconds``, for the PI's close consultation after the last stage and
+    save its report (``report.json`` and ``report.md``) in the out folder. A close that failed or
+    did not come in time is recorded in ``record.close``; it does not fail the run."""
+    assert record.project_id and record.run_id
+    deadline = clock() + config.pi_seconds
+    row: dict[str, Any] | None = None
+    while clock() <= deadline:
+        found = [
+            r
+            for r in platform.consultations(record.project_id, record.run_id)
+            if r["kind"] == "close"
+        ]
+        row = found[-1] if found else None
+        if row is not None and row["status"] not in PI_NOT_DONE:
+            break
+        sleep(config.poll_seconds)
+    if row is None or row["status"] in PI_NOT_DONE:
+        record.close = {"status": row["status"] if row else "not_requested", "report": False}
+        print("the PI's close report did not arrive in time", file=sys.stderr)
+        return
+    record.close = {"status": row["status"], "failure": row.get("failure"), "report": False}
+    if row["status"] != "applied" or not row.get("stage_run_id"):
+        return
+    newest: dict[str, dict[str, Any]] = {}
+    for item in platform.artifacts(record.project_id, record.run_id, row["stage_run_id"]):
+        name = item.get("filename")
+        if name in CLOSE_FILES and (
+            name not in newest or item["created_at"] >= newest[name]["created_at"]
+        ):
+            newest[name] = item
+    for name, item in newest.items():
+        body = platform.download(record.project_id, record.run_id, item["id"])
+        if hashlib.sha256(body).hexdigest() != item["sha256"]:
+            raise PlatformError(0, "ARTIFACT_HASH", f"{name} does not match its listed sha256")
+        (out / name).write_bytes(body)
+    record.close["report"] = set(newest) == CLOSE_FILES
 
 
 def drive(
@@ -287,8 +412,16 @@ def drive(
     assert record.project_id and record.run_id
     project_id, run_id = record.project_id, record.run_id
     deadline = clock() + config.limit_seconds
+    endorsed: set[str] = set()
+    held: dict[str, float] = {}
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
     accepted: set[str] = set()
+    sent_back: set[str] = set()  # stage runs the driver sent back; their revisions are new runs
+    # a resumed run does not say no a second time to a question it already refused
+    refused = {a.get("rule", "") for a in record.answers}
+    dissent = {
+        k for k in DISSENT if config.dissent and not any(f"dissent {k}" in r for r in refused)
+    }
     selections: dict[str, dict[str, Any]] = {}
     seq = 0
     bad_polls = 0
@@ -313,6 +446,16 @@ def drive(
                 "selection"
             ):
                 selections[event.get("stage_run_id") or ""] = payload["selection"]
+        rows = platform.open_consultations(project_id, run_id)
+        thinking = {r.get("stage_key") for r in rows if r["status"] in PI_NOT_DONE}
+        for row in rows:
+            if row["status"] == AWAITING_RESEARCHER and row["id"] not in endorsed:
+                platform.endorse(project_id, run_id, row["id"])
+                endorsed.add(row["id"])
+                record.answers.append(
+                    {"stage": row.get("stage_key"), "kind": row["kind"], "rule": "endorse PI"}
+                )
+                print(f"endorsed the PI's {row['kind']}")
         healing = (run.get("recovery") or {}).get("state") == "healing"
         for key, stage in _latest(record.stages).items():
             if stage["status"] == "FAILED" and not healing:
@@ -323,7 +466,7 @@ def drive(
             sid, key = stage["stage_run_id"], stage["stage_key"]
             gate = stage.get("open_gate")
             if gate and (sid, gate["gate_id"]) not in answered:
-                body, rule = decide(gate)
+                body, rule = decide(gate, dissent)
                 platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
                 answered.add((sid, gate["gate_id"]))
                 record.answers.append(
@@ -337,15 +480,46 @@ def drive(
                     }
                 )
                 print(f"answered {key} {gate['gate_id']}: {rule}")
+            if sid in sent_back:
+                continue
+            if stage["status"] == "ACCEPTED" and sid not in accepted:  # the PI's advice accepted it
+                save_objects(platform, record, stage, out)
+                accepted.add(sid)
             if stage["status"] == "COMPLETED" and sid not in accepted:
+                # a researcher reads the PI's advice before accepting; the wait has a limit
+                if key in thinking and clock() < held.setdefault(sid, clock() + config.pi_seconds):
+                    continue
                 save_objects(platform, record, stage, out)
                 chosen = offered_ids(selections[sid]) if sid in selections else {}
-                platform.accept(project_id, run_id, sid, chosen)
+                try:
+                    platform.accept(project_id, run_id, sid, chosen)
+                except PlatformError as exc:
+                    if exc.code != NEXT_INPUT_MISSING:
+                        raise
+                    # The stage lacks what the next one needs. The researcher sends it back once,
+                    # with the Platform's words as the reason; the same refusal after that is the
+                    # finding.
+                    if any(a["stage"] == key and a["kind"] == "send_back" for a in record.answers):
+                        record.fail(key, exc.code, exc.message)
+                        return
+                    platform.send_back(project_id, run_id, sid, key, exc.message)
+                    sent_back.add(sid)
+                    record.answers.append(
+                        {
+                            "stage": key,
+                            "kind": "send_back",
+                            "rule": f"send back: {exc.code}",
+                            "prompt": exc.message[:300],
+                        }
+                    )
+                    print(f"sent {key} back: {exc.code}")
+                    continue
                 accepted.add(sid)
                 print(f"accepted {key}")
         if any(
             s["stage_key"] == LAST_STAGE and s["stage_run_id"] in accepted for s in record.stages
         ):
+            await_close(platform, record, config, out, sleep=sleep, clock=clock)
             record.stages = platform.stages(project_id, run_id)
             record.events.extend(platform.events(project_id, run_id, seq))
             return
@@ -379,21 +553,58 @@ def sign_in(platform: Platform, email: str, code: str | None) -> None:
 
 
 def start(
-    platform: Platform, record: Record, env: RunEnv, csv_path: Path, config: Config, tag: str
+    platform: Platform,
+    record: Record,
+    env: RunEnv,
+    csv_path: Path,
+    config: Config,
+    tag: str,
+    validation_path: Path | None = None,
 ) -> None:
+    record.commit = checks.git_head()
     platform.set_models(env)
     record.project_id = platform.create_project(f"E2E run {tag}")
     version_id = platform.upload(record.project_id, f"e2e-{csv_path.stem}-{tag}", csv_path)
-    run = platform.start_run(record.project_id, version_id, config.problem, config.domains)
+    validation_id = None
+    if validation_path is not None:
+        validation_id = platform.upload(
+            record.project_id, f"e2e-{validation_path.stem}-{tag}-validation", validation_path
+        )
+    run = platform.start_run(
+        record.project_id, version_id, config.problem, config.domains, validation_id
+    )
     if run.get("pipeline_key") != "dataset_first":
         raise PlatformError(0, "WRONG_PIPELINE", f"the run uses {run.get('pipeline_key')!r}")
     record.run_id = run["id"]
     print(f"run {record.run_id} started in project {record.project_id}")
 
 
+def resume(platform: Platform, record: Record, env: RunEnv, target: str) -> None:
+    """Take up an existing run, given as ``project_id:run_id``: start its failed stage again, so a
+    defect in a late stage does not pay for the stages before it again, or drive it on when no
+    stage failed."""
+    record.commit = checks.git_head()
+    platform.set_models(env)
+    record.project_id, record.run_id = target.split(":", 1)
+    failed = [
+        s for s in platform.stages(record.project_id, record.run_id) if s["status"] == "FAILED"
+    ]
+    if not failed:  # a driver that stopped: the run goes on from where it stands
+        print(f"run {record.run_id}: no failed stage, driving it on")
+        return
+    platform.rerun(record.project_id, record.run_id, failed[-1]["stage_run_id"])
+    print(f"run {record.run_id}: started {failed[-1]['stage_key']} again")
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="logos_eval.e2e", description=__doc__.splitlines()[0])
     parser.add_argument("--file", type=Path, required=True, help="the table to upload (CSV)")
+    parser.add_argument(
+        "--validation-file",
+        type=Path,
+        help="a second table (CSV) of the same project, the validation source: a candidate of "
+        "the first file is replicated on it",
+    )
     parser.add_argument(
         "--out", type=Path, required=True, help="folder for the saved run and proof"
     )
@@ -404,7 +615,16 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--problem", default=DEFAULT_PROBLEM)
     parser.add_argument("--domain", action="append", default=[], help="a research domain")
     parser.add_argument("--hours", type=float, default=3.0, help="wall-clock limit")
+    parser.add_argument(
+        "--resume", help="project_id:run_id of a run whose failed stage to start again"
+    )
     parser.add_argument("--poll", type=float, default=10.0, help="seconds between polls")
+    parser.add_argument(
+        "--dissent",
+        action="store_true",
+        help="say no once to the lock and once to the hypothesis selection, each with a typed "
+        "reason; every other question takes its usual answer",
+    )
     return parser.parse_args(argv)
 
 
@@ -413,18 +633,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.file.is_file():
         print(f"no such file: {args.file}", file=sys.stderr)
         return 2
+    if args.validation_file is not None and not args.validation_file.is_file():
+        print(f"no such file: {args.validation_file}", file=sys.stderr)
+        return 2
     try:
         env = load_run_env()
     except EnvError as exc:
         print(f"models: {exc}", file=sys.stderr)
         return 2
-    config = Config(args.problem, args.domain, args.hours * 3600, args.poll, args.email)
+    config = Config(
+        args.problem, args.domain, args.hours * 3600, args.poll, args.email, dissent=args.dissent
+    )
     record = Record()
     platform = Platform(args.url, args.origin)
     tag = time.strftime("%Y%m%d-%H%M%S")
     try:
         sign_in(platform, config.email, args.code)
-        start(platform, record, env, args.file, config, tag)
+        if args.resume:
+            resume(platform, record, env, args.resume)
+            saved = args.out / "run.json"
+            if saved.exists():
+                record.answers = json.loads(saved.read_text(encoding="utf-8")).get("answers", [])
+        else:
+            start(platform, record, env, args.file, config, tag, args.validation_file)
         drive(platform, record, config, args.out)
     except PlatformError as exc:
         record.fail(None, exc.code, exc.message)
@@ -433,7 +664,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         write_run_files(record, args.out)
     proof = checks.build_proof(args.out, args.file)
+    if args.validation_file is not None:
+        replication.extend_proof(proof, args.out, args.validation_file)
     checks.write_proof(args.out, proof)
+    second = ["--validation-file", str(args.validation_file)] if args.validation_file else []
+    recompute.main(["--out", str(args.out), "--csv", str(args.file), *second])
+    proof = json.loads((args.out / checks.PROOF_JSON).read_text(encoding="utf-8"))
     for check in proof["checks"]:
         print(f"{check['status']:9} {check['title']}: {check['reason']}")
     print(f"proof: {args.out / checks.PROOF_MD}")

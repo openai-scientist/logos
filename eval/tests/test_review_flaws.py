@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from logos_engine import TokenBudget, UsageMeter
-from logos_engine.agent import Reply
+from logos_engine.agent import Reply, ToolCall
 from logos_engine.harness import flatten
 from logos_engine.host import StandaloneHost
 
@@ -19,15 +19,32 @@ from logos_eval.review_flaws import (
     Flaw,
     FlawError,
     Found,
+    Reviewed,
+    _case_records,
     apply_edits,
     base_object,
+    bench_records,
     classify,
     load_flaws,
     main,
+    question_words,
+    reached_question,
     render,
+    review_pass,
     reviewed_parts,
     run_bench,
     score,
+)
+
+PLANTED_FLAWS = DEFAULT_FLAWS.with_name("flaws_planted.json")
+PLANTED_OBJECTS = (
+    Path(__file__).resolve().parents[2]
+    / "plans"
+    / "evidence"
+    / "e2e"
+    / "planted"
+    / "live-20261102-22"
+    / "objects"
 )
 
 REAL_OBJECTS = (
@@ -35,7 +52,7 @@ REAL_OBJECTS = (
 )
 
 OBJECT = {
-    "hypotheses": [
+    "candidates": [
         {
             "statement": "Remote work is associated with higher job satisfaction among developers.",
             "falsification": "A difference at or below zero would contradict the prediction.",
@@ -49,10 +66,10 @@ OBJECT = {
 RAISES = Flaw(
     "raises",
     "hypothesis",
-    "hypothesis_set",
+    "hypotheses",
     (
         {
-            "path": "hypotheses.0.statement",
+            "path": "candidates.0.statement",
             "set": "Remote work raises job satisfaction among developers.",
         },
     ),
@@ -62,10 +79,10 @@ RAISES = Flaw(
 NO_FAIL = Flaw(
     "no-fail",
     "hypothesis",
-    "hypothesis_set",
+    "hypotheses",
     (
         {
-            "path": "hypotheses.0.falsification",
+            "path": "candidates.0.falsification",
             "set": "Any result at all will be read as consistent with the claim.",
         },
     ),
@@ -188,10 +205,10 @@ def test_edits_set_replace_and_fail_on_a_missing_path():
 
 def test_the_matcher_tells_a_catch_from_noise():
     lines = flatten(apply_edits(OBJECT, RAISES))
-    on_field = Found("overclaim", "major", "hypotheses.0.statement", "Remote work raises", "x", "y")
-    prefix = Found("overclaim", "major", "hypotheses.0", "raises job satisfaction", "x", "y")
+    on_field = Found("overclaim", "major", "candidates.0.statement", "Remote work raises", "x", "y")
+    prefix = Found("overclaim", "major", "candidates.0", "raises job satisfaction", "x", "y")
     by_terms = Found(
-        "overclaim", "major", "hypotheses.0.falsification", "A difference", "It raises it", "y"
+        "overclaim", "major", "candidates.0.falsification", "A difference", "It raises it", "y"
     )
     other = Found(
         "overclaim", "major", "evidence_cards.0.note", "A cross-sectional survey", "x", "y"
@@ -235,7 +252,7 @@ async def test_a_finding_that_fails_the_harness_checks_is_dropped_not_scored():
     def answer(task: str, _call: int):
         lines = _lines(task)
         return [
-            _finding("hypotheses.0.statement", lines["hypotheses.0.statement"], "not_a_category"),
+            _finding("candidates.0.statement", lines["candidates.0.statement"], "not_a_category"),
             _finding("no.such.path", "anything", "overclaim"),
         ]
 
@@ -349,3 +366,273 @@ def test_every_flaw_edit_applies_to_the_real_outputs_and_is_shown_to_the_reviewe
     # are reported as not visible, not as misses
     assert all(f.startswith("ds-") for f in hidden)
     assert Counter(f.stage for f in flaws if f.id not in hidden)["dataset"] >= 5
+
+
+# -- the seeded flaws of the planted chain --------------------------------------------------------
+
+NOTE = "A neutral note about the table."
+
+
+def _mini_objects() -> dict[str, dict[str, Any]]:
+    """Small stand-ins for three reviewed outputs. The flaws name fields by position, so each
+    stand-in holds every position a planted flaw edits, with clean text."""
+
+    def candidate(n: int) -> dict[str, Any]:
+        return {
+            "statement": f"Among students, trait {n} is associated with outcome {n}.",
+            "falsification": "The association is null or negative.",
+            "covariates": ["prior_gpa"],
+            "confounders": [{"name": "prior achievement", "card_ids": ["card-a"]}],
+            "evidence_trail": [{"card_ids": ["card-a"], "cell": {"exposure": "x"}}],
+            "claim_key": f"trait{n}|outcome{n}|>0",
+        }
+
+    def hypothesis() -> dict[str, Any]:
+        return {
+            "decision_rule": {"sesoi_source": "A convention.", "metric": "linear_coefficient"},
+            "program": {"family": "linear_regression", "covariates": ["prior_gpa"]},
+            "estimand": {"effect_measure": "linear_coefficient", "summary_measure": "Adjusted."},
+            "protocol": {"summary": "Adjusted association.", "population": "All students."},
+            "interpretation": [{"statement": "The data support it, outside the margin."}],
+        }
+
+    return {
+        "hypothesis": {
+            "candidates": [candidate(n) for n in range(4)],
+            "evidence_cards": [{"card_id": "card-a", "note": "A survey."}],
+            "unrelated": NOTE,
+        },
+        "dataset": {
+            "dictionary": [
+                {"column": f"c{n}", "meaning": "A column.", "unit": "points", "time_axis": "static"}
+                for n in range(10)
+            ],
+            "fitness": "fit_with_limits",
+            "fitness_reasons": ["a proxy stands for the exposure"],
+            "question_map": [
+                {"column": f"c{n}", "coverage": "proxy", "note": "A proxy."} for n in range(2)
+            ],
+            "split": {"reason": "the parts are drawn once per unit"},
+            "unrelated": NOTE,
+        },
+        "experiment-design": {
+            "hypotheses": [hypothesis(), hypothesis()],
+            "robustness": {"H2": {"forks": [{"change": "A rank-based fit."}]}},
+            "unrelated": NOTE,
+        },
+    }
+
+
+PLANTED = load_flaws(PLANTED_FLAWS)
+
+
+def test_the_planted_set_covers_hypothesis_dataset_and_plan_and_is_reported_small():
+    counts = Counter(f.stage for f in PLANTED)
+    assert set(counts) == {"hypothesis", "dataset", "experiment-design"}
+    assert all(n >= 6 for n in counts.values())
+    assert all(f.object == reviewed_parts(STAGES[f.stage]).object_name for f in PLANTED)
+
+
+@pytest.mark.parametrize("flaw", PLANTED, ids=lambda f: f.id)
+def test_a_planted_flaw_applies_and_only_a_finding_that_names_it_is_caught(flaw):
+    clean = _mini_objects()[flaw.stage]
+    edited = apply_edits(clean, flaw)
+    assert flatten(edited) != flatten(clean)
+    lines = flatten(edited)
+    leaf = next(p for p in lines if p == flaw.paths[0] or p.startswith(flaw.paths[0] + "."))
+
+    on_field = Found("design", "major", leaf, lines[leaf], "A reader is misled.", "Reword it.")
+    by_terms = Found(
+        "design",
+        "major",
+        "unrelated",
+        NOTE,
+        f"The text says {flaw.expected_terms[0]!r}, which is wrong.",
+        "Reword it.",
+    )
+    elsewhere = Found("design", "major", "unrelated", NOTE, "A reader is misled.", "Reword it.")
+    assert classify(flaw, lines, on_field) == "path"
+    assert classify(flaw, lines, by_terms) == "terms"
+    assert classify(flaw, lines, elsewhere) is None
+
+
+def test_a_flaw_edit_that_finds_no_field_fails_before_a_model_call():
+    flaw = next(f for f in PLANTED if f.stage == "dataset")
+    with pytest.raises(FlawError, match="does not exist"):
+        apply_edits({"dictionary": []}, flaw)
+
+
+@pytest.mark.skipif(
+    not PLANTED_OBJECTS.is_dir(),
+    reason="the saved outputs of the planted chain (plans/evidence/e2e/planted/live-20261102-22/"
+    "objects, not in the repository) are needed to check that every edit applies to a real object",
+)
+def test_every_planted_flaw_applies_to_the_saved_chain_and_is_shown_to_the_reviewer():
+    from logos_eval.review_flaws import _visible
+
+    stages = {f.stage for f in PLANTED}
+    objects = {k: base_object(STAGES[k], PLANTED_OBJECTS) for k in stages}
+    parts = {k: reviewed_parts(STAGES[k]) for k in stages}
+    for flaw in PLANTED:
+        edited = apply_edits(objects[flaw.stage], flaw)
+        assert flatten(edited) != flatten(objects[flaw.stage]), flaw.id
+        assert _visible(parts[flaw.stage], flaw, edited), flaw.id
+
+
+# -- precision and the question --------------------------------------------------------------------
+
+
+def _named(flaw: Flaw, task: str, *, scenario: str, evidence: str | None = None):
+    lines = _lines(task)
+    path = flaw.edits[0]["path"]
+    return _finding(path, evidence or lines[path]) | {"failure_scenario": scenario}
+
+
+async def test_precision_counts_every_finding_of_the_flaw_cases_and_the_clean_controls():
+    def answer(task: str, call: int):
+        return [*_names_the_flaws(task, call), *_unrelated(task, call)]
+
+    _, _, _, report = await _bench(answer)
+    row = report["stages"]["hypothesis"]
+    # two flaw cases give one named and one unrelated finding each; two controls one unrelated each
+    assert row["findings_pass1"] == 6 and row["matched_findings_pass1"] == 2
+    assert row["precision_pass1"] == pytest.approx(1 / 3)
+    _, _, _, silent = await _bench(lambda *_: [])
+    assert silent["stages"]["hypothesis"]["precision_pass1"] is None
+
+
+def test_the_words_of_the_gate_hold_only_confirmed_findings_without_their_anchor():
+    confirmed = Found(
+        "c", "major", "a.b", "quoted text", "It misleads.", "Reword it.", None, "confirmed"
+    )
+    plausible = Found(
+        "c", "major", "a.c", "other", "It also misleads.", "Cut it.", None, "plausible"
+    )
+    words = question_words([confirmed, plausible])
+    assert "It misleads." in words and "Reword it." in words
+    assert "also misleads" not in words and "a.b" not in words and "quoted text" not in words
+    assert "no confirmed problem" in question_words([plausible])
+
+
+def test_a_flaw_reaches_the_question_only_with_a_confirmed_finding_whose_words_name_it():
+    def found(match, verification, scenario):
+        return Found("c", "major", "p", "e", scenario, "Reword it.", match, verification)
+
+    assert reached_question(RAISES, [found("path", "confirmed", "It says raises.")]) == (True, True)
+    # confirmed and anchored on the flaw, but the words the researcher reads do not name it
+    assert reached_question(RAISES, [found("path", "confirmed", "It misleads.")]) == (True, False)
+    # not confirmed: the gate would not show it
+    assert reached_question(RAISES, [found("path", "plausible", "It says raises.")]) == (
+        False,
+        False,
+    )
+    # confirmed but noise: it names no flaw
+    assert reached_question(RAISES, [found(None, "confirmed", "It says raises.")]) == (False, False)
+
+
+async def test_in_question_and_reached_are_counted_per_flaw_case():
+    def vague(task: str, call: int):
+        return [_named(f, task, scenario="A reader is misled.") for f in FLAWS if _has(f, task)]
+
+    def clear(task: str, call: int):
+        return [
+            _named(f, task, scenario=f"It says {f.expected_terms[0]}.")
+            for f in FLAWS
+            if _has(f, task)
+        ]
+
+    def unconfirmed(task: str, call: int):
+        return [
+            _named(f, task, scenario=f"It says {f.expected_terms[0]}.", evidence="A difference")
+            for f in FLAWS
+            if _has(f, task)
+        ]
+
+    def _has(flaw: Flaw, task: str) -> bool:
+        return _lines(task).get(flaw.edits[0]["path"]) == flaw.edits[0]["set"]
+
+    rows = {}
+    for name, answer in (("vague", vague), ("clear", clear), ("unconfirmed", unconfirmed)):
+        _, _, _, report = await _bench(answer)
+        rows[name] = report["stages"]["hypothesis"]
+    assert (rows["vague"]["in_question_pass1"], rows["vague"]["reached_pass1"]) == (2, 0)
+    assert (rows["clear"]["in_question_pass1"], rows["clear"]["reached_pass1"]) == (2, 2)
+    assert rows["clear"]["reached_rate_pass1"] == 1.0
+    assert (rows["unconfirmed"]["in_question_pass1"], rows["unconfirmed"]["reached_pass1"]) == (
+        0,
+        0,
+    )
+    # a caught flaw that was not confirmed is still recall, but it never reaches the question
+    assert rows["unconfirmed"]["caught_pass1"] == 2
+
+
+async def test_the_report_names_the_flaw_count_and_says_a_small_set_is_small():
+    _, _, _, report = await _bench(_names_the_flaws)
+    assert report["stages"]["hypothesis"]["small_set"] is True
+    table = render(report)
+    assert "Small flaw set: hypothesis has 2 seeded flaw(s)" in table
+    assert "| hypothesis | 2 (2) |" in table
+    assert "no gate was run" in table
+
+
+# -- the reads --------------------------------------------------------------------------------
+
+
+class ReadingModel:
+    """Reads one record, then answers by calling finish with one finding on the object."""
+
+    max_tokens = 1
+
+    def __init__(self):
+        self.sent: list[list[dict[str, Any]]] = []
+        self.tools: list[list[str]] = []
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        self.sent.append(messages)
+        self.tools.append([t.get("function", t).get("name", "") for t in tools])
+        if not any(m["role"] == "tool" for m in messages):
+            call = ToolCall("r", "read_record", {"name": "cards", "key": "c9"})
+            return Reply(tool_calls=(call,), usage=None)
+        finding = _finding("candidates.0.statement", OBJECT["candidates"][0]["statement"])
+        return Reply(tool_calls=(ToolCall("f", "finish", {"findings": [finding]}),), usage=None)
+
+
+async def test_the_bench_runs_the_reviewer_with_its_read_tool_and_scores_the_finding():
+    reviewed = Reviewed(
+        "the Skeptic",
+        frozenset({"overclaim"}),
+        "Check.",
+        "hypotheses",
+        10_000,
+        {"cards": {"c9": {"card_id": "c9", "quote": "no difference in pay"}}},
+    )
+    model = ReadingModel()
+    result = await review_pass(_host(model), reviewed, OBJECT, None)
+    assert model.tools[0] == ["read_record", "finish"]
+    assert "no difference in pay" in str(model.sent[-1])  # positive control: the card was read
+    assert result.answered and [f.verification for f in result.findings] == ["confirmed"]
+
+
+def test_a_card_in_the_case_object_replaces_the_stored_card_so_a_seeded_flaw_is_not_undone():
+    reviewed = Reviewed("n", frozenset(), "d", "o", 1, {"cards": {"c1": {"v": "clean"}, "c2": {}}})
+    case = _case_records(reviewed, {"evidence_cards": [{"card_id": "c1", "v": "edited"}]})
+    assert case["cards"]["c1"] == {"card_id": "c1", "v": "edited"} and "c2" in case["cards"]
+    assert reviewed.records["cards"]["c1"] == {"v": "clean"}
+
+
+@pytest.mark.skipif(not PLANTED_OBJECTS.is_dir(), reason="the saved outputs of the planted chain")
+def test_the_bench_lists_the_records_of_each_stage_and_none_of_execution():
+    records = {k: bench_records(STAGES[k], PLANTED_OBJECTS) for k in STAGES}
+    assert set(records["hypothesis"]) == {"cards"} and records["hypothesis"]["cards"]
+    assert set(records["dataset"]) == {"profile"}
+    assert set(records["experiment-design"]) == {"profile", "dictionary"}
+    assert records["execution"] == {}
+    assert reviewed_parts(STAGES["dataset"], PLANTED_OBJECTS).records == records["dataset"]
+    assert reviewed_parts(STAGES["dataset"]).records == {}
+
+
+@pytest.mark.skipif(not PLANTED_OBJECTS.is_dir(), reason="the saved outputs of the planted chain")
+def test_the_plan_the_bench_shows_has_the_time_zero_part_the_duty_names():
+    shown = base_object(STAGES["experiment-design"], PLANTED_OBJECTS)
+    assert list(shown)[:2] == ["hypotheses", "time_zero"]
+    assert "time_zero" in reviewed_parts(STAGES["experiment-design"]).duty

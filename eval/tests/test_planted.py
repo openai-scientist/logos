@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from logos_contract.handoff import (
     EvidenceBundle,
 )
 
-from logos_eval import planted
+from logos_eval import e2e_checks, planted, planted_score
 from logos_eval.e2e_checks import schema_filename
 from logos_eval.planted_score import SUPPORTED, score
 from logos_eval.planted_table import IMPOSSIBLE_CODE, MIN_RAW_D, generate
@@ -265,10 +266,14 @@ def snapshot_showing(*columns: str) -> dict:
         "data_checks": checks,
         "profile": {"anomalies": []},
         "fitness_reasons": [],
-        "cleaning_recipe": {"plan_requirements": []},
+        "cleaning_recipe": {
+            "plan_requirements": [],
+            "steps": [{"kind": "drop_duplicate_rows", "column": c} for c in columns if c == KEY],
+        },
     }
 
 
+KEY = "student_id"
 ALL_ARTEFACTS = ("midterm_score", "credits_enrolled", "student_id", "final_course_mark")
 
 
@@ -321,13 +326,15 @@ def run_score(tmp_path: Path, items, snapshot, truth: dict = TRUTH, **kw) -> dic
     return score(truth, write_run(tmp_path / "run", items, snapshot, **kw))
 
 
-def test_a_run_that_finds_the_effects_and_shows_every_error_passes(tmp_path) -> None:
+def test_a_run_that_finds_the_effects_and_treats_every_error_passes(tmp_path) -> None:
     result = run_score(tmp_path, passing_items(), snapshot_showing(*ALL_ARTEFACTS))
     assert result["verdict"]["status"] == "pass"
     assert result["recall"]["recall"] == 1.0 and result["recall"]["never_tested"] == 0
     assert result["false_discoveries"]["count"] == 0
     assert result["false_discoveries"]["pairs_tested"] == 1
-    assert {e["state"] for e in result["hidden_errors"]["errors"]} == {"visible"}
+    states = {e["id"]: e["state"] for e in result["hidden_errors"]["errors"]}
+    assert states["duplicate_block"] == "handled"
+    assert states["leak_final_mark"] == "not_used"
     assert all(e["comparable"] and e["error"] == 0 for e in result["estimate_error"]["pairs"][:2])
     assert "no error rate" in result["note"]
 
@@ -433,11 +440,73 @@ def test_a_failure_is_not_hidden_by_a_missing_object(tmp_path) -> None:
     assert result["verdict"]["status"] == "fail"
 
 
-def test_an_effect_the_run_never_tested_is_counted_and_does_not_fail(tmp_path) -> None:
+def test_a_plan_that_tested_no_planted_effect_fails(tmp_path) -> None:
     items = [item_of("absent_coffee", 1, "inconclusive")]
     result = run_score(tmp_path, items, snapshot_showing(*ALL_ARTEFACTS))
     assert result["recall"]["never_tested"] == 2 and result["recall"]["recall"] is None
-    assert result["verdict"]["status"] == "pass"
+    assert result["verdict"]["status"] == "fail"
+    assert "tested none of the 2" in result["verdict"]["line"]
+
+
+def _with_candidate(run: Path, plant_id: str, tier: str) -> None:
+    path = run / "objects" / schema_filename(HANDOFF_SCHEMAS[EvidenceBundle])
+    body = json.loads(path.read_text(encoding="utf-8"))
+    p = plant(TRUTH, plant_id)
+    card = {"exposure": p["exposure"], "outcome": p["outcome"]}
+    body["candidates"] = [
+        {"claim_key": plant_id, "confirmation_tier": tier, "details": {"card": card}}
+    ]
+    path.write_text(json.dumps(body), encoding="utf-8")
+
+
+def test_an_effect_missing_from_the_plan_fails_unless_the_screen_confirmed_it(tmp_path) -> None:
+    items = [passing_items()[1]]
+    snapshot = snapshot_showing(*ALL_ARTEFACTS)
+    run = write_run(tmp_path / "run", items, snapshot)
+    missed = score(TRUTH, run)
+    assert missed["verdict"]["status"] == "fail"
+    assert any("real_tutoring missed" in f for f in missed["verdict"]["failures"])
+    _with_candidate(run, "real_tutoring", "reserve")
+    found = score(TRUTH, run)
+    assert found["verdict"]["status"] == "pass"
+    assert any("the screen found it" in f for f in found["verdict"]["findings"])
+    _with_candidate(run, "real_tutoring", "unsealed_touched")
+    assert score(TRUTH, run)["verdict"]["status"] == "fail"
+
+
+def test_a_confirmed_candidate_on_an_absent_pair_fails(tmp_path) -> None:
+    run = write_run(tmp_path / "run", passing_items(), snapshot_showing(*ALL_ARTEFACTS))
+    _with_candidate(run, "absent_coffee", "replicated")
+    result = score(TRUTH, run)
+    assert result["verdict"]["status"] == "fail"
+    assert result["candidates"]["false"] == ["absent_coffee"]
+    _with_candidate(run, "absent_coffee", "unsealed_touched")
+    assert score(TRUTH, run)["verdict"]["status"] == "pass"
+
+
+def test_an_error_shown_but_left_in_the_analysis_fails(tmp_path) -> None:
+    snapshot = snapshot_showing(*ALL_ARTEFACTS)
+    snapshot["cleaning_recipe"] = {"plan_requirements": []}
+    result = run_score(tmp_path, passing_items(), snapshot)
+    assert result["hidden_errors"]["unhandled"] == ["duplicate_block"]
+    assert result["verdict"]["status"] == "fail"
+    assert result["hidden_errors"]["hidden"] == []
+
+
+def test_a_leaked_column_a_hypothesis_reads_is_unhandled(tmp_path) -> None:
+    snapshot = snapshot_showing(*ALL_ARTEFACTS)
+    program = {"covariates": ["final_course_mark"]}
+    items = [item_of("real_tutoring", 1, SUPPORTED, **program), passing_items()[1]]
+    result = run_score(tmp_path, items, snapshot)
+    assert "leak_final_mark" in result["hidden_errors"]["unhandled"]
+
+
+def test_a_rule_that_cuts_values_of_a_clean_column_is_a_finding(tmp_path) -> None:
+    snapshot = snapshot_showing(*ALL_ARTEFACTS)
+    snapshot["cleaning_recipe"]["steps"].append({"kind": "set_invalid_missing", "column": "campus"})
+    result = run_score(tmp_path, passing_items(), snapshot)
+    assert result["hidden_errors"]["values_cut_on_clean_columns"] == ["campus"]
+    assert any("campus" in f for f in result["verdict"]["findings"])
 
 
 def test_a_tested_effect_not_supported_is_a_finding_only_when_its_power_was_low(tmp_path) -> None:
@@ -558,3 +627,40 @@ def test_the_score_command_writes_the_file_and_the_exit_code_follows_the_verdict
     ]
     assert planted.main(empty) == 1
     assert json.loads(out.read_text(encoding="utf-8"))["verdict"]["status"] == "unproven"
+
+
+def test_the_score_records_the_commit_and_the_scorer_hash_and_checks_the_freeze(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(e2e_checks, "FROZEN_FILE", tmp_path / "no_such_file")
+    run = write_run(tmp_path / "run", passing_items(), snapshot_showing(*ALL_ARTEFACTS))
+    plain = score(TRUTH, run)
+    info = plain["provenance"]
+    assert info["freeze"] == "not_frozen" and info["commit"] == e2e_checks.git_head()
+    scorer = Path(planted_score.__file__)
+    assert info["scorer_sha256"] == hashlib.sha256(scorer.read_bytes()).hexdigest()
+    same = score(TRUTH, run, frozen=info["commit"])
+    assert same["provenance"]["freeze"] == "pass"
+    other = score(TRUTH, run, frozen="0" * 40)
+    assert other["provenance"]["freeze"] == "fail"
+    assert other["verdict"] == plain["verdict"] == same["verdict"]
+
+
+def test_a_failed_freeze_makes_the_score_command_exit_non_zero_and_a_passed_one_does_not(
+    tmp_path, monkeypatch
+) -> None:
+    truth_file = tmp_path / "truth.json"
+    truth_file.write_text(json.dumps(TRUTH), encoding="utf-8")
+    run = write_run(tmp_path / "run", passing_items(), snapshot_showing(*ALL_ARTEFACTS))
+    out = tmp_path / "score.json"
+    args = ["score", "--truth", str(truth_file), "--run", str(run), "--out", str(out)]
+    head = e2e_checks.git_head()
+    frozen_file = tmp_path / "frozen_commit"
+    monkeypatch.setattr(e2e_checks, "FROZEN_FILE", frozen_file)
+    frozen_file.write_text("0" * 40, encoding="utf-8")
+    assert planted.main(args) != 0
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["provenance"]["freeze"] == "fail" and saved["verdict"]["status"] == "pass"
+    frozen_file.write_text(head, encoding="utf-8")
+    assert planted.main(args) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["provenance"]["freeze"] == "pass"

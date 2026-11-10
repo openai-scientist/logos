@@ -1,8 +1,10 @@
 """Score a saved run against the truth of a planted table.
 
 ``score`` reads the folder ``logos_eval.e2e`` saved and the truth file ``logos_eval.planted`` wrote.
-It reports facts only. A fact the saved objects do not hold is ``unproven``, never a pass, and an
-error planted in the table that no object mentions is ``hidden``, which is a finding.
+It reports facts only. A fact the saved objects do not hold is ``unproven``, never a pass. The score
+fails on the science as well as the plumbing: a planted error no object mentions (``hidden``), one
+shown but left in the analysis, a planted effect neither planned nor confirmed by the screen, a plan
+that tested no planted effect, and a confirmed candidate on a pair the truth says has no effect.
 
 The score shows that the pipeline worked on this one run. It gives no error rate for the agents.
 """
@@ -21,7 +23,7 @@ from logos_contract.handoff import (
     EvidenceBundle,
 )
 
-from logos_eval.e2e_checks import FAIL, PASS, UNPROVEN, Saved, load_saved
+from logos_eval.e2e_checks import FAIL, PASS, UNPROVEN, Saved, load_saved, provenance
 
 #: The verdict word the judge writes for a hypothesis the data support.
 SUPPORTED = "supported"
@@ -31,6 +33,10 @@ POWER_TARGET = 0.8
 #: Anomaly kinds that report a different fact (gaps, spelling, order); they show an artefact
 #: only when their text uses one of its terms.
 OTHER_FACTS = frozenset({"structured_missingness", "order_candidate", "text_variants"})
+#: The tiers a candidate reaches only by a confirmation on rows or a file it was not seen on.
+CONFIRMED_TIERS = frozenset({"replicated", "reserve"})
+#: The recipe steps that turn a value of the table into a missing one.
+VALUE_CUTS = frozenset({"set_missing_codes", "set_invalid_missing"})
 NOTE = "This score shows the pipeline worked on this one run. It gives no error rate of an agent."
 _SNAPSHOT = HANDOFF_SCHEMAS[DatasetSnapshot]
 
@@ -156,12 +162,15 @@ def _low_power(row: Mapping[str, Any]) -> bool:
     return row["power"] is not None and row["power"] < POWER_TARGET
 
 
-def _recall(rows: list[dict[str, Any]], null: bool) -> dict[str, Any]:
+def _recall(
+    rows: list[dict[str, Any]], candidates: list[dict[str, Any]], null: bool
+) -> dict[str, Any]:
     if null:
         return {"status": "not_applicable", "reason": "a null table has no planted effect"}
     effects = [{**r, "state": _effect_state(r)} for r in rows if r["plant"]["kind"] == "real"]
     tested = [e for e in effects if e["state"] not in ("never_tested", "gate_closed")]
     right = [e for e in effects if e["state"] == "supported_right_sign"]
+    tiers = {c["plant"]: c["tier"] for c in candidates if c["plant"]}
     return {
         "status": "scored",
         "tested": len(tested),
@@ -170,16 +179,47 @@ def _recall(rows: list[dict[str, Any]], null: bool) -> dict[str, Any]:
         "gate_closed": sum(e["state"] == "gate_closed" for e in effects),
         "found_below_margin": sum(e["state"] == "found_below_margin" for e in effects),
         "recall": len(right) / len(tested) if tested else None,
+        "recall_of_all_effects": len(right) / len(effects) if effects else None,
         "effects": [
             {
                 "plant": e["plant"]["id"],
                 "state": e["state"],
                 "verdict": e["verdict"],
                 "reported_power": e["power"],
+                "candidate_tier": tiers.get(e["plant"]["id"]),
             }
             for e in effects
         ],
     }
+
+
+# -- candidates of the exploration ----------------------------------------------------------------
+
+
+def _candidates(truth: Mapping[str, Any], bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each candidate with the planted pair it landed on, or no pair when the truth names none."""
+    plants = {(p["exposure"], p["outcome"]): p for p in truth["plants"]}
+    found: list[dict[str, Any]] = []
+    for candidate in bundle.get("candidates") or []:
+        card = (candidate.get("details") or {}).get("card") or {}
+        plant = plants.get((card.get("exposure"), card.get("outcome")))
+        found.append(
+            {
+                "claim_key": candidate.get("claim_key"),
+                "tier": candidate.get("confirmation_tier"),
+                "plant": plant["id"] if plant else None,
+                "plant_kind": plant["kind"] if plant else None,
+            }
+        )
+    return found
+
+
+def _false_candidates(candidates: list[dict[str, Any]], null: bool) -> list[str]:
+    """Candidates that passed a confirmation although the truth says there is nothing to find."""
+    false = [c for c in candidates if c["tier"] in CONFIRMED_TIERS]
+    if not null:
+        false = [c for c in false if c["plant_kind"] in ("absent", "confounded")]
+    return [str(c["claim_key"]) for c in false]
 
 
 # -- false discoveries ----------------------------------------------------------------------------
@@ -281,7 +321,40 @@ def _shown_in(snapshot: Mapping[str, Any], artefact: Mapping[str, Any]) -> list[
     return found
 
 
-def _hidden_errors(snapshot: dict[str, Any], truth: Mapping[str, Any]) -> dict[str, Any]:
+def _columns_used(plan: Mapping[str, Any]) -> set[str]:
+    """Every column a planned hypothesis reads, with the columns its transforms start from."""
+    used: set[str] = set()
+    for hypothesis in plan.get("hypotheses") or []:
+        program = hypothesis["program"]
+        names = [
+            *(program.get("exposure") or []),
+            *(program.get("outcome") or []),
+            *(program.get("covariates") or []),
+        ]
+        used |= _resolve(program, names)
+    return used
+
+
+def _treatment(
+    artefact: Mapping[str, Any], snapshot: Mapping[str, Any], plan: Mapping[str, Any] | None
+) -> str:
+    """What the run did about an error it showed. Showing an error does not treat it: a duplicated
+    block stays in every fit, and a leaked column does harm once a hypothesis reads it."""
+    column = artefact["column"]
+    recipe = snapshot.get("cleaning_recipe") or {}
+    written = [*(recipe.get("steps") or []), *(recipe.get("plan_requirements") or [])]
+    if any(step.get("column") == column for step in written):
+        return "handled"
+    if plan is None:
+        return "visible"
+    if artefact["kind"] == "duplicated_block" or column in _columns_used(plan):
+        return "visible_unhandled"
+    return "not_used"
+
+
+def _hidden_errors(
+    snapshot: dict[str, Any], truth: Mapping[str, Any], plan: dict[str, Any] | None
+) -> dict[str, Any]:
     errors = []
     for artefact in truth["artefacts"]:
         shown = _shown_in(snapshot, artefact)
@@ -290,12 +363,25 @@ def _hidden_errors(snapshot: dict[str, Any], truth: Mapping[str, Any]) -> dict[s
                 "id": artefact["id"],
                 "kind": artefact["kind"],
                 "column": artefact["column"],
-                "state": "visible" if shown else "hidden",
+                "state": _treatment(artefact, snapshot, plan) if shown else "hidden",
                 "found_in": shown or "hidden",
             }
         )
-    hidden = [e["id"] for e in errors if e["state"] == "hidden"]
-    return {"status": "scored", "hidden": hidden, "errors": errors}
+    planted = {a["column"] for a in truth["artefacts"]}
+    steps = (snapshot.get("cleaning_recipe") or {}).get("steps") or []
+    return {
+        "status": "scored",
+        "hidden": [e["id"] for e in errors if e["state"] == "hidden"],
+        "unhandled": [e["id"] for e in errors if e["state"] == "visible_unhandled"],
+        "errors": errors,
+        "values_cut_on_clean_columns": sorted(
+            {
+                s["column"]
+                for s in steps
+                if s.get("kind") in VALUE_CUTS and s.get("column") not in planted
+            }
+        ),
+    }
 
 
 # -- the verdict ----------------------------------------------------------------------------------
@@ -319,8 +405,21 @@ def _verdict(sections: Mapping[str, Mapping[str, Any]], null: bool) -> dict[str,
     hidden = sections["hidden_errors"]
     if hidden["status"] == "scored" and hidden["hidden"]:
         failures.append(f"hidden: {', '.join(hidden['hidden'])}")
+    if hidden["status"] == "scored" and hidden["unhandled"]:
+        failures.append(f"shown but still in the analysis: {', '.join(hidden['unhandled'])}")
+    if hidden["status"] == "scored" and hidden["values_cut_on_clean_columns"]:
+        findings.append(
+            "a rule set values missing on a column with no planted error: "
+            + ", ".join(hidden["values_cut_on_clean_columns"])
+        )
+    candidates = sections["candidates"]
+    if candidates["status"] == "scored" and candidates["false"]:
+        failures.append(f"false candidate confirmed: {', '.join(candidates['false'])}")
     if sections["recall"]["status"] == "scored":
-        for effect in sections["recall"]["effects"]:
+        effects = sections["recall"]["effects"]
+        if effects and all(e["state"] == "never_tested" for e in effects):
+            failures.append(f"the plan tested none of the {len(effects)} planted effects")
+        for effect in effects:
             _judge_effect(effect, failures, findings, open_)
     status = FAIL if failures else UNPROVEN if open_ else PASS
     line = f"{status.upper()}: " + ("; ".join([*failures, *open_]) or "no failure found")
@@ -338,7 +437,13 @@ def _judge_effect(
     effect: Mapping[str, Any], failures: list[str], findings: list[str], open_: list[str]
 ) -> None:
     state, name = effect["state"], effect["plant"]
-    if state == "supported_wrong_sign":
+    if state == "never_tested":
+        tier = effect["candidate_tier"]
+        if tier in CONFIRMED_TIERS:
+            findings.append(f"{name} was not planned; the screen found it, tier {tier}")
+        else:
+            failures.append(f"{name} missed: not planned, and the screen did not confirm it")
+    elif state == "supported_wrong_sign":
         failures.append(f"{name} supported with the wrong sign")
     elif state == "not_supported":
         failures.append(f"{name} tested and not supported at power {effect['reported_power']}")
@@ -354,8 +459,9 @@ def _judge_effect(
         open_.append(f"{name} supported but the exposure contrast cannot be compared")
 
 
-def score(truth: Mapping[str, Any], out: Path) -> dict[str, Any]:
-    """The score of the run saved in ``out`` against ``truth``."""
+def score(truth: Mapping[str, Any], out: Path, frozen: str | Path | None = None) -> dict[str, Any]:
+    """The score of the run saved in ``out`` against ``truth``. ``provenance`` records the commit,
+    the hash of this file and the freeze state; it does not change the verdict."""
     saved = load_saved(out)
     null = bool(truth["null"])
     plan, bundle = _object(saved, AnalysisPlan), _object(saved, EvidenceBundle)
@@ -363,14 +469,24 @@ def score(truth: Mapping[str, Any], out: Path) -> dict[str, Any]:
     why_tests = _missing(saved, AnalysisPlan, EvidenceBundle)
     why_snapshot = _missing(saved, DatasetSnapshot)
     rows = _tested(truth, plan, bundle) if plan and bundle else []
+    candidates = _candidates(truth, bundle) if bundle else []
     sections: dict[str, dict[str, Any]] = {
-        "recall": _unproven(why_tests) if why_tests else _recall(rows, null),
+        "recall": _unproven(why_tests) if why_tests else _recall(rows, candidates, null),
         "false_discoveries": (
             _unproven(why_tests) if why_tests else _false_discoveries(rows, plan, bundle, null)
         ),
+        "candidates": (
+            _unproven(why_tests)
+            if why_tests
+            else {
+                "status": "scored",
+                "items": candidates,
+                "false": _false_candidates(candidates, null),
+            }
+        ),
         "estimate_error": _unproven(why_tests) if why_tests else _estimate_error(rows, null),
         "hidden_errors": (
-            _unproven(why_snapshot) if why_snapshot else _hidden_errors(snapshot, truth)
+            _unproven(why_snapshot) if why_snapshot else _hidden_errors(snapshot, truth, plan)
         ),
     }
     return {
@@ -378,5 +494,6 @@ def score(truth: Mapping[str, Any], out: Path) -> dict[str, Any]:
         "null": null,
         **sections,
         "verdict": _verdict(sections, null),
+        "provenance": provenance(Path(__file__), frozen, saved.run.get("commit")),
         "note": NOTE,
     }

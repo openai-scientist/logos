@@ -9,6 +9,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -219,7 +220,10 @@ def wald(metric, value, se, p, n, df, min_cell, quantile) -> dict[str, Any]:
     )
 
 
-def expected_linear(frame, outcome, covariates) -> dict[str, Any]:
+def expected_linear(frame, outcome, covariates, unit=None) -> dict[str, Any]:
+    """The coefficient of the group with HC3 standard errors, or with ``unit`` (a column) the
+    standard errors clustered by it: the CR1 factor G / (G - 1) * (n - 1) / (n - k) and a t
+    reference on G - 1 degrees of freedom."""
     d = frame.dropna(subset=[outcome, *covariates]).copy()
     y = d[outcome].to_numpy(float)
     columns = [np.ones(len(d)), (d.Group == "Remote").to_numpy(float)]
@@ -235,8 +239,15 @@ def expected_linear(frame, outcome, covariates) -> dict[str, Any]:
     resid = y - x @ beta
     leverage = np.einsum("ij,jk,ik->i", x, inverse, x)
     scaled = x * (resid / (1 - leverage))[:, None]
-    cov = inverse @ (scaled.T @ scaled) @ inverse
-    se, df = float(np.sqrt(cov[1, 1])), len(y) - x.shape[1]
+    df = len(y) - x.shape[1]
+    if unit is None:
+        cov = inverse @ (scaled.T @ scaled) @ inverse
+    else:
+        sums = pd.DataFrame(x * resid[:, None]).groupby(d[unit].to_numpy()).sum().to_numpy()
+        g, k = len(sums), x.shape[1]
+        cov = inverse @ (sums.T @ sums) @ inverse * (g / (g - 1) * (len(y) - 1) / (len(y) - k))
+        df = g - 1
+    se = float(np.sqrt(cov[1, 1]))
     p = 2 * stats.t.sf(abs(beta[1] / se), df)
     return wald(
         "linear_coefficient",
@@ -599,6 +610,13 @@ def test_a_coded_ordinal_column_is_a_category_and_a_scale_one_stays_a_number():
     assert as_scale.kind["year"] == "numeric"
 
 
+def test_the_duplicate_step_drops_full_row_repeats_and_keeps_a_repeated_id_with_other_values():
+    frame = pd.DataFrame({"id": ["1", "1", "2", "2"], "v": ["a", "a", "b", "c"]})
+    recipe = {"steps": [{"kind": "drop_duplicate_rows", "column": "id", "cites": "duplicate_rows"}]}
+    out = recompute.clean(frame, recipe, [])
+    assert out["v"].tolist() == ["a", "b", "c"]
+
+
 def test_a_changed_split_digest_fails_the_check(tmp_path, world):
     changed = copy.deepcopy(world)
     changed["lock"]["split_digest"] = "0" * 64
@@ -664,3 +682,118 @@ def test_the_script_imports_nothing_from_logos():
         "scipy",
         "statsmodels",
     }
+
+
+def _units_by_hand(table: pd.DataFrame, column: str) -> np.ndarray:
+    """The unit of each row: the distinct non-empty cells numbered in sorted order, an empty cell a
+    unit of its own after them."""
+    cells = table[column].astype(str).str.strip()
+    names = sorted(set(cells[cells != ""]))
+    ids = cells.map({name: i for i, name in enumerate(names)})
+    empty = np.flatnonzero((cells == "").to_numpy())
+    ids.iloc[empty] = len(names) + np.arange(len(empty))
+    return ids.to_numpy(dtype=int)
+
+
+def test_a_split_by_unit_is_recomputed_from_the_unit_column(tmp_path, world):
+    table = make_table()
+    sha = hashlib.sha256(world["raw"]).hexdigest()
+    ids = _units_by_hand(table, "Size")
+    draws = np.random.default_rng(int(sha[:8], 16)).random(ids.max() + 1)
+    again = np.random.default_rng([int(sha[:8], 16), 1]).random(ids.max() + 1)
+    per_unit = np.where(again < 0.2, 2, 1).astype(np.int8)
+    labels = per_unit[ids]
+    assert (table["Size"] == "").any() and draws.size < N_ROWS  # empty cells and repeated units
+    changed = copy.deepcopy(world)
+    changed["snapshot"]["split"] |= {"method": "by_unit", "unit_column": "Size"}
+    changed["snapshot"]["split"]["parts"] = {
+        "confirmation": int((labels == 1).sum()),
+        "reserve": int((labels == 2).sum()),
+        "exploration": 0,
+    }
+    changed["lock"]["split_digest"] = hashlib.sha256(labels.tobytes()).hexdigest()
+    _, report = execute(tmp_path, changed)
+    checks = {c["name"]: c["status"] for c in report["checks"]}
+    assert checks["split_digest"] == "match" and checks["rows_in_reserve"] == "match"
+    assert checks["rows_in_confirmation"] == "match"
+    # positive control: the lock of the split by row no longer matches
+    (tmp_path / "stale").mkdir()
+    stale = copy.deepcopy(changed)
+    stale["lock"]["split_digest"] = world["lock"]["split_digest"]
+    assert any(
+        c["name"] == "split_digest" and c["status"] == "mismatch"
+        for c in execute(tmp_path / "stale", stale)[1]["checks"]
+    )
+
+
+def test_the_script_and_the_pipeline_draw_a_split_by_unit_alike():
+    from logos_tables.split import split_labels
+
+    cells = ["b", "a", " b ", "7.0", "7", "", None, float("nan"), "c", "a"] * 40
+    units = pd.Series(cells, dtype=object)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    sha = "cd" * 32
+    mine = recompute.part_labels(len(units), sha, fractions, units)
+    theirs = split_labels(len(units), sha, fractions, units)
+    assert np.array_equal(mine, theirs)
+    assert not np.array_equal(mine, recompute.part_labels(len(units), sha, fractions))
+
+
+def test_a_release_with_a_unit_column_reads_the_units_whole():
+    sha = "ab" * 32
+    fractions = {"confirmation": 0.8, "reserve": 0.2}
+    units = pd.Series(np.repeat([f"u{i}" for i in range(500)], 4), name="Unit")
+    labels = recompute.part_labels(2000, sha, fractions, units)
+    frame = pd.DataFrame({"Col": np.where(labels == recompute.RESERVE, "A", "B"), "Unit": units})
+    args = {
+        "columns": [{"name": "Col", "kind": "categorical", "levels": [], "missing": []}],
+        "max_levels": 30,
+        "min_cell": MIN_CELL,
+        "population": [],
+        "related": [],
+    }
+    rows = {"seed_sha256": sha, "fractions": fractions, "parts": ["reserve"], "unit_column": "Unit"}
+    read = recompute.Release(frame, {**args, "rows": rows})
+    assert read.shown["Col"] == ["A"]
+    by_row = recompute.Release(
+        frame, {**args, "rows": {k: v for k, v in rows.items() if k != "unit_column"}}
+    )
+    assert by_row.shown["Col"] != ["A"]  # positive control: the row draw reads other rows
+    with pytest.raises(recompute.Unproven, match="lacks"):
+        recompute.Release(frame.drop(columns="Unit"), {**args, "rows": rows})
+
+
+def test_a_result_clustered_by_a_unit_is_recomputed_with_the_same_standard_errors(
+    tmp_path, monkeypatch
+):
+    plain = make_table()
+    table = plain.assign(Unit=(np.arange(N_ROWS) // 6).astype(str))
+    monkeypatch.setattr(sys.modules[__name__], "make_table", lambda: table)
+    world = make_world()
+    draw = split_draw(hashlib.sha256(world["raw"]).hexdigest())
+    frame = analysed(table, ~draw)
+    clustered = expected_linear(frame, "Sat", ["Exp", "Size2"], "Unit")
+    hc3 = record_of(world, "H1-main")["estimate"]
+    used = frame.dropna(subset=["Sat", "Exp", "Size2"])
+    assert clustered["residual_df"] == used.Unit.nunique() - 1
+    assert clustered["ci_high"] - clustered["ci_low"] != pytest.approx(
+        hc3["ci_high"] - hc3["ci_low"]
+    )
+    record = record_of(world, "H1-main")
+    record |= {
+        "estimate": clustered,
+        "se_method": "cluster_cr1",
+        "permutation_units": {"column": "Unit", "n_units": int(used.Unit.nunique())},
+    }
+    _, report = execute(tmp_path, world)
+    assert status_of(report, "H1-main") == "match"
+    # positive control: the same result read as HC3 (a saved result without the field) mismatches
+    (tmp_path / "hc3").mkdir()
+    del record["se_method"]
+    _, read_as_hc3 = execute(tmp_path / "hc3", world)
+    assert status_of(read_as_hc3, "H1-main") == "mismatch"
+    (tmp_path / "lost").mkdir()
+    record["se_method"] = "cluster_cr1"
+    record["permutation_units"] = {"column": "Absent", "n_units": 3}
+    _, lost = execute(tmp_path / "lost", world)
+    assert status_of(lost, "H1-main") == "unproven"

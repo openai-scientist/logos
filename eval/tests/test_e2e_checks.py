@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,17 @@ def fixture_objects() -> dict[str, Any]:
     # The fixture run unsealed on another day than the timeline below.
     log = objects[HANDOFF_SCHEMAS[EvidenceBundle]]["envelope_log"]
     next(e for e in log if e["kind"] == "unseal")["unsealed_at"] = "2026-11-01T10:09:00Z"
+    # The fixture run is older than the rules that change a next step and a statement behind a
+    # closed gate, so its main verdicts take what the stage writes today.
+    bundle = objects[HANDOFF_SCHEMAS[EvidenceBundle]]
+    replayed = checks.replayed_verdicts(
+        AnalysisPlan.model_validate(objects[HANDOFF_SCHEMAS[AnalysisPlan]]),
+        EvidenceBundle.model_validate(bundle),
+        DatasetSnapshot.model_validate(objects[HANDOFF_SCHEMAS[DatasetSnapshot]]),
+    )
+    fresh = {v["experiment_id"]: v for v in replayed}
+    for verdict in bundle["verdicts"]:
+        verdict.update(fresh.get(verdict["experiment_id"], {}))
     return objects
 
 
@@ -260,6 +272,32 @@ def test_e2e_a_changed_verdict_fails_the_judge_recompute(tmp_path: Path) -> None
     assert found.status == checks.FAIL and "H1-main.verdict" in found.detail["diff"][0]
 
 
+def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
+    tmp_path: Path,
+) -> None:
+    objects = fixture_objects()
+    bundle = objects[HANDOFF_SCHEMAS[EvidenceBundle]]
+    verdict = next(v for v in bundle["verdicts"] if v["experiment_id"] == "H1-main")
+    verdict["flags"] = []  # no flag changes the step, so only the failed requirement can
+    objects[HANDOFF_SCHEMAS[DatasetSnapshot]]["fitness"] = "not_fit"
+    verdict["next_step"] = "replicate"
+    verdict["next_step_note"] = next(
+        v["next_step_note"]
+        for v in checks.replayed_verdicts(
+            AnalysisPlan.model_validate(objects[HANDOFF_SCHEMAS[AnalysisPlan]]),
+            EvidenceBundle.model_validate(bundle),
+            DatasetSnapshot.model_validate(objects[HANDOFF_SCHEMAS[DatasetSnapshot]]),
+        )
+        if v["experiment_id"] == "H1-main"
+    )
+    assert "dataset_fitness" in verdict["next_step_note"]
+    assert saved_checks(write_out(tmp_path / "kept", objects))["verdicts"].status == checks.PASS
+    verdict["next_step"] = "write_paper"
+    found = saved_checks(write_out(tmp_path / "ignored", objects))["verdicts"]
+    assert found.status == checks.FAIL
+    assert found.detail["diff"] == ["H1-main.next_step: bundle 'write_paper', judge 'replicate'"]
+
+
 def test_e2e_a_missing_bundle_leaves_verdicts_and_replicator_unproven(tmp_path: Path) -> None:
     objects = fixture_objects()
     events = timeline(objects)
@@ -292,6 +330,19 @@ def test_e2e_leak_check_is_unproven_without_a_table_or_a_rare_cell(tmp_path: Pat
     plain = tmp_path / "plain.csv"
     plain.write_text("a,b\n1,2\n3,4\n", encoding="utf-8")
     assert checks.check_no_row_leak(plain, out).status == checks.UNPROVEN
+
+
+def test_e2e_leak_check_looks_for_row_ids_of_a_purely_numeric_table(tmp_path: Path) -> None:
+    out = write_out(tmp_path)
+    numeric = tmp_path / "numeric.csv"
+    numeric.write_text("id,x\n100123,1.5\n100124,2.5\n", encoding="utf-8")
+    (out / "notes.txt").write_text("an estimate of 0.1001234 and 7100123", encoding="utf-8")
+    assert checks.check_no_row_leak(numeric, out).status == checks.PASS
+    (out / "notes.txt").write_text('{"input_tokens": 100124}', encoding="utf-8")
+    assert checks.check_no_row_leak(numeric, out).status == checks.PASS
+    (out / "notes.txt").write_text('{"student_id": 100124}', encoding="utf-8")
+    found = checks.check_no_row_leak(numeric, out)
+    assert found.status == checks.FAIL and found.detail["leaked"] == 1
 
 
 def test_e2e_facts_are_unproven_when_a_stage_has_no_event(tmp_path: Path) -> None:
@@ -435,3 +486,78 @@ def test_e2e_recompute_command_is_isolated_and_imports_no_logos_module(tmp_path:
     assert Path(argv[argv.index("-I") + 1]).is_file()
     assert str(tmp_path / "out" / checks.RECOMPUTE_REPORT) == argv[-1]
     assert "-m" not in argv and "PYTHONPATH" not in " ".join(argv)
+
+
+def test_e2e_proof_is_written_again_after_the_recomputation_and_says_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = write_out(tmp_path)
+    (out / checks.RECOMPUTE_REPORT).unlink()
+    csv_file = table(tmp_path)
+    checks.write_proof(out, checks.build_proof(out, csv_file))
+    assert "| unproven |" in (out / checks.PROOF_MD).read_text(encoding="utf-8")
+    report = {"ok": True, "programs": [PROGRAM_MATCH], "checks": []}
+
+    real_run = e2e_recompute.subprocess.run
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        if argv[0] == "git":
+            return real_run(argv, **kwargs)
+        (out / checks.RECOMPUTE_REPORT).write_text(json.dumps(report), encoding="utf-8")
+        return type("Done", (), {"returncode": 0})()
+
+    monkeypatch.setattr(e2e_recompute.subprocess, "run", fake_run)
+    assert e2e_recompute.main(["--out", str(out), "--csv", str(csv_file)]) == 0
+    proof = json.loads((out / checks.PROOF_JSON).read_text(encoding="utf-8"))
+    assert statuses(proof)["recompute"] == "pass"
+    assert "unproven" not in (out / checks.PROOF_MD).read_text(encoding="utf-8")
+
+
+def test_e2e_proof_records_the_commit_and_the_scorer_hash_and_says_not_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checks, "FROZEN_FILE", tmp_path / "no_such_file")
+    out = write_out(tmp_path)
+    proof = checks.build_proof(out, table(tmp_path))
+    info = proof["provenance"]
+    assert info["commit"] == checks.git_head() and info["freeze"] == checks.NOT_FROZEN
+    assert info["scorer_sha256"] == hashlib.sha256(Path(checks.__file__).read_bytes()).hexdigest()
+    assert "freeze" not in statuses(proof) and proof["overall"] == checks.PASS
+    checks.write_proof(out, proof)
+    text = (out / checks.PROOF_MD).read_text(encoding="utf-8")
+    assert "Not frozen" in text and info["scorer_sha256"] in text
+
+
+def test_e2e_freeze_check_fails_when_the_commit_differs_and_passes_when_it_is_equal(
+    tmp_path: Path,
+) -> None:
+    out = write_out(tmp_path)
+    head = checks.git_head()
+    assert head
+    frozen_file = tmp_path / "frozen_commit"
+    frozen_file.write_text(head, encoding="utf-8")
+    same = checks.build_proof(out, table(tmp_path), frozen=frozen_file)
+    assert statuses(same)["freeze"] == checks.PASS and same["overall"] == checks.PASS
+    other = checks.build_proof(out, table(tmp_path), frozen="0" * 40)
+    assert statuses(other)["freeze"] == checks.FAIL
+    assert other["overall"] == checks.FAIL and checks.exit_code(other) == 1
+    checks.write_proof(out, other)
+    assert "differs from the frozen" in (out / checks.PROOF_MD).read_text(encoding="utf-8")
+
+
+def test_e2e_freeze_reads_the_commit_saved_at_the_start_of_the_run_before_the_head_now(
+    tmp_path: Path,
+) -> None:
+    head = checks.git_head()
+    assert head
+    started_at = "1" * 40
+    out = write_out(tmp_path, run={**run_file(), "commit": started_at})
+    proof = checks.build_proof(out, table(tmp_path), frozen=started_at)
+    assert proof["provenance"]["commit"] == started_at
+    assert statuses(proof)["freeze"] == checks.PASS
+    # positive control: the HEAD of this checkout is not the commit of the run
+    other = checks.build_proof(out, table(tmp_path), frozen=head)
+    assert statuses(other)["freeze"] == checks.FAIL
+    # a saved run without the commit falls back to the HEAD now
+    plain = checks.build_proof(write_out(tmp_path / "old"), table(tmp_path), frozen=head)
+    assert plain["provenance"]["commit"] == head and statuses(plain)["freeze"] == checks.PASS
