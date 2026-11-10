@@ -159,17 +159,19 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
     """What the later stages must analyse both ways, for the columns of the question map. No test on
     a table can rule out that cells are missing because of their own value, so a column with any
     empty cell always has a request; a statistical doubt about values has one per anomaly that
-    names rows to leave out. A cell is empty in the table after the recipe: a value the recipe cut
-    counts, and a word the recipe keeps as an answer does not."""
+    names rows to leave out and that no recipe step answered. A cell is empty in the table after
+    the recipe: a value the recipe cut counts, and a word the recipe keeps as an answer does not."""
     asked = question_columns(ws)
+    answered = {step.cites for step in recipe_steps(ws)}
     counted = ws.get("pair_complete") or {}
     filled = counted.get("columns") or {}
-    quality = ((ws.get("profile") or {}).get(PRIMARY) or {}).get("columns", {})
+    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
 
     def has_empty(column: str) -> bool:
         if column in filled and counted.get("rows") is not None:
             return filled[column] < counted["rows"]
-        return ((quality.get(column) or {}).get("completeness") or {}).get("value", 1) != 1
+        # a share rounds one empty cell of many rows away; a column not counted is not complete
+        return ((variables.get(column) or {}).get("summary") or {}).get("n_missing", 1) != 0
 
     requests = [
         SensitivityRequest(
@@ -195,7 +197,9 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
             distance=distance if anomaly["kind"] == "extreme_values" else None,
         )
         for anomaly in anomalies_of(ws)
-        if anomaly["kind"] in SUSPICION_KINDS and _holds_rows(anomaly)
+        if anomaly["kind"] in SUSPICION_KINDS
+        and _holds_rows(anomaly)
+        and anomaly["id"] not in answered
         for column in anomaly["columns"]
         if column in asked
     ]
@@ -494,8 +498,9 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
 
 def _time_claim(row: dict[str, Any]) -> Claim:
     """When one column was fixed, as far as its source goes. Code cannot tell whether a passage
-    speaks of time or fits the tier a model chose, so a passage is evidence for the researcher and
-    only the researcher's answer confirms a tier."""
+    speaks of time or fits the tier a model chose, so a passage is evidence for the researcher.
+    This stage never confirms a tier: the time order is asked of the researcher only after there
+    are hypotheses, in a later stage, so every tier here is proposed."""
     axis = row.get("time_axis")
     if axis not in TIME_TIERS:
         # no answer yet is code's report; an unknown names who wrote it
@@ -503,8 +508,7 @@ def _time_claim(row: dict[str, Any]) -> Claim:
         source = "code" if axis is None else (mark if mark in MARKS else "model")
         return Claim(source=source, status="unknown")
     claim = row.get("time_claim") or {"source": "model"}
-    status = "confirmed" if claim["source"] == "researcher" else "proposed"
-    return Claim(value=axis, status=status, **claim)
+    return Claim(value=axis, status="proposed", **claim)
 
 
 def timeline_of(ws: Workspace) -> Timeline | None:

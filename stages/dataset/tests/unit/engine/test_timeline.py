@@ -278,25 +278,30 @@ def test_only_confirmed_claims_order_columns_and_the_snapshot_publishes_them(sta
     assert quoted.pair_fitness[0].timing.status == "unknown"
 
     _researcher_answers(ws, "RemoteWork", "JobSat")
-    snapshot = build_snapshot(ws)
-    assert snapshot.timeline.precedes("RemoteWork", "JobSat") is True
-    assert snapshot.timeline.precedes("JobSat", "RemoteWork") is False
-    assert snapshot.pair_fitness[0].timing.status == "ok"
+    snapshot = build_snapshot(ws)  # the order is asked after the hypotheses, in a later stage
+    assert snapshot.timeline.precedes("RemoteWork", "JobSat") is False
+    assert snapshot.pair_fitness[0].timing.status == "unknown"
     assert ctx.assumed == []  # the stage asks the researcher nothing about the order of the table
 
 
-def test_a_passage_with_no_word_on_time_orders_nothing_until_the_researcher_answers(state):
-    """Positive control: the same two claims order the columns once the researcher has answered."""
+def test_a_passage_with_no_word_on_time_orders_nothing_in_this_stage(state):
+    """Positive control: the same two tiers, confirmed, order the columns."""
     ctx, ws = state
     assert one_row(ctx, ws, column="JobSat", time_axis="after", time_quote=SCALE)["ok"]
     assert one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=AT_INTAKE)["ok"]
     assert _claim(ws, "JobSat").evidence.quote == SCALE
-    assert derived.timeline_of(ws).precedes("RemoteWork", "JobSat") is False
-
+    timeline = derived.timeline_of(ws)
+    assert timeline.precedes("RemoteWork", "JobSat") is False
     _researcher_answers(ws, "RemoteWork", "JobSat")
-    assert _claim(ws, "JobSat").status == "confirmed"
-    assert _claim(ws, "JobSat").evidence.quote == SCALE
-    assert derived.timeline_of(ws).precedes("RemoteWork", "JobSat") is True
+    assert _claim(ws, "JobSat").status == "proposed"
+
+    confirmed = {
+        name: claim.model_copy(update={"status": "confirmed", "source": "researcher"})
+        for name, claim in timeline.columns.items()
+        if name in ("RemoteWork", "JobSat")
+    }
+    ordered = timeline.model_copy(update={"columns": {**timeline.columns, **confirmed}})
+    assert ordered.precedes("RemoteWork", "JobSat") is True
 
 
 def test_a_bound_stated_for_another_column_is_kept_marked_model(state):

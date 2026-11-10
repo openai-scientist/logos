@@ -22,6 +22,7 @@ from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import StepError
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
+from logos_tables.quality import suppress_counts
 
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown
@@ -125,6 +126,11 @@ def _card(ws: Workspace) -> DataCard:
             )
     if design := survey_design(ws):
         card.design = SurveyDesign(**design)
+    min_cell = limits_of(ws).min_cell
+    for v in card.variables:
+        counts = {"n_valid": v.summary.n_valid, "n_missing": v.summary.n_missing}
+        if None in suppress_counts(counts, min_cell).values():  # either count reveals the other
+            v.summary.n_valid = v.summary.n_missing = None
     card.sensitive = marks_of(ws)
     card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
     for record in (ws.get("questions") or {}).get("access", []):
@@ -177,12 +183,9 @@ def build_data_card_markdown(ws: Workspace) -> str:
 def _scrub(node: Any, min_cell: int) -> Any:
     """``node`` with every small count in ``_SMALL`` replaced by None."""
     if isinstance(node, dict):
-        return {
-            k: None
-            if k in _SMALL and isinstance(v, int) and not isinstance(v, bool) and 0 < v < min_cell
-            else _scrub(v, min_cell)
-            for k, v in node.items()
-        }
+        scrubbed = {k: _scrub(v, min_cell) for k, v in node.items()}
+        small = suppress_counts({k: v for k, v in scrubbed.items() if k in _SMALL}, min_cell)
+        return {**scrubbed, **small}
     if isinstance(node, list):
         return [_scrub(v, min_cell) for v in node]
     return node

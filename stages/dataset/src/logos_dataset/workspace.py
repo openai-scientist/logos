@@ -15,6 +15,7 @@ from typing import Any
 
 from logos_contract.handoff_dataset import Finding
 from logos_engine.harness import Actor, Workspace
+from logos_tables.quality import suppress_counts
 
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.settings import DatasetSettings
@@ -140,9 +141,7 @@ def put_findings(ws: Workspace, found: Sequence[Finding], drop_prefix: str = "")
         f["id"]: f for f in findings_of(ws) if not (drop_prefix and f["id"].startswith(drop_prefix))
     }
     for finding in found:
-        counts = {
-            k: None if v is None or 0 < v < min_cell else v for k, v in finding.counts.items()
-        }
+        counts = suppress_counts(finding.counts, min_cell)
         by_id[finding.id] = finding.model_copy(update={"counts": counts}).model_dump(mode="json")
     put(ws, "findings", list(by_id.values()), Actor.code)
 

@@ -112,8 +112,8 @@ def undescribed(ws: Workspace) -> list[str]:
 
 def _with_time_axis(row: dict[str, Any], log: describe.Log) -> dict[str, Any]:
     """The row with the time axis the model gave, marked model; code writes unknown, marked code,
-    for a column the model answered without one. A time axis already set is kept: it may be the
-    agent's correction or the researcher's answer."""
+    for a column the model answered without one. A time axis already set is kept: it is the
+    agent's correction. The researcher is asked about time only in a later stage."""
     name = row["column"]
     if row.get("role") == "key" or row.get("time_axis") is not None or name not in log.answered:
         return row

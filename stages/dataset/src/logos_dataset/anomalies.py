@@ -1,5 +1,6 @@
 """The anomalies the prelude records: what the profile flags and the table operations found, each
-as a record with a plain reason. A reason names columns and counts, never a value of a row."""
+as a record with a plain reason. A reason names columns and counts, and a value only when at least
+the minimum cell of rows hold it."""
 
 from __future__ import annotations
 
@@ -92,12 +93,19 @@ def numeric_anomalies(
     answer: dict[str, Any], identifiers: Collection[str] = ()
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The anomalies of the suspect codes, near-copies, unit shifts and extreme values that the
-    table op found (an identifier column has no extreme values), and the gap to record when the
-    comparison of columns was limited. An older runner answers none of them."""
+    table op found (an identifier column has no extreme values), and the gaps to record when a
+    suspect code is held by too few rows to name or the comparison of columns was limited. An older
+    runner answers none of them."""
     found: list[dict[str, Any]] = []
+    gaps: list[str] = []
     for item in answer.get("suspect_codes", []):
         column, value, rows = item["column"], _value_text(item), item["n_rows"]
-        held = f"{rows} rows" if rows is not None else "some rows"
+        if rows is None:  # a count under the minimum cell: its value would describe those rows
+            gaps.append(
+                f"{column}: a value far from the rest of the column may be a code for a missing "
+                "or invalid answer; too few rows hold it for it to be named"
+            )
+            continue
         found.append(
             {
                 "id": f"code:{column}:{value}",
@@ -105,7 +113,7 @@ def numeric_anomalies(
                 "columns": [column],
                 "value": value,
                 "counts": {"n_rows": rows},
-                "text": f"{column} holds the value {value} in {held}, far from the rest of the "
+                "text": f"{column} holds the value {value} in {rows} rows, far from the rest of the "
                 "column: it may be a code for a missing or invalid answer",
                 "source": "code",
             }
@@ -173,7 +181,6 @@ def numeric_anomalies(
                 "source": "code",
             }
         )
-    gaps = []
     if copies.get("limited"):
         gaps.append(
             f"near-copies and unit shifts were compared in the first {copies['compared']} "

@@ -73,12 +73,15 @@ def test_a_workspace_with_no_screening_recorded_still_reads_as_not_run(tmp_path)
     assert screen.skipped_for_pairs(ws)[0]["reason"] == WITHHELD
 
 
-def test_a_confirmed_order_in_the_workspace_reaches_the_timing_of_the_pair(tmp_path):
+def test_no_order_in_the_workspace_settles_the_timing_of_the_pair(tmp_path):
+    """The time order is asked after the hypotheses, so this stage never publishes one."""
     ctx, ws = prepared(tmp_path)
     mapped(ctx, ws)
     with_row(ws, "RemoteWork", time_axis="before", time_claim={"source": "researcher"})
     with_row(ws, "JobSat", time_axis="after", time_claim={"source": "researcher"})
-    assert handoff.build_snapshot(ws).pair_fitness[0].timing.status == "ok"
+    snapshot = handoff.build_snapshot(ws)
+    assert snapshot.pair_fitness[0].timing.status == "unknown"
+    assert snapshot.pair_fitness[0].claim_ceiling != "causal"
 
 
 def test_a_finding_in_the_workspace_reaches_the_pair_and_changes_the_hash(tmp_path):

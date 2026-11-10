@@ -14,7 +14,7 @@ from logos_engine import StepError
 from logos_engine.harness import bound_workspace
 from logos_engine.store import encode
 
-from logos_dataset import derived, handoff
+from logos_dataset import derived, handoff, items
 from logos_dataset.prelude import prelude_sources
 from logos_dataset.workspace import dictionary_of, limits_of, put
 from tests.support import StubCtx, as_researcher, call, mapped, one_check, prepared, with_row
@@ -272,6 +272,43 @@ def test_a_verdict_accepted_before_a_change_is_not_published_as_accepted(tmp_pat
     assert handoff.build_snapshot(ws).table_limits == reasons != accepted
     text = handoff.build_data_card_markdown(ws)
     assert "Verdict: not_fit (not accepted)" in text and "accepted by" not in text
+
+
+def _with_summary(ws, column: str, **summary) -> None:
+    card = copy.deepcopy(ws.get("data_card"))
+    next(v for v in card["variables"] if v["name"] == column)["summary"].update(summary)
+    put(ws, "data_card", card)
+
+
+def test_a_small_count_of_empty_cells_is_withheld_on_the_card(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    rows = ws.get("data_card")["n_rows"]
+    _with_summary(ws, "Pay", n_missing=3, n_valid=rows - 3)
+    built = next(v for v in handoff.build_data_card(ws)["variables"] if v["name"] == "Pay")
+    assert built["summary"]["n_missing"] is None and built["summary"]["n_valid"] is None
+    line = next(x for x in handoff.build_data_card_markdown(ws).splitlines() if "| Pay |" in x)
+    assert line.count("withheld") == 2 and "| 3 " not in line and str(rows - 3) not in line
+    assert items.check_disclosure(ws).ok
+    assert ws.get("data_card")["variables"]  # the workspace keeps what the code reads
+
+
+def test_a_small_count_of_filled_cells_is_withheld_with_its_complement(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    rows = ws.get("data_card")["n_rows"]
+    _with_summary(ws, "Pay", n_missing=rows - 2, n_valid=2)
+    built = next(v for v in handoff.build_data_card(ws)["variables"] if v["name"] == "Pay")
+    assert built["summary"]["n_missing"] is None and built["summary"]["n_valid"] is None
+
+
+def test_a_larger_count_of_empty_cells_stays_on_the_card(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    rows = ws.get("data_card")["n_rows"]
+    _with_summary(ws, "Pay", n_missing=7, n_valid=rows - 7)
+    built = next(v for v in handoff.build_data_card(ws)["variables"] if v["name"] == "Pay")
+    assert built["summary"]["n_missing"] == 7
 
 
 def test_no_defined_outcome_marks_no_row_as_the_defined_outcome(tmp_path):

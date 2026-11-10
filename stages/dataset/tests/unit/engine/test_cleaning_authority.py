@@ -1,12 +1,14 @@
 """Who may change a value: a rule with an authority behind it can cut one, a statistical suspicion
 keeps it and asks for a sensitivity analysis, and a rule that only a model states is a finding."""
 
+import copy
+
 import pytest
 from logos_contract.handoff_dataset import Finding
 
 from logos_dataset import derived
 from logos_dataset.handoff import build_snapshot
-from logos_dataset.workspace import limits_of, put_anomalies, put_findings
+from logos_dataset.workspace import limits_of, put, put_anomalies, put_findings
 from tests.fixtures import pair
 from tests.support import (
     as_researcher,
@@ -262,7 +264,7 @@ def test_a_request_states_the_code_and_the_distance_the_later_stage_needs(state)
     assert requests[far].distance == limits_of(ws).outlier_distance
     assert requests[far].value is None
     # positive control: a request of the missing-cell kind carries neither
-    asked =[r for r in derived.sensitivity_requests(ws) if r.kind == "missing_not_at_random"]
+    asked = [r for r in derived.sensitivity_requests(ws) if r.kind == "missing_not_at_random"]
     assert asked and (asked[0].value, asked[0].distance) == (None, None)
 
 
@@ -271,6 +273,37 @@ def test_a_doubt_about_a_column_outside_the_question_asks_for_nothing(state):
     mapped(ctx, ws)
     cited = _suspect(ws, "Pay")
     assert cited not in {r.anomaly_id for r in derived.sensitivity_requests(ws)}
+
+
+def test_a_doubt_a_recipe_step_answered_asks_for_no_fork(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    cited = _suspect(ws, "JobSat")
+    assert cited in {r.anomaly_id for r in derived.sensitivity_requests(ws)}  # positive control
+    step = {"kind": "set_missing_codes", "column": "JobSat", "cites": cited, "codes": ["-99"]}
+    put(ws, "cleaning_recipe", {"steps": [step]})
+    assert cited not in {r.anomaly_id for r in derived.sensitivity_requests(ws)}
+
+
+def test_an_empty_cell_lost_to_rounding_still_asks_for_a_fork_when_no_count_is_stored(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(ws, "pair_complete", None)
+
+    def with_missing(n_missing: int) -> None:
+        card = copy.deepcopy(ws.get("data_card"))
+        for v in card["variables"]:
+            if v["name"] == "JobSat":
+                v["summary"]["n_missing"] = n_missing
+        put(ws, "data_card", card)
+
+    profile = copy.deepcopy(ws.get("profile"))
+    profile["primary"]["columns"]["JobSat"]["completeness"] = {"value": 1.0}
+    put(ws, "profile", profile)
+    with_missing(1)
+    assert "JobSat" in _empty_requests(ws)
+    with_missing(0)
+    assert "JobSat" not in _empty_requests(ws)  # positive control
 
 
 def _empty_requests(ws) -> set[str]:

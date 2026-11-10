@@ -7,6 +7,7 @@ from typing import Any
 from logos_engine.harness import Workspace
 from logos_tables.checks import DataCheck, level_text
 from logos_tables.profiling import is_merged
+from logos_tables.quality import suppress_counts
 from logos_tables.screening.registry import CHECKS as SCREENING_CHECKS
 
 from logos_dataset.documents import documents_of
@@ -157,12 +158,8 @@ def unknown_columns(ws: Workspace, columns: list[str]) -> list[str]:
     return [c for c in columns if c not in known]
 
 
-def small_counts_hidden(values: dict[str, Any], min_cell: int) -> dict[str, Any]:
-    """Counts for the agent: a count between 1 and ``min_cell - 1`` is not shown."""
-    return {
-        k: None if isinstance(v, int) and not isinstance(v, bool) and 0 < v < min_cell else v
-        for k, v in values.items()
-    }
+#: Counts for the agent: a count between 1 and ``min_cell - 1`` is not shown.
+small_counts_hidden = suppress_counts
 
 
 def check_entry(check: DataCheck, origin: str) -> dict[str, Any]:

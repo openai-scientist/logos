@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import copy
+
 from logos_contract.artifacts import StageStory, marks_of
 from logos_engine.harness import DecisionEntry, Workspace
 from logos_engine.harness.journal import HarnessState, Journal
 
 from logos_dataset import story
+from logos_dataset.workspace import put
 from tests.support import mapped, prepared
 
 
@@ -28,6 +31,18 @@ def _logged(ctx, ws: Workspace, *actions: str) -> Workspace:
     ]
     state = HarnessState(versions={n: ws.versions(n) for n in ws.names()}, entries=entries)
     return Workspace(ctx, Journal(ctx, state, persist=False))  # type: ignore[arg-type]
+
+
+def test_a_withheld_count_of_empty_cells_gives_no_share_in_the_story(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    card = copy.deepcopy(ws.get("data_card"))
+    pay = next(v for v in card["variables"] if v["name"] == "Pay")
+    pay["summary"].update(n_missing=3, n_valid=card["n_rows"] - 3)
+    put(ws, "data_card", card)
+    built = story.build_story(_logged(ctx, ws, "dataset.ask"))
+    position = next(v["position"] for v in card["variables"] if v["name"] == "Pay")
+    assert {f.key: f for f in built.facts}[f"missing.v{position}"].value is None
 
 
 def test_the_story_holds_the_row_flow_missing_shares_and_label_sources(tmp_path):

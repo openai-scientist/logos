@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from logos_contract.artifacts import DataCard, StageStory, Validity
 from logos_engine.harness import StoryBuilder, Workspace
+from logos_tables.quality import suppress_counts
 
 from logos_dataset.handoff import build_data_card
 from logos_dataset.names import ENGINE_KEY
@@ -14,10 +15,6 @@ from logos_dataset.workspace import dictionary_of
 CARD = "data_card"
 #: Where a label came from, in the order of how much a reader can trust it.
 CONFIRMING = ("file", "codebook", "researcher")
-
-
-def _shown(count: int, min_cell: int) -> int | None:
-    return None if 0 < count < min_cell else count
 
 
 def build_story(ws: Workspace) -> StageStory:
@@ -31,7 +28,8 @@ def build_story(ws: Workspace) -> StageStory:
         flow.append(("cleaned", "cleaning", "rows.cleaned", cleaned))
     for name, n in ((ws.get("split") or {}).get("parts") or {}).items():
         if isinstance(n, int):
-            flow.append((name, f"part {name}", f"rows.part.{name}", _shown(n, cell)))
+            shown = suppress_counts({"rows": n}, cell)["rows"]
+            flow.append((name, f"part {name}", f"rows.part.{name}", shown))
     for _, _, key, n in flow:
         b.fact(key, n, CARD, unit="rows")
     b.fact("columns.read", card.n_columns, CARD, unit="columns")
@@ -45,9 +43,9 @@ def build_story(ws: Workspace) -> StageStory:
     # -- missing shares
     missing_map = []
     for v in card.variables:
-        total = v.summary.n_valid + v.summary.n_missing
-        withheld = _shown(v.summary.n_missing, cell) is None
-        share = None if withheld or total == 0 else v.summary.n_missing / total
+        valid, missing = v.summary.n_valid, v.summary.n_missing
+        withheld = suppress_counts({"n": missing}, cell)["n"] is None or valid is None
+        share = None if withheld or not valid + missing else missing / (valid + missing)
         tag = f"v{v.position}"
         source = f"variable:{v.name}"
         name_mark = b.fact(f"name.{tag}", v.name, source)

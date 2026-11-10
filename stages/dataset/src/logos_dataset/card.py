@@ -93,9 +93,16 @@ def _values_cell(v: Variable, min_cell: int) -> str:
     return ("; ".join(parts) + _mark(v.values_source)) if parts else ""
 
 
+def _count(n: int | None) -> int | str:
+    """A count of the summary, or the word for one withheld as small or as the complement of a
+    small one."""
+    return "withheld" if n is None else n
+
+
 def _missing_cell(v: Variable) -> str:
     codes = ", ".join(v.missing_values)
-    return f"{v.summary.n_missing}" + (f" ({codes}){_mark(v.missing_source)}" if codes else "")
+    missing = _count(v.summary.n_missing)
+    return f"{missing}" + (f" ({codes}){_mark(v.missing_source)}" if codes else "")
 
 
 def _number(value: float | None) -> str:
@@ -211,7 +218,7 @@ def render_markdown(
             v.role,
             _values_cell(v, card.min_cell),
             _missing_cell(v),
-            v.summary.n_valid,
+            _count(v.summary.n_valid),
             ", ".join(v.flags),
         ]
         lines.append("| " + " | ".join(_cell(c) for c in row) + " |")
@@ -225,7 +232,7 @@ def render_markdown(
         lines += ["|" + " --- |" * 9]
         for v in scale:
             s = v.summary
-            cells = [v.name, s.n_valid, *(_number(x) for x in (s.mean, s.sd, s.min, s.p25))]
+            cells = [v.name, _count(s.n_valid), *(_number(x) for x in (s.mean, s.sd, s.min, s.p25))]
             cells += [_number(s.median), _number(s.p75), _number(s.max)]
             lines.append("| " + " | ".join(_cell(c) for c in cells) + " |")
     return "\n".join(lines) + "\n"
