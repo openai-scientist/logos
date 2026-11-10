@@ -8,7 +8,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness import Actor, HarnessTool, answered_by, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_dataset.sensitive import answers_of
@@ -31,6 +31,13 @@ def _confirm_sensitive(ctx: RunContext, args: SensitiveArgs) -> dict[str, Any]:
     found = dict((ws.get("sensitive") or {}).get("marks", {}))
     if args.column not in found:
         return refuse(f"{args.column} is not a column that code marked as sensitive")
+    if answered_by() != "researcher":
+        # a default or an assumed answer is not the researcher saying it
+        return {
+            "ok": True,
+            "confirmed": False,
+            "note": "the researcher did not answer, so the mark of code stays",
+        }
     answers = {**answers_of(ws), args.column: args.answer == "yes"}
     # The researcher approved this call, so the new version is theirs.
     put(ws, "sensitive", {"marks": found, "answers": answers}, Actor.user)

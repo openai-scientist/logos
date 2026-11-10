@@ -249,6 +249,17 @@ class Log:
         self.answered: set[str] = set()  # the variables a valid item of a reply covered
         self.refused_units: set[str] = set()  # a unit was sent and refused: no unit is no answer
 
+    def merge(self, other: Log) -> None:
+        """Add what ``other`` recorded after what this log holds, as if its calls had run next."""
+        self.replies += other.replies
+        self.errors += other.errors
+        self.repairs += other.repairs
+        self.gaps += other.gaps
+        self.units.update(other.units)
+        self.time_axes.update(other.time_axes)
+        self.answered |= other.answered
+        self.refused_units |= other.refused_units
+
 
 class BatchAnswer(BaseModel):
     """An accepted answer for a batch of variables. A replay does not run the check again, so

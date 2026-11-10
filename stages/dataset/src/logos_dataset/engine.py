@@ -38,13 +38,14 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 
-from logos_dataset import documents, handoff, items, names, progress, story
+from logos_dataset import documents, handoff, items, names, progress, screen, story
 from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.guards import GUARDS
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, dataset_tools
+from logos_dataset.tools.fitness import accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
 from logos_dataset.workspace import AGENT_VIEWS
@@ -94,8 +95,13 @@ withheld too.
   confirmed by the
   researcher with confirm_key_meaning. A column that only numbers the rows (1..N) is not a key
   across sources.
+  The roles exposure, outcome and filter come from the question map and define_outcome:
+  set_dictionary_row refuses them. It refuses the role key for a column that code did not find to
+  be an identifier, unless the researcher answers; give such a column another role.
   Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
-  reason (record_no_rule); describe_columns asks the model for the units. A column the file holds
+  reason (record_no_rule); describe_columns asks the model for the units.
+  The type date is refused for a column the profile did not read as dates.
+  A column the file holds
   as numbers stays numeric for the unit, range and cut rules when you type it ordinal.
 - Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
   model). Use the mark codebook only when documentation was read for the dataset (read_document
@@ -144,6 +150,11 @@ withheld too.
   reasons and a question column has a sensitivity request; ask with confirm_rule. A failing rule
   marked model or file cuts nothing: it is a plausibility finding, with no recipe step and no plan
   requirement. A rule marked file describes the values the file holds, so it never rules one out.
+  The scale that the floor and ceiling screening reads is a range the researcher confirmed; a range
+  you mark file or model does not move it.
+  A rule the researcher confirmed, and a failing rule marked codebook, change only when the
+  researcher answers: set_dictionary_row and replace_check refuse to change them. Leave such a
+  rule, or propose a check under another id and ask with confirm_rule.
   Code decides the rest: a suspect_code or extreme_values anomaly of a question column keeps its
   values and becomes a sensitivity request, unless it names no row to leave out (a column that is
   only lopsided), and every question column with missing cells has a sensitivity request, because
@@ -187,7 +198,15 @@ withheld too.
   move almost together,
   a scale_shift is a column that looks recorded in another unit in some rows, and a unit_break is a
   column that jumps with its spread at one point of an ordered column; all three need no recipe
-  step, and each that touches a question column appears in the fitness reasons.
+  step, and each that touches a question column appears in the fitness reasons. A mixed_unit is
+  an amount whose typical value differs by orders of magnitude between the currencies of a
+  currency column: the table only suggests it. Which column to read, or which currency to keep,
+  is the researcher's choice; you convert nothing and cut no row.
+- Empty cells: when the documentation says what an empty cell of a column means (an empty WorkExp
+  means 0), state it with state_blank_meaning: the column, the meaning and a quote of at least
+  quote_min_chars characters that names the column, speaks of an empty or blank cell and states the
+  meaning. Code refuses a quote that is not there or lacks any of the three. It records a finding
+  and a line of the data card for the researcher; you fill no cell and write no recipe step for it.
 - Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
   whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
@@ -210,20 +229,32 @@ withheld too.
   asks once for every open column. If the researcher refuses one answer, call it with the other.
   Only the researcher can keep a word as an answer: a keep_word_as_level step of yours is refused,
   because it fills empty cells. You may still answer one column with set_missing_codes (codes: the
-  word), citing the anomaly of the word, or with record_requirement; neither changes a cell. A word
+  word), citing the anomaly of the word; it changes no cell. record_requirement for a word is
+  refused until the researcher answered for its column with answer_word: nobody else has said
+  what the word means. A word
   nobody answers stays empty and the anomaly says so. The kept word stays a level in every later
   stage.
 - Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
   the card names the column in its gaps.
+- Provenance: ask the researcher with set_provenance when the data was collected, who made it
+  and whether the people consented; only their reply fills these. You never fill them from the
+  data card or a guess: the data card says Unknown for anything they did not say.
 - Sensitive attributes: code marks columns that may hold sex or gender, ethnicity or race, income,
   health or religion; the object sensitive lists them. For every marked column ask the researcher
   with confirm_sensitive; a column they deny loses its mark, and without a reply the mark stays and
   the card shows it as not confirmed.
 - Question map: map the question to requirements (population, exposure, outcome, covariate), each
   with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
-  has no column. The map has at least one exposure and one outcome requirement.
+  has no column. The map has at least one exposure and one outcome requirement. A population says
+  who the question is about: an exact or derived population gives, in levels, the labels of one
+  column as the data card lists them. Only a population or an exposure names levels, a label the
+  column does not hold is refused, a column defines the population once, and an outcome never
+  defines it. The table keeps every row: code counts the rows of the table and of the population,
+  and a population column does not decide which rows are complete. An exposure may name levels
+  too: a column that holds a level the question does not name is never exact, so mark it derived;
+  code then records the levels nobody has placed as a plan requirement.
 - Outcome: define_outcome names the outcome column; the researcher approves it. When questions
   are proposed with propose_questions, it also names the chosen question. Code then flags columns
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
@@ -235,7 +266,11 @@ withheld too.
   the pairs and the validation source's column names; a column may carry another name there, so
   look for it before you record an absence. Every question column
   has a pair or a recorded absence, and the overlap of levels of a pair is at least
-  harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused.
+  harmonise_min_overlap. A value_map never swaps or shifts levels the
+  validation source holds (a level sent onto a level that is sent elsewhere): harmonise_pair
+  refuses it, with a note or without, because a swap still overlaps in full. Map the spellings the
+  validation source lacks, or merge onto a level that stays as it is, with a note. A join on row
+  numbering or on a key a table lacks is refused.
   A join with a dataset on the researcher's machine is refused. A join of
   an enrichment source needs the researcher's approval.
 - Fitness: state the source attributes with set_source_attributes (measurement, design,
@@ -243,8 +278,15 @@ withheld too.
   source mark). The larger set is named unless the sampling is census. A self-selected sample is
   never said to represent the larger set. Code computes the verdict, its reasons and the rules
   that fired; every design of one table carries a limit, so the verdict is fit_with_limits or
-  not_fit. accept_fitness accepts it. A verdict of not_fit
-  goes to the researcher. Your statements are a guess until the researcher confirms them with
+  not_fit. You do not accept it: the fitness item is met once code has computed it and the
+  attributes are complete, and the researcher accepts it in the question at the end of the stage.
+  A sampling of census or probability, or a measurement of instrument, that you state lifts no
+  limit until the researcher confirms it: code keeps the limit (sampling_unconfirmed,
+  measurement_unconfirmed). A gap you name in the question map rejects the table only after the
+  researcher approved the map; before that it is a limit (gap_unconfirmed). Ask for the
+  confirmation instead of stating more.
+  A verdict of not_fit goes to the researcher. Bring it there with accept_fitness: that call is
+  refused for any other verdict. Your statements are a guess until the researcher confirms them with
   confirm_source_attributes; ask once and go on when they are away: the data card then marks them
   as not confirmed.
 
@@ -359,9 +401,12 @@ def build_spec() -> EngineSpec:
         outcomes=OUTCOMES,
         prelude=PRELUDE,
         tools=dataset_tools(),
+        settle=screen.settle,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
+        stage_review_summary=end_of_stage_lines,
+        on_stage_accepted=accepted_at_the_end,
         guards=GUARDS,
         hidden=frozenset({documents.DOCUMENTS}),  # read through read_document, which cuts it
         agent_views=AGENT_VIEWS,
@@ -384,6 +429,7 @@ def build_spec() -> EngineSpec:
                 names.DATA_CARD_MARKDOWN,
                 handoff.build_data_card_markdown,
             ),
+            (names.DATA_CARD_FLOW_FILE, names.DATA_CARD_FLOW, handoff.build_flow_figure),
             (names.SNAPSHOT_FILE, names.SNAPSHOT, handoff.build_snapshot),
             (names.STORY_FILE, names.STORY, story.build_story),
             (names.BRIEF_FILE, names.BRIEF, handoff.build_brief),

@@ -40,6 +40,12 @@ NOT_A_STEP = "cleaning fixes wrong values only: it never selects rows or cuts va
 QUESTION_REASON = "cleaning never cuts values of a question variable"
 QUESTION_CUT = f"{QUESTION_REASON}: answer the anomaly with record_requirement"
 RULE_REASON = "a rule the researcher confirmed rules out these values"
+WORD_REASON = "the word is read as no answer in this column"
+
+
+#: The anomaly id of a plan requirement that names the levels of a question column the question
+#: does not place, followed by the column. The map owns it: a new map replaces it.
+UNPLACED_PREFIX = "levels:"
 
 
 class PlanRequirement(BaseModel):

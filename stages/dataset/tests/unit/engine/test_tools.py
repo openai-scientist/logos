@@ -74,7 +74,8 @@ def test_a_rule_runs_its_check_and_marks_the_row(state):
 
 def test_a_new_meaning_unconfirms_the_key(state):
     ctx, ws = state
-    call(ctx, ws, "confirm_key_meaning", column="ResponseId")
+    with as_researcher():
+        call(ctx, ws, "confirm_key_meaning", column="ResponseId")
     assert row(ws, "ResponseId")["key_confirmed"]
     one_row(ctx, ws, column="ResponseId", meaning="the respondent number")
     assert not row(ws, "ResponseId")["key_confirmed"]
@@ -115,7 +116,10 @@ def test_a_question_column_is_not_cut(state):
 def test_confirm_key_meaning_is_for_keys_and_signed_by_the_researcher(state):
     ctx, ws = state
     refused(call(ctx, ws, "confirm_key_meaning", column="Pay"), "not a key")
-    assert call(ctx, ws, "confirm_key_meaning", column="ResponseId")["ok"]
+    assert call(ctx, ws, "confirm_key_meaning", column="ResponseId")["confirmed"] is False
+    assert row(ws, "ResponseId")["source_marks"].get("meaning") != "researcher"
+    with as_researcher():
+        assert call(ctx, ws, "confirm_key_meaning", column="ResponseId")["ok"]
     assert row(ws, "ResponseId")["source_marks"]["meaning"] == "researcher"
 
 
@@ -235,11 +239,15 @@ def test_a_self_selected_sample_is_refused_when_it_is_said_to_represent_the_larg
 def test_the_survey_design_is_the_researchers_recorded_reply(state):
     ctx, ws = state
     assert ws.get("survey_design") is None
-    assert call(ctx, ws, "set_survey_design", column="Pay", role="weight")["ok"]
-    assert call(ctx, ws, "set_survey_design", column="Education", role="cluster")["ok"]
+    assert call(ctx, ws, "set_survey_design", column="Pay", role="weight")["confirmed"] is False
+    assert ws.get("survey_design") is None
+    with as_researcher():
+        assert call(ctx, ws, "set_survey_design", column="Pay", role="weight")["ok"]
+        assert call(ctx, ws, "set_survey_design", column="Education", role="cluster")["ok"]
     assert ws.get("survey_design")["answers"] == {"Pay": "weight", "Education": "cluster"}
     assert survey_design(ws) == {"weight": "Pay", "cluster": "Education"}
-    call(ctx, ws, "set_survey_design", column="Pay", role="none")
+    with as_researcher():
+        call(ctx, ws, "set_survey_design", column="Pay", role="none")
     assert survey_design(ws) == {"cluster": "Education"}
 
 
@@ -261,14 +269,18 @@ def test_a_count_column_may_be_the_weight_of_the_design(state):
     ctx, ws = state
     rows = [{**r, "measure": "count"} if r["column"] == "Pay" else r for r in dictionary_of(ws)]
     put(ws, "dictionary", rows)
-    assert call(ctx, ws, "set_survey_design", column="Pay", role="weight")["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "set_survey_design", column="Pay", role="weight")["ok"]
     assert survey_design(ws) == {"weight": "Pay"}
 
 
 def test_two_columns_cannot_hold_the_same_design_role(state):
     ctx, ws = state
-    call(ctx, ws, "set_survey_design", column="Education", role="strata")
-    refused(call(ctx, ws, "set_survey_design", column="Employment", role="strata"), "already has")
+    with as_researcher():
+        call(ctx, ws, "set_survey_design", column="Education", role="strata")
+        refused(
+            call(ctx, ws, "set_survey_design", column="Employment", role="strata"), "already has"
+        )
     assert survey_design(ws) == {"strata": "Education"}
 
 
@@ -765,6 +777,21 @@ def test_a_value_map_that_merges_levels_needs_a_stated_reason(state):
     assert stored["note"] == "both mean off site"
 
 
+def test_a_value_map_cannot_swap_two_levels_the_validation_source_holds(state):
+    ctx, ws = state
+    swap = {"1": "10", "10": "1"}
+    pair = {"primary_column": "JobSat", "validation_column": "JobSat"}
+    for note in ("", "the scales run the other way"):
+        refused(call(ctx, ws, "harmonise_pair", **pair, value_map=swap, note=note), "swap")
+    shift = {"1": "2", "2": "3"}
+    refused(call(ctx, ws, "harmonise_pair", **pair, value_map=shift, note="shifted"), "swaps")
+    stored = ws.get("harmonisation")["pairs"]
+    assert not any(p["primary_column"] == "JobSat" and p["value_map"] for p in stored)
+    # positive control: a map that keeps every level the validation source holds still passes
+    same = {"1": "1", "10": "10"}
+    assert call(ctx, ws, "harmonise_pair", **pair, value_map=same)["ok"]
+
+
 def test_harmonise_pair_refuses_unknown_columns(state):
     ctx, ws = state
     missing = "Nope is not a column of"
@@ -800,7 +827,7 @@ def test_accept_fitness_level_follows_the_verdict(state):
     (held,) = fitness_tools()
     with bound_workspace(ws):
         computed = derived.verdict(ws)
-        expected = {"fit": None, "fit_with_limits": Level.do_then_review, "not_fit": Level.must_ask}
+        expected = {"fit": None, "fit_with_limits": None, "not_fit": Level.must_ask}
         assert held.hint(None) == expected[computed[0].value]
 
 
@@ -1039,7 +1066,8 @@ def test_the_values_of_a_key_column_are_never_cut(state):
     ctx, ws = state
     with_codebook(ws)
     high = _pay_summary(ws)["max"] - 1
-    assert one_row(ctx, ws, column="Pay", role="key", key_scope="within_source")["ok"]
+    with as_researcher():  # code found no identifier in Pay; only the researcher calls it a key
+        assert one_row(ctx, ws, column="Pay", role="key", key_scope="within_source")["ok"]
     check = {"kind": "range", "columns": ["Pay"], "params": {"max": high}, "id": "top"}
     quote = stated(ws, high)
     call(ctx, ws, "propose_check", checks=[{**check, "source_mark": "codebook", "quote": quote}])
@@ -1092,7 +1120,8 @@ def test_a_not_fit_verdict_that_changes_takes_its_signal_out_of_the_ledger(state
     _accept_with_verdict(ctx, ws, 10**9)
     assert open_signals(ws)  # positive control: the not_fit verdict raised it
     put(ws, "split", {**ws.get("split"), "code": None})
-    call(ctx, ws, "accept_fitness")
+    with as_researcher():
+        call(ctx, ws, "accept_fitness")
     assert ws.get("fitness")["verdict"] != "not_fit"
     assert signals_of(ws) == []
 

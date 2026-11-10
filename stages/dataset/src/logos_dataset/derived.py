@@ -34,16 +34,24 @@ from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
     PairFacts,
     covariates_of,
+    incomplete_reason,
     pair_fitness,
     pairs_of,
 )
-from logos_dataset.data.recipe import CUT_BY, PLAUSIBILITY, SUSPICION_KINDS, UNCONFIRMED_RULE
+from logos_dataset.data.recipe import (
+    CUT_BY,
+    PLAUSIBILITY,
+    SUSPICION_KINDS,
+    UNCONFIRMED_RULE,
+    UNPLACED_PREFIX,
+)
 from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.workspace import (
     CROSS_PREFIX,
     MARKS,
     PRIMARY,
     anomalies_of,
+    complete_columns,
     declared_outcomes,
     dictionary_of,
     findings_of,
@@ -179,7 +187,11 @@ def _prune_requirements(ws: Workspace) -> None:
     behind it: the rule it stood on was replaced, changed or lost the researcher."""
     held = {a["id"] for a in anomalies_of(ws) if a["kind"] in CUT_BY}
     stored = list(ws.get("plan_requirements") or [])
-    kept = [p for p in stored if p.get("anomaly_id") in held]
+    kept = [
+        p
+        for p in stored
+        if p.get("anomaly_id") in held or str(p.get("anomaly_id")).startswith(UNPLACED_PREFIX)
+    ]
     if len(kept) < len(stored):
         put(ws, "plan_requirements", kept, Actor.code)
 
@@ -207,8 +219,9 @@ def _holds_rows(anomaly: dict[str, Any]) -> bool:
 
 def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
     """What the later stages must analyse both ways, for the columns of the question map. No test on
-    a table can rule out that cells are missing because of their own value, so a column with any
-    empty cell always has a request; a statistical doubt about values has one per anomaly that
+    a table can rule out that cells are missing because of their own value, so a column with an
+    empty cell has a request, unless it is only a population filter or every empty cell lies at
+    levels where no row has a value; a statistical doubt about values has one per anomaly that
     names rows to leave out and that no recipe step answered. A cell is empty in the table after
     the recipe: a value the recipe cut counts, and a word the recipe keeps as an answer does not."""
     asked = question_columns(ws)
@@ -223,16 +236,42 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         # a share rounds one empty cell of many rows away; a column not counted is not complete
         return ((variables.get(column) or {}).get("summary") or {}).get("n_missing", 1) != 0
 
+    kinds = {
+        f["columns"][0]: f["counts"]
+        for f in findings_of(ws)
+        if f["check_id"] == "blank_kinds" and f["columns"]
+    }
+    rows = question_rows(ws)
+    population_only = {r["column"] for r in rows if r["kind"] == "population"} - {
+        r["column"] for r in rows if r["kind"] != "population"
+    }
+
+    def only_closed(column: str) -> bool:
+        """Whether every empty cell lies at levels where no row has a value: an imputation there
+        would give a value to people the table holds no answer of at all."""
+        counts = kinds.get(column) or {}
+        closed = counts.get("n_not_asked")
+        return bool(closed) and closed == counts.get("n_missing")
+
+    def closed_note(column: str) -> str:
+        closed = (kinds.get(column) or {}).get("n_not_asked")
+        if not closed:
+            return ""
+        return (
+            f"; {closed} of its empty cells sit at levels where no row has a value and this "
+            "analysis does not cover them"
+        )
+
     requests = [
         SensitivityRequest(
             id=f"mnar:{column}",
             column=column,
             kind="missing_not_at_random",
             reason=f"{column} has empty cells and the table cannot show whether they are empty "
-            "because of the value they would hold",
+            f"because of the value they would hold{closed_note(column)}",
         )
         for column in asked
-        if has_empty(column)
+        if has_empty(column) and column not in population_only and not only_closed(column)
     ]
     distance = limits_of(ws).outlier_distance
     requests += [
@@ -385,7 +424,10 @@ def refresh_cross_rules(ctx: RunContext, ws: Workspace) -> None:
     stored = ws.get("cross_rules") or {}
     if stored.get("inputs") == inputs:
         return
-    answer = tables.ask_one(ctx, ws, PRIMARY, "cross_rules", kept_words_only(steps), **args)
+    # these rules are suggestions: an answer the firewall withheld must not stop the question
+    (answer,) = tables.answered(
+        ctx, ws, PRIMARY, [tables.call("cross_rules", **args)], kept_words_only(steps)
+    )
     if "candidates" not in answer:  # the table could not answer: the last rules stand
         return
     earlier = {r["id"]: r for r in stored.get("rules", [])}
@@ -810,6 +852,21 @@ def _recount_of(variables: dict[str, dict[str, Any]], changed: list[str]) -> dic
     }
 
 
+def _population_levels(
+    rows: list[dict[str, Any]], variables: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """The levels that say who the question is about, per column of the cleaned table, with the
+    delimiter of a column whose cells join several answers."""
+    return {
+        r["column"]: {
+            "levels": r["levels"],
+            "delimiter": held.get("delimiter") if held.get("kind") == "multi_response" else None,
+        }
+        for r in rows
+        if r["kind"] == "population" and r.get("levels") and (held := variables.get(r["column"]))
+    }
+
+
 def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     """Count the filled cells and the levels of the cleaned table for the columns of the question
     map and of the recipe, decide the split again and store it with the digest of its mask; the
@@ -825,7 +882,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     rows = question_rows(ws)
     pairs = pairs_of(rows)
     groups = [
-        columns,
+        complete_columns(ws),
         *([e, o, *covariates_of(rows, e, o)] for e, o in pairs),
         *([c] for c in counted_columns),
     ]
@@ -843,6 +900,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         two_level=[c for c in named if variables[c]["measure"] in NUMERIC_MEASURES],
         distinct=counted_columns,
         min_cell=limits_of(ws).min_cell,
+        within=_population_levels(rows, variables),
         **_recount_of(variables, columns_recounted(steps, counted_columns)),
     )
     if "error" in counted:
@@ -862,6 +920,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             "distinct": counted.get("distinct", {}),
             "statistics": counted.get("statistics", {}),
             "level_rows": counted.get("level_rows", {}),
+            "population": counted.get("within", {}),
         },
         Actor.code,
     )
@@ -910,15 +969,19 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
 # -- fitness -------------------------------------------------------------------------------------
 
 
-def refresh_split_and_findings(ctx: RunContext, ws: Workspace) -> str | None:
+def refresh_split_and_findings(ctx: RunContext, ws: Workspace, defer: bool = False) -> str | None:
     """Decide the split again and screen the cleaned table again; the reason when the table could
     not answer for the split. The findings of the last screening read a table or a question that
-    no longer stands, so they are replaced whatever happens to the split."""
+    no longer stands, so they are replaced whatever happens to the split. With ``defer`` the
+    screening waits for the next reader (``screen.settle``), so two calls in a row screen once."""
     refresh_cross_rules(ctx, ws)  # the rules that touch the columns of the question
     try:
         return refresh_split(ctx, ws)
     finally:
-        screen.refresh(ctx, ws)
+        if defer:
+            screen.defer(ws)
+        else:
+            screen.refresh(ctx, ws)
 
 
 def decision_of(split: dict[str, Any]) -> SplitDecision:
@@ -949,6 +1012,7 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
         anomalies_of(ws),
         wide_failures(ws),
+        incomplete_reason(ws.get("pair_complete") or {}, limits_of(ws)),
     )
 
 

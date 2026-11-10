@@ -24,7 +24,7 @@ from logos_tables.profiling import profile as profile_columns
 from logos_tables.reading import read_dataset
 from logos_tables.split import make_split
 
-from logos_dataset import derived, tables
+from logos_dataset import derived, screen, tables
 from logos_dataset.documents import DOCUMENTS
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.settings import DatasetSettings
@@ -185,6 +185,7 @@ def prepared(
     local: bool = False,
     fresh: bool = False,
     away: bool = False,
+    dataset: dict[str, Any] | None = None,
 ) -> tuple[StubCtx, Workspace]:
     """A workspace after the prelude, on the pair of small survey files (see ``pair``). With
     ``local`` the primary stays on the researcher's machine and a runner reads it there.
@@ -206,6 +207,7 @@ def prepared(
         "dataset": {
             "original_filename": "survey_2025.csv",
             "name": "Survey 2025",
+            **(dataset or {}),
             **(
                 {
                     "storage": "local",
@@ -228,7 +230,15 @@ def prepared(
             }
         ]
     jobs = runner_jobs(own.path) if local else None
-    key = (kind, json.dumps(settings or {}, sort_keys=True), validation, content, local, away)
+    key = (
+        kind,
+        json.dumps(settings or {}, sort_keys=True),
+        validation,
+        content,
+        local,
+        away,
+        json.dumps(dataset or {}, sort_keys=True),
+    )
     shared = not fresh and _table_seams() == _UNPATCHED_SEAMS
     if shared and key in _after_prelude:
         return _thawed(_after_prelude[key], files, jobs)
@@ -253,6 +263,8 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
 
     held = next(t for t in dataset_tools() if t.tool.name == name)
     with bound_workspace(ws):
+        if not held.defers:  # the loop settles a deferred screening before any other call
+            screen.settle(ctx, ws)
         return held.tool.run(ctx, held.tool.args(**args))  # type: ignore[operator]
 
 
@@ -406,3 +418,4 @@ def _map(ctx, ws) -> None:
     )
     put(ws, "outcome", {"column": "JobSat", "question_id": None, "concerns": []})
     derived.refresh_split(ctx, ws)
+    screen.settle(ctx, ws)

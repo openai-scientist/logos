@@ -2,6 +2,8 @@
 nobody confirmed it, and only the researcher makes it effective."""
 
 import pytest
+from logos_engine.harness import Actor
+from logos_tables.firewall import WITHHELD
 
 from logos_dataset import derived, items
 from logos_dataset.workspace import put
@@ -36,6 +38,25 @@ def clean(tmp_path):
 
 def _rules(ws) -> dict[str, dict]:
     return {r["id"]: r for r in (ws.get("cross_rules") or {}).get("rules", [])}
+
+
+def test_a_search_the_firewall_withheld_leaves_the_last_rules_and_the_question_going(
+    clean, monkeypatch
+):
+    ctx, ws = clean
+    earlier = {"inputs": "another question", "rules": [{"id": "kept"}]}
+    put(ws, "cross_rules", earlier, Actor.code)
+    asked: list[str] = []
+
+    def withheld(ctx, ws, source_id, calls, recipe=None):
+        asked.extend(c.op for c in calls)
+        return [{"error": WITHHELD}]
+
+    monkeypatch.setattr(derived.tables, "answered", withheld)
+    derived.refresh_cross_rules(ctx, ws)
+
+    assert asked == ["cross_rules"]
+    assert ws.get("cross_rules") == earlier
 
 
 def _entry(ws, check_id):

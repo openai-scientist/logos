@@ -116,6 +116,16 @@ def _record(h: EngineHarness, run_id: str, name: str) -> Any:
     return json.loads(found[0].read_text(encoding="utf-8"))
 
 
+def _verdict_on_card(h: EngineHarness, run_id: str) -> str:
+    """The verdict the published data card states."""
+    found = list((h.runs_root / run_id / "steps").glob("*/data_card.md"))
+    assert len(found) == 1, f"data_card.md: {found}"
+    line = next(
+        x for x in found[0].read_text(encoding="utf-8").splitlines() if x.startswith("- Verdict:")
+    )
+    return line.split()[2]
+
+
 def _last_version(h: EngineHarness, run_id: str, name: str) -> Any:
     found = list((h.runs_root / run_id / "steps").glob(f"*/{name}.v*.json"))
     found.sort(key=lambda p: int(p.stem.rsplit(".v", 1)[1]))
@@ -192,7 +202,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         joins_tried = [d for d in decisions if d["action"] == "dataset.join_public_data"]
         frame_2025, frame_2026 = _frame(primary_path), _frame(validation_path)
         anomalies = [f.model_dump(mode="json") for f in snapshot.findings]
-        fitness_stored = _last_version(h, run_id, "fitness") or {}
+        verdict_shown = _verdict_on_card(h, run_id)
         order = next(
             (
                 a
@@ -251,8 +261,8 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
                 c for c in snapshot.data_checks if c["kind"] in ("no_bound", "no_unit")
             ],
             "recipe_steps": snapshot.cleaning_recipe.get("steps"),
-            "fitness": fitness_stored.get("verdict"),
-            "fitness_reasons": fitness_stored.get("reasons"),
+            "fitness": verdict_shown,
+            "fitness_reasons": snapshot.table_limits,
             "split": {k: snapshot.split.get(k) for k in ("kind", "parts", "n_rows", "n_complete")},
             "decisions": sorted({(d["action"], d["outcome"]) for d in decisions}),
         }
@@ -348,9 +358,9 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         assert card["split"] is not None
 
         # Fitness: the verdict follows from the published map, attributes and requirements.
-        assert Fitness(fitness_stored["verdict"]) is Fitness.fit_with_limits
+        assert Fitness(verdict_shown) is Fitness.fit_with_limits
         assert {"self-reported answers", "one cross-section", "self-selected sample"} <= set(
-            fitness_stored["reasons"]
+            snapshot.table_limits
         )
         again = fitness(
             snapshot.question_map,
@@ -362,11 +372,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
                 _last_version(h, run_id, "dictionary") or [],
             ),
         )
-        assert again == (
-            Fitness(fitness_stored["verdict"]),
-            fitness_stored["reasons"],
-            fitness_stored["rules"],
-        )
+        assert again[0] is Fitness(verdict_shown) and set(again[1]) <= set(snapshot.table_limits)
 
         # Replay: the recipe on the real frame gives the recorded hash both times.
         steps = [RecipeStep.model_validate(s) for s in snapshot.cleaning_recipe["steps"]]

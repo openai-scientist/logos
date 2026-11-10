@@ -107,6 +107,20 @@ def _merged(ws: Any, column: str, value_map: dict[str, str]) -> list[str]:
     return sorted({label for label in labels if labels.count(label) > 1})
 
 
+def _moved_levels(theirs: Any, value_map: dict[str, str]) -> list[str]:
+    """The keys of a value map that send a level the validation column holds onto another level
+    that the map itself sends elsewhere: a swap, a rotation or a shift of levels. Such a map keeps
+    a full overlap and changes what each validation level means; a note cannot excuse it. A
+    merge onto a level that stays as it is, which needs a note, is not one."""
+    held = level_set(theirs)
+    moves = {
+        normalise_text(k): normalise_text(v)
+        for k, v in value_map.items()
+        if normalise_text(k) in held and normalise_text(v) != normalise_text(k)
+    }
+    return [k for k, v in moves.items() if v in moves]
+
+
 def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
     ws = current_workspace()
     state = ws.get("harmonisation")
@@ -132,6 +146,13 @@ def _harmonise_pair(ctx: RunContext, args: HarmoniseArgs) -> dict[str, Any]:
         )
     # The validation source is a Platform file: its levels are read here and sent to the primary.
     theirs = tables.read_table(ctx, state["source_id"])[args.validation_column]
+    if moved := _moved_levels(theirs, args.value_map):
+        return refuse(
+            f"the value_map sends {', '.join(moved)} onto a level that it sends elsewhere in turn, "
+            "so it swaps or shifts levels the validation source holds and changes what they mean: "
+            "a note cannot excuse that. Map only the spellings the validation source lacks, or "
+            "merge levels onto one that stays as it is"
+        )
     answer = tables.ask_one(
         ctx,
         ws,

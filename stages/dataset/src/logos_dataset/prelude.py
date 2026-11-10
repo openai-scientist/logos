@@ -301,7 +301,12 @@ def _survey(
     with a gap."""
     s = ctx.settings
     calls = [
-        tables.call("quality", min_cell=s.min_cell, identifiers=identifiers),
+        tables.call(
+            "quality",
+            min_cell=s.min_cell,
+            identifiers=identifiers,
+            min_filled_share=s.duplicate_min_filled_share,
+        ),
         tables.call("keys", columns=identifiers),
     ]
     optional: list[TableCall] = []
@@ -319,10 +324,18 @@ def _survey(
                 max_columns=s.numeric_compare_max,
                 outlier_distance=s.outlier_distance,
                 skew_max=s.skew_max,
+                threads=s.screening_threads,
+                mixed_unit_ratio=s.mixed_unit_ratio,
             ),
             tables.call("text_variants"),
             screen.screening_call(
-                s, numeric, [v.name for v in variables if v.type == "date"], identifiers, codes
+                s,
+                numeric,
+                [v.name for v in variables if v.type == "date"],
+                identifiers,
+                codes,
+                not_groups=[v.name for v in variables if v.kind in screen.NOT_GROUP_KINDS],
+                no_value_names=screen.no_value_names([v.model_dump() for v in variables]),
             ),
         ]
     answered = tables.answered(ctx, ws, source_id, calls)

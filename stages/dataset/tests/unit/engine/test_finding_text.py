@@ -23,6 +23,25 @@ def _entry(check_id: str, columns: list[str], counts: dict, statistic: dict | No
     }
 
 
+def test_a_gate_states_what_the_table_shows_and_leaves_the_cause_to_the_researcher():
+    entry = {
+        **_entry(
+            "gated_missing",
+            ["JobSat", "MainBranch"],
+            {"n_missing": 26394, "n_closed": 13000, "n_rows": 49191},
+            {"name": "gated_share", "value": 0.492},
+        ),
+        "levels": ["I code primarily as a hobby", "I am learning to code"],
+    }
+    text = finding_text.sentence(entry)
+    assert "No row whose MainBranch is I code primarily as a hobby" in text
+    assert "has a value of JobSat" in text
+    assert "13,000" in text and "49.2%" in text
+    assert "researcher says whether those people were not asked" in text
+    # the cause stays unstated: the table cannot show that the form did not ask them
+    assert "were not asked." not in text.replace("whether those people were not asked.", "")
+
+
 AUC = {"name": "missing_auc", "value": 0.7251, "df": 2, "p_value": 0.0}
 ICC = {"name": "icc", "value": 0.42}
 CEILING = {"name": "ceiling_share", "value": 0.31}

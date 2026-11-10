@@ -9,7 +9,8 @@ from logos_engine.harness import DecisionEntry, Workspace
 from logos_engine.harness.journal import HarnessState, Journal
 
 from logos_dataset import story
-from logos_dataset.workspace import put
+from logos_dataset.workspace import put, question_columns
+from tests.fixtures import pair
 from tests.support import mapped, prepared
 
 
@@ -91,3 +92,33 @@ def test_a_small_count_is_withheld_and_a_large_one_is_shown(tmp_path):
     mapped(ctx, ws)
     held = {f.key: f.value for f in story.build_story(ws).facts}
     assert held[f"rows.part.{name}"] is None and held["rows.read"] is not None
+
+
+def _emptied(columns: list[str]) -> bytes:
+    """The primary table with most cells of each of ``columns`` empty."""
+    frame = pair.primary_frame()
+    for column in columns:
+        frame.loc[frame.index[: int(len(frame) * 0.7)], column] = None
+    return frame.to_csv(index=False).encode("utf-8")
+
+
+def _missing_limits(built) -> list[str]:
+    return [lim.text for lim in built.limitations if "is missing in" in lim.text]
+
+
+def test_a_missing_share_is_a_limit_only_for_a_column_of_the_question(tmp_path):
+    ctx, ws = prepared(tmp_path, primary=_emptied(["Bonus", "Education"]))
+    mapped(ctx, ws)
+    assert {"Bonus", "Education"}.isdisjoint(question_columns(ws))
+    built = story.build_story(ws)
+    flagged = {v["name"] for v in ws.get("data_card")["variables"] if "high_missing" in v["flags"]}
+    assert {"Bonus", "Education"} <= flagged
+    assert _missing_limits(built) == []
+    named = {f.value for f in built.facts if f.key.startswith("name.")}
+    assert {"Bonus", "Education"} <= named  # the columns stay in the facts and the missing map
+
+    # positive control: the same share in a column of the question gives a limit
+    ctx, ws = prepared(tmp_path, primary=_emptied(["RemoteWork"]))
+    mapped(ctx, ws)
+    assert "RemoteWork" in question_columns(ws)
+    assert len(_missing_limits(story.build_story(ws))) == 1

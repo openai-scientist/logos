@@ -10,6 +10,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from logos_contract.handoff import Fitness
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
 from logos_tables.quality import disclosure_violations
@@ -524,10 +525,12 @@ def check_fitness(ws: Workspace) -> CheckResult:
         return CheckResult(False, "fitness waits for " + ", ".join(missing))
     if problems := _attribute_problems(ws):
         return _red(problems)
+    kind, reasons, rules = computed
+    if kind is not Fitness.not_fit:  # code computed it; the researcher accepts at the end
+        return CheckResult(True)
     stored = ws.get("fitness")
     if stored is None:
         return CheckResult(False, "fitness is not accepted: call accept_fitness")
-    kind, reasons, rules = computed
     if (stored["verdict"], stored["reasons"], stored["rules"]) != (kind.value, reasons, rules):
         return CheckResult(False, "the fitness verdict is out of date: call accept_fitness again")
     if not stored.get("accepted"):
@@ -536,10 +539,10 @@ def check_fitness(ws: Workspace) -> CheckResult:
 
 
 def fitness_call(ws: Workspace) -> tuple[str, AcceptArgs] | None:
-    """The acceptance of the verdict, when only that is missing: code computed the verdict and its
-    reasons, the source attributes are stated and complete, and the stored verdict is absent, out
-    of date or not accepted. The call keeps its permission level: a not_fit verdict still goes to
-    the researcher. What the sample is stays the agent's statement."""
+    """The question to the researcher about a not_fit verdict, when only that is missing: code
+    computed the verdict and its reasons, the source attributes are stated and complete, and the
+    stored verdict is absent, out of date or not accepted. No other verdict needs a call. What the
+    sample is stays the agent's statement."""
     if verdict(ws) is None or _attribute_problems(ws):
         return None
     return None if check_fitness(ws).ok else ("accept_fitness", AcceptArgs())

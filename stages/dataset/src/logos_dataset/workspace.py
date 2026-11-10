@@ -320,6 +320,7 @@ _AS_STORED = (
     "question_map",
     "sensitive",
     "survey_design",
+    "provenance",
     "outcome",
     "leakage",
     "harmonisation",
@@ -360,6 +361,28 @@ def question_rows(ws: Workspace) -> list[dict[str, Any]]:
 def question_columns(ws: Workspace) -> list[str]:
     """Columns the question map names, in order of first mention."""
     return list(dict.fromkeys(r["column"] for r in question_rows(ws) if r.get("column")))
+
+
+def complete_columns(ws: Workspace) -> list[str]:
+    """The question columns a row must fill to count as complete. A column that only says who the
+    question is about is left out: a blank there says nothing of the answer."""
+    measured = {r["column"] for r in question_rows(ws) if r["kind"] != "population"}
+    return [c for c in question_columns(ws) if c in measured]
+
+
+def population_counts(ws: Workspace, row: dict[str, Any]) -> dict[str, Any]:
+    """What code counted for a question row that says who the question is about by its levels: the
+    rows holding them, those complete on the question, and the rows of the table. Nothing for any
+    other row. A count that would name few rows is None."""
+    counted = ws.get("pair_complete") or {}
+    found = (counted.get("population") or {}).get(row.get("column"))
+    if row.get("kind") != "population" or not row.get("levels") or found is None:
+        return {}
+    return {
+        "n_population": found["rows"],
+        "n_population_complete": found["complete"],
+        "n_table": counted.get("rows"),
+    }
 
 
 def outcome_column(ws: Workspace) -> str | None:

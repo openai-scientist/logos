@@ -7,7 +7,12 @@ from dataclasses import replace
 import pytest
 from logos_contract.handoff_dataset import Finding
 
-from logos_dataset.data.pair_fitness import PairFacts, pair_fitness, pairs_of
+from logos_dataset.data.pair_fitness import (
+    PairFacts,
+    incomplete_reason,
+    pair_fitness,
+    pairs_of,
+)
 from logos_dataset.settings import DatasetSettings
 
 LIMITS = DatasetSettings()
@@ -50,6 +55,16 @@ def _finding(check_id: str, *columns: str) -> Finding:
         check_id=check_id,
         category="plausibility",
         columns=list(columns),
+    )
+
+
+def _kinds(column: str, not_asked: int | None, stopped: int | None, left: int | None) -> Finding:
+    return Finding(
+        id=f"blank_kinds:{column}",
+        check_id="blank_kinds",
+        category="completeness",
+        columns=[column],
+        counts={"n_not_asked": not_asked, "n_stopped": stopped, "n_left_blank": left},
     )
 
 
@@ -139,7 +154,7 @@ def test_a_column_little_cannot_read_is_still_judged_by_the_model_of_its_empty_c
     assert _one(_facts(skipped_checks=both)).missing.status == "unknown"  # positive control
 
 
-@pytest.mark.parametrize("anomaly", ["near_copy", "scale_shift", "unit_break"])
+@pytest.mark.parametrize("anomaly", ["near_copy", "scale_shift", "unit_break", "mixed_unit"])
 def test_a_measurement_anomaly_nobody_could_check_leaves_measurement_unknown(anomaly):
     assert _one(_facts()).measurement.status == "ok"  # positive control: without the entry
     skipped = [{"check_id": anomaly, "columns": [], "reason": "withheld by the firewall"}]
@@ -240,7 +255,6 @@ def test_a_pair_with_nothing_wrong_is_an_association_and_its_time_order_stays_un
     [
         ({"findings": [_finding("floor_ceiling", "y")]}, "measurement"),
         ({"question_map": _map(("exposure", "x", "proxy"))}, "measurement"),
-        ({"findings": [_finding("leakage", "y", "x")]}, "measurement"),
         ({"complete": {("x", "y"): 790}}, "missing"),
         ({"findings": [_finding("missing_model", "x", "z")]}, "missing"),
         ({"findings": [_finding("positivity", "x", "z")]}, "positivity"),
@@ -250,7 +264,6 @@ def test_a_pair_with_nothing_wrong_is_an_association_and_its_time_order_stays_un
     ids=[
         "floor_ceiling",
         "proxy",
-        "leakage",
         "lost_rows",
         "predicted_missing",
         "positivity",
@@ -396,10 +409,91 @@ def test_a_pair_with_no_split_recorded_has_no_known_strength():
     assert pair.sample_strength.status == "unknown" and pair.claim_ceiling == "descriptive"
 
 
-def test_a_text_exposure_is_not_read_by_the_cluster_check_so_its_cluster_is_not_ok():
-    pair = _one(_facts(variables=_vars(x=_levels("nominal", a=500, b=500))))
+def test_a_rare_exposure_level_limits_the_strength_and_names_the_difference_it_can_show():
+    pair = _one(_facts(variables=_vars(x=_levels("nominal", a=950, b=50))))
+    assert pair.sample_strength.status == "limited" and "0.41" in pair.sample_strength.reason
+    assert pair.claim_ceiling == "association"  # a warning: the plan owns the real power
+    even = _one(_facts(variables=_vars(x=_levels("nominal", a=500, b=500))))
+    assert even.sample_strength.status == "ok"  # control: two equal groups
+
+
+def test_a_level_too_small_to_show_counts_for_no_comparison():
+    pair = _one(_facts(variables=_vars(x=_levels("nominal", a=500, b=496, c=0))))
+    assert pair.sample_strength.status == "ok"
+
+
+def test_an_ordered_exposure_is_weighed_by_its_most_balanced_cut():
+    balanced = _levels("ordinal", low=450, mid=500, high=50)
+    assert _one(_facts(variables=_vars(x=balanced))).sample_strength.status == "ok"
+    lopsided = _levels("ordinal", low=900, mid=50, high=50)
+    assert _one(_facts(variables=_vars(x=lopsided))).sample_strength.status == "limited"
+
+
+def test_most_rows_of_the_weakest_pair_being_incomplete_is_said_in_counts_a_reader_may_see():
+    counted = {"rows": 1000, "pairs": [["Pay", "Mood", 900], ["Pay", "Sleep", 400]]}
+    reason = incomplete_reason(counted, LIMITS)
+    assert "600 of 1000" in reason and "Pay, Sleep" in reason and "Mood" not in reason
+    assert incomplete_reason({"rows": 1000, "pairs": [["x", "y", 950]]}, LIMITS) is None  # control
+    assert incomplete_reason({}, LIMITS) is None
+    few = incomplete_reason({"rows": 1000, "pairs": [["x", "y", 3]]}, LIMITS)
+    assert "more than 995 of 1000" in few and "997" not in few
+    strict = DatasetSettings(most_rows_incomplete_share=0.9)
+    assert incomplete_reason(counted, strict) is None  # the threshold comes from the settings
+
+
+@pytest.mark.parametrize("check_id", ["near_copy", "leakage"])
+def test_a_pair_whose_columns_copy_each_other_can_only_be_described(check_id):
+    pair = _one(_facts(findings=[_finding(check_id, "x", "y")]))
+    assert pair.claim_ceiling == "descriptive" and pair.measurement.status == "limited"
+    elsewhere = _one(_facts(findings=[_finding(check_id, "x", "other")]))
+    assert elsewhere.claim_ceiling == "association"  # one column of the pair is not the pair
+
+
+def test_a_proxy_or_a_missing_share_says_who_a_result_speaks_for_and_keeps_the_ceiling():
+    proxied = _one(_facts(question_map=_map_with("x", "proxy", "researcher")))
+    assert proxied.measurement.status == "limited" and proxied.claim_ceiling == "association"
+    thin = _one(_facts(complete={("x", "y"): 300}))
+    assert thin.missing.status == "limited" and thin.claim_ceiling == "association"
+
+
+@pytest.mark.parametrize("kind", ["free_text", "multi_response", "identifier"])
+def test_an_exposure_that_is_no_set_of_categories_is_not_read_by_the_cluster_check(kind):
+    x = {**_levels("nominal", a=500, b=500), "kind": kind}
+    pair = _one(_facts(variables=_vars(x=x)))
     assert pair.cluster.status == "unknown" and "did not look at x" in pair.cluster.reason
     assert _one(_facts()).cluster.status == "ok"  # positive control: a number it reads
+
+
+def test_a_categorical_exposure_is_judged_by_the_cluster_check():
+    categories = {**_levels("nominal", a=500, b=500), "kind": "single"}
+    judged = _one(_facts(variables=_vars(x=categories)))
+    assert judged.cluster.status == "ok"
+    too_many = [{"check_id": "cluster_icc", "columns": ["site", "x"], "reason": "not_read"}]
+    skipped = _one(_facts(variables=_vars(x=categories), skipped_checks=too_many))
+    assert skipped.cluster.status == "unknown"  # a group that could not read its levels
+
+
+def _cluster_of(column: str, units: int, rows: int) -> Finding:
+    found = _finding("cluster_icc", column, "x")
+    return found.model_copy(update={"counts": {"n_units": units, "n_rows": rows}})
+
+
+def test_the_reason_of_a_cluster_names_the_groups_with_most_units_and_rows_and_counts_the_rest():
+    found = [
+        _cluster_of("Currency", 140, 42_000),
+        _cluster_of("Country", 180, 60_000),
+        _cluster_of("EdLevel", 12, 60_000),
+        _cluster_of("Thin", 900, 2_000),
+        *[_cluster_of(f"other{i}", 11, 5_000) for i in range(12)],
+    ]
+    reason = _one(_facts(findings=found)).cluster.reason
+    assert reason.startswith("rows within Country, Currency and EdLevel resemble each other")
+    assert "13 more columns" in reason and "Thin" not in reason and "other1" not in reason
+
+
+def test_the_reason_of_a_single_cluster_counts_nothing_more():
+    reason = _one(_facts(findings=[_cluster_of("Country", 180, 60_000)])).cluster.reason
+    assert "Country" in reason and "more" not in reason
 
 
 def test_an_exposure_that_is_also_an_outcome_is_not_read_by_the_cluster_check():
@@ -469,10 +563,54 @@ def test_a_covariate_whose_empty_cells_other_columns_predict_limits_the_pair():
     assert pair.missing.status == "limited" and "z" in pair.missing.reason
 
 
+def test_a_pair_that_loses_most_rows_still_says_what_its_empty_cells_are():
+    # past the share of lost rows the reason used to stop at the count of rows
+    lost = _facts(
+        complete={("x", "y"): 400},
+        findings=[_kinds("y", 300, 200, 100), _finding("missing_model", "y", "z")],
+    )
+    reason = _one(lost).missing.reason
+    assert _one(lost).missing.status == "limited"
+    assert "y: 300 at levels where no row has a value" in reason
+    assert "200 on rows that stopped before it" in reason and "100 left blank" in reason
+    assert "other columns predict where y is empty" in reason
+    assert "600 of 1000 rows" in reason
+
+
+def test_a_small_loss_says_what_its_empty_cells_are_too():
+    pair = _one(_facts(complete={("x", "y"): 950}, findings=[_kinds("z", 10, 20, 20)]))
+    assert "z: 10 at levels where no row has a value" in pair.missing.reason
+    # positive control: a column outside the pair is not described
+    other = _one(_facts(complete={("x", "y"): 950}, findings=[_kinds("other", 10, 20, 20)]))
+    assert "other" not in other.missing.reason
+
+
+def test_kinds_held_under_the_minimum_cell_are_said_to_be_withheld():
+    pair = _one(_facts(complete={("x", "y"): 950}, findings=[_kinds("y", None, None, None)]))
+    assert "y: the kinds of its empty cells hold too few rows to show" in pair.missing.reason
+
+
 def test_little_rejecting_random_missingness_on_a_column_of_the_pair_limits_it():
     pair = _one(_facts(findings=[_finding("little_mcar", "x", "other")]))
     assert pair.missing.status == "limited" and "Little" in pair.missing.reason
     assert _one(_facts(findings=[_finding("little_mcar", "other")])).missing.status == "ok"
+
+
+def test_little_rejecting_the_columns_together_does_not_blame_one_column_of_the_pair():
+    reason = _one(_facts(findings=[_finding("little_mcar", "x", "other")])).missing.reason
+    assert "one test of those columns together" in reason and "cells of x" not in reason
+
+
+def test_a_question_with_no_covariate_says_so_in_words_a_student_can_read():
+    no_covariate = [r for r in _map() if r["kind"] != "covariate"]
+    skipped = [{"check_id": "positivity", "columns": ["x"], "reason": "no_covariates"}]
+    pair = _one(_facts(question_map=no_covariate, skipped_checks=skipped))
+    assert pair.positivity.status == "unknown"
+    assert "no_covariates" not in pair.positivity.reason and "x" in pair.positivity.reason
+    assert "no covariate" in pair.positivity.reason
+    # positive control: covariates that were named and could not be used are not hidden
+    named = _one(_facts(skipped_checks=skipped))
+    assert named.positivity.status == "unknown" and "no_covariates" in named.positivity.reason
 
 
 def test_a_missing_check_skipped_on_a_covariate_leaves_missing_unknown():
@@ -485,6 +623,9 @@ def test_the_grouping_column_of_a_shift_is_not_read_as_mismeasured():
     assert _one(_facts(findings=grouped_by_exposure)).measurement.status == "ok"
     shifted = [_finding("unit_break", "x", "month")]
     assert _one(_facts(findings=shifted)).measurement.status == "limited"
+    mixed = [_finding("mixed_unit", "x", "Currency")]
+    assert _one(_facts(findings=mixed)).measurement.status == "limited"
+    assert _one(_facts(findings=[_finding("mixed_unit", "income", "x")])).measurement.status == "ok"
 
 
 def test_the_thresholds_come_from_the_settings():
@@ -550,6 +691,51 @@ def test_generalisation_warns_about_the_sample_and_time_but_never_moves_the_ceil
     assert "proven on cross-sections only" in panel.generalisation.reason
     assert panel.generalisation.status == "limited" and panel.claim_ceiling == "association"
     assert _one(_facts(attributes={})).generalisation.status == "unknown"
+
+
+def _completers(outcome: str, column: str, effect: float) -> Finding:
+    return Finding(
+        id=f"completers:{outcome}:{column}",
+        check_id="completers",
+        category="completeness",
+        columns=[outcome, column],
+        counts={"n_filled": 700, "n_missing": 300},
+        statistic={"name": "completers_effect", "value": effect},
+    )
+
+
+def test_a_column_that_tells_who_answered_names_who_the_result_speaks_for():
+    found = [_completers("y", "age", 0.3), _completers("y", "area", 0.2)]
+    attributes = {"design": "cross_section", "sampling": "self_selected"}
+    pair = _one(_facts(attributes=attributes, findings=found))
+    reason = pair.generalisation.reason
+    assert pair.generalisation.status == "limited"
+    assert "the rows with y differ from the rows without it most in age, area" in reason
+    assert "holds for this sample only" in reason
+    assert pair.claim_ceiling == "association"
+
+
+def test_who_answered_is_said_for_a_sample_that_stands_for_the_larger_set_too():
+    attributes = {"sampling": "census", "represents": "yes", "confirmed": True}
+    found = [_completers("y", "age", 0.3)]
+    pair = _one(_facts(attributes=attributes, findings=found))
+    assert pair.generalisation.status == "limited"
+    assert "differ from the rows without it most in age" in pair.generalisation.reason
+    assert "this sample only" not in pair.generalisation.reason
+    # positive control: with no such finding the same sample is ok
+    assert _one(_facts(attributes=attributes)).generalisation.status == "ok"
+
+
+def test_a_finding_of_another_outcome_or_column_of_the_pair_is_not_said():
+    attributes = {"design": "cross_section", "sampling": "self_selected"}
+    other = [_completers("other", "age", 0.3)]
+    assert "differ" not in _one(_facts(attributes=attributes, findings=other)).generalisation.reason
+
+
+def test_only_the_three_strongest_columns_are_named():
+    found = [_completers("y", c, e) for c, e in (("a", 0.2), ("b", 0.4), ("c", 0.3), ("d", 0.5))]
+    reason = _one(_facts(attributes={"sampling": "self_selected"}, findings=found)).generalisation
+    assert "most in d, b, c" in reason.reason
 
 
 def test_a_time_column_with_repeated_rows_reads_as_longitudinal():

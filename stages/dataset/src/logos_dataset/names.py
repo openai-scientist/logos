@@ -15,6 +15,7 @@ DATA_CARD = DATASET_DATA_CARD
 BRIEF = DATASET_BRIEF
 SNAPSHOT = HANDOFF_SCHEMAS[DatasetSnapshot]
 DATA_CARD_MARKDOWN = f"{ENGINE_KEY}.data_card_markdown/v1"
+DATA_CARD_FLOW = f"{ENGINE_KEY}.data_card_flow/v1"
 BRIEF_MARKDOWN = f"{ENGINE_KEY}.brief_markdown/v1"
 STORY = STAGE_STORY
 CANDIDATES = DATASET_CANDIDATES
@@ -26,6 +27,7 @@ DATA_SUGGESTIONS_MARKDOWN = f"{ENGINE_KEY}.data_suggestions_markdown/v1"
 #: stages read it.
 DATA_CARD_FILE = "data_card.json"
 DATA_CARD_MARKDOWN_FILE = "data_card.md"
+DATA_CARD_FLOW_FILE = "data_card_flow.svg"
 SNAPSHOT_FILE = "dataset_snapshot.json"
 STORY_FILE = "story.json"
 BRIEF_FILE = "brief.json"

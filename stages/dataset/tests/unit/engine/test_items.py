@@ -698,32 +698,52 @@ def test_a_check_without_a_source_mark_is_red(state):
     assert "no source mark" in red(items.check_data_checks, ws)
 
 
-def test_fitness_waits_for_its_inputs_then_must_be_accepted_and_current(state):
+def test_fitness_is_met_once_code_computed_a_verdict_nobody_had_to_accept(state):
     ctx, ws = state
     assert "waits for" in red(items.check_fitness, ws)
     mapped(ctx, ws)
-    call(
-        ctx,
-        ws,
-        "set_source_attributes",
-        measurement="instrument",
-        design="panel",
-        sampling="census",
-        source="model",
-    )
+    _set_attributes(ctx, ws, measurement="instrument", sampling="census")
+    assert items.check_fitness(ws).ok and items.fitness_call(ws) is None
+    assert ws.get("fitness") is None  # no acceptance was recorded for anyone
+
+
+def _not_fit(ctx, ws):
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws, larger_set="all adults")
+    with as_researcher():  # a gap only a model names is a limit; the researcher's makes it not fit
+        call(
+            ctx,
+            ws,
+            "map_question",
+            question="How does resting blood pressure relate to job satisfaction?",
+            requirements=[
+                {"label": "exposure", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"},
+                {"label": "outcome", "kind": "outcome", "columns": [], "coverage": "gap"},
+            ],
+        )
+
+
+def test_a_not_fit_verdict_still_waits_for_the_researcher_and_goes_out_of_date(state):
+    ctx, ws = state
+    _not_fit(ctx, ws)
     assert "not accepted" in red(items.check_fitness, ws)
-    call(ctx, ws, "accept_fitness")
-    assert items.check_fitness(ws).ok and ws.get("fitness")["verdict"] == "fit_with_limits"
-    call(
-        ctx,
-        ws,
-        "set_source_attributes",
-        measurement="self_report",
-        design="panel",
-        sampling="census",
-        source="model",
-    )
+    assert items.fitness_call(ws)[0] == "accept_fitness"
+    with as_researcher():
+        call(ctx, ws, "accept_fitness")
+    assert items.check_fitness(ws).ok
+    put(ws, "fitness", {**ws.get("fitness"), "reasons": ["the reasons of an earlier verdict"]})
     assert "out of date" in red(items.check_fitness, ws)
+
+
+def test_the_agent_cannot_accept_a_verdict_that_only_the_researcher_may_accept(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws, larger_set="all adults")
+    assert "in the question at the end of the stage" in call(ctx, ws, "accept_fitness")["error"]
+    assert ws.get("fitness") is None
+    with as_researcher():  # positive control: the researcher's own call is recorded
+        call(ctx, ws, "accept_fitness")
+    assert ws.get("fitness")["accepted_by"] == "researcher"
 
 
 def _set_attributes(ctx, ws, **fields):
@@ -797,18 +817,16 @@ def test_fitness_is_red_when_stored_attributes_do_not_say_whether_the_sample_rep
     assert "cannot be said to represent" in red(items.check_fitness, ws)
 
 
-def test_code_accepts_the_fitness_verdict_only_when_the_attributes_are_complete(state):
+def test_code_asks_for_acceptance_only_of_a_not_fit_verdict_with_complete_attributes(state):
     ctx, ws = state
     assert items.fitness_call(ws) is None  # no question map, split or attributes yet
     mapped(ctx, ws)
     _set_attributes(ctx, ws)  # a sample of a larger set that is not named
     assert items.fitness_call(ws) is None
     _set_attributes(ctx, ws, larger_set="all adults")
-    assert items.fitness_call(ws)[0] == "accept_fitness"
-    call(ctx, ws, "accept_fitness")
-    assert items.fitness_call(ws) is None  # accepted and current
-    _set_attributes(ctx, ws, larger_set="all adults", measurement="self_report")
-    name, args = items.fitness_call(ws)  # the verdict is out of date
+    assert items.fitness_call(ws) is None  # fit_with_limits: code has nothing to accept
+    _not_fit(ctx, ws)
+    name, args = items.fitness_call(ws)
     assert name == "accept_fitness" and args.model_dump() == {}
 
 
@@ -1016,9 +1034,16 @@ def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
             "near_copies": {"pairs": [["Pay", "WorkExp"]], "compared": 2, "limited": True},
             "scale_shifts": [{"column": "Pay", "by": "Set", "levels": ["b"], "power": 10}],
             "unit_breaks": [{"column": "Weight", "by": "Month", "cut": 19.0}],
+            "mixed_units": [{"column": "Pay", "by": "Currency", "ratio": 386.0}],
         }
     )
     by_kind = {a["kind"]: a for a in found}
+    assert by_kind["mixed_unit"]["columns"] == ["Pay", "Currency"]
+    assert "about 386 times" in by_kind["mixed_unit"]["text"]
+    assert (
+        "suggests it" in by_kind["mixed_unit"]["text"]
+        and "converted" in by_kind["mixed_unit"]["text"]
+    )
     assert by_kind["unit_break"]["columns"] == ["Weight", "Month"]
     assert by_kind["unit_break"]["text"].startswith(
         "Weight changes sharply where Month reaches 19,"

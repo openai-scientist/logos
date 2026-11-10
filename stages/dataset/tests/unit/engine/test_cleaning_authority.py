@@ -91,7 +91,8 @@ def test_a_replaced_check_cannot_be_cited_to_cut_values(state):
     low, high = summary["median"] - 1, summary["max"] - 1
     assert one_check(ctx, ws, **_range(low, "wrong"), quote=stated(ws, low))["ok"]
     right = {**_range(high, "right"), "quote": stated(ws, high)}
-    replaced = call(ctx, ws, "replace_check", replaces="wrong", check=right)
+    with as_researcher():  # a codebook rule that fails is the researcher's to change
+        replaced = call(ctx, ws, "replace_check", replaces="wrong", check=right)
     assert replaced["ok"] and ws.get("data_checks")["runs"]["right"]["failing"]
     confirmed(ctx, ws, "right")
     before = ws.get("cleaning_recipe")["hash"]
@@ -193,12 +194,14 @@ def test_a_replacement_cannot_take_the_name_of_a_check_of_code(state):
     low, high = summary["median"] - 1, summary["max"] - 1
     assert one_check(ctx, ws, **_range(low, "first"), quote=stated(ws, low))["ok"]
     named = {**_range(high, "positivity"), "quote": stated(ws, high)}
-    result = call(ctx, ws, "replace_check", replaces="first", check=named)
+    with as_researcher():
+        result = call(ctx, ws, "replace_check", replaces="first", check=named)
     assert "a check of code" in result["error"]
     assert "positivity" not in ws.get("data_checks")["runs"]
     assert "first" in ws.get("data_checks")["runs"]
     fresh = {**_range(high, "second"), "quote": stated(ws, high)}
-    assert call(ctx, ws, "replace_check", replaces="first", check=fresh)["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "replace_check", replaces="first", check=fresh)["ok"]
 
 
 def test_a_rule_marked_file_cuts_nothing(state):
@@ -385,11 +388,17 @@ def _with_covariate(ctx, ws, column):
     derived.refresh_split(ctx, ws)
 
 
-def test_a_question_column_with_empty_cells_always_has_a_request(state):
+def test_a_question_column_with_blank_answers_has_a_request_and_a_routed_one_has_none(state):
     ctx, ws = state
     mapped(ctx, ws)
-    # the file leaves cells of both columns empty
-    assert _empty_requests(ws) == {"JobSat", "RemoteWork"}
+    # the file leaves JobSat empty on 35 rows of every kind, and RemoteWork on the 120 rows that
+    # are not employed, where no row has a value of it
+    kinds = {
+        f["columns"][0]: f["counts"] for f in ws.get("findings") if f["check_id"] == "blank_kinds"
+    }
+    assert kinds["RemoteWork"]["n_not_asked"] == kinds["RemoteWork"]["n_missing"] == 120
+    assert kinds["JobSat"]["n_left_blank"] == 35
+    assert _empty_requests(ws) == {"JobSat"}
 
 
 def test_a_value_the_recipe_cut_has_a_request_though_the_file_held_it(state):
@@ -506,7 +515,10 @@ def test_a_step_leaves_the_recipe_when_the_check_it_cuts_by_is_replaced(state):
     _confirmed_cut(ctx, ws)
     assert _hash(ws) != empty
     wide = _range(_pay(ws)["max"] + 1, "wide", "model")
-    replaced = call(ctx, ws, "replace_check", replaces="book", check=wide)
+    assert "researcher owns" in call(ctx, ws, "replace_check", replaces="book", check=wide)["error"]
+    assert len(derived.recipe_steps(ws)) == 1 and _hash(ws) != empty
+    with as_researcher():
+        replaced = call(ctx, ws, "replace_check", replaces="book", check=wide)
     assert replaced["ok"] and "withdrawn" in replaced
     assert ws.get("cleaning_recipe")["steps"] == [] and _hash(ws) == empty
 
@@ -517,7 +529,8 @@ def test_a_replaced_check_does_not_shadow_a_new_check_that_takes_its_name(state)
     first = {**_range(summary["median"] - 1, None), "quote": stated(ws, summary["median"] - 1)}
     assert one_check(ctx, ws, **first)["ok"]  # range:Pay, a wrong rule
     right = {**_range(summary["max"] + 1, None), "quote": stated(ws, summary["max"] + 1)}
-    assert call(ctx, ws, "replace_check", replaces="range:Pay", check=right)["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "replace_check", replaces="range:Pay", check=right)["ok"]
     top = summary["max"] - 1
     again = {**_range(top, None), "quote": stated(ws, top)}
     assert one_check(ctx, ws, **again)["ok"]  # a new range:Pay
@@ -538,9 +551,11 @@ def test_a_step_leaves_the_recipe_when_the_dictionary_rule_it_cuts_by_changes(st
     empty = _hash(ws)
     assert _cut(ctx, ws, "check:range:Pay", "range:Pay")["ok"]
     lower = top - 1
-    assert one_row(
-        ctx, ws, column="Pay", max=lower, rule_source="codebook", quote=stated(ws, lower)
-    )["ok"]
+    narrower = {"max": lower, "rule_source": "codebook", "quote": stated(ws, lower)}
+    assert "researcher owns" in one_row(ctx, ws, column="Pay", **narrower)["error"]
+    assert len(derived.recipe_steps(ws)) == 1
+    with as_researcher():
+        assert one_row(ctx, ws, column="Pay", **narrower)["ok"]
     assert ws.get("cleaning_recipe")["steps"] == [] and _hash(ws) == empty
     # the new rule is a proposal again: its values stay until the researcher confirms it
     kind = next(a for a in ws.get("anomalies") if a["id"] == "check:range:Pay")["kind"]
@@ -555,8 +570,38 @@ def test_a_step_leaves_the_recipe_when_its_rule_loses_the_researcher(state):
     ]
     confirmed(ctx, ws, "range:Pay")
     assert _cut(ctx, ws, "check:range:Pay", "range:Pay")["ok"]
-    assert one_row(ctx, ws, column="Pay", max=top, rule_source="model")["ok"]
+    refused = one_row(ctx, ws, column="Pay", max=top, rule_source="model")
+    assert "researcher owns" in refused["error"]
+    assert len(derived.recipe_steps(ws)) == 1
+    with as_researcher():
+        assert one_row(ctx, ws, column="Pay", max=top, rule_source="model")["ok"]
     assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def test_a_failing_codebook_rule_is_replaced_only_by_the_researcher(state):
+    ctx, ws = state
+    _with_covariate(ctx, ws, "Pay")
+    book = _failing_range(ws, "book", "codebook")
+    assert one_check(ctx, ws, **book)["ok"]
+
+    def asked():
+        return [r.kind for r in derived.sensitivity_requests(ws)]
+
+    assert "unconfirmed_rule" in asked()
+    wide = _range(_pay(ws)["max"] + 1, "wide", "model")
+    assert "researcher owns" in call(ctx, ws, "replace_check", replaces="book", check=wide)["error"]
+    assert "unconfirmed_rule" in asked()
+    assert any(a["id"] == "check:book" for a in ws.get("anomalies"))
+    with as_researcher():
+        assert call(ctx, ws, "replace_check", replaces="book", check=wide)["ok"]
+    assert "unconfirmed_rule" not in asked()
+
+
+def test_a_rule_the_model_proposed_is_still_replaced_by_the_model(state):
+    ctx, ws = state
+    assert one_check(ctx, ws, **_failing_range(ws, "mine", "model"))["ok"]
+    wide = _range(_pay(ws)["max"] + 1, "wide", "model")
+    assert call(ctx, ws, "replace_check", replaces="mine", check=wide)["ok"]
 
 
 def test_a_cut_suspect_code_leaves_the_recipe_when_no_confirmed_rule_rules_it_out(state):
@@ -578,7 +623,8 @@ def test_a_cut_suspect_code_leaves_the_recipe_when_no_confirmed_rule_rules_it_ou
     code = {"kind": "set_missing_codes", "column": "Pay", "codes": [held]}
     assert call(ctx, ws, "write_recipe_step", cites=cited, **code)["ok"]
     wide = _range(top + 10, "wide", "model")
-    assert call(ctx, ws, "replace_check", replaces="book", check=wide)["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "replace_check", replaces="book", check=wide)["ok"]
     assert ws.get("cleaning_recipe")["steps"] == []
 
 
@@ -686,7 +732,8 @@ def test_a_plan_requirement_leaves_with_the_anomaly_it_answers(state):
     confirmed(ctx, ws, "book")
     assert _require(ctx, ws, "check:book", column="JobSat")["ok"]
     every = {**book, "params": {"allowed": held}, "id": "every", "source_mark": "model"}
-    assert call(ctx, ws, "replace_check", replaces="book", check=every)["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "replace_check", replaces="book", check=every)["ok"]
     assert ws.get("plan_requirements") == []
 
 
@@ -731,3 +778,26 @@ def test_a_refusal_states_no_share_of_a_small_cut(tmp_path):
     assert refused is not None and "%" not in refused.split("more than the")[0]
     wide = _share_refusal(ws, column, "this step", 15, 30)
     assert wide is not None and "50%" in wide  # positive control
+
+
+def test_a_word_nobody_answered_gets_no_plan_requirement_and_an_answered_one_gets_its_own_reason(
+    tmp_path,
+):
+    frame = pair.primary_frame().copy()
+    words = frame.Employment.astype(object).copy()
+    words.iloc[:40] = "NA"
+    frame["Employment"] = words
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode(), fresh=True)
+    mapped(ctx, ws)
+    word = {"column": "Employment", "cites": "token_as_missing:NA"}
+    refused = call(ctx, ws, "record_requirement", **word)  # code settled the word; nobody asked
+    assert "answer_word" in refused["error"] and not ws.get("plan_requirements")
+    anomaly = next(a for a in ws.get("anomalies") if a["id"] == word["cites"])
+    put_anomalies(ws, [{**anomaly, "open_columns": ["Employment"]}])
+    assert "answer_word" in call(ctx, ws, "record_requirement", **word)["error"]
+    with as_researcher():
+        assert call(ctx, ws, "answer_word", word="NA", answer="missing")["confirmed"] is True
+    assert call(ctx, ws, "record_requirement", **word)["ok"]
+    (kept,) = ws.get("plan_requirements")
+    assert kept["what"] == "set_missing_codes on Employment"
+    assert "researcher confirmed" not in kept["reason"]

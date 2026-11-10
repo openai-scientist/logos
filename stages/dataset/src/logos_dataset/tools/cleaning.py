@@ -28,16 +28,19 @@ from logos_dataset.data.recipe import (
     QUESTION_REASON,
     RULE_REASON,
     SUSPECT_CODE,
+    WORD_REASON,
     PlanRequirement,
     named_values,
     no_authority,
     recipe_refusal,
 )
 from logos_dataset.tools.common import (
+    OWNED_RULE,
     batch_outcome,
     check_name_refusal,
     has_codebook,
     numeric_columns,
+    owned_by_researcher,
     refusal_of,
     refuse,
     rule_refusal,
@@ -325,6 +328,8 @@ def _replace_check(ctx: RunContext, args: ReplaceCheckArgs) -> dict[str, Any]:
                 "replaced; change its dictionary row instead"
             )
         return refuse(f"there is no check named {args.replaces}")
+    if answered_by() != "researcher" and owned_by_researcher(ws, old):
+        return refuse(f"{args.replaces}: {OWNED_RULE}")
     entry, note = _about_its_columns(ctx, args.check)
     if reason := _check_refusal(ctx, entry):
         return refuse(reason)
@@ -769,12 +774,21 @@ def _record_requirement(ctx: RunContext, args: RequirementArgs) -> dict[str, Any
         return refuse(f"anomaly {args.cites} does not concern {args.column}")
     if anomaly["kind"] not in CUT_BY:
         return refuse(no_authority(args.cites, anomaly["kind"]))
-    step = "set_invalid_missing" if anomaly["kind"] == "validity" else "set_missing_codes"
+    word = anomaly["kind"] == TOKEN_ANOMALY
+    if word and args.column not in anomaly.get("answered_columns", []):
+        return refuse(
+            f"nobody has said what the word {anomaly['levels'][0]} means in {args.column}: a "
+            "requirement of the plan would pass code's or your reading on as the researcher's. "
+            "Ask with answer_word; until the researcher answers, the cells stay empty and the "
+            "word stays a finding"
+        )
+    step = "set_missing_codes" if word else "set_invalid_missing"
     on_question = roles_of(ws).get(args.column) in ("exposure", "outcome")
+    kind_reason = WORD_REASON if word else RULE_REASON
     requirement = PlanRequirement(
         column=args.column,
         what=f"{step} on {args.column}",
-        reason=QUESTION_REASON if on_question else RULE_REASON,
+        reason=QUESTION_REASON if on_question else kind_reason,
         anomaly_id=args.cites,
     ).model_dump()
     stored = list(ws.get("plan_requirements") or [])

@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING, Any
 
 from logos_contract.artifacts import AccessRecord, DataCard, Disclosure, Split, Variable
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
-from logos_contract.handoff import Fitness
+from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_tables.harmonise import normalise_text
 from logos_tables.profiling import is_merged, merged_value, repeated_units
 from logos_tables.recipe import DROP_DUPLICATES, kept_words
 from logos_tables.split import coarsest_unit, make_split
+
+from logos_dataset import audit, methods, record
 
 if TYPE_CHECKING:
     from logos_tables.reading import Loaded
@@ -26,6 +28,13 @@ _CARD_STATISTICS = ("mean", "sd", "min", "p25", "median", "p75", "max")
 IMPORTED_AWAY_CAVEAT = (
     "this public dataset was imported while the researcher was away: the researcher did not "
     "confirm the import"
+)
+#: What the Platform tells the stage of the connection a dataset was read through. The text of a
+#: query is not among them: a model never sees a statement the researcher wrote.
+CONNECTION_FACTS = ("connection_kind", "fetched_at", "selection")
+QUERY_SELECTION_CAVEAT = (
+    "the rows are the result of a query the researcher wrote, which chose who is in the file: "
+    "the researcher confirms that the query keeps the people the question is about"
 )
 SCALE_EXTREMES_CAVEAT = "min and max of scale variables are single values of one row each"
 _COLUMNS = "# | Name | Label | Type | Measure | Role | Values | Missing | Valid | Flags"
@@ -51,6 +60,9 @@ def build_card(
     source = loaded.source
     if dataset.get("dataset_version_id"):
         source = source.model_copy(update={"dataset_version_id": dataset["dataset_version_id"]})
+    read = {k: dataset[k] for k in CONNECTION_FACTS if dataset.get(k)}
+    if read:
+        source = source.model_copy(update=read)
     unit = coarsest_unit(repeated_units(variables))
     units = loaded.frame[unit] if unit is not None and unit in loaded.frame.columns else None
     rows = loaded.frame if len(loaded.frame) == n_rows else None  # a table not read has no copies
@@ -64,7 +76,11 @@ def build_card(
         variables=variables,
         access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
         split=split or make_split(source.sha256, n_rows, settings, units, rows),
-        caveats=[SCALE_EXTREMES_CAVEAT, *([IMPORTED_AWAY_CAVEAT] if imported_away else [])],
+        caveats=[
+            SCALE_EXTREMES_CAVEAT,
+            *([IMPORTED_AWAY_CAVEAT] if imported_away else []),
+            *([QUERY_SELECTION_CAVEAT] if source.selection == "query" else []),
+        ],
         gaps=gaps,
         disclosure=disclosure,
     )
@@ -310,10 +326,17 @@ def _number(value: float | None) -> str:
     return "" if value is None else f"{value:.6g}"
 
 
-def _design_line(card: DataCard) -> str:
+def _design_line(card: DataCard, attributes: Mapping[str, Any] | None) -> str:
+    """The survey design of the card. Only a source stated to be a probability sample may be said
+    to be analysed as a simple random sample: of any other, no such promise holds."""
     design = card.design
     if design is None or not (design.weight or design.cluster or design.strata):
-        return "Survey design: none recorded; analyses assume a simple random sample."
+        if (attributes or {}).get("sampling") == "probability":
+            return "Survey design: none recorded; analyses assume a simple random sample."
+        return (
+            "Survey design: none recorded, and the source is not stated to be a probability "
+            "sample: no weights apply and results describe the rows of this table."
+        )
     slots = [(k, getattr(design, k)) for k in ("weight", "cluster", "strata")]
     return "Survey design: " + ", ".join(f"{k} {name}" for k, name in slots if name)
 
@@ -331,27 +354,66 @@ def _attribute_lines(attributes: Mapping[str, Any]) -> list[str]:
     """One line per source attribute. An unconfirmed one is the agent's guess, never a fact."""
     confirmed = bool(attributes.get("confirmed"))
     lines = [
-        f"- {label}: {attributes[key]} (confirmed by the researcher)"
+        f"- {label}: {record.attribute_words(attributes[key])} (confirmed by the researcher)"
         if confirmed
-        else f"- {label}: not confirmed by the researcher; the agent read it as {attributes[key]}"
+        else f"- {label}: not confirmed by the researcher; the agent read it as "
+        f"{record.attribute_words(attributes[key])}"
         for key, label in _ATTRIBUTES
         if attributes.get(key)
     ]
     return lines or ["- not stated yet"]
 
 
-def _fitness_lines(
-    fitness: tuple[Fitness, list[str], list[str]] | None, accepted_by: str | None
+def _split_line(card: DataCard) -> str | None:
+    if not card.split:
+        return None
+    by_unit = f"; by unit of {card.split.unit_column}" if card.split.unit_column else ""
+    explored = f"{card.split.n_exploration} exploration rows, " if card.split.n_exploration else ""
+    return (
+        f"Split: seed {card.split.seed}; {explored}{card.split.n_confirmation} "
+        f"confirmation rows{by_unit}"
+    )
+
+
+def _question_of(snapshot: DatasetSnapshot | None) -> str | None:
+    rows = snapshot.question_map if snapshot is not None else []
+    return next((r["question"] for r in rows if r.get("question")), None)
+
+
+def _first_page(
+    card: DataCard,
+    fitness: tuple[Fitness, list[str], list[str]] | None,
+    accepted_by: str | None,
+    attributes: Mapping[str, Any] | None,
+    snapshot: DatasetSnapshot | None,
 ) -> list[str]:
-    if fitness is None:
-        return ["- Verdict: not computed yet; the question map, split or source attributes wait"]
-    kind, reasons, rules = fitness
-    accepted = f"accepted by the {accepted_by}" if accepted_by else "not accepted"
-    return [
-        f"- Verdict: {kind.value} ({accepted})",
-        *[f"- Reason: {_cell(r)}" for r in reasons],
-        *([f"- Rules: {', '.join(rules)}"] if rules else []),
-    ]
+    """The verdict, the pairs, the rows, the cleaning and the limits: what a reader needs first."""
+    pairs = snapshot.pair_fitness if snapshot is not None else []
+    lines: list[str] = []
+    if attributes is not None:
+        question = _question_of(snapshot)
+        lines += ["", "## The question and the verdict", ""]
+        lines += [f"- Question: {_cell(question)}" if question else "- Question: not mapped yet"]
+        lines += record.verdict_lines(fitness, accepted_by, pairs)
+        lines += [f"- Counts below {card.min_cell} are never shown"]
+    if pairs:
+        lines += ["", "## What the data can carry, pair by pair", "", *record.pair_table(pairs)]
+    if snapshot is not None:
+        steps = record.row_flow(card, snapshot)
+        lines += ["", "## Rows from the file to the analysis", "", *record.flow_lines(steps)]
+        missing = record.missing_by_question(card, snapshot)
+        if missing:
+            lines += ["", "## Missing answers by variable of the question", ""]
+            lines += record.missing_lines(missing)
+        lines += ["", "## Cleaning", "", *record.recipe_lines(snapshot.cleaning_recipe)]
+    if fitness is not None and fitness[1]:
+        lines += [
+            "",
+            "## Limits of the table",
+            "",
+            *[f"- {record.plain(_cell(r))}" for r in fitness[1]],
+        ]
+    return lines
 
 
 def render_markdown(
@@ -359,46 +421,39 @@ def render_markdown(
     fitness: tuple[Fitness, list[str], list[str]] | None = None,
     accepted_by: str | None = None,
     attributes: Mapping[str, Any] | None = None,
+    snapshot: DatasetSnapshot | None = None,
+    meaning_sources: Mapping[str, int] | None = None,
+    provenance: Mapping[str, Any] | None = None,
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
-    With ``attributes`` the card adds the source attributes and the verdict section: the code
-    verdict with its reasons and rules (``fitness``, none until it is computed) and who accepted
-    it (``accepted_by``, ``researcher`` or ``agent``; None when it is not accepted). An attribute
-    reads as a fact only when the researcher confirmed it."""
-    source = card.source
-    facts = [
-        f"File: {source.filename} ({source.format}, {source.size_bytes or 0} bytes)",
-        *([f"Member: {source.member}"] if source.member else []),
-        *([f"Sheet: {source.sheet}"] if source.sheet else []),
-        f"Rows: {card.n_rows}; columns: {card.n_columns}",
-        f"Codebook: {source.codebook or 'none'}",
-    ]
-    if card.split:
-        by_unit = f"; by unit of {card.split.unit_column}" if card.split.unit_column else ""
-        explored = (
-            f"{card.split.n_exploration} exploration rows, " if card.split.n_exploration else ""
-        )
-        facts.append(
-            f"Split: seed {card.split.seed}; {explored}"
-            f"{card.split.n_confirmation} confirmation rows{by_unit}"
-        )
-    lines = [f"# {_cell(card.title)}", ""]
+    The first page comes first: with ``attributes`` the question and the verdict (``fitness``, none
+    until it is computed, and who accepted it: ``accepted_by``, ``researcher``, None when it is not
+    accepted), and with ``snapshot`` the pairs, the rows and the cleaning. The source and how to
+    cite it follow, and the variables are an appendix. An attribute reads as a fact only when the
+    researcher confirmed it."""
+    lines = [f"# {_cell(card.title)}"]
     if card.description:
-        lines += [card.description.strip(), ""]
-    lines += [f"- {fact}" for fact in facts]
-    lines += [f"- {_design_line(card)}"]
-    lines += ["", "## Access before the plan", ""]
-    lines += [
-        f"- {a.actor} saw {'no' if a.rows == 'none' else a.rows} rows: {a.what}"
-        for a in card.access
-    ] or ["- none"]
+        lines += ["", card.description.strip()]
+    lines += _first_page(card, fitness, accepted_by, attributes, snapshot)
     if attributes is not None:
         lines += ["", "## Source attributes", "", *_attribute_lines(attributes)]
-        lines += ["", "## Fitness for the question", "", *_fitness_lines(fitness, accepted_by)]
-        lines += [f"- Counts below {card.min_cell} are never shown"]
-    lines += ["", "## Gaps", ""]
-    lines += [f"- {gap}" for gap in card.gaps] or ["- none"]
+    if snapshot is not None and attributes is not None:
+        lines += ["", "## Methods (copy into the paper)", ""]
+        lines += [methods.paragraph(card, snapshot, fitness, accepted_by, attributes)]
+    if attributes is not None:
+        lines += ["", "## Where the data came from", "", *record.provenance_lines(provenance)]
+    lines += ["", "## Open items", "", *(record.open_items(card) or ["- none"])]
+    lines += ["", "## Source and how to cite it", ""]
+    lines += [*record.source_lines(card), f"- Rows: {card.n_rows}; columns: {card.n_columns}"]
+    lines += [f"- {_design_line(card, attributes)}"]
+    if snapshot is not None and attributes is not None:
+        found = audit.lines(card, snapshot, accepted_by, attributes, meaning_sources or {})
+    else:
+        found = audit.reads(card) or ["- none"]
+    if split := _split_line(card):
+        found.append(f"- {split}")
+    lines += ["", "## Audit: who decided what, and what was read", "", *found]
     if card.decisions:
         lines += ["", "## Decisions", ""]
         lines += [
@@ -409,7 +464,7 @@ def render_markdown(
         ]
     if card.caveats:
         lines += ["", "## Caveats", "", *[f"- {c}" for c in card.caveats]]
-    lines += ["", "## Variable View", "", LEGEND, ""]
+    lines += ["", "## Appendix: variables", "", LEGEND, ""]
     lines += [f"| {_COLUMNS} |", "|" + " --- |" * 10]
     for v in card.variables:
         label = f"{v.label}{_mark(v.label_source)}" if v.label else ""

@@ -13,7 +13,13 @@ from logos_tables.screening.registry import CHECKS as SCREENING_CHECKS
 
 from logos_dataset.data.recipe import VALUE_CUTS
 from logos_dataset.documents import documents_of
-from logos_dataset.workspace import CROSS_PREFIX, dictionary_of, limits_of, variable_shown
+from logos_dataset.workspace import (
+    CROSS_PREFIX,
+    PRIMARY,
+    dictionary_of,
+    limits_of,
+    variable_shown,
+)
 
 _SHOWN_VALUES = 5  # values named in a refusal of a rule marked file
 #: The names under which code publishes a finding, besides the screening checks: a finding of a
@@ -27,6 +33,8 @@ _CODE_FINDINGS = (
     "near_copy",
     "scale_shift",
     "unit_break",
+    "mixed_unit",
+    "blank_meaning",
     "measure_assumed",
     "scale_outside",
     "outside_scope",
@@ -216,6 +224,35 @@ def already_cut(columns: Iterable[str]) -> str:
     )
 
 
+def owned_by_researcher(ws: Workspace, check: dict[str, Any]) -> bool:
+    """Whether only the researcher may change this rule: the researcher confirmed it, or it is a
+    codebook rule that fails, which stays a proposal and a limit until the researcher answers."""
+    mark = check.get("source_mark")
+    if mark == "researcher":
+        return True
+    if mark != "codebook":
+        return False
+    run = ((ws.get("data_checks") or {}).get("runs") or {}).get(check["id"]) or {}
+    return run.get("status") == "fail"
+
+
+OWNED_RULE = (
+    "the researcher owns this rule (they confirmed it, or a codebook states it and the data "
+    "break it), so only the researcher changes it. Leave it, or propose a check under another id "
+    "and ask the researcher with confirm_rule"
+)
+
+
+def key_columns(ws: Workspace) -> set[str]:
+    """The columns of the primary table that identify rows: the ones code found to be identifiers,
+    and a column whose key role the researcher confirmed. A role the model typed counts for
+    nothing."""
+    found = set((ws.get("identifiers") or {}).get(PRIMARY, []))
+    return found | {
+        r["column"] for r in dictionary_of(ws) if r.get("role") == "key" and r.get("key_confirmed")
+    }
+
+
 def profiled_type(ws: Workspace, column: str) -> str | None:
     """The type the profile gave ``column``; none for an identifier, whose numbers are labels with
     no unit or range."""
@@ -246,9 +283,12 @@ small_counts_hidden = suppress_counts
 
 
 __all__ = [
+    "OWNED_RULE",
     "batch_outcome",
     "cut_columns",
     "has_codebook",
+    "key_columns",
+    "owned_by_researcher",
     "refusal_of",
     "refuse",
     "rule_refusal",

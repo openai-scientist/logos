@@ -37,7 +37,13 @@ VALIDATION_ARTIFACT = "in-validation"
 MAP = {
     "question": "How does the work setting relate to job satisfaction among employed developers?",
     "requirements": [
-        {"label": "employed", "kind": "population", "columns": ["Employment"], "coverage": "exact"},
+        {
+            "label": "employed",
+            "kind": "population",
+            "columns": ["Employment"],
+            "levels": ["Employed"],
+            "coverage": "exact",
+        },
         {
             "label": "work setting",
             "kind": "exposure",
@@ -335,6 +341,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert set(files) == {
         "data_card.json",
         "data_card.md",
+        "data_card_flow.svg",
         "dataset_snapshot.json",
         "story.json",
         # the stage's review, published for the Platform and the PI
@@ -352,16 +359,12 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
     assert files["dataset_snapshot.json"][0].schema_id == "dataset.snapshot/v1"
     card_lines = files["data_card.md"][1].decode("utf-8").splitlines()
-    assert any(line.startswith("- Verdict: fit_with_limits") for line in card_lines)
-    reasons = [x.removeprefix("- Reason: ") for x in card_lines if x.startswith("- Reason: ")]
+    assert any(line.startswith("- Verdict: usable, with limits") for line in card_lines)
+    section = card_lines[card_lines.index("## Limits of the table") + 2 :]
+    reasons = [x.removeprefix("- ") for x in section[: section.index("")]]
     assert snapshot.table_limits == reasons
     assert reasons == [
-        "self-reported answers",
-        "one cross-section",
-        "self-selected sample",
-        # the scripted run states the source and no researcher confirms it
-        "how the source was collected and sampled is stated but not confirmed by the researcher, "
-        "so no statement about it removes a limit",
+        # the limits of this question come first
         # WorkExp is YearsCode minus one in most rows of the fixture: a true near-copy
         "these columns move almost together: YearsCode and WorkExp; one may be derived from the "
         "other or recorded after it, so it may be leakage; check how each is made before you use "
@@ -373,6 +376,16 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         # the scripted model maps the question and no researcher approves the map
         "that these columns measure the exposure and the outcome is the model's reading; the "
         "researcher has not approved the question map",
+        # the scripted model also says who the question is about, and no researcher confirms it
+        "who the question is about is the model's reading of Employment; the researcher has not "
+        "confirmed it, so it narrows no claim yet",
+        # then what every question on this source carries
+        "self-reported answers",
+        "one cross-section",
+        "self-selected sample",
+        # the scripted run states the source and no researcher confirms it
+        "how the source was collected and sampled is stated but not confirmed by the researcher, "
+        "so a statement that would lift a limit does not",
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "three_way" and len(snapshot.split["mask_digest"]) == 64
@@ -406,7 +419,7 @@ async def test_a_validation_file_sent_without_a_licence_does_not_stop_the_work_o
     ]
     snapshot = DatasetSnapshot.model_validate(json.loads(files["dataset_snapshot.json"][1]))
     assert snapshot.split["kind"] == "three_way"
-    assert "- Verdict: fit_with_limits" in files["data_card.md"][1].decode("utf-8")
+    assert "- Verdict: usable, with limits" in files["data_card.md"][1].decode("utf-8")
     validation = next(s for s in snapshot.sources if s["role"] == "validation")
     assert validation["licence"] is None and validation["harmonisation"]["pairs"]
 

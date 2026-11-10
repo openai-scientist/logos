@@ -11,10 +11,12 @@ from logos_contract import PLATFORM_DATASET
 from logos_contract.artifacts import DatasetBrief
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import StepError
+from logos_engine.harness import bound_workspace
 from logos_engine.store import encode
 
 from logos_dataset import derived, handoff, items
 from logos_dataset.prelude import prelude_sources
+from logos_dataset.tools.fitness import accepted_at_the_end, verdict_lines
 from logos_dataset.workspace import dictionary_of, limits_of, put
 from tests.support import StubCtx, as_researcher, call, mapped, one_check, prepared, with_row
 
@@ -101,7 +103,7 @@ def test_the_card_says_what_the_snapshot_says(tmp_path, monkeypatch):
     assert next(v for v in card["variables"] if v["name"] == "Pay")["role"] == "target"
     assert "plan: keep adults: a plan choice" in card["gaps"] and "Twin: copy" in card["gaps"]
     assert any(g.startswith("source attributes:") for g in card["gaps"])
-    assert "the agent read it as census" in handoff.build_data_card_markdown(ws)
+    assert "the agent read it as every unit of the group" in handoff.build_data_card_markdown(ws)
 
 
 def test_a_column_the_model_could_not_place_is_a_gap_of_the_card(tmp_path):
@@ -225,30 +227,59 @@ def test_the_card_shows_the_verdict_its_reasons_and_its_rules(tmp_path):
     _attributes(ctx, ws)
     text = handoff.build_data_card_markdown(ws)
     kind, reasons, rules = derived.verdict(ws)
-    assert f"Verdict: {kind.value}" in text
+    assert "Verdict: usable, with limits" in text and kind.value not in text
     assert kind.value != "fit" and reasons and rules
-    for line in [*reasons, *rules]:
-        assert line in text
+    for line in reasons:
+        assert f"- {line}" in text
+    assert "Rules:" not in text  # the ids of the rules are the code's, not the reader's
     assert "not accepted" in text
     call(ctx, ws, "accept_fitness")
-    accepted = handoff.build_data_card_markdown(ws)
-    assert "accepted by the agent" in accepted and "accepted by the researcher" not in accepted
+    still = handoff.build_data_card_markdown(ws)
+    assert "not accepted" in still and "accepted by the agent" not in still
     with as_researcher():
         call(ctx, ws, "accept_fitness")
-    assert "accepted by the researcher" in handoff.build_data_card_markdown(ws)
+    assert "(accepted by the researcher)" in handoff.build_data_card_markdown(ws)
+
+
+def test_the_researcher_accepting_at_the_end_of_the_stage_is_what_the_card_records(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    _attributes(ctx, ws)
+    put(ws, "sources", [{**s, "tentative": True} for s in ws.get("sources")])
+    assert "not accepted" in handoff.build_data_card_markdown(ws)
+    assert {s["tentative"] for s in handoff.build_snapshot(ws).sources} == {True}
+    with bound_workspace(ws):
+        accepted_at_the_end(ws)
+    assert "(accepted by the researcher)" in handoff.build_data_card_markdown(ws)
+    assert {s["tentative"] for s in handoff.build_snapshot(ws).sources} == {False}
+    _outcome_gap(ctx, ws)  # a verdict that changed afterwards was not the one accepted
+    assert "(accepted by" not in handoff.build_data_card_markdown(ws)
+
+
+def test_the_question_at_the_end_of_the_stage_shows_the_verdict_and_its_limits(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    assert verdict_lines(ws) == []  # no verdict yet, so nothing to answer for
+    _attributes(ctx, ws)
+    kind, reasons, _ = derived.verdict(ws)
+    (head, *limits) = verdict_lines(ws)
+    assert kind.value in head and "Accepting the stage" in head
+    assert limits == [f"- {reason}" for reason in reasons]
 
 
 def _outcome_gap(ctx, ws):
-    call(
-        ctx,
-        ws,
-        "map_question",
-        question="How does resting blood pressure relate to job satisfaction?",
-        requirements=[
-            {"label": "exposure", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"},
-            {"label": "outcome", "kind": "outcome", "columns": [], "coverage": "gap"},
-        ],
-    )
+    """The researcher approved a map whose outcome no column covers: the table is not fit."""
+    with as_researcher():
+        call(
+            ctx,
+            ws,
+            "map_question",
+            question="How does resting blood pressure relate to job satisfaction?",
+            requirements=[
+                {"label": "exposure", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"},
+                {"label": "outcome", "kind": "outcome", "columns": [], "coverage": "gap"},
+            ],
+        )
 
 
 def test_a_verdict_accepted_before_a_change_is_not_published_as_accepted(tmp_path):
@@ -258,13 +289,15 @@ def test_a_verdict_accepted_before_a_change_is_not_published_as_accepted(tmp_pat
     with as_researcher():
         call(ctx, ws, "accept_fitness")
     accepted = handoff.build_snapshot(ws).table_limits
-    assert accepted and "accepted by the researcher" in handoff.build_data_card_markdown(ws)
+    assert accepted and "(accepted by the researcher)" in handoff.build_data_card_markdown(ws)
     _outcome_gap(ctx, ws)
     kind, reasons, _ = derived.verdict(ws)
     assert kind is Fitness.not_fit
     assert handoff.build_snapshot(ws).table_limits == reasons != accepted
     text = handoff.build_data_card_markdown(ws)
-    assert "Verdict: not_fit (not accepted)" in text and "accepted by" not in text
+    assert "Verdict: not fit for the question (not accepted)" in text
+    assert "(accepted by" not in text and "verdict accepted by" not in text
+    assert "has not been accepted by the researcher" in text
 
 
 def _with_summary(ws, column: str, **summary) -> None:
@@ -390,9 +423,10 @@ def test_unconfirmed_source_attributes_read_as_the_agents_guess_with_a_gap(tmp_p
     with as_researcher():
         call(ctx, ws, "confirm_source_attributes")
     text = handoff.build_data_card_markdown(ws)
-    assert "Sampling: census (confirmed by the researcher)" in text
+    assert "Sampling: every unit of the group (confirmed by the researcher)" in text
     assert not any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
-    assert "not confirmed" not in text
+    stated = text.split("## Source attributes")[1].split("## Open items")[0]
+    assert "not confirmed" not in stated
 
 
 def _flag(ws, column: str, flag: str) -> None:
@@ -410,6 +444,7 @@ def test_a_flagged_column_without_a_reply_leaves_no_design_and_a_gap_that_names_
     assert card["design"] is None
     gaps = [g for g in card["gaps"] if g.startswith("survey design:")]
     assert len(gaps) == 2 and "Pay may be a weight" in gaps[0] and "Education may be a" in gaps[1]
+    assert not any("simple random sample" in g for g in gaps)
     assert "Survey design: none recorded" in handoff.build_data_card_markdown(ws)
 
 
@@ -418,8 +453,9 @@ def test_the_researchers_reply_fills_the_survey_design_of_the_card(tmp_path):
     mapped(ctx, ws)
     _flag(ws, "Pay", "possible_weight")
     _flag(ws, "Education", "possible_cluster")
-    call(ctx, ws, "set_survey_design", column="Pay", role="weight")
-    call(ctx, ws, "set_survey_design", column="Education", role="none")
+    with as_researcher():
+        call(ctx, ws, "set_survey_design", column="Pay", role="weight")
+        call(ctx, ws, "set_survey_design", column="Education", role="none")
     card = handoff.build_data_card(ws)
     assert card["design"] == {"weight": "Pay", "cluster": None, "strata": None}
     assert not any(g.startswith("survey design:") for g in card["gaps"])
@@ -459,16 +495,7 @@ def _signals(ws):
 def test_a_not_fit_verdict_raises_its_signal_at_the_end_though_it_was_never_accepted(tmp_path):
     ctx, ws = prepared(tmp_path)
     mapped(ctx, ws)
-    call(
-        ctx,
-        ws,
-        "map_question",
-        question="How does resting blood pressure relate to job satisfaction?",
-        requirements=[
-            {"label": "exposure", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"},
-            {"label": "outcome", "kind": "outcome", "columns": [], "coverage": "gap"},
-        ],
-    )
+    _outcome_gap(ctx, ws)
     _attributes(ctx, ws)
     assert derived.verdict(ws)[0] is Fitness.not_fit and ws.get("fitness") is None
     assert _signals(ws) == []
@@ -487,3 +514,15 @@ def test_a_fit_table_ends_with_no_fitness_signal(tmp_path):
     assert derived.verdict(ws)[0] is not Fitness.not_fit
     handoff.build_final_card(ws)
     assert _signals(ws) == []
+
+
+def test_a_dictionary_row_of_the_snapshot_says_who_wrote_each_field(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    call(ctx, ws, "set_dictionary_row", rows=[{"column": "Bonus", "unit": "euros"}])
+    with as_researcher():
+        call(ctx, ws, "confirm_key_meaning", column="ResponseId")
+    rows = {r["column"]: r for r in handoff.build_snapshot(ws).dictionary}
+    assert rows["Bonus"]["origin"]["unit"] == "model"
+    assert rows["ResponseId"]["origin"]["meaning"] == "researcher"  # control: not always model
+    assert "source_marks" not in rows["Bonus"]

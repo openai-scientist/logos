@@ -64,8 +64,25 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The column is saved as that part of the survey design on the data card, "
         "and later analyses use it. Answer none if it is not part of the design.",
         risk="A wrong answer makes every later analysis weight or group the rows wrongly. "
-        "Without an answer, analyses treat the sample as a simple random sample and the data "
+        "Without an answer, analyses do not use this column as part of the design and the data "
         "card says so.",
+    ),
+    "dataset.set_provenance": Checkpoint(
+        decides="Say when your data was collected, who made it and whether the people agreed to "
+        "take part.",
+        why="A data card needs these to say how old the data is and whether it may be used for "
+        "this study. Only you know them, so the assistant must not guess.",
+        if_approved="Your answers are saved and printed on the data card. A part you leave as "
+        "Unknown stays Unknown.",
+        risk="A wrong answer puts a false statement about the origin of the data on the card.",
+    ),
+    "dataset.state_blank_meaning": Checkpoint(
+        decides="Say what an empty cell of a column means, from a sentence of your documents.",
+        why="A survey may leave a cell empty on purpose, for example when an empty answer means "
+        "zero. The sentence quoted from the document is the reason.",
+        if_approved="The meaning and its quote go on the data card as an open point. No cell is "
+        "filled.",
+        risk="A meaning read wrongly points you to the wrong reading of those empty cells.",
     ),
     "dataset.confirm_sensitive": Checkpoint(
         decides="Say whether a column holds a sensitive attribute of a person.",
@@ -118,7 +135,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A requirement based on a wrong rule makes the plan treat correct values as wrong.",
     ),
     "dataset.answer_word": Checkpoint(
-        decides="Say what a word such as None means in the columns that hold it.",
+        decides="Say what this word means in the columns that hold it.",
         why="The file reader read the word as an empty cell, but in these columns it may be a real "
         "answer. One answer covers every column named.",
         if_approved="As no answer: the cells stay empty and nothing changes. As a real answer: it "

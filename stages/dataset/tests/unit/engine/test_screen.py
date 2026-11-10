@@ -303,6 +303,9 @@ def test_a_failed_split_does_not_keep_the_findings_of_the_old_map(tmp_path, monk
             question="How does x relate to y?",
             requirements=requirements,
         )
+    with pytest.raises(StepError):
+        call(ctx, ws, "define_outcome", column="y", question_id=None)
+    screen.settle(ctx, ws)  # the first reader once the outcome is chosen
     assert len(asked) == 1
 
 
@@ -313,6 +316,7 @@ def test_a_failed_split_does_not_keep_the_findings_of_the_old_outcome(tmp_path, 
     _split_fails(monkeypatch)
     with pytest.raises(StepError):
         call(ctx, ws, "define_outcome", column="y", question_id=None)
+    screen.settle(ctx, ws)  # the first reader after the failed call
     assert len(asked) == 1
 
 
@@ -493,11 +497,9 @@ def _below_its_scale() -> pd.DataFrame:
 
 
 @pytest.mark.parametrize(
-    ("mark", "piled"), [("model", True), ("codebook", True), ("file", False), ("researcher", False)]
+    ("mark", "piled"), [("model", True), ("codebook", True), ("file", True), ("researcher", False)]
 )
-def test_only_a_bound_from_the_file_or_the_researcher_sets_the_scale_screened(
-    tmp_path, mark, piled
-):
+def test_only_a_bound_the_researcher_confirmed_sets_the_scale_screened(tmp_path, mark, piled):
     ctx, ws = _prepared(tmp_path, _below_its_scale())
     assert _ends(ws)  # positive control: the observed top holds the pile
     check = {
@@ -759,3 +761,69 @@ def test_the_card_records_only_a_check_that_broke():
     assert "drift" in gap and "check_failed" in gap
     (gap,) = screen.card_gaps({"error": WITHHELD})  # a screening that could not run is no clean one
     assert gap.startswith("The screening could not run") and WITHHELD in gap
+
+
+def _question_args() -> dict:
+    return {
+        "question": "Does x relate to y?",
+        "requirements": [
+            {"label": "exposure", "kind": "exposure", "columns": ["x"], "coverage": "exact"},
+            {"label": "outcome", "kind": "outcome", "columns": ["y"], "coverage": "exact"},
+        ],
+    }
+
+
+def test_mapping_the_question_and_defining_the_outcome_screen_the_table_once(tmp_path, monkeypatch):
+    ctx, ws = _prepared(tmp_path, _table(), fresh=True)
+    meanings(ws)
+    asked = _screenings(monkeypatch)
+    call(ctx, ws, "map_question", **_question_args())
+    call(ctx, ws, "define_outcome", column="y")
+    assert asked == []  # nothing was read yet: the screening waits for a reader
+    screen.settle(ctx, ws)
+    screen.settle(ctx, ws)
+    assert len(asked) == 1
+    assert ws.get(screen.SCREENED_INPUTS) not in (None, "due")
+
+
+def test_a_reader_after_the_deferring_calls_finds_the_findings_of_the_final_question(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "eager").mkdir()
+    (tmp_path / "lazy").mkdir()
+    eager_ctx, eager = _prepared(tmp_path / "eager", _table(), fresh=True)
+    meanings(eager)
+    call(eager_ctx, eager, "map_question", **_question_args())
+    call(eager_ctx, eager, "define_outcome", column="y")
+    screen.settle(eager_ctx, eager)
+    ctx, ws = _prepared(tmp_path / "lazy", _table(), fresh=True)
+    meanings(ws)
+    call(ctx, ws, "map_question", **_question_args())
+    call(ctx, ws, "define_outcome", column="y")
+    screen.settle(ctx, ws)  # what the first reader after the two calls does
+    assert findings_of(ws) == findings_of(eager)
+    assert ws.get(screen.SKIPPED_CHECKS) == eager.get(screen.SKIPPED_CHECKS)
+
+
+def test_a_question_with_no_chosen_outcome_waits_for_it_before_the_screening(tmp_path, monkeypatch):
+    ctx, ws = _prepared(tmp_path, _table(), fresh=True)
+    meanings(ws)
+    asked = _screenings(monkeypatch)
+    call(ctx, ws, "map_question", **_question_args())
+    screen.settle(ctx, ws)  # what a tool or the check of the contract runs first
+    assert asked == []
+    assert ws.get(screen.SCREENED_INPUTS) == "due"
+    call(ctx, ws, "define_outcome", column="y")
+    screen.settle(ctx, ws)
+    assert len(asked) == 1
+
+
+def test_a_screening_left_due_by_a_stop_is_done_when_the_next_step_starts(tmp_path):
+    ctx, ws = _prepared(tmp_path, _table(), fresh=True)
+    meanings(ws)
+    call(ctx, ws, "map_question", **_question_args())
+    call(ctx, ws, "define_outcome", column="y")
+    assert ws.get(screen.SCREENED_INPUTS) == "due"
+    screen.settle(ctx, ws)  # what the check of the contract runs first
+    assert ws.get(screen.SCREENED_INPUTS) != "due"
+    assert any(f["id"].startswith(screen.PREFIX) for f in findings_of(ws))

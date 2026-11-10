@@ -10,7 +10,7 @@ from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness import Actor, HarnessTool, answered_by, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_dataset.tools.common import refuse
@@ -57,6 +57,13 @@ def _set_survey_design(ctx: RunContext, args: DesignArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := _design_refusal(ws, args):
         return refuse(reason)
+    if answered_by() != "researcher":
+        # a default or an assumed answer is not the researcher saying it
+        return {
+            "ok": True,
+            "confirmed": False,
+            "note": "the researcher did not answer, so the survey design stays as it was",
+        }
     answers = {**survey_answers(ws), args.column: args.role}
     # The researcher approved this call, so the new version is theirs.
     put(ws, "survey_design", {"source_id": PRIMARY, "answers": answers}, Actor.user)
@@ -71,8 +78,8 @@ def design_tools() -> list[HarnessTool]:
                 "Ask the researcher whether a column is the weight, the cluster or the stratum "
                 "of the survey design, or none of them. Ask it for every column that the "
                 "profile flags possible_weight, possible_cluster or possible_strata. Their "
-                "reply fills the survey design of the data card; until then analyses assume a "
-                "simple random sample and the card names the column in its gaps.",
+                "reply fills the survey design of the data card; until then analyses do not use "
+                "the column as part of the design and the card names the column in its gaps.",
                 DesignArgs,
                 _set_survey_design,
                 mutates=True,

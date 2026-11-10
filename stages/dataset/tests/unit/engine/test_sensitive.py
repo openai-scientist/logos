@@ -7,7 +7,7 @@ from logos_contract.handoff import DatasetSnapshot
 
 from logos_dataset import handoff
 from logos_dataset.workspace import put
-from tests.support import call, mapped, prepared
+from tests.support import as_researcher, call, mapped, prepared
 
 
 def _table() -> bytes:
@@ -47,8 +47,14 @@ def test_values_alone_mark_a_column(tmp_path):
 
 def test_a_confirmed_no_removes_the_mark_and_a_yes_confirms_it(tmp_path):
     ctx, ws = prepared(tmp_path, validation=False, primary=_table())
-    call(ctx, ws, "confirm_sensitive", column="Income", answer="no")
-    call(ctx, ws, "confirm_sensitive", column="gender", answer="yes")
+    unanswered = call(ctx, ws, "confirm_sensitive", column="Income", answer="no")
+    assert (
+        unanswered["confirmed"] is False
+    )  # an answer that is not the researcher's changes nothing
+    assert {m["column"] for m in handoff.build_data_card(ws)["sensitive"]} == {"gender", "Income"}
+    with as_researcher():
+        call(ctx, ws, "confirm_sensitive", column="Income", answer="no")
+        call(ctx, ws, "confirm_sensitive", column="gender", answer="yes")
     card = handoff.build_data_card(ws)
     assert card["sensitive"] == [{"column": "gender", "kind": "sex_gender", "confirmed": True}]
     mapped(ctx, ws)

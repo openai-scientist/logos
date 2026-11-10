@@ -1,5 +1,7 @@
-"""Accept the fitness verdict. Code computes the verdict, its reasons and the rules that fired;
-the call only accepts it, and the level it needs follows the verdict."""
+"""The researcher's acceptance of the fitness verdict. Code computes the verdict, its reasons and
+the rules that fired; nobody needs to accept it for the fitness item to be met. A not_fit verdict
+goes to the researcher through this call, and any other verdict is accepted in the question at the
+end of the stage. An acceptance is only ever the researcher's."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from logos_contract.handoff import Fitness
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import (
+    Actor,
     HarnessTool,
     Workspace,
     add_signal,
@@ -27,15 +30,15 @@ from logos_engine.harness import (
 from pydantic import BaseModel
 
 from logos_dataset.derived import verdict
+from logos_dataset.population import population_facts
 from logos_dataset.tools.common import refuse
-from logos_dataset.workspace import outcome_column, put
+from logos_dataset.workspace import outcome_column, population_counts, put, question_rows
 
 ACCEPT_FITNESS = "dataset.accept_fitness"
-_LEVEL = {
-    Fitness.fit: None,
-    Fitness.fit_with_limits: Level.do_then_review,
-    Fitness.not_fit: Level.must_ask,
-}
+_NOT_YOURS = (
+    "code computed this verdict and its item is met; the researcher accepts it in the question at "
+    "the end of the stage, so there is nothing for you to accept"
+)
 
 
 class AcceptArgs(BaseModel):
@@ -44,7 +47,18 @@ class AcceptArgs(BaseModel):
 
 def _hint(args: Any) -> Level | None:
     computed = verdict(current_workspace())
-    return None if computed is None else _LEVEL[computed[0]]
+    return Level.must_ask if computed is not None and computed[0] is Fitness.not_fit else None
+
+
+def _stored(computed: tuple[Fitness, list[str], list[str]], by: str) -> dict[str, Any]:
+    kind, reasons, rules = computed
+    return {
+        "verdict": kind.value,
+        "reasons": reasons,
+        "rules": rules,
+        "accepted": True,
+        "accepted_by": by,
+    }
 
 
 def _accept_fitness(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
@@ -55,20 +69,49 @@ def _accept_fitness(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
             "the verdict needs the question map, the split and the source attributes first"
         )
     kind, reasons, rules = computed
-    put(
-        ws,
-        "fitness",
-        {
-            "verdict": kind.value,
-            "reasons": reasons,
-            "rules": rules,
-            "accepted": True,
-            # a fit_with_limits verdict is accepted by the agent and reviewed afterwards
-            "accepted_by": answered_by(),
-        },
-    )
+    if kind is not Fitness.not_fit and answered_by() != "researcher":
+        return refuse(_NOT_YOURS)
+    put(ws, "fitness", _stored(computed, answered_by()))
     signal_not_fit(ws)
     return {"ok": True, "verdict": kind.value, "reasons": reasons, "rules": rules}
+
+
+def accepted_at_the_end(ws: Workspace) -> None:
+    """The researcher accepted the stage at its last question: that confirms each population the
+    question showed with its counts, and accepts the verdict computed now, and only that one, since
+    a later change of it no longer matches what is stored."""
+    rows = question_rows(ws)
+    confirmed = [
+        {**r, "coverage_by": "researcher"} if population_counts(ws, r) else r for r in rows
+    ]
+    if confirmed != rows:
+        put(ws, "question_map", confirmed, Actor.user)
+    computed = verdict(ws)
+    if computed is not None:
+        put(ws, "fitness", _stored(computed, "researcher"), Actor.user)
+
+
+def verdict_lines(ws: Workspace) -> list[str]:
+    """What the question at the end of the stage shows of the verdict. It shows nothing before there
+    is one: there is nothing to answer for. The limits of the question come first."""
+    computed = verdict(ws)
+    if computed is None:
+        return []
+    kind, reasons, _ = computed
+    head = (
+        f"The verdict on whether the data fits your question is {kind.value}. Accepting the stage "
+        "accepts this verdict and these limits:"
+    )
+    return [head, *[f"- {reason}" for reason in reasons]]
+
+
+def end_of_stage_lines(ws: Workspace) -> list[str]:
+    """The verdict and its limits, with the counts of who the question is about right after the
+    head: those are what a question cut to its length should still show."""
+    head, *limits = verdict_lines(ws) or [""]
+    if not head:
+        return []
+    return [head, *[f"- {fact}" for fact in population_facts(ws)], *limits]
 
 
 def raise_fitness_signal(ws: Workspace, engine_key: str, reasons: list[str]) -> None:
@@ -102,9 +145,9 @@ def signal_not_fit(ws: Workspace) -> None:
 def fitness_tools() -> list[HarnessTool]:
     tool = Tool(
         "accept_fitness",
-        "Accept the fitness verdict that code computed from the question map, the split, the "
-        "source attributes and the plan requirements. Call it when the other items are met. A "
-        "verdict of fit_with_limits is reviewed afterwards; not_fit needs the researcher.",
+        "Bring a not_fit verdict that code computed to the researcher, who accepts or refuses it. "
+        "Do not call it for any other verdict: you cannot accept one, and the researcher accepts "
+        "it in the question at the end of the stage.",
         AcceptArgs,
         _accept_fitness,
         mutates=True,

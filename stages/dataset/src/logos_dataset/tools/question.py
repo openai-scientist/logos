@@ -18,11 +18,14 @@ from logos_tables.quality import names_small
 from pydantic import BaseModel, Field
 
 from logos_dataset import derived, propose, tables
+from logos_dataset.card import listed_levels
 from logos_dataset.case import read_case
+from logos_dataset.data.recipe import UNPLACED_PREFIX, PlanRequirement
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
     already_cut,
     cut_columns,
+    key_columns,
     refuse,
     unknown_columns,
 )
@@ -33,6 +36,7 @@ from logos_dataset.workspace import (
     is_exploring,
     limits_of,
     outcome_column,
+    population_counts,
     put,
     question_rows,
     variable_shown,
@@ -112,6 +116,12 @@ class Requirement(BaseModel):
         default_factory=list, description="Dictionary columns that cover it; none for a gap."
     )
     coverage: Literal["exact", "proxy", "derived", "gap"]
+    levels: list[str] = Field(
+        default_factory=list,
+        description="For a population or an exposure with one column: the labels of that column "
+        "this requirement uses, spelled as the data card lists them. A population says who the "
+        "question is about with them.",
+    )
     note: str = ""
 
 
@@ -120,11 +130,87 @@ class MapArgs(BaseModel):
     requirements: list[Requirement] = Field(min_length=1)
 
 
+def _levels_refusal(r: Requirement, listed: dict[str, list[str]], outcomes: set[str]) -> str | None:
+    """Why the levels of a requirement cannot stand: only a label the data card lists is one, and
+    the refusal hands the real labels back so the model can name them."""
+    if r.levels and r.kind not in ("population", "exposure"):
+        return f"{r.label}: only a population or an exposure requirement names levels"
+    if r.kind == "population" and r.coverage in ("exact", "derived") and not r.levels:
+        return (
+            f"{r.label}: an exact or derived population says who it is: give the levels of its "
+            "column, or mark it a proxy or a gap"
+        )
+    if not r.levels:
+        return None
+    if len(r.columns) != 1:
+        return f"{r.label}: levels belong to one column: name one column for this requirement"
+    column = r.columns[0]
+    if r.kind == "population" and column in outcomes:
+        return f"{r.label}: the outcome {column} cannot say who the question is about"
+    real = listed.get(column) or []
+    if not real:
+        return f"{r.label}: {column} lists no levels on the data card, so none can be named"
+    if absent := [v for v in r.levels if v not in real]:
+        return (
+            f"{r.label}: {column} does not hold {', '.join(absent)}; its levels are: "
+            f"{', '.join(real)}"
+        )
+    if r.kind == "exposure" and r.coverage == "exact" and (unplaced := _unplaced(r, real)):
+        return (
+            f"{r.label}: {column} also holds {', '.join(unplaced)}, which the question does not "
+            "name, so the column is not an exact cover: mark it derived, which records the levels "
+            "nobody has placed as a plan requirement"
+        )
+    return None
+
+
+def _unplaced(r: Requirement, real: list[str]) -> list[str]:
+    """The levels of the column that the levels of the requirement do not name."""
+    return [v for v in real if v not in r.levels]
+
+
+def _store_unplaced(ws: Any, args: MapArgs, listed: dict[str, list[str]]) -> None:
+    """One plan requirement for each derived exposure whose column holds levels the question does
+    not name, replacing those of an earlier map: the recode is a decision nobody has made."""
+    stored = [
+        p
+        for p in ws.get("plan_requirements") or []
+        if not str(p.get("anomaly_id")).startswith(UNPLACED_PREFIX)
+    ]
+    for r in args.requirements:
+        if r.kind != "exposure" or r.coverage != "derived" or not r.levels or len(r.columns) != 1:
+            continue
+        column = r.columns[0]
+        if left := _unplaced(r, listed.get(column) or []):
+            stored.append(
+                PlanRequirement(
+                    column=column,
+                    what=f"place {', '.join(left)} of {column}: the question does not name them",
+                    reason=(
+                        "the column is recoded for this question and these levels fit none of "
+                        "the levels it names"
+                    ),
+                    anomaly_id=f"{UNPLACED_PREFIX}{column}",
+                ).model_dump()
+            )
+    if stored != list(ws.get("plan_requirements") or []):
+        put(ws, "plan_requirements", stored, Actor.agent)
+
+
 def _map_refusal(ws: Any, args: MapArgs) -> str | None:
     labels = [r.label for r in args.requirements]
     if repeated := sorted({x for x in labels if labels.count(x) > 1}):
         return f"requirement labels must be distinct; repeated: {', '.join(repeated)}"
+    defining = [
+        c for r in args.requirements if r.kind == "population" and r.levels for c in r.columns
+    ]
+    if twice := sorted({c for c in defining if defining.count(c) > 1}):
+        return f"a column defines the population once; named more than once: {', '.join(twice)}"
     cut = cut_columns(ws)
+    listed = {v["name"]: listed_levels(v) for v in derived.cleaned_card(ws).get("variables", [])}
+    outcomes = {c for r in args.requirements if r.kind == "outcome" for c in r.columns}
+    if chosen := outcome_column(ws):
+        outcomes.add(chosen)
     for r in args.requirements:
         if r.coverage == "gap" and r.columns:
             return f"{r.label}: a gap has no column"
@@ -134,6 +220,8 @@ def _map_refusal(ws: Any, args: MapArgs) -> str | None:
             return f"{r.label}: these columns are not in the dictionary: {', '.join(absent)}"
         if r.kind in ("exposure", "outcome") and (hit := cut & set(r.columns)):
             return already_cut(hit)
+        if reason := _levels_refusal(r, listed, outcomes):
+            return reason
     return None
 
 
@@ -162,6 +250,25 @@ def _set_map_roles(ws: Any, roles: dict[str, str], given_before: dict[str, str])
         put(ws, "dictionary", dictionary)
 
 
+def _population_counts(ws: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What code counted for each population the map names by its levels, for the agent to read."""
+    found = []
+    for r in rows:
+        counted = population_counts(ws, r)
+        if r["kind"] == "population" and counted:
+            found.append(
+                {
+                    "requirement": r["requirement"],
+                    "column": r["column"],
+                    "levels": r["levels"],
+                    "rows": counted["n_population"],
+                    "complete": counted["n_population_complete"],
+                    "of_rows": counted["n_table"],
+                }
+            )
+    return found
+
+
 def _map_question(ctx: RunContext, args: MapArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := _map_refusal(ws, args):
@@ -182,17 +289,24 @@ def _map_question(ctx: RunContext, args: MapArgs) -> dict[str, Any]:
         if not r.columns:
             rows.append({**base, "column": None})
         for column in r.columns:
-            rows.append({**base, "column": column})
+            rows.append({**base, "column": column, **({"levels": r.levels} if r.levels else {})})
     put(ws, "question_map", rows)
+    _store_unplaced(
+        ws,
+        args,
+        {v["name"]: listed_levels(v) for v in derived.cleaned_card(ws).get("variables", [])},
+    )
     roles = _roles_of_map([(r.kind, c) for r in args.requirements for c in r.columns])
     _set_map_roles(ws, roles, given_before)
-    derived.refresh_split_and_findings(ctx, ws)
+    derived.refresh_split_and_findings(ctx, ws, defer=True)
     split = ws.get("split") or {}
+    population = _population_counts(ws, rows)
     return {
         "ok": True,
         "rows": len(rows),
         "split": split.get("kind"),
         "split_reason": split.get("reason"),
+        **({"population": population} if population else {}),
     }
 
 
@@ -213,8 +327,10 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     # as a model reads it: a concern is stored in the outcome and prints the counts the card shows
     card = DataCard.model_validate(card_shown(ws, ws.get("data_card")))
     concerns = card.concerns(args.column, as_outcome=True)
-    # a key identifies rows and so predicts anything: it is not screened
-    screened = [r["column"] for r in dictionary_of(ws) if r.get("role") != "key"]
+    # a key identifies rows and so predicts anything: it is not screened. A key is a column code
+    # found to be an identifier or one the researcher confirmed, never a role a model typed.
+    keys = key_columns(ws)
+    screened = [r["column"] for r in dictionary_of(ws) if r["column"] not in keys]
     found = tables.ask_one(
         ctx,
         ws,
@@ -242,7 +358,7 @@ def _define_outcome(ctx: RunContext, args: OutcomeArgs) -> dict[str, Any]:
     put(ws, "dictionary", dictionary)
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags}, Actor.code)
-    derived.refresh_split_and_findings(ctx, ws)
+    derived.refresh_split_and_findings(ctx, ws, defer=True)
     return {"ok": True, "outcome": args.column, "concerns": concerns, "leakage_flags": flags}
 
 
@@ -323,6 +439,7 @@ def question_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             MAP_QUESTION.name,
+            defers=True,
         ),
         HarnessTool(
             Tool(
@@ -336,5 +453,6 @@ def question_tools() -> list[HarnessTool]:
             ),
             DEFINE_OUTCOME,
             describe=_describe_outcome,
+            defers=True,
         ),
     ]

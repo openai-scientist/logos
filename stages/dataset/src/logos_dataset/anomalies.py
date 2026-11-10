@@ -10,6 +10,7 @@ from typing import Any
 from logos_contract.artifacts import Variable
 from logos_contract.handoff_dataset import (
     MEASURE_ASSUMED,
+    MIXED_UNIT,
     NEAR_COPY,
     OUTSIDE_SCOPE,
     SCALE_OUTSIDE,
@@ -199,6 +200,21 @@ def numeric_anomalies(
                 "text": f"{column} changes sharply where {by} reaches {cut:.0f}, and its spread "
                 "changes with it: this looks like a unit change, so values on the two sides are "
                 "not comparable until you know the unit of each",
+                "source": "code",
+            }
+        )
+    for item in answer.get("mixed_units", []):
+        column, by = item["column"], item["by"]
+        found.append(
+            {
+                "id": f"units:{column}:by:{by}",
+                "kind": MIXED_UNIT,
+                "columns": [column, by],
+                "ratio": item["ratio"],
+                "text": f"{column} may not be in one unit: its typical value differs about "
+                f"{item['ratio']:.0f} times between the currencies of {by}. The table suggests it, "
+                "and no currency was converted or dropped. Choose a converted column, keep one "
+                "currency, or accept the limit",
                 "source": "code",
             }
         )

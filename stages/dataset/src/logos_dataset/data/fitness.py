@@ -81,6 +81,16 @@ def _column_reason(anomalies: Sequence[Mapping[str, Any]]) -> str:
 
 #: Exploration rows serve no confirmatory question, so a table without them is no less fit for one.
 _STATED_ONLY = frozenset({"no_exploration_rows"})
+#: Limits every question on this source carries: a reader finds those of the question first.
+_OF_THE_DESIGN = frozenset(
+    {
+        *(rule for _, _, rule, _ in _ATTRIBUTE_LIMITS),
+        "sample_unknown",
+        "sampling_unconfirmed",
+        "measurement_unconfirmed",
+        "attributes_unconfirmed",
+    }
+)
 
 
 def fitness(
@@ -91,31 +101,45 @@ def fitness(
     repeated: Mapping[str, Any] | None = None,
     anomalies: Sequence[Mapping[str, Any]] = (),
     wide_failures: Sequence[Mapping[str, Any]] = (),
+    incomplete: str | None = None,
 ) -> tuple[Fitness, list[str], list[str]]:
-    """The verdict, one reason per limit, and the ids of the rules that fired.
+    """The verdict, one reason per limit, and the ids of the rules that fired. The limits of this
+    question come first and those of the design of the source after them.
 
     A question row carries ``kind`` (population, exposure, outcome, covariate), ``coverage``,
     ``column`` and ``coverage_by``, who answered for the coverage: a model's coverage removes no
     limit. A map with no exposure or no outcome row is not fit, as is one whose exposure or
-    outcome is a gap. A plan requirement carries the ``column`` it concerns. ``repeated`` lists the
-    ``units`` (``column``, ``n_units``) whose values repeat and the ``time_columns``;
-    a repeat is a limit, never a rejection. ``anomalies`` are those code found: a ``near_copy``,
+    outcome is a gap the researcher approved; a gap only a model named is a limit
+    (``gap_unconfirmed``). A sampling or measurement that would lift a limit counts only once the
+    researcher confirmed the statements: until then it is a limit of its own. A plan requirement
+    carries the ``column`` it concerns. ``repeated`` lists the ``units`` (``column``, ``n_units``)
+    whose values repeat and the ``time_columns``; a repeat is a limit, never a rejection.
+    ``anomalies`` are those code found: a ``near_copy``,
     ``scale_shift`` (``columns``, and for a shift the ``levels``), ``unit_break``,
     ``outside_scope``, ``measure_assumed`` or ``unconfirmed_rule`` anomaly that touches a question
     column is a limit too; one of other columns stays a finding and says nothing of this question.
     ``wide_failures`` are the checks that fail on many rows (``columns``, ``text``); one on a
-    question column is a limit. A rule in ``_STATED_ONLY`` is stated with its reason and leaves the
-    verdict as it was.
+    question column is a limit. ``incomplete`` is the reason when most rows are not complete on
+    the question's columns. A rule in ``_STATED_ONLY`` is stated with its reason and leaves the
+    verdict as it was. A population row says who the question is about: while the researcher has
+    not confirmed it (``coverage_by``) the verdict carries ``population_unconfirmed``, and a
+    population no column covers carries ``population_gap``. A map with no population row states
+    nothing about it.
     """
     reasons: list[str] = []
     rules: list[str] = []
 
-    gaps = sorted(
-        kind
-        for kind in ("exposure", "outcome")
-        if not (named := [r for r in question_map if r["kind"] == kind])
-        or any(r["coverage"] == "gap" for r in named)
-    )
+    gaps, stated_gaps = [], []
+    for kind in ("exposure", "outcome"):
+        named = [r for r in question_map if r["kind"] == kind]
+        if not named:
+            gaps.append(kind)
+        elif any(r["coverage"] == "gap" for r in named):
+            # a gap only a model named is not the researcher's: it limits and rejects nothing
+            stated = all(
+                r.get("coverage_by") != "researcher" for r in named if r["coverage"] == "gap"
+            )
+            (stated_gaps if stated else gaps).append(kind)
     if gaps:
         rules.append("exposure_or_outcome_gap")
         reasons.append("no column covers the " + " and ".join(gaps))
@@ -125,6 +149,9 @@ def fitness(
     if rules:
         return Fitness.not_fit, reasons, rules
 
+    if incomplete:
+        rules.append("most_rows_incomplete")
+        reasons.append(incomplete)
     for key, value, rule, reason in _ATTRIBUTE_LIMITS:
         if source_attributes.get(key) == value:
             rules.append(rule)
@@ -133,19 +160,30 @@ def fitness(
     stands_for = represents != "no" and (
         sampling == "census" or (sampling == "probability" and represents == "yes")
     )
+    confirmed = bool(source_attributes.get("confirmed"))
+    if stands_for and not confirmed:
+        rules.append("sampling_unconfirmed")
+        reasons.append(
+            f"the sample is stated as {sampling}, which would lift the limit on the larger set, "
+            "but the researcher has not confirmed it, so the limit stays"
+        )
+    if source_attributes.get("measurement") == "instrument" and not confirmed:
+        rules.append("measurement_unconfirmed")
+        reasons.append(
+            "the answers are stated as measured by an instrument, which would lift the limit of "
+            "self-reported answers, but the researcher has not confirmed it, so the limit stays"
+        )
     if sampling != "self_selected" and not stands_for:
         rules.append("sample_unknown")
         reasons.append(
             f"it is not shown that the sample stands for the larger set (sampling: "
             f"{sampling or 'not stated'}, represents: {represents or 'not stated'})"
         )
-    if not source_attributes.get("confirmed") and any(
-        source_attributes.get(key) for key in _STATED
-    ):
+    if not confirmed and any(source_attributes.get(key) for key in _STATED):
         rules.append("attributes_unconfirmed")
         reasons.append(
             "how the source was collected and sampled is stated but not confirmed by the "
-            "researcher, so no statement about it removes a limit"
+            "researcher, so a statement that would lift a limit does not"
         )
     if split.code == "too_few_units":
         rules.append("too_few_units")
@@ -157,8 +195,9 @@ def fitness(
     if confirming is not None and confirming < split.required_n:
         rules.append("underpowered")
         reasons.append(
-            f"the rows that confirm are fewer than the {split.required_n} a test of the planned "
-            "effect size wants, so a confirmatory test has less power than planned"
+            f"the rows that confirm are fewer than the {split.required_n} one comparison of two "
+            "equal groups needs for the planned effect size, so such a comparison has less power "
+            "than planned; a comparison of unequal groups needs more"
         )
     if repeated and repeated.get("units"):
         rules.append("repeated_units")
@@ -169,6 +208,7 @@ def fitness(
         ("near_copy", _near_copy_reason),
         ("scale_shift", _scale_shift_reason),
         ("unit_break", _column_reason),
+        ("mixed_unit", _column_reason),
         ("outside_scope", _column_reason),
         ("measure_assumed", _column_reason),
         (UNCONFIRMED_RULE, _column_reason),
@@ -179,6 +219,12 @@ def fitness(
     if found := [w for w in wide_failures if set(w["columns"]) & in_question]:
         rules.append("check_fails_widely")
         reasons.append(_column_reason(found))
+    if stated_gaps:
+        rules.append("gap_unconfirmed")
+        reasons.append(
+            f"a model reports that no column covers the {' and '.join(stated_gaps)}; the "
+            "researcher has not approved the question map, so the table is not rejected for it"
+        )
     if any(r["kind"] in ("exposure", "outcome") and r["coverage"] == "proxy" for r in question_map):
         rules.append("proxy")
         reasons.append("a proxy stands for the exposure or outcome")
@@ -192,6 +238,24 @@ def fitness(
         reasons.append(
             "that these columns measure the exposure and the outcome is the model's reading; the "
             "researcher has not approved the question map"
+        )
+    populations = [r for r in question_map if r["kind"] == "population"]
+    if any(r["coverage"] == "gap" for r in populations):
+        rules.append("population_gap")
+        reasons.append(
+            "no column says who the question is about, so the result speaks for the whole table"
+        )
+    if unconfirmed := sorted(
+        {
+            str(r.get("column"))
+            for r in populations
+            if r["coverage"] in ("exact", "derived") and r.get("coverage_by") != "researcher"
+        }
+    ):
+        rules.append("population_unconfirmed")
+        reasons.append(
+            f"who the question is about is the model's reading of {', '.join(unconfirmed)}; the "
+            "researcher has not confirmed it, so it narrows no claim yet"
         )
     if any(r["kind"] == "covariate" and r["coverage"] == "gap" for r in question_map):
         rules.append("covariate_gap")
@@ -207,4 +271,9 @@ def fitness(
             f"plan requirement: {', '.join(needing)}"
         )
     lowering = [rule for rule in rules if rule not in _STATED_ONLY]
-    return (Fitness.fit_with_limits if lowering else Fitness.fit), reasons, rules
+    ranked = sorted(zip(rules, reasons, strict=True), key=lambda limit: limit[0] in _OF_THE_DESIGN)
+    return (
+        Fitness.fit_with_limits if lowering else Fitness.fit,
+        [reason for _, reason in ranked],
+        [rule for rule, _ in ranked],
+    )

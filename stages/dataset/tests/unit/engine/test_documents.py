@@ -14,7 +14,7 @@ from logos_dataset import documents, engine
 from logos_dataset.prelude import _plan, _read_documents
 from logos_dataset.tools.reading import reading_tools
 from logos_dataset.workspace import put, row_of
-from tests.support import call, input_file, one_check, one_row, prepared
+from tests.support import as_researcher, call, input_file, one_check, one_row, prepared
 
 TEXT = "Salary: yearly pay in USD, valid from 1,000 to 1,000,000.\nJobSat satisfaction: Low, High."
 
@@ -389,7 +389,8 @@ def test_a_later_rule_without_a_codebook_drops_the_evidence(state):
         quote="yearly pay in USD, valid from 1,000",
     )
     assert "rule_evidence" in row_of(ws, "Pay")
-    assert one_row(ctx, ws, column="Pay", min=1000, rule_source="model")["ok"]
+    with as_researcher():  # a codebook rule that fails is the researcher's to change
+        assert one_row(ctx, ws, column="Pay", min=1000, rule_source="model")["ok"]
     assert "rule_evidence" not in row_of(ws, "Pay")
 
 

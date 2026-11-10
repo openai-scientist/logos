@@ -9,6 +9,7 @@ meaning turns that mark into ``researcher``."""
 from __future__ import annotations
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType, Level
@@ -27,11 +28,14 @@ from pydantic import BaseModel, Field
 from logos_dataset import derived, describe, documents
 from logos_dataset.prompts import with_lead_feedback
 from logos_dataset.tools.common import (
+    OWNED_RULE,
     already_cut,
     batch_outcome,
     cut_columns,
     has_codebook,
+    key_columns,
     numeric_columns,
+    owned_by_researcher,
     profiled_type,
     refusal_of,
     refuse,
@@ -141,9 +145,25 @@ def _describe_columns(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
     client = ctx.llm("stage")
     size = ctx.settings.describe_batch
     notes = with_lead_feedback("", ctx)
-    for start in range(0, len(names), size):
+    batches = [names[start : start + size] for start in range(0, len(names), size)]
+    logs = [describe.Log() for _ in batches]
+
+    def read(position: int) -> None:
         ctx.checkpoint()
-        describe.describe_batch(ctx, client, card, names[start : start + size], notes, log)
+        describe.describe_batch(ctx, client, card, batches[position], notes, logs[position])
+
+    # a batch shows the model only its own columns and changes only them, so the batches can wait
+    # for the model side by side; their records are joined in the order of the file, as when one
+    # follows the other
+    threads = min(ctx.settings.describe_parallel, len(batches))
+    if threads > 1:
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            list(pool.map(read, range(len(batches))))
+    else:
+        for position in range(len(batches)):
+            read(position)
+    for part in logs:
+        log.merge(part)
     if not card.get("unit_of_observation"):
         ctx.checkpoint()
         describe.dataset_fields(ctx, client, card, log)
@@ -309,12 +329,21 @@ def _time_refusal(ctx: RunContext, ws: Workspace, args: SetRowArgs) -> str | Non
 
 
 _NUMERIC_TYPES = ("numeric", "ordinal")
+_MAP_ROLES = ("exposure", "outcome", "filter")
 
 
 def _question_variables(ws: Workspace) -> set[str]:
     """The exposure and outcome columns of the question map, and the chosen outcome."""
     mapped = {r["column"] for r in question_rows(ws) if r["kind"] in ("exposure", "outcome")}
     return (mapped | {outcome_column(ws)}) - {None}
+
+
+def _owned_rule(ws: Workspace, column: str) -> bool:
+    """Whether a rule of this dictionary row is the researcher's to change."""
+    return any(
+        c["origin"] == "dictionary" and c["columns"][0] == column and owned_by_researcher(ws, c)
+        for c in (ws.get("data_checks") or {}).get("checks", [])
+    )
 
 
 def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | None:
@@ -330,6 +359,12 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
             f"{args.column} holds numbers in the file, so its type is numeric (ordinal for an "
             "ordered scale); a code that stands for a category stays numeric and is a finding"
         )
+    if args.type == "date" and profiled_type(ws, args.column) != "date":
+        # a date type drops the column from the adjustment set and feeds the longitudinal reading
+        return (
+            f"{args.column} is not read as dates in the file, so its type stays what the profile "
+            "gave it; a column of dates is typed by code"
+        )
     if reason := _time_refusal(ctx, ws, args):
         return reason
     if _rules_given(args) and args.rule_source is None:
@@ -338,6 +373,8 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return "no codebook was read for this dataset; use file or model as the rule_source"
     if args.rule_source == "codebook" and (reason := _quote_refusal(ctx, ws, args, row)):
         return reason
+    if _rules_given(args) and answered_by() != "researcher" and _owned_rule(ws, args.column):
+        return OWNED_RULE[0].upper() + OWNED_RULE[1:]
     held = _held_rule(args, row)
     if held["low"] is not None and held["high"] is not None and held["low"] > held["high"]:
         return "min is above max (with the bound the row already holds)"
@@ -349,6 +386,17 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return (
             f"the question map names {args.column} as an exposure or an outcome; change the map "
             "to give it another role"
+        )
+    if args.role in _MAP_ROLES:
+        return (
+            f"the role {args.role} comes from the question map, not from the "
+            "dictionary; map the question with map_question and the role follows"
+        )
+    if args.role == "key" and answered_by() != "researcher" and args.column not in key_columns(ws):
+        return (
+            "code found no identifier here, and a repeated or ordinary column "
+            "stays out of the key role (a key leaves the leakage screen, the adjustment set and "
+            "the negative controls); give it another role, or leave it for the researcher"
         )
     scope = args.key_scope or row.get("key_scope")
     report = next(
@@ -526,6 +574,13 @@ def _confirm_key_meaning(ctx: RunContext, args: ConfirmArgs) -> dict[str, Any]:
         return refuse(f"{args.column} is not in the dictionary")
     if row.get("role") != "key":
         return refuse(f"{args.column} is not a key; there is nothing to confirm")
+    if answered_by() != "researcher":
+        # a default or an assumed answer is not the researcher saying it
+        return {
+            "ok": True,
+            "confirmed": False,
+            "note": "the researcher did not answer, so the key meaning stays a proposal",
+        }
     new = {**row, "key_confirmed": True}
     new["source_marks"] = {**row["source_marks"], "meaning": "researcher"}
     # The researcher approved this call, so the new version is theirs.

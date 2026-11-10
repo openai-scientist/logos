@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from logos_dataset import derived
-from tests.support import call, confirmed, one_check, one_row, prepared, stated
+from tests.support import as_researcher, call, confirmed, one_check, one_row, prepared, stated
 
 
 @pytest.fixture
@@ -99,7 +99,8 @@ def test_a_replacement_that_reads_no_row_withdraws_nothing(tmp_path):
         "id": "blind",
         "source_mark": "model",
     }
-    result = _replace(ctx, ws, "book", **blind)
+    with as_researcher():
+        result = _replace(ctx, ws, "book", **blind)
     assert "error" in result and "no row" in result["error"]
     assert ws.get("cleaning_recipe") == recipe
     assert "book" in _ids(ws) and "blind" not in _ids(ws)

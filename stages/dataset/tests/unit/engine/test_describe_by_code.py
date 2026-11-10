@@ -53,7 +53,10 @@ class Model:
 
 @pytest.fixture
 def state(tmp_path):
-    return prepared(tmp_path)
+    ctx, ws = prepared(tmp_path)
+    # these tests read the order the batches are asked in, which only one at a time keeps
+    ctx.settings = ctx.settings.model_copy(update={"describe_parallel": 1})
+    return ctx, ws
 
 
 def _with_model(monkeypatch, ctx, model):
@@ -93,6 +96,24 @@ def test_batches_follow_the_order_of_the_file_whatever_order_the_columns_come_in
     model.batches.clear()
     call(ctx, ws, "describe_columns", columns=list(reversed(COLUMNS)))
     assert model.batches == [COLUMNS[0:3], COLUMNS[3:6], COLUMNS[6:7]]
+
+
+def test_batches_that_wait_side_by_side_leave_the_dictionary_and_the_record_as_one_at_a_time(
+    tmp_path, monkeypatch
+):
+    kept = {}
+    for parallel in (1, 3):
+        (tmp_path / str(parallel)).mkdir()
+        ctx, ws = prepared(tmp_path / str(parallel))
+        ctx.settings = ctx.settings.model_copy(
+            update={"describe_batch": 2, "describe_parallel": parallel}
+        )
+        model = Model(units={"Pay": "USD", "WorkExp": "years"}, skipped=["JobSat", "Employment"])
+        _with_model(monkeypatch, ctx, model)
+        _run_by_code(ctx, ws, "dictionary")
+        kept[parallel] = (dictionary_of(ws), ws.get("data_card")["gaps"], sorted(model.batches))
+    assert kept[3] == kept[1]
+    assert kept[1][1]  # positive control: the skipped columns did leave gaps to compare
 
 
 def test_one_call_per_batch_covers_a_wide_table(state, monkeypatch):

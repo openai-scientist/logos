@@ -8,6 +8,7 @@ those come from the workspace. The brief names the exact bytes of the card by th
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from logos_contract.artifacts import (
@@ -20,12 +21,14 @@ from logos_contract.artifacts import (
     SurveyDesign,
 )
 from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_engine import StepError
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
 from logos_tables.split import split_seed
 
+from logos_dataset import record
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown, without_small_changes
 from logos_dataset.derived import (
@@ -36,6 +39,7 @@ from logos_dataset.derived import (
     timeline_of,
     verdict,
 )
+from logos_dataset.figure import flow_svg
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of, standing_marks
 from logos_dataset.tools.fitness import signal_not_fit
@@ -43,12 +47,14 @@ from logos_dataset.tools.public import search_gaps
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
     PRIMARY,
+    anomalies_of,
     card_shown,
     dictionary_of,
     findings_of,
     is_exploring,
     limits_of,
     outcome_column,
+    population_counts,
     published_split,
     question_rows,
     sources_of,
@@ -62,6 +68,20 @@ _CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "f
 _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
 #: What of a dictionary row stays in the workspace: the timeline publishes the time order.
 _WORKING_FIELDS = ("time_axis", "time_claim", "source_marks")
+#: The fields of a dictionary row whose source a later stage may need: the snapshot row carries
+#: ``origin``, the source mark of each (code, model, file, codebook or researcher).
+_ORIGIN_FIELDS = ("type", "meaning", "unit", "role")
+
+
+def _published_row(row: dict[str, Any]) -> dict[str, Any]:
+    marks = row.get("source_marks") or {}
+    origin = {f: marks[f] for f in _ORIGIN_FIELDS if marks.get(f)}
+    return {
+        **{k: v for k, v in row.items() if k not in _WORKING_FIELDS},
+        **({"origin": origin} if origin else {}),
+    }
+
+
 _STALE_SPLIT_GAP = (
     "split: the split of this run was drawn for a table or a question that no longer stands, so "
     "none is published and the later stages have no parts to read"
@@ -173,17 +193,48 @@ def _card(ws: Workspace) -> DataCard:
         if roles and v.name not in answers:
             gaps.append(
                 f"survey design: {v.name} may be a {' or '.join(roles)} of the sample and the "
-                "researcher has not said; analyses assume a simple random sample"
+                "researcher has not said; analyses do not use it"
             )
     if design := survey_design(ws):
         card.design = SurveyDesign(**design)
     card.sensitive = marks_of(ws)
     card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
-    for record in (ws.get("questions") or {}).get("access", []):
-        access = AccessRecord.model_validate(record)
+    for entry in (ws.get("questions") or {}).get("access", []):
+        access = AccessRecord.model_validate(entry)
         if access not in card.access:
             card.access.append(access)
+    card.access += _early_reads(ws)
     return card
+
+
+#: The checks of a unit problem that read the values of every numeric column before an outcome
+#: is defined. They stay on the outcome: a measurement error is not an estimate.
+_EARLY_READERS = (SCALE_SHIFT, MIXED_UNIT)
+
+
+def _early_reads(ws: Workspace) -> list[AccessRecord]:
+    """One record for each finding of ``_EARLY_READERS`` that names the column later defined as
+    the outcome: the check read that column's values before the plan was locked. Only the name of
+    the column, the column it was split by, the levels and the ratio or power are said."""
+    outcome = outcome_column(ws)
+    records = []
+    for a in anomalies_of(ws):
+        if a["kind"] not in _EARLY_READERS or not outcome or a["columns"][:1] != [outcome]:
+            continue
+        measure = (
+            f"power of ten {a['power']}" if a["kind"] == SCALE_SHIFT else f"ratio {a['ratio']:.0f}"
+        )
+        levels = f", levels {', '.join(map(str, a['levels']))}" if a.get("levels") else ""
+        records.append(
+            AccessRecord(
+                actor="code",
+                what=f"check {a['kind']} read the values of {outcome} before the outcome was "
+                "defined",
+                rows="all",
+                detail=f"{outcome} by {a['columns'][1]}{levels}; {measure}",
+            )
+        )
+    return records
 
 
 def build_data_card(ws: Workspace) -> dict[str, Any]:
@@ -200,11 +251,14 @@ def build_final_card(ws: Workspace) -> dict[str, Any]:
 def _accepted(
     ws: Workspace, computed: tuple[Fitness, list[str], list[str]] | None
 ) -> dict[str, Any] | None:
-    """The stored acceptance when it accepted the verdict code computes now. A verdict accepted
-    before the question map, the split, the attributes or the recipe changed is no longer the one
-    published, so its acceptance does not carry over."""
+    """The researcher's stored acceptance when it accepted the verdict code computes now. A verdict
+    accepted before the question map, the split, the attributes or the recipe changed is no longer
+    the one published, so its acceptance does not carry over; the verdict is never accepted for the
+    researcher by anyone else."""
     stored = ws.get("fitness")
     if stored is None or computed is None or not stored.get("accepted"):
+        return None
+    if stored.get("accepted_by") != "researcher":
         return None
     kind, reasons, rules = computed
     same = (stored["verdict"], stored["reasons"], stored["rules"]) == (kind.value, reasons, rules)
@@ -214,12 +268,33 @@ def _accepted(
 def build_data_card_markdown(ws: Workspace) -> str:
     computed = verdict(ws)
     accepted = _accepted(ws, computed)
+    snapshot = build_snapshot(ws)
     return render_markdown(
         _card(ws),
         fitness=computed,
-        # an acceptance stored without its author is never read as the researcher's
-        accepted_by=None if accepted is None else accepted.get("accepted_by", "agent"),
-        attributes=_attributes_of(build_snapshot(ws)),
+        accepted_by="researcher" if accepted is not None else None,
+        attributes=_attributes_of(snapshot),
+        snapshot=snapshot,
+        provenance=ws.get("provenance"),
+        meaning_sources=Counter(
+            (row.get("source_marks") or {}).get("meaning", "code") for row in dictionary_of(ws)
+        ),
+    )
+
+
+def build_flow_figure(ws: Workspace) -> str | None:
+    """The participant-flow figure; None while there is no question or no split to draw."""
+    if ws.get("data_card") is None:
+        return None
+    snapshot = build_snapshot(ws)
+    if not record.question_columns(snapshot) or not snapshot.split:
+        return None
+    card = _card(ws)
+    return flow_svg(
+        record.row_flow(card, snapshot),
+        record.missing_by_question(card, snapshot),
+        card.min_cell,
+        card.title,
     )
 
 
@@ -274,7 +349,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         if harmonisation
         else {}
     )
-    accepted = (_accepted(ws, verdict(ws)) or {}).get("accepted_by") == "researcher"
+    accepted = _accepted(ws, verdict(ws)) is not None
     sources = [
         {
             **s,
@@ -292,6 +367,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
                 if r["kind"] == "outcome" and outcome is not None and r.get("column") == outcome
                 else {}
             ),
+            **population_counts(ws, r),
         }
         for r in question_rows(ws)
     ]
@@ -299,9 +375,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "id": SNAPSHOT_ID,
         "version": 1,
         "sources": sources,
-        "dictionary": [
-            {k: v for k, v in r.items() if k not in _WORKING_FIELDS} for r in dictionary_of(ws)
-        ],
+        "dictionary": [_published_row(r) for r in dictionary_of(ws)],
         "cleaning_recipe": {
             **(ws.get("cleaning_recipe") or {}),
             "plan_requirements": ws.get("plan_requirements") or [],

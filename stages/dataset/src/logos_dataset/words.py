@@ -39,13 +39,21 @@ def close_columns(
     actor: Actor = Actor.code,
 ) -> None:
     """Take ``columns`` out of the open columns of ``anomaly``. ``confirmed`` says the researcher
-    answered; otherwise the columns are kept as unconfirmed, and the text of the word says so."""
+    answered, and the columns are then listed as answered; otherwise they are kept as unconfirmed,
+    and the text of the word says so."""
     left = [c for c in anomaly["open_columns"] if c not in columns]
     unconfirmed = [*anomaly.get("unconfirmed_columns", []), *([] if confirmed else columns)]
     text = word_text(
         anomaly["levels"][0], anomaly["columns"], left, unconfirmed, anomaly["counts"]["n_cells"]
     )
-    updated = {**anomaly, "open_columns": left, "unconfirmed_columns": unconfirmed, "text": text}
+    answered = [*anomaly.get("answered_columns", []), *(columns if confirmed else [])]
+    updated = {
+        **anomaly,
+        "open_columns": left,
+        "unconfirmed_columns": unconfirmed,
+        "answered_columns": answered,
+        "text": text,
+    }
     put_anomalies(ws, [updated], actor=actor)
 
 

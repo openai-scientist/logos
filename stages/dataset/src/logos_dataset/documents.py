@@ -367,6 +367,16 @@ def states_unique(quote: str) -> bool:
     return _SAYS_UNIQUE.search(_flat(quote)) is not None
 
 
+_SAYS_BLANK = re.compile(
+    r"\b(?:blank|empty|left empty|no answer|not answered|unanswered|missing|skipped)\b"
+)
+
+
+def says_blank(quote: str) -> bool:
+    """Whether a passage speaks of an empty cell."""
+    return _SAYS_BLANK.search(_flat(quote)) is not None
+
+
 def _states(flat_quote: str, words: str) -> bool:
     """Whether ``words`` stand in the compared text of a quote as whole words."""
     return re.search(rf"(?<!\w){re.escape(_flat(words))}(?!\w)", flat_quote) is not None

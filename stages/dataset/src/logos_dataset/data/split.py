@@ -25,11 +25,23 @@ class SplitDecision(BaseModel):
     unit_column: str | None = None  # the column whose units the split keeps whole (by_unit)
 
 
-def required_n(effect_size: float, alpha: float, power: float) -> int:
-    """Rows for two equal groups to detect ``effect_size`` (normal approximation), both groups."""
+def _z(alpha: float, power: float) -> float:
     normal = NormalDist()
-    z = normal.inv_cdf(1 - alpha / 2) + normal.inv_cdf(power)
-    return 2 * math.ceil(2 * (z / effect_size) ** 2)
+    return normal.inv_cdf(1 - alpha / 2) + normal.inv_cdf(power)
+
+
+def required_n(effect_size: float, alpha: float, power: float) -> int:
+    """Rows, both groups together, for one comparison of two equal groups to detect
+    ``effect_size`` (normal approximation). It decides the split; it promises no power for a
+    comparison of unequal groups."""
+    return 2 * math.ceil(2 * (_z(alpha, power) / effect_size) ** 2)
+
+
+def detectable_effect(n_one: float, n_other: float, alpha: float, power: float) -> float:
+    """The smallest standardised difference two groups of these sizes detect: the normal
+    approximation of ``pwr.t2n.test`` of the R package pwr, whose non-centrality is
+    d / sqrt(1/n1 + 1/n2)."""
+    return _z(alpha, power) * math.sqrt(1 / n_one + 1 / n_other)
 
 
 def _sizes(n: int, fractions: dict[str, float]) -> dict[str, int]:
@@ -101,9 +113,12 @@ def decide_split(
             "a limitation",
             "too_few_rows",
         )
-    keeps_enough = f"the confirmation part keeps at least {need} rows"
-    no_reserve = f"a reserve would leave the confirmation part under {need} rows"
-    no_exploration = f"an exploration part would leave the confirmation part under {need} rows"
+    for_one = "the rows one comparison of two equal groups needs"
+    keeps_enough = f"the confirmation part keeps at least {need} rows, {for_one}"
+    no_reserve = f"a reserve would leave the confirmation part under {need} rows, {for_one}"
+    no_exploration = (
+        f"an exploration part would leave the confirmation part under {need} rows, {for_one}"
+    )
     three_way = (
         SplitKind.three_way,
         {"exploration": e, "confirmation": 1 - e - r, "reserve": r},

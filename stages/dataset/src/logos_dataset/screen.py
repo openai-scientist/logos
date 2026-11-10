@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_contract import TableCall, TableRecipe
-from logos_contract.handoff_dataset import NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, Finding
+from logos_contract.handoff_dataset import MIXED_UNIT, NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, Finding
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
@@ -25,6 +25,7 @@ from logos_dataset.workspace import (
     PRIMARY,
     columns_of,
     declared_outcomes,
+    outcome_column,
     put,
     put_anomalies,
     put_findings,
@@ -37,10 +38,12 @@ PREFIX = "screen:"
 SKIPPED_CHECKS = "skipped_checks"
 #: The workspace object that names what the last answered screening read; None when none answered.
 SCREENED_INPUTS = "screened_inputs"
+#: What ``SCREENED_INPUTS`` holds while a screening is due.
+_DUE = "due"
 #: The ``check_id`` of the skipped check that stands for a screening that could not run at all.
 WHOLE = "screening"
 #: The anomalies of measurement that the ``missingness`` answer finds: no screening looks for them.
-MEASUREMENT_ANOMALIES = (NEAR_COPY, SCALE_SHIFT, UNIT_BREAK)
+MEASUREMENT_ANOMALIES = (NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, MIXED_UNIT)
 _ANOMALIES_WITHHELD = "the output firewall withheld the missingness answer"
 _NOT_RUN_GAP = "The screening could not run"
 _CHECK_GAP = "The screening check "
@@ -58,6 +61,15 @@ _SAME_NAME = (
     "ordinal_max_levels",
     "missing_pattern_share",
     "co_missing_jaccard",
+    "gated_open_min",
+    "gated_share_min",
+    "gated_chance_max",
+    "completers_min_effect",
+    "completers_max_columns",
+    "break_off_core_fill",
+    "break_off_tail_share",
+    "break_off_min_columns",
+    "break_off_share_min",
     "mcar_alpha",
     "little_max_columns",
     "missing_model_alpha",
@@ -88,6 +100,8 @@ _SAME_NAME = (
     "positivity_share_max",
     "positivity_min_rows_per_parameter",
 )
+#: The kinds of column whose values hold several answers or free text: they name no group of rows.
+NOT_GROUP_KINDS = ("multi_response", "free_text")
 #: The reasons a data card records. The others are the ordinary answer of a table a check does not
 #: apply to, such as a table with no missing cell.
 _CARD_REASONS = ("check_failed", "not_finite", "not_estimable")
@@ -102,22 +116,41 @@ def screening_call(
     outcomes: Sequence[str] = (),
     positivity: Sequence[dict[str, Any]] = (),
     bounds: Mapping[str, list[float]] | None = None,
+    not_groups: Sequence[str] = (),
+    no_value_names: Sequence[str] = (),
+    question_columns: Sequence[str] = (),
 ) -> TableCall:
-    """The call of the operation, with its thresholds from ``settings``."""
+    """The call of the operation, with its thresholds from ``settings``. ``no_value_names`` are the
+    columns whose values may not leave: no check names one of their levels."""
     return tables.call(
         "screening",
         numeric=numeric,
         dates=dates,
         identifiers=identifiers,
+        not_groups=list(not_groups),
         missing_codes={column: list(codes) for column, codes in missing_codes.items()},
         outcomes=list(outcomes),
         positivity=list(positivity),
         bounds=dict(bounds or {}),
+        no_value_names=list(no_value_names),
+        question_columns=list(question_columns),
         missing_share_max=settings.high_missing,
         leakage_association=settings.leakage_threshold,
+        order_unconfirmed_association=settings.order_unconfirmed_threshold,
         max_columns=settings.numeric_compare_max,
+        threads=settings.screening_threads,
         **{name: getattr(settings, name) for name in _SAME_NAME},
     )
+
+
+def no_value_names(variables: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The columns whose values may not leave the table: an identifier, free text, or a column
+    that looks like personal data."""
+    return [
+        v["name"]
+        for v in variables
+        if v.get("kind") in ("identifier", "free_text") or "possible_pii" in v.get("flags", [])
+    ]
 
 
 def finding_id(check_id: str, columns: list[str], statistic: str | None = None) -> str:
@@ -266,13 +299,14 @@ def _declared_codes(ws: Workspace, present: set[str]) -> dict[str, list[str]]:
     return codes
 
 
-#: The marks of a range whose bounds are the scale that is screened. The assistant's reading is a
-#: proposal, and so is a codebook's rule until the researcher confirms it.
-_SCALE_MARKS = ("file", "researcher")
+#: The marks of a range whose bounds are the scale that is screened. A model says a range is the
+#: file's as easily as its own, so only the researcher's confirmation counts: the assistant's
+#: reading is a proposal, and so is a codebook's rule until the researcher confirms it.
+_SCALE_MARKS = ("researcher",)
 
 
 def declared_bounds(data_checks: dict[str, Any] | None) -> dict[str, list[float]]:
-    """The two bounds of each column whose range the file gives or the researcher confirmed."""
+    """The two bounds of each column whose range the researcher confirmed."""
     bounds: dict[str, list[float]] = {}
     for check in (data_checks or {}).get("checks", []):
         low, high = check["params"].get("min"), check["params"].get("max")
@@ -284,6 +318,21 @@ def declared_bounds(data_checks: dict[str, Any] | None) -> dict[str, list[float]
         ):
             bounds[check["columns"][0]] = [float(low), float(high)]
     return bounds
+
+
+def defer(ws: Workspace) -> None:
+    """Leave the next screening to ``settle``: the question or the outcome changed, and a tool that
+    follows may change them again. The findings stay as they were until ``settle`` replaces them,
+    and the record of what was screened says that a screening is due."""
+    if ws.get(SCREENED_INPUTS) != _DUE:
+        put(ws, SCREENED_INPUTS, _DUE, Actor.code)
+
+
+def settle(ctx: RunContext, ws: Workspace) -> None:
+    """Do the screening that ``defer`` left; nothing when none is due, or while no outcome is
+    chosen: choosing one changes what is screened, so this screening would be done twice."""
+    if ws.get(SCREENED_INPUTS) == _DUE and outcome_column(ws):
+        refresh(ctx, ws)
 
 
 def refresh(ctx: RunContext, ws: Workspace) -> None:
@@ -314,6 +363,9 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
         outcomes,
         positivity,
         {c: b for c, b in declared_bounds(ws.get("data_checks")).items() if c in present},
+        [v["name"] for v in variables if v.get("kind") in NOT_GROUP_KINDS],
+        no_value_names(variables),
+        list(dict.fromkeys(r["column"] for r in rows if r["column"] in present)),
     )
     inputs = _inputs(call, ws)
     if ws.get(SCREENED_INPUTS) == inputs:

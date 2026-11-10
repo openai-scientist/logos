@@ -47,6 +47,33 @@ def test_a_coverage_the_researcher_did_not_approve_keeps_a_limit(coverage, by):
     assert "has not approved" in reasons[0]
 
 
+def _with_population(by="researcher", coverage="exact"):
+    who = {"kind": "population", "coverage": coverage, "column": "p", "coverage_by": by}
+    return [*qmap(), who]
+
+
+def test_a_population_nobody_confirmed_a_confirmed_one_and_a_gap_give_three_answers():
+    wrong = fitness(_with_population(by="agent"), SETTLED, [], OK)
+    right = fitness(_with_population(by="researcher"), SETTLED, [], OK)
+    missing = fitness(_with_population(by=None, coverage="gap"), SETTLED, [], OK)
+    assert wrong[0] == Fitness.fit_with_limits and wrong[2] == ["population_unconfirmed"]
+    assert "who the question is about" in wrong[1][0] and "has not confirmed" in wrong[1][0]
+    assert right == (Fitness.fit, [], [])  # control: the same population, confirmed
+    assert missing[0] == Fitness.fit_with_limits and missing[2] == ["population_gap"]
+    assert len({tuple(x[2]) for x in (wrong, right, missing)}) == 3
+
+
+@pytest.mark.parametrize("by", ["agent", None], ids=["agent", "no_mark"])
+def test_a_derived_population_nobody_confirmed_keeps_the_limit(by):
+    rules = fitness(_with_population(by=by, coverage="derived"), SETTLED, [], OK)[2]
+    assert rules == ["population_unconfirmed"]
+
+
+def test_a_population_gap_does_not_make_the_data_not_fit():
+    verdict, _, _ = fitness(_with_population(by=None, coverage="gap"), SETTLED, [], OK)
+    assert verdict == Fitness.fit_with_limits
+
+
 def test_a_proxy_states_its_own_limit_and_no_second_one_for_the_coverage():
     rules = fitness(qmap(by="agent", exposure="proxy", outcome="proxy"), SETTLED, [], OK)[2]
     assert rules == ["proxy"]
@@ -69,9 +96,29 @@ def test_a_map_with_no_exposure_requirement_is_not_fit():
 def test_an_unconfirmed_statement_keeps_a_limit_and_never_gives_fit():
     stated = {"measurement": "instrument", "sampling": "probability", "represents": "yes"}
     verdict, reasons, rules = fitness(qmap(), stated, [], OK)
-    assert verdict == Fitness.fit_with_limits and rules == ["attributes_unconfirmed"]
-    assert "not confirmed" in reasons[0]
+    assert verdict == Fitness.fit_with_limits
+    assert rules == ["sampling_unconfirmed", "measurement_unconfirmed", "attributes_unconfirmed"]
+    assert "not confirmed" in reasons[-1] and "a statement that would lift a limit" in reasons[-1]
     assert fitness(qmap(), {**stated, "confirmed": True}, [], OK) == (Fitness.fit, [], [])
+
+
+@pytest.mark.parametrize("sampling", ["census", "probability"])
+def test_a_sampling_that_would_lift_a_limit_is_a_limit_until_the_researcher_confirms_it(sampling):
+    stated = {"sampling": sampling, "represents": "yes"}
+    _, reasons, rules = fitness(qmap(), stated, [], OK)
+    assert "sampling_unconfirmed" in rules and "sample_unknown" not in rules
+    assert any("has not confirmed it" in r for r in reasons)
+    assert "sampling_unconfirmed" not in fitness(qmap(), {**stated, "confirmed": True}, [], OK)[2]
+
+
+def test_a_gap_only_a_model_named_limits_the_source_and_does_not_reject_it():
+    verdict, reasons, rules = fitness(qmap(by="agent", exposure="gap"), SETTLED, [], OK)
+    assert verdict == Fitness.fit_with_limits and "gap_unconfirmed" in rules
+    assert "exposure_or_outcome_gap" not in rules
+    assert any("not rejected" in r for r in reasons)
+    # positive control: the researcher approved the map, so the gap rejects
+    verdict, _, rules = fitness(qmap(by="researcher", exposure="gap"), SETTLED, [], OK)
+    assert verdict == Fitness.not_fit and rules == ["exposure_or_outcome_gap"]
 
 
 @pytest.mark.parametrize(
@@ -171,7 +218,31 @@ def test_limits_one_reason_each():
     )
     assert verdict == Fitness.fit_with_limits
     assert len(reasons) == 6 == len(rules)
-    assert reasons[:3] == ["self-reported answers", "one cross-section", "self-selected sample"]
+    assert reasons[-3:] == ["self-reported answers", "one cross-section", "self-selected sample"]
+
+
+def test_the_limits_of_this_question_come_before_those_of_the_design():
+    attrs = {"measurement": "self_report", "design": "cross_section", "confirmed": True}
+    _, _, rules = fitness(
+        qmap(outcome="proxy"), attrs, [{"column": "o"}], OK, incomplete="most rows are lost"
+    )
+    assert rules == [
+        "most_rows_incomplete",
+        "proxy",
+        "plan_requirement",
+        "self_report",
+        "cross_section",
+        "sample_unknown",
+    ]
+
+
+def test_most_rows_incomplete_is_a_limit_and_never_a_rejection():
+    verdict, reasons, rules = fitness(qmap(), SETTLED, [], OK, incomplete="most rows are lost")
+    assert verdict == Fitness.fit_with_limits and rules == ["most_rows_incomplete"]
+    assert reasons == ["most rows are lost"]
+    assert fitness(qmap(), SETTLED, [], OK) == (Fitness.fit, [], [])  # control: none lost
+    verdict, _, rules = fitness(qmap(exposure="gap"), SETTLED, [], OK, incomplete="lost")
+    assert verdict == Fitness.not_fit and "most_rows_incomplete" not in rules
 
 
 WAVES = {
@@ -263,6 +334,7 @@ def test_a_near_copy_and_a_scale_shift_are_limits_that_name_their_columns():
         {"kind": "near_copy", "columns": ["final", "exam"]},
         {"kind": "scale_shift", "columns": ["midterm", "batch"], "levels": ["b2"]},
         {"kind": "unit_break", "columns": ["weight", "month"], "text": "weight jumps"},
+        {"kind": "mixed_unit", "columns": ["pay", "Currency"], "text": "pay is in many units"},
     ],
     ids=lambda a: a["kind"],
 )

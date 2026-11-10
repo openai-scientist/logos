@@ -2,6 +2,7 @@
 
 from logos_engine.harness import HarnessTool
 
+from logos_dataset.tools.blank_meaning import STATE_BLANK_MEANING, blank_meaning_tools
 from logos_dataset.tools.cleaning import (
     ANSWER_WORD,
     CONFIRM_RULE,
@@ -22,6 +23,7 @@ from logos_dataset.tools.dictionary import (
     dictionary_tools,
 )
 from logos_dataset.tools.fitness import fitness_tools
+from logos_dataset.tools.provenance import SET_PROVENANCE, provenance_tools
 from logos_dataset.tools.public import IMPORT_PUBLIC_DATA, SEARCH_PUBLIC_DATA, public_tools
 from logos_dataset.tools.question import MAP_QUESTION, PROPOSE_QUESTIONS, question_tools
 from logos_dataset.tools.reading import READ_DOCUMENT, reading_tools
@@ -37,6 +39,7 @@ ACTIONS = {
         SET_SOURCE_ATTRIBUTES,
         CONFIRM_SOURCE_ATTRIBUTES,
         SET_SURVEY_DESIGN,
+        SET_PROVENANCE,
         CONFIRM_SENSITIVE,
         PROPOSE_CHECK,
         REPLACE_CHECK,
@@ -51,6 +54,7 @@ ACTIONS = {
         SEARCH_PUBLIC_DATA,
         IMPORT_PUBLIC_DATA,
         READ_DOCUMENT,
+        STATE_BLANK_MEANING,
     )
 }
 
@@ -59,6 +63,7 @@ def dataset_tools() -> list[HarnessTool]:
     return [
         *dictionary_tools(),
         *design_tools(),
+        *provenance_tools(),
         *sensitive_tools(),
         *cleaning_tools(),
         *question_tools(),
@@ -66,4 +71,5 @@ def dataset_tools() -> list[HarnessTool]:
         *fitness_tools(),
         *public_tools(),
         *reading_tools(),
+        *blank_meaning_tools(),
     ]

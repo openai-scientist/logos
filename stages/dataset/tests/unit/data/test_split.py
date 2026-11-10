@@ -1,6 +1,7 @@
+import pytest
 from logos_contract.handoff import SplitKind
 
-from logos_dataset.data.split import decide_split, required_n
+from logos_dataset.data.split import decide_split, detectable_effect, required_n
 
 ARGS = {
     "exploration_fraction": 0.2,
@@ -14,6 +15,15 @@ ARGS = {
 
 def test_required_n_small_effect():
     assert required_n(0.2, 0.05, 0.8) == 786
+
+
+def test_the_effect_two_groups_can_show_agrees_with_the_rows_two_equal_groups_need():
+    assert detectable_effect(393, 393, 0.05, 0.8) == pytest.approx(0.2, abs=0.001)
+    assert detectable_effect(50, 950, 0.05, 0.8) == pytest.approx(0.4065, abs=0.001)
+
+
+def test_the_rows_a_split_keeps_are_promised_for_one_comparison_of_equal_groups_only():
+    assert "one comparison of two equal groups" in decide_split(5000, 5000, False, **ARGS).reason
 
 
 def test_too_few_rows_is_no_split():

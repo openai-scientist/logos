@@ -3,6 +3,7 @@ declares as missing is no value there."""
 
 import numpy as np
 import pandas as pd
+from logos_contract.handoff_dataset import Finding
 
 from logos_dataset import derived, handoff
 from logos_dataset.workspace import put
@@ -75,6 +76,57 @@ def test_a_check_written_after_the_word_is_kept_reads_it_too(tmp_path):
 def _empty_cells_requests(ws) -> list[str]:
     requests = handoff.build_snapshot(ws).sensitivity_requests
     return [r.column for r in requests if r.kind == "missing_not_at_random"]
+
+
+def _kinds_finding(column: str, not_asked: int, stopped: int, left: int) -> dict:
+    return Finding(
+        id=f"screen:blank_kinds:{column}",
+        check_id="blank_kinds",
+        category="completeness",
+        columns=[column],
+        counts={
+            "n_missing": not_asked + stopped + left,
+            "n_not_asked": not_asked,
+            "n_stopped": stopped,
+            "n_left_blank": left,
+        },
+    ).model_dump(mode="json")
+
+
+def _with_empty_y(tmp_path):
+    ctx, ws = _prepared(tmp_path, _coded_table())
+    _map(ws)
+    _with_declared_code(ws, "y", "9")
+    derived.refresh_split(ctx, ws)
+    return ctx, ws
+
+
+def test_a_column_empty_only_where_no_row_has_a_value_asks_for_no_mnar(tmp_path):
+    ctx, ws = _with_empty_y(tmp_path)
+    assert _empty_cells_requests(ws) == ["y"]  # positive control: an empty cell asks for it
+    put(ws, "findings", [*(ws.get("findings") or []), _kinds_finding("y", 3, 0, 0)])
+    assert _empty_cells_requests(ws) == []
+
+
+def test_the_other_empty_cells_of_a_gated_column_still_ask(tmp_path):
+    ctx, ws = _with_empty_y(tmp_path)
+    put(ws, "findings", [*(ws.get("findings") or []), _kinds_finding("y", 7, 6, 5)])
+    (asked,) = [r for r in derived.sensitivity_requests(ws) if r.id == "mnar:y"]
+    assert "7 of its empty cells sit at levels where no row has a value" in asked.reason
+    assert "this analysis does not cover them" in asked.reason
+
+
+def test_a_population_column_asks_for_no_mnar(tmp_path):
+    ctx, ws = _with_empty_y(tmp_path)
+    rows = [
+        {"kind": "exposure", "column": "x", "coverage": "exact", "requirement": "e"},
+        {"kind": "population", "column": "y", "coverage": "exact", "requirement": "p"},
+    ]
+    put(ws, "question_map", rows)
+    assert _empty_cells_requests(ws) == []
+    # positive control: the same column as the outcome asks for it
+    _map(ws)
+    assert _empty_cells_requests(ws) == ["y"]
 
 
 def _coded_table() -> pd.DataFrame:

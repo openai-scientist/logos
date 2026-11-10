@@ -22,6 +22,7 @@ SPEAKS_FOR_THE_RESEARCHER = {
     "dataset.confirm_source_attributes",
     "dataset.confirm_sensitive",
     "dataset.set_survey_design",
+    "dataset.set_provenance",
 }
 
 

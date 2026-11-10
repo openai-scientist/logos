@@ -399,10 +399,12 @@ def test_the_card_markdown_states_the_survey_design_or_its_absence(so_csv, setti
     card = build_card(
         loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
     )
-    assert (
-        "Survey design: none recorded; analyses assume a simple random sample."
-        in render_markdown(card)
-    )
+    assumed = "Survey design: none recorded; analyses assume a simple random sample."
+    assert assumed in render_markdown(card, attributes={"sampling": "probability"})
+    for not_stated in (None, {"sampling": "self_selected"}, {"sampling": "unknown"}):
+        text = render_markdown(card, attributes=not_stated)
+        assert "simple random sample" not in text
+        assert "results describe the rows of this table" in text
     names = [v.name for v in card.variables]
     card = card.model_copy(update={"design": SurveyDesign(weight=names[0], cluster=names[1])})
     text = render_markdown(card)

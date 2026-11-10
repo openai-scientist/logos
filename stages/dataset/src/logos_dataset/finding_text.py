@@ -59,6 +59,15 @@ def _leakage(f: Entry) -> str:
     )
 
 
+def _order_unconfirmed(f: Entry) -> str:
+    outcome, column = f["columns"]
+    return (
+        f"{column} is closely linked to {outcome}, and nobody has confirmed that it was fixed "
+        f"before {outcome}: it may have been recorded after it. Do not take it for an exposure "
+        f"of {outcome} until the time order is confirmed."
+    )
+
+
 def _missing_pattern(f: Entry) -> str:
     return (
         f"{_names(f['columns'])} are empty together on {_of_rows(f, 'n_pattern')} ({_share(f)}) "
@@ -89,6 +98,46 @@ def _missing_model(f: Entry) -> str:
         f"{column} is empty on {_of_rows(f, 'n_missing')}, and {_names(by)} tell those rows from "
         f"the others (AUC {_value(f):.2f}): its empty cells do not fall at random, so leaving "
         "those rows out can bias an analysis."
+    )
+
+
+def _gated_missing(f: Entry) -> str:
+    column, by = f["columns"]
+    return (
+        f"No row whose {by} is {_names(f['levels'])} has a value of {column}: those rows "
+        f"({_count(f['counts']['n_closed'])}) are {_share(f)} of its "
+        f"{_count(f['counts']['n_missing'])} empty cells. The table shows only that they are "
+        "empty; the researcher says whether those people were not asked."
+    )
+
+
+def _break_off(f: Entry) -> str:
+    return (
+        f"{_of_rows(f, 'n_stopped')} ({_share(f)}) have nothing from around {f['columns'][0]} to "
+        "the end of the file, as if those people left the form early. The order of the file is "
+        "only a guess at the order of the questions, so check it against the questionnaire."
+    )
+
+
+def _blank_kinds(f: Entry) -> str:
+    counts = f["counts"]
+    head = f"{f['columns'][0]} is empty on {_of_rows(f, 'n_missing')}"
+    if counts["n_not_asked"] is None:
+        return f"{head}; one kind of empty cell holds too few rows, so the kinds are not shown."
+    return (
+        f"{head}: {counts['n_not_asked']:,} at levels of another column where no row has a value, "
+        f"{counts['n_stopped']:,} on rows that stopped before it, and "
+        f"{counts['n_left_blank']:,} on rows that went on and left it blank."
+    )
+
+
+def _completers(f: Entry) -> str:
+    outcome, column = f["columns"]
+    counts = f["counts"]
+    return (
+        f"The rows with {outcome} ({_count(counts['n_filled'])}) and the rows without it "
+        f"({_count(counts['n_missing'])}) differ in {column} (effect {_value(f):.2f} on the scale "
+        f"of a correlation): a result about {outcome} describes the people who answered it."
     )
 
 
@@ -188,10 +237,15 @@ def _positivity(f: Entry) -> str:
 SENTENCES: dict[str, Callable[[Entry], str]] = {
     "value_completeness": _value_completeness,
     "leakage": _leakage,
+    "order_unconfirmed": _order_unconfirmed,
     "missing_pattern": _missing_pattern,
     "co_missing": _co_missing,
     "little_mcar": _little_mcar,
     "missing_model": _missing_model,
+    "gated_missing": _gated_missing,
+    "break_off": _break_off,
+    "blank_kinds": _blank_kinds,
+    "completers": _completers,
     "zero_inflation": _zero_inflation,
     "floor_ceiling": _floor_ceiling,
     "rounding": _rounding,

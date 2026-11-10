@@ -1,6 +1,7 @@
 """The story of the stage: the row flow, the missing shares, the labels and where each label was
 confirmed, built from the data card and the workspace. No model is called and no row is read. A
-count between 1 and ``min_cell - 1`` is withheld, as in the card and the snapshot."""
+count between 1 and ``min_cell - 1`` is withheld, as in the card and the snapshot. A limit comes
+only from a column of the question; the other columns stay in the facts and the missing map."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from logos_tables.quality import suppress_counts
 
 from logos_dataset.handoff import build_data_card
 from logos_dataset.names import ENGINE_KEY
-from logos_dataset.workspace import dictionary_of
+from logos_dataset.workspace import dictionary_of, question_columns
 
 CARD = "data_card"
 #: Where a label came from, in the order of how much a reader can trust it.
@@ -40,7 +41,8 @@ def build_story(ws: Workspace) -> StageStory:
         + ", ".join(f"{words} {{{{{key}}}}}" for _, words, key, _ in flow),
     )
 
-    # -- missing shares
+    # -- missing shares: every column is in the map, only a column of the question is a limit
+    asked = set(question_columns(ws))
     missing_map = []
     for v in card.variables:
         valid, missing = v.summary.n_valid, v.summary.n_missing
@@ -51,7 +53,7 @@ def build_story(ws: Workspace) -> StageStory:
         name_mark = b.fact(f"name.{tag}", v.name, source)
         share_mark = b.fact(f"missing.{tag}", share, source, unit="share", precision=3)
         missing_map.append({"column": v.name, "share": share})
-        if "high_missing" in v.flags:
+        if "high_missing" in v.flags and v.name in asked:
             b.limitation(
                 Validity.statistical_conclusion,
                 f"{name_mark} is missing in {share_mark} of its rows, so a result that uses it "

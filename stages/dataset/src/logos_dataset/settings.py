@@ -32,6 +32,23 @@ class DatasetSettings(BaseModel):
     # screening of the primary table; every value below is a starting value, not yet calibrated
     missing_pattern_share: float = Field(0.05, gt=0, le=1)  # rows in one missing pattern reported
     co_missing_jaccard: float = Field(0.5, gt=0, le=1)  # overlap of two missing masks reported
+    # a gate is a set of levels of one column at which another column never has a value; measured
+    # on two Stack Overflow surveys and on a catalogue of AI models. The open levels must hold at
+    # least this filled share of the column, and the closed levels this share of the rows
+    gated_open_min: float = Field(0.5, gt=0, le=1)
+    gated_share_min: float = Field(0.05, gt=0, le=1)
+    # chance that a level is empty only because the column is often empty, under which it closes
+    gated_chance_max: float = Field(1e-6, gt=0, lt=1)
+    # a row has stopped when this share of the core columns are empty at the end of the file; a
+    # column is core when this share of the rows answered it or a gate closes it for them
+    # the gap, on the scale of a correlation, from which a column tells the rows that have an
+    # outcome from the rows that lack it
+    completers_min_effect: float = Field(0.1, gt=0, lt=1)
+    completers_max_columns: int = Field(10, ge=1)  # most such columns kept per outcome
+    break_off_tail_share: float = Field(0.3, gt=0, le=1)
+    break_off_core_fill: float = Field(0.5, gt=0, le=1)
+    break_off_min_columns: int = Field(10, ge=2)  # fewest core columns read for stopping
+    break_off_share_min: float = Field(0.01, gt=0, le=1)  # share of the rows that stop, reported
     mcar_alpha: float = Field(0.01, gt=0, lt=1)  # p-value of Little's test below which it reports
     little_max_columns: int = Field(20, ge=2)  # most numeric columns of Little's test
     missing_model_alpha: float = Field(0.01, gt=0, lt=1)  # false discovery rate of predictors
@@ -90,6 +107,7 @@ class DatasetSettings(BaseModel):
     # numeric columns compared for near-copies and for a unit that changes between groups of rows;
     # with more, the first ones in file order are compared and the data card records the limit
     numeric_compare_max: int = Field(200, ge=2)
+    screening_threads: int = Field(4, ge=1)  # screening checks that run side by side
     # share of the filled values of a categorical column that a written value cut may set to
     # missing; a rule that cuts more is a wrong rule, and the cut is refused
     cut_share_max: float = Field(0.05, gt=0, le=1)
@@ -98,12 +116,22 @@ class DatasetSettings(BaseModel):
     numeric_cut_share_max: float = Field(0.25, gt=0, le=1)
     # share of identical rows above which the table gets a duplicate_rows anomaly
     duplicate_share_max: float = Field(0.01, ge=0, lt=1)
+    # filled share of a row's columns from which it can count as a copy of an earlier row; people
+    # who stopped after a few answers match each other without any record being entered twice
+    duplicate_min_filled_share: float = Field(0.5, gt=0, le=1)
     # a numeric column has extreme values when one lies this many robust spreads from its median
     # (outlier_distance) or when its quartile skewness reaches skew_max (0 to 1)
     outlier_distance: float = Field(10.0, gt=0)
     skew_max: float = Field(0.5, gt=0, le=1)
+    # an amount is reported as perhaps in many units when the 90th percentile of the medians by
+    # currency is this many times their 10th; 386 on a salary in many currencies, 18 once converted
+    mixed_unit_ratio: float = Field(100.0, gt=1)
     # association with the outcome from which a column is flagged as a leakage suspect
     leakage_threshold: float = Field(0.95, gt=0, le=1)
+    # association with the outcome from which a column below that level is named as of unknown
+    # order: nothing says it was fixed before the outcome. 0.5 is Cohen's large effect for a
+    # correlation and for Cramér's V (Cohen 1988, Statistical Power Analysis, 2nd ed., 3.2 and 7.2)
+    order_unconfirmed_threshold: float = Field(0.5, gt=0, le=1)
     # least share of a primary column's levels a validation column must also have
     harmonise_min_overlap: float = Field(0.5, ge=0, le=1)
     # what a pair needs per parameter in the rows that confirm: events for a categorical outcome,
@@ -114,10 +142,14 @@ class DatasetSettings(BaseModel):
     pair_floor_per_parameter: float = Field(5.0, gt=0)
     # share of the rows lost to incomplete cases from which a pair's missing data limit it
     pair_missing_share_max: float = Field(0.2, gt=0, le=1)
+    # share of the rows lost on the weakest pair above which the whole table is a limit of the
+    # question: most rows then say nothing about it
+    most_rows_incomplete_share: float = Field(0.5, gt=0, le=1)
     # share of the rows a check reads that may fail before its rule needs correcting or confirming
     check_fail_share_max: float = Field(0.2, gt=0, le=1)
     retry_base_delay: float = Field(2.0, ge=0)  # model client backoff base, seconds
     describe_batch: int = Field(40, ge=1)  # variables described per model call
+    describe_parallel: int = Field(6, ge=1)  # describe calls that wait for the model side by side
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
     max_questions: int = Field(3, ge=1, le=3)
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip

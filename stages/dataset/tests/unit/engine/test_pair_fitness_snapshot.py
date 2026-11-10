@@ -109,3 +109,23 @@ def test_a_finding_in_the_workspace_reaches_the_pair_and_changes_the_hash(tmp_pa
     after = handoff.build_snapshot(ws)
     assert after.pair_fitness[0].measurement.status == "limited"
     assert content_hash(after) != content_hash(before)
+
+
+def test_a_closely_linked_exposure_of_unconfirmed_order_says_so_in_the_timing_of_its_pair(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    put(ws, "findings", [])
+    plain = handoff.build_snapshot(ws).pair_fitness[0].timing
+    assert "recorded after" not in plain.reason
+    found = {
+        "id": "order_unconfirmed:JobSat:RemoteWork",
+        "check_id": "order_unconfirmed",
+        "category": "plausibility",
+        "columns": ["JobSat", "RemoteWork"],
+    }
+    put(ws, "findings", [found])
+    timing = handoff.build_snapshot(ws).pair_fitness[0].timing
+    assert timing.status == "unknown" and "may have been recorded after" in timing.reason
+    unrelated = {**found, "columns": ["JobSat", "Other"]}
+    put(ws, "findings", [unrelated])
+    assert "recorded after" not in handoff.build_snapshot(ws).pair_fitness[0].timing.reason

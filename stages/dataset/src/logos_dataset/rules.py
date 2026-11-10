@@ -92,6 +92,10 @@ ENGINE = (
         "tools.design:_set_survey_design",
     ),
     Rule(
+        "ask the researcher with set_provenance when the data was collected, who made it",
+        "tools.provenance:_set_provenance",
+    ),
+    Rule(
         "ask the researcher with confirm_sensitive; a column they deny loses its mark",
         "tools.sensitive:_confirm_sensitive",
     ),
@@ -167,6 +171,23 @@ ENGINE = (
         "data.fitness:fitness",
     ),
     Rule("A gap has no column.", "tools.question:_map_refusal"),
+    Rule("an exact or derived population gives, in levels,", "tools.question:_levels_refusal"),
+    Rule("Only a population or an exposure names levels", "tools.question:_levels_refusal"),
+    Rule("a label the\n  column does not hold is refused", "tools.question:_levels_refusal"),
+    Rule("a column defines the population once", "tools.question:_map_refusal"),
+    Rule("an outcome never\n  defines it", "tools.question:_levels_refusal"),
+    Rule(
+        "a population column does not decide which rows are complete",
+        "workspace:complete_columns",
+    ),
+    Rule(
+        "a column that holds a level the question does not name is never exact",
+        "tools.question:_levels_refusal",
+    ),
+    Rule(
+        "code then records the levels nobody has placed as a plan requirement",
+        "tools.question:_store_unplaced",
+    ),
     Rule(
         "The map has at least one exposure and one outcome requirement.", "items:check_question_map"
     ),
@@ -178,6 +199,7 @@ ENGINE = (
     Rule("Every question column has a pair or a recorded absence", "items:check_harmonisation"),
     Rule("is at least harmonise_min_overlap", "items:check_harmonisation"),
     Rule("A verdict of not_fit goes to the researcher.", "tools.fitness:_hint"),
+    Rule("that call is refused for any other verdict", "tools.fitness:_accept_fitness"),
     Rule(
         "a valid range, valid levels or uniqueness comes with a source mark",
         "items:check_dictionary",
@@ -802,8 +824,10 @@ BOUNDARIES = (
     Boundary("cleaning_recipe.hash", "derive", "tools.cleaning:_store_recipe"),
     Boundary("question_map", "check", "items:check_question_map"),
     # The kind and coverage are a model's choice from closed sets. Whether a column is an
-    # exact cover or a proxy is not tested; the fitness verdict reads the stated coverage.
+    # exact cover or a proxy is not tested, except that a population names real levels; the fitness
+    # verdict reads the stated coverage.
     Boundary("question_map.coverage", "bound", "tools.question:_map_refusal"),
+    Boundary("question_map.levels", "check", "tools.question:_levels_refusal"),
     # The columns must exist in the dictionary and may not be cut; suitability is not tested.
     Boundary("question_map.column", "check", "tools.question:_map_refusal"),
     Boundary("split", "derive", "derived:refresh_split"),
