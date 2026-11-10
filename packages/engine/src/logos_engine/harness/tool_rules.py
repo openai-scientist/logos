@@ -30,11 +30,13 @@ class ToolRule(NamedTuple):
     fix: str  # how to put a violation right, in one sentence
 
 
-def describe(summary: str, rules: Sequence[ToolRule]) -> str:
-    """The description of a tool: what it does, then every hard rule word for word."""
+def describe(summary: str, rules: Sequence[ToolRule], examples: Sequence[str] = ()) -> str:
+    """The description of a tool: what it does, every hard rule word for word, and one or two
+    examples of a call that passes."""
     listed = "\n".join(f"- {rule.text}" for rule in rules)
     head = "Hard rules, all checked; a broken rule is refused with the rule and the fix:"
-    return f"{summary}\n\n{head}\n{listed}"
+    shown = "".join(f"\n\nExample: {example}" for example in examples)
+    return f"{summary}\n\n{head}\n{listed}{shown}"
 
 
 def violations(rules: Sequence[ToolRule], subject: Any) -> list[tuple[ToolRule, str]]:

@@ -55,6 +55,11 @@ class HarnessTool:
     #: agent and every check of the contract settles that work first, so no one reads a result
     #: that is not yet computed.
     defers: bool = False
+    #: The JSON schema of the arguments, built from the workspace each time an agent task starts,
+    #: for a choice code can list (a column, an open finding): an enum the model cannot misspell.
+    #: ``None`` keeps the schema of the tool's own argument model. The tool then gets the parsed
+    #: arguments as a ``dict``.
+    schema: Callable[[Workspace], dict[str, Any]] | None = None
 
 
 class Repaired(BaseModel):
@@ -141,7 +146,10 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
     looks = [t for t in _builtins(spec, ws, []) if t.name in _LOOKS] if ws is not None else []
     token = _tools.set(
         [
-            *(_wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle) for ht in spec.tools),
+            *(
+                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws)
+                for ht in spec.tools
+            ),
             *looks,
             *project_tools(),
         ]
@@ -190,6 +198,7 @@ def _wrapped(
     action: ActionType,
     pipeline: ActionPipeline,
     settle: Callable[[RunContext, Workspace], None] | None = None,
+    ws: Workspace | None = None,
 ) -> Tool[Any]:
     """The tool with its call routed through ``pipeline.submit``: a queued or refused call
     returns the outcome to the agent instead of the tool's result. A call that does not defer
@@ -223,7 +232,8 @@ def _wrapped(
             }
         return {"outcome": outcome.value, "reason": reason or "waiting for the researcher"}
 
-    return replace(ht.tool, run=run)
+    shown = ht.schema(ws) if ht.schema is not None and ws is not None else ht.tool.parameters
+    return replace(ht.tool, run=run, parameters=shown)
 
 
 def _json(value: Any, limit: int) -> str:
@@ -656,9 +666,15 @@ async def work(
             state.allowance = max(1, int(ctx.settings.item_budget_share * ctx.budget.remaining))
         allowance = state.allowance
         max_attempts = ctx.settings.item_max_attempts
-        wrapped = [
-            _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle) for ht in spec.tools
-        ]
+
+        def wrapped_now() -> list[Tool[Any]]:
+            """The tools with the schemas the workspace gives them now."""
+            return [
+                _wrapped(ht, action_of(spec, ht.action), pipeline, spec.settle, ws)
+                for ht in spec.tools
+            ]
+
+        wrapped = wrapped_now()
         items = {item.key: item for item in spec.contract}
         outcomes = {o.key: o for o in spec.outcomes}
         coded: dict[str, list[str]] = {}
@@ -727,7 +743,7 @@ async def work(
                 system=spec.system_prompt,
                 task=pending["task"],
                 frame_results=True,
-                tools=[*wrapped, *builtins],
+                tools=[*wrapped_now(), *builtins],
                 finish=Finish(
                     Repaired,
                     _accepted(spec, scope, ws, gave_up, pipeline, entries_before, coded),

@@ -36,6 +36,8 @@ def test_the_description_holds_every_rule_word_for_word():
     text = describe("Say something.", RULES)
     assert text.startswith("Say something.")
     assert all(f"- {rule.text}" in text for rule in RULES)
+    assert "Example:" not in text
+    assert describe("Say.", RULES, ["say(text='ok')"]).endswith("Example: say(text='ok')")
 
 
 def test_a_subject_that_breaks_rules_gets_each_problem_rule_and_fix():
@@ -70,3 +72,19 @@ async def test_the_tool_event_carries_the_result_of_the_check():
     assert checks == [NO_DIGIT.text, ACCEPTED]
     refused = next(p for kind, p in host.events if kind.endswith("agent.tool"))
     assert refused["ok"] is False
+
+
+def test_a_tool_schema_built_from_the_workspace_reaches_the_agent_task():
+    from logos_contract.actions import ActionGroup, ActionType
+
+    from logos_engine.harness.actions import ActionPipeline  # noqa: F401
+    from logos_engine.harness.loop import HarnessTool, _wrapped
+
+    shown = {"type": "object", "properties": {"finding": {"enum": ["a", "b"]}}}
+    tool = Tool("say", "Say.", Say, lambda ctx, args: {})
+    ht = HarnessTool(tool, "demo.say", schema=lambda ws: {**shown, "seen": ws})
+    action = ActionType(name="demo.say", group=ActionGroup.object_drafting)
+    wrapped = _wrapped(ht, action, pipeline=None, ws="the workspace")  # type: ignore[arg-type]
+    assert wrapped.parameters["properties"]["finding"]["enum"] == ["a", "b"]
+    assert wrapped.parameters["seen"] == "the workspace"
+    assert _wrapped(HarnessTool(tool, "demo.say"), action, pipeline=None, ws="w").parameters is None  # type: ignore[arg-type]
