@@ -73,8 +73,19 @@ def mapping(ws: Workspace, name: str) -> dict[str, Any]:
     return dict(ws.get(name) or {})
 
 
+def aside_of(ws: Workspace) -> dict[str, Any]:
+    """The hypotheses set aside, by id: why, and which primary replaced one set aside."""
+    return mapping(ws, "set_aside")
+
+
 def hypotheses_of(ws: Workspace) -> list[dict[str, Any]]:
-    return list(ws.get("hypotheses") or [])
+    """The hypotheses the plan covers: those of the set that were not set aside. When the primary
+    was set aside, the first one left is the primary."""
+    aside = aside_of(ws)
+    found = [h for h in ws.get("hypotheses") or [] if h["id"] not in aside]
+    if found and not any(h["primary"] for h in found):
+        found[0] = {**found[0], "primary": True}
+    return found
 
 
 def hypothesis_of(ws: Workspace, hid: str) -> dict[str, Any] | None:
@@ -104,9 +115,6 @@ def split_kind(ws: Workspace) -> str:
     return str(split_of(ws).get("kind") or "none")
 
 
-#: What the researcher said of the data they have seen. ``recorded`` holds their words,
-#: ``none_seen`` their statement that they saw nothing, ``not_recorded`` that no reply exists.
-PRIOR_STATUSES = ("recorded", "none_seen", "not_recorded")
 NOT_ASKED = "the researcher was not asked, or did not reply"
 
 

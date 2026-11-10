@@ -1,6 +1,7 @@
 """The origin of the SESOI is typed and checked: a card the hypothesis cites, the scale of the
 instrument, a recorded reply of the researcher, or a convention that code computes."""
 
+import numpy as np
 import pytest
 from logos_engine import AskLimitReached
 from logos_engine.harness import Actor
@@ -10,7 +11,12 @@ from logos_experiment_design import releases
 from logos_experiment_design.plan import _rule, assemble
 from logos_experiment_design.report.render import _decision_lines
 from logos_experiment_design.tools import decision
-from logos_experiment_design.tools.decision import CONVENTION_NOTE, SMALL_BY_METRIC, rule_problems
+from logos_experiment_design.tools.decision import (
+    CONVENTION_NOTE,
+    SMALL_BY_METRIC,
+    SMALL_STANDARDIZED,
+    rule_problems,
+)
 from logos_experiment_design.workspace import mapping, put
 from tests.support import world
 from tests.support.world import call
@@ -169,8 +175,34 @@ def test_the_convention_of_a_slope_does_not_depend_on_the_unit_of_the_exposure(m
     dollars = decision.convention_value(None, "H1")[0]
     _slope_world(monkeypatch, {"sat": 2.0, "pay": 50.0})
     thousands = decision.convention_value(None, "H1")[0]
-    assert dollars == pytest.approx(0.2 * 2.0 / 50_000.0)
+    assert dollars == pytest.approx(0.1 * 2.0 / 50_000.0)
     assert thousands == pytest.approx(dollars * 1000.0)
+
+
+def test_the_same_relation_has_the_same_margin_as_a_slope_a_correlation_and_a_binary_contrast(
+    monkeypatch,
+):
+    """Independent values: a sample with a correlation of exactly the small r has an OLS slope
+    equal to the margin of the slope, and a binary contrast at the margin of the difference has
+    a point-biserial correlation of about the same r."""
+    rng = np.random.default_rng(3)
+    x = rng.normal(0, 4.0, 5000)
+    noise = rng.normal(0, 1.0, 5000)
+    noise = noise - np.polyval(np.polyfit(x, noise, 1), x)  # exactly uncorrelated with x
+    y = 0.1 * (x - x.mean()) / x.std() * noise.std() / np.sqrt(1 - 0.1**2) + noise
+    assert np.corrcoef(x, y)[0, 1] == pytest.approx(0.1, abs=1e-9)
+    slope = np.polyfit(x, y, 1)[0]
+    _slope_world(monkeypatch, {"sat": float(y.std()), "pay": float(x.std())})
+    assert decision.convention_value(None, "H1")[0] == pytest.approx(slope, rel=1e-3)
+    monkeypatch.setattr(decision, "_metric", lambda _ws, _hid: "pearson_r")
+    assert decision.convention_value(None, "H1")[0] == pytest.approx(
+        np.corrcoef(x, y)[0, 1], abs=1e-9
+    )
+    d = SMALL_STANDARDIZED
+    group = np.repeat([0.0, 1.0], 50_000)
+    outcome = np.concatenate([np.zeros(50_000), np.full(50_000, d)])
+    outcome = outcome + np.tile(np.linspace(-1.7320508, 1.7320508, 50_000), 2)  # sd 1 inside
+    assert np.corrcoef(group, outcome)[0, 1] == pytest.approx(0.1, abs=0.002)
 
 
 def test_the_convention_of_a_coded_exposure_stays_in_outcome_units(monkeypatch):
@@ -353,7 +385,7 @@ def test_a_slope_of_a_numeric_exposure_also_gives_the_change_per_standard_deviat
     monkeypatch.setattr(releases, "released_sd", lambda _ws, column: spreads[column])
     question = decision.margin_question(ctx, ws, "H1", 0.5)
     assert question.startswith(
-        "For H1: a change of 0.5 in JobSat for each one more WorkExp. "
+        "For H1: a change of 0.5 in JobSat for each extra unit of WorkExp. "
         "Is this the smallest change worth acting on?"
     )
     assert "JobSat has a standard deviation of 2, so 0.5 is about 0.25 of one standard" in question
@@ -436,7 +468,7 @@ def test_a_convention_slope_releases_both_spreads_and_divides_by_the_exposure_sp
     first = call(ctx, ws, "set_decision_rule", **rule(0, "convention"))
     sd_y, sd_x = releases.released_sd(ws, "JobSat"), releases.released_sd(ws, "WorkExp")
     assert sd_y and sd_x and first["ok"]
-    assert first["sesoi"] == float(f"{0.2 * sd_y / sd_x:.4g}")
+    assert first["sesoi"] == float(f"{0.1 * sd_y / sd_x:.4g}")
     sent = len(ctx.sent)
     assert call(ctx, ws, "set_decision_rule", **rule(0, "convention"))["sesoi"] == first["sesoi"]
     assert len(ctx.sent) == sent  # the releases are reused
@@ -529,3 +561,41 @@ def test_margin_questions_of_a_wide_set_are_not_counted_against_the_limit(tmp_pa
         ctx, ws, "set_decision_rule", **{**world.RULES[0], "sesoi_source_kind": "researcher"}
     )["ok"]
     assert len(ctx.asked) == 4
+
+
+def _literature_world(monkeypatch, found, metric="pearson_r"):
+    _slope_world(monkeypatch, {"sat": 2.0, "pay": 50.0})
+    monkeypatch.setattr(decision, "_metric", lambda _ws, _hid: metric)
+    monkeypatch.setattr(
+        decision,
+        "hypothesis_of",
+        lambda _ws, _hid: {"exposure": ["pay"], "outcome": ["sat"], "prior_effect_range": found},
+    )
+
+
+PUBLISHED = {"measure": "correlation", "low": -0.3, "high": 0.06, "card_ids": ["c1", "c2"]}
+
+
+def test_a_published_correlation_is_the_margin_on_the_scale_of_the_metric(monkeypatch):
+    _literature_world(monkeypatch, PUBLISHED)
+    assert decision.literature_value(None, "H1") == (0.06, "c1")
+    _literature_world(monkeypatch, PUBLISHED, "linear_coefficient")
+    assert decision.literature_value(None, "H1") == (pytest.approx(0.06 * 2.0 / 50.0), "c1")
+
+
+def test_a_large_published_correlation_never_widens_the_conventional_margin(monkeypatch):
+    _literature_world(monkeypatch, {**PUBLISHED, "low": 0.4, "high": 0.5})
+    assert decision.literature_value(None, "H1") == (decision.SMALL_R, "c1")
+
+
+def test_without_a_published_correlation_on_a_readable_scale_there_is_no_literature_margin(
+    monkeypatch,
+):
+    _literature_world(monkeypatch, None)
+    assert decision.literature_value(None, "H1") == (None, None)
+    _literature_world(monkeypatch, {**PUBLISHED, "measure": "odds ratio"})
+    assert decision.literature_value(None, "H1") == (None, None)
+    _literature_world(monkeypatch, PUBLISHED, "eta_squared")
+    assert decision.literature_value(None, "H1") == (None, None)
+    _literature_world(monkeypatch, {**PUBLISHED, "low": 0.0, "high": 0.4})
+    assert decision.literature_value(None, "H1") == (None, None)

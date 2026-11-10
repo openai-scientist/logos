@@ -1,10 +1,11 @@
 import copy
 
+import numpy as np
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import content_hash
 from logos_engine.harness import Actor
 
-from logos_experiment_design import adjustment, plan, programs
+from logos_experiment_design import adjustment, plan, programs, releases
 from logos_experiment_design.report.render import render_preregistration, render_sap
 from logos_experiment_design.workspace import mapping, put
 from tests.support import world
@@ -88,6 +89,23 @@ def test_a_column_after_the_outcome_an_identifier_and_a_date_are_not_in_the_wide
     assert {"Age", "OrgSize", "EdLevel"}.isdisjoint(wide) and "AISelect" in wide
 
 
+def test_a_near_copy_of_an_outcome_is_not_in_the_wide_set_and_another_column_is(tmp_path):
+    ws = _own_world(tmp_path)
+    _with_programs(ws, covariates=[])
+    before = adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
+    assert {"WorkExp", "Age"} <= set(before)
+    snapshot = copy.deepcopy(ws.get("snapshot"))
+    profile = snapshot.setdefault("profile", {})
+    profile["anomalies"] = [
+        *profile.get("anomalies", []),
+        {"id": "near_copy:JobSat+WorkExp", "kind": "near_copy", "columns": ["JobSat", "WorkExp"]},
+    ]
+    put(ws, "snapshot", snapshot, Actor.code)
+    wide = adjustment.wide_set(ws, mapping(ws, "programs")["H1"])
+    assert "WorkExp" not in wide and "Age" in wide
+    assert set(before) - set(wide) == {"WorkExp"}
+
+
 def test_the_plan_hash_and_the_lock_cover_the_comparison_forks(planned):
     _, ws = planned
     full = plan.assemble(ws)
@@ -115,3 +133,48 @@ def test_the_comparison_forks_stay_out_of_the_design_diagnosis(planned):
     _, ws = planned
     compiled = mapping(ws, "compile_status")["H1"]["forks"]
     assert not {"no_adjustment", "wide_adjustment"} & set(compiled)
+
+
+def _numeric_exposure_world(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="lock")
+    _with_programs(ws, exposure=["WorkExp"], population=[])
+    return ctx, ws
+
+
+def test_a_numeric_exposure_gets_the_trim_fork_cut_at_its_released_99th_percentile(tmp_path):
+    ctx, ws = _numeric_exposure_world(tmp_path)
+    assert adjustment.trim_fork(ws, "H1") is None  # no release shows the percentile yet
+    assert releases.release_missing(ctx, ws, [releases.spread_args(ws, "WorkExp")]) is None
+    fork = adjustment.trim_fork(ws, "H1")
+    cut = releases.released_quantile(ws, "WorkExp", 99)
+    assert fork is not None and cut is not None
+    # a release reads the rows every release reads, not the whole table, so the two only come close
+    truth = float(np.percentile(world.make_frame()["WorkExp"], 99))
+    assert abs(cut - truth) <= 0.05 * truth
+    program = fork["program"]
+    assert program.population[-1].model_dump() == {
+        "variable": "WorkExp",
+        "levels": [],
+        "min": None,
+        "max": cut,
+    }
+    assert program.covariates == mapping(ws, "programs")["H1"]["covariates"]
+    assert program.family == mapping(ws, "programs")["H1"]["family"]
+    assert program.experiment_id.endswith("-fork-trim_exposure")
+    assert "comparison" not in fork
+
+
+def test_the_trim_fork_is_in_the_plan_and_the_lock_but_not_a_comparison(tmp_path):
+    ctx, ws = _numeric_exposure_world(tmp_path)
+    releases.release_missing(ctx, ws, [releases.spread_args(ws, "WorkExp")])
+    shown = _forks(ws, "H1")
+    assert "trim_exposure" in shown and not shown["trim_exposure"].get("comparison")
+    sha = programs.sha(IndexedExperiment.model_validate(shown["trim_exposure"]["program"]))
+    assert sha in plan.program_hashes(ws)
+
+
+def test_a_categorical_exposure_gets_no_trim_fork(planned):
+    _, ws = planned
+    assert adjustment.trim_fork(ws, "H1") is None
+    assert "trim_exposure" not in _forks(ws, "H1")

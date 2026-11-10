@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,11 +12,19 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel
 
-from logos_experiment_design import items
+from logos_experiment_design import items, programs
 from logos_experiment_design.plan import assemble, lock_for
+from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.prior import prior_pending
-from logos_experiment_design.workspace import hypotheses_of, put
+from logos_experiment_design.workspace import (
+    diagnosis_alpha,
+    hypotheses_of,
+    limits_of,
+    mapping,
+    put,
+    split_of,
+)
 
 LOCK_PLAN = "experiment_design.lock_plan"
 #: The call runs only when the researcher approved it, so the approving actor is the researcher.
@@ -39,26 +48,138 @@ def lock_refusal(ws: Workspace) -> str | None:
     return prior_pending(ws)
 
 
+def claim_words(key: str) -> str:
+    """The exposure and the outcome of a claim key in plain words, without its direction."""
+    parts = [p for p in re.split(r"\||->", key) if any(c.isalpha() for c in p)]
+    return " and ".join(p.replace("+", " and ").replace("_", " ") for p in parts[:2])
+
+
+def _runs(count: int) -> str:
+    return f"{count} earlier run" + ("" if count == 1 else "s")
+
+
 def not_fresh_note(ws: Workspace) -> str:
-    """The claims of the plan that earlier runs on this dataset file already unsealed, and the
-    runs that did, in words for the lock question. Empty on a first run. It labels the plan and
-    refuses nothing."""
+    """Which planned claims earlier runs on this dataset file already unsealed, with the number of
+    runs and not their ids, in words for the lock question. Empty on a first run. It labels the
+    plan and refuses nothing."""
     prior = Inputs(prior_unseals=ws.get("prior_unseals") or [])
     lines = []
     for h in hypotheses_of(ws):
         if earlier := prior.earlier_runs(h["claim_key"]):
-            lines.append(
-                f"Not fresh: {h['id']} ({h['claim_key']}) was already unsealed by "
-                f"{earlier.count} earlier run(s) on this dataset file: "
-                f"{', '.join(earlier.run_ids)}."
-            )
+            lines.append(f"{h['id']} ({claim_words(h['claim_key'])}): {_runs(earlier.count)}.")
+    if lines:
+        lines.insert(
+            0, "Not fresh: earlier runs already saw this result on this file. Hypotheses affected:"
+        )
     if unreadable := prior.earlier_runs(""):
         lines.append(
-            f"{unreadable.count} earlier run(s) on this dataset file unsealed results whose claims "
-            f"could not be read ({', '.join(unreadable.run_ids)}), so any claim here may not be "
-            "fresh."
+            f"{_runs(unreadable.count)} on this dataset file unsealed results whose claims could "
+            "not be read, so any claim here may not be fresh."
         )
     return "\n".join(lines)
+
+
+_SOURCE_SHOWN = 120
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _adjustment_words(dag: dict[str, Any] | None) -> str:
+    if dag is None:
+        return "no diagram, since the claim is not causal"
+    chosen = ", ".join(dag.get("adjustment_set") or []) or "nothing"
+    left = dag.get("residual_confounders") or []
+    return chosen + (
+        f"; causes it cannot measure and does not block: {', '.join(left)}" if left else ""
+    )
+
+
+def _split_words(ws: Workspace) -> str:
+    split = split_of(ws)
+    fractions, sizes = split.get("fractions") or {}, split.get("sizes") or {}
+    if not fractions:
+        return "no split: all rows are used for the confirmatory test"
+    parts = [
+        f"{name} {round(share * 100)}%" + (f" ({sizes[name]} rows)" if name in sizes else "")
+        for name, share in fractions.items()
+    ]
+    return ", ".join(parts)
+
+
+def _unit_lines(ws: Workspace, hid: str) -> list[str]:
+    """What the plan does about a column the snapshot flags as recorded in another unit."""
+    program = programs.current(ws, hid)
+    if program is None:
+        return []
+    lines = []
+    for u in programs.unit_limitations(ws, hid, program.model_dump(mode="json")):
+        levels = ", ".join(u["levels"])
+        where = f"{u['column']} is recorded in another unit where {u['by']} is {levels}"
+        if u["how"] == "excludes":
+            lines.append(f"  Rows left out: {where}; the population excludes those rows.")
+        elif u["how"] == "keeps":
+            said = _clip(u["reason"], _SOURCE_SHOWN)
+            lines.append(
+                f"  Kept at your request: {where} (you wrote: {said}); "
+                "the estimate mixes two units."
+            )
+        else:
+            lines.append(f"  Limit: {where}; the program does not handle it.")
+    return lines
+
+
+def plan_words(ws: Workspace) -> str:
+    """The plan the researcher is asked to lock, in plain words: for each hypothesis its exposure
+    and outcome, the variables adjusted for, the smallest effect that matters with where it comes
+    from, the test level and the split of the rows. Nothing else of the plan is shown."""
+    estimands = mapping(ws, "estimands")
+    rules = mapping(ws, "decision_rules")
+    dags = mapping(ws, "dags")
+    lines = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        estimand = estimands.get(hid) or {}
+        exposure = (estimand.get("exposure") or {}).get("variable") or ", ".join(h["exposure"])
+        outcome = (estimand.get("outcome") or {}).get("variable") or ", ".join(h["outcome"])
+        rule = rules.get(hid)
+        margin = (
+            f"{rule['sesoi']} (from {rule['sesoi_source_kind']}: "
+            f"{_clip(rule['sesoi_source'], _SOURCE_SHOWN)})"
+            if rule
+            else "not set"
+        )
+        lines += [
+            f"{hid}{' (primary)' if h['primary'] else ''}: {exposure} -> {outcome}",
+            f"  Adjusts for: {_adjustment_words(dags.get(hid))}.",
+            *[
+                f"  Left out at your request: {name} (you wrote: {_clip(reason, _SOURCE_SHOWN)}); "
+                "the estimate is not adjusted for it."
+                for name, reason in sorted(programs.waived_of(ws, hid).items())
+            ],
+            *_unit_lines(ws, hid),
+            f"  Smallest effect that matters: {margin}.",
+            f"  Tested at level {diagnosis_alpha(ws, hid):.4g}.",
+        ]
+    if not lines:
+        return ""
+    alpha = limits_of(ws).alpha
+    lines.append(f"Level {alpha} for the whole study, shared across the hypotheses.")
+    lines.append(f"Rows: {_split_words(ws)}.")
+    lines.append(
+        "To change the plan, answer no and type what to change, for example which variable to "
+        "drop from an adjustment set."
+    )
+    return "\n".join(lines)
+
+
+def lock_question_words(ws: Workspace) -> str:
+    """The plan in words, the hypotheses it leaves out, then the earlier-runs note when there is
+    one."""
+    aside = [f"Set aside: {line}" for line in set_aside_words(ws)]
+    return "\n".join(part for part in (plan_words(ws), *aside, not_fresh_note(ws)) if part)
 
 
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
@@ -85,6 +206,6 @@ def lock_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             LOCK_PLAN,
-            describe=lambda args: not_fresh_note(current_workspace()),
+            describe=lambda args: lock_question_words(current_workspace()),
         )
     ]

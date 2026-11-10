@@ -56,7 +56,7 @@ def test_the_researcher_sees_the_strategy_when_asked_to_approve():
     from logos_experiment_design.tools.estimands import DefineArgs, describe_estimands
 
     text = describe_estimands(DefineArgs.model_validate(with_strategy("while_on_treatment")))
-    assert "events after the exposure: while on treatment" in text
+    assert "Events after the exposure: while on treatment." in text
 
 
 def _time_axis(ws, column, axis):
@@ -161,3 +161,23 @@ def test_the_cards_state_the_new_requirements_with_the_right_status():
         "Choose the number of repetitions",
     ):
         assert one(start).status == "different" and one(start).detail
+
+
+def test_the_reviewer_reads_the_profile_and_dictionary_but_never_a_release_answer():
+    from types import SimpleNamespace
+
+    from logos_experiment_design.review import readable
+
+    stored = {
+        "snapshot": {
+            "profile": {"quality": {"rows": 10}},
+            "dictionary": [{"column": "Pay", "unit": "USD"}],
+        },
+        "decision_rules": {"H1": {"sesoi": 0.2}},
+        "sesoi_statements": {"H1": {"sesoi": 0.2}},
+        "release_answers": {"R1": {"columns": {"Pay": {"sd": 0.4172}}}},
+    }
+    shown = readable(SimpleNamespace(get=lambda name: stored.get(name)))
+    assert shown["dictionary"] == {"Pay": {"column": "Pay", "unit": "USD"}}
+    assert shown["profile"] == {"quality": {"rows": 10}}
+    assert "release_answers" not in shown and "0.4172" not in str(shown)

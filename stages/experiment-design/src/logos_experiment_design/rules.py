@@ -83,6 +83,18 @@ ENGINE = (
         "tools.prior:prior_pending",
     ),
     Rule(
+        "Code refuses a waiver when the researcher typed no refusal",
+        "programs:waiver_problems",
+    ),
+    Rule(
+        "may not enter a program unless its population has a filter on the context column",
+        "programs:unit_problems",
+    ),
+    Rule(
+        "pass waived_units with an entry {name, reason} for the column",
+        "programs:unit_waiver_problems",
+    ),
+    Rule(
         "A variable that a population filter holds at one value is not a covariate",
         "tools.program:constant_covariate_problems",
     ),
@@ -145,6 +157,7 @@ ENGINE = (
         "The kinds instrument and researcher both need a recorded reply",
         "tools.decision:_confirm_margin",
     ),
+    Rule("the kind literature takes no typed sesoi", "tools.decision:literature_value"),
     Rule("the kind instrument is kept with a limitation", "plan:_rule"),
     Rule(
         "The kind convention takes no sesoi: code releases the spread of the outcome",
@@ -173,6 +186,14 @@ ENGINE = (
         "science.label:label_limits",
     ),
     Rule(
+        "gives the decision rule of each hypothesis it diagnoses the label the diagnosis allows",
+        "tools.diagnosis:_settle_label",
+    ),
+    Rule(
+        "Code allows it only when two different programs of that hypothesis failed on the twin",
+        "tools.aside:aside_problem",
+    ),
+    Rule(
         "A new SESOI, a new direction or a new program needs a new diagnosis.",
         "plan:current_diagnosis",
     ),
@@ -192,11 +213,20 @@ ENGINE = (
         "whose family adjusts for covariates",
         "adjustment:comparison_forks",
     ),
+    Rule(
+        "Code adds a third fork, trim_exposure, to a hypothesis whose exposure is one numeric "
+        "scale column",
+        "adjustment:trim_fork",
+    ),
     Rule("refuses a second population of an outcome", "tools.diagnosis:_second_population"),
     Rule("is not met; make the program cheaper", "items:check_design_diagnosis"),
     Rule(
         "each hypothesis maps the variables of its program to the validation columns",
         "tools.validation:validation_problems",
+    ),
+    Rule(
+        "A harmonisation with no pair and no recorded absence is not an answer",
+        "items:check_external_validation",
     ),
     Rule("After the lock no tool changes the plan.", "guards:locked_guard"),
     Rule("lock_plan is the researcher's action.", "guards:lock_guard"),
@@ -1128,6 +1158,9 @@ BOUNDARIES = (
     Boundary("version", "derive", "plan:assemble"),
     Boundary("pinned", "derive", "plan:assemble"),
     Boundary("hypotheses", "derive", "plan:assemble"),
+    Boundary("not_studied", "derive", "plan:assemble"),
+    Boundary("set_aside", "derive", "plan:assemble"),
+    Boundary("set_aside", "check", "tools.aside:aside_problem"),
     Boundary("hypotheses.claim_type", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.role", "derive", "plan:_hypothesis"),
     Boundary("hypotheses.outcome_requirements", "derive", "plan:_hypothesis"),
@@ -1164,10 +1197,11 @@ BOUNDARIES = (
     Boundary("hypotheses.program", "check", "programs:problems"),
     Boundary("hypotheses.program", "check", "items:check_programs"),
     Boundary("hypotheses.tail_choices", "check", "items:tail_problems"),
+    Boundary("hypotheses.waived_covariates", "check", "programs:waiver_problems"),
     # The label must equal what the current diagnosis allows (power against min_power and its
     # recorded limits). Before a diagnosis exists the label is not tested.
     Boundary("hypotheses.label", "check", "tools.decision:rule_problems"),
-    Boundary("hypotheses.label_reason", "derive", "plan:_label_reason"),
+    Boundary("hypotheses.label_reason", "derive", "plan:label_reason"),
     Boundary("hypotheses.decision_rule", "check", "tools.decision:rule_problems"),
     Boundary("hypotheses.decision_rule.alpha", "derive", "plan:_rule"),
     Boundary("hypotheses.decision_rule.metric", "derive", "plan:_rule"),

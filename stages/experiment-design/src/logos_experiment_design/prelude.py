@@ -53,7 +53,7 @@ def _read[M: (DatasetSnapshot, HypothesisSet)](
 
 
 def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
-    hid = f"H{position}"
+    hid = entry.get("id") or f"H{position}"
     if entry["claim_type"] not in CLAIM_TYPES:
         raise StepError(
             INVALID_PARAMS,
@@ -111,6 +111,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     put(ws, "snapshot", body, Actor.code)
+    put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
     put(ws, "hypotheses", hypotheses, Actor.code)
     put(ws, "variables", body["dictionary"], Actor.code)
     named = {v for h in hypotheses for v in (*h["exposure"], *h["outcome"], *h["covariates"])}
@@ -174,6 +175,21 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         ws,
         "plan_requirements",
         (body["cleaning_recipe"] or {}).get("plan_requirements") or [],
+        Actor.code,
+    )
+    # A scale_shift anomaly lists the column first, then the column whose levels mark the rows.
+    put(
+        ws,
+        "unit_shifts",
+        [
+            {
+                "column": a["columns"][0],
+                "by": a["columns"][1],
+                "levels": list(a.get("levels") or []),
+            }
+            for a in (body.get("profile") or {}).get("anomalies") or []
+            if a.get("kind") == "scale_shift" and len(a.get("columns") or []) == 2
+        ],
         Actor.code,
     )
     # A column with no levels (an identifier, a measured number) cannot name a population by a

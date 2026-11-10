@@ -1,7 +1,7 @@
 """The researcher says what they have already seen of the data; only their recorded reply counts."""
 
 import pytest
-from logos_contract.actions import CATALOGUE, Level
+from logos_contract.actions import CATALOGUE
 from logos_engine import AskLimitReached
 from logos_engine.harness import bound_workspace
 
@@ -28,8 +28,8 @@ def prior_of(ws):
     return assemble(ws).hypotheses[0]["prior_knowledge"]
 
 
-def test_the_action_is_a_pinned_question_with_words_of_its_own():
-    assert ACTIONS[NAME].floor is Level.must_ask
+def test_the_action_has_words_of_its_own_and_the_tool_puts_the_question():
+    assert ACTIONS[NAME].floor is None
     assert NAME in CHECKPOINTS and CHECKPOINTS[NAME].decides
 
 

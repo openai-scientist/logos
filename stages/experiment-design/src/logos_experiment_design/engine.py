@@ -40,6 +40,7 @@ from logos_experiment_design.prelude import PRELUDE
 from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, design_tools
+from logos_experiment_design.tools.aside import aside_gaps
 from logos_experiment_design.tools.lock import LOCK_PLAN
 
 ENGINE_KEY = names.ENGINE_KEY
@@ -104,7 +105,19 @@ with read_object only the objects the item at hand needs; contract_status tells 
   keeps it and the program leaves it out. For a claim that is not causal, the covariates of the
   program are exactly the covariates the hypothesis names (less a variable a population filter
   holds at one value), and a family that adjusts is chosen when it names any; never call
-  set_program with fewer.
+  set_program with fewer, except for a waiver: when the researcher typed a refusal in this stage
+  that asks to drop a covariate, pass waived_covariates with an entry {name, reason} for it, the
+  reason quoting four consecutive words of what they wrote. Code refuses a waiver when the
+  researcher typed no refusal, and records each one as a limitation of the plan that names the
+  researcher as the actor.
+  A column the snapshot flags as recorded in another unit in some rows (a scale_shift anomaly:
+  the column, the context column and the levels of the flagged rows) may not enter a program
+  unless its population has a filter on the context column with levels that leave the flagged rows
+  out; a covariate on the context column does not fix a slope. The only other way is a refusal the
+  researcher typed in this stage that asks to keep those rows: pass waived_units with an entry
+  {name, reason} for the column, the reason quoting four consecutive words of what they wrote.
+  Code refuses a program that does neither, and records the filter or the waiver as a limitation
+  of the plan and of the lock question.
 - Programs: set_program picks a registry family from "families" for each hypothesis; only registry
   families exist, and Analyst code is not available. When no family fits, call cannot_repair. The
   dictionary lists no levels: call show_levels for a categorical variable before you name a
@@ -150,7 +163,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   difference_of_proportions in (-1, 1), cramers_v, eta_squared and epsilon_squared in (0, 1). The
   SESOI is above zero and states its source. sesoi_source_kind is one of literature, instrument,
   researcher or convention; sesoi_source says why in words. The kind literature needs a
-  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). The kind
+  sesoi_card_id of a card the hypothesis cites (the hypothesis stage's card ids). When the
+  hypothesis carries a prior_effect_range with a published correlation, code computes the margin
+  from the smallest published r, the kind literature takes no typed sesoi, and the kind convention
+  is refused. The kind
   instrument needs an outcome that is an ordered or bounded numeric scale in outcome units
   (mean_difference or linear_coefficient, no transform of the outcome), where the scale itself
   gives the meaning, as one point of a 0 to 10 scale. The kinds instrument and researcher both
@@ -160,8 +176,9 @@ with read_object only the objects the item at hand needs; contract_status tells 
   the kind researcher is then refused, and the kind instrument is kept with a limitation that
   nobody confirmed the value. The kind convention takes no sesoi: code releases the spread of the
   outcome (and of a numeric exposure for a slope), computes a generic small effect (0.2 times the
-  released spread of the outcome in outcome units, over the released spread of a numeric exposure
-  for a slope, or the conventional small effect of the metric), refuses a number you pass, and
+  released spread of the outcome in outcome units for a difference of two groups; 0.1 times it,
+  over the released spread of a numeric exposure, for a slope, the same relation as a small
+  correlation; or the conventional small effect of the metric), refuses a number you pass, and
   refuses a metric without a defensible convention; it says nothing about the field. Code asks the
   researcher once per value and hypothesis to keep it. A yes keeps it. A no is refused; then
   propose the researcher's own value with the kind researcher. With no researcher present the
@@ -175,9 +192,16 @@ with read_object only the objects the item at hand needs; contract_status tells 
   SESOI is below min_power, it clears min_power by less than power_mcse_factor Monte Carlo errors,
   or a numeric column of the twin has a spread that differs from the release by more than
   twin_sd_max. The label speaks of power only: the twin holds no confounding. run_diagnosis
-  tells which label each hypothesis must have, and shows the power at half and double the SESOI
+  gives the decision rule of each hypothesis it diagnoses the label the diagnosis allows, with the
+  reason, and tells which label that is; it shows the power at half and double the SESOI
   for a two-group comparison. A new SESOI, a new direction or a new
   program needs a new diagnosis.
+- A program that does not compute on the twin: change it with set_program and run run_diagnosis
+  again. When the repaired program still does not compute, call set_aside for that hypothesis
+  with the reason. Code allows it only when two different programs of that hypothesis failed on
+  the twin and another hypothesis remains. The plan then locks with the others: it states the
+  hypothesis as set aside, the lock question lists it, and when it was the primary the first
+  hypothesis left becomes the primary and the lock question names it.
 - Robustness: at least one fork per hypothesis that computes on the twin, a negative control that
   is a dictionary column and no outcome of any hypothesis (or the reason there is none), the
   confounding E-value sensitivity analysis for a causal claim, and a complete-case note. Every
@@ -185,7 +209,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   cannot widen the population: its filter on the exposure keeps no level the main program drops.
   Code adds two comparison forks, no_adjustment and wide_adjustment, to every hypothesis whose
   family adjusts for covariates: do not write them, and give your own forks other changes. They
-  show how the estimate moves under other adjustment sets and never decide the verdict.
+  show how the estimate moves under other adjustment sets and never decide the verdict. Code
+  adds a third fork, trim_exposure, to a hypothesis whose exposure is one numeric scale column:
+  it keeps the rows at or below the 99th percentile of the exposure. Unlike a comparison fork it
+  can raise not_robust, and you do not write it.
 - Design diagnosis: run_diagnosis builds a twin from aggregates the data host releases, then
   measures planted-effect recovery, the permutation false-positive rate, power at the SESOI, bias
   (which counts against the plan only past its tolerance by more than power_mcse_factor Monte Carlo
@@ -208,7 +235,10 @@ with read_object only the objects the item at hand needs; contract_status tells 
   harmonisation does not pair (or a column only a covariate's transform reads) is left out of the
   validation (code records it). When the exposure, the outcome or a filter variable of a
   hypothesis has no counterpart in the source, the hypothesis needs no external validation, and an
-  entry for it is ignored and left out of the plan.
+  entry for it is ignored and left out of the plan. A harmonisation with no pair and no recorded
+  absence is not an answer: the item stays open, no tool of this stage can pair the columns, and you
+  say cannot_repair. The lock does not wait for such an item: the plan is locked without an
+  external validation and the open item is published as a gap.
 - Lock: call record_prior_knowledge once before lock_plan: code asks the researcher what they have
   already seen of this data, you pass no text, and lock_plan is refused until it has run. The plan
   states the reply, or that none was recorded. lock_plan is the researcher's action. Code builds the
@@ -246,9 +276,11 @@ def harness_spec() -> HarnessSpec:
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),
         build_handoff=handoff.build_exp_plan,
         input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET, names.HYPOTHESES, PLATFORM_DATASET],
+        required_input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET],
         settings_model=ExperimentDesignSettings,
         review_object=OBJECT,
         reviewed_actions={LOCK_PLAN: OBJECT},
+        gaps=aside_gaps,
         fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
         outputs=[
             (names.EXPERIMENT_INDEX_FILE, names.EXPERIMENT_INDEX, handoff.build_experiment_index),

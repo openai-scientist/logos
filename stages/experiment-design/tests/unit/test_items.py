@@ -9,6 +9,7 @@ from scipy.stats import norm
 from logos_experiment_design import items
 from logos_experiment_design.items import CONTRACT
 from logos_experiment_design.plan import assemble
+from logos_experiment_design.workspace import put
 from tests.support import world
 from tests.support.world import call
 
@@ -38,7 +39,8 @@ def test_the_items_wait_for_the_items_they_need():
     order = {i.key: i.requires for i in CONTRACT}
     assert order["programs"] == ("estimands",)
     assert set(order["design_diagnosis"]) == {"programs", "decision_rules", "robustness"}
-    assert set(order["lock"]) == {i.key for i in CONTRACT} - {"lock"}
+    # an external validation that no tool of this stage can set must not hold the lock back
+    assert set(order["lock"]) == {i.key for i in CONTRACT} - {"lock", "external_validation"}
 
 
 def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_them(tmp_path):
@@ -49,6 +51,37 @@ def test_adjustment_and_external_validation_do_not_apply_when_nothing_calls_for_
     _, ws = world.world(tmp_path, hypothesis_set=body, validation=False)
     assert items.check_adjustment(ws).not_applicable
     assert items.check_external_validation(ws).not_applicable
+
+
+def test_a_validation_source_whose_harmonisation_answers_nothing_leaves_the_item_open(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="prior_knowledge")
+    assert items.check_external_validation(ws).ok  # positive control: pairs and absences recorded
+    assert "H1" in assemble(ws).external_validation
+    sources = copy.deepcopy(ws.get("validation_sources"))
+    sources[0]["harmonisation"] = {"pairs": [], "absent": []}
+    put(ws, "validation_sources", sources)
+    result = items.check_external_validation(ws)
+    assert not result.ok and not result.not_applicable
+    assert "pairs no column of validation" in result.reason
+    assert "the dataset stage must harmonise it first" in result.reason
+
+
+def test_an_empty_harmonisation_does_not_hold_the_lock_but_a_missing_validation_does(tmp_path):
+    ctx, ws = world.world(tmp_path)
+    world.fill(ctx, ws, until="external_validation")
+    ctx.reply = ("researcher", "approve", "")
+    # positive control: pairs are recorded and the validation is not set, so the lock waits for it
+    assert any(r.startswith("external_validation:") for r in items.unmet(ws))
+    sources = copy.deepcopy(ws.get("validation_sources"))
+    sources[0]["harmonisation"] = {"pairs": [], "absent": []}
+    put(ws, "validation_sources", sources)
+    assert not items.check_external_validation(ws).ok
+    assert not any(r.startswith("external_validation:") for r in items.unmet(ws))
+    assert call(ctx, ws, "record_prior_knowledge")["ok"]
+    assert call(ctx, ws, "lock_plan").get("ok")
+    assert assemble(ws).external_validation is None
+    assert not items.check_external_validation(ws).ok  # still open: published as a gap
 
 
 def test_a_finished_plan_has_every_item_green_but_the_lock(planned):
@@ -167,7 +200,11 @@ def test_the_label_follows_the_diagnosed_power_and_a_new_sesoi_stales_the_diagno
     )
     result = call(ctx, ws, "run_diagnosis", hypothesis_ids=["H1"])
     assert result["diagnosed"]["H1"]["label_must_be"] == "exploratory"
-    assert "H1: the label must be exploratory" in items.check_decision_rules(ws).reason
+    # the diagnosis settles the label of H1 by code; H2 was not diagnosed again, so it still reads
+    # the old power and the check names it
+    assert result["diagnosed"]["H1"]["label_set_by_code"] == "exploratory"
+    assert ws.get("decision_rules")["H1"]["label"] == "exploratory"
+    assert "H1" not in items.check_decision_rules(ws).reason
     assert "must be exploratory" in call(ctx, ws, "set_decision_rule", **small)["error"]
     assert call(ctx, ws, "set_decision_rule", **{**small, "label": "exploratory"})["ok"]
     assert "H1" not in items.check_decision_rules(ws).reason
@@ -278,6 +315,18 @@ def test_a_new_direction_or_level_stales_the_diagnosis(planned):
         assert current_diagnosis(ws, "H1") is None
     finally:
         restore()
+
+
+def test_code_runs_the_diagnosis_only_for_a_plan_that_has_none_current(planned):
+    _, ws = planned
+    assert items.diagnosis_call(ws) is None  # every diagnosis matches the plan
+    restore = edited_diagnosis(ws, "H1", lambda rule, entry: rule.update(direction="!= 0"))
+    try:
+        name, args = items.diagnosis_call(ws)  # a changed plan runs again
+        assert name == "run_diagnosis" and args.hypothesis_ids == []
+    finally:
+        restore()
+    assert items.diagnosis_call(ws) is None
 
 
 def test_every_hypothesis_is_diagnosed_at_alpha_divided_by_the_family_size(planned):

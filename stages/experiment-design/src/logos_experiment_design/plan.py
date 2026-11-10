@@ -18,6 +18,7 @@ from logos_experiment_design.report.figures import figure_slots
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.report.structure import family_structure
 from logos_experiment_design.workspace import (
+    aside_of,
     diagnosis_alpha,
     hypotheses_of,
     limits_of,
@@ -80,7 +81,7 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     return shown
 
 
-def _label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
+def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
     """Why the label holds: the diagnosed power against min_power and any limit of the diagnosis,
     written by code; without a current diagnosis, the sentence that says it has not run."""
     if rule is None:
@@ -106,6 +107,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
     rule = mapping(ws, "decision_rules").get(hid)
     shown = _rule(ws, hid)
     program = programs.current(ws, hid)
+    units = programs.unit_limitations(ws, hid, program.model_dump(mode="json")) if program else []
     return {
         "id": hid,
         "claim_key": h["claim_key"],
@@ -113,7 +115,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "claim_type": h["claim_type"],
         "role": "primary" if h["primary"] else "secondary",
         "label": rule["label"] if rule else None,
-        "label_reason": _label_reason(ws, hid, rule),
+        "label_reason": label_reason(ws, hid, rule),
         # a requirement on the outcome is never a filter; the plan states it as a limitation
         "outcome_requirements": [
             {"column": r["column"], "what": r["what"]}
@@ -126,6 +128,9 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "protocol": mapping(ws, "protocols").get(hid) or {},
         "dag": mapping(ws, "dags").get(hid),
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
+        "waived_covariates": programs.waived_of(ws, hid),
+        # absent when no program reads a column of mixed units, so a plan without one is unchanged
+        **({"unit_limitations": units} if units else {}),
         "program": program.model_dump(mode="json") if program else {},
         "decision_rule": shown or {},
         "interpretation": interpretation(hid, shown, rule["label"]) if shown and rule else [],
@@ -134,7 +139,10 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
 
 def _robustness(ws: Workspace) -> dict[str, Any]:
     result: dict[str, Any] = {}
+    active = {h["id"] for h in hypotheses_of(ws)}
     for hid, entry in mapping(ws, "robustness").items():
+        if hid not in active:
+            continue
         forks = {name: p for name, p in programs.fork_programs(ws, hid)}
         result[hid] = {
             **entry,
@@ -148,7 +156,7 @@ def _robustness(ws: Workspace) -> dict[str, Any]:
             ]
             + [
                 {**f, "program": f["program"].model_dump(mode="json")}
-                for f in adjustment.comparison_forks(ws, hid)
+                for f in adjustment.code_forks(ws, hid)
             ],
         }
     return result
@@ -172,7 +180,7 @@ def assemble(ws: Workspace) -> AnalysisPlan:
     external = {
         hid: entry
         for hid, entry in mapping(ws, "external_validation").items()
-        if not unpaired(ws, hid, entry.get("source_id"))[0]
+        if hid not in aside_of(ws) and not unpaired(ws, hid, entry.get("source_id"))[0]
     }
     return AnalysisPlan(
         id=PLAN_ID,
@@ -184,6 +192,8 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         external_validation=external if external and validation_sources_of(ws) else None,
         figure_slots=figure_slots(hypotheses),
         family_structure=family_structure(hypotheses, limits_of(ws).alpha),
+        set_aside=[{"id": hid, **record} for hid, record in aside_of(ws).items()],
+        not_studied=list(ws.get("not_studied") or []),
     )
 
 
@@ -195,7 +205,7 @@ def program_hashes(ws: Workspace) -> list[str]:
         if main is not None:
             found.append(programs.sha(main))
         found += [programs.sha(p) for _, p in programs.fork_programs(ws, h["id"])]
-        found += [programs.sha(f["program"]) for f in adjustment.comparison_forks(ws, h["id"])]
+        found += [programs.sha(f["program"]) for f in adjustment.code_forks(ws, h["id"])]
     return sorted(found)
 
 

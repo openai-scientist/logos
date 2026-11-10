@@ -68,7 +68,10 @@ class ScriptedModel:
         self.seen.append(json.dumps(messages))
         if "an independent reviewer" in messages[0]["content"]:
             self.reviewed.append(messages[1]["content"])
-            return Reply(content=json.dumps(self.review), usage=Usage(10, 5))
+            answer = json.dumps(self.review)
+            if tools:  # a review that may read answers by calling finish
+                return Reply(tool_calls=[ToolCall("r", "finish", answer)], usage=Usage(10, 5))
+            return Reply(content=answer, usage=Usage(10, 5))
         task = messages[1]["content"]
         item = re.match(r"Repair contract item (\w+)\.", task).group(1)
         position = sum(1 for m in messages if m["role"] == "assistant")
@@ -103,11 +106,16 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedModel]:
     return await h.start(), model
 
 
-def create_inputs(h: EngineHarness, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+def create_inputs(
+    h: EngineHarness,
+    snapshot: dict[str, Any] | None = None,
+    hypothesis_set: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     body = json.dumps(snapshot or world.snapshot_dict()).encode()
+    set_body = json.dumps(hypothesis_set or world.set_dict()).encode()
     refs = [
         h.platform.add_input(world.SNAPSHOT_SCHEMA, body, "in-snapshot"),
-        h.platform.add_input(world.SET_SCHEMA, json.dumps(world.set_dict()).encode(), "in-set"),
+        h.platform.add_input(world.SET_SCHEMA, set_body, "in-set"),
     ]
     params = {
         "dataset": {
@@ -120,11 +128,19 @@ def create_inputs(h: EngineHarness, snapshot: dict[str, Any] | None = None) -> d
 
 
 async def drive(
-    h: EngineHarness, policy: dict[str, Any], questions: list[tuple[str, int]] | None = None
+    h: EngineHarness,
+    policy: dict[str, Any],
+    questions: list[tuple[str, int]] | None = None,
+    snapshot: dict[str, Any] | None = None,
+    hypothesis_set: dict[str, Any] | None = None,
+    refuse_lock: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Approve every question the run asks until it ends; its last state and the question count.
-    ``questions`` collects each question's text and the number of review events before it."""
-    run = await h.create("light", inputs=create_inputs(h), permission_policy=policy)
+    ``questions`` collects each question's text and the number of review events before it.
+    ``refuse_lock`` is what the researcher types when they first refuse the lock question."""
+    run = await h.create(
+        "light", inputs=create_inputs(h, snapshot, hypothesis_set), permission_policy=policy
+    )
     asked = 0
     for _ in range(900):
         state = await h.state(run)
@@ -134,11 +150,17 @@ async def drive(
             if questions is not None:
                 reviews = len(h.platform.of_type("experiment_design.review"))
                 questions.append((state["open_gate"]["prompt"], reviews))
+            refusing = refuse_lock is not None and "Adjusts for" in state["open_gate"]["prompt"]
             answered = await h.answer(
-                run, state["open_gate"]["gate_id"], action="answer", option_id="approve"
+                run,
+                state["open_gate"]["gate_id"],
+                action="answer",
+                option_id="reject" if refusing else "approve",
+                **({"text": refuse_lock} if refusing else {}),
             )
             assert answered.status_code == 200, answered.text
             asked += 1
+            refuse_lock = None if refusing else refuse_lock
         await asyncio.sleep(0.02)
     else:
         pytest.fail("the run did not end")
@@ -163,10 +185,9 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
         state, asked = await drive(h, PRESENT)
     assert state["phase"] == "published", state
     # the estimands, the margin of the three hypotheses (the computed convention of two, the
-    # researcher's own value of the one with a transformed outcome), the permission to ask and the
-    # question of what the researcher has seen,
-    # the lock
-    assert asked == 7
+    # researcher's own value of the one with a transformed outcome), the one question of what the
+    # researcher has seen, the lock
+    assert asked == 6
     states = last_states(h)
     assert len(states) == 9 and set(states.values()) == {"green"}, states
     files = uploaded(h)
@@ -180,7 +201,13 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
         "rehearsal.json",
         "release_log.json",
         "design_diagnosis.json",
+        # the stage's review, published for the Platform and the PI
+        "review_findings.json",
+        "reviewed.json",
     }
+    review_meta, review_body = files["review_findings.json"]
+    assert review_meta.schema_id == "review.findings/v1"
+    assert json.loads(review_body)["passed"] is True
     meta, plan_bytes = files["exp_plan.md"]
     assert meta.primary and meta.schema_id == names.EXP_PLAN and meta.metadata["gaps"] == []
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
@@ -195,6 +222,54 @@ async def test_a_present_researcher_locks_a_plan_with_all_nine_items_green(tmp_p
     assert lock.locked_by == "researcher" and lock.split_digest == "e" * 64
     assert files["lock.json"][0].schema_id == names.LOCK
     assert render_sap(plan) == render_sap(AnalysisPlan.model_validate(plan.model_dump()))
+
+
+def _rename_h3(value: Any) -> Any:
+    """The scripted answers with every id of the third hypothesis written as H4."""
+    if isinstance(value, str):
+        return re.sub(r"\bH3\b", "H4", value)
+    if isinstance(value, dict):
+        return {k: _rename_h3(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_rename_h3(v) for v in value)
+    return value
+
+
+async def test_a_hypothesis_keeps_the_id_it_had_at_the_hypothesis_gate(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "SCRIPT", _rename_h3(SCRIPT))
+    body = world.set_dict()
+    for entry, hid in zip(body["hypotheses"], ("H1", "H2", "H4"), strict=True):
+        entry["id"] = hid
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(h, PRESENT, hypothesis_set=body)
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert [x["id"] for x in plan.hypotheses] == ["H1", "H2", "H4"]
+    index = json.loads(files["experiment_index.json"][1])
+    assert [e["experiment_id"] for e in index["experiments"]] == ["H1-main", "H2-main", "H4-main"]
+    assert "H3" not in files["sap.md"][1].decode()
+
+
+async def test_an_empty_harmonisation_leaves_a_gap_and_does_not_hold_the_lock(tmp_path):
+    snapshot = world.snapshot_dict()
+    (validation,) = [s for s in snapshot["sources"] if s["role"] == "validation"]
+    validation["harmonisation"] = {"pairs": [], "absent": []}  # the dataset stage paired nothing
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(h, PRESENT, snapshot=snapshot)
+    assert state["phase"] == "published", state
+    states = last_states(h)
+    assert states.pop("external_validation") == "needs_you"
+    assert set(states.values()) == {"green"}, states
+    files = uploaded(h)
+    assert "lock.json" in files
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert plan.external_validation is None
+    (gap,) = files["exp_plan.md"][0].metadata["gaps"]
+    assert gap.startswith("external_validation: the snapshot pairs no column of validation")
+    assert "the dataset stage must harmonise it first" in gap
 
 
 async def test_the_plan_is_reviewed_before_the_lock_question_and_a_blocking_finding_is_kept(
@@ -266,6 +341,139 @@ async def test_two_renders_of_the_locked_plan_are_identical_across_runs(tmp_path
     a, b = uploaded(first), uploaded(second)
     assert a["exp_plan.md"][1] == b["exp_plan.md"][1]
     assert a["preregistration.md"][1] == b["preregistration.md"][1]
+
+
+WORDS = "Drop the last variable from the adjustment set of the primary hypothesis"
+
+
+class Waiving(ScriptedModel):
+    """When the researcher refuses the lock with WORDS, the agent leaves the last covariate out of
+    the program of H1 with a waiver, runs the diagnosis again and asks for the lock."""
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any):
+        last = messages[-1]
+        if (
+            last["role"] == "tool"
+            and WORDS in last["content"]
+            and "did not approve" in last["content"]
+        ):
+            waived = {
+                **world.PROGRAMS[0],
+                "covariates": world.COVARIATES[:-1],
+                "waived_covariates": [
+                    {"name": world.COVARIATES[-1], "reason": f'The researcher wrote: "{WORDS}"'}
+                ],
+            }
+            return self._reply(("set_program", waived), ("run_diagnosis", {}), ("lock_plan", {}))
+        return super().complete(messages, tools, **kwargs)
+
+
+async def test_the_researcher_overrides_an_adjustment_set_and_the_plan_records_it(tmp_path):
+    model = Waiving()
+    h = EngineHarness(
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings=world.FAST,
+    )
+    h.platform.job_handler = world.host(world.make_frame())
+    questions: list[tuple[str, int]] = []
+    async with await h.start():
+        state, _ = await drive(h, PRESENT, questions, refuse_lock=WORDS)
+    assert state["phase"] == "published", state
+    locks = [q for q, _ in questions if "Adjusts for" in q]
+    assert len(locks) == 2
+    # the second question quotes the words and shows what was left out
+    assert f'You wrote earlier: "{WORDS}"' in locks[1]
+    assert f"Left out at your request: {world.COVARIATES[-1]}" in locks[1]
+    files = uploaded(h)
+    assert "lock.json" in files
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    first = plan.hypotheses[0]
+    assert first["program"]["covariates"] == world.COVARIATES[:-1]
+    assert list(first["waived_covariates"]) == [world.COVARIATES[-1]]
+    assert "Limitation: the researcher asked to leave" in files["sap.md"][1].decode()
+    assert set(last_states(h).values()) == {"green"}
+
+
+async def test_a_hypothesis_that_cannot_compute_is_set_aside_and_the_rest_locks(
+    tmp_path, monkeypatch
+):
+    from logos_experiment_design.tools import diagnosis
+
+    real = diagnosis.compile_program
+
+    def compile_program(program, card, frame, seed):
+        if program.hypothesis_ids[0] == "H3":
+            return "too_few_rows"
+        return real(program, card, frame, seed)
+
+    monkeypatch.setattr(diagnosis, "compile_program", compile_program)
+    repaired = {**world.PROGRAMS[2], "reference_level": "No"}
+    aside = {"hypothesis_id": "H3", "reason": "the repaired program still has too few rows"}
+    script = {
+        **SCRIPT,
+        "programs": [
+            *SCRIPT["programs"],
+            [turn(("set_program", repaired), ("run_diagnosis", {}), ("set_aside", aside))],
+        ],
+    }
+    monkeypatch.setitem(globals(), "SCRIPT", script)
+    h, _ = await start(tmp_path)
+    questions: list[tuple[str, int]] = []
+    async with h:
+        state, _ = await drive(h, PRESENT, questions)
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    assert "lock.json" in files
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert [x["id"] for x in plan.hypotheses] == ["H1", "H2"]
+    assert [s["id"] for s in plan.set_aside] == ["H3"]
+    lock_question = next(q for q, _ in reversed(questions) if "Adjusts for" in q)
+    assert "Set aside: H3" in lock_question and "too few rows" in lock_question
+    sap = files["sap.md"][1].decode()
+    assert "Limitation: H3 is set aside" in sap
+    gaps = files["exp_plan.md"][0].metadata["gaps"]
+    assert any(g.startswith("hypothesis H3") and "too few rows" in g for g in gaps)
+    assert set(last_states(h).values()) == {"green"}
+
+
+async def test_a_column_of_mixed_units_is_filtered_and_what_was_not_studied_reaches_the_plan(
+    tmp_path, monkeypatch
+):
+    """WorkExp is recorded in another unit where Country is IN: H1 reads it, so its program filters
+    those rows away, and the plan states it. The hypothesis stage's not_studied list rides along."""
+    kept = {**world.PROGRAMS[0], "population": [{"variable": "Country", "levels": ["US", "DE"]}]}
+    levels = {"variables": ["RemoteWork", "AISelect", "Country"]}
+    monkeypatch.setitem(
+        SCRIPT,
+        "estimands",
+        [[turn(("show_levels", levels), ("define_estimands", world.ESTIMANDS))]],
+    )
+    monkeypatch.setitem(
+        SCRIPT,
+        "programs",
+        [[turn(*(("set_program", p) for p in [kept, *world.PROGRAMS[1:]]))]],
+    )
+    left = [{"target": "Remote work x Pay", "reason": "no card links them"}]
+    h, _ = await start(tmp_path)
+    async with h:
+        state, _ = await drive(
+            h,
+            PRESENT,
+            snapshot=world.snapshot_dict(unit_shift=True),
+            hypothesis_set={**world.set_dict(), "not_studied": left},
+        )
+    assert state["phase"] == "published", state
+    files = uploaded(h)
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    assert plan.hypotheses[0]["unit_limitations"][0]["how"] == "excludes"
+    assert "unit_limitations" not in plan.hypotheses[1]
+    assert (
+        "WorkExp looks recorded in another unit where Country is IN" in files["sap.md"][1].decode()
+    )
+    assert plan.not_studied == left
+    assert set(last_states(h).values()) == {"green"}
 
 
 async def test_an_away_researcher_leaves_the_plan_open_as_a_gap(tmp_path):

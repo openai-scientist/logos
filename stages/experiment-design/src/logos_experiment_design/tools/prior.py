@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.actions import ActionGroup, ActionType, Level
+from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
@@ -19,15 +19,21 @@ from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.decision import ACCEPT, DECLINE
 from logos_experiment_design.workspace import put
 
+#: The tool puts the question itself and records only a researcher's reply, so the action passes
+#: the pipeline without a question of its own: a second one would ask the same thing twice.
 RECORD_PRIOR_KNOWLEDGE = ActionType(
-    name="experiment_design.record_prior_knowledge",
-    group=ActionGroup.content_judgment,
-    floor=Level.must_ask,
+    name="experiment_design.record_prior_knowledge", group=ActionGroup.read_compute
 )
 KEY = "prior_knowledge"
 QUESTION = (
-    "Before the plan is locked: what have you already seen of this data? Name any table, chart, "
-    "summary or earlier analysis of these rows that could bear on the hypotheses."
+    "Before the plan is locked: have you already looked at this dataset yourself? For example a "
+    "table, a chart, an average or an earlier analysis of these rows. Looking first can steer "
+    "what you choose to test, so a reader of the study needs to know. Pick an answer, or type "
+    "what you looked at."
+)
+WHY = (
+    "Only you know what you have looked at. If you skip, the plan says only that your answer was "
+    "not recorded. It does not say that you saw nothing."
 )
 
 
@@ -55,15 +61,15 @@ def _record(ctx: RunContext, args: PriorArgs) -> dict[str, Any]:
     if ws.get(KEY) is not None:
         return refuse("the prior knowledge is recorded already")
     options = [
-        AskOption(id=ACCEPT, label="I have seen none of the data values"),
-        AskOption(id=DECLINE, label="I would rather not say"),
+        AskOption(id=ACCEPT, label="No, I have not looked at the data"),
+        AskOption(id=DECLINE, label="Skip: the plan will say this was not recorded"),
     ]
     # The lock waits for this question, so the limit on an agent's own questions never applies.
     answer = ctx.ask(
         QUESTION,
         options,
         DECLINE,
-        "Only you know what you have seen. The plan states your reply, or that none exists.",
+        WHY,
         counted=False,
     )
     if answer.by != "researcher":

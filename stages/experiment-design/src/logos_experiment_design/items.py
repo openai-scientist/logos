@@ -23,6 +23,7 @@ from logos_experiment_design.report.render import render_hash, render_preregistr
 from logos_experiment_design.report.structure import structure_problems
 from logos_experiment_design.tools.dag import dag_issues
 from logos_experiment_design.tools.decision import rule_problems
+from logos_experiment_design.tools.diagnosis import DiagnosisArgs
 from logos_experiment_design.tools.estimands import estimand_problems
 from logos_experiment_design.tools.prior import prior_pending
 from logos_experiment_design.tools.program import constant_covariate_problems, fixed_variables
@@ -104,7 +105,9 @@ def check_adjustment(ws: Workspace) -> CheckResult:
         if not problems and dag is not None and program is not None:
             # a variable the population filter holds at one value is conditioned on by the
             # restriction, so it is not a covariate of the program
-            chosen = set(dag["adjustment_set"]) - fixed_variables(program)
+            waived = programs.waived_of(ws, h["id"])
+            problems += programs.waiver_problems(ws, h["id"], waived)
+            chosen = set(dag["adjustment_set"]) - fixed_variables(program) - set(waived)
             problem = _adjusting_problem(
                 h["id"], program, chosen, "the adjustment set is not empty", "the adjustment set"
             )
@@ -115,7 +118,9 @@ def check_adjustment(ws: Workspace) -> CheckResult:
         program = mapping(ws, "programs").get(h["id"])
         if program is None:
             continue
-        chosen = set(h.get("covariates") or []) - fixed_variables(program)
+        waived = programs.waived_of(ws, h["id"])
+        found += programs.waiver_problems(ws, h["id"], waived)
+        chosen = set(h.get("covariates") or []) - fixed_variables(program) - set(waived)
         problem = _adjusting_problem(
             h["id"],
             program,
@@ -139,6 +144,7 @@ def check_programs(ws: Workspace) -> CheckResult:
             found.append(f"{hid}: it has no program")
             continue
         found += programs.problems(ws, hid, program) + programs.measure_problems(ws, hid, program)
+        found += programs.unit_waiver_problems(ws, hid, programs.unit_waived_of(ws, hid))
         found += releases.exposure_level_problems(ws, hid, program)
         found += constant_covariate_problems(hid, program)
         current = programs.current(ws, hid)
@@ -325,9 +331,35 @@ def check_design_diagnosis(ws: Workspace) -> CheckResult:
     return _red([p for h in hypotheses_of(ws) for p in _diagnosis_problems(ws, h["id"])])
 
 
+def diagnosis_call(ws: Workspace) -> tuple[str, DiagnosisArgs] | None:
+    """The diagnosis of every hypothesis, when one has none for its program and decision rule:
+    the call the tool makes with no hypothesis ids, which computes only those missing and returns
+    the others as stored."""
+    missing = [h["id"] for h in hypotheses_of(ws) if current_diagnosis(ws, h["id"]) is None]
+    return ("run_diagnosis", DiagnosisArgs()) if missing else None
+
+
+def unharmonised(ws: Workspace) -> list[str]:
+    """The validation sources whose harmonisation has no pair and no recorded absence. That is no
+    answer: every column would read as having no counterpart and the plan would name no validation
+    without saying why. No tool of this stage can pair columns."""
+    return [
+        s["id"]
+        for s in validation_sources_of(ws)
+        if (h := s.get("harmonisation")) and not h.get("pairs") and not h.get("absent")
+    ]
+
+
 def check_external_validation(ws: Workspace) -> CheckResult:
     if not validation_sources_of(ws):
         return CheckResult(True, "no validation source", not_applicable=True)
+    if unanswered := unharmonised(ws):
+        return CheckResult(
+            False,
+            f"the snapshot pairs no column of {', '.join(unanswered)} with the primary table and "
+            "records no absence, so no hypothesis can be validated there; the dataset stage must "
+            "harmonise it first (a tool of this stage cannot)",
+        )
     return _red(_each(ws, "external_validation", lambda hid, e: validation_problems(ws, hid, e)))
 
 
@@ -394,6 +426,7 @@ CONTRACT = [
         "diagnosis",
         check_design_diagnosis,
         ("programs", "decision_rules", "robustness"),
+        diagnosis_call,
     ),
     ContractItem(
         "external_validation", "external_validation", check_external_validation, ("programs",)
@@ -410,17 +443,18 @@ CONTRACT = [
             "decision_rules",
             "robustness",
             "design_diagnosis",
-            "external_validation",
         ),
     ),
 ]
 
 
 def unmet(ws: Workspace) -> list[str]:
-    """The reasons of every item but the lock that is not met."""
+    """The reasons of every item but the lock that is not met. An external validation that no tool
+    of this stage can set (the dataset stage left the harmonisation empty) is secondary to the
+    plan: it stays a gap and does not hold the lock."""
     reasons = []
     for item in CONTRACT:
-        if item.key == "lock":
+        if item.key == "lock" or (item.key == "external_validation" and unharmonised(ws)):
             continue
         checked = item.check(ws)
         if not checked.ok and not checked.not_applicable:

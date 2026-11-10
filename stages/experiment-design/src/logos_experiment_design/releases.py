@@ -194,6 +194,19 @@ def released_sd(ws: Workspace, name: str) -> float | None:
     return float(spread) if spread is not None and spread > 0 else None
 
 
+def released_quantile(ws: Workspace, name: str, level: int) -> float | None:
+    """The value at percent ``level`` (1 to 99) of ``name`` that the marginal release of its spread
+    holds; None when that release was not made or shows no quantiles."""
+    entry = find_release(ws, spread_args(ws, name))
+    if entry is None:
+        return None
+    column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
+    quantiles = (column or {}).get("quantiles") or {}
+    points = dict(zip(quantiles.get("levels") or [], quantiles.get("values") or [], strict=False))
+    value = points.get(round(level / 100, 2))
+    return float(value) if value is not None else None
+
+
 def find_release(ws: Workspace, args: dict[str, Any]) -> dict[str, Any] | None:
     """An earlier release with identical arguments."""
     wanted = sha256_of(args)

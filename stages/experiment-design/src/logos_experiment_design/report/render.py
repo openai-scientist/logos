@@ -432,6 +432,20 @@ def _prior_lines(plan: AnalysisPlan) -> list[str]:
     ]
 
 
+def _aside_lines(plan: AnalysisPlan) -> list[str]:
+    """The hypotheses of the set that the plan leaves out, each as a limitation with its reason."""
+    lines = []
+    for item in plan.set_aside:
+        line = (
+            f"- Limitation: {item['id']} is set aside; its program does not compute on the "
+            f"stand-in data ({item['failure']}). {item['reason']}"
+        )
+        if item.get("was_primary"):
+            line += f" It was the primary; the new primary is {item['new_primary']}."
+        lines.append(line)
+    return [*lines, ""] if lines else []
+
+
 def _pins(plan: AnalysisPlan) -> list[str]:
     return [f"- {key}: {value}" for key, value in sorted(plan.pinned.items())] or ["- none"]
 
@@ -468,6 +482,7 @@ def render_sap(plan: AnalysisPlan) -> str:
     out += _table(["Hypothesis", "Rows used", "Split kind", "Confirmation rows"], rows)
     out += ["", *_prior_lines(plan)]
     out += ["", "## Hypotheses", ""]
+    out += _aside_lines(plan)
     for item in _hypotheses(plan):
         hid = item["id"]
         program = item.get("program") or {}
@@ -481,6 +496,24 @@ def render_sap(plan: AnalysisPlan) -> str:
             *[
                 f"- Tail choice: {name} stays on its raw scale: {reason}."
                 for name, reason in sorted((item.get("tail_choices") or {}).items())
+            ],
+            *[
+                f"- Limitation: the researcher asked to leave {name} out of the adjustment "
+                f"({reason}), so the estimate is not adjusted for it."
+                for name, reason in sorted((item.get("waived_covariates") or {}).items())
+            ],
+            *[
+                f"- Limitation: {u['column']} looks recorded in another unit where {u['by']} is "
+                f"{', '.join(u['levels'])}; "
+                + (
+                    "the population excludes those rows."
+                    if u["how"] == "excludes"
+                    else f"the researcher asked to keep those rows ({u['reason']}), so the "
+                    "estimate mixes two units."
+                    if u["how"] == "keeps"
+                    else "nothing in the program handles it."
+                )
+                for u in item.get("unit_limitations") or []
             ],
             *[
                 f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "
@@ -555,6 +588,7 @@ def render_preregistration(plan: AnalysisPlan) -> str:
         "",
         "## Hypotheses",
         "",
+        *_aside_lines(plan),
     ]
     for item in _hypotheses(plan):
         out.append(
