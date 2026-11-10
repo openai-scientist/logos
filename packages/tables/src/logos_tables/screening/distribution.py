@@ -23,6 +23,7 @@ _LOG_SIZE = (-5.0, 12.0)  # bounds of the log dispersion: e**12 is a Poisson for
 _ROUNDED_SHARE = 0.99  # share of a column's values that must sit on a grid of decimals
 _MAX_DECIMALS = 4
 _GRID_TOLERANCE = 1e-9
+_RELATIVE_TOLERANCE = 1e-12  # thousands of float steps of the scaled value, far below one unit
 
 
 def _rounded(value: float) -> float:
@@ -111,7 +112,8 @@ def zero_inflation(table: Table) -> list[Found]:
             values = _filled(table, column)
             zeros = int((values == 0).sum())
             counts = {"n_rows": len(values), "n_zero": zeros}
-            statistic = {"name": "zero_share", "value": _rounded(zeros / len(values))}
+            share = shown_share(zeros, len(values), table.args.min_cell)
+            statistic = {"name": "zero_share", "value": share}
             found.append(Hit([column], counts, statistic))
     return found
 
@@ -134,7 +136,11 @@ def floor_ceiling(table: Table) -> list[Found]:
             if at / len(values) >= a.floor_ceiling_share:
                 counts = {"n_rows": len(values), "n_at_end": at}
                 found.append(
-                    Hit([column], counts, {"name": name, "value": _rounded(at / len(values))})
+                    Hit(
+                        [column],
+                        counts,
+                        {"name": name, "value": shown_share(at, len(values), a.min_cell)},
+                    )
                 )
     return found
 
@@ -150,7 +156,9 @@ def whipple(values: np.ndarray) -> tuple[float, int] | None:
         return None
     for decimals in range(_MAX_DECIMALS + 1):
         scaled = numbers * 10**decimals
-        if np.mean(np.abs(scaled - np.round(scaled)) < _GRID_TOLERANCE) >= _ROUNDED_SHARE:
+        # a float misses the grid by a step that grows with its size: 131072.37 * 100 is 2e-9 off
+        tolerance = np.maximum(_GRID_TOLERANCE, np.abs(scaled) * _RELATIVE_TOLERANCE)
+        if np.mean(np.abs(scaled - np.round(scaled)) < tolerance) >= _ROUNDED_SHARE:
             digits = np.abs(np.round(scaled).astype(np.int64)) % 10
             on_five = int(np.isin(digits, (0, 5)).sum())
             return 5 * on_five / len(numbers), on_five
@@ -167,7 +175,11 @@ def rounding(table: Table) -> list[Found]:
         result = None if len(np.unique(values)) < a.rounding_min_levels else whipple(values)
         if result is not None and result[0] >= a.rounding_whipple:
             counts = {"n_rows": len(values), "n_on_five": result[1]}
-            found.append(Hit([column], counts, {"name": "whipple", "value": _rounded(result[0])}))
+            # the index is five times a share of rows: a small count leaves as min_cell rows
+            index, on_five = result
+            if 0 < on_five < a.min_cell:
+                index = index * a.min_cell / on_five
+            found.append(Hit([column], counts, {"name": "whipple", "value": _rounded(index)}))
     return found
 
 

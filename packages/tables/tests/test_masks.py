@@ -3,7 +3,14 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from logos_tables.masks import number_text, occurs, settled_mask, valid_mask
+from logos_tables.masks import (
+    TOKEN_ATTR,
+    as_missing,
+    number_text,
+    occurs,
+    settled_mask,
+    valid_mask,
+)
 
 
 class _Settings:
@@ -29,6 +36,21 @@ def test_a_text_column_is_valid_where_it_is_not_empty_or_a_missing_token():
         False,
         True,
     ]
+
+
+def test_a_cell_of_spaces_or_a_token_with_spaces_is_missing_as_the_profile_reads_it():
+    frame = pd.DataFrame({"x": [" ", " NA", "NA ", "yes", "no"], "n": [1, 2, 3, 4, 5]})
+    out = as_missing(frame)
+    assert out["x"].isna().tolist() == [True, True, True, False, False]
+    assert out["n"].isna().sum() == 0
+    assert out.attrs[TOKEN_ATTR] == {"x": {"NA": 2}}
+
+
+def test_a_word_kept_as_an_answer_stays_however_the_file_spaces_it():
+    frame = pd.DataFrame({"x": [" None", "None ", "NA", "yes", "no"]})
+    out = as_missing(frame, {"x": ["None"]})
+    assert out["x"].isna().tolist() == [False, False, True, False, False]
+    assert out.attrs[TOKEN_ATTR] == {"x": {"NA": 1}}
 
 
 def test_a_code_the_file_named_is_not_valid_in_a_statistical_file():

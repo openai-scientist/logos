@@ -66,6 +66,40 @@ def test_a_failed_reading_of_the_shapes_leaves_the_other_checks(monkeypatch):
     assert "value_completeness" in {f["check_id"] for f in seen["findings"]}
 
 
+def _inflated() -> pd.DataFrame:
+    """A count with far more zeros than its values above zero give."""
+    rng = np.random.default_rng(6)
+    counts = rng.poisson(4.0, size=600).astype(float)
+    counts[:300] = 0.0
+    return pd.DataFrame({"visits": rng.permutation(counts), "x": rng.normal(size=600)})
+
+
+def _zero_inflation(frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:
+    seen = screened_call(frame, "screening", build(numeric=["visits", "x"]))["screening"]
+    found = [f for f in seen["findings"] if f["check_id"] == "zero_inflation"]
+    return found, [s for s in seen["not_applicable"] if s["check_id"] == "zero_inflation"]
+
+
+def test_a_failed_reading_of_the_shapes_says_zero_inflation_did_not_run(monkeypatch):
+    found, skipped = _zero_inflation(_inflated())
+    assert [f["columns"] for f in found] == [["visits"]] and skipped == []  # the positive control
+
+    def broken_shapes(table):
+        raise ValueError("no")
+
+    monkeypatch.setattr(registry.distribution, "shapes", broken_shapes)
+    found, skipped = _zero_inflation(_inflated())
+    assert found == []
+    assert skipped == [{"check_id": "zero_inflation", "columns": [], "reason": "check_failed"}]
+
+
+def test_a_check_that_needs_no_shape_is_not_skipped_when_the_shapes_fail(monkeypatch):
+    monkeypatch.setattr(registry.distribution, "shapes", lambda table: 1 / 0)
+    seen = screened_call(_inflated(), "screening", build(numeric=["visits", "x"]))["screening"]
+    broke = {s["check_id"] for s in seen["not_applicable"] if s["reason"] == "check_failed"}
+    assert broke == {"shapes", "zero_inflation"}  # no other check read a shape it needs
+
+
 def _overfit(rows: int) -> pd.DataFrame:
     """An exposure unrelated to six covariates: with few rows the model still separates it."""
     rng = np.random.default_rng(3)
@@ -124,11 +158,15 @@ def _co_missing(frame: pd.DataFrame) -> dict:
     return next(f for f in seen if f["check_id"] == "co_missing")
 
 
-def test_a_small_difference_of_the_pair_does_not_leave():
-    hit = _co_missing(_pair(3))
-    assert hit["counts"] == {"n_both": 40}
-    # the shown overlap gives back the floor, not the three rows
-    assert 40 / hit["statistic"]["value"] - 40 == pytest.approx(5, abs=1e-3)
+def test_a_small_difference_of_the_pair_shows_the_real_overlap_and_the_real_count():
+    frame = _pair(3)
+    hit = _co_missing(frame)
+    assert hit["counts"] == {"n_both": 40, "n_either": 43}
+    assert hit["statistic"]["value"] == pytest.approx(40 / 43, abs=1e-6)  # not 40 / 45
+    # the count is the rows missing in either column: what the missing count of each column, which
+    # the data card publishes, and the rows missing in both already give
+    missing = int(frame["p"].isna().sum() + frame["q"].isna().sum())
+    assert hit["counts"]["n_either"] == missing - hit["counts"]["n_both"]
 
 
 def test_a_difference_of_zero_or_from_the_floor_shows_the_real_numbers():

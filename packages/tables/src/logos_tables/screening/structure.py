@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy.special import kolmogorov
+from scipy.special import expit, kolmogorov, logit
 
 from logos_tables.collinearity import factors
 from logos_tables.screening.logit import coded, fit
@@ -28,6 +28,8 @@ _ATTRIBUTE_OF_UNIT = 1 - 1e-9  # a share this high means the column is one value
 _SORTED_BY = 0.999  # a rank correlation with the row order this high means the file is sorted on it
 _NOT_MEASURED = "not_measured"
 _NO_COVARIATES = "no_covariates"
+_NOT_READ = "not_read"  # a column the check is not given the values of, or cannot read
+_MANY_LEVELS = "many_levels"  # a covariate of more levels than the model reads
 
 
 def _rounded(value: float) -> float:
@@ -38,7 +40,9 @@ def cluster_icc(table: Table) -> list[Found]:
     """Each column of categories or names with at least ``cluster_min_units`` units and two rows per
     unit on average, in which a numeric column has an intraclass correlation of at least
     ``cluster_icc_min``. A column with one value per unit describes the unit and repeats nothing,
-    so it is not counted."""
+    so it is not counted. The check reads numeric measured columns only: for each such group it
+    names the outcomes and the categorical columns it did not read, so that no finding on them
+    does not read as no clustering."""
     a = table.args
     frame = table.frame
     found: list[Found] = []
@@ -48,6 +52,9 @@ def cluster_icc(table: Table) -> list[Found]:
         units = int(cells.nunique())
         if units < a.cluster_min_units or rows < 2 * units:
             continue
+        unread = [c for c in [*a.outcomes, *table.categorical] if c != group]
+        if unread:
+            found.append(Skip([group, *unread], _NOT_READ))
         shares: list[tuple[float, str]] = []
         for column in table.numeric:
             keep = cells.notna() & frame[column].notna()
@@ -93,7 +100,8 @@ def _ends(values: pd.Series, a) -> tuple[float, float] | None:
 def drift(table: Table) -> list[Found]:
     """Each numeric column whose first and last ``drift_fraction`` of rows differ, along the file
     and along each date of ``dates``: a Kolmogorov-Smirnov distance of at least ``drift_min_d`` and
-    a p-value below ``drift_alpha`` after Bonferroni over the columns and orders read."""
+    a p-value below ``drift_alpha`` after Bonferroni over the columns and orders read. The columns
+    whose ends along the file hold fewer than ``min_cell`` rows are named as too few rows."""
     a = table.args
     frame = table.frame
     orders: list[tuple[str | None, pd.Index]] = [(None, frame.index)]
@@ -101,7 +109,10 @@ def drift(table: Table) -> list[Found]:
         parsed = pd.to_datetime(frame[date], errors="coerce", format="mixed").dropna()
         orders.append((date, parsed.sort_values(kind="stable").index))
     tests = len(table.numeric) * len(orders)
-    found: list[Found] = []
+    short = [
+        c for c in table.numeric if int(frame[c].notna().sum() * a.drift_fraction) < a.min_cell
+    ]
+    found: list[Found] = [Skip(short, TOO_FEW_ROWS)] if short else []
     for by, order in orders:
         for column in table.numeric:
             values = frame[column].loc[order].dropna()
@@ -159,10 +170,27 @@ def _contrasts(cells: pd.Series, is_number: bool, a) -> list[pd.Series]:
     ]
 
 
+def _many_levels(cells: pd.Series, a) -> bool:
+    """Whether a category has more than ``max_levels`` levels of at least ``min_cell`` rows."""
+    counts = cells.astype(str).where(cells.notna()).value_counts()
+    return int((counts >= a.min_cell).sum()) > a.max_levels
+
+
+def preference(chance: np.ndarray, share: float) -> np.ndarray:
+    """The chance of a contrast set against its share of all the rows, as the preference score of
+    Walker et al. (2013, Comparative Effectiveness Research 3:11-20, equation 1): the logit of the
+    chance less the logit of the share, back to a chance. A row whose covariates change nothing
+    scores 0.5 whatever the share is; a row to which the contrast is far less (more) likely than to
+    the rows overall scores near 0 (1)."""
+    return expit(logit(chance) - logit(share))
+
+
 def positivity(table: Table) -> list[Found]:
-    """For each exposure of ``positivity``, the rows whose chance of a contrast of it, from a
-    logistic regression on its covariates, lies outside ``positivity_bound`` and one minus it. A
-    finding when the worst contrast holds at least ``positivity_share_max`` of its rows outside.
+    """For each exposure of ``positivity``, the rows whose preference for a contrast of it, from a
+    logistic regression on its covariates and set against the share of the contrast over the rows
+    used (``preference``), lies outside ``positivity_bound`` and one minus it. A finding when the
+    worst contrast holds at least ``positivity_share_max`` of its rows outside. An absolute bound
+    on the chance would flag every row of a contrast that few rows have, whatever the covariates.
 
     A model with fewer than ``positivity_min_rows_per_parameter`` rows per parameter, the intercept
     counted, fits its own rows: its chances reach the bound whatever the exposure is, so a contrast
@@ -184,6 +212,17 @@ def positivity(table: Table) -> list[Found]:
             and (part := coded(frame[c], c in numeric, a.min_cell, a.max_levels)) is not None
         }
         names = [pair.exposure, *parts]
+        wide = [
+            c
+            for c in pair.covariates
+            if c in measured
+            and c not in numeric
+            and c != pair.exposure
+            and _many_levels(frame[c], a)
+        ]
+        if wide:
+            # the model leaves out a covariate of too many levels: it has not looked at it
+            found.append(Skip([pair.exposure, *wide], _MANY_LEVELS))
         if not parts:
             found.append(Skip(names, _NO_COVARIATES))
             continue
@@ -198,7 +237,8 @@ def positivity(table: Table) -> list[Found]:
             if len(y) < least or y.sum() in (0, len(y)):
                 continue
             chance, _ = fit(rows.to_numpy(dtype=float), y)
-            outside = int(((chance < a.positivity_bound) | (chance > 1 - a.positivity_bound)).sum())
+            score = preference(chance, float(y.mean()))
+            outside = int(((score < a.positivity_bound) | (score > 1 - a.positivity_bound)).sum())
             if worst is None or outside / len(y) > worst[0]:
                 worst = (outside / len(y), outside, len(y))
         if worst is None:

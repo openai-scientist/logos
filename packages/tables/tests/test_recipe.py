@@ -45,6 +45,14 @@ def test_a_missing_code_with_a_decimal_point_matches_a_whole_number_column():
     assert out["a"].isna().tolist() == [False, True, False]
 
 
+def test_a_missing_code_matches_every_spelling_of_the_number_in_a_text_column():
+    frame = pd.DataFrame({"a": ["1", "-99.0", "-99", " -99 ", "x", None]})
+    out = apply_recipe(frame, [step("set_missing_codes", column="a", codes=["-99"])])
+    assert out["a"].isna().tolist() == [False, True, True, True, False, True]
+    words = apply_recipe(frame, [step("set_missing_codes", column="a", codes=["x"])])
+    assert words["a"].isna().tolist() == [False, False, False, False, True, True]
+
+
 def test_drop_duplicate_rows_drops_only_full_row_repeats():
     frame = pd.DataFrame({"id": [1, 1, 2, 3, 3], "v": [5.0, 5.0, None, 7.0, 8.0]})
     out = apply_recipe(frame, [step("drop_duplicate_rows", column="id")])

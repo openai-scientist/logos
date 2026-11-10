@@ -41,14 +41,23 @@ class ParseSettings(Protocol):
     text_codes_max: int
 
 
+def _is_text(cells: pd.Series) -> bool:
+    return cells.dtype == object or pd.api.types.is_string_dtype(cells)
+
+
+def _trimmed(cells: pd.Series) -> pd.Series:
+    """The cells of a text column without their edge whitespace, as the profile reads them."""
+    return cells.astype("string").str.strip()
+
+
 def _token_counts(frame: pd.DataFrame, keep: Mapping[str, Collection[str]]) -> dict[str, Any]:
     """Per text column, the rows that hold each token of ``MISSING_TOKENS`` that is not kept. A
     column is numeric, and left out, when ``NUMERIC_COLUMN_SHARE`` of its other cells parse."""
     found: dict[str, Any] = {}
     for column in frame.columns:
-        cells = frame[column]
-        if cells.dtype != object and not pd.api.types.is_string_dtype(cells):
+        if not _is_text(frame[column]):
             continue
+        cells = _trimmed(frame[column])
         counts = cells[cells.isin(MISSING_TOKENS)].value_counts()
         counts = counts[[w for w in counts.index if w not in set(keep.get(column, ()))]]
         if counts.empty:
@@ -66,16 +75,22 @@ def _token_counts(frame: pd.DataFrame, keep: Mapping[str, Collection[str]]) -> d
 def as_missing(
     frame: pd.DataFrame, keep: Mapping[str, Collection[str]] | None = None
 ) -> pd.DataFrame:
-    """``frame`` with every empty cell and every token of ``MISSING_TOKENS`` missing, except the
-    words ``keep`` names per column: they are answers (a student's ``keep_word_as_level``). The
-    text-column tokens that went missing are counted in ``out.attrs[TOKEN_ATTR]``, which the
-    ``token_words`` operation reports. Compared with ``pandas.read_csv``: its ``na_values`` and
-    ``keep_default_na`` also name the words of one column, but at read time, before any review."""
+    """``frame`` with every empty cell and every token of ``MISSING_TOKENS`` missing, read without
+    the edge whitespace as the profile reads them, except the words ``keep`` names per column:
+    they are answers (a student's ``keep_word_as_level``). The text-column tokens that went missing
+    are counted in ``out.attrs[TOKEN_ATTR]``, which the ``token_words`` operation reports. Compared
+    with ``pandas.read_csv``: its ``na_values`` and ``keep_default_na`` also name the words of one
+    column, but at read time, before any review."""
     keep = keep or {}
-    cells = frame.isin(["", *MISSING_TOKENS])
+    empty = ["", *MISSING_TOKENS]
+    cells = frame.isin(empty)
+    for column in frame.columns:
+        if _is_text(frame[column]):
+            cells[column] = _trimmed(frame[column]).isin(empty).fillna(False).astype(bool)
     for column, words in keep.items():
         if column in frame.columns:
-            cells[column] &= ~frame[column].isin(list(words))
+            kept = _trimmed(frame[column]).isin(list(words)).fillna(False).astype(bool)
+            cells[column] &= ~kept
     out = frame.mask(cells)
     out.attrs = {**frame.attrs, TOKEN_ATTR: _token_counts(frame, keep)}
     return out
@@ -231,17 +246,22 @@ def _number(code: str) -> float | None:
         return None
 
 
+def coded_cells(column: pd.Series, codes: list[str]) -> pd.Series:
+    """True for each cell of the column that holds one of the codes, however the file spells it."""
+    return _coded(column, column.astype("string").str.strip(), codes).astype(bool)
+
+
 def occurs(column: pd.Series, code: str) -> bool:
     """True when some cell of the column holds the code, however the file spells the number."""
-    return bool(_coded(column, column.astype("string").str.strip(), [code]).any())
+    return bool(coded_cells(column, [code]).any())
 
 
 def settled_mask(column: pd.Series, v: Any, valid: pd.Series) -> pd.Series:
     """``valid`` after the card's decisions: a blank that means 0 is an answer, and a level the
-    researcher made missing is not. Live8: WorkExp's blanks were settled as 0 years, yet the
-    brief still counted them as missing."""
+    researcher made missing is not. A blank settled as 0 counts as an answer wherever the column
+    is counted, not as missing."""
     text = column.astype("string").str.strip()
-    # A file writes an empty cell as "" or a token such as "NA" (seen in the SO survey, WorkExp).
+    # A file writes an empty cell as "" or as a token such as "NA".
     blank = column.isna() | text.eq("").fillna(False) | text.isin(MISSING_TOKENS).fillna(False)
     if v.blank_means is not None:
         valid = valid | blank

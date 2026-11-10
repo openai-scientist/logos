@@ -68,13 +68,21 @@ def _spread(values: pd.Series) -> float:
 
 def _lone_negatives(numbers: pd.Series, floor: int) -> set[float]:
     """The negative values of a column that is otherwise never negative, when they are few, each
-    shared by at least ``floor`` rows and a small part of the column: they look like codes."""
+    shared by at least ``floor`` rows and a small part of the column, and the highest stands at
+    least ``PATTERN_GAP_STEPS`` steps of the column's own grid below its lowest other value: they
+    look like codes. The -1 of a scale from -1 to 1 is one step from 0, an answer."""
     counts = numbers[numbers < 0].value_counts()
     if (
-        len(counts) > MAX_NEGATIVE_CODES
+        counts.empty
+        or len(counts) > MAX_NEGATIVE_CODES
         or (counts < floor).any()
         or counts.sum() > MAX_NEGATIVE_SHARE * len(numbers)
     ):
+        return set()
+    rest = numbers[numbers >= 0]
+    steps = np.diff(np.sort(rest.unique()))
+    gap = float(rest.min()) - float(counts.index.max()) if not rest.empty else 0.0
+    if steps.size == 0 or gap < PATTERN_GAP_STEPS * float(np.median(steps)):
         return set()
     return {float(v) for v in counts.index}
 
@@ -162,6 +170,41 @@ def suspect_codes(
     return found
 
 
+def _without_codes(series: pd.Series, codes: Sequence[float]) -> pd.Series:
+    """The numbers of a column without its declared missing codes and its suspect codes."""
+    numbers = _numbers(series)
+    numbers = numbers[~numbers.isin(codes)]
+    floor = max(MIN_CODE_ROWS, math.ceil(MIN_CODE_SHARE * len(numbers)))
+    for side in (1, -1):
+        for value, _ in _stranded(numbers, floor, side):
+            numbers = numbers[numbers != value]
+    return numbers
+
+
+def _far(numbers: pd.Series, distance: float) -> pd.Series:
+    """Which numbers lie more than ``distance`` robust spreads from the median."""
+    spread = _spread(numbers)
+    if spread <= 0:
+        return pd.Series(False, index=numbers.index)
+    return (numbers - float(numbers.median())).abs() > distance * spread
+
+
+def _declared_numbers(declared: Sequence[str]) -> list[float]:
+    """The declared missing codes of a column that are numbers."""
+    return [c for c in (_code_of(str(t)) for t in declared) if c is not None]
+
+
+def far_from_middle(series: pd.Series, distance: float, declared: Sequence[str] = ()) -> pd.Series:
+    """For each row of a column, whether ``extreme_values`` counts its value as far from the rest:
+    a number more than ``distance`` robust spreads from the median, the declared missing codes
+    (``declared``) and the suspect codes set aside. A column with too few filled rows to be judged
+    has no such row."""
+    numbers = _without_codes(series, _declared_numbers(declared))
+    if len(numbers) < NEAR_COPY_ROWS:
+        return pd.Series(False, index=series.index)
+    return _far(numbers, distance).reindex(series.index, fill_value=False)
+
+
 def extreme_values(
     frame: pd.DataFrame,
     numeric: Sequence[str],
@@ -188,18 +231,11 @@ def extreme_values(
     for column in list(numeric)[:max_columns]:
         if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
             continue
-        numbers = _numbers(frame[column])
-        codes = [c for c in (_code_of(str(t)) for t in declared.get(column, [])) if c is not None]
-        numbers = numbers[~numbers.isin(codes)]
-        floor = max(MIN_CODE_ROWS, math.ceil(MIN_CODE_SHARE * len(numbers)))
-        for side in (1, -1):
-            for value, _ in _stranded(numbers, floor, side):
-                numbers = numbers[numbers != value]
+        numbers = _without_codes(frame[column], _declared_numbers(declared.get(column, [])))
         if len(numbers) < NEAR_COPY_ROWS:
             continue
         median = float(numbers.median())
-        spread = _spread(numbers)
-        beyond = int(((numbers - median).abs() > distance * spread).sum()) if spread > 0 else 0
+        beyond = int(_far(numbers, distance).sum())
         q1, q3 = (float(q) for q in numbers.quantile([0.25, 0.75]))
         skew = (q3 + q1 - 2 * median) / (q3 - q1) if q3 > q1 else 0.0
         lopsided = abs(skew) >= skew_max

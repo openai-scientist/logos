@@ -49,14 +49,19 @@ def _association(frame: pd.DataFrame, outcome: str, column: str) -> float | None
     if pd.api.types.is_numeric_dtype(b) and b.nunique() > _MAX_LEVELS:
         b = _binned(b)
     if a.nunique() > _MAX_LEVELS or b.nunique() > _MAX_LEVELS:
-        return None
+        raise _TooManyLevels
     return _cramers_v(a, b)
 
 
-def leakage_flags(
+class _TooManyLevels(Exception):
+    """A pair with a side of more than ``_MAX_LEVELS`` levels, which no measure here reads."""
+
+
+def leakage_screen(
     frame: pd.DataFrame, outcome: str, columns: Sequence[str], threshold: float
-) -> list[dict[str, Any]]:
-    """Flag each column whose association with the outcome reaches ``threshold``.
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The flag of each column whose association with the outcome reaches ``threshold``, and the
+    columns whose association could not be measured because a side has too many levels.
 
     The association itself is never returned. A table read from a text file holds every cell as
     text, so a column of which every present cell is a number is typed as numbers first.
@@ -66,9 +71,20 @@ def leakage_flags(
     for name in typed.columns:
         if not pd.api.types.is_numeric_dtype(typed[name]) and is_numeric(typed[name]):
             typed[name] = pd.to_numeric(typed[name])
-    flags = []
+    flags, unread = [], []
     for column in screened:
-        value = _association(typed, outcome, column)
+        try:
+            value = _association(typed, outcome, column)
+        except _TooManyLevels:
+            unread.append(column)
+            continue
         if value is not None and value >= threshold:
             flags.append({"column": column, "flag": FLAG})
-    return flags
+    return flags, unread
+
+
+def leakage_flags(
+    frame: pd.DataFrame, outcome: str, columns: Sequence[str], threshold: float
+) -> list[dict[str, Any]]:
+    """The flags of ``leakage_screen``."""
+    return leakage_screen(frame, outcome, columns, threshold)[0]

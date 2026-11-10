@@ -107,7 +107,11 @@ positivity <- data.frame(
   weak = rbinom(800, 1, plogis(0.1 * x))
 )
 chance <- fitted(glm(strong ~ x, data = positivity, family = binomial))
-outside <- sum(chance < 0.05 | chance > 0.95)
+# preference score of Walker et al. (2013), equation 1: the logit of the chance less the logit of
+# the share of the contrast over all rows
+prevalence <- mean(positivity$strong)
+preference <- plogis(qlogis(chance) - qlogis(prevalence))
+outside <- sum(preference < 0.05 | preference > 0.95)
 
 out <- list(
   generator = list(r = R.version.string),
@@ -116,7 +120,8 @@ out <- list(
     drift = list(table = as.list(drift), size = size, ks_d = unname(ks$statistic),
                  ks_p = ks$p.value),
     linear = list(table = as.list(linear), vif = 1 / (1 - near_r2)),
-    positivity = list(table = as.list(positivity), outside = outside, share = outside / 800)
+    positivity = list(table = as.list(positivity), prevalence = prevalence, outside = outside,
+                         share = outside / 800)
   ),
   shape = list(
     table = as.list(shape),

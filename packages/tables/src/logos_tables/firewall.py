@@ -89,13 +89,14 @@ TABLE_WORDS = frozenset(
         "major", "minor", "plausibility", "value_completeness", "leakage", "missing_share",
         "missing_pattern", "co_missing", "little_mcar", "missing_model", "pattern_share",
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
-        "not_estimable", "no_missing_pattern",
+        "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",
+        "no_predictors",
         "shapes", "continuous", "bounded", "zero_inflated", "zero_inflation", "floor_ceiling",
         "rounding", "rare_event", "sparse_levels", "zero_share", "floor_share", "ceiling_share",
         "whipple", "minor_share", "sparse_share", "n_zero", "n_at_end", "n_on_five", "n_minor",
         "n_levels", "n_sparse", "n_in_sparse",
         "cluster_icc", "drift", "linear_combination", "positivity", "ks_d", "outside_share",
-        "n_outside", "not_measured", "no_covariates", "check_failed", "not_finite",
+        "n_outside", "not_measured", "no_covariates", "check_failed", "not_finite", "not_read",
         "token_words", TOKEN_ANOMALY, *MISSING_TOKENS,
     }
 )  # fmt: skip

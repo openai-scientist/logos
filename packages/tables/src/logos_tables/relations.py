@@ -69,6 +69,7 @@ class Rows(BaseModel):
     seed_sha256: str
     fractions: dict[str, float]
     unit_column: str | None = None  # absent: the split drew every row on its own
+    outcomes: list[str] = []  # the columns the split left out when it told the copies
     parts: list[Literal["exploration", "confirmation", "reserve"]]
 
 
@@ -143,7 +144,7 @@ def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
     if rows.unit_column is not None and rows.unit_column not in frame.columns:
         raise ValueError(f"the split is by unit {rows.unit_column}, a column the table lacks")
     units = None if rows.unit_column is None else frame[rows.unit_column]
-    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units, frame)
+    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units, frame, rows.outcomes)
     wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]
     return frame[np.isin(labels, wanted)]
 

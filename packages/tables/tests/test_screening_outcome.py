@@ -48,6 +48,22 @@ def findings(frame: pd.DataFrame, call: dict, ids) -> list[dict]:
     return [f for f in answer["findings"] if f["check_id"] in ids]
 
 
+def test_a_column_of_too_many_levels_for_the_leakage_check_is_named_as_not_judged():
+    rng = np.random.default_rng(8)
+    y = rng.choice(list("ab"), 600)
+    frame = pd.DataFrame(
+        {
+            "y": y,
+            "copy": [f"{v}{i % 60}" for i, v in enumerate(y)],  # 120 levels that give y away
+            "few": rng.choice(list("pq"), 600),
+        }
+    )
+    answer = screening(frame, build(outcomes=["y"], leakage_association=0.9))["screening"]
+    skipped = [s for s in answer["not_applicable"] if s["check_id"] == "leakage"]
+    assert skipped == [{"check_id": "leakage", "columns": ["y", "copy"], "reason": "many_levels"}]
+    assert not [f for f in answer["findings"] if f["check_id"] == "leakage"]
+
+
 def test_an_outcome_piled_at_its_ceiling_has_a_finding_on_that_column():
     call = build(numeric=SHAPE_NUMERIC, outcomes=["capped"])
     [hit] = [
@@ -68,11 +84,36 @@ def test_each_check_of_one_column_reads_an_outcome_as_it_reads_any_column():
     assert {"column": "inflated", "kind": "zero_inflated"} in answer["shapes"]
 
 
-def test_the_sparse_levels_of_an_outcome_stay_unread():
-    call = build(numeric=SHAPE_NUMERIC, outcomes=["level"])
-    assert findings(SHAPE_TABLE, call, ["sparse_levels"]) == []
-    # positive control: the same column not named as an outcome is read
-    assert findings(SHAPE_TABLE, build(numeric=SHAPE_NUMERIC), ["sparse_levels"])
+def test_the_sparse_levels_of_an_outcome_are_read_as_those_of_any_column():
+    plain = findings(SHAPE_TABLE, build(numeric=SHAPE_NUMERIC), ["sparse_levels"])
+    assert [f["columns"] for f in plain] == [["level"]]  # the table does have a sparse column
+    named = findings(
+        SHAPE_TABLE, build(numeric=SHAPE_NUMERIC, outcomes=["level"]), ["sparse_levels"]
+    )
+    assert named == plain
+
+
+def test_the_missing_share_of_an_outcome_is_read_as_that_of_any_column():
+    rng = np.random.default_rng(8)
+    frame = pd.DataFrame({"x": rng.normal(size=300), "y": rng.normal(size=300)})
+    frame.loc[frame.index[:180], "y"] = np.nan  # 60% of the outcome is missing
+    call = build(numeric=["x", "y"], missing_share_max=0.5)
+    plain = findings(frame, call, ["value_completeness"])
+    assert [f["columns"] for f in plain] == [["y"]]  # positive control: the finding is there
+    named = findings(frame, {**call, "outcomes": ["y"]}, ["value_completeness"])
+    assert named == plain
+    enough = findings(
+        frame, {**call, "outcomes": ["y"], "missing_share_max": 0.7}, ["value_completeness"]
+    )
+    assert enough == []
+
+
+def test_the_missing_share_of_an_outcome_leaves_no_value_of_it():
+    frame = pd.DataFrame({"y": [1.0, 2.0, 3.0, np.nan, np.nan, np.nan] * 40})
+    call = build(numeric=["y"], outcomes=["y"], missing_share_max=0.4, min_cell=5)
+    [hit] = findings(frame, call, ["value_completeness"])
+    assert hit["counts"] == {"n_missing": 120, "n_rows": 240}
+    assert hit["statistic"] == {"name": "missing_share", "value": 0.5}
 
 
 @pytest.mark.parametrize("check", CHECKS, ids=lambda c: c.id)

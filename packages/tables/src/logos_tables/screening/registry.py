@@ -14,7 +14,8 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 
-from logos_tables.blind import leakage_flags
+from logos_tables.blind import leakage_screen
+from logos_tables.masks import coded_cells
 from logos_tables.quality import suppress_counts
 from logos_tables.relations import UNKNOWN_COLUMN, _part_rows
 from logos_tables.screening import completeness, distribution, structure
@@ -37,11 +38,13 @@ from logos_tables.screening.model import (
 )
 
 _SHAPES = "shapes"  # the name under ``not_applicable`` of a failed reading of the shapes
+MANY_LEVELS = "many_levels"  # a column of more levels than a check can read
 
 
 def _value_completeness(table: Table) -> list[Found]:
-    """Each measured column with at least ``missing_share_max`` of its rows missing: the field
-    check ``measureValueCompleteness`` of the Data Quality Dashboard."""
+    """Each column with at least ``missing_share_max`` of its rows missing, an outcome too (it
+    reads each column's own mask): the field check ``measureValueCompleteness`` of the Data
+    Quality Dashboard."""
     frame, a = table.frame, table.args
     rows = len(frame)
     found: list[Found] = []
@@ -56,28 +59,38 @@ def _value_completeness(table: Table) -> list[Found]:
 
 def _leakage(table: Table) -> list[Found]:
     """Each column whose association with an outcome reaches ``leakage_association``. The
-    association stays here: only the pair of names leaves."""
+    association stays here: only the pair of names leaves. The columns of too many levels to be
+    measured against an outcome are named as not judged."""
     frame, a = table.frame, table.args
     others = [c for c in [*table.numeric, *table.categorical] if c not in a.outcomes]
-    return [
-        Hit([outcome, flag["column"]], {})
-        for outcome in a.outcomes
-        for flag in leakage_flags(frame, outcome, others, a.leakage_association)
-    ]
+    found: list[Found] = []
+    for outcome in a.outcomes:
+        flags, unread = leakage_screen(frame, outcome, others, a.leakage_association)
+        found += [Hit([outcome, flag["column"]], {}) for flag in flags]
+        if unread:
+            found.append(Skip([outcome, *unread], MANY_LEVELS))
+    return found
 
 
 CHECKS: tuple[Check, ...] = (
-    Check("value_completeness", COMPLETENESS, MINOR, _value_completeness),
+    Check("value_completeness", COMPLETENESS, MINOR, _value_completeness, own_column=True),
     Check("leakage", PLAUSIBILITY, MAJOR, _leakage, reads_outcome=True),
     Check("missing_pattern", COMPLETENESS, MINOR, completeness.missing_patterns),
     Check("co_missing", COMPLETENESS, MINOR, completeness.co_missing),
     Check("little_mcar", COMPLETENESS, MAJOR, completeness.little_mcar),
     Check("missing_model", COMPLETENESS, MAJOR, completeness.missing_model),
-    Check("zero_inflation", PLAUSIBILITY, MINOR, distribution.zero_inflation, own_column=True),
+    Check(
+        "zero_inflation",
+        PLAUSIBILITY,
+        MINOR,
+        distribution.zero_inflation,
+        own_column=True,
+        needs_shapes=True,
+    ),
     Check("floor_ceiling", PLAUSIBILITY, MAJOR, distribution.floor_ceiling, own_column=True),
     Check("rounding", PLAUSIBILITY, MINOR, distribution.rounding, own_column=True),
     Check("rare_event", PLAUSIBILITY, MAJOR, distribution.rare_event, own_column=True),
-    Check("sparse_levels", PLAUSIBILITY, MINOR, distribution.sparse_levels),
+    Check("sparse_levels", PLAUSIBILITY, MINOR, distribution.sparse_levels, own_column=True),
     Check("cluster_icc", PLAUSIBILITY, MAJOR, structure.cluster_icc),
     Check("drift", PLAUSIBILITY, MAJOR, structure.drift),
     Check("linear_combination", PLAUSIBILITY, MAJOR, structure.linear_combination),
@@ -85,8 +98,14 @@ CHECKS: tuple[Check, ...] = (
 )
 
 
-def _typed(frame: pd.DataFrame, numeric: list[str]) -> pd.DataFrame:
+def _typed(
+    frame: pd.DataFrame, numeric: list[str], missing_codes: dict[str, list[str]]
+) -> pd.DataFrame:
+    """``frame`` with each declared missing code missing and each numeric column as numbers."""
     typed = frame.copy()
+    for column, codes in missing_codes.items():
+        if column in typed.columns:
+            typed[column] = typed[column].mask(coded_cells(typed[column], codes))
     for column in numeric:
         numbers = pd.to_numeric(typed[column], errors="coerce").astype(float)
         typed[column] = numbers.where(np.isfinite(numbers))
@@ -173,11 +192,17 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     named = {*a.numeric, *a.outcomes, *a.identifiers, *a.dates, *paired}
     if not named <= {str(c) for c in frame.columns}:
         return {"error": UNKNOWN_COLUMN}
-    typed = _typed(_part_rows(frame, a.rows), a.numeric)
+    typed = _typed(_part_rows(frame, a.rows), a.numeric, a.missing_codes)
     table = _prepared(typed, a)
     single, skipped = _shapes_of(_single_columns(typed, table))
+    shapes_failed = bool(skipped)
     findings: list[Answer] = []
     for check in CHECKS:
+        if shapes_failed and check.needs_shapes:
+            # with no shape the check would answer with nothing, which reads as "looked and found
+            # none": say that it did not run
+            skipped.append({"check_id": check.id, "columns": [], "reason": CHECK_FAILED})
+            continue
         view = single if check.own_column else table
         for item in _results(check, replace(view, frame=typed) if check.reads_outcome else view):
             if isinstance(item, Skip):

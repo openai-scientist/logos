@@ -23,7 +23,7 @@ from logos_tables.checks import DataCheck, order_candidates, run_check
 from logos_tables.collinearity import collinearity
 from logos_tables.covariate_screen import covariate_screen
 from logos_tables.dominance import dominance
-from logos_tables.harmonise import is_numeric, level_set, overlap_share
+from logos_tables.harmonise import is_numeric, level_set, overlap_share, range_overlap
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
 from logos_tables.masks import TOKEN_ANOMALY, TOKEN_ATTR, as_missing
@@ -68,10 +68,6 @@ def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
 # -- arguments of each operation ---------------------------------------------------------------
 
 
-class _MinCell(BaseModel):
-    min_cell: int = Field(ge=1)
-
-
 class _Quality(BaseModel):
     min_cell: int = Field(ge=1)
     identifiers: list[str] = []  # columns that take no part in the count of repeated rows
@@ -111,6 +107,7 @@ class _SplitBy(BaseModel):
     seed_sha256: str
     fractions: dict[str, float]
     unit_column: str | None = None  # the split draws once per unit of this column; absent: per row
+    outcomes: list[str] = []  # their values take no part in telling which rows are copies
 
 
 class _Complete(BaseModel):
@@ -257,14 +254,17 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
         if unit is not None and unit not in frame.columns:
             return {"error": UNKNOWN_COLUMN}
         units = None if unit is None else frame[unit]
-        labels = split_labels(len(frame), a.split.seed_sha256, a.split.fractions, units, frame)
+        outcomes = a.split.outcomes
+        labels = split_labels(
+            len(frame), a.split.seed_sha256, a.split.fractions, units, frame, outcomes
+        )
         answer["parts"] = {
             name: int((labels == code).sum())
             for code, name in PART_NAMES.items()
             if name in a.split.fractions
         }
         answer["mask_digest"] = mask_digest(labels)
-        answer["overlap"] = parts_shared(labels, units, frame)
+        answer["overlap"] = parts_shared(labels, units, frame, outcomes)
     return answer
 
 
@@ -400,33 +400,7 @@ def table_one(frame: pd.DataFrame, args: Answer) -> Answer:
         if len(part) < a.min_cell:
             suppressed += 1
             continue
-        columns: list[Answer] = []
-        for name in a.covariates:
-            cells = part[name].dropna()
-            if pd.api.types.is_numeric_dtype(cells):
-                columns.append(
-                    {
-                        "column": name,
-                        "kind": "numeric",
-                        "n": len(cells),
-                        "mean": _signed(float(cells.mean())) if len(cells) else None,
-                        "sd": float(cells.std(ddof=1)) if len(cells) > 1 else None,
-                    }
-                )
-            else:
-                counts = cells.astype(str).value_counts()
-                columns.append(
-                    {
-                        "column": name,
-                        "kind": "categorical",
-                        "n": len(cells),
-                        "levels": [
-                            {"label": str(level), "share": int(n) / len(cells)}
-                            for level, n in sorted(counts.items())
-                            if n >= a.min_cell
-                        ],
-                    }
-                )
+        columns = [_summary(name, part[name].dropna(), a.min_cell) for name in a.covariates]
         out.append({"label": str(label), "n": len(part), "columns": columns})
     return {
         "table_one": {
@@ -437,11 +411,36 @@ def table_one(frame: pd.DataFrame, args: Answer) -> Answer:
     }
 
 
+def _summary(name: str, cells: pd.Series, min_cell: int) -> Answer:
+    """One column over the non-missing ``cells`` of one group: the count, and the mean (a size and
+    a sign, see ``_signed``) and standard deviation of a numeric column, or the share of each
+    level of at least ``min_cell`` rows of a categorical one."""
+    if pd.api.types.is_numeric_dtype(cells):
+        return {
+            "column": name,
+            "kind": "numeric",
+            "n": len(cells),
+            "mean": _signed(float(cells.mean())) if len(cells) else None,
+            "sd": float(cells.std(ddof=1)) if len(cells) > 1 else None,
+        }
+    counts = cells.astype(str).value_counts()
+    return {
+        "column": name,
+        "kind": "categorical",
+        "n": len(cells),
+        "levels": [
+            {"label": str(level), "share": int(n) / len(cells)}
+            for level, n in sorted(counts.items())
+            if n >= min_cell
+        ],
+    }
+
+
 def _overlap(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     a = _Overlap.model_validate(args)
     series = frame[a.column]
     if a.numeric and is_numeric(series):
-        return {"overlap": 1.0}
+        return {"overlap": range_overlap(series, a.levels)}
     return {"overlap": overlap_share(level_set(series, a.value_map), set(a.levels))}
 
 

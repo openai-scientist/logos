@@ -6,6 +6,8 @@ import pandas as pd
 import pytest
 from logos_contract.artifacts import Split
 
+from logos_tables.ops import OPS
+from logos_tables.relations import Rows, _part_rows
 from logos_tables.split import (
     CONFIRMATION,
     EXPLORATION,
@@ -223,6 +225,50 @@ def test_copies_share_one_draw_and_never_cross_the_parts():
     together = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame)
     assert parts_shared(together, None, frame) == {"units": 0, "copies": 0}
     assert (together[5000:5045] == together[:45]).all()
+
+
+def _copies_with_outcome(changed: bool) -> pd.DataFrame:
+    """A table with copies; an outcome that is the same in a copy, or that differs in every copy."""
+    frame = _with_copies()
+    frame["y"] = (frame["pay"] // 10).astype(int)
+    if changed:
+        frame.loc[5000:, "y"] += 1
+    return frame
+
+
+def test_the_value_of_an_outcome_moves_no_row_between_parts():
+    same, other = _copies_with_outcome(False), _copies_with_outcome(True)
+    whole = [split_labels(len(f), "ab" * 32, THREE_WAY, None, f) for f in (same, other)]
+    assert not np.array_equal(*whole)  # positive control: read as a column it changes the draw
+    blind = [split_labels(len(f), "ab" * 32, THREE_WAY, None, f, ["y"]) for f in (same, other)]
+    assert np.array_equal(*blind)
+    assert parts_shared(blind[1], None, other, ["y"]) == {"units": 0, "copies": 0}
+
+
+def test_the_rows_of_a_part_are_those_of_the_split_that_left_the_outcome_out():
+    other = _copies_with_outcome(True)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    expected = split_labels(len(other), "ab" * 32, fractions, None, other, ["y"]) == EXPLORATION
+    asked = {"seed_sha256": "ab" * 32, "fractions": fractions, "parts": ["exploration"]}
+    blind = _part_rows(other, Rows.model_validate({**asked, "outcomes": ["y"]}))
+    assert blind.index.tolist() == other.index[expected].tolist()
+    # positive control: the rows differ when the outcome is read as a column
+    whole = _part_rows(other, Rows.model_validate(asked))
+    assert whole.index.tolist() != blind.index.tolist()
+
+
+def test_the_complete_operation_draws_the_same_rows_whatever_the_outcome_holds():
+    split = {"seed_sha256": "ab" * 32, "fractions": THREE_WAY, "outcomes": ["y"]}
+    asked = {"groups": [["pay"]], "split": split}
+    same = OPS["complete"](_copies_with_outcome(False), asked)
+    other = OPS["complete"](_copies_with_outcome(True), asked)
+    assert same["mask_digest"] == other["mask_digest"]
+    assert other["overlap"] == {"units": 0, "copies": 0}
+    plain = {"groups": [["pay"]], "split": {k: v for k, v in split.items() if k != "outcomes"}}
+    assert (
+        OPS["complete"](_copies_with_outcome(False), plain)["mask_digest"]
+        != OPS["complete"](_copies_with_outcome(True), plain)["mask_digest"]
+    )  # positive control
 
 
 def test_a_copy_under_another_unit_keeps_both_units_in_one_part():

@@ -25,6 +25,9 @@ _EM_TOLERANCE = 1e-8
 _MAX_CONDITION = 1e10  # a covariance matrix of standardised columns beyond this is singular
 _NOT_ESTIMABLE = "not_estimable"  # a covariance matrix is singular or the iterations ran out
 _NO_PATTERNS = "no_missing_pattern"
+_TOO_FEW_COLUMNS = "too_few_columns"  # fewer than two numeric columns that vary, cells missing
+_TOO_MANY_COLUMNS = "too_many_columns"  # columns with missing cells past the limit of the test
+_NO_PREDICTORS = "no_predictors"  # no column could be tested against a missing mask
 
 
 def _rounded(value: float) -> float:
@@ -62,9 +65,9 @@ def co_missing(table: Table) -> list[Found]:
     """Each pair of columns whose missing rows overlap by at least ``co_missing_jaccard``: rows
     missing in both over rows missing in either.
 
-    The rows missing in only one of the pair are ``n_either - n_both``. When they are between 1 and
-    ``min_cell - 1``, ``n_either`` does not leave and the overlap is computed as if they were
-    ``min_cell``, so that no pair of the numbers gives them back."""
+    Both counts leave as they are: ``n_either`` is the missing count of one column plus that of the
+    other less ``n_both``, and the data card already publishes the missing count of each column, so
+    hiding it would protect nothing and would make the overlap wrong."""
     a = table.args
     masks = _masks(table)
     if masks.shape[1] < 2:
@@ -79,10 +82,8 @@ def co_missing(table: Table) -> list[Found]:
             overlap = int(both[i, j])
             either = int(alone[i] + alone[j] - overlap)
             if overlap >= a.min_cell and overlap / either >= a.co_missing_jaccard:
-                hidden = 0 < either - overlap < a.min_cell
-                shown = overlap + a.min_cell if hidden else either
-                statistic = {"name": "jaccard", "value": _rounded(overlap / shown)}
-                counts = {"n_both": overlap} if hidden else {"n_both": overlap, "n_either": either}
+                statistic = {"name": "jaccard", "value": _rounded(overlap / either)}
+                counts = {"n_both": overlap, "n_either": either}
                 found.append(Hit([first, names[j]], counts, statistic))
     return found
 
@@ -156,21 +157,30 @@ def little_statistic(x: np.ndarray) -> tuple[float, int, float, int] | None:
 
 def little_mcar(table: Table) -> list[Found]:
     """Little's test over the numeric columns that vary, those with missing cells first and at most
-    ``little_max_columns`` of them. A finding when its p-value is below ``mcar_alpha``."""
+    ``little_max_columns`` of them. A finding when its p-value is below ``mcar_alpha``. The columns
+    with missing cells that the limit leaves out are named as untested; with fewer than two usable
+    columns the test cannot run, which is no missing pattern only when no measured column misses a
+    cell."""
     a = table.args
     frame = table.frame
     usable = [c for c in table.numeric if frame[c].nunique() >= 2]
     usable.sort(key=lambda c: not frame[c].isna().any())  # stable: table order within each side
     names = usable[: a.little_max_columns]
-    if len(names) < 2 or not frame[names].isna().to_numpy().any():
+    left = [c for c in usable[a.little_max_columns :] if frame[c].isna().any()]
+    untested: list[Found] = [Skip(left, _TOO_MANY_COLUMNS)] if left else []
+    if len(names) < 2:
+        measured = [*table.numeric, *table.categorical]
+        missing = [c for c in measured if frame[c].isna().any()]
+        return [Skip(missing, _TOO_FEW_COLUMNS)] if missing else [Skip(names, _NO_PATTERNS)]
+    if not frame[names].isna().to_numpy().any():
         return [Skip(names, _NO_PATTERNS)]
     x = frame[names].to_numpy(dtype=float)
     result = little_statistic(x)
     if result is None:
-        return [Skip(names, _NOT_ESTIMABLE)]
+        return [Skip(names, _NOT_ESTIMABLE), *untested]
     statistic, df, p_value, patterns = result
     if p_value >= a.mcar_alpha:
-        return []
+        return untested
     columns = [c for c in names if frame[c].isna().any()]
     stat = {
         "name": "little_d2",
@@ -178,7 +188,7 @@ def little_mcar(table: Table) -> list[Found]:
         "df": df,
         "p_value": _rounded(p_value),
     }
-    return [Hit(columns, {"n_rows": len(frame), "n_patterns": patterns}, stat)]
+    return [Hit(columns, {"n_rows": len(frame), "n_patterns": patterns}, stat), *untested]
 
 
 def _score(missing: np.ndarray, cells: pd.DataFrame) -> tuple[float, int] | None:
@@ -239,7 +249,12 @@ def missing_model(table: Table) -> list[Found]:
             if name != target and (result := _score(missing, part)) is not None:
                 tests.append((str(target), name, result[0], float(chi2.sf(result[0], result[1]))))
     if not tests:
-        return []
+        # a column with missing cells and nothing to test it against was not modelled
+        return (
+            [Skip([str(c) for c in targets.columns], _NO_PREDICTORS)]
+            if len(targets.columns)
+            else []
+        )
     keep = _benjamini_hochberg([t[3] for t in tests], a.missing_model_alpha)
     chosen: dict[str, list[tuple[float, str]]] = {}
     for (target, name, score, _), passed in zip(tests, keep, strict=True):

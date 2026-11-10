@@ -551,3 +551,26 @@ def test_a_nine_pattern_under_the_row_floor_is_not_a_suspect_code():
     x = rng.integers(1, 6, 1000).astype(float)
     x[:4] = 9
     assert _codes(x) == []
+
+
+def test_minus_one_on_a_scale_of_minus_one_to_one_is_an_answer_not_a_code():
+    rng = np.random.default_rng(15)
+    x = rng.choice([0.0, 1.0], 1000)
+    x[:100] = -1
+    assert _codes(x) == []
+    # positive control: a -9 two steps of the grid below the scale is still a code
+    x[:100] = -9
+    assert _codes(x) == [(9.0, True, 100)]
+
+
+def _numeric_overlap(mine: list[str], theirs: list[str]) -> float:
+    call = TableCall(op="overlap", args={"column": "x", "levels": theirs, "numeric": True})
+    return answer_calls(pd.DataFrame({"x": mine}), [call])[0]["overlap"]
+
+
+def test_two_number_columns_overlap_by_how_much_of_each_range_the_other_covers():
+    ages = [str(a) for a in range(18, 91)]
+    assert _numeric_overlap(ages, [str(a) for a in range(20, 86)]) > 0.9
+    # an age against an income: the ages sit inside the incomes' range, the incomes do not
+    assert _numeric_overlap(ages, [str(n) for n in range(0, 200_000, 1000)]) < 0.01
+    assert _numeric_overlap(ages, []) == 0.0

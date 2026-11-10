@@ -41,6 +41,19 @@ def overlap_share(mine: set[str], theirs: set[str]) -> float:
     return round(len(mine & theirs) / len(mine), 4) if mine else 0.0
 
 
+def range_overlap(mine: pd.Series, theirs: list[str]) -> float:
+    """How far two number columns share a scale: the share of my distinct values inside their
+    range, or of theirs inside mine, whichever is smaller; 0 when either side has no number. Both
+    directions count, so ages are not on the scale of incomes because they fit inside it."""
+    a = pd.Series(pd.to_numeric(mine.dropna(), errors="coerce").dropna().unique())
+    b = pd.Series(pd.to_numeric(pd.Series(theirs, dtype="object"), errors="coerce").dropna())
+    if a.empty or b.empty:
+        return 0.0
+    share_a = float(a.between(b.min(), b.max()).mean())
+    share_b = float(b.between(a.min(), a.max()).mean())
+    return round(min(share_a, share_b), 4)
+
+
 def validation_levels(series: pd.Series, min_cell: int, max_levels: int) -> list[str]:
     """The labels of the levels that at least ``min_cell`` rows have, most frequent first, at most
     ``max_levels`` of them. Labels only: no count leaves this function."""

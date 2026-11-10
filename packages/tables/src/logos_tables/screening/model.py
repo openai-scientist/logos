@@ -41,6 +41,7 @@ class PositivityPair(BaseModel):
 
 class ScreeningArgs(BaseModel):
     numeric: list[str]  # columns the profile reads as numbers
+    missing_codes: dict[str, list[str]] = {}  # declared missing codes per column: no value
     outcomes: list[str] = []  # their values are read only by a check that declares it
     identifiers: list[str] = []  # columns that name a row or a unit and are no measurement
     min_cell: int = Field(ge=1)
@@ -75,7 +76,9 @@ class ScreeningArgs(BaseModel):
     linear_vif: float = Field(gt=1)  # variance inflation factor that is reported
     linear_max_missing: float = Field(ge=0, le=1)  # most missing share of a column read for it
     positivity: list[PositivityPair] = []  # the exposures of the question map
-    positivity_bound: float = Field(gt=0, lt=0.5)  # chance of a contrast that counts as extreme
+    positivity_bound: float = Field(
+        gt=0, lt=0.5
+    )  # preference for a contrast that counts as extreme
     positivity_share_max: float = Field(gt=0, le=1)  # share of extreme rows that is reported
     # rows per fitted parameter below which that model is too close to its rows to conclude
     positivity_min_rows_per_parameter: float = Field(gt=0)
@@ -121,6 +124,7 @@ class Check:
     run: Callable[[Table], list[Found]]
     reads_outcome: bool = False  # given the values of an outcome beside every other column
     own_column: bool = False  # given an outcome's values to read that column alone
+    needs_shapes: bool = False  # reads the shape of each column: it cannot run without them
 
 
 def shown_share(count: int, rows: int, min_cell: int) -> float:

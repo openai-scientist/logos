@@ -118,6 +118,13 @@ def test_numbers_rounded_to_a_half_are_on_a_grid_and_free_decimals_are_not():
     assert whipple(rng.normal(50, 10, 400)) is None
 
 
+def test_large_amounts_with_two_decimals_are_on_a_grid_despite_float_error():
+    rng = np.random.default_rng(3)
+    amounts = np.round(rng.uniform(131_000, 900_000, 2000), 2)  # cents times 100 miss the integer
+    assert whipple(amounts)[0] == pytest.approx(1.0, abs=0.15)
+    assert whipple(rng.uniform(131_000, 900_000, 2000)) is None
+
+
 def test_a_rare_class_matches_r_and_a_small_count_is_hidden():
     [rare] = list(hits("rare_event").values())
     assert rare["columns"] == ["event"]
@@ -150,3 +157,11 @@ def test_the_answer_passes_the_output_firewall():
         "rare_event",
         "sparse_levels",
     }
+
+
+def test_the_share_of_a_small_count_at_an_end_cannot_be_multiplied_back_into_it():
+    values = [float(v) for v in range(1, 18)] + [17.0, 17.0]  # 3 of 19 rows at the ceiling
+    found = hits("floor_ceiling", pd.DataFrame({"score": values}), call(numeric=["score"]))
+    ceiling = found["score"]
+    assert ceiling["counts"]["n_at_end"] is None and ceiling["counts"]["n_rows"] == 19
+    assert ceiling["statistic"]["value"] == pytest.approx(5 / 19, abs=1e-4)

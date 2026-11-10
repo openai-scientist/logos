@@ -67,13 +67,16 @@ def unit_numbers(units: pd.Series) -> tuple[np.ndarray, int]:
     return numbers, count
 
 
-def copy_skip(frame: pd.DataFrame, units: pd.Series | None) -> list[str]:
-    """The columns that take no part in telling a copy from another row: row identifiers and the
-    unit column (a copy entered under a fresh unit is still a copy)."""
+def copy_skip(
+    frame: pd.DataFrame, units: pd.Series | None, outcomes: Sequence[str] = ()
+) -> list[str]:
+    """The columns that take no part in telling a copy from another row: row identifiers, the
+    unit column (a copy entered under a fresh unit is still a copy) and the outcomes (the split
+    must not depend on an outcome's values)."""
     skip = [str(c) for c in frame.columns if is_id_name(str(c))]
     if units is not None and units.name is not None:
         skip.append(str(units.name))
-    return skip
+    return [*skip, *outcomes]
 
 
 _last_classes: tuple[weakref.ref[pd.DataFrame], tuple[str, ...], np.ndarray | None] | None = None
@@ -93,12 +96,15 @@ def _classes_of(frame: pd.DataFrame, skip: list[str]) -> np.ndarray | None:
 
 
 def draw_numbers(
-    n_rows: int, units: pd.Series | None = None, frame: pd.DataFrame | None = None
+    n_rows: int,
+    units: pd.Series | None = None,
+    frame: pd.DataFrame | None = None,
+    outcomes: Sequence[str] = (),
 ) -> tuple[np.ndarray, int]:
     """The draw of each row as a number and the count of numbers. A row is its own draw, and the
     rows of a unit share one (``unit_numbers``). With ``frame`` (the table, to tell copies) rows
-    that repeat each other above chance also share a draw, and so do the units they sit in. A
-    table with no unit and no copy numbers its rows in order."""
+    that repeat each other above chance in every column but ``outcomes`` also share a draw, and so
+    do the units they sit in. A table with no unit and no copy numbers its rows in order."""
     if units is not None and len(units) != n_rows:
         raise ValueError("the unit column and the table differ in length")
     if frame is not None and len(frame) != n_rows:
@@ -106,7 +112,7 @@ def draw_numbers(
     numbers, count = unit_numbers(units) if units is not None else (np.arange(n_rows), n_rows)
     if frame is None:
         return numbers, count
-    classes = _classes_of(frame, copy_skip(frame, units))
+    classes = _classes_of(frame, copy_skip(frame, units, outcomes))
     if classes is None:
         return numbers, count
     lowest = pd.Series(numbers).groupby(classes).transform("min").to_numpy()
@@ -198,29 +204,35 @@ def split_labels(
     fractions: Mapping[str, float],
     units: pd.Series | None = None,
     frame: pd.DataFrame | None = None,
+    outcomes: Sequence[str] = (),
 ) -> np.ndarray:
     """A part label per row. The exploration rows are those of ``exploration_mask``. With
     ``units`` (the unit column of every row) each unit is drawn once and keeps all its rows in one
-    part. With ``frame`` (the table) rows that are copies of each other are drawn once too."""
+    part. With ``frame`` (the table) rows that are copies of each other are drawn once too, and
+    the values of ``outcomes`` take no part in telling a copy."""
     seed = split_seed(seed_sha256)
     if units is None and frame is None:
         return _part_draw(n_rows, seed, fractions)
-    numbers, count = draw_numbers(n_rows, units, frame)
+    numbers, count = draw_numbers(n_rows, units, frame, outcomes)
     return _part_draw(count, seed, fractions)[numbers]
 
 
 def parts_shared(
-    labels: np.ndarray, units: pd.Series | None = None, frame: pd.DataFrame | None = None
+    labels: np.ndarray,
+    units: pd.Series | None = None,
+    frame: pd.DataFrame | None = None,
+    outcomes: Sequence[str] = (),
 ) -> dict[str, int]:
     """How many units and how many sets of copies have rows in more than one part of ``labels``.
-    Both are 0 for a split made by ``split_labels`` with the same ``units`` and ``frame``."""
+    Both are 0 for a split made by ``split_labels`` with the same ``units``, ``frame`` and
+    ``outcomes``."""
     crossing = {"units": 0, "copies": 0}
     parts = pd.Series(labels)
     if units is not None:
         numbers, _ = unit_numbers(units)
         crossing["units"] = int((parts.groupby(numbers).nunique() > 1).sum())
     if frame is not None:
-        classes = _classes_of(frame, copy_skip(frame, units))
+        classes = _classes_of(frame, copy_skip(frame, units, outcomes))
         if classes is not None:
             crossing["copies"] = int((parts.groupby(classes).nunique() > 1).sum())
     return crossing

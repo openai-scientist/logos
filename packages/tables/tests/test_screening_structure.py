@@ -55,6 +55,52 @@ def test_a_threshold_above_the_icc_and_too_few_units_report_nothing():
     )
 
 
+def _schools(seed: int = 9) -> pd.DataFrame:
+    """Pupils of 20 schools: the outcome and a text exposure follow the school, a number not."""
+    rng = np.random.default_rng(seed)
+    school = np.repeat([f"s{i}" for i in range(20)], 30)
+    effect = np.repeat(rng.normal(0, 3, 20), 30)
+    return pd.DataFrame(
+        {
+            "school": school,
+            "score": effect + rng.normal(size=600),
+            "track": np.where(effect + rng.normal(size=600) > 0, "a", "b"),
+            "free": rng.normal(size=600),
+        }
+    )
+
+
+def test_a_cluster_check_names_the_outcomes_and_categories_it_could_not_read():
+    frame = _schools()
+    numeric = ["score", "free"]
+    seen = findings(frame, "cluster_icc", numeric=numeric)
+    assert seen and seen[0]["columns"][:2] == ["school", "score"]  # positive control: read alone
+    blind = dict(numeric=numeric, outcomes=["score"])
+    assert findings(frame, "cluster_icc", **blind) == []
+    (skipped,) = not_applicable(frame, "cluster_icc", **blind)
+    assert skipped["columns"] == ["school", "score", "track"]
+    assert skipped["reason"] == "not_read"
+
+
+def test_a_table_with_no_grouping_column_skips_no_cluster_check():
+    frame = _schools().drop(columns=["school"])
+    assert not_applicable(frame, "cluster_icc", numeric=["score", "free"], outcomes=["score"]) == []
+
+
+def test_the_skip_of_a_cluster_check_passes_the_firewall():
+    blind = build(numeric=["score", "free"], outcomes=["score"])
+    answer = screened_call(_schools(), "screening", blind)
+    assert any(s["check_id"] == "cluster_icc" for s in answer["screening"]["not_applicable"])
+
+
+def test_a_column_too_short_to_compare_its_ends_is_named_by_the_drift_check():
+    short = DRIFT.iloc[:12]
+    assert not_applicable(short, "drift", numeric=["stable", "shifted"]) == [
+        {"check_id": "drift", "columns": ["stable", "shifted"], "reason": "too_few_rows"}
+    ]
+    assert not_applicable(DRIFT, "drift", numeric=["stable", "shifted"]) == []  # positive control
+
+
 def test_the_ks_distance_and_p_value_match_r():
     held = DRIFT["shifted"].to_numpy(dtype=float)
     size = REFERENCE["drift"]["size"]
@@ -118,6 +164,28 @@ def test_a_separated_exposure_is_a_finding_and_each_level_is_read():
     assert hit["statistic"]["value"] > 0.5
 
 
+def _rare_exposure(rows: int = 1000, share: float = 0.03) -> pd.DataFrame:
+    """An exposure that 3% of the rows have, and a covariate unrelated to it."""
+    rng = np.random.default_rng(31)
+    exposed = np.zeros(rows, dtype=bool)
+    exposed[rng.choice(rows, int(rows * share), replace=False)] = True
+    return pd.DataFrame({"x": rng.normal(size=rows), "dose": np.where(exposed, "high", "none")})
+
+
+def test_a_rare_exposure_that_no_covariate_moves_is_not_a_finding():
+    frame = _rare_exposure()
+    assert findings(frame, "positivity", numeric=["x"], positivity=[pair("dose", ["x"])]) == []
+
+
+def test_a_rare_exposure_set_by_a_covariate_is_a_finding():
+    # positive control of the test above: the same 3% of rows, now the ones with the top values of x
+    frame = _rare_exposure()
+    top = frame["x"] >= frame["x"].nlargest(30).min()
+    frame["dose"] = np.where(top, "high", "none")
+    [hit] = findings(frame, "positivity", numeric=["x"], positivity=[pair("dose", ["x"])])
+    assert hit["columns"] == ["dose", "x"] and hit["statistic"]["value"] > 0.5
+
+
 def test_positivity_reads_no_outcome_and_says_so():
     numeric = ["strong", "x"]
     [skip] = not_applicable(
@@ -132,6 +200,24 @@ def test_positivity_reads_no_outcome_and_says_so():
         TREATED, "positivity", numeric=numeric, outcomes=["x"], positivity=[pair("strong", ["x"])]
     )
     assert skip["reason"] == "no_covariates"
+
+
+def test_a_covariate_of_too_many_levels_for_the_positivity_model_is_named():
+    rng = np.random.default_rng(12)
+    frame = TREATED.assign(region=[f"r{i % 40}" for i in range(len(TREATED))])
+    numeric = ["strong", "weak", "x"]
+    found = not_applicable(
+        frame, "positivity", numeric=numeric, positivity=[pair("weak", ["x", "region"])]
+    )
+    wide = {"check_id": "positivity", "columns": ["weak", "region"], "reason": "many_levels"}
+    assert wide in found
+    few = frame.assign(region=rng.choice(list("abc"), len(frame)))  # positive control: it is read
+    assert (
+        not_applicable(
+            few, "positivity", numeric=numeric, positivity=[pair("weak", ["x", "region"])]
+        )
+        == []
+    )
 
 
 def test_an_unknown_column_of_a_positivity_pair_is_an_error():
