@@ -141,9 +141,29 @@ def test_an_edit_after_screening_is_an_amendment_that_keeps_every_version() -> N
     run = Run()
     run.call("write_protocol", **_args())
     run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
-    result = run.call("write_protocol", **_args(year_min=2020))
+    result = run.call(
+        "write_protocol",
+        **_args(year_min=2020, amendment_reason="screening kept nothing from before 2020"),
+    )
     assert result["version"] == 2 and "screens every record again" in result["note"]
     assert [p["version"] for p in run.ws.versions("protocol")] == [1, 2]
+    assert run.ws.get("protocol")["amendment_reason"] == "screening kept nothing from before 2020"
+
+
+@pytest.mark.parametrize("reason", ["", "   "])
+def test_an_amendment_after_screening_without_a_reason_is_refused(reason: str) -> None:
+    run = Run()
+    assert run.call("write_protocol", **_args())["version"] == 1
+    run.ws.put("screening", [{"record_id": "p-1"}], Actor.agent)
+    result = run.call("write_protocol", **_args(inclusion=["any study"], amendment_reason=reason))
+    assert "amendment_reason" in result["error"]
+    assert run.ws.get("protocol")["version"] == 1
+
+
+def test_the_first_version_needs_no_reason() -> None:
+    run = Run()
+    assert run.call("write_protocol", **_args())["version"] == 1
+    assert run.ws.get("protocol")["amendment_reason"] == ""
 
 
 @pytest.mark.parametrize("element", ["population", "exposure", "comparator", "outcome"])

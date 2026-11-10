@@ -62,6 +62,7 @@ from logos_hypothesis.evidence.search import (
     check_search_log,
     check_stopping,
     first_search_call,
+    refuse_early_give_up,
     search_tools,
 )
 from logos_hypothesis.handoff import (
@@ -84,6 +85,13 @@ from logos_hypothesis.hypotheses import (
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.settings import HypothesisSettings
+from logos_hypothesis.student_claim import (
+    RECORD_CLAIM,
+    STATE_CLAIM,
+    ask_claim,
+    claim_call,
+    student_tools,
+)
 
 ENGINE_KEY = names.ENGINE_KEY
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
@@ -113,29 +121,40 @@ to count the columns.
   and comparable ones (for example other occupations or a general workforce when the target is
   one profession); how well each study's population matches is judged in the appraisal and shown
   as a gap of the evidence map, so do not exclude for population what can inform the question.
-  An edit after screening is an amendment; every version stays in the record. Lock it, then
+  An edit after screening is an amendment and needs amendment_reason, the reason the protocol
+  changes; code refuses it without one. Every version stays in the record. Lock it, then
   screen: new search strings or sources keep the screening done so far, and a change of the
   eligibility criteria screens every record again. Amend when screening keeps nothing, and add
   search strings when the stopping rule asks for another round.
 - Search: run_search takes only search strings of the protocol. The PRISMA counts come from code.
   After each round, screen the new records. Run another round while the last round added as many
-  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer and
-  at least min_screened records are screened. After max_search_rounds rounds no round runs; if
-  the rule is still unmet, call cannot_repair on it. A source that failed has no finding: run its
+  eligible papers as saturation_k (an object "limits") or more; stop when it added fewer, at
+  least two rounds were answered and at least min_screened records are screened. A round in which
+  no source answered does not count. After max_search_rounds rounds no round runs; if the rule is
+  still unmet, call cannot_repair on it; before that limit the call is refused on this rule. A
+  source that failed has no finding: run its
   queries again, or call cannot_repair to keep the failure as a gap of the review. A source that
   answers HTTP 429 is an external gap that code records once; do not repair it. A round whose
   queries all ran before is refused. Every exposure x outcome cell needs a search string that holds
   the label of its exposure and the label of its outcome, and with a dataset only the cells whose
   concepts both list columns; the protocol is refused without one. A cell with no study is a
-  true_gap only when at least two sources answered for it; otherwise it is search_limited, which
-  says the search was too narrow to show a gap.
-- Screening: agreement below screening_kappa_target makes the second screener decide every other
-  record of the call. If kappa stays below the target, call cannot_repair to keep it as a gap.
+  true_gap only when at least two sources returned hits for it, no page of them was full (hits at
+  the limit) and no card without an effect exists; otherwise it is search_limited, which says the
+  search was too narrow to show a gap.
+- Screening: a review of at most screening_dual_limit records has every record screened by two
+  screeners; a larger one every fifth record, and every other record of the call when kappa is
+  below screening_kappa_target. The agreement is published, not repaired. A record with no abstract
+  is looked up by DOI; one still without an abstract is read on its title alone and never
+  included, and does not count toward min_screened.
+  Code excludes a record that a source reports as retracted, with the reason retracted, and drops
+  its card.
 - Cards and appraisal: extract a card for every included record and appraise every card. Each
   quote is copied from the abstract and each number is in its quote. Code already makes the first
   search round, the screening, the extraction, the appraisal and the map with no ids before a
   task starts, so a task for them means that call failed or left a problem: read its reason.
-- Evidence map: call build_map after the cards and appraisals are final. Counts, gaps and
+- Evidence map: call build_map after the cards and appraisals are final. A cell whose appraised
+  cards are all high risk is never read as a replication, and code sets a certainty floor for each
+  cell that the selection question shows. Counts, gaps and
   testability come from code, never from your text.
 - Hypotheses: propose hypotheses on at least hypotheses_min distinct exposure-outcome pairs (an
   object "limits"), fewer only when the dictionary offers fewer testable pairs. Search the
@@ -152,15 +171,28 @@ to count the columns.
   - has a falsification with a text and a zone of two values (an open end is null) and a unit;
   - with a dataset, lists exposure and outcome columns of the dictionary, and its cell is
     testable with the dataset;
-  - with a dataset, names covariates that are columns of the dictionary; code refuses a column
-    the dictionary places after the outcome.
-  Choose covariates by this principle: a covariate is a measured cause of the exposure, of the
-  outcome or of both, measured before the exposure. It is not a variable the exposure could
-  cause (a mediator or a descendant of the exposure), and not a known instrument (a cause of
-  the exposure that reaches the outcome only through it). It is not every column: list the few
-  columns you can argue for from the cards, and do not account for the rest. Code does not test
-  this principle; it is your guidance.
-  Code sets the id, the claim key, the contribution type and the prior effect range. Run
+  - with a dataset, names no covariates: code chooses them in the design stage, from the columns
+    measured before the exposure that are related to it, and ignores any you name; code refuses
+    a column the dictionary places after the outcome.
+  - with a dataset, an exposure column is not a key, not measured after the outcome, not the
+    outcome itself and not a covariate; code refuses it. A column flagged as possible leakage as
+    the exposure, and a change score as the outcome of an exposure that measures the same thing
+    (a change regressed on its own start, regression to the mean), are sent back once; proposed
+    again they are kept and the researcher sees the risk.
+  Argue the confounders from the cards: they state what the claim assumes away, and the design
+  stage's reviewers read them. They do not choose the covariates.
+  When the object "student_claim" has status stated, the student gave an outcome column, an
+  exposure column and a direction before the review. Code stores that claim as the first
+  hypothesis with origin student, writing every field, before you propose; you do not write,
+  change or drop it, and it counts as one known hypothesis. Propose the other hypotheses beside
+  it, and list its two columns in concepts of the protocol so that it sits on a cell of the map.
+  It cites no card, so it fails the checks that need one; such a check never removes it, and the
+  failed check stays a known gap on its record.
+  Code sets the id, the claim key, the contribution type and the prior effect range. A cell
+  groups several columns: cite only cards whose effect is about your own exposure and outcome
+  columns. Code counts the cited effects by direction against your prediction and checks each
+  quote against your claim; when every cited quote contradicts it the contribution type is
+  search_limited, and the prior effect range holds only quotes that support the claim. Run
   check_prior_art on a hypothesis to see whether a paper already tests it; a hit makes it a
   replication and removes nothing.
 - Selection: select_set with at least two known hypotheses that make distinct claims, and one
@@ -168,7 +200,9 @@ to count the columns.
   the selection holds at least hypotheses_min distinct pairs, or all pairs proposed when there
   are fewer. Every proposed hypothesis you do not select goes in dropped with a short reason in
   plain words; code refuses a selection that leaves one out without a reason. The researcher
-  may be asked to approve it and sees these reasons. When the researcher refused a selection
+  may be asked to approve it and sees these reasons. Code selects the claim of the student
+  whatever ids you give, never lets it into dropped, and shows the researcher each check it fails;
+  the researcher can keep it. When the researcher refused a selection
   with words, those words rule: follow them. The breadth floor then falls to two pairs and a
   selection below hypotheses_min is recorded as a gap that quotes the words; do not propose
   more hypotheses to reach hypotheses_min.
@@ -191,6 +225,12 @@ to count the columns.
   it, search, screen, extract cards, appraise and build the map again, then propose. You never
   add a hypothesis on your own to shrink not_studied: the reason is yours to write and the
   science is the researcher's to choose.
+  Code lists every dictionary column that could be an exposure, from the dictionary alone: named
+  by a selected hypothesis, a candidate that no selected hypothesis names, or left out with a
+  reason (a key, an outcome of the question, measured after the outcome, a near copy of an
+  outcome, flagged as possible leakage). The researcher sees the columns not tested and the
+  columns left out, and the full list is published. You may propose a hypothesis on a listed
+  column; you may not remove a column from the list, and the list adds and drops no hypothesis.
 
 When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item,
 say so with cannot_repair. Finish when the item you were given is met.
@@ -251,6 +291,13 @@ def _stopping(ws: Workspace) -> CheckResult:
     )
 
 
+def _stopping_give_up(ws: Workspace) -> str:
+    limits: dict[str, Any] = ws.get("limits") or {}
+    return refuse_early_give_up(
+        ws, limits.get("max_search_rounds", HypothesisSettings().max_search_rounds)
+    )
+
+
 CONTRACT = [
     ContractItem(
         "protocol", "protocol", check_protocol, label="the plan for the literature review"
@@ -263,7 +310,11 @@ CONTRACT = [
         label="the record of the searches",
     ),
     ContractItem(
-        "stopping", "search_log", _stopping, label="the check that the search found enough"
+        "stopping",
+        "search_log",
+        _stopping,
+        label="the check that the search found enough",
+        give_up_refusal=_stopping_give_up,
     ),
     ContractItem(
         "screening",
@@ -287,7 +338,13 @@ CONTRACT = [
         by_code=build_map_call,
         label="the map of the evidence",
     ),
-    ContractItem("hypotheses", "hypotheses", check_hypotheses, label="the hypotheses"),
+    ContractItem(
+        "hypotheses",
+        "hypotheses",
+        check_hypotheses,
+        by_code=claim_call,
+        label="the hypotheses",
+    ),
     ContractItem(
         "selected_set", "selected_set", check_selected_set, label="the choice of hypotheses"
     ),
@@ -304,6 +361,8 @@ ACTIONS = {
         PROPOSE,
         CHECK_PRIOR_ART,
         DICTIONARY_COLUMNS,
+        STATE_CLAIM,
+        RECORD_CLAIM,
     )
 }
 
@@ -319,14 +378,15 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
         engine_key=ENGINE_KEY,
         version=__version__,
         contract=CONTRACT,
-        prelude=[_prelude_question, _prelude_snapshot],
+        prelude=[_prelude_question, _prelude_snapshot, ask_claim],
         tools=[
             *protocol_tools(),
             *search_tools(literature),
-            *screening_tools(),
+            *screening_tools(literature),
             *card_tools(),
             *appraisal_tools(),
             *map_tools(),
+            *student_tools(),
             *hypothesis_tools(literature),
         ],
         actions=ACTIONS,

@@ -2,6 +2,7 @@
 
 import copy
 import json
+import random
 import threading
 from typing import Any
 
@@ -20,6 +21,7 @@ from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
 from logos_hypothesis.checkpoints import CHECKPOINTS
+from logos_hypothesis.evidence.claim_support import direction_against
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -1101,9 +1103,304 @@ def test_the_question_renders_each_hypothesis_from_its_fields_and_stays_short():
     )
     text = _describe(ws, args)
     assert "- H1 (primary): RemoteWork -> JobSat; expects higher exposure, higher outcome;" in text
-    assert "association; covariates Age, OrgSize, RemoteWork, JobSat and 1 more;" in text
+    # whatever the agent named, the selection says code chooses the covariates at design: it never
+    # lists the agent's names (they are ignored) and never reads an empty list as "no covariates"
+    assert "association; covariates chosen by code at design;" in text
+    assert "Age, OrgSize" not in text and "no covariates" not in text
     assert "Why: remote relates to satisfaction." in text
     assert "student_id" not in text and "robust" not in text
     assert "A very long claim" not in text
     assert len(text) <= 1800
     assert len(render(CHECKPOINTS[SELECT_SET], text)) <= 2500
+
+
+# -- the cited cards against the claim ------------------------------------------------------------
+
+BUNDLE = Protocol(
+    version=1,
+    question="What lowers exam scores?",
+    peco=Peco(population="students", exposure="routine", comparator="none", outcome="exam"),
+    exposures=[
+        Concept(key="routine", label="Daily routine", columns=["commute_minutes", "bedtime_hour"])
+    ],
+    outcomes=[Concept(key="exam", label="Exam score", columns=["exam_score"])],
+    inclusion=["empirical"],
+    exclusion=["editorial"],
+    sources=["openalex"],
+    search_strings=["routine exam"],
+    locked=True,
+)
+BUNDLE_SNAPSHOT = {
+    "id": "snap",
+    "version": 1,
+    "dictionary": [{"column": c} for c in ("commute_minutes", "bedtime_hour", "exam_score")],
+    "question_map": [],
+}
+BEDTIME_CARD = Card(
+    card_id="b1",
+    record_id="rb1",
+    effects=[
+        Effect(
+            exposure="routine",
+            outcome="exam",
+            measure="correlation",
+            value=0.21,
+            direction="positive",
+            quote="late bedtime was associated with higher CEE score",
+        )
+    ],
+)
+
+
+def bundle_workspace() -> Workspace:
+    """A cell that holds one card about bedtime; the hypothesis below is about commuting."""
+    ws = Workspace(_Ctx())  # type: ignore[arg-type]
+    appraisal = Appraisal(
+        card_id="b1", design=Design.cohort, risk_of_bias="low", population_match=True, reason="x"
+    )
+    ws.put("protocol", BUNDLE.model_dump(mode="json"), Actor.code)
+    ws.put("snapshot", BUNDLE_SNAPSHOT, Actor.code)
+    ws.put("cards", [BEDTIME_CARD.model_dump(mode="json")], Actor.code)
+    cells = build_map(BUNDLE, [BEDTIME_CARD], [appraisal], BUNDLE_SNAPSHOT)
+    ws.put("evidence_map", cells.model_dump(mode="json"), Actor.code)
+    return ws
+
+
+def commute_args() -> ProposeArgs:
+    return args(
+        statement="Longer commutes lower exam scores.",
+        exposure="routine",
+        outcome="exam",
+        card_ids=["b1"],
+        prediction="< 0",
+        variables={"exposure": ["commute_minutes"], "outcome": ["exam_score"], "covariates": []},
+        confounders=[{"name": "sleep", "card_ids": ["b1"]}],
+        constructs=[],
+    )
+
+
+def judged(verdict: str) -> Reply:
+    reason = "the quote is about bedtime, not commuting"
+    return tool_reply(
+        ("finish", {"judgments": [{"id": "1", "verdict": verdict, "reason": reason}]})
+    )
+
+
+async def propose_tool(ws: Workspace, ctx: _Ctx, proposal: ProposeArgs) -> dict[str, Any]:
+    tool = next(
+        ht.tool for ht in hypothesis_tools(lambda c: _Literature([])) if ht.action == PROPOSE.name
+    )
+    with bound_workspace(ws):
+        return await tool.run(ctx, proposal)
+
+
+def test_a_card_on_another_exposure_of_the_bundle_still_gives_a_replication_without_the_check():
+    """The cell alone cannot tell commuting from bedtime: this is the label the check replaces."""
+    ws = bundle_workspace()
+    assert "id" in record_hypothesis(ws, commute_args())
+    assert ws.get("hypotheses")[0]["contribution_type"] == "replication"
+
+
+async def test_a_cited_quote_that_the_claim_check_answers_no_gives_no_replication_and_no_range():
+    ws = bundle_workspace()
+    ctx = _Ctx([judged("no")])
+    assert "id" in await propose_tool(ws, ctx, commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["contribution_type"] == ContributionType.search_limited.value
+    assert h["prior_effect_range"] is None
+    assert h["evidence_support"]["directions"] == {"same": 0, "opposite": 1, "other": 0}
+    assert [v["verdict"] for v in h["evidence_support"]["verdicts"]] == ["no"]
+    claim = ctx.llm.tasks[0]["items"][0]["claim"]
+    assert "commute_minutes" in claim and "exam_score" in claim and "direction negative" in claim
+
+
+async def test_a_supporting_quote_keeps_the_label_and_the_range():
+    ws = bundle_workspace()
+    assert "id" in await propose_tool(ws, _Ctx([judged("supports")]), commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["contribution_type"] == "replication"
+    assert h["prior_effect_range"] == {
+        "measure": "correlation",
+        "low": 0.21,
+        "high": 0.21,
+        "card_ids": ["b1"],
+    }
+
+
+async def test_a_partial_quote_keeps_the_label_but_gives_no_range():
+    ws = bundle_workspace()
+    assert "id" in await propose_tool(ws, _Ctx([judged("partial")]), commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["contribution_type"] == "replication" and h["prior_effect_range"] is None
+
+
+async def test_a_check_that_gives_no_answer_is_kept_as_a_gap_and_does_not_refuse_the_proposal():
+    ws = bundle_workspace()
+    ctx = _Ctx([tool_reply(("finish", {"judgments": []}))])
+    assert "id" in await propose_tool(ws, ctx, commute_args())
+    h = ws.get("hypotheses")[0]
+    assert h["evidence_support"]["judged"] is False
+    assert "no valid answer" in h["evidence_support"]["gap"]
+    assert h["prior_effect_range"] is None
+
+
+async def test_a_turned_off_check_is_a_gap_and_calls_no_model():
+    ws = bundle_workspace()
+    ctx = _Ctx()
+    ctx.settings = HypothesisSettings(check_quote_support=False)
+    assert "id" in await propose_tool(ws, ctx, commute_args())
+    assert ctx.llm.calls == 0
+    assert "turned off" in ws.get("hypotheses")[0]["evidence_support"]["gap"]
+
+
+async def test_a_refused_proposal_costs_no_model_call():
+    ws = bundle_workspace()
+    ctx = _Ctx()
+    refused = await propose_tool(ws, ctx, commute_args().model_copy(update={"confounders": []}))
+    assert "confounder" in refused["error"] and ctx.llm.calls == 0
+
+
+async def test_a_hypothesis_that_cites_no_card_in_a_cell_with_cards_is_search_limited():
+    ws = bundle_workspace()
+    assert "id" in await propose_tool(
+        ws, _Ctx(), commute_args().model_copy(update={"card_ids": []})
+    )
+    assert ws.get("hypotheses")[0]["contribution_type"] == "search_limited"
+
+
+@pytest.mark.parametrize(
+    ("prediction", "direction", "expected"),
+    [
+        ("> 0", "positive", "same"),
+        ("> 0", "negative", "opposite"),
+        ("< 0", "positive", "opposite"),
+        ("< 0", "negative", "same"),
+        ("> 0", "null", "other"),
+        ("< 0", "mixed", "other"),
+        ("!= 0", "negative", "same"),
+        ("!= 0", "null", "opposite"),
+        ("≈ 0", "null", "same"),
+        ("≈ 0", "positive", "opposite"),
+    ],
+)
+def test_a_cited_effect_is_counted_by_direction_against_the_prediction(
+    prediction, direction, expected
+):
+    assert direction_against(prediction, direction) == expected
+
+
+async def test_the_selection_question_shows_the_counts_of_the_cited_effects():
+    ws = bundle_workspace()
+    await propose_tool(ws, _Ctx([judged("no")]), commute_args())
+    text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
+    assert "Evidence: 0 cited effects as expected, 1 opposite, 0 other; quotes 0 support" in text
+    assert "1 no" in text
+
+
+# -- the column logic of a claim ---------------------------------------------------------------
+
+LOGIC_SNAPSHOT = {
+    **SNAPSHOT,
+    "dictionary": [
+        {"column": "RemoteWork", "time_axis": "before", "role": "exposure"},
+        {"column": "JobSat", "time_axis": "after", "role": "outcome"},
+        {"column": "RespondentId", "time_axis": "before", "role": "key"},
+        {"column": "LaterPay", "time_axis": "after", "role": "exposure"},
+        {"column": "OrgSize", "time_axis": "before", "role": "exposure"},
+        {"column": "Age", "time_axis": "before", "role": "covariate"},
+        {"column": "SatCopy", "time_axis": "before", "role": "exposure"},
+    ],
+    "data_checks": [{"kind": "leakage_flag", "columns": ["SatCopy"]}],
+}
+
+
+def _columns(exposure: str, outcome: str = "JobSat", covariates: list[str] | None = None) -> dict:
+    return {"exposure": [exposure], "outcome": [outcome], "covariates": covariates or []}
+
+
+@pytest.mark.parametrize(
+    ("variables", "reason"),
+    [
+        (_columns("LaterPay"), "measured after the outcome"),
+        (_columns("JobSat"), "both the exposure and the outcome"),
+        (_columns("RespondentId"), "are keys"),
+        (_columns("RemoteWork", covariates=["RemoteWork"]), "also the exposure or the outcome"),
+    ],
+)
+def test_an_exposure_that_cannot_be_a_cause_is_refused_and_a_good_one_is_not(variables, reason):
+    ws = workspace(LOGIC_SNAPSHOT)
+    assert reason in propose(ws, variables=variables)["error"]
+    assert "id" in propose(ws, variables=_columns("RemoteWork"))
+
+
+def test_a_flagged_exposure_is_sent_back_once_then_kept_with_its_risk():
+    ws = workspace(LOGIC_SNAPSHOT)
+    first = propose(ws, variables=_columns("SatCopy"))
+    assert "possible leakage" in first["error"] and ws.get("hypotheses") is None
+    assert "id" in propose(ws, variables=_columns("SatCopy"))
+    kept = ws.get("hypotheses")[0]
+    assert "possible leakage" in kept["risks"][0]
+    ws.put("selected_set", {"ids": ["H1"], "primary": "H1"}, Actor.agent)
+    assert any(g.startswith("H1: ") and "possible leakage" in g for g in selection_gaps(ws))
+
+
+def test_a_researcher_added_hypothesis_on_a_flagged_column_is_not_sent_back():
+    ws = workspace(LOGIC_SNAPSHOT)
+    added = record_hypothesis(ws, args(variables=_columns("SatCopy")), Actor.user)
+    assert "id" in added and ws.get("hypotheses")[0]["risks"]
+
+
+CHANGE_SNAPSHOT = {
+    **SNAPSHOT,
+    "dictionary": [
+        {"column": "RemoteWork"},
+        {"column": "JobSat"},
+        {"column": "baseline_sbp", "label": "Systolic blood pressure at baseline"},
+        {"column": "baseline_weight_kg", "label": "Weight at baseline"},
+        {
+            "column": "sbp_change_mmhg",
+            "label": "Change in systolic blood pressure over follow-up",
+        },
+    ],
+}
+
+
+def test_a_change_score_on_its_own_baseline_is_sent_back_once_and_the_question_names_the_risk():
+    ws = workspace(CHANGE_SNAPSHOT)
+    same = _columns("baseline_sbp", "sbp_change_mmhg")
+    assert "regression to the mean" in propose(ws, variables=same)["error"]
+    assert "id" in propose(ws, variables=same)
+    ws.put("selected_set", {"ids": ["H1"], "primary": "H1"}, Actor.agent)
+    text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
+    assert "Risk:" in text and "regression to the mean" in text
+
+
+def test_a_baseline_of_another_measure_is_not_flagged_as_regression_to_the_mean():
+    ws = workspace(CHANGE_SNAPSHOT)
+    assert "id" in propose(ws, variables=_columns("baseline_weight_kg", "sbp_change_mmhg"))
+    assert ws.get("hypotheses")[0]["risks"] == []
+
+
+def test_a_change_regressed_on_its_baseline_slopes_below_zero_with_no_effect():
+    """The reference for the risk above: true value N(135, 12), two readings with noise SD 8 and
+    nothing else. The slope is -noise variance / (true variance + noise variance) = -0.308."""
+    rng = random.Random(1)
+    first, change = [], []
+    for _ in range(40_000):
+        true = rng.gauss(135, 12)
+        a, b = true + rng.gauss(0, 8), true + rng.gauss(0, 8)
+        first.append(a)
+        change.append(b - a)
+    mean_x, mean_y = sum(first) / len(first), sum(change) / len(change)
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(first, change, strict=True)) / sum(
+        (x - mean_x) ** 2 for x in first
+    )
+    assert slope == pytest.approx(-64 / 208, abs=0.03)
+
+
+def test_the_selection_line_shows_the_certainty_floor_and_the_high_risk_count_of_the_cell():
+    ws = workspace()
+    assert "id" in good(ws)
+    text = _describe(ws, SelectArgs(ids=["H1"], primary="H1"))
+    assert "Cell: certainty floor very low" in text
+    assert "inconsistency" in text and "0 of 2 appraised cards high risk" in text

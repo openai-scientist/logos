@@ -24,6 +24,7 @@ class ExclusionReason(StrEnum):
     no_abstract = "no_abstract"
     out_of_date_range = "out_of_date_range"
     language = "language"
+    retracted = "retracted"
 
 
 class GapType(StrEnum):
@@ -32,6 +33,7 @@ class GapType(StrEnum):
     only_cross_sectional = "only_cross_sectional"
     not_in_this_population = "not_in_this_population"
     abstract_only = "abstract_only"
+    high_risk_of_bias = "high_risk_of_bias"
 
 
 class Design(StrEnum):
@@ -88,6 +90,9 @@ class Protocol(_Record):
     sources: list[str] = Field(min_length=1)
     search_strings: list[str] = Field(min_length=1)
     year_min: int = 0
+    #: Why this version differs from the one before; empty on the first version, required for an
+    #: edit made after screening began.
+    amendment_reason: str = ""
     locked: bool = False
 
 
@@ -118,6 +123,8 @@ class Record(_Record):
     abstract: str = ""
     year: int = 0
     doi: str = ""
+    #: Whether a source reports the work as retracted; code excludes such a record.
+    is_retracted: bool = False
     found_in_round: int = Field(ge=1)
 
 
@@ -147,15 +154,20 @@ class ScreeningDecision(_Record):
 
 
 class Screening(_Record):
-    """Every decision on one record and the final one. A record near the threshold has two
-    independent decisions; a disagreement adds a third screener or the user."""
+    """Every decision on one record and the final one. A record with an abstract has two
+    independent decisions (a sample of them in a large review); a disagreement adds a third
+    screener."""
 
     record_id: str
     #: The protocol version the record was screened against; an amendment of the eligibility
     #: criteria screens it again.
     protocol_version: int = Field(1, ge=1)
     decisions: list[ScreeningDecision] = Field(min_length=1)
-    near_threshold: bool
+    #: Kept so that a stored screening of an earlier version still loads; always false now.
+    near_threshold: bool = False
+    #: The record has no abstract, so one screener read its title alone. It is never included:
+    #: one the title fits is kept as not read in full, with the reason ``no_abstract``.
+    title_only: bool = False
     include: bool
     reason: ExclusionReason | None = None
 
@@ -243,10 +255,18 @@ class MapCell(_Record):
     population_mismatch_share: float | None = None
     #: True when the snapshot measures both concepts, None when no snapshot was given.
     testable: bool | None = None
-    #: Sources that answered without an error for a search string that names the cell; None when
-    #: no search log was given.
+    #: Sources that returned hits, without an error, for a search string that names the cell;
+    #: None when no search log was given.
     sources_answered: int | None = None
+    #: True when one of those pages was full, so the search saw only part of the literature; None
+    #: when no search log was given.
+    search_capped: bool | None = None
     gaps: list[GapType] = Field(default_factory=list)
+    #: A floor the cell's evidence cannot rise above, set by code from the strongest design and the
+    #: downgrades named in ``certainty_reasons``; None for a cell with no study. It is not a
+    #: GRADE rating: nothing here is judged from a full text.
+    certainty: Literal["high", "moderate", "low", "very_low"] | None = None
+    certainty_reasons: list[str] = Field(default_factory=list)
 
 
 class EvidenceMap(_Record):

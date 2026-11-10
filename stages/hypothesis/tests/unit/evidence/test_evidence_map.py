@@ -10,6 +10,7 @@ from logos_hypothesis.evidence.evidence_map import (
     BUILD_MAP,
     _NoArgs,
     build_map,
+    cell_sentence,
     check_map,
     contribution_type,
     map_tools,
@@ -363,10 +364,10 @@ def test_a_cell_is_empty_only_when_no_card_could_belong_to_it():
     ]
 
 
-def test_an_empty_cell_beside_an_unplaced_card_is_not_called_a_replication():
+def test_an_empty_cell_beside_an_unplaced_card_is_not_called_a_true_gap():
     m = build_map(PROTOCOL, [*CARDS, card("c9", [])], APPRAISALS, None)
     empty = cell_of(m, "size", "hours")
-    assert empty.gaps == [] and contribution_type(empty) == ContributionType.true_gap
+    assert empty.gaps == [] and contribution_type(empty) == ContributionType.search_limited
 
 
 def test_a_cell_with_no_card_and_none_unplaced_is_a_true_gap():
@@ -374,29 +375,58 @@ def test_a_cell_with_no_card_and_none_unplaced_is_a_true_gap():
     assert {tuple(c.gaps) for c in m.cells} == {(GapType.no_studies,)}
 
 
-def _log(*entries: tuple[str, str, str]) -> list[dict[str, Any]]:
+def _log(*entries: tuple[str, str, str], hits: int = 5, limit: int = 20) -> list[dict[str, Any]]:
     return [
-        {"round": 1, "query": query, "source": source, "error": error, "hits": 0}
+        {"round": 1, "query": query, "source": source, "error": error, "hits": hits, "limit": limit}
         for query, source, error in entries
     ]
 
 
-def test_an_empty_cell_is_a_true_gap_only_when_two_sources_answered_for_it():
-    query = "Org size and Working hours"
-    two = _log((query, "openalex", ""), (query, "arxiv", ""))
-    one = _log((query, "openalex", ""), (query, "semantic_scholar", "HTTP 429"))
-    other = _log(("Remote work and Job satisfaction", "openalex", ""))
-    for log, answered, kind in (
-        (two, 2, ContributionType.true_gap),
-        (one, 1, ContributionType.search_limited),
-        (other, 0, ContributionType.search_limited),
-    ):
-        cell = cell_of(
-            build_map(PROTOCOL, CARDS, APPRAISALS, None, search_log=log), "size", "hours"
-        )
-        assert cell.sources_answered == answered and contribution_type(cell) == kind
-    unknown = cell_of(build_map(PROTOCOL, CARDS, APPRAISALS, None), "size", "hours")
-    assert unknown.sources_answered is None
+def _size_hours(log: list[dict[str, Any]], cards: list[Card] = CARDS) -> MapCell:
+    return cell_of(build_map(PROTOCOL, cards, APPRAISALS, None, search_log=log), "size", "hours")
+
+
+QUERY = "Org size and Working hours"
+
+
+def test_an_empty_cell_is_a_true_gap_when_two_sources_returned_hits_below_the_limit():
+    cell = _size_hours(_log((QUERY, "openalex", ""), (QUERY, "arxiv", "")))
+    assert cell.sources_answered == 2 and cell.search_capped is False
+    assert contribution_type(cell) == ContributionType.true_gap
+
+
+def test_an_empty_cell_with_one_working_source_is_search_limited():
+    one_failed = _log((QUERY, "openalex", ""), (QUERY, "semantic_scholar", "HTTP 429"))
+    other_cell = _log(("Remote work and Job satisfaction", "openalex", ""))
+    zero = _log((QUERY, "openalex", ""), (QUERY, "arxiv", ""), hits=0)
+    for log, answered in ((one_failed, 1), (other_cell, 0), (zero, 0)):
+        cell = _size_hours(log)
+        assert cell.sources_answered == answered
+        assert contribution_type(cell) == ContributionType.search_limited
+
+
+def test_a_log_of_one_source_at_the_cap_and_one_empty_is_search_limited():
+    # The clinic review: OpenAlex filled the page in both rounds, arXiv found nothing.
+    log = [
+        {"round": r, "query": QUERY, "source": s, "error": "", "hits": h, "limit": 20}
+        for r in (1, 2)
+        for s, h in (("openalex", 20), ("arxiv", 0))
+    ]
+    cell = _size_hours(log)
+    assert cell.search_capped is True
+    assert contribution_type(cell) == ContributionType.search_limited
+
+
+def test_a_full_page_at_any_source_stops_a_true_gap_even_with_two_sources():
+    log = _log((QUERY, "openalex", ""), (QUERY, "arxiv", ""))
+    log[0]["hits"] = log[0]["limit"]
+    assert _size_hours(log).sources_answered == 2
+    assert contribution_type(_size_hours(log)) == ContributionType.search_limited
+
+
+def test_without_a_search_log_the_source_count_is_unknown():
+    unknown = _size_hours(None)
+    assert unknown.sources_answered is None and unknown.search_capped is None
     assert contribution_type(unknown) == ContributionType.true_gap
 
 
@@ -457,3 +487,63 @@ def test_the_prior_effect_range_is_none_without_a_quoted_number_for_the_pair():
     assert prior_effect_range([_numbered("c1", None)], ["c1"], "remote", "satisfaction") is None
     assert prior_effect_range([_numbered("c1", 0.1)], ["c1"], "size", "satisfaction") is None
     assert prior_effect_range([_numbered("c1", 0.1)], [], "remote", "satisfaction") is None
+
+
+# -- the certainty floor and high-risk evidence ---------------------------------------------------
+
+
+def _appraised(card_id: str, risk: str, design: Design = Design.cohort) -> Appraisal:
+    return Appraisal(
+        card_id=card_id, design=design, risk_of_bias=risk, population_match=True, reason="x"
+    )
+
+
+def _cell_of(directions: list[str], risks: list[str], design: Design) -> MapCell:
+    cards = [card(f"c{i}", [effect("remote", "satisfaction", d)]) for i, d in enumerate(directions)]
+    appraisals = [_appraised(c.card_id, r, design) for c, r in zip(cards, risks, strict=True)]
+    built = build_map(PROTOCOL, cards, appraisals, None)
+    return next(c for c in built.cells if (c.exposure, c.outcome) == ("remote", "satisfaction"))
+
+
+def test_a_cell_of_all_high_risk_cards_never_reads_as_a_replication():
+    clean = _cell_of(["positive"] * 3, ["low"] * 3, Design.cohort)
+    risky = _cell_of(["positive"] * 3, ["high"] * 3, Design.cohort)
+    assert GapType.high_risk_of_bias not in clean.gaps
+    assert contribution_type(clean) is ContributionType.replication
+    assert GapType.high_risk_of_bias in risky.gaps
+    assert contribution_type(risky) is ContributionType.extension
+
+
+def test_a_cell_with_some_low_risk_cards_is_not_all_high_risk():
+    mixed = _cell_of(["positive"] * 3, ["high", "high", "some_concerns"], Design.cohort)
+    assert GapType.high_risk_of_bias not in mixed.gaps
+
+
+@pytest.mark.parametrize(
+    ("directions", "risks", "design", "level", "reasons"),
+    [
+        # A randomized start is high; three consistent, low-risk studies lose nothing.
+        (["positive"] * 3, ["low"] * 3, Design.rct, "high", 0),
+        # Two studies are imprecise: one downgrade from high.
+        (["positive"] * 2, ["low"] * 2, Design.rct, "moderate", 1),
+        # Imprecise and half high risk: two downgrades.
+        (["positive"] * 2, ["low", "high"], Design.rct, "low", 2),
+        # A cohort starts low; three consistent low-risk studies stay low.
+        (["positive"] * 3, ["low"] * 3, Design.cohort, "low", 0),
+        # All high risk and a conflict: two downgrades from low, cut at very low.
+        (["positive", "positive", "negative"], ["high"] * 3, Design.cohort, "very_low", 2),
+    ],
+)
+def test_the_certainty_floor_equals_the_hand_scored_cell(directions, risks, design, level, reasons):
+    cell = _cell_of(directions, risks, design)
+    assert cell.certainty == level and len(cell.certainty_reasons) == reasons
+
+
+def test_a_cell_without_a_study_has_no_certainty():
+    built = build_map(PROTOCOL, [], [], None)
+    assert all(c.certainty is None and c.certainty_reasons == [] for c in built.cells)
+
+
+def test_the_cell_sentence_counts_the_high_risk_cards():
+    sentence = cell_sentence(_cell_of(["positive"] * 3, ["high", "low", "low"], Design.cohort))
+    assert sentence == "certainty floor low; 1 of 3 appraised cards high risk"

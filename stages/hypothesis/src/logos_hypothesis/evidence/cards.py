@@ -51,6 +51,9 @@ Rules, all checked by code:
   direction (positive, negative, null or mixed), and a quote copied from the abstract.
 - value, ci_low and ci_high are numbers that appear in that effect's quote. If the quote says
   "decreased by 0.3", the value may be -0.3. Leave a number null when the abstract does not give it.
+- value is the effect itself, never a sample size, a year or a p-value. ci_low is not above
+  ci_high, and value lies between them. For a difference, correlation or coefficient the sign of
+  value matches the direction and the words of the quote.
 - An abstract with no effect gives an empty effects list.
 
 {RULE} A quote never contains a marker."""
@@ -121,14 +124,94 @@ def card_problems(card: Card, abstract: str, exposures: set[str], outcomes: set[
                 f"effect {i}: quote {effect.quote[:80]!r} is not in the abstract word for word"
             )
             continue
+        before = len(problems)
         tokens = numbers_in(effect.quote)
+        reported = _reported_numbers(effect.quote, _sample_sizes(card))
         for label, number in (
             ("value", effect.value),
             ("ci_low", effect.ci_low),
             ("ci_high", effect.ci_high),
         ):
-            if number is not None and not _in_quote(number, tokens):
+            if number is None:
+                continue
+            if not _in_quote(number, tokens):
                 problems.append(f"effect {i}: {label} {number:g} is not in its quote")
+            elif not _in_quote(number, reported):
+                problems.append(
+                    f"effect {i}: {label} {number:g} is a sample size, a year or a p-value of "
+                    "its quote, not the effect"
+                )
+        if len(problems) == before:
+            problems += [f"effect {i}: {p}" for p in _interval_and_sign_problems(effect)]
+    return problems
+
+
+#: Words that follow a sample size in an abstract ("500 adults").
+_SUBJECTS = (
+    r"participants?|adults?|patients?|students?|respondents?|people|persons?|children|women|men|"
+    r"subjects?|employees?|workers?|individuals?|households?|schools?|cases?|observations?|"
+    r"studies|trials|developers?|users?"
+)
+_AFTER_SIZE = re.compile(rf"\s*(?:[\w-]+\s+){{0,2}}(?:{_SUBJECTS})\b", re.I)
+_BEFORE_SIZE = re.compile(r"\bn\s*=\s*$", re.I)
+_BEFORE_P = re.compile(r"\bp(?:\s*-?\s*value)?\s*(?:=|<|>|≤|≥|<=|>=)\s*$", re.I)
+_YEARS = range(1900, 2101)
+#: Measures whose sign is the direction of the effect.
+_SIGNED = ("difference", "correlation", "coefficient", "beta", "slope", "cohen", "hedges", "smd")
+_DOWN = re.compile(r"\b(?:decreas\w*|lower\w*|reduc\w*|fell|declin\w*|drop\w*)\b", re.I)
+_UP = re.compile(r"\b(?:increas\w*|higher|rais\w*|rose|grew|gain\w*|improv\w*)\b", re.I)
+
+
+def _sample_sizes(card: Card) -> list[float]:
+    """The numbers of the card's sample size field."""
+    return numbers_in(f"{card.sample_size.value or ''} {card.sample_size.quote or ''}")
+
+
+def _reported_numbers(quote: str, sample_sizes: list[float]) -> list[float]:
+    """The numbers of a quote that can be the effect: not the sample size, not a year when the
+    quote holds another number, not a p-value."""
+    folded = unicodedata.normalize("NFKC", quote).replace("−", "-")
+    found = list(_NUMBER.finditer(folded))
+    kept: list[float] = []
+    for match in found:
+        text = match.group().replace(",", "")
+        number = float(text)
+        before, after = folded[: match.start()], folded[match.end() :]
+        is_year = len(found) > 1 and text.isdigit() and int(text) in _YEARS and len(text) == 4
+        if (
+            is_year
+            or _BEFORE_P.search(before)
+            or _BEFORE_SIZE.search(before)
+            or (number.is_integer() and _AFTER_SIZE.match(after))
+            or (number.is_integer() and any(abs(number - s) < _TOLERANCE for s in sample_sizes))
+        ):
+            continue
+        kept.append(number)
+    return kept
+
+
+def _interval_and_sign_problems(effect: Effect) -> list[str]:
+    problems: list[str] = []
+    low, high, value = effect.ci_low, effect.ci_high, effect.value
+    if low is not None and high is not None and low > high:
+        problems.append(f"ci_low {low:g} is above ci_high {high:g}")
+    if value is not None:
+        for label, bound, outside in (
+            ("ci_low", low, low is not None and value < low),
+            ("ci_high", high, high is not None and value > high),
+        ):
+            if outside:
+                problems.append(f"value {value:g} lies outside its interval ({label} {bound:g})")
+        if any(word in effect.measure.lower() for word in _SIGNED):
+            if value > 0 and effect.direction == "negative":
+                problems.append(f"value {value:g} is positive but the direction is negative")
+            elif value < 0 and effect.direction == "positive":
+                problems.append(f"value {value:g} is negative but the direction is positive")
+            elif value > 0 and _DOWN.search(effect.quote) and not _UP.search(effect.quote):
+                problems.append(
+                    f"value {value:g} is positive but the quote says the outcome went down; "
+                    "give a negative value"
+                )
     return problems
 
 
@@ -169,6 +252,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     protocol = Protocol.model_validate(raw)
     records = {r.record_id: r for r in (Record.model_validate(x) for x in ws.get("records") or [])}
     included = _included_ids(ws)
+    included_set = set(included)
     cards = [Card.model_validate(x) for x in ws.get("cards") or []]
     have = {c.record_id for c in cards}
     if args.record_ids:
@@ -204,9 +288,11 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             failed.append({"record_id": record_id, "reason": result.reason})
             continue
         new[record_id] = _build(card_id, record_id, result.output)
-    if new:
-        kept = [c for c in cards if c.record_id not in new]
+    # A card of a record that is no longer included (a retraction) is dropped with the rest.
+    kept = [c for c in cards if c.record_id not in new and c.record_id in included_set]
+    if new or len(kept) != len([c for c in cards if c.record_id not in new]):
         ws.put("cards", [c.model_dump(mode="json") for c in (*kept, *new.values())], Actor.agent)
+    if new:
         await check_cards_support(ctx, ws, list(new.values()), protocol)
     return {"extracted": [c.card_id for c in new.values()], "failed": failed}
 
@@ -228,8 +314,10 @@ def extract_call(ws: Workspace) -> tuple[str, ExtractArgs] | None:
     if ws.get("protocol") is None:
         return None
     have = {c["record_id"] for c in ws.get("cards") or []}
+    included = _included_ids(ws)
+    stale = any(r not in included for r in have)
     return (
-        ("extract_cards", ExtractArgs()) if any(r not in have for r in _included_ids(ws)) else None
+        ("extract_cards", ExtractArgs()) if stale or any(r not in have for r in included) else None
     )
 
 
@@ -246,7 +334,13 @@ def check_cards(ws: Workspace) -> CheckResult:
     missing = [r for r in _included_ids(ws) if r not in have]
     if missing:
         problems.append(f"included records without a card: {missing}")
+    included = set(_included_ids(ws))
     for card in cards:
+        if card.record_id not in included:
+            problems.append(
+                f"{card.card_id}: its record {card.record_id} is excluded, so the card must go"
+            )
+            continue
         record = records.get(card.record_id)
         if record is None:
             problems.append(f"{card.card_id}: its record {card.record_id} is not stored")

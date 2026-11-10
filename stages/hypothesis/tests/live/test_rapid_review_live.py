@@ -73,7 +73,8 @@ def _real_client(role: ModelRole, config, usage: UsageMeter, settings=None):
 
 
 async def _run_to_the_end(h: EngineHarness, run_id: str) -> None:
-    """Approve the selection when the engine asks, until the run is published."""
+    """Approve the selection when the engine asks, until the run is published. The question for
+    the student's claim has no approve option: it takes its default, which is to skip."""
     async with asyncio.timeout(TIMEOUT):
         while True:
             state = await h.state(run_id)
@@ -83,8 +84,10 @@ async def _run_to_the_end(h: EngineHarness, run_id: str) -> None:
                 pytest.fail(f"the run ended {state['phase']}: {state.get('failure')}")
             gate = state.get("open_gate")
             if gate:
+                offered = {o["option_id"] for o in gate["options"]}
+                option = "approve" if "approve" in offered else gate["default_option_id"]
                 answered = await h.answer(
-                    run_id, gate["gate_id"], action="answer", option_id="approve"
+                    run_id, gate["gate_id"], action="answer", option_id=option
                 )
                 assert answered.status_code == 200, answered.text
             await asyncio.sleep(2)

@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from logos_hypothesis.evidence.search import _new_records
 from logos_hypothesis.literature.models import Paper
 from logos_hypothesis.literature.providers.arxiv import ArxivProvider, build_search_query
+from logos_hypothesis.literature.providers.crossref import CrossrefProvider
 from logos_hypothesis.literature.providers.http import CircuitBreaker, ProviderError
 from logos_hypothesis.literature.providers.openalex import OpenAlexProvider, reconstruct_abstract
 from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
@@ -378,3 +381,123 @@ def test_build_literature_takes_keys_only_from_the_run_never_the_environment(
         cfg, client=httpx.AsyncClient(), api_keys={"semantic_scholar": "s2-run-key"}
     )
     assert keyed._providers[0]._api_key == "s2-run-key"
+
+
+# A recorded Crossref answer: one work with a JATS abstract, one with no abstract and a year only.
+CROSSREF_PAYLOAD = {
+    "status": "ok",
+    "message": {
+        "total-results": 2,
+        "items": [
+            {
+                "DOI": "10.1000/ABC.1",
+                "title": ["Class   size and reading"],
+                "author": [
+                    {"given": "Ada", "family": "Lovelace", "affiliation": [{"name": "Uni"}]},
+                    {"name": "Consortium"},
+                ],
+                "issued": {"date-parts": [[2019, 5, 7]]},
+                "container-title": ["Journal of Education"],
+                "is-referenced-by-count": 12,
+                "abstract": (
+                    "<jats:title>Abstract</jats:title><jats:p>Smaller classes raised scores "
+                    "by 0.2 &amp; more.</jats:p>"
+                ),
+                "URL": "http://dx.doi.org/10.1000/abc.1",
+            },
+            {
+                "DOI": "10.1000/abc.2",
+                "title": ["Housing costs"],
+                "issued": {"date-parts": [[2020]]},
+            },
+        ],
+    },
+}
+
+
+async def test_crossref_parsing_request_shape_and_no_personal_address() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=CROSSREF_PAYLOAD)
+
+    provider = CrossrefProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+    papers = await provider.search(
+        "class size", limit=500, year_min=2015, published_before=date(2024, 1, 31)
+    )
+
+    request = seen[0]
+    params = dict(request.url.params)
+    assert params["rows"] == "100" and params["query"] == "class size"
+    assert params["filter"] == "from-pub-date:2015,until-pub-date:2024-01-31"
+    assert "mailto" not in params and "@" not in str(request.url)
+    assert (
+        "@" not in request.headers["user-agent"] and "mailto" not in request.headers["user-agent"]
+    )
+    first, second = papers
+    assert first.title == "Class size and reading" and first.doi == "10.1000/abc.1"
+    assert first.abstract == "Smaller classes raised scores by 0.2 & more."
+    assert [a.name for a in first.authors] == ["Ada Lovelace", "Consortium"]
+    assert first.venue == "Journal of Education" and first.citation_count == 12
+    assert first.year == 2019 and first.published == "2019-05-07"
+    assert first.source_records[0].provider == "crossref"
+    assert second.abstract == "" and second.year == 2020 and second.published == ""
+
+
+async def test_a_crossref_failure_is_a_failed_source_never_zero_hits() -> None:
+    def broken(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text="bad filter")
+
+    def no_list(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "ok", "message": {}})
+
+    for handler in (broken, no_list):
+        provider = CrossrefProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+        report = await MultiSourceSearch([provider], sleep=no_sleep).search(["q one"], limit=5)
+        stats = report.per_source["crossref"]
+        assert stats.errors and stats.papers == 0
+        assert report.errors and report.errors[0].startswith("crossref: 'q one'")
+
+
+async def test_a_crossref_record_without_abstract_has_none_and_is_counted_by_screening() -> None:
+    provider = CrossrefProvider(
+        client_for(lambda r: httpx.Response(200, json=CROSSREF_PAYLOAD)),
+        sleep=no_sleep,
+        min_interval=0,
+    )
+    report = await MultiSourceSearch([provider], sleep=no_sleep).search(["q"], limit=5)
+    records = _new_records(report.papers, [], 1)
+    assert sorted(bool(r.abstract) for r in records) == [False, True]
+    assert report.per_query["q"] == {"crossref": 2}
+
+
+def test_crossref_runs_by_default_and_needs_no_key() -> None:
+    cfg = HypothesisSettings()
+    assert "crossref" in cfg.literature_sources
+    search = build_literature(cfg, client=httpx.AsyncClient())
+    assert "crossref" in [p.name for p in search._providers]
+
+
+async def test_openalex_reads_the_retraction_flag_and_asks_for_it() -> None:
+    seen: list[httpx.Request] = []
+    payload = {
+        "results": [
+            {"id": "https://openalex.org/W1", "title": "Retracted one", "is_retracted": True},
+            {"id": "https://openalex.org/W2", "title": "Sound one", "is_retracted": False},
+            {"id": "https://openalex.org/W3", "title": "No flag given"},
+        ]
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=payload)
+
+    provider = OpenAlexProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+    papers = await provider.search("q", limit=5)
+    assert "is_retracted" in seen[0].url.params["select"]
+    assert {p.title: p.is_retracted for p in papers} == {
+        "Retracted one": True,
+        "Sound one": False,
+        "No flag given": False,
+    }

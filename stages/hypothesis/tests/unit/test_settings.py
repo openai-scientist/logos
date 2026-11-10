@@ -9,8 +9,8 @@ from logos_hypothesis.settings import HypothesisSettings
 def test_defaults_are_the_deployed_values() -> None:
     s = HypothesisSettings()
     assert (s.saturation_k, s.min_screened, s.max_search_rounds) == (2, 20, 3)
-    assert (s.screening_band, s.screening_sample, s.screening_batch) == (0.2, 0.2, 10)
-    assert s.literature_sources == ["openalex", "semantic_scholar", "arxiv"]
+    assert (s.screening_dual_limit, s.screening_kappa_target, s.screening_batch) == (300, 0.8, 10)
+    assert s.literature_sources == ["openalex", "crossref", "semantic_scholar", "arxiv"]
     assert s.literature_cache is True
 
 

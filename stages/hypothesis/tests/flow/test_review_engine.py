@@ -3,6 +3,7 @@ the Stack Overflow 2025 snapshot as the dataset hand-off."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import Counter
@@ -13,6 +14,7 @@ import pytest
 from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import HypothesisSet, LiteratureBase
 from logos_engine.agent import Reply, ToolCall, Usage
+from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness
 
 from logos_hypothesis.engine import build_spec
@@ -80,17 +82,22 @@ STUDIES: dict[str, tuple[str, list[tuple[str, float, str, str]], str | None]] = 
 TITLES = list(STUDIES)
 # title -> screeners as (include, score, reason)
 SCREENERS: dict[str, dict[str, tuple[bool, float, str | None]]] = {
-    TITLES[0]: {"first": (True, 0.95, None)},
-    TITLES[1]: {"first": (True, 0.9, None)},
+    TITLES[0]: {"first": (True, 0.95, None), "second": (True, 0.9, None)},
+    TITLES[1]: {"first": (True, 0.9, None), "second": (True, 0.9, None)},
     TITLES[2]: {"first": (True, 0.6, None), "second": (True, 0.65, None)},
     TITLES[3]: {
         "first": (False, 0.45, "wrong_population"),
         "second": (True, 0.55, None),
         "third": (False, 0.3, "wrong_population"),
     },
-    TITLES[4]: {"first": (False, 0.02, "wrong_population")},
+    TITLES[4]: {
+        "first": (False, 0.02, "wrong_population"),
+        "second": (False, 0.05, "wrong_population"),
+    },
     TITLES[5]: {"first": (True, 0.55, None), "second": (True, 0.5, None)},
-    TITLES[7]: {"first": (False, 0.1, "wrong_exposure")},
+    # No abstract: only the first screener reads the title, and code never includes the record.
+    TITLES[6]: {"first": (True, 0.6, None)},
+    TITLES[7]: {"first": (False, 0.1, "wrong_exposure"), "second": (False, 0.1, "wrong_exposure")},
 }
 INCLUDED = [TITLES[0], TITLES[1], TITLES[2], TITLES[5]]
 
@@ -123,6 +130,9 @@ class FixtureLiterature:
             found += papers
             per_query[query] = {"openalex": len(papers)}
         return SearchReport(papers=found, per_query=per_query)
+
+    async def lookup(self, dois: list[str]) -> SearchReport:
+        return SearchReport(skipped=list(dois))
 
 
 # -- the scripted model ---------------------------------------------------------------------------
@@ -171,9 +181,16 @@ def hypothesis(statement: str, outcome: str, title_ids: list[str], column: str) 
 
 
 H1 = hypothesis("Remote developers are more satisfied.", "satisfaction", TITLES[:2], "JobSat")
+# Cites only the card whose quote contradicts it.
+H3 = {
+    **hypothesis("Remote developers are less satisfied.", "satisfaction", TITLES[:1], "JobSat"),
+    "prediction": "< 0",
+}
 H2 = hypothesis(
     "Remote developers earn more.", "pay", [TITLES[2], TITLES[5]], "ConvertedCompYearly"
 )
+
+REASON = "the stopping rule asks for another round"
 
 # contract item -> the tool calls of each turn of its repair task
 SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
@@ -181,7 +198,16 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
     "search_log": [[("run_search", {"queries": [ROUND_1]})]],
     "stopping": [
         [("screen", {})],
-        [("write_protocol", {**PROTOCOL, "search_strings": [ROUND_1, ROUND_2, ROUND_3]})],
+        [
+            (
+                "write_protocol",
+                {
+                    **PROTOCOL,
+                    "search_strings": [ROUND_1, ROUND_2, ROUND_3],
+                    "amendment_reason": REASON,
+                },
+            )
+        ],
         [("lock_protocol", {})],
         [("run_search", {"queries": [ROUND_3]})],
         [("screen", {})],
@@ -252,6 +278,8 @@ class ScriptedReview:
             return self._card(shown)
         if system.startswith("You appraise studies"):
             return {"appraisals": [self._appraisal(c) for c in shown["cards"]]}
+        if system.startswith("You check whether quotes support claims"):
+            return {"judgments": [self._judgment(item) for item in shown["items"]]}
         if system.startswith("You check one hypothesis for prior art"):
             first = shown["papers"][0]
             return {
@@ -280,6 +308,15 @@ class ScriptedReview:
                 }
             )
         return {"decisions": decisions}
+
+    @staticmethod
+    def _judgment(item: dict[str, Any]) -> dict[str, Any]:
+        """A quote that says "lowered" reports a negative effect; it supports a claim of the same
+        direction and contradicts the opposite one."""
+        claimed = re.search(r"direction (\w+)", item["claim"]).group(1)
+        reported = "negative" if "lowered" in unframed(item["quote"]) else "positive"
+        verdict = "supports" if claimed == reported else "no"
+        return {"id": item["id"], "verdict": verdict, "reason": f"the quote reports {reported}"}
 
     @staticmethod
     def _card(shown: dict[str, Any]) -> dict[str, Any]:
@@ -328,15 +365,8 @@ async def start(tmp_path: Path) -> tuple[EngineHarness, ScriptedReview]:
         build_spec(kit),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
-        # The fixture search finds a handful of papers, fewer than the deployed floor, and the
-        # scripted second screener decides only the records near the threshold, so the target of
-        # agreement stays out of this flow; the unit tests of screening cover it.
-        settings={
-            "literature_inter_query_delay_sec": 0,
-            "min_screened": 1,
-            "screening_sample": 0,
-            "screening_kappa_target": -1,
-        },
+        # The fixture search finds a handful of papers, fewer than the deployed floor.
+        settings={"literature_inter_query_delay_sec": 0, "min_screened": 1},
     )
     return await h.start(), model
 
@@ -354,9 +384,30 @@ def last_states(h: EngineHarness) -> dict[str, str]:
     return {e.payload["key"]: e.payload["state"] for e in h.platform.of_type("hypothesis.item")}
 
 
+CLAIM_QUESTION = "State the claim you want tested"
+
+
+async def selection_gate(h: EngineHarness, run: str) -> dict[str, Any]:
+    """The selection question of a light run with a dataset. The run first asks for the student's
+    claim; this answers it with a skip, checks the skip, and waits for the next question."""
+    first = (await h.wait_phase(run, "awaiting_researcher", timeout=60))["open_gate"]
+    assert CLAIM_QUESTION in first["prompt"]
+    assert [o["option_id"] for o in first["options"]][:2] == ["state", "skip"]
+    assert first["default_option_id"] == "skip"
+    skipped = await h.answer(run, first["gate_id"], action="answer", option_id="skip")
+    assert skipped.status_code == 200, skipped.text
+    async with asyncio.timeout(60):
+        while True:
+            gate = (await h.state(run)).get("open_gate")
+            if gate and gate["gate_id"] != first["gate_id"]:
+                assert CLAIM_QUESTION not in gate["prompt"]
+                return gate
+            await asyncio.sleep(0.01)
+
+
 async def run_light(h: EngineHarness) -> None:
     run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
-    gate = (await h.wait_phase(run, "awaiting_researcher", timeout=60))["open_gate"]
+    gate = await selection_gate(h, run)
     answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
     assert answered.status_code == 200, answered.text
     await h.wait_phase(run, "published", timeout=60)
@@ -424,8 +475,14 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
             ("remote|pay|>0", False),
         ]
         assert selected.hypotheses[0].contribution_type.value == "replication"  # prior art found
+        # A review this small is screened twice in full: the second screener reads every record
+        # with an abstract (seven of the eight; one batch holds them) and settles one dispute.
+        screening = files["literature_base.json"][1]["screening"]
+        assert sum(1 for s in screening if len(s["decisions"]) >= 2) == 7
         assert (model.structured["second"], model.structured["third"]) == (1, 1)
-        assert h.platform.types().count("run.gate_opened") == 1
+        # the question for the student's claim, then the selection
+        assert h.platform.types().count("run.gate_opened") == 2
+        assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]  # no claim
 
 
 async def test_the_skeptic_reviews_the_candidates_once_and_a_quoted_finding_is_confirmed(
@@ -484,6 +541,10 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         artifact = HypothesesArtifact.model_validate(files["hypotheses.json"][1])
         assert [x.id for x in artifact.hypotheses] == ["H1", "H2"]  # all proposed ones
         assert h.platform.types().count("run.gate_opened") == 0
+        # the away researcher states no claim, and the run records that it assumed so
+        [assumed] = h.platform.of_type("hypothesis.assumption")
+        assert assumed.payload["question"].startswith("Does the student state a claim")
+        assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]
 
 
 async def test_candidates_are_reviewed_before_the_question_and_a_blocking_finding_reaches_it(
@@ -504,10 +565,11 @@ async def test_candidates_are_reviewed_before_the_question_and_a_blocking_findin
     }
     async with h:
         run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
-        gate = (await h.wait_phase(run, "awaiting_researcher", timeout=60))["open_gate"]
+        gate = await selection_gate(h, run)
         assert "THE-CARDS-REPORT-AN-ASSOCIATION-ONLY" in gate["prompt"]
         types = h.platform.types()
-        assert types.index("hypothesis.review") < types.index("run.gate_opened")
+        selection = len(types) - 1 - types[::-1].index("run.gate_opened")
+        assert types.index("hypothesis.review") < selection
         [event] = h.platform.of_type("hypothesis.review")
         assert event.payload["object"] == "hypotheses" and event.payload["blocking"] == 1
         await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
@@ -533,7 +595,11 @@ async def test_a_pool_below_the_floor_ends_as_a_gap_when_the_agent_cannot_repair
         ],
         "search_strings": [*PROTOCOL["search_strings"], "remote work country of work developers"],
     }
-    longer = {**wide, "search_strings": [*wide["search_strings"], ROUND_3]}
+    longer = {
+        **wide,
+        "search_strings": [*wide["search_strings"], ROUND_3],
+        "amendment_reason": REASON,
+    }
     monkeypatch.setitem(SCRIPT, "protocol", [[("write_protocol", wide)], [("lock_protocol", {})]])
     monkeypatch.setitem(
         SCRIPT,
@@ -596,3 +662,51 @@ async def test_a_selection_must_account_for_every_testable_column_before_it_is_p
         selected = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
         assert selected.not_studied == [{"target": "Age", "reason": reason}]
         assert last_states(h)["selected_set"] == "green"
+
+
+async def test_a_hypothesis_whose_only_quote_contradicts_it_is_not_a_replication(
+    tmp_path, monkeypatch
+):
+    """H3 expects less satisfaction and cites a card that reports more: code answers no for the
+    quote, so the label is search_limited and no prior effect range is kept. H1 keeps the range of
+    the quote that supports it and drops the one that contradicts it."""
+    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", h)] for h in (H1, H2, H3)])
+    selection = {"ids": ["H1", "H2", "H3"], "primary": "H1"}
+    monkeypatch.setitem(SCRIPT, "selected_set", [[("select_set", selection)]])
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        selected = HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1])
+        first, _, third = selected.hypotheses
+        assert third.contribution_type.value == "search_limited"
+        assert third.prior_effect_range is None
+        assert first.contribution_type.value != "search_limited"
+        assert first.prior_effect_range["low"] == first.prior_effect_range["high"] == 0.21
+
+
+async def test_the_paper_stage_reads_the_cards_with_findings_and_quotes_from_their_abstracts(
+    tmp_path,
+):
+    """The published artifacts are read the way the paper stage reads them: the contract models. A
+    card that failed to validate would be read as no card at all."""
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        files = uploaded(h)
+        hypotheses = HypothesesArtifact.model_validate_json(json.dumps(files["hypotheses.json"][1]))
+        cards = EvidenceArtifact.model_validate_json(json.dumps(files["evidence.json"][1])).cards
+        assert len(cards) == len(INCLUDED)
+        published = {x.id for x in hypotheses.hypotheses}
+        assert published and {i for c in cards for i in c.hypothesis_ids} <= published
+        assert {r for x in hypotheses.hypotheses for r in x.evidence_refs} <= {
+            c.card_id for c in cards
+        }
+        for card in cards:
+            assert card.abstract and card.doi and card.findings
+            source = normalise_quote(card.abstract)
+            assert normalise_quote("a sentence this abstract never says") not in source
+            for quotes in card.quotes.values():
+                assert all(normalise_quote(q) in source for q in quotes)
+            for sentence in re.split(r"(?<=\.)\s+", card.findings):
+                assert normalise_quote(sentence.removesuffix(".")) in source
+        assert any(c.data for c in cards)

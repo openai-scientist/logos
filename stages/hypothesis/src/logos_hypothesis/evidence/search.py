@@ -14,7 +14,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence.models import Prisma, Record, SearchEntry
+from logos_hypothesis.evidence.models import ExclusionReason, Prisma, Record, SearchEntry
 from logos_hypothesis.literature.models import (
     LiteraturePort,
     Paper,
@@ -146,13 +146,25 @@ def check_search_log(ws: Workspace) -> CheckResult:
 def check_stopping(
     ws: Workspace, k: int, min_screened: int = 0, max_rounds: int | None = None
 ) -> CheckResult:
-    """Green when at least ``min_screened`` records are screened and the last round added fewer
-    than ``k`` records that were screened in. After ``max_rounds`` rounds no round can run, and
+    """Green when at least ``min_screened`` records are screened, at least two rounds were
+    answered, and the last answered round added fewer than ``k`` records that were screened in.
+    A round in which no source answered does not count: it found nothing, and its empty result
+    is not a sign that the search is complete. After ``max_rounds`` rounds no round can run, and
     an unmet rule says so: it is a gap of the review."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
-    last = max(entry["round"] for entry in log)
+    rounds_run = max(entry["round"] for entry in log)
+    capped = max_rounds is not None and rounds_run >= max_rounds
+    limit = f"; the search ran its limit of {max_rounds} rounds" if capped else ""
+    answered = sorted({entry["round"] for entry in log if not entry.get("error")})
+    if not answered:
+        return CheckResult(
+            False,
+            "no source answered in any round, so the search found nothing yet"
+            + (limit if capped else "; run the search again with a string that has not run"),
+        )
+    last = answered[-1]
     screened = {s["record_id"]: s["include"] for s in ws.get("screening") or []}
     added = [r["record_id"] for r in ws.get("records") or [] if r["found_in_round"] == last]
     if any(record_id not in screened for record_id in added):
@@ -163,17 +175,28 @@ def check_stopping(
             "no record is eligible yet, so the search has not found the evidence; amend the "
             "protocol (broader search strings or criteria), lock it, search and screen again",
         )
-    capped = max_rounds is not None and last >= max_rounds
-    limit = f"; the search ran its limit of {max_rounds} rounds" if capped else ""
-    if len(screened) < min_screened:
+    read = sum(1 for s in ws.get("screening") or [] if not s.get("title_only"))
+    if read < min_screened:
         return CheckResult(
             False,
-            f"{len(screened)} records are screened and the review needs at least {min_screened}"
+            f"{read} records are screened and the review needs at least {min_screened}; a record "
+            "read on its title alone does not count"
             + (
                 limit
                 if capped
                 else "; amend the protocol with new search strings or sources, lock it, search "
                 "and screen"
+            ),
+        )
+    if len(answered) < 2:
+        return CheckResult(
+            False,
+            "only one round was answered, and one search cannot show that nothing is missed"
+            + (
+                limit
+                if capped
+                else "; a second round needs a search string that has not run: amend the "
+                "protocol with one, lock it, search with it and screen the new records"
             ),
         )
     eligible = sum(1 for record_id in added if screened[record_id])
@@ -184,12 +207,30 @@ def check_stopping(
             False,
             f"the search is not saturated: the last round added {eligible} eligible papers{limit}",
         )
-    left = f" ({max_rounds - last} of {max_rounds} rounds left)" if max_rounds is not None else ""
+    left = (
+        f" ({max_rounds - rounds_run} of {max_rounds} rounds left)"
+        if max_rounds is not None
+        else ""
+    )
     return CheckResult(
         False,
         f"the last round added {eligible} eligible papers and the round limit is not reached"
         f"{left}; a round needs a search string that has not run: amend the protocol with one, "
         "lock it, search with it and screen the new records",
+    )
+
+
+def refuse_early_give_up(ws: Workspace, max_rounds: int | None) -> str:
+    """The refusal of ``cannot_repair`` on the stopping rule while a round is free: the rule is
+    unmet for a reason the search can still change. Empty at the round limit."""
+    rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
+    if max_rounds is None or rounds_run >= max_rounds:
+        return ""
+    return (
+        f"{max_rounds - rounds_run} of {max_rounds} search rounds are still free, so the stopping "
+        "rule is not a gap of the review yet. Read its reason in contract_status, amend the "
+        "protocol with a search string that has not run, lock it, search with it and screen the "
+        "new records. Agreement between screeners is another item; it does not close this one."
     )
 
 
@@ -220,10 +261,31 @@ def _new_records(
                 abstract=paper.abstract,
                 year=paper.year,
                 doi=normalise_doi(paper.doi),
+                is_retracted=paper.is_retracted,
                 found_in_round=round_number,
             )
         )
     return added
+
+
+def _flag_retracted(
+    papers: list[Paper], records: list[dict[str, Any]], screening: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The records and screenings after a source reported a known record as retracted: the record
+    is marked and its screening becomes an exclusion for that reason. A source that reports
+    nothing, or fails, changes nothing: a stored retraction is never withdrawn."""
+    retracted = {key for p in papers if p.is_retracted for key in _keys(p.doi, p.title)}
+    if not retracted:
+        return records, screening
+    hit = {r["record_id"] for r in records if retracted & set(_keys(r["doi"], r["title"]))}
+    marked = [{**r, "is_retracted": True} if r["record_id"] in hit else r for r in records]
+    excluded = [
+        {**s, "include": False, "reason": ExclusionReason.retracted.value}
+        if s["record_id"] in hit
+        else s
+        for s in screening
+    ]
+    return marked, excluded
 
 
 def _entries(
@@ -312,8 +374,11 @@ def _run_search(
         limit = ctx.settings.literature_max_results_per_query
         entries = _entries(report, round_number, today, limit)
         added = _new_records(report.papers, records, round_number)
+        marked, screening = _flag_retracted(report.papers, records, ws.get("screening") or [])
         ws.put("search_log", [*log, *entries], Actor.agent)
-        ws.put("records", [*records, *(r.model_dump(mode="json") for r in added)], Actor.agent)
+        ws.put("records", [*marked, *(r.model_dump(mode="json") for r in added)], Actor.agent)
+        if screening != (ws.get("screening") or []):
+            ws.put("screening", screening, Actor.code)
         ws.put("prisma", _prisma_from(ws).model_dump(mode="json"), Actor.agent)
         return {
             "round": round_number,
