@@ -17,7 +17,7 @@ from logos_engine.store import encode
 from logos_dataset import derived, handoff
 from logos_dataset.prelude import prelude_sources
 from logos_dataset.workspace import put
-from tests.support import StubCtx, call, mapped, one_check, prepared
+from tests.support import StubCtx, as_researcher, call, mapped, one_check, prepared
 
 
 def test_a_run_with_no_dataset_starts_with_no_source_and_hands_off_nothing():
@@ -172,7 +172,8 @@ def test_unconfirmed_source_attributes_read_as_the_agents_guess_with_a_gap(tmp_p
     text = handoff.build_data_card_markdown(ws)
     assert "Sampling: not confirmed" in text and "Sampling: census" not in text
     assert any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
-    call(ctx, ws, "confirm_source_attributes")
+    with as_researcher():
+        call(ctx, ws, "confirm_source_attributes")
     text = handoff.build_data_card_markdown(ws)
     assert "Sampling: census (confirmed by the researcher)" in text
     assert not any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
@@ -229,7 +230,8 @@ def test_the_card_shows_the_larger_set_and_whether_the_sample_represents_it_as_u
     text = handoff.build_data_card_markdown(ws)
     assert "Larger set: not confirmed by the researcher; the agent read it as all dev" in text
     assert "Sample represents the larger set: not confirmed" in text and "as no" in text
-    call(ctx, ws, "confirm_source_attributes")
+    with as_researcher():
+        call(ctx, ws, "confirm_source_attributes")
     text = handoff.build_data_card_markdown(ws)
     assert "Larger set: all developers (confirmed by the researcher)" in text
     assert "Sample represents the larger set: no (confirmed by the researcher)" in text

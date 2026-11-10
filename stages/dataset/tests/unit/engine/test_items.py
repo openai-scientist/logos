@@ -11,7 +11,7 @@ from logos_tables.split import mask_digest, split_labels
 
 from logos_dataset import derived, handoff, items, tables
 from logos_dataset.derived import decision_of
-from logos_dataset.workspace import PRIMARY, put, put_anomalies
+from logos_dataset.workspace import PRIMARY, dictionary_of, put, put_anomalies
 from tests.support import (
     call,
     mapped,
@@ -42,11 +42,27 @@ def test_sources_are_green_with_a_hash_a_role_and_a_licence(state):
     assert items.check_sources(state[1]).ok
 
 
-def test_a_validation_source_without_a_licence_is_red(state):
+def test_a_validation_source_without_a_licence_is_a_gap_of_the_card_not_a_red_item(state):
     _, ws = state
+    assert handoff.validation_licence_gaps(ws) == []  # positive control: with a licence, no gap
     sources = [{**s, "licence": None} if s["id"] != PRIMARY else s for s in ws.get("sources")]
     put(ws, "sources", sources)
+    assert items.check_sources(ws).ok
+    assert handoff.validation_licence_gaps(ws) == [
+        "source validation: the licence of this validation source is not recorded"
+    ]
+    assert handoff.validation_licence_gaps(ws)[0] in handoff.build_data_card(ws)["gaps"]
+
+
+def test_an_enrichment_source_without_a_licence_is_red(state):
+    _, ws = state
+    sources = [
+        {**s, "role": "enrichment", "licence": None} if s["id"] != PRIMARY else s
+        for s in ws.get("sources")
+    ]
+    put(ws, "sources", sources)
     assert "validation" in red(items.check_sources, ws)
+    assert handoff.validation_licence_gaps(ws) == []
 
 
 def test_two_primary_sources_are_red(state):
@@ -186,6 +202,56 @@ def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_re
     )
     assert "recorded as a plan requirement" in found["error"]
     assert "check:range:JobSat" not in (items.check_cleaning_recipe(ws).reason or "")
+
+
+def test_a_levels_rule_that_cuts_a_quarter_of_a_categorical_column_is_refused_and_the_values_stay(
+    state,
+):
+    ctx, ws = state
+    meanings(ws)
+    one_check(
+        ctx,
+        ws,
+        kind="levels",
+        columns=["Education"],
+        params={"allowed": ["Bachelor’s degree", "Bachelor's degree", "Master’s degree"]},
+        source_mark="model",
+    )
+    result = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="Education",
+        cites="check:levels:Education",
+        check_id="levels:Education",
+    )
+    assert "25%" in result["error"] and "5%" in result["error"]
+    assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def test_a_numeric_impossible_code_below_the_share_is_still_cut(state):
+    ctx, ws = state
+    meanings(ws)
+    one_row(ctx, ws, column="Pay", min=1000, max=1_000_000, rule_source="model")
+    result = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="Pay",
+        cites="check:range:Pay",
+        check_id="range:Pay",
+    )
+    assert result["ok"] is True
+
+
+def test_an_agent_cannot_write_the_duplicate_step(state):
+    ctx, ws = state
+    result = call(
+        ctx, ws, "write_recipe_step", kind="drop_duplicate_rows", column="ResponseId", cites="x"
+    )
+    assert "code drops exact duplicate rows" in result["error"]
 
 
 def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
@@ -514,6 +580,27 @@ def test_fitness_is_red_when_stored_attributes_do_not_say_whether_the_sample_rep
     assert "cannot be said to represent" in red(items.check_fitness, ws)
 
 
+def test_code_accepts_the_fitness_verdict_only_when_the_attributes_are_complete(state):
+    ctx, ws = state
+    assert items.fitness_call(ws) is None  # no question map, split or attributes yet
+    mapped(ctx, ws)
+    _set_attributes(ctx, ws)  # a sample of a larger set that is not named
+    assert items.fitness_call(ws) is None
+    _set_attributes(ctx, ws, larger_set="all adults")
+    assert items.fitness_call(ws)[0] == "accept_fitness"
+    call(ctx, ws, "accept_fitness")
+    assert items.fitness_call(ws) is None  # accepted and current
+    _set_attributes(ctx, ws, larger_set="all adults", measurement="self_report")
+    name, args = items.fitness_call(ws)  # the verdict is out of date
+    assert name == "accept_fitness" and args.note == ""
+
+
+def test_only_the_fitness_item_is_repaired_by_a_call_of_code():
+    from logos_dataset.engine import CONTRACT
+
+    assert [i.key for i in CONTRACT if i.by_code is not None] == ["fitness"]
+
+
 def test_a_small_count_in_the_card_is_a_disclosure_violation(state):
     _, ws = state
     assert items.check_disclosure(ws).ok
@@ -531,9 +618,10 @@ def test_harmonisation_does_not_apply_without_a_validation_source(tmp_path):
 def test_every_question_column_needs_a_pair_or_a_recorded_absence(state):
     ctx, ws = state
     mapped(ctx, ws)
-    assert "RemoteWork, JobSat" in red(items.check_harmonisation, ws)
+    # code paired JobSat, which has the same name in both tables; RemoteWork has another name there
+    reason = red(items.check_harmonisation, ws)
+    assert "RemoteWork" in reason and "JobSat" not in reason
     call(ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="WorkSetting")
-    call(ctx, ws, "harmonise_pair", primary_column="JobSat", validation_column="JobSat")
     assert items.check_harmonisation(ws).ok
 
 
@@ -628,6 +716,47 @@ def test_a_suspect_code_needs_a_step_or_a_plan_requirement_and_a_near_copy_does_
     assert items.check_cleaning_recipe(ws).ok
 
 
+def _step_then_pay_becomes_the_outcome(ctx, ws, cites):
+    """A missing-code step is accepted while Pay is a covariate; the dictionary then makes Pay the
+    outcome, so the recipe holds a step the stage now refuses."""
+    step = {"kind": "set_missing_codes", "column": "Pay", "codes": ["999"], "cites": cites}
+    assert call(ctx, ws, "write_recipe_step", **step).get("ok")
+    rows = [{**r, "role": "outcome"} if r["column"] == "Pay" else r for r in dictionary_of(ws)]
+    put(ws, "dictionary", rows)
+    return step
+
+
+def test_a_step_refused_after_a_role_change_leaves_the_recipe_when_resent(state):
+    ctx, ws = state
+    put_anomalies(ws, [CODE])
+    step = _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    reason = red(items.check_cleaning_recipe, ws)
+    assert "is refused" in reason and "withdraw it" in reason
+    found = call(ctx, ws, "write_recipe_step", **step)
+    assert found.get("ok") and "withdrawn" in found, found
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert ws.get("plan_requirements")[0]["anomaly_id"] == CODE["id"]
+    assert CODE["id"] not in red(items.check_cleaning_recipe, ws)  # the fixture's own code is open
+
+
+def test_withdrawing_a_refused_step_does_not_hide_a_cleaning_still_open(state):
+    ctx, ws = state
+    other = {**CODE, "id": "code:Pay:777", "value": "777"}
+    put_anomalies(ws, [CODE, other])
+    step = _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    call(ctx, ws, "write_recipe_step", **step)
+    assert "withdraw it" not in red(items.check_cleaning_recipe, ws)  # the stale step is gone
+    assert other["id"] in red(items.check_cleaning_recipe, ws)  # the open anomaly is not hidden
+
+
+def test_a_refused_step_stays_red_until_it_is_withdrawn(state):
+    ctx, ws = state
+    put_anomalies(ws, [CODE])
+    _step_then_pay_becomes_the_outcome(ctx, ws, CODE["id"])
+    assert "is refused" in red(items.check_cleaning_recipe, ws)
+    assert len(ws.get("cleaning_recipe")["steps"]) == 1
+
+
 def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
     from logos_dataset.prelude import numeric_anomalies
 
@@ -636,9 +765,14 @@ def test_the_prelude_states_each_numeric_oddity_without_an_estimate():
             "suspect_codes": [{"column": "Pay", "value": 999.0, "negative": True, "n_rows": None}],
             "near_copies": {"pairs": [["Pay", "WorkExp"]], "compared": 2, "limited": True},
             "scale_shifts": [{"column": "Pay", "by": "Set", "levels": ["b"], "power": 10}],
+            "unit_breaks": [{"column": "Weight", "by": "Month", "cut": 19.0}],
         }
     )
     by_kind = {a["kind"]: a for a in found}
+    assert by_kind["unit_break"]["columns"] == ["Weight", "Month"]
+    assert by_kind["unit_break"]["text"].startswith(
+        "Weight changes sharply where Month reaches 19,"
+    )
     assert (
         by_kind["suspect_code"]["id"] == "code:Pay:-999"
         and by_kind["suspect_code"]["value"] == "-999"
@@ -699,3 +833,32 @@ def test_the_prelude_reports_the_duplicates_of_the_primary_table(tmp_path):
     ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
     duplicates = [a for a in ws.get("anomalies") if a["kind"] == "duplicate_rows"]
     assert len(duplicates) == 1 and duplicates[0]["counts"] == {"n_rows": 20}
+
+
+def test_the_prelude_drops_exact_duplicate_rows_by_code_and_states_how_many(tmp_path):
+    from logos_dataset import derived
+    from tests.fixtures import pair
+
+    frame = pair.primary_frame()
+    n = len(frame)
+    frame = pd.concat([frame, frame.iloc[:20]], ignore_index=True)
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    recipe = ws.get("cleaning_recipe")
+    assert [s["kind"] for s in recipe["steps"]] == ["drop_duplicate_rows"]
+    assert recipe["steps"][0]["cites"] == "duplicate_rows"
+    assert recipe["rows"] == n and recipe["hash"] == recipe["replayed_hash"]
+    assert derived.duplicates_dropped(ws) == 20
+
+
+def test_the_prelude_keeps_rows_that_share_an_id_but_differ(tmp_path):
+    from logos_dataset import derived
+    from tests.fixtures import pair
+
+    frame = pair.primary_frame()
+    again = frame.iloc[:20].copy()
+    again["Bonus"] = "1234.5"  # same id, another value: a repeated unit, not a copy
+    frame = pd.concat([frame, again], ignore_index=True)
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    assert ws.get("cleaning_recipe")["steps"] == []
+    assert derived.duplicates_dropped(ws) == 0
+    assert ws.get("cleaning_recipe")["rows"] == len(frame)

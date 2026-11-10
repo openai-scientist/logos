@@ -46,6 +46,12 @@ def test_fit():
     assert fitness(qmap(), {}, [], OK) == (Fitness.fit, [], [])
 
 
+def test_dropped_duplicate_rows_are_a_limit_that_states_how_many():
+    verdict, reasons, rules = fitness(qmap(), {}, [], OK, duplicates_dropped=121)
+    assert verdict == Fitness.fit_with_limits and rules == ["duplicates_dropped"]
+    assert "121 rows" in reasons[0]
+
+
 def test_not_fit_on_exposure_gap_or_few_rows():
     verdict, _, rules = fitness(qmap(exposure="gap"), {}, [], OK)
     assert verdict == Fitness.not_fit and rules == ["exposure_or_outcome_gap"]
@@ -74,7 +80,9 @@ def test_a_repeating_id_with_a_date_is_a_limit_that_names_the_column_and_the_con
     assert verdict == Fitness.fit_with_limits and rules == ["repeated_units"]
     (reason,) = reasons
     assert "user_id (5 units in 20 rows)" in reason and "longitudinal" in reason
-    assert "independent" in reason and "too narrow" in reason
+    assert "cluster their standard errors by the unit" in reason
+    assert "treat rows as independent" in reason and "too narrow" in reason
+    assert "varies within a unit" in reason
 
 
 def test_a_repeating_id_without_a_time_column_is_still_a_limit():
@@ -101,7 +109,8 @@ def test_a_declared_panel_or_repeated_cross_section_is_a_limit():
     for design in ("panel", "repeated_cross_section"):
         verdict, reasons, rules = fitness(qmap(), {"design": design}, [], OK)
         assert verdict == Fitness.fit_with_limits and rules == ["not_independent_rows"]
-        assert "independent" in reasons[0] and "too narrow" in reasons[0]
+        assert "not independent" in reasons[0] and "too narrow" in reasons[0]
+        assert "cluster their standard errors" in reasons[0]
 
 
 def test_time_columns_are_date_columns_and_columns_ordered_by_time():
@@ -116,6 +125,14 @@ def test_time_columns_are_date_columns_and_columns_ordered_by_time():
 
 def test_plan_requirement_off_question_columns_is_no_limit():
     assert fitness(qmap(), {}, [{"column": "other"}], OK)[0] == Fitness.fit
+
+
+def test_a_unit_break_is_a_limit_that_states_its_text():
+    text = "weight jumps at month 19"
+    jump = {"kind": "unit_break", "columns": ["weight", "month"], "text": text}
+    verdict, reasons, rules = fitness([], {}, [], OK, anomalies=[jump])
+    assert verdict == Fitness.fit_with_limits and rules == ["unit_break"]
+    assert reasons == [text]
 
 
 def test_a_near_copy_and_a_scale_shift_are_limits_that_name_their_columns():

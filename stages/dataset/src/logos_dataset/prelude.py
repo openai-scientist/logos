@@ -21,6 +21,7 @@ from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
+from logos_tables.harmonise import is_numeric, level_set
 from logos_tables.profiling import profile, repeat_gaps, repeated_units
 from logos_tables.quality import suppress_counts
 from logos_tables.reading import Loaded
@@ -29,6 +30,7 @@ from pydantic import ValidationError
 from logos_dataset import local, tables
 from logos_dataset.card import build_card
 from logos_dataset.case import objective_of, read_case
+from logos_dataset.data.recipe import duplicate_step
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
 from logos_dataset.derived import digest
 from logos_dataset.reading import read_dataset
@@ -220,7 +222,7 @@ def read_sources(
         for sid, r in done.items()
     ]
     put(ws, "table_model", {"tables": entries, "keys": keys, "joins": []}, Actor.code)
-    _harmonisation(ws, done)
+    _harmonisation(ctx, ws, done)
 
 
 def _survey(
@@ -314,6 +316,8 @@ def _primary(
         "steps_digest": digest([]),
         "rows": hashed["rows"],
     }
+    if any(a["kind"] == "duplicate_rows" for a in oddities):
+        recipe = _drop_duplicates(ctx, ws, identifiers, read.variables) or recipe
     put(ws, "cleaning_recipe", recipe, Actor.code)
     found = [
         {
@@ -328,6 +332,27 @@ def _primary(
     ]
     put(ws, "anomalies", [], Actor.code)
     put_anomalies(ws, found + oddities + variants["variants"] + column_anomalies(read.variables))
+
+
+def _drop_duplicates(
+    ctx: RunContext, ws: Workspace, identifiers: list[str], variables: list[Variable]
+) -> dict[str, Any] | None:
+    """The recipe that drops rows equal to an earlier row in every column, written by code, or
+    None when the table cannot apply it. The step names a key column when the table has one."""
+    names = identifiers or [v.name for v in variables]
+    if not names:
+        return None
+    steps = [duplicate_step(names[0]).model_dump(mode="json")]
+    done = tables.ask_one(ctx, ws, PRIMARY, "recipe", steps=steps, checks=[])
+    if "error" in done:
+        return None
+    return {
+        "steps": steps,
+        "hash": done["hash"],
+        "replayed_hash": done["replayed_hash"],
+        "steps_digest": digest(steps),
+        "rows": done["rows"],
+    }
 
 
 _COLUMN_REASONS = {
@@ -432,6 +457,20 @@ def numeric_anomalies(
                 "source": "code",
             }
         )
+    for item in answer.get("unit_breaks", []):
+        column, by, cut = item["column"], item["by"], item["cut"]
+        found.append(
+            {
+                "id": f"break:{column}:by:{by}",
+                "kind": "unit_break",
+                "columns": [column, by],
+                "cut": cut,
+                "text": f"{column} changes sharply where {by} reaches {cut:.0f}, and its spread "
+                "changes with it: this looks like a unit change, so values on the two sides are "
+                "not comparable until you know the unit of each",
+                "source": "code",
+            }
+        )
     for item in answer.get("extremes", []):
         column, rows = item["column"], item["n_beyond"]
         if column in identifiers:
@@ -464,22 +503,50 @@ def numeric_anomalies(
     return found, gaps
 
 
-def _harmonisation(ws: Workspace, done: dict[str, _Read]) -> None:
-    """With a validation source: the column names of both tables and those they share. Pairs come
-    from the agent, who can pair columns that carry different names."""
+def _pairs_by_name(ctx: RunContext, ws: Workspace, source: str, names: list[str]) -> list[dict]:
+    """Code pairs a column of the same name in both tables when enough of its levels overlap. A
+    pair that overlaps less, or a column with another name, is left to the agent."""
+    floor = ctx.settings.harmonise_min_overlap
+    frame = tables.read_table(ctx, source)
+    calls = [
+        tables.call(
+            "overlap",
+            column=name,
+            levels=sorted(level_set(frame[name])),
+            numeric=is_numeric(frame[name]),
+            value_map={},
+        )
+        for name in names
+    ]
+    return [
+        {
+            "primary_column": name,
+            "validation_column": name,
+            "value_map": {},
+            "overlap": answer["overlap"],
+        }
+        for name, answer in zip(names, tables.ask(ctx, ws, PRIMARY, calls), strict=True)
+        if answer["overlap"] >= floor
+    ]
+
+
+def _harmonisation(ctx: RunContext, ws: Workspace, done: dict[str, _Read]) -> None:
+    """With a validation source: the column names of both tables, those they share, and the pairs
+    code can make from the shared names. The agent pairs the rest, which may carry other names."""
     validation = [sid for sid, r in done.items() if r.info.role == "validation"]
     if not validation or PRIMARY not in done:
         return
     other = [v.name for v in done[validation[0]].variables]
     theirs = set(other)
+    same_name = [v.name for v in done[PRIMARY].variables if v.name in theirs]
     put(
         ws,
         "harmonisation",
         {
             "source_id": validation[0],
-            "same_name": [v.name for v in done[PRIMARY].variables if v.name in theirs],
+            "same_name": same_name,
             "validation_columns": other,
-            "pairs": [],
+            "pairs": _pairs_by_name(ctx, ws, validation[0], same_name),
             "absent": [],
             "normalisation": NORMALISATION,
         },

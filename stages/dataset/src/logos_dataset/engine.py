@@ -58,7 +58,8 @@ Read the objects "intent" (the research question or the aim), "limits" (threshol
 min_cell minus 1 is never shown.
 
 - Sources: code records the hash, the licence and the role of each source. A source that is not
-  the primary has a licence; you cannot repair a missing one.
+  the primary or a validation source has a licence; you cannot repair a missing one. A validation
+  source with no licence is a gap in the data card, not an open item: go on with the primary.
 - Dictionary: every column of the primary table has a meaning, a type and a role (key, exposure,
   outcome, covariate, filter or other) and a source mark for each attribute. Start with
   describe_columns, then set what it got wrong with set_dictionary_row. An exposure or covariate
@@ -68,7 +69,9 @@ min_cell minus 1 is never shown.
   Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
   reason (record_no_rule); describe_columns asks the model for the units.
 - Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
-  model). Use the mark codebook only when a codebook was read for the dataset.
+  model). Use the mark codebook only when a codebook was read for the dataset. A value outside the
+  levels counts as missing in every analysis: levels marked file list every value the file holds,
+  and a range or levels that leave out most rows of a column need a codebook.
 - Data checks: dictionary rules and the checks you add with propose_check are run by code and
   return counts of failing rows. Every question column is covered by at least one check. A failing
   check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
@@ -88,11 +91,16 @@ min_cell minus 1 is never shown.
   citing the anomaly and its check, or set_missing_codes citing a suspect_code anomaly): code
   refuses it and records the requirement. Every validity anomaly and every suspect_code anomaly
   has a recipe step or a plan requirement. Cleaning never looks at the outcome.
-- Numeric oddities: code reports three more anomalies. A suspect_code is one value that many rows
+  A set_invalid_missing step on a key column, or on a check that most rows fail, is refused: such a
+  check shows a wrong rule, so correct the rule instead. A set_invalid_missing step that would cut
+  more than cut_share_max of the filled values of a categorical column is refused the same way: the
+  values stay and the concern stays a finding.
+- Numeric oddities: code reports four more anomalies. A suspect_code is one value that many rows
   share at an end of the column, far from every other value (set_missing_codes citing it, when
   it is a code for a missing answer). A near_copy is a pair of columns that move almost together,
-  and a scale_shift is a column that looks recorded in another unit in some rows; both appear in
-  the fitness reasons and need no recipe step.
+  a scale_shift is a column that looks recorded in another unit in some rows, and a unit_break is a
+  column that jumps with its spread at one point of an ordered column; all three appear in the
+  fitness reasons and need no recipe step.
 - Column anomalies: code reports an outside_scope anomaly for a free-text column (the stage reads
   categorical and numeric columns only) and a measure_assumed anomaly for a numeric column of
   whole numbers read as an ordered scale, which may be codes of a nominal scale. Each carries a
@@ -101,7 +109,10 @@ min_cell minus 1 is never shown.
 - Distributions and duplicates: code reports a duplicate_rows anomaly when the share of rows that
   repeat an earlier row is above duplicate_share_max, and an extreme_values anomaly for a numeric
   column with values far from its median (outlier_distance) or a lopsided middle (skew_max); each
-  carries a plain reason, never a value of a row. Read them; they need no recipe step.
+  carries a plain reason, never a value of a row. Read them; they need no recipe step by you.
+  For a duplicate_rows anomaly code itself writes the step drop_duplicate_rows, which drops only
+  rows equal to an earlier row in every column; rows that share an id but differ in a value stay
+  (a repeated unit). Never write that step; the fitness reasons state how many rows it dropped.
 - Survey design: the profile flags a column that may be a weight (possible_weight), a cluster
   (possible_cluster) or a stratum (possible_strata). For every such column ask the researcher with
   set_survey_design; only their reply fills the survey design of the data card. Without a reply
@@ -114,10 +125,11 @@ min_cell minus 1 is never shown.
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
 - Split: code decides it again whenever the question map, the outcome or the recipe changes.
   You have no tool for it.
-- Sources and joins: a validation source is never joined; pair its columns with the primary's with
-  harmonise_pair (a value_map from the primary's levels to the validation spelling when they
-  differ). The object "harmonisation" lists the validation source's column names; a column may
-  carry another name there, so look for it before you record an absence. Every question column
+- Sources and joins: a validation source is never joined. Code already paired each column of the
+  same name whose levels overlap enough; pair the others with harmonise_pair (a value_map from the
+  primary's levels to the validation spelling when they differ). The object "harmonisation" lists
+  the pairs and the validation source's column names; a column may carry another name there, so
+  look for it before you record an absence. Every question column
   has a pair or a recorded absence, and the overlap of levels of a pair is at least
   harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused.
   A join with a dataset on the researcher's machine is refused. A join of
@@ -156,10 +168,33 @@ _ON_SOURCES = [
     ("harmonisation", "harmonisation", items.check_harmonisation),
     ("gap_search", "public_data", items.check_gap_search),
 ]
+#: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
+_BY_CODE = {"fitness": items.fitness_call}
+#: What the researcher calls an item whose key is not plain words.
+_LABELS = {
+    "table_model": "the model of the tables",
+    "profile_quality": "the check of the data quality",
+    "dictionary": "the data dictionary",
+    "cleaning_recipe": "the cleaning recipe",
+    "question_map": "the link between your question and the columns",
+    "split": "the split of the rows",
+    "data_checks": "the data checks",
+    "fitness": "the verdict on whether the data fits your question",
+    "disclosure": "the data card",
+    "harmonisation": "the pairing of columns with the validation source",
+    "gap_search": "the search for public data for the gaps",
+}
 CONTRACT = [
-    ContractItem("sources", "sources", items.check_sources),
+    ContractItem("sources", "sources", items.check_sources, label="the data sources"),
     *(
-        ContractItem(key, covers, items.waits_for_a_source(check), ("sources",))
+        ContractItem(
+            key,
+            covers,
+            items.waits_for_a_source(check),
+            ("sources",),
+            _BY_CODE.get(key),
+            _LABELS.get(key, ""),
+        )
         for key, covers, check in _ON_SOURCES
     ),
 ]
@@ -181,6 +216,7 @@ def build_spec() -> EngineSpec:
         tools=dataset_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
+        stage_review=True,
         guards=GUARDS,
         reviewers=[AUDITOR],
         system_prompt=SYSTEM_PROMPT,

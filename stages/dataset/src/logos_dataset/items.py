@@ -15,9 +15,10 @@ from logos_tables.checks import compile_dictionary
 from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
-from logos_dataset.data.recipe import recipe_refusal
+from logos_dataset.data.recipe import recipe_refusal, refusal_requirement
 from logos_dataset.derived import decide, digest, split_inputs, verdict
 from logos_dataset.handoff import build_data_card, build_snapshot
+from logos_dataset.tools.fitness import AcceptArgs
 from logos_dataset.tools.public import gap_labels, searches
 from logos_dataset.workspace import (
     COVERAGES,
@@ -41,8 +42,8 @@ from logos_dataset.workspace import (
 )
 
 _SHA = re.compile(r"[a-f0-9]{64}")
-#: The anomaly kinds that need a recipe step or a plan requirement. A near_copy or a scale_shift
-#: has none: it is stated in the fitness reasons instead.
+#: The anomaly kinds that need a recipe step or a plan requirement. A near_copy, a scale_shift or a
+#: unit_break has none: it is stated in the fitness reasons instead.
 ANSWERED_KINDS = ("validity", "suspect_code")
 _DIMENSIONS = ("completeness", "validity", "consistency", "uniqueness")
 _RULE_FIELDS = ("min", "max", "levels", "unique")
@@ -74,7 +75,14 @@ def check_sources(ws: Workspace) -> CheckResult:
         problems.append("the run needs exactly one primary source")
     unhashed = [s["id"] for s in found if not _SHA.fullmatch(str(s.get("sha256", "")))]
     problems.append(_named("no file hash is recorded for", unhashed) or "")
-    unlicensed = [s["id"] for s in found if s["role"] != "primary" and not s.get("licence")]
+    # A validation source is never joined and the Platform sends its file without a licence: its
+    # missing licence is a gap of the data card (handoff.py), not an open item that would stop the
+    # work on the primary.
+    unlicensed = [
+        s["id"]
+        for s in found
+        if s["role"] not in ("primary", "validation") and not s.get("licence")
+    ]
     problems.append(_named("no licence is recorded for", unlicensed) or "")
     return _red([p for p in problems if p])
 
@@ -207,6 +215,11 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         if reason:
             problems.append(
                 f"step {number} ({raw['kind']} on {raw['column']}) is refused: {reason}"
+                + (
+                    "; to withdraw it, send the same step again with write_recipe_step"
+                    if refusal_requirement(RecipeStep.model_validate(raw), reason)
+                    else ""
+                )
             )
     if recipe.get("hash") != recipe.get("replayed_hash"):
         problems.append("the replay of the recipe does not give the same table")
@@ -358,19 +371,7 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     return _red([p for p in problems if p])
 
 
-def check_fitness(ws: Workspace) -> CheckResult:
-    computed = verdict(ws)
-    if computed is None:
-        missing = [
-            name
-            for name, value in (
-                ("the question map", question_rows(ws)),
-                ("the split", ws.get("split")),
-                ("the source attributes (set_source_attributes)", ws.get("source_attributes")),
-            )
-            if not value
-        ]
-        return CheckResult(False, "fitness waits for " + ", ".join(missing))
+def _attribute_problems(ws: Workspace) -> list[str]:
     attributes = ws.get("source_attributes") or {}
     problems = []
     if attributes.get("sampling") != "census" and not str(attributes.get("larger_set", "")).strip():
@@ -385,7 +386,23 @@ def check_fitness(ws: Workspace) -> CheckResult:
         )
     if attributes.get("sampling") == "self_selected" and attributes.get("represents") == "yes":
         problems.append("a self-selected sample cannot be said to represent the larger set")
-    if problems:
+    return problems
+
+
+def check_fitness(ws: Workspace) -> CheckResult:
+    computed = verdict(ws)
+    if computed is None:
+        missing = [
+            name
+            for name, value in (
+                ("the question map", question_rows(ws)),
+                ("the split", ws.get("split")),
+                ("the source attributes (set_source_attributes)", ws.get("source_attributes")),
+            )
+            if not value
+        ]
+        return CheckResult(False, "fitness waits for " + ", ".join(missing))
+    if problems := _attribute_problems(ws):
         return _red(problems)
     stored = ws.get("fitness")
     if stored is None:
@@ -396,6 +413,16 @@ def check_fitness(ws: Workspace) -> CheckResult:
     if not stored.get("accepted"):
         return CheckResult(False, "fitness is not accepted")
     return CheckResult(True)
+
+
+def fitness_call(ws: Workspace) -> tuple[str, AcceptArgs] | None:
+    """The acceptance of the verdict, when only that is missing: code computed the verdict and its
+    reasons, the source attributes are stated and complete, and the stored verdict is absent, out
+    of date or not accepted. The call keeps its permission level: a not_fit verdict still goes to
+    the researcher. What the sample is stays the agent's statement."""
+    if verdict(ws) is None or _attribute_problems(ws):
+        return None
+    return None if check_fitness(ws).ok else ("accept_fitness", AcceptArgs())
 
 
 def check_disclosure(ws: Workspace) -> CheckResult:

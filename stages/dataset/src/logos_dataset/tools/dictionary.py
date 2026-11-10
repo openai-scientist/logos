@@ -14,7 +14,14 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answered_by,
+    current_workspace,
+)
+from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
 from logos_dataset import derived, describe
@@ -51,6 +58,7 @@ CONFIRM_SOURCE_ATTRIBUTES = ActionType(
     floor=Level.must_ask,
 )
 
+_SHOWN_VALUES = 5
 _MEANING_MAX = 300
 _LARGER_SET_MAX = 200
 RuleSource = Literal["file", "codebook", "model"]
@@ -149,6 +157,51 @@ _ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope")
 _RULES = ("min", "max", "levels", "unique")
 
 
+def _range_refusal(found: dict[str, Any], args: SetRowArgs) -> str | None:
+    """Why the file contradicts a range rule: half of the column or more lies outside it."""
+    summary = found.get("summary") or {}
+    median = summary.get("median")
+    if median is None or (args.min is None and args.max is None):
+        return None
+    if (args.min is not None and args.min > median) or (args.max is not None and args.max < median):
+        return (
+            f"this range leaves out most rows of {args.column}: the file holds values from "
+            f"{summary.get('min'):g} to {summary.get('max'):g}; give a range that fits the column"
+        )
+    return None
+
+
+def _rule_refusal(ws: Workspace, args: SetRowArgs) -> str | None:
+    """Why the file contradicts a range or a levels rule. Code may later cut what a rule leaves out
+    and the analysis treats a value outside the levels as missing, so a wrong rule silently drops
+    rows. A codebook may rule out most of a column."""
+    if args.rule_source == "codebook":
+        return None
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    found = next((v for v in variables if v["name"] == args.column), {})
+    if reason := _range_refusal(found, args):
+        return reason
+    if not args.levels:
+        return None
+    listed = [
+        x for x in found.get("values") or [] if not x.get("missing") and not is_merged(x["value"])
+    ]
+    outside = [x for x in listed if not {x["value"], x.get("label")} & set(args.levels)]
+    if not outside:
+        return None
+    names = ", ".join(x["value"] for x in outside[:_SHOWN_VALUES])
+    if args.rule_source == "file":
+        return f"the file also holds {names}: a rule marked file lists every value the file holds"
+    counts = [x.get("count") or 0 for x in listed]
+    lost = sum(x.get("count") or 0 for x in outside)
+    if lost * 2 > sum(counts):
+        return (
+            f"these levels leave out most rows of {args.column} ({names}), and the analysis would "
+            "treat them as missing; list the values the column holds or set no levels"
+        )
+    return None
+
+
 def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | None:
     ws = current_workspace()
     given = args.model_fields_set - {"column"}
@@ -163,6 +216,8 @@ def _refusal(ctx: RunContext, args: SetRowArgs, row: dict[str, Any]) -> str | No
         return "no codebook was read for this dataset; use file or model as the rule_source"
     if args.min is not None and args.max is not None and args.min > args.max:
         return "min is above max"
+    if refused := _rule_refusal(ws, args):
+        return refused
     if args.role in ("exposure", "outcome") and args.column in cut_columns(ws):
         return f"the recipe already cuts values of {args.column}; a question column is never cut"
     scope = args.key_scope or row.get("key_scope")
@@ -384,19 +439,72 @@ class ConfirmAttributesArgs(BaseModel):
     pass
 
 
+_MEASUREMENT = {
+    "self_report": "what people said about themselves (self-report)",
+    "instrument": "an instrument or test",
+    "administrative": "records kept for another purpose (administrative data)",
+}
+_DESIGN = {
+    "cross_section": "one point in time: each unit once",
+    "panel": "the same units followed over time",
+    "repeated_cross_section": "different units at several points in time",
+}
+_SAMPLING = {
+    "probability": "a random draw from the larger group",
+    "self_selected": "people chose to take part",
+    "census": "every unit of the group",
+    "unknown": "not known",
+}
+_REPRESENTS = {"yes": "yes", "no": "no", "unknown": "not known"}
+_ORIGIN = {
+    "model": "the agent's reading of the data card",
+    "file": "the file itself",
+    "codebook": "the codebook",
+    "researcher": "you",
+}
+
+
+def _describe_attributes(args: ConfirmAttributesArgs) -> str:
+    """The stated source attributes in plain words, so the researcher confirms what they read."""
+    stored = current_workspace().get("source_attributes")
+    if not stored:
+        return "the source attributes (none are stated yet)"
+    marks = stored.get("source_marks") or {}
+    origin = _ORIGIN.get(marks.get("measurement", "model"), "the agent")
+    measurement = _MEASUREMENT.get(stored.get("measurement"), stored.get("measurement"))
+    return "\n".join(
+        [
+            f"Collected by: {measurement}.",
+            f"Timing: {_DESIGN.get(stored.get('design'), stored.get('design'))}.",
+            f"Sample: {_SAMPLING.get(stored.get('sampling'), stored.get('sampling'))}.",
+            f"Larger group: {stored.get('larger_set') or 'none stated'}.",
+            "Sample stands for that group: "
+            f"{_REPRESENTS.get(stored.get('represents'), stored.get('represents'))}.",
+            f"These come from {origin}. They are a proposal until you confirm them.",
+        ]
+    )
+
+
 def _confirm_source_attributes(ctx: RunContext, args: ConfirmAttributesArgs) -> dict[str, Any]:
     ws = current_workspace()
     stored = ws.get("source_attributes")
     if stored is None:
         return refuse("no source attributes are stated yet; call set_source_attributes first")
+    if answered_by() != "researcher":
+        # a default or an assumed answer is not the researcher reading the statements
+        return {
+            "ok": True,
+            "confirmed": False,
+            "note": "the researcher did not answer, so the statements stay a proposal",
+        }
     confirmed = {
         **stored,
         "confirmed": True,
         "source_marks": {k: "researcher" for k in ATTRIBUTE_KEYS},
     }
-    # The researcher approved this call, so the new version is theirs.
+    # The researcher saw these statements in the question and approved them.
     put(ws, "source_attributes", confirmed, Actor.user)
-    return {"ok": True, **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS}}
+    return {"ok": True, "confirmed": True, **{k: confirmed.get(k) for k in ATTRIBUTE_KEYS}}
 
 
 def dictionary_tools() -> list[HarnessTool]:
@@ -465,5 +573,6 @@ def dictionary_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             CONFIRM_SOURCE_ATTRIBUTES.name,
+            describe=_describe_attributes,
         ),
     ]

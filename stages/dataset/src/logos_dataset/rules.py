@@ -69,7 +69,14 @@ ENGINE = (
     Rule(
         "A count between 1 and min_cell minus 1 is never shown.", "tools.common:small_counts_hidden"
     ),
-    Rule("A source that is not the primary has a licence", "items:check_sources"),
+    Rule(
+        "A source that is not the primary or a validation source has a licence",
+        "items:check_sources",
+    ),
+    Rule(
+        "A validation source with no licence is a gap in the data card",
+        "handoff:validation_licence_gaps",
+    ),
     Rule("An exposure or covariate has a time axis", "items:check_dictionary"),
     Rule(
         "Every numeric column except a key has a unit with a source mark", "items:check_dictionary"
@@ -137,6 +144,16 @@ ENGINE = (
         "a valid range, valid levels or uniqueness comes with a source mark",
         "items:check_dictionary",
     ),
+    Rule(
+        "levels marked file list every value the file holds, and a range or levels that leave "
+        "out most rows of a column need a codebook.",
+        "tools.dictionary:_rule_refusal",
+    ),
+    Rule(
+        "A set_invalid_missing step on a key column, or on a check that most rows fail, is refused",
+        "tools.cleaning:_cut_refusal",
+    ),
+    Rule("Never write that step; the fitness reasons", "tools.cleaning:_write_recipe_step"),
     Rule(
         "Consistency rules (one column must not exceed another) and validity rules (a range or "
         "levels) come with a source mark.",

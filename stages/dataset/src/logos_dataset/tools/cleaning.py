@@ -11,9 +11,9 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_tables.checks import DataCheck
-from logos_tables.recipe import RecipeStep
+from logos_tables.recipe import DROP_DUPLICATES, RecipeStep
 from pydantic import BaseModel, Field, ValidationError
 
 from logos_dataset import derived, tables
@@ -34,6 +34,7 @@ from logos_dataset.workspace import (
     limits_of,
     put,
     roles_of,
+    row_of,
 )
 
 PROPOSE_CHECK = ActionType(name="dataset.propose_check", group=ActionGroup.content_judgment)
@@ -247,13 +248,54 @@ class StepArgs(BaseModel):
     check_id: str | None = None
 
 
+def _describe_step(args: StepArgs) -> str:
+    match args.kind:
+        case "set_missing_codes":
+            return f"Read {', '.join(args.codes)} as missing in {args.column}."
+        case "normalise_text":
+            return f"Tidy the spelling and spacing of the text in {args.column}."
+        case "cast":
+            return f"Read {args.column} as {args.type or 'another type'}."
+        case "set_invalid_missing":
+            return f"Set the values of {args.column} that fail its check to missing."
+        case _:
+            return f"Change {args.column} in a way the cleaning recipe does not allow."
+
+
+def _cut_refusal(ws: Workspace, args: StepArgs) -> str | None:
+    """Why a cut would destroy a column: a key identifies rows, and a check that most rows fail
+    shows a wrong rule, not wrong values."""
+    if args.kind != "set_invalid_missing":
+        return None
+    if roles_of(ws).get(args.column) == "key":
+        return f"{args.column} is a key: its values are never set to missing; correct the rule"
+    run = ((ws.get("data_checks") or {}).get("runs") or {}).get(args.check_id or "") or {}
+    if (run.get("failing") or 0) * 2 > (run.get("rows_checked") or 0) > 0:
+        return f"most rows fail {args.check_id}: correct the rule instead of cutting the values"
+    failing, checked = run.get("failing") or 0, run.get("rows_checked") or 0
+    column = row_of(ws, args.column) or {}
+    share_max = limits_of(ws).cut_share_max
+    if column.get("type") != "numeric" and checked and failing / checked > share_max:
+        return (
+            f"{args.check_id} would set {failing / checked:.0%} of the filled values of "
+            f"{args.column} to missing, more than the {share_max:.0%} a rule may cut from a "
+            "categorical column: the rule is probably wrong, so the values stay; correct the "
+            "rule, or leave them as a finding"
+        )
+    return None
+
+
 def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
     ws = current_workspace()
     if args.column not in columns_of(ws):
         return refuse(f"{args.column} is not a column of the primary table")
     known = {a["id"] for a in anomalies_of(ws)}
+    if args.kind == DROP_DUPLICATES:
+        return refuse("code drops exact duplicate rows by itself; do not write that step")
     if args.cites not in known:
         return refuse(f"anomaly {args.cites} does not exist; the anomalies are: {sorted(known)}")
+    if reason := _cut_refusal(ws, args):
+        return refuse(reason)
     step = RecipeStep(**args.model_dump())
     if reason := recipe_refusal(step, known, roles_of(ws)):
         requirement = refusal_requirement(step, reason)
@@ -262,8 +304,23 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
         stored = list(ws.get("plan_requirements") or [])
         if requirement.model_dump() not in stored:
             put(ws, "plan_requirements", [*stored, requirement.model_dump()], Actor.agent)
-        return refuse(f"{reason}; recorded as a plan requirement")
-    steps = [*derived.recipe_steps(ws), step]
+        kept = [s for s in derived.recipe_steps(ws) if not _same_step(s, step)]
+        if len(kept) == len(derived.recipe_steps(ws)):
+            return refuse(f"{reason}; recorded as a plan requirement")
+        # The step was accepted while the column was not a question variable and the column
+        # changed role since: the requirement now answers the anomaly, so the step leaves the
+        # recipe.
+        return _store_recipe(ctx, ws, kept, withdrawn=True)
+    return _store_recipe(ctx, ws, [*derived.recipe_steps(ws), step])
+
+
+def _same_step(left: RecipeStep, right: RecipeStep) -> bool:
+    return (left.kind, left.column, left.cites) == (right.kind, right.column, right.cites)
+
+
+def _store_recipe(
+    ctx: RunContext, ws: Workspace, steps: list[RecipeStep], withdrawn: bool = False
+) -> dict[str, Any]:
     dumped = [s.model_dump(mode="json") for s in steps]
     checks = [c.model_dump(mode="json") for c in derived.all_checks(ws)]
     hashed = tables.ask_one(ctx, ws, PRIMARY, "recipe", steps=dumped, checks=checks)
@@ -282,7 +339,14 @@ def _write_recipe_step(ctx: RunContext, args: StepArgs) -> dict[str, Any]:
         },
     )
     derived.refresh_split(ctx, ws)
-    return {"ok": True, "steps": len(steps), "replay_hash_equal": first == replayed}
+    result: dict[str, Any] = {
+        "ok": True,
+        "steps": len(steps),
+        "replay_hash_equal": first == replayed,
+    }
+    if withdrawn:
+        result["withdrawn"] = "the step left the recipe; the plan requirement answers the anomaly"
+    return result
 
 
 def cleaning_tools() -> list[HarnessTool]:
@@ -330,5 +394,6 @@ def cleaning_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             WRITE_RECIPE_STEP.name,
+            describe=_describe_step,
         ),
     ]

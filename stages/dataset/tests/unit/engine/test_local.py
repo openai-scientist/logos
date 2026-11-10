@@ -89,7 +89,7 @@ def test_a_local_run_ends_with_the_same_workspace_and_tool_answers(both):
 
 def test_the_prelude_asks_the_runner_once_per_kind(both):
     _, (ctx, _) = both
-    assert [r.kind for r in ctx.sent] == ["profile", "table"]
+    assert [r.kind for r in ctx.sent] == ["profile", "table", "table"]
     assert [c.op for c in ctx.sent[1].table.calls] == [
         "quality",
         "keys",
@@ -97,6 +97,8 @@ def test_the_prelude_asks_the_runner_once_per_kind(both):
         "missingness",
         "text_variants",
     ]
+    # one job for all the columns of the same name in the validation source
+    assert {c.op for c in ctx.sent[2].table.calls} == {"overlap"}
 
 
 def test_a_file_changed_after_it_was_registered_is_a_clear_error(tmp_path):

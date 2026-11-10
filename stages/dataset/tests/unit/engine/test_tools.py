@@ -8,11 +8,21 @@ from logos_engine.harness import bound_workspace
 
 from logos_dataset import derived
 from logos_dataset.guards import join_guard, outcome_guard
+from logos_dataset.tools import dataset_tools
 from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.question import DEFINE_OUTCOME
 from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
 from logos_dataset.workspace import dictionary_of, put, survey_design
-from tests.support import call, mapped, meanings, one_check, one_no_rule, one_row, prepared
+from tests.support import (
+    as_researcher,
+    call,
+    mapped,
+    meanings,
+    one_check,
+    one_no_rule,
+    one_row,
+    prepared,
+)
 
 
 @pytest.fixture
@@ -112,12 +122,47 @@ def test_source_attributes_stay_unconfirmed_until_the_researcher_confirms(state)
     args = {"measurement": "instrument", "design": "panel", "sampling": "census", "source": "model"}
     call(ctx, ws, "set_source_attributes", **args)
     assert ws.get("source_attributes")["confirmed"] is False
-    assert call(ctx, ws, "confirm_source_attributes")["ok"]
+    with as_researcher():
+        assert call(ctx, ws, "confirm_source_attributes")["ok"]
     stored = ws.get("source_attributes")
     assert stored["confirmed"] is True and stored["sampling"] == "census"
     assert set(stored["source_marks"].values()) == {"researcher"}
     call(ctx, ws, "set_source_attributes", **{**args, "sampling": "probability"})
     assert ws.get("source_attributes")["confirmed"] is False
+
+
+def test_a_confirmation_without_the_researchers_answer_stays_a_proposal(state):
+    ctx, ws = state
+    args = {"measurement": "instrument", "design": "panel", "sampling": "census", "source": "model"}
+    call(ctx, ws, "set_source_attributes", **args)
+    result = call(ctx, ws, "confirm_source_attributes")
+    stored = ws.get("source_attributes")
+    assert result["confirmed"] is False and stored["confirmed"] is False
+    assert set(stored["source_marks"].values()) == {"model"}
+
+
+def test_the_confirmation_question_shows_the_stated_attributes_in_plain_words(state):
+    ctx, ws = state
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="self_report",
+        design="cross_section",
+        sampling="self_selected",
+        larger_set="all Stack Overflow users in 2025",
+        represents="unknown",
+        source="model",
+    )
+    held = next(t for t in dataset_tools() if t.tool.name == "confirm_source_attributes")
+    with bound_workspace(ws):
+        text = held.describe(held.tool.args())
+    assert "Collected by: what people said about themselves (self-report)." in text
+    assert "Timing: one point in time: each unit once." in text
+    assert "Sample: people chose to take part." in text
+    assert "Larger group: all Stack Overflow users in 2025." in text
+    assert "Sample stands for that group: not known." in text
+    assert "a proposal until you confirm" in text and "self_selected" not in text
 
 
 def test_source_attributes_keep_the_larger_set_and_whether_the_sample_represents_it(state):
@@ -136,7 +181,8 @@ def test_source_attributes_keep_the_larger_set_and_whether_the_sample_represents
     )
     stored = ws.get("source_attributes")
     assert (stored["larger_set"], stored["represents"]) == ("all adults in the country", "yes")
-    call(ctx, ws, "confirm_source_attributes")
+    with as_researcher():
+        call(ctx, ws, "confirm_source_attributes")
     stored = ws.get("source_attributes")
     assert stored["source_marks"]["larger_set"] == "researcher"
     assert stored["source_marks"]["represents"] == "researcher"
@@ -450,6 +496,18 @@ def test_harmonisation_lists_the_validation_columns_so_renamed_ones_can_be_paire
     assert "WorkSetting" not in stored["same_name"]
 
 
+def test_code_pairs_a_column_of_the_same_name_only_when_its_levels_overlap(state):
+    _, ws = state
+    stored = ws.get("harmonisation")
+    pairs = {p["primary_column"]: p for p in stored["pairs"]}
+    assert pairs
+    assert set(pairs) <= set(stored["same_name"])
+    floor = ws.get("limits")["harmonise_min_overlap"]
+    assert all(p["validation_column"] == name for name, p in pairs.items())
+    assert all(p["overlap"] >= floor for p in pairs.values())
+    assert "RemoteWork" not in pairs  # another name in the validation source: the agent's call
+
+
 def test_harmonise_pair_refuses_unknown_columns(state):
     ctx, ws = state
     refused(
@@ -530,3 +588,94 @@ def test_a_missing_code_or_cast_on_the_outcome_is_a_plan_requirement_not_a_step(
     refused(result, "recorded as a plan requirement")
     assert ws.get("plan_requirements")[0]["anomaly_id"] == "code:Pay:2000000"
     assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def _held_levels(ws) -> tuple[str, list[dict]]:
+    """A column whose card lists several values, with those values."""
+    card = ws.get("data_card")
+    found = next(
+        v
+        for v in card["variables"]
+        if len([x for x in v["values"] if not x.get("missing")]) >= 2 and v["kind"] != "identifier"
+    )
+    return found["name"], [x for x in found["values"] if not x.get("missing")]
+
+
+def test_levels_marked_file_must_list_every_value_the_file_holds(state):
+    ctx, ws = state
+    column, values = _held_levels(ws)
+    before = dictionary_of(ws)
+    refused(
+        one_row(ctx, ws, column=column, levels=[values[0]["value"]], rule_source="file"),
+        "the file also holds",
+    )
+    assert dictionary_of(ws) == before
+    result = one_row(
+        ctx, ws, column=column, levels=[x["value"] for x in values], rule_source="file"
+    )
+    assert "error" not in result  # positive control: the whole list is a true statement
+
+
+def test_levels_that_leave_out_most_rows_are_refused_and_a_rare_value_may_be_ruled_out(state):
+    ctx, ws = state
+    column, values = _held_levels(ws)
+    by_count = sorted(values, key=lambda x: x["count"])
+    smallest, others = by_count[0], [x["value"] for x in by_count[1:]]
+    refused(
+        one_row(ctx, ws, column=column, levels=[smallest["value"]], rule_source="model"),
+        "leave out most rows",
+    )
+    assert "error" not in one_row(ctx, ws, column=column, levels=others, rule_source="model")
+
+
+def _pay_summary(ws) -> dict:
+    return next(v for v in ws.get("data_card")["variables"] if v["name"] == "Pay")["summary"]
+
+
+def test_a_range_that_leaves_out_most_of_a_column_is_refused(state):
+    ctx, ws = state
+    median = _pay_summary(ws)["median"]
+    refused(
+        one_row(ctx, ws, column="Pay", max=median / 2, rule_source="model"), "leaves out most rows"
+    )
+    refused(
+        one_row(ctx, ws, column="Pay", min=median * 2, rule_source="file"), "leaves out most rows"
+    )
+    assert "max" not in row(ws, "Pay") or row(ws, "Pay")["max"] is None
+    # positive control: a range holding the middle of the column is a rule worth checking
+    assert one_row(ctx, ws, column="Pay", max=median * 2, rule_source="model")["ok"]
+
+
+def test_a_check_that_most_rows_fail_is_not_cut_and_a_rare_failure_is(state):
+    ctx, ws = state
+    summary = _pay_summary(ws)
+    wrong = {"kind": "range", "columns": ["Pay"], "params": {"max": summary["min"]}}
+    right = {"kind": "range", "columns": ["Pay"], "params": {"max": summary["max"] - 1}}
+    for name, check in (("wrong", wrong), ("right", right)):
+        call(ctx, ws, "propose_check", checks=[{**check, "id": name, "source_mark": "model"}])
+    step = {"kind": "set_invalid_missing", "column": "Pay"}
+    result = call(ctx, ws, "write_recipe_step", **step, cites="check:wrong", check_id="wrong")
+    refused(result, "correct the rule")
+    assert not ws.get("cleaning_recipe") or not ws.get("cleaning_recipe").get("steps")
+    result = call(ctx, ws, "write_recipe_step", **step, cites="check:right", check_id="right")
+    assert "correct the rule" not in str(result)
+
+
+def test_the_values_of_a_key_column_are_never_cut(state):
+    ctx, ws = state
+    high = _pay_summary(ws)["max"] - 1
+    assert one_row(ctx, ws, column="Pay", role="key", key_scope="within_source")["ok"]
+    check = {"kind": "range", "columns": ["Pay"], "params": {"max": high}, "id": "top"}
+    call(ctx, ws, "propose_check", checks=[{**check, "source_mark": "model"}])
+    refused(
+        call(
+            ctx,
+            ws,
+            "write_recipe_step",
+            kind="set_invalid_missing",
+            column="Pay",
+            cites="check:top",
+            check_id="top",
+        ),
+        "is a key",
+    )
