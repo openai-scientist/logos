@@ -47,6 +47,7 @@ from logos_dataset import (
     handoff,
     items,
     label_groups,
+    leads,
     mapping,
     method_notes,
     names,
@@ -299,6 +300,12 @@ withheld too.
   that predict the outcome almost perfectly as leakage suspects, without an effect size.
 - Split: code decides it again whenever the question map, the outcome or the recipe changes.
   You have no tool for it.
+- Leads: once the split is drawn, search for leads with investigate, starting from a column a
+  finding is about. Code relates the other columns with it on the exploration rows only, computes
+  a noise bar from shuffles and keeps a column as a lead only below it; you never judge a relation
+  yourself. The investigation has its own budget (investigate_max_ops searches,
+  investigate_budget_seconds seconds); when it is spent, stop. A lead is exploratory: it goes to
+  the hypothesis stage and changes no verdict and no value.
 - Sources and joins: a validation source is never joined. Code already paired each column of the
   same name whose levels overlap enough; pair the others with harmonise_pair (a value_map from the
   primary's levels to the validation spelling when they differ). The object "harmonisation" lists
@@ -360,6 +367,7 @@ _ON_SOURCES = [
     ("method_notes", "method_notes", method_notes.check_method_notes),
     ("label_groups", "label_groups", label_groups.check_label_groups),
     ("order_encodings", "order_encodings", orders.check_order_encodings),
+    ("investigation", "investigation", leads.check_investigation),
     ("question_variants", "question_variants", variants.check_variants),
     ("fitness", "fitness", items.check_fitness),
     ("disclosure", "data_card", items.check_disclosure),
@@ -373,6 +381,7 @@ _REQUIRES = {
     "method_notes": ("sources", "question_map"),
     "label_groups": ("sources", "question_map"),
     "order_encodings": ("sources", "question_map"),
+    "investigation": ("sources", "question_map", "split"),
     "question_variants": ("sources", "question_map", "split"),
 }
 #: Items whose repair is one call that needs no judgment: code makes it, and no agent task starts.
@@ -405,6 +414,7 @@ _LABELS = {
     "method_notes": "what the documentation says of how the data were collected",
     "label_groups": "the groups proposed for the many labels of a column",
     "order_encodings": "the numbers for the ordered text labels of a column",
+    "investigation": "the search for leads from the findings",
     "question_variants": "the variants of your question that more rows can answer",
 }
 #: Items one repair task owns together, each group with its goal: the agent may change any

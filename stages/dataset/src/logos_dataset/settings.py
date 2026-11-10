@@ -37,6 +37,11 @@ class DatasetSettings(BaseModel):
     # an agent codes the ordered text labels of a column of the question as numbers; code checks
     # the coding and the researcher confirms it; the values do not change
     encode_orders: bool = True
+    # an agent searches the exploration rows for relations with the columns of the findings; code
+    # keeps a lead only below the noise bar of shuffles; the investigation has its own budget
+    investigate_max_ops: int = Field(3, ge=0)  # searches of one run
+    investigate_budget_seconds: int = Field(120, ge=0)  # seconds of computing of one run
+    leads_max: int = Field(5, ge=0)  # leads handed to the hypothesis stage; 0 turns it off
     top_findings: int = Field(5, ge=1)  # findings the data card puts first, ranked by their impact
     max_levels: int = Field(30, ge=2)  # values listed per variable
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column

@@ -9,6 +9,7 @@ from .base import ContractModel
 from .handoff_dataset import (
     Confirmation,
     Finding,
+    Lead,
     PairFitness,
     SensitivityRequest,
     Timeline,
@@ -159,6 +160,9 @@ class DatasetSnapshot(HandoffObject):
     confirmations: list[Confirmation] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The exploratory relations handed to the hypothesis stage; left out when empty for the same
+    #: reason.
+    leads: list[Lead] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _known_fields(self) -> Self:

@@ -847,6 +847,22 @@ METHOD_CARDS = (
         consumers=("logos_dataset.handoff:build_snapshot",),
     ),
     MethodCard(
+        "investigation",
+        "Resampling-Based Multiple Testing, single-step minP (Westfall and Young 1993)",
+        "https://doi.org/10.1002/9780470316535",
+        (
+            Requirement(
+                "Keep a relation as a lead only when its p value is below the noise bar that "
+                "shuffles of the target give the best of all candidates, on the exploration rows.",
+                "must",
+                "check",
+                "leads:_target",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_snapshot",),
+    ),
+    MethodCard(
         "question_variants",
         _DATASHEETS,
         _DATASHEETS_SOURCE,
@@ -942,4 +958,8 @@ BOUNDARIES = (
     # Only the researcher's own yes on the card, or the same yes an earlier run recorded on the
     # same file, enters the list; an answer the agent picks in an auto run confirms nothing.
     Boundary("confirmations", "derive", "confirmations:snapshot"),
+    # The agent picks the column a search starts from, among those findings are about; code
+    # computes every p value and the noise bar, and keeps a lead only below the bar.
+    Boundary("leads", "derive", "leads:search"),
+    Boundary("leads", "check", "leads:_target"),
 )

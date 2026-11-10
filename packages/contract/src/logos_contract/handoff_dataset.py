@@ -28,6 +28,7 @@ __all__ = [
     "ClaimStatus",
     "Confirmation",
     "ConfirmationKind",
+    "Lead",
     "DESCRIPTIVE",
     "FLOOR_CEILING",
     "Finding",
@@ -236,6 +237,25 @@ class Confirmation(_Fact):
     at: str = Field(min_length=1)  # the day it was given, ISO 8601
     #: True when this run reused the answer an earlier run on the same file recorded.
     earlier: bool = False
+
+
+class Lead(_Fact):
+    """A relation found while exploring, for the hypothesis stage to weigh: a column whose relation
+    with the column of a finding beats the noise bar of shuffles on the exploration rows. It is
+    exploratory: it changes no verdict and no value, and the confirmation rows never shaped it.
+    ``call`` is the table operation that computes it again from the snapshot."""
+
+    id: str = Field(min_length=1)
+    kind: Literal["relation"] = "relation"
+    label: Literal["exploratory"] = "exploratory"
+    finding_id: str = Field(min_length=1)  # the finding whose column the search started from
+    target: str = Field(min_length=1)
+    column: str = Field(min_length=1)
+    p_value: float = Field(ge=0, le=1)
+    noise_bar: float = Field(ge=0, le=1)  # the p value chance gives the best of the candidates
+    n: int = Field(ge=0)  # exploration rows that hold both columns
+    candidates: int = Field(ge=1)  # columns the search tested, which the bar pays for
+    call: dict[str, Any] = Field(default_factory=dict)
 
 
 class SensitivityRequest(_Fact):
