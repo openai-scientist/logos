@@ -831,6 +831,22 @@ METHOD_CARDS = (
         consumers=("logos_dataset.handoff:build_data_card",),
     ),
     MethodCard(
+        "question_variants",
+        _DATASHEETS,
+        _DATASHEETS_SOURCE,
+        (
+            Requirement(
+                "Offer a variant of the question only as an option, with the rows code counted, "
+                "and only when it fills more rows than the question.",
+                "should",
+                "check",
+                "variants:_more_rows",
+            ),
+        ),
+        roadmap="observed_data",
+        consumers=("logos_dataset.handoff:build_data_card",),
+    ),
+    MethodCard(
         "gap_search",
         _DATASHEETS,
         _DATASHEETS_SOURCE,

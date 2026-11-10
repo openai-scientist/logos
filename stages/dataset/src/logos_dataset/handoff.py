@@ -28,7 +28,7 @@ from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
 from logos_tables.split import split_seed
 
-from logos_dataset import consequences, impact, label_groups, method_notes, record
+from logos_dataset import consequences, impact, label_groups, method_notes, record, variants
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown, without_small_changes
 from logos_dataset.derived import (
@@ -282,6 +282,7 @@ def build_data_card_markdown(ws: Workspace) -> str:
             limits_of(ws).top_findings,
             (ws.get(consequences.NOTES) or {}).get("notes"),
         ),
+        variant_lines=variants.lines(ws.get(variants.PROPOSALS)),
         group_lines=label_groups.lines(ws.get(label_groups.PROPOSALS)),
         method_lines=method_notes.lines(ws.get(method_notes.NOTES)),
         meaning_sources=Counter(

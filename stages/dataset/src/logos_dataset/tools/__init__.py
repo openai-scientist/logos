@@ -33,6 +33,7 @@ from logos_dataset.tools.question import MAP_QUESTION, PROPOSE_QUESTIONS, questi
 from logos_dataset.tools.reading import READ_DOCUMENT, reading_tools
 from logos_dataset.tools.sensitive import CONFIRM_SENSITIVE, sensitive_tools
 from logos_dataset.tools.sources import HARMONISE_PAIR, source_tools
+from logos_dataset.tools.variants import PROPOSE_VARIANT, variant_tools
 
 ACTIONS = {
     a.name: a
@@ -57,6 +58,7 @@ ACTIONS = {
         EXPLAIN_FINDING,
         QUOTE_METHOD,
         GROUP_LABELS,
+        PROPOSE_VARIANT,
         ASK_POPULATION,
         HARMONISE_PAIR,
         SEARCH_PUBLIC_DATA,
@@ -82,6 +84,7 @@ def dataset_tools() -> list[HarnessTool]:
         *gap_tools(),
         *method_tools(),
         *label_group_tools(),
+        *variant_tools(),
         *reading_tools(),
         *blank_meaning_tools(),
     ]

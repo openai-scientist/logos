@@ -427,6 +427,7 @@ def render_markdown(
     key_points: Sequence[Mapping[str, Any]] = (),
     method_lines: Sequence[str] = (),
     group_lines: Sequence[str] = (),
+    variant_lines: Sequence[str] = (),
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
@@ -446,6 +447,8 @@ def render_markdown(
     if snapshot is not None and attributes is not None:
         lines += ["", "## Methods (copy into the paper)", ""]
         lines += [methods.paragraph(card, snapshot, fitness, accepted_by, attributes)]
+    if variant_lines:
+        lines += ["", "## Variants of your question", "", *variant_lines]
     if group_lines:
         lines += ["", "## Proposed groups of labels", "", *group_lines]
     if method_lines:

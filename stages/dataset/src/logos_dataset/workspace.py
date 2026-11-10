@@ -322,6 +322,7 @@ _AS_STORED = (
     "gap_tests",
     "method_notes",
     "label_groups",
+    "question_variants",
     "population_answer",
     "sensitive",
     "survey_design",

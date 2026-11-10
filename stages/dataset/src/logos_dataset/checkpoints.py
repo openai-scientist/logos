@@ -191,6 +191,13 @@ _WORDS: dict[str, Checkpoint] = {
         "data do not change.",
         risk="A grouping can hide a difference between the labels that matters to your question.",
     ),
+    "dataset.propose_variant": Checkpoint(
+        decides="Offer variants of your question that more rows can answer.",
+        why="Most rows leave a column of your question empty, so few rows can answer it.",
+        if_approved="The variants go on the data card as options. Your question is not "
+        "changed and nothing is applied.",
+        risk="A stand-in column can measure something other than what your question means.",
+    ),
     "dataset.ask_population": Checkpoint(
         decides="Say who your question is about.",
         why="The result speaks only for the people you choose, so this choice sets whom every "
@@ -290,6 +297,7 @@ HEADERS: dict[str, str] = {
     "dataset.explain_finding": "Finding",
     "dataset.quote_method": "Method",
     "dataset.group_labels": "Groups",
+    "dataset.propose_variant": "Variants",
     "dataset.ask_population": "Audience",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",
