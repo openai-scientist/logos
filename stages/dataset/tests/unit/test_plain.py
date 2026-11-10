@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from logos_engine.context import AskOption
+from logos_engine.harness.calls import system_of
 
 from logos_dataset import plain
 
@@ -62,11 +63,11 @@ async def test_the_model_rewrite_is_used_when_it_passes_and_dropped_when_it_does
     ctx = SimpleNamespace(settings=SimpleNamespace(plain_questions=True))
     answers = [said(), said(question="Is it right, in 999 rows?")]
 
-    async def run_call(*args, **kwargs):
+    async def run_call(ctx, spec, **kwargs):
         out = answers.pop(0)
         return SimpleNamespace(output=SimpleNamespace(**out))
 
-    monkeypatch.setattr(plain, "run_call", run_call)
+    monkeypatch.setattr(plain, "call", run_call)
     question, _ = await plain.reword(ctx, QUESTION, OPTIONS, HEADER)
     assert question.startswith("Is it right that RemoteWork")
     assert await plain.reword(ctx, QUESTION, OPTIONS, HEADER) == (QUESTION, OPTIONS)
@@ -75,10 +76,10 @@ async def test_the_model_rewrite_is_used_when_it_passes_and_dropped_when_it_does
 async def test_with_the_setting_off_no_model_is_asked(monkeypatch):
     ctx = SimpleNamespace(settings=SimpleNamespace(plain_questions=False))
 
-    async def run_call(*args, **kwargs):
+    async def run_call(ctx, spec, **kwargs):
         raise AssertionError("no model call expected")
 
-    monkeypatch.setattr(plain, "run_call", run_call)
+    monkeypatch.setattr(plain, "call", run_call)
     assert await plain.reword(ctx, QUESTION, OPTIONS, HEADER) == (QUESTION, OPTIONS)
 
 
@@ -86,10 +87,12 @@ async def test_the_prompt_of_the_rewrite_holds_every_rule_word_for_word(monkeypa
     ctx = SimpleNamespace(settings=SimpleNamespace(plain_questions=True))
     seen: dict[str, Any] = {}
 
-    async def run_call(*args, **kwargs):
-        seen.update(kwargs)
-        return SimpleNamespace(output=None)
+    async def run_call(ctx, spec, **kwargs):
+        seen.update(kwargs, spec=spec)
+        return None  # no answer passes: the words of code stand
 
-    monkeypatch.setattr(plain, "run_call", run_call)
+    monkeypatch.setattr(plain, "call", run_call)
     assert await plain.reword(ctx, QUESTION, OPTIONS, HEADER) == (QUESTION, OPTIONS)
-    assert all(f"- {rule.text}" in seen["system"] for rule in plain.RULES)
+    system = system_of(seen["spec"], seen["system"])  # the call builds the prompt this way
+    assert seen["spec"].rules == plain.RULES
+    assert all(f"- {rule.text}" in system for rule in plain.RULES)

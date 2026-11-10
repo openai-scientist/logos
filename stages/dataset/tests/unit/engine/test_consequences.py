@@ -67,7 +67,7 @@ def test_the_sentences_are_written_once_for_the_same_points_and_dropped_when_the
     answers = [{"finding": "screen:leakage:YearsCode", "text": "It may repeat the outcome."}]
     calls = []
 
-    def run_call_blocking(*args: Any, **kwargs: Any):
+    def run_call_blocking(ctx: Any, spec: Any, **kwargs: Any):
         calls.append(1)
         output, problems = kwargs["finish"].validate(
             {"consequences": answers}, SimpleNamespace(final=True)
@@ -75,7 +75,7 @@ def test_the_sentences_are_written_once_for_the_same_points_and_dropped_when_the
         assert problems == []
         return SimpleNamespace(output=output)
 
-    monkeypatch.setattr(consequences, "run_call_blocking", run_call_blocking)
+    monkeypatch.setattr(consequences, "call_blocking", run_call_blocking)
     monkeypatch.setattr(consequences, "nonce_for", lambda ctx, label: "n")
     ws_question = (ws.get("intent") or {}).get("objective")
     assert ws_question  # the run has its own question

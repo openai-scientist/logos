@@ -8,12 +8,14 @@ A run that looks for its own question in the data has none to map and is left to
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
-from logos_engine import Finish, RunContext, run_call_blocking
-from logos_engine.framing import RULE, frame, nonce_for
+from logos_engine import Finish, RunContext
+from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import Actor, Workspace
-from logos_engine.provider import ProviderError, ServiceUnavailable
+from logos_engine.harness.calls import CallSpec, call_blocking
+from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel, Field, ValidationError
 
 from logos_dataset import consequences, derived, screen
@@ -65,19 +67,89 @@ def _columns(ws: Workspace) -> list[dict[str, Any]]:
     ]
 
 
-def problems(ws: Workspace, question: str, args: Any) -> list[str]:
-    """What is wrong with a draft ``args``: empty when ``map_question`` would take it."""
+@dataclass(frozen=True)
+class Draft:
+    """What the rules check: the run, the question and the draft a model sent."""
+
+    ws: Workspace
+    question: str
+    args: Any
+
+
+def _answer(draft: Draft) -> MapAnswer | None:
     try:
-        answer = MapAnswer.model_validate(args)
-        mapped = MapArgs(question=question, requirements=answer.requirements)
+        return MapAnswer.model_validate(draft.args)
+    except ValidationError:
+        return None
+
+
+def _shape(draft: Draft) -> str | None:
+    try:
+        MapAnswer.model_validate(draft.args)
+        MapArgs(
+            question=draft.question, requirements=MapAnswer.model_validate(draft.args).requirements
+        )
     except ValidationError as error:
-        return [f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in error.errors()[:5]]
-    found: list[str] = []
-    kinds = {r.kind for r in mapped.requirements}
-    found += [f"the map has no {k} requirement" for k in ("exposure", "outcome") if k not in kinds]
-    if reason := _map_refusal(ws, mapped):
-        found.append(reason)
-    return found
+        return "; ".join(
+            f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in error.errors()[:5]
+        )
+    return None
+
+
+def _kinds(draft: Draft) -> str | None:
+    answer = _answer(draft)
+    if answer is None:
+        return None
+    kinds = {r.kind for r in answer.requirements}
+    missing = [k for k in ("exposure", "outcome") if k not in kinds]
+    return "; ".join(f"the map has no {k} requirement" for k in missing) or None
+
+
+def _columns_and_levels(draft: Draft) -> str | None:
+    answer = _answer(draft)
+    if answer is None:
+        return None
+    return _map_refusal(
+        draft.ws, MapArgs(question=draft.question, requirements=answer.requirements)
+    )
+
+
+#: The hard rules of the draft: the prompt prints them and the same list checks the answer.
+RULES = (
+    ToolRule(
+        "Send the requirements as a list, each with a label, a kind, columns, a coverage, levels "
+        "and a note.",
+        _shape,
+        "send each requirement with the fields named",
+    ),
+    ToolRule(
+        "Give the map at least one exposure and one outcome requirement.",
+        _kinds,
+        "add the missing requirement",
+    ),
+    ToolRule(
+        "Use only the columns of the list, written exactly; a gap names no column; the levels of a "
+        "population or an exposure are labels of its column as the list shows them.",
+        _columns_and_levels,
+        "name real columns and write the levels as the list shows them",
+    ),
+)
+
+CALL = CallSpec(
+    "draft_map",
+    RULES,
+    "no draft is stored and the agent writes the map",
+    timeout_s=90,
+)
+
+
+def problems(ws: Workspace, question: str, args: Any) -> list[str]:
+    """What is wrong with a draft ``args``: empty when ``map_question`` would take it. A draft
+    that has the wrong shape is judged by that alone."""
+    draft = Draft(ws, question, args)
+    if shape := violations(RULES[:1], draft):
+        return [p for _, p in shape]
+    return [p for _, p in violations(RULES[1:], draft)]
 
 
 def _check(ws: Workspace, question: str, repair: str):
@@ -100,24 +172,21 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
     task = render(
         template["user"], question=question, columns=frame(prompt_json(_columns(ws)), nonce)
     )
-    try:
-        result = run_call_blocking(
-            ctx,
-            "draft_map",
-            role="stage",
-            system=f"{template['system']}\n\n{RULE}",
-            task=task,
-            finish=Finish(
-                MapAnswer,
-                lambda output, trace: [],
-                validate=_check(ws, question, template["repair"]),
-            ),
-            repairs=REPAIRS,
-            finish_name=SUBMIT,
-        )
-        answer = result.output
-    except (ProviderError, ServiceUnavailable):
-        answer = None
+    result = call_blocking(
+        ctx,
+        CALL,
+        role="stage",
+        system=template["system"],
+        task=task,
+        finish=Finish(
+            MapAnswer,
+            lambda output, trace: [],
+            validate=_check(ws, question, template["repair"]),
+        ),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+    )
+    answer = None if result is None else result.output
     stored = (
         {"requirements": [r.model_dump(mode="json") for r in answer.requirements]}
         if answer is not None

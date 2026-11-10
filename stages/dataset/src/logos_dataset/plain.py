@@ -11,11 +11,10 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from logos_engine import Finish, RunContext, run_call
+from logos_engine import Finish, RunContext
 from logos_engine.context import AskOption
-from logos_engine.framing import RULE
-from logos_engine.harness.tool_rules import ToolRule, describe, violations
-from logos_engine.provider import ProviderError, ServiceUnavailable
+from logos_engine.harness.calls import CallSpec, call
+from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel
 
 from logos_dataset import framing
@@ -182,6 +181,14 @@ RULES = (
 )
 
 
+CALL = CallSpec(
+    "plain_question",
+    RULES,
+    "the question and the options as code wrote them stand",
+    timeout_s=30,
+)
+
+
 def problems(
     question: str, options: list[AskOption], header: str, said: dict[str, Any]
 ) -> list[str]:
@@ -226,18 +233,17 @@ async def reword(
         question=question,
         options=prompt_json([o.model_dump() for o in options]),
     )
-    try:
-        result = await run_call(
-            ctx,
-            "plain_question",
-            role="stage",
-            system=f"{describe(template['system'], RULES)}\n\n{RULE}",
-            task=task,
-            finish=Finish(PlainAnswer, lambda output, trace: [], validate=validate),
-            repairs=REPAIRS,
-            finish_name=SUBMIT,
-        )
-    except (ProviderError, ServiceUnavailable):  # no model answered: the words of code stand
+    result = await call(
+        ctx,
+        CALL,
+        role="stage",
+        system=template["system"],
+        task=task,
+        finish=Finish(PlainAnswer, lambda output, trace: [], validate=validate),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+    )
+    if result is None:  # no model answered: the words of code stand
         return question, options
     output = result.output
     said = None if output is None else {"question": output.question, "options": output.options}

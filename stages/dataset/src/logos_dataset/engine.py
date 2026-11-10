@@ -31,6 +31,7 @@ from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
 from logos_engine.framing import RULE
 from logos_engine.harness import (
+    Budgets,
     ContractItem,
     ContractOutcome,
     HarnessSpec,
@@ -39,6 +40,7 @@ from logos_engine.harness import (
 )
 
 from logos_dataset import (
+    consequences,
     documents,
     gaps,
     handoff,
@@ -440,8 +442,16 @@ def _version() -> str:
         return "0+unknown"
 
 
-def build_spec() -> EngineSpec:
-    harness = HarnessSpec(
+#: The calls of the stage that are one model call: each declares the rules of its answer and the
+#: words of code that stand when no answer passes.
+CALLS = (plain.CALL, consequences.CALL, mapping.CALL)
+#: The time limits of the stage, in seconds. The limit of a call is enforced by the call itself
+#: (``CallSpec.timeout_s``); the others are read from the events of a run.
+BUDGETS = Budgets(stage_s=600, first_question_s=90, after_answer_s=60, call_s=90, task_s=180)
+
+
+def harness_spec() -> HarnessSpec:
+    return HarnessSpec(
         engine_key=ENGINE_KEY,
         version=_version(),
         contract=CONTRACT,
@@ -455,6 +465,8 @@ def build_spec() -> EngineSpec:
         stage_review_summary=end_of_stage_lines,
         stage_review_header=STAGE_REVIEW_HEADER,
         reword_question=plain.reword,
+        calls=CALLS,
+        budgets=BUDGETS,
         on_stage_accepted=accepted_at_the_end,
         guards=GUARDS,
         hidden=frozenset({documents.DOCUMENTS}),  # read through read_document, which cuts it
@@ -486,4 +498,7 @@ def build_spec() -> EngineSpec:
             *SHOWN,
         ],
     )
-    return to_engine_spec(harness)
+
+
+def build_spec() -> EngineSpec:
+    return to_engine_spec(harness_spec())

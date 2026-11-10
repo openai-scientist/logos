@@ -10,11 +10,11 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from logos_engine import Finish, RunContext, run_call_blocking
-from logos_engine.framing import RULE, frame, nonce_for
+from logos_engine import Finish, RunContext
+from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import Actor, Workspace
-from logos_engine.harness.tool_rules import ToolRule, describe, violations
-from logos_engine.provider import ProviderError, ServiceUnavailable
+from logos_engine.harness.calls import CallSpec, call_blocking
+from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel
 
 from logos_dataset import impact
@@ -93,6 +93,14 @@ RULES = (
 )
 
 
+CALL = CallSpec(
+    "phrase_consequences",
+    RULES,
+    "the line of the table of consequences stands",
+    timeout_s=60,
+)
+
+
 def problems(ids: set[str], item: Any) -> list[str]:
     """What is wrong with one item of an answer; empty when code keeps its sentence."""
     label = item.get("finding") if isinstance(item, dict) else None
@@ -140,21 +148,18 @@ def phrase(ctx: RunContext, ws: Workspace) -> None:
     ]
     task = render(template["user"], question=question, findings=frame(prompt_json(shown), nonce))
     notes: dict[str, str] = {}
-    try:
-        result = run_call_blocking(
-            ctx,
-            "phrase_consequences",
-            role="stage",
-            system=f"{describe(template['system'], RULES)}\n\n{RULE}",
-            task=task,
-            finish=Finish(
-                Consequences, lambda output, trace: [], validate=_check(ids, template["repair"])
-            ),
-            repairs=REPAIRS,
-            finish_name=SUBMIT,
-        )
-        if result.output is not None:
-            notes = {i["finding"]: i["text"].strip() for i in result.output.consequences}
-    except (ProviderError, ServiceUnavailable):
-        notes = {}
+    result = call_blocking(
+        ctx,
+        CALL,
+        role="stage",
+        system=template["system"],
+        task=task,
+        finish=Finish(
+            Consequences, lambda output, trace: [], validate=_check(ids, template["repair"])
+        ),
+        repairs=REPAIRS,
+        finish_name=SUBMIT,
+    )
+    if result is not None:
+        notes = {i["finding"]: i["text"].strip() for i in result.output.consequences}
     put(ws, NOTES, {"for": _digest(question, points), "notes": notes}, Actor.code)
