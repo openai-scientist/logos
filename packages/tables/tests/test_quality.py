@@ -3,9 +3,11 @@ import pandas as pd
 
 from logos_tables.quality import (
     disclosure_violations,
+    names_small,
     profile_quality,
     repeated_rows_above_chance,
     suppress_counts,
+    suppress_together,
 )
 
 
@@ -28,6 +30,35 @@ def test_timeliness_from_date_column():
 
 def test_suppress_counts_keeps_zero():
     assert suppress_counts({"a": 0, "b": 2, "c": 5}, 5) == {"a": 0, "b": None, "c": 5}
+
+
+def test_one_side_of_a_check_is_withheld_with_the_other_so_subtraction_gives_nothing():
+    run = {"rows_checked": 900, "failing": 10, "below": 3, "above": 7}
+    assert suppress_together(run, 5) == {
+        "rows_checked": 900,
+        "failing": 10,
+        "below": None,
+        "above": None,
+    }
+    wide = {"rows_checked": 900, "failing": 20, "below": 8, "above": 12}
+    assert suppress_together(wide, 5) == wide  # positive control
+
+
+def test_a_part_that_leaves_a_small_rest_of_its_whole_is_withheld():
+    assert suppress_together({"rows_checked": 500, "failing": 498}, 5)["failing"] is None
+    assert suppress_together({"n_rows": 500, "n_zero": 497}, 5)["n_zero"] is None
+    assert suppress_together({"n_rows": 500, "n_zero": 495}, 5)["n_zero"] == 495  # positive control
+
+
+def test_a_small_failing_count_takes_both_sides_with_it():
+    shown = suppress_together({"rows_checked": 900, "failing": 3, "below": 3, "above": 0}, 5)
+    assert (shown["failing"], shown["below"], shown["above"]) == (None, None, None)
+
+
+def test_names_small_reads_the_part_and_what_is_left_of_the_whole():
+    assert names_small(3, 1000, 5) and names_small(997, 1000, 5)
+    assert not names_small(0, 1000, 5) and not names_small(1000, 1000, 5)
+    assert not names_small(500, 1000, 5)  # positive control
 
 
 def test_disclosure_violations_paths():
@@ -66,6 +97,25 @@ def test_a_copy_under_a_fresh_row_number_is_counted():
     assert profile_quality(table, 5)["duplicate_rows"] == 60
     assert profile_quality(table, 5, identifiers=["row"])["duplicate_rows"] == 60
     assert profile_quality(frame, 5)["duplicate_rows"] == 0
+
+
+def _with_near_empty_rows() -> pd.DataFrame:
+    rng = np.random.default_rng(11)
+    frame = pd.DataFrame(rng.normal(size=(3000, 8)), columns=list("abcdefgh"))
+    near_empty = pd.DataFrame(np.nan, index=range(200), columns=list("abcdefgh"))
+    near_empty["a"] = 1.0
+    return pd.concat([frame, near_empty], ignore_index=True)
+
+
+def test_rows_that_repeat_with_almost_nothing_filled_are_not_copies():
+    assert profile_quality(_with_near_empty_rows(), 5)["duplicate_rows"] == 0
+
+
+def test_a_lower_share_reads_the_near_empty_rows_again():
+    # positive control: those rows are repeats, and the share is what leaves them out
+    table = _with_near_empty_rows()
+    assert int(table.duplicated().sum()) == 199
+    assert profile_quality(table, 5, min_filled_share=0.1)["duplicate_rows"] > 150
 
 
 def test_a_table_of_only_identifiers_has_no_repeated_rows():

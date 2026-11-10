@@ -27,7 +27,7 @@ def related_frame(n: int = 400) -> pd.DataFrame:
     )
 
 
-def i3_ask(**changes) -> TableAsk:
+def gated_ask(**changes) -> TableAsk:
     return TableAsk(
         filename="t.csv", calls=[related("y", "z")], outcome="y", exposure="x", **changes
     )
@@ -35,14 +35,14 @@ def i3_ask(**changes) -> TableAsk:
 
 def test_an_outcome_covariate_read_is_refused_when_the_exposure_is_not_scrambled():
     frame = related_frame()
-    found = answer_gated(frame, i3_ask())
+    found = answer_gated(frame, gated_ask())
     assert found == [{"error": REFUSED_BEFORE_UNSEAL}]  # positive control for the allowed case
-    assert answer_screened(frame, i3_ask()) == found
+    assert answer_screened(frame, gated_ask()) == found
 
 
 def test_the_same_read_passes_the_firewall_when_the_exposure_is_scrambled():
     frame = related_frame()
-    found = answer_screened(frame, i3_ask(scramble_exposure=True, scramble_seed=5))
+    found = answer_screened(frame, gated_ask(scramble_exposure=True, scramble_seed=5))
     assert "error" not in found[0] and "correlation" in found[0]
 
 
@@ -60,7 +60,7 @@ def test_a_scrambled_ask_still_refuses_a_read_of_the_outcome_with_the_exposure()
 
 
 def test_a_scramble_that_the_table_cannot_give_answers_every_call_with_an_error():
-    wrong = i3_ask(scramble_exposure=True, scramble_within=["missing"])
+    wrong = gated_ask(scramble_exposure=True, scramble_within=["missing"])
     assert answer_gated(related_frame(), wrong) == [{"error": SCRAMBLE_IMPOSSIBLE}]
     assert answer_screened(related_frame(), wrong) == [{"error": SCRAMBLE_IMPOSSIBLE}]
     unnamed = TableAsk(

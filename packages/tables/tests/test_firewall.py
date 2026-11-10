@@ -62,6 +62,11 @@ def test_the_unit_candidates_and_the_overlap_of_a_split_pass_the_firewall(frame)
     assert answer_screened(people, ask) == raw
 
 
+def test_the_rows_per_level_pass_the_firewall(frame):
+    ask = _ask(TableCall(op="complete", args={"groups": [], "per_level": [str(frame.columns[0])]}))
+    assert "per_level" in answer_screened(frame, ask)[0]
+
+
 def test_a_cell_in_a_raw_answer_is_stopped(frame, monkeypatch):
     leaking = {"rows": 40, "first": TOKEN}
     monkeypatch.setitem(ops.OPS, "hash", lambda _frame, _args: leaking)

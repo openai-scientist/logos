@@ -55,6 +55,16 @@ def test_a_column_below_the_threshold_is_not_reported_and_a_small_count_is_hidde
     assert solar["statistic"]["value"] == pytest.approx(8 / 153, abs=1e-6)
 
 
+def test_a_column_that_is_almost_all_missing_does_not_give_away_its_few_filled_rows():
+    frame = pd.DataFrame({"x": [1.0, 2.0, 3.0, *[np.nan] * 497]})
+    (hit,) = found(frame, build(numeric=["x"], min_cell=5), "value_completeness")
+    assert hit["counts"] == {"n_missing": None, "n_rows": 500}
+    assert hit["statistic"]["value"] == pytest.approx(495 / 500, abs=1e-6)
+    wide = pd.DataFrame({"x": [*range(50), *[np.nan] * 450]}, dtype=float)
+    (control,) = found(wide, build(numeric=["x"], min_cell=5), "value_completeness")
+    assert control["counts"] == {"n_missing": 450, "n_rows": 500}  # positive control
+
+
 def test_leakage_reports_a_column_at_the_association_r_gives():
     spearman = REFERENCE["temp_ozone_spearman"]
     frame = AIR[["Ozone", "Temp"]]

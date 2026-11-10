@@ -13,18 +13,21 @@ from dataclasses import replace
 
 import numpy as np
 import pandas as pd
+from logos_contract.handoff_dataset import FLOOR_CEILING
 
 from logos_tables.blind import leakage_screen
 from logos_tables.masks import coded_cells
-from logos_tables.quality import suppress_counts
-from logos_tables.relations import UNKNOWN_COLUMN, _part_rows
-from logos_tables.screening import completeness, distribution, structure
+from logos_tables.quality import suppress_together
+from logos_tables.relations import UNKNOWN_COLUMN
+from logos_tables.screening import cells, completeness, distribution, structure
 from logos_tables.screening.model import (
     CHECK_FAILED,
     COMPLETENESS,
+    CONFORMANCE,
     MAJOR,
     MINOR,
     NOT_FINITE,
+    NOT_READ,
     NOT_ROWS,
     PLAUSIBILITY,
     Answer,
@@ -39,6 +42,7 @@ from logos_tables.screening.model import (
 
 _SHAPES = "shapes"  # the name under ``not_applicable`` of a failed reading of the shapes
 MANY_LEVELS = "many_levels"  # a column of more levels than a check can read
+GATED_MISSING = "gated_missing"  # the check of the levels of a column at which another is empty
 
 
 def _value_completeness(table: Table) -> list[Found]:
@@ -60,15 +64,19 @@ def _value_completeness(table: Table) -> list[Found]:
 def _leakage(table: Table) -> list[Found]:
     """Each column whose association with an outcome reaches ``leakage_association``. The
     association stays here: only the pair of names leaves. The columns of too many levels to be
-    measured against an outcome are named as not judged."""
+    measured against an outcome are named as not judged, and so are its dates and identifiers,
+    which the check does not read."""
     frame, a = table.frame, table.args
     others = [c for c in [*table.numeric, *table.categorical] if c not in a.outcomes]
+    aside = [c for c in [*a.dates, *a.identifiers] if c not in a.outcomes]
     found: list[Found] = []
     for outcome in a.outcomes:
         flags, unread = leakage_screen(frame, outcome, others, a.leakage_association)
         found += [Hit([outcome, flag["column"]], {}) for flag in flags]
         if unread:
             found.append(Skip([outcome, *unread], MANY_LEVELS))
+        if aside:
+            found.append(Skip([outcome, *aside], NOT_READ))
     return found
 
 
@@ -79,6 +87,7 @@ CHECKS: tuple[Check, ...] = (
     Check("co_missing", COMPLETENESS, MINOR, completeness.co_missing),
     Check("little_mcar", COMPLETENESS, MAJOR, completeness.little_mcar),
     Check("missing_model", COMPLETENESS, MAJOR, completeness.missing_model),
+    Check(GATED_MISSING, COMPLETENESS, MINOR, completeness.gated_missing),
     Check(
         "zero_inflation",
         PLAUSIBILITY,
@@ -87,10 +96,13 @@ CHECKS: tuple[Check, ...] = (
         own_column=True,
         needs_shapes=True,
     ),
-    Check("floor_ceiling", PLAUSIBILITY, MAJOR, distribution.floor_ceiling, own_column=True),
+    Check(FLOOR_CEILING, PLAUSIBILITY, MAJOR, distribution.floor_ceiling, own_column=True),
     Check("rounding", PLAUSIBILITY, MINOR, distribution.rounding, own_column=True),
     Check("rare_event", PLAUSIBILITY, MAJOR, distribution.rare_event, own_column=True),
     Check("sparse_levels", PLAUSIBILITY, MINOR, distribution.sparse_levels, own_column=True),
+    Check("infinite_values", CONFORMANCE, MINOR, cells.infinite_values, own_column=True),
+    Check("mixed_types", CONFORMANCE, MINOR, cells.mixed_types, own_column=True),
+    Check("unusual_text", CONFORMANCE, MINOR, cells.unusual_text, own_column=True),
     Check("cluster_icc", PLAUSIBILITY, MAJOR, structure.cluster_icc),
     Check("drift", PLAUSIBILITY, MAJOR, structure.drift),
     Check("linear_combination", PLAUSIBILITY, MAJOR, structure.linear_combination),
@@ -133,13 +145,13 @@ def _prepared(typed: pd.DataFrame, a: ScreeningArgs) -> Table:
     return Table(_blanked(typed, a.outcomes), numeric, categorical, a)
 
 
-def _single_columns(typed: pd.DataFrame, table: Table) -> Table:
+def _single_columns(typed: pd.DataFrame, raw: pd.DataFrame, table: Table) -> Table:
     """The view of a check that reads each column alone: the outcomes with their values among the
     measured columns."""
     a = table.args
     numeric = [*table.numeric, *(c for c in a.outcomes if c in a.numeric)]
     categorical = [*table.categorical, *(c for c in a.outcomes if c not in a.numeric)]
-    return Table(typed, numeric, categorical, a)
+    return Table(typed, numeric, categorical, a, raw=raw)
 
 
 def _shapes_of(single: Table) -> tuple[Table, list[Answer]]:
@@ -148,6 +160,14 @@ def _shapes_of(single: Table) -> tuple[Table, list[Answer]]:
         return replace(single, shapes=distribution.shapes(single)), []
     except Exception:
         return single, [{"check_id": _SHAPES, "columns": [], "reason": CHECK_FAILED}]
+
+
+def _gated(table: Table) -> tuple[Table, list[Answer]]:
+    """``table`` with its gates; none, and a skipped check, when reading them failed."""
+    try:
+        return replace(table, gates=completeness.gates(table)), []
+    except Exception:
+        return table, [{"check_id": GATED_MISSING, "columns": [], "reason": CHECK_FAILED}]
 
 
 def _results(check: Check, view: Table) -> list[Found]:
@@ -173,14 +193,15 @@ def _all_finite(statistic: Answer | None) -> bool:
 
 def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
     rows = {k: v for k, v in hit.counts.items() if k not in NOT_ROWS}
-    return {
+    entry = {
         "check_id": check.id,
         "category": check.category,
         "severity": check.severity,
         "columns": hit.columns,
-        "counts": {**hit.counts, **suppress_counts(rows, min_cell)},
+        "counts": {**hit.counts, **suppress_together(rows, min_cell)},
         "statistic": hit.statistic,
     }
+    return {**entry, "levels": hit.levels} if hit.levels else entry
 
 
 def screening(frame: pd.DataFrame, args: Answer) -> Answer:
@@ -192,9 +213,10 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     named = {*a.numeric, *a.outcomes, *a.identifiers, *a.dates, *paired}
     if not named <= {str(c) for c in frame.columns}:
         return {"error": UNKNOWN_COLUMN}
-    typed = _typed(_part_rows(frame, a.rows), a.numeric, a.missing_codes)
-    table = _prepared(typed, a)
-    single, skipped = _shapes_of(_single_columns(typed, table))
+    typed = _typed(frame, a.numeric, a.missing_codes)
+    table, gate_skips = _gated(_prepared(typed, a))
+    single, skipped = _shapes_of(_single_columns(typed, frame, table))
+    skipped += gate_skips
     shapes_failed = bool(skipped)
     findings: list[Answer] = []
     for check in CHECKS:

@@ -39,8 +39,9 @@ from logos_tables.tiers import (
 )
 
 DEFAULT_MIN_CELL = 5
-# only ``missingness`` and ``relations`` name levels; the other operations need no label
-_LEVEL_OPS = ("missingness", "relations", "table_one")
+# ``screening`` names the levels of a gate, each at least ``min_cell`` rows; the other operations
+# not listed need no label
+_LEVEL_OPS = ("missingness", "relations", "table_one", "screening")
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
 
@@ -65,7 +66,9 @@ TABLE_WORDS = frozenset(
         "n_missing", "column", "by", "kind", "levels", "variants", "id", "counts",
         "n_changed", "source", "runs", "check_id", "rows_checked", "failing", "below",
         "above", "status", "candidates", "lo", "hi", "violations", "complete", "flags",
-        "complete_within",
+        "complete_within", "per_level", "distinct", "filled",
+        "statistics", "min", "p1", "p25", "median", "p75", "p99", "max",
+        "level_rows", "unlisted",
         "flag", "overlap", "error",
         "suspect_codes", "near_copies", "scale_shifts", "unit_breaks", "cut",
         "negative", "n_rows", "pairs",
@@ -91,13 +94,16 @@ TABLE_WORDS = frozenset(
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
         "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",
         "no_predictors",
+        "gated_missing", "gated_share", "n_closed",
         "shapes", "continuous", "bounded", "zero_inflated", "zero_inflation", "floor_ceiling",
         "rounding", "rare_event", "sparse_levels", "zero_share", "floor_share", "ceiling_share",
         "whipple", "minor_share", "sparse_share", "n_zero", "n_at_end", "n_on_five", "n_minor",
         "n_levels", "n_sparse", "n_in_sparse",
         "cluster_icc", "drift", "linear_combination", "positivity", "ks_d", "outside_share",
         "n_outside", "not_measured", "no_covariates", "check_failed", "not_finite", "not_read",
-        "token_words", TOKEN_ANOMALY, *MISSING_TOKENS,
+        "conformance", "infinite_values", "mixed_types", "unusual_text", "n_infinite",
+        "n_minority", "n_control", "n_long", "infinite_share", "minority_share", "unusual_share",
+        "token_words", "may_be_answer", TOKEN_ANOMALY, *MISSING_TOKENS,
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.

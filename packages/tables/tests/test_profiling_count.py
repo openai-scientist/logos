@@ -1,6 +1,7 @@
 """A column of whole numbers from 0 or 1 with more values than an ordinal scale holds is a count;
 other numbers keep their measure."""
 
+import numpy as np
 import pandas as pd
 from logos_contract.artifacts import DataSource
 
@@ -32,6 +33,41 @@ def test_whole_numbers_from_zero_with_many_values_are_a_count(options):
         "age": "scale",
         "hours": "scale",
         "stars": "ordinal",
+    }
+
+
+def test_a_column_that_numbers_the_file_is_no_count(options):
+    days = np.sort(np.random.default_rng(3).integers(0, 182, 2000))
+    frame = pd.DataFrame(
+        {
+            "survey_week": days // 7 + 1,
+            "batch_from_zero": [5 * (i // 50) for i in range(2000)],
+        }
+    )
+    assert _measures(frame, options) == {"survey_week": "scale", "batch_from_zero": "scale"}
+
+
+def test_a_real_count_stays_a_count_however_the_file_is_ordered(options):
+    rng = np.random.default_rng(3)
+    # every value from 0 to 12 is present, and the rows pile up around the usual values
+    piled_up = [
+        value
+        for value, rows in enumerate([1, 2, 4, 8, 16, 30, 40, 30, 16, 8, 4, 2, 1])
+        for _ in range(rows)
+    ]
+    n = len(piled_up)
+    frame = pd.DataFrame(
+        {
+            "shuffled": rng.permutation(piled_up),
+            "file_sorted_by_it": piled_up,
+            "running_total": np.cumsum(rng.poisson(4, n) + 1),
+        }
+    )
+    frame.loc[0, "running_total"] = 1
+    assert _measures(frame, options) == {
+        "shuffled": "count",
+        "file_sorted_by_it": "count",
+        "running_total": "count",
     }
 
 

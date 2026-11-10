@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +9,8 @@ import pytest
 from logos_tables.collinearity import VIF_CAP
 from logos_tables.firewall import screened_call
 from logos_tables.screening import screening
-from logos_tables.screening.structure import ks_two_sample
+from logos_tables.screening.model import Hit, ScreeningArgs, Table
+from logos_tables.screening.structure import cluster_icc, ks_two_sample
 from tests.screening_args import build
 
 REFERENCE = json.loads(
@@ -53,6 +55,18 @@ def test_a_threshold_above_the_icc_and_too_few_units_report_nothing():
         )
         == []
     )
+
+
+def test_a_wide_table_is_read_for_clusters_in_seconds():
+    rng = np.random.default_rng(4)
+    groups = {f"g{i}": rng.integers(0, 30, 20_000).astype(str) for i in range(40)}
+    numbers = {f"n{i}": rng.normal(size=20_000) for i in range(60)}
+    frame = pd.DataFrame({**groups, **numbers})
+    args = ScreeningArgs.model_validate(build(numeric=list(numbers)))
+    started = time.monotonic()
+    found = cluster_icc(Table(frame, list(numbers), list(groups), args))
+    assert time.monotonic() - started < 3
+    assert not [item for item in found if isinstance(item, Hit)]  # nothing here repeats by group
 
 
 def _schools(seed: int = 9) -> pd.DataFrame:
@@ -107,6 +121,25 @@ def test_the_ks_distance_and_p_value_match_r():
     distance, p_value = ks_two_sample(held[:size], held[-size:])
     assert distance == pytest.approx(REFERENCE["drift"]["ks_d"], abs=1e-9)
     assert p_value == pytest.approx(REFERENCE["drift"]["ks_p"], rel=1e-6)
+
+
+def test_a_date_that_cannot_be_read_is_named_by_the_drift_check():
+    frame = DRIFT.assign(date="not a date")
+    assert not_applicable(frame, "drift", numeric=["stable", "shifted"], dates=["date"]) == [
+        {"check_id": "drift", "columns": ["date"], "reason": "not_read"}
+    ]
+    assert (  # positive control: a date that parses
+        not_applicable(DRIFT, "drift", numeric=["stable", "shifted"], dates=["date"]) == []
+    )
+
+
+def test_the_columns_a_linear_combination_cannot_use_are_named():
+    frame = LINEAR.assign(flat=1.0, gappy=[*range(4), *[np.nan] * (len(LINEAR) - 4)])
+    named = [{"check_id": "linear_combination", "columns": ["gappy"], "reason": "not_read"}]
+    alone = ["a", "gappy", "flat"]
+    assert not_applicable(frame[alone], "linear_combination", numeric=alone) == named
+    assert not_applicable(frame, "linear_combination", numeric=["a", "b", "gappy"]) == named
+    assert not_applicable(LINEAR, "linear_combination", numeric=["a", "b"]) == []  # control
 
 
 def test_a_step_along_the_file_is_drift_and_stable_or_sorted_columns_are_not():

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from logos_contract.artifacts import Summary, ValueLabel, Variable
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.handoff_dataset import MEASURE_ASSUMED, OUTSIDE_SCOPE
 
 from logos_tables.masks import (
     Cells,
@@ -41,8 +42,8 @@ _FLAG_ORDER = (
     "many_levels",
     "near_unique",
     "possible_pii",
-    "outside_scope",
-    "measure_assumed",
+    OUTSIDE_SCOPE,
+    MEASURE_ASSUMED,
     "numeric_with_text_codes",
     "possible_missing_code",
     "possible_weight",
@@ -62,6 +63,8 @@ _STRATA_MAX_LEVELS = 100
 _OPEN_TAIL_SHARE = 0.2
 _OPEN_WORDS = 2
 _MEASURE_ASSUMED_MIN_LEVELS = 3  # two levels are the same on every scale
+_EVEN_RUNS = 2.0  # most times the rows of a common value may outnumber those of a rare one
+_TAIL_PERCENTILES = (1, 99)
 
 
 def summary_floor(min_cell: int) -> int:
@@ -119,18 +122,29 @@ def _summary(cells: Cells, n_rows: int, n_distinct: int | None, floor: int) -> S
     numbers = cells.numbers
     if numbers is None or numbers.empty or len(numbers) < floor:
         return Summary(**base)
+    return Summary(**base, **number_statistics(numbers))
+
+
+def number_statistics(numbers: pd.Series) -> dict[str, float | None]:
+    """The statistics a card shows of ``numbers``, at least one, to six significant figures."""
     q25, median, q75 = np.percentile(numbers.to_numpy(), [25, 50, 75])
     sd = float(numbers.std(ddof=1)) if len(numbers) > 1 else None
-    return Summary(
-        **base,
-        mean=_significant(float(numbers.mean())),
-        sd=None if sd is None else _significant(sd),
-        min=_significant(float(numbers.min())),
-        p25=_significant(float(q25)),
-        median=_significant(float(median)),
-        p75=_significant(float(q75)),
-        max=_significant(float(numbers.max())),
-    )
+    return {
+        "mean": _significant(float(numbers.mean())),
+        "sd": None if sd is None else _significant(sd),
+        "min": _significant(float(numbers.min())),
+        "p25": _significant(float(q25)),
+        "median": _significant(float(median)),
+        "p75": _significant(float(q75)),
+        "max": _significant(float(numbers.max())),
+    }
+
+
+def number_tails(numbers: pd.Series) -> tuple[float, float]:
+    """The 1st and 99th percentile of ``numbers``, at least one, to six significant figures: what
+    the ``standard`` disclosure level shows in place of the minimum and the maximum."""
+    low, high = np.percentile(numbers.to_numpy(), _TAIL_PERCENTILES)
+    return _significant(float(low)), _significant(float(high))
 
 
 def summarize(column: pd.Series, v: Variable, loaded: Loaded, settings: ProfileOptions) -> Summary:
@@ -285,7 +299,7 @@ def _variable(
                 flags.append("many_levels")
         elif n_distinct > max(50, 0.5 * cells.n_valid) or _open_ended(cells, n_distinct, settings):
             kind = "free_text"
-            flags.append("outside_scope")
+            flags.append(OUTSIDE_SCOPE)
 
     near_unique = bool(
         kind == "single"
@@ -297,7 +311,7 @@ def _variable(
     )
     if near_unique:
         kind = "free_text"  # nearly every answer is its own: the text may be a person's words
-        flags.append("outside_scope")
+        flags.append(OUTSIDE_SCOPE)
 
     measure, measure_source = _measure(name, cells, kind, n_distinct, loaded, settings)
     if (
@@ -306,7 +320,7 @@ def _variable(
         and measure_source == "code"
         and (n_distinct or 0) >= _MEASURE_ASSUMED_MIN_LEVELS
     ):
-        flags.append("measure_assumed")  # whole-number levels may be codes of a nominal scale
+        flags.append(MEASURE_ASSUMED)  # whole-number levels may be codes of a nominal scale
 
     if kind == "single" and cells.vtype != "date":
         if cells.text_codes:
@@ -388,6 +402,18 @@ def _variable(
     )
 
 
+def _numbers_the_file(numbers: pd.Series) -> bool:
+    """True when whole numbers climb through the file by one step size and the values hold about
+    as many rows each: a position or a period in the order of the file. A running total climbs by
+    uneven steps, and in a file sorted by a count the rows pile up around its usual values."""
+    if not numbers.is_monotonic_increasing:
+        return False
+    if numbers.drop_duplicates().diff().dropna().nunique() != 1:
+        return False
+    rare, common = np.percentile(numbers.value_counts().to_numpy(), [25, 75])
+    return bool(common <= _EVEN_RUNS * rare)
+
+
 def _measure(
     name: str,
     cells: Cells,
@@ -407,7 +433,8 @@ def _measure(
         integers = bool((cells.numbers % 1 == 0).all())
         if integers and (n_distinct or 0) <= settings.ordinal_max_levels:
             return "ordinal", "code"
-        if integers and float(cells.numbers.min()) in (0.0, 1.0):
+        from_start = float(cells.numbers.min()) in (0.0, 1.0)
+        if integers and from_start and not _numbers_the_file(cells.numbers):
             return "count", "code"  # whole numbers from 0 or 1 with many values: a count
         return "scale", "code"
     return "nominal", "code"

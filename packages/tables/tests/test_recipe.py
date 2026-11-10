@@ -28,6 +28,18 @@ def test_apply_recipe_steps_and_replay_hash():
     assert frame_hash(out) != frame_hash(frame)
 
 
+def test_a_levels_cut_after_the_text_is_tidied_reads_the_levels_tidied_too():
+    frame = pd.DataFrame({"edu": ["Bachelor’s degree", "Other", "Master’s degree"]})
+    allowed = ["Bachelor’s degree", "Master’s degree"]
+    check = DataCheck(id="c", kind="levels", columns=["edu"], params={"allowed": allowed})
+    cut = step("set_invalid_missing", column="edu", check_id="c")
+    after = apply_recipe(frame, [step("normalise_text", column="edu"), cut], {"c": check})
+    assert after["edu"].isna().tolist() == [False, True, False]
+    # positive control: without the tidying the same levels cut the same row
+    plain = apply_recipe(frame, [cut], {"c": check})
+    assert plain["edu"].isna().tolist() == [False, True, False]
+
+
 def test_set_invalid_missing_needs_a_matching_check():
     with pytest.raises(ValueError):
         apply_recipe(pd.DataFrame({"x": [1]}), [step("set_invalid_missing", check_id="nope")])

@@ -8,12 +8,32 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import LinAlgError, cho_factor, cho_solve
 from scipy.special import expit
 from scipy.stats import rankdata
 
 _ITERATIONS = 25
 _TOLERANCE = 1e-8
 _ETA_LIMIT = 30.0  # a linear predictor beyond this is a fitted chance of 0 or 1 for any table
+_SMALLEST_PIVOT = 1e-5  # a smaller pivot of the scaled factor means columns that repeat each other
+
+
+def _weighted_least_squares(x: np.ndarray, weight: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """One step of the iterations. The normal equations of the columns scaled to one are solved by
+    a Cholesky factor, a small share of the work of decomposing every row; columns that repeat each
+    other leave no usable factor, and the rows are then decomposed, which gives the same fitted
+    chances whatever the coefficients of the repeated columns are."""
+    gram = (x * weight[:, None]).T @ x
+    scale = np.sqrt(np.diag(gram))
+    if (scale > 0).all():
+        try:
+            factor = cho_factor(gram / np.outer(scale, scale), check_finite=False)
+        except LinAlgError:
+            factor = None
+        if factor is not None and float(np.abs(np.diag(factor[0])).min()) > _SMALLEST_PIVOT:
+            return cho_solve(factor, x.T @ (weight * target) / scale, check_finite=False) / scale
+    root = np.sqrt(weight)
+    return np.linalg.lstsq(x * root[:, None], root * target, rcond=None)[0]
 
 
 def fit(design: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, float]:
@@ -26,9 +46,8 @@ def fit(design: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, float]:
         eta = np.clip(x @ beta, -_ETA_LIMIT, _ETA_LIMIT)
         chance = expit(eta)
         weight = np.clip(chance * (1 - chance), 1e-10, None)
-        root = np.sqrt(weight)
         target = eta + (y - chance) / weight
-        new, *_ = np.linalg.lstsq(x * root[:, None], root * target, rcond=None)
+        new = _weighted_least_squares(x, weight, target)
         done = float(np.abs(new - beta).max()) < _TOLERANCE
         beta = new
         if done:

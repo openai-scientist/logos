@@ -47,6 +47,15 @@ def _cast(series: pd.Series, type_: str | None) -> pd.Series:
     raise RecipeError(f"unknown cast type {type_!r}")
 
 
+def _tidied_levels(check: DataCheck) -> DataCheck:
+    """``check`` with its levels spelled as the cells a ``normalise_text`` step left: a rule lists
+    the levels as the file spells them."""
+    if check.kind != "levels":
+        return check
+    allowed = [normalise_text(str(v)) for v in check.params.get("allowed", [])]
+    return check.model_copy(update={"params": {**check.params, "allowed": allowed}})
+
+
 def apply_recipe(
     frame: pd.DataFrame,
     steps: list[RecipeStep],
@@ -54,6 +63,7 @@ def apply_recipe(
 ) -> pd.DataFrame:
     """A cleaned copy. ``checks`` holds the checks that ``set_invalid_missing`` steps name."""
     out = frame.copy()
+    tidied: set[str] = set()
     for step in steps:
         if step.kind == "set_missing_codes":
             # the code -99 is also the cell -99.0, and " -99 " in a text column
@@ -62,6 +72,7 @@ def apply_recipe(
             out[step.column] = out[step.column].map(
                 lambda v: normalise_text(v) if isinstance(v, str) else v
             )
+            tidied.add(step.column)
         elif step.kind == "cast":
             out[step.column] = _cast(out[step.column], step.type)
         elif step.kind == DROP_DUPLICATES:
@@ -77,6 +88,8 @@ def apply_recipe(
                 raise RecipeError(f"step needs a range or levels check, got {step.check_id!r}")
             if check.columns != [step.column]:
                 raise RecipeError(f"check {check.id} is not on column {step.column}")
+            if step.column in tidied:
+                check = _tidied_levels(check)
             out[step.column] = out[step.column].mask(failing_mask(out, check))
         else:
             raise RecipeError(f"unknown step kind {step.kind!r}")

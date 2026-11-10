@@ -13,6 +13,7 @@ from collections.abc import Callable
 from io import BytesIO
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from logos_contract.jobs import TableAsk, TableCall, TableRecipe
 from pydantic import BaseModel, Field
@@ -26,7 +27,13 @@ from logos_tables.dominance import dominance
 from logos_tables.harmonise import is_numeric, level_set, overlap_share, range_overlap
 from logos_tables.imputation import ImputationError, sensitivity
 from logos_tables.keys import key_report
-from logos_tables.masks import TOKEN_ANOMALY, TOKEN_ATTR, as_missing
+from logos_tables.masks import (
+    TOKEN_ANOMALY,
+    TOKEN_ATTR,
+    TOKEN_DOUBT_ATTR,
+    as_missing,
+    coded_cells,
+)
 from logos_tables.numeric_anomalies import (
     extreme_values,
     near_copies,
@@ -34,7 +41,8 @@ from logos_tables.numeric_anomalies import (
     suspect_codes,
     unit_breaks,
 )
-from logos_tables.quality import profile_quality, text_variants
+from logos_tables.profiling import number_statistics, number_tails, summary_floor
+from logos_tables.quality import DEFAULT_MIN_FILLED_SHARE, profile_quality, text_variants
 from logos_tables.recipe import RecipeError, RecipeStep, apply_recipe, frame_hash, kept_words
 from logos_tables.relations import UNKNOWN_COLUMN, relations
 from logos_tables.screening import screening
@@ -71,6 +79,7 @@ def cleaned(frame: pd.DataFrame, recipe: TableRecipe) -> pd.DataFrame:
 class _Quality(BaseModel):
     min_cell: int = Field(ge=1)
     identifiers: list[str] = []  # columns that take no part in the count of repeated rows
+    min_filled_share: float = Field(DEFAULT_MIN_FILLED_SHARE, gt=0, le=1)  # of a row, to be a copy
 
 
 class _Keys(BaseModel):
@@ -113,6 +122,13 @@ class _SplitBy(BaseModel):
 class _Complete(BaseModel):
     groups: list[list[str]]
     split: _SplitBy | None = None  # also count the rows of each part of a split by unit
+    per_level: list[str] = []  # also count the rows of each level of these columns
+    two_level: list[str] = []  # the same for these columns, only if they hold two levels
+    distinct: list[str] = []  # also count the levels of these columns
+    statistics: list[str] = []  # also the statistics of the numbers of these columns
+    level_rows: dict[str, list[str]] = {}  # also the rows of these levels, named as given here
+    min_cell: int = Field(1, ge=1)  # a level of fewer rows answers None
+    missing_codes: dict[str, list[str]] = {}  # the codes a file declares as no answer, per column
 
 
 class _Leakage(BaseModel):
@@ -161,15 +177,24 @@ class _Overlap(BaseModel):
 def _quality(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     """The quality profile, and the words of ``MISSING_TOKENS`` that at least ``min_cell`` rows of
     a text column hold and that ``as_missing`` made missing: a word can be an answer (a sleep
-    disorder named "None"). A number column with such cells is not reported."""
+    disorder named "None"), which ``may_be_answer`` tells. A number column with such cells is not
+    reported."""
     a = _Quality.model_validate(args)
+    doubts = frame.attrs.get(TOKEN_DOUBT_ATTR, {})
     words = [
-        {"column": column, "kind": TOKEN_ANOMALY, "levels": [word], "counts": {"n_rows": n}}
+        {
+            "column": column,
+            "kind": TOKEN_ANOMALY,
+            "levels": [word],
+            "counts": {"n_rows": n},
+            "may_be_answer": word in doubts.get(column, ()),
+        }
         for column, found in frame.attrs.get(TOKEN_ATTR, {}).items()
         for word, n in found.items()
         if n >= a.min_cell
     ]
-    return {"quality": profile_quality(frame, a.min_cell, a.identifiers), "token_words": words}
+    quality = profile_quality(frame, a.min_cell, a.identifiers, a.min_filled_share)
+    return {"quality": quality, "token_words": words}
 
 
 def _keys(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
@@ -238,17 +263,124 @@ def _recipe(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
     return {"hash": first, "replayed_hash": replayed, "rows": len(out)}
 
 
+def _value_order(value: Any) -> tuple[bool, float, str]:
+    """Sorts numbers by size, also a number the file holds as text, and any other value after them
+    by its text."""
+    number = pd.to_numeric(str(value), errors="coerce")
+    return (bool(pd.isna(number)), 0.0 if pd.isna(number) else float(number), str(value))
+
+
+def _level_cells(cells: pd.Series) -> pd.Series:
+    """The filled cells as the profile reads their levels: text without its edge whitespace, and
+    numbers a file holds as text as those numbers, so ``1`` and ``1.0`` are one level."""
+    filled = cells.dropna()
+    if pd.api.types.is_numeric_dtype(filled):
+        return filled
+    text = filled.astype("string").str.strip()
+    numbers = pd.to_numeric(text, errors="coerce")
+    return numbers if len(numbers) and numbers.notna().all() else text
+
+
+def _rows_per_level(cells: pd.Series, min_cell: int) -> list[int | None]:
+    """The rows of each level of ``cells`` in the order of the values; a level of fewer than
+    ``min_cell`` rows is None, so no small count leaves."""
+    counts = sorted(_level_cells(cells).value_counts().items(), key=lambda kv: _value_order(kv[0]))
+    return [int(n) if n >= min_cell else None for _, n in counts]
+
+
+def _statistics(cells: pd.Series, min_cell: int) -> Answer | None:
+    """The statistics a card shows of the numbers of ``cells``, each a size and a sign (see
+    ``_signed``), with the tails a disclosure level shows in place of the extremes; None with too
+    few numbers for statistics to leave the profile."""
+    numbers = pd.to_numeric(_level_cells(cells), errors="coerce").dropna().astype("float64")
+    numbers = numbers[np.isfinite(numbers)]
+    if len(numbers) < summary_floor(min_cell):
+        return None
+    low, high = number_tails(numbers)
+    found = {**number_statistics(numbers), "p1": low, "p99": high}
+    return {name: None if x is None else _signed(x) for name, x in found.items()}
+
+
+def _cells_and_keys(cells: pd.Series, listed: list[str]) -> tuple[pd.Series, dict[str, Any]]:
+    """The filled cells and, for each level of ``listed`` as a card spells it, the value that
+    stands for it among them: a date cast by the recipe no longer reads as the file spelled it,
+    and a true or false cell is no number."""
+    filled = cells.dropna()
+    if pd.api.types.is_datetime64_any_dtype(filled):
+        return filled, {v: pd.to_datetime(v, errors="coerce") for v in listed}
+    if pd.api.types.is_bool_dtype(filled):
+        return filled.astype("string"), {v: v.strip() for v in listed}
+    held = _level_cells(cells)
+    numeric = pd.api.types.is_numeric_dtype(held)
+    return held, {v: pd.to_numeric(v, errors="coerce") if numeric else v.strip() for v in listed}
+
+
+def _rows_of_levels(cells: pd.Series, listed: list[str], min_cell: int) -> Answer:
+    """The rows of each level of ``listed``, a level no cell holds answering 0, and how many other
+    levels the cells hold. A count between 1 and ``min_cell - 1`` is None; when the rows left
+    without a count are fewer than ``min_cell``, the smallest count goes too, so none of them is
+    the filled rows less the counts shown."""
+    held, keys = _cells_and_keys(cells, listed)
+    counts = held.value_counts()
+    rows = {v: int(counts.get(key, 0)) for v, key in keys.items()}
+    others = counts[~counts.index.isin(list(keys.values()))]
+    shown = {v: n for v, n in rows.items() if n >= min_cell}
+    hidden = int(others.sum()) + sum(n for n in rows.values() if 0 < n < min_cell)
+    while 0 < hidden < min_cell and shown:
+        smallest = min(shown, key=lambda v: shown[v])
+        hidden += shown.pop(smallest)
+    return {
+        "counts": {v: shown.get(v, None if n else 0) for v, n in rows.items()},
+        "unlisted": len(others),
+    }
+
+
+def _without_declared_codes(frame: pd.DataFrame, codes: dict[str, list[str]]) -> pd.DataFrame:
+    """``frame`` with the cells that hold a code the file declares as no answer empty: a code is
+    neither a filled cell nor a level."""
+    out = frame.copy(deep=False)
+    for column, listed in codes.items():
+        if column in out.columns and listed:
+            out[column] = out[column].mask(coded_cells(out[column], listed))
+    return out
+
+
 def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
-    """Rows complete on each set of columns; a column the table lacks is left out of its set.
-    With ``split`` the answer also holds the rows of each part of the split, the digest of its part
-    labels and how many units and sets of copies (``overlap``) have rows in more than one part;
-    the split keeps each unit and each set of copies whole, so both are 0."""
+    """Rows complete on each set of columns; a column the table lacks is left out of its set and a
+    cell that holds a code of ``missing_codes`` is empty.
+    With ``per_level`` the answer also holds the rows of each level of those columns, of each
+    column of ``two_level`` only when it holds two levels; with ``distinct``, the levels and the
+    filled cells of those columns; with ``statistics`` and ``level_rows``, what a card shows of
+    those columns. With ``split``
+    it also holds the rows of each part of the split, the digest of its part labels and how many
+    units and sets of copies (``overlap``) have rows in more than one part; the split keeps each
+    unit and each set of copies whole, so both are 0, and the codes take no part in it."""
     a = _Complete.model_validate(args)
+    cells = _without_declared_codes(frame, a.missing_codes)
     counts = [
-        int(frame[[c for c in group if c in frame.columns]].notna().all(axis=1).sum())
+        int(cells[[c for c in group if c in cells.columns]].notna().all(axis=1).sum())
         for group in a.groups
     ]
     answer: Answer = {"rows": len(frame), "complete": counts}
+    if a.per_level or a.two_level:
+        held = [c for c in a.two_level if c in cells and _level_cells(cells[c]).nunique() == 2]
+        answer["per_level"] = {
+            c: _rows_per_level(cells[c], a.min_cell) for c in [*a.per_level, *held] if c in cells
+        }
+    if a.distinct:
+        levels = {c: _level_cells(cells[c]) for c in a.distinct if c in cells}
+        answer["distinct"] = {c: int(held.nunique()) for c, held in levels.items()}
+        answer["filled"] = {c: int(held.notna().sum()) for c, held in levels.items()}
+    if a.statistics:
+        answer["statistics"] = {
+            c: _statistics(cells[c], a.min_cell) for c in a.statistics if c in cells
+        }
+    if a.level_rows:
+        answer["level_rows"] = {
+            c: _rows_of_levels(cells[c], listed, a.min_cell)
+            for c, listed in a.level_rows.items()
+            if c in cells
+        }
     if a.split is not None:
         unit = a.split.unit_column
         if unit is not None and unit not in frame.columns:

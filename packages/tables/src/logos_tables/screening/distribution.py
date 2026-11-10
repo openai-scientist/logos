@@ -120,8 +120,10 @@ def zero_inflation(table: Table) -> list[Found]:
 
 def floor_ceiling(table: Table) -> list[Found]:
     """Each end of a column with at least ``floor_ceiling_min_levels`` distinct values that at least
-    ``floor_ceiling_share`` of its rows hold (Terwee et al. 2007, J Clin Epidemiol): the declared
-    bound or the observed end. A zero already reported as zero inflation is not reported again."""
+    ``floor_ceiling_share`` of its rows hold: the declared bound or the observed end. The share is
+    a rule of thumb for the lowest or highest possible score of a questionnaire (Terwee et al.
+    2007, J Clin Epidemiol, after McHorney and Tarlov 1995); an observed end only stands in for
+    that score. A zero already reported as zero inflation is not reported again."""
     a = table.args
     found: list[Found] = []
     for column in table.numeric:
@@ -200,9 +202,26 @@ def rare_event(table: Table) -> list[Found]:
     return found
 
 
+def _thin_levels(sizes: pd.Series, table: Table) -> pd.Series:
+    """The levels that leave most of what a model estimates for this column unreliable, or none.
+    A level adds one parameter, and its contrast has a variance of about sigma**2 / rows: below
+    ``sparse_level_thin_rows`` rows it cannot show even a difference of half a standard deviation
+    with 80% power at two-sided 5%, since (1.96 + 0.84)**2 / 0.5**2 is 31.4. A level is thin only
+    when it also holds less than ``sparse_level_thin_even_ratio`` of the rows an even split would
+    give it, so a small table with even levels is not called sparse. One thin level costs one
+    parameter; the column is reported when thin levels are more than ``sparse_level_thin_share`` of
+    the parameters of the column."""
+    a = table.args
+    thin = sizes[
+        sizes < min(a.sparse_level_thin_rows, a.sparse_level_thin_even_ratio * sizes.mean())
+    ]
+    return thin if len(thin) > a.sparse_level_thin_share * (len(sizes) - 1) else thin.iloc[:0]
+
+
 def sparse_levels(table: Table) -> list[Found]:
     """Each categorical column of three to ``max_levels`` levels with a level of fewer than
-    ``sparse_level_rows`` rows. The levels are not named: a rare label can single out a row."""
+    ``sparse_level_rows`` rows, or most of whose parameters rest on thin levels (see
+    ``_thin_levels``). The levels are not named: a rare label can single out a row."""
     a = table.args
     found: list[Found] = []
     for column in table.categorical:
@@ -212,6 +231,8 @@ def sparse_levels(table: Table) -> list[Found]:
         if not 3 <= len(sizes) <= a.max_levels:
             continue
         sparse = sizes[sizes < a.sparse_level_rows]
+        if not len(sparse):
+            sparse = _thin_levels(sizes, table)
         if len(sparse):
             rows = int(sizes.sum())
             in_sparse = int(sparse.sum())

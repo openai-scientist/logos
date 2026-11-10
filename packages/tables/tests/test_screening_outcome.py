@@ -64,6 +64,24 @@ def test_a_column_of_too_many_levels_for_the_leakage_check_is_named_as_not_judge
     assert not [f for f in answer["findings"] if f["check_id"] == "leakage"]
 
 
+def test_a_date_or_an_identifier_is_named_as_not_read_by_the_leakage_check():
+    rng = np.random.default_rng(8)
+    frame = pd.DataFrame(
+        {
+            "y": rng.choice(list("ab"), 600),
+            "when": pd.date_range("2020-01-01", periods=600).astype(str),
+            "person": [f"p{i}" for i in range(600)],
+            "few": rng.choice(list("pq"), 600),
+        }
+    )
+    aside = build(outcomes=["y"], dates=["when"], identifiers=["person"])
+    answer = screening(frame, aside)["screening"]
+    named = {"check_id": "leakage", "columns": ["y", "when", "person"], "reason": "not_read"}
+    assert named in answer["not_applicable"]
+    plain = screening(frame[["y", "few"]], build(outcomes=["y"]))["screening"]  # positive control
+    assert not [s for s in plain["not_applicable"] if s["check_id"] == "leakage"]
+
+
 def test_an_outcome_piled_at_its_ceiling_has_a_finding_on_that_column():
     call = build(numeric=SHAPE_NUMERIC, outcomes=["capped"])
     [hit] = [

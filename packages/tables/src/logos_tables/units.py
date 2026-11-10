@@ -10,17 +10,21 @@ import pandas as pd
 
 _MIN_SUPPORT = 2  # other columns that must stay constant within every unit
 _SAMPLE_UNITS = 2000  # repeated units tested for that constancy
+_NO_CODE = np.iinfo(np.int32).max  # above every code, so a missing cell is never a unit's smallest
 
 
-def _constant_within(codes: np.ndarray, rows: np.ndarray, other: pd.Series) -> bool:
-    """True when ``other`` has one value within every unit of ``rows`` and at least two values
-    across them. A missing cell takes no part."""
-    values = pd.factorize(other.iloc[rows])[0]
-    present = values >= 0
-    if len(np.unique(values[present])) < 2:
-        return False
-    within = pd.Series(values[present]).groupby(codes[rows][present]).nunique()
-    return bool((within <= 1).all())
+def _constant_within(codes: np.ndarray, rows: np.ndarray, answers: np.ndarray) -> np.ndarray:
+    """For each column of ``answers`` (the codes of ``pd.factorize``, negative for a missing cell),
+    whether it has one value within every unit of ``rows`` and at least two values across them. A
+    missing cell takes no part. All columns are read at once: the rows are sorted by unit once, and
+    the smallest and largest code of every unit decide."""
+    order = rows[np.argsort(codes[rows], kind="stable")]
+    units = codes[order]
+    starts = np.flatnonzero(np.r_[True, units[1:] != units[:-1]])
+    seen = answers[order]
+    high = np.maximum.reduceat(seen, starts, axis=0)
+    low = np.minimum.reduceat(np.where(seen < 0, _NO_CODE, seen), starts, axis=0)
+    return ((high < 0) | (high == low)).all(axis=0) & (low.min(axis=0) < high.max(axis=0))
 
 
 def _coarsens_a_finer_column(frame: pd.DataFrame, name: str, n_units: int) -> bool:
@@ -51,10 +55,13 @@ def unit_candidates(frame: pd.DataFrame, identifiers: Sequence[str] = ()) -> lis
     is left out. Only the first ``_SAMPLE_UNITS`` repeated units are tested."""
     skip = set(identifiers)
     found: list[dict[str, Any]] = []
-    for name in frame.columns:
+    if frame.empty:
+        return found
+    answers = np.column_stack([pd.factorize(frame[c])[0] for c in frame.columns]).astype(np.int32)
+    for place, name in enumerate(frame.columns):
         if name in skip:
             continue
-        codes, _ = pd.factorize(frame[name])
+        codes = answers[:, place]
         valid = codes >= 0
         n_valid = int(valid.sum())
         sizes = np.bincount(codes[valid]) if n_valid else np.zeros(0, dtype=np.int64)
@@ -65,14 +72,8 @@ def unit_candidates(frame: pd.DataFrame, identifiers: Sequence[str] = ()) -> lis
         rows = rows[sizes[codes[rows]] >= 2]
         repeated = np.unique(codes[rows])[:_SAMPLE_UNITS]
         rows = rows[np.isin(codes[rows], repeated)]
-        support = 0
-        for other in frame.columns:
-            if other == name:
-                continue
-            if _constant_within(codes, rows, frame[other]):
-                support += 1
-                if support == _MIN_SUPPORT:
-                    break
-        if support >= _MIN_SUPPORT and not _coarsens_a_finer_column(frame, name, n_units):
+        constant = _constant_within(codes, rows, answers)
+        constant[place] = False
+        if constant.sum() >= _MIN_SUPPORT and not _coarsens_a_finer_column(frame, name, n_units):
             found.append({"column": str(name), "n_units": n_units, "n_rows": n_valid})
     return found

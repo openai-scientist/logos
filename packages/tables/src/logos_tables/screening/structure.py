@@ -15,6 +15,7 @@ from logos_tables.collinearity import factors
 from logos_tables.screening.logit import coded, fit
 from logos_tables.screening.model import (
     DECIMALS,
+    NOT_READ,
     TOO_FEW_ROWS,
     Found,
     Hit,
@@ -28,12 +29,17 @@ _ATTRIBUTE_OF_UNIT = 1 - 1e-9  # a share this high means the column is one value
 _SORTED_BY = 0.999  # a rank correlation with the row order this high means the file is sorted on it
 _NOT_MEASURED = "not_measured"
 _NO_COVARIATES = "no_covariates"
-_NOT_READ = "not_read"  # a column the check is not given the values of, or cannot read
 _MANY_LEVELS = "many_levels"  # a covariate of more levels than the model reads
 
 
 def _rounded(value: float) -> float:
     return round(float(value), DECIMALS)
+
+
+def _numbered(codes: np.ndarray) -> tuple[np.ndarray, int]:
+    """``codes`` numbered from 0 without a gap, and how many there are."""
+    held = np.bincount(codes, minlength=1) > 0
+    return (np.cumsum(held) - 1)[codes], int(held.sum())
 
 
 def cluster_icc(table: Table) -> list[Found]:
@@ -46,6 +52,7 @@ def cluster_icc(table: Table) -> list[Found]:
     a = table.args
     frame = table.frame
     found: list[Found] = []
+    numbers = {column: frame[column].to_numpy(dtype=float) for column in table.numeric}
     for group in [*table.categorical, *a.identifiers]:
         cells = frame[group].astype(str).where(frame[group].notna())
         rows = int(cells.notna().sum())
@@ -54,14 +61,15 @@ def cluster_icc(table: Table) -> list[Found]:
             continue
         unread = [c for c in [*a.outcomes, *table.categorical] if c != group]
         if unread:
-            found.append(Skip([group, *unread], _NOT_READ))
+            found.append(Skip([group, *unread], NOT_READ))
         shares: list[tuple[float, str]] = []
-        for column in table.numeric:
-            keep = cells.notna() & frame[column].notna()
-            codes, labels = pd.factorize(cells[keep])
-            if len(labels) < 2 or len(codes) <= len(labels):
+        codes, _ = pd.factorize(cells)
+        for column, values in numbers.items():
+            keep = (codes >= 0) & ~np.isnan(values)
+            kept, present = _numbered(codes[keep])
+            if present < 2 or len(kept) <= present:
                 continue
-            share = intraclass([frame.loc[keep, column].to_numpy(float)], codes, len(labels))
+            share = intraclass([values[keep]], kept, present)
             if share is not None and a.cluster_icc_min <= share < _ATTRIBUTE_OF_UNIT:
                 shares.append((share, column))
         if shares:
@@ -101,18 +109,25 @@ def drift(table: Table) -> list[Found]:
     """Each numeric column whose first and last ``drift_fraction`` of rows differ, along the file
     and along each date of ``dates``: a Kolmogorov-Smirnov distance of at least ``drift_min_d`` and
     a p-value below ``drift_alpha`` after Bonferroni over the columns and orders read. The columns
-    whose ends along the file hold fewer than ``min_cell`` rows are named as too few rows."""
+    whose ends along the file hold fewer than ``min_cell`` rows are named as too few rows, and a
+    date with too few cells that parse to order the rows is named as not read."""
     a = table.args
     frame = table.frame
     orders: list[tuple[str | None, pd.Index]] = [(None, frame.index)]
+    unordered: list[str] = []
     for date in a.dates:
         parsed = pd.to_datetime(frame[date], errors="coerce", format="mixed").dropna()
+        if int(len(parsed) * a.drift_fraction) < a.min_cell:
+            unordered.append(date)
+            continue
         orders.append((date, parsed.sort_values(kind="stable").index))
     tests = len(table.numeric) * len(orders)
     short = [
         c for c in table.numeric if int(frame[c].notna().sum() * a.drift_fraction) < a.min_cell
     ]
     found: list[Found] = [Skip(short, TOO_FEW_ROWS)] if short else []
+    if unordered:
+        found.append(Skip(unordered, NOT_READ))
     for by, order in orders:
         for column in table.numeric:
             values = frame[column].loc[order].dropna()
@@ -134,7 +149,8 @@ def drift(table: Table) -> list[Found]:
 def linear_combination(table: Table) -> list[Found]:
     """The numeric columns the others reproduce: a variance inflation factor of at least
     ``linear_vif`` over the rows complete in the columns with at most ``linear_max_missing`` of
-    their cells missing, the first ``max_columns`` of them."""
+    their cells missing, the first ``max_columns`` of them. A column that varies and is left out by
+    either limit is named as not read."""
     a = table.args
     frame = table.frame
     usable = [
@@ -142,17 +158,19 @@ def linear_combination(table: Table) -> list[Found]:
         for c in table.numeric
         if frame[c].nunique() >= 2 and frame[c].isna().mean() <= a.linear_max_missing
     ][: a.max_columns]
+    left = [c for c in table.numeric if c not in usable and frame[c].nunique() >= 2]
+    unread: list[Found] = [Skip(left, NOT_READ)] if left else []
     if len(usable) < 2:
-        return []
+        return unread
     complete = frame[usable].dropna()
     if len(complete) < max(a.min_cell, len(usable) + 2):
-        return [Skip(usable, TOO_FEW_ROWS)]
+        return [Skip(usable, TOO_FEW_ROWS), *unread]
     values = factors(complete.to_numpy(dtype=float))
     above = [(v, c) for v, c in zip(values, usable, strict=True) if v >= a.linear_vif]
     if not above:
-        return []
+        return unread
     statistic = {"name": "vif", "value": _rounded(max(v for v, _ in above))}
-    return [Hit([c for _, c in above], {"n_rows": len(complete)}, statistic)]
+    return [Hit([c for _, c in above], {"n_rows": len(complete)}, statistic), *unread]
 
 
 def _contrasts(cells: pd.Series, is_number: bool, a) -> list[pd.Series]:

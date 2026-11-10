@@ -146,6 +146,31 @@ def test_a_sparse_level_is_counted_and_not_named():
     assert hits("sparse_levels", args=call(sparse_level_rows=REFERENCE["rare_rows"])) == {}
 
 
+def _levels(**sizes: int) -> pd.DataFrame:
+    return pd.DataFrame({"level": [name for name, n in sizes.items() for _ in range(n)]})
+
+
+def test_a_column_most_of_whose_parameters_rest_on_thin_levels_is_sparse():
+    table = _levels(a=500, b=500, c=500, d=15, e=15, f=15, g=15)
+    found = hits("sparse_levels", table, call(numeric=[]))["level"]
+    assert found["counts"]["n_sparse"] == 4
+    assert found["counts"]["n_in_sparse"] == 60
+    assert found["counts"]["n_levels"] == 7
+    # the rule names its limits: at another share of the parameters the column is not reported
+    assert hits("sparse_levels", table, call(numeric=[], sparse_level_thin_share=0.7)) == {}
+    assert hits("sparse_levels", table, call(numeric=[], sparse_level_thin_rows=15)) == {}
+
+
+def test_one_thin_level_among_many_rows_costs_a_model_one_parameter_and_is_not_reported():
+    table = _levels(a=500, b=500, c=500, d=15)
+    assert hits("sparse_levels", table, call(numeric=[])) == {}
+
+
+def test_even_levels_of_a_small_table_are_not_sparse():
+    table = _levels(a=20, b=22, c=19, d=21, e=18)
+    assert hits("sparse_levels", table, call(numeric=[])) == {}
+
+
 def test_the_answer_passes_the_output_firewall():
     args = call()
     seen = screened_call(TABLE, "screening", args)

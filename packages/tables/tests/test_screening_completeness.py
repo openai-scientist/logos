@@ -88,6 +88,28 @@ def test_too_few_columns_with_missing_cells_is_no_table_without_a_pattern(screen
     assert skip["reason"] == "no_missing_pattern"
 
 
+def test_a_text_column_or_an_outcome_with_empty_cells_is_named_as_not_read_by_little(
+    screening_args,
+):
+    rng = np.random.default_rng(9)
+    frame = pd.DataFrame(
+        {
+            "a": rng.normal(size=300),
+            "b": rng.normal(size=300),
+            "g": rng.choice(list("xyz"), 300),
+            "y": rng.normal(size=300),
+        }
+    )
+    frame["g"] = frame["g"].where(rng.random(300) > 0.3)
+    frame["y"] = frame["y"].where(rng.random(300) > 0.3)
+    call = screening_args(numeric=["a", "b", "y"], outcomes=["y"])
+    assert {"check_id": "little_mcar", "columns": ["g", "y"], "reason": "not_read"} in skipped(
+        frame, call, "little_mcar"
+    )
+    full = frame.assign(g="x", y=1.0)  # positive control: every column it cannot read is filled
+    assert [s["reason"] for s in skipped(full, call, "little_mcar")] == ["no_missing_pattern"]
+
+
 def test_the_columns_with_missing_cells_past_the_limit_are_named_as_untested(screening_args):
     rng = np.random.default_rng(6)
     frame = pd.DataFrame({c: rng.normal(size=400) for c in "abcde"})
@@ -111,6 +133,21 @@ def test_a_missing_mask_with_no_column_to_test_it_against_is_named(screening_arg
     assert skipped(full, screening_args(numeric=["a", "k"]), "missing_model") == []
 
 
+def test_a_mask_with_too_few_filled_rows_and_the_predictors_past_the_limit_are_named(
+    screening_args,
+):
+    rng = np.random.default_rng(11)
+    frame = pd.DataFrame({c: rng.normal(size=300) for c in "abcd"})
+    frame.loc[rng.random(300) < 0.3, "a"] = np.nan
+    frame.loc[3:, "d"] = np.nan  # three filled rows, below the minimum cell
+    call = screening_args(numeric=list("abcd"), max_columns=3)
+    found = skipped(frame, call, "missing_model")
+    assert {"check_id": "missing_model", "columns": ["d"], "reason": "too_few_rows"} in found
+    assert {"check_id": "missing_model", "columns": ["d"], "reason": "too_many_columns"} in found
+    wide = screening_args(numeric=list("abc"))  # positive control: no thin mask, no column past it
+    assert skipped(frame[list("abc")], wide, "missing_model") == []
+
+
 def test_the_patterns_and_the_overlap_of_airquality_match_r(screening_args):
     call = screening_args(
         numeric=list(AIR.columns), min_cell=2, missing_pattern_share=0.01, co_missing_jaccard=0.01
@@ -129,6 +166,70 @@ def test_a_threshold_above_the_share_reports_no_pattern_or_pair(screening_args):
     )
     assert hits(AIR, call, "missing_pattern") == []
     assert hits(AIR, call, "co_missing") == []
+
+
+def _blocks(*gaps: tuple[str, range]) -> pd.DataFrame:
+    """A table of 200 rows in which each named column is empty on its range of rows."""
+    frame = pd.DataFrame({"full": np.arange(200, dtype=float)})
+    for name, rows in gaps:
+        frame[name] = np.arange(200, dtype=float)
+        frame.loc[list(rows), name] = np.nan
+    return frame
+
+
+def _co_missing_call(screening_args, frame, jaccard=0.5):
+    numeric = list(frame.columns)
+    return screening_args(numeric=numeric, min_cell=5, co_missing_jaccard=jaccard)
+
+
+def test_columns_empty_on_the_same_rows_are_one_finding(screening_args):
+    frame = _blocks(("a", range(50)), ("b", range(50)), ("c", range(50)), ("d", range(50)))
+    [group] = hits(frame, _co_missing_call(screening_args, frame), "co_missing")
+    assert group["columns"] == ["a", "b", "c", "d"]
+    assert group["counts"] == {"n_both": 50, "n_either": 50}
+    assert group["statistic"] == {"name": "jaccard", "value": 1.0}
+
+
+def test_two_blocks_of_columns_are_two_findings(screening_args):
+    late = range(100, 140)
+    frame = _blocks(("a", range(40)), ("b", range(40)), ("c", late), ("d", late))
+    found = hits(frame, _co_missing_call(screening_args, frame), "co_missing")
+    assert [f["columns"] for f in found] == [["a", "b"], ["c", "d"]]
+
+
+def test_a_block_states_all_its_rows_and_its_weakest_link(screening_args):
+    # every two columns overlap by at least 0.6, and the first and last by the least of them
+    frame = _blocks(("a", range(80)), ("b", range(10, 90)), ("c", range(20, 100)))
+    [group] = hits(frame, _co_missing_call(screening_args, frame, jaccard=0.6), "co_missing")
+    assert group["columns"] == ["a", "b", "c"]
+    assert group["counts"] == {"n_both": 60, "n_either": 100}
+    assert group["statistic"]["value"] == pytest.approx(60 / 100, abs=1e-6)
+    above = _co_missing_call(screening_args, frame, jaccard=0.75)
+    assert len(hits(frame, above, "co_missing")) == 1  # positive control: the weakest pair leaves
+    assert hits(frame, above, "co_missing")[0]["columns"] != ["a", "b", "c"]
+
+
+def test_a_chain_whose_ends_share_few_rows_is_not_one_block(screening_args):
+    # a shares 40 rows with b and b shares 40 with c, but a and c share only 20
+    frame = _blocks(("a", range(60)), ("b", range(20, 80)), ("c", range(40, 100)))
+    [group] = hits(frame, _co_missing_call(screening_args, frame), "co_missing")
+    assert len(group["columns"]) == 2
+    assert group["statistic"]["value"] == pytest.approx(40 / 80, abs=1e-6)
+
+
+def test_a_column_that_bridges_two_blocks_does_not_merge_them(screening_args):
+    # e overlaps each block by exactly the limit, and the two blocks share no row: a chain of links
+    # would make one group of five columns
+    frame = _blocks(
+        ("a", range(60)), ("b", range(60)), ("c", range(60, 120)), ("d", range(60, 120)),
+        ("e", range(120)),
+    )  # fmt: skip
+    found = hits(frame, _co_missing_call(screening_args, frame), "co_missing")
+    assert len(found) == 2
+    together = [set(f["columns"]) for f in found]
+    assert not any({"a", "c"} <= group for group in together)
+    assert any({"a", "b"} <= group for group in together)  # positive control: a block stays whole
+    assert any({"c", "d"} <= group for group in together)
 
 
 def _model_call(screening_args, **more):

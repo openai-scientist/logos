@@ -158,6 +158,126 @@ def test_a_recipe_in_the_ask_cleans_the_table_before_every_call(raw):
     assert plain["complete"] == [40] and clean["complete"] == [35]
 
 
+def test_the_rows_per_level_keep_the_order_of_the_values_and_hide_a_rare_level():
+    frame = pd.DataFrame({"code": ["10"] * 6 + ["2"] * 20 + ["1"] * 3 + [None], "word": ["b"] * 30})
+    found = OPS["complete"](
+        frame, {"groups": [["code"]], "per_level": ["code", "word", "absent"], "min_cell": 5}
+    )
+    assert found["per_level"] == {"code": [None, 20, 6], "word": [30]}
+    assert "per_level" not in OPS["complete"](frame, {"groups": [["code"]]})
+
+
+def test_a_declared_missing_code_is_no_filled_cell_and_no_level():
+    frame = pd.DataFrame({"y": [0.0] * 6 + [1.0] * 6 + [9.0] * 3, "x": [1.0] * 15})
+    asked = {"groups": [["y"], ["x", "y"]], "per_level": ["y"], "min_cell": 1}
+    plain = OPS["complete"](frame, asked)
+    assert plain["complete"] == [15, 15] and plain["per_level"] == {"y": [6, 6, 3]}  # control
+    found = OPS["complete"](frame, {**asked, "missing_codes": {"y": ["9"], "absent": ["1"]}})
+    assert found["complete"] == [12, 12] and found["per_level"] == {"y": [6, 6]}
+    assert frame["y"].eq(9.0).sum() == 3  # the table is not changed
+
+
+def test_the_levels_of_a_column_are_counted_as_the_profile_reads_its_cells():
+    frame = pd.DataFrame(
+        {
+            "word": ["Yes "] * 6 + ["Yes"] * 6 + ["No"] * 6,
+            "code": ["1", "1.0", "2"] * 6,
+            "score": ["1", "2", "3"] * 6,
+        }
+    )
+    found = OPS["complete"](
+        frame,
+        {
+            "groups": [],
+            "per_level": ["word"],
+            "two_level": ["code", "score"],
+            "distinct": ["word", "code", "score", "absent"],
+            "min_cell": 5,
+        },
+    )
+    assert found["distinct"] == {"word": 2, "code": 2, "score": 3}
+    assert found["filled"] == {"word": 18, "code": 18, "score": 18}
+    assert found["per_level"] == {"word": [6, 12], "code": [12, 6]}
+    assert "distinct" not in OPS["complete"](frame, {"groups": []})
+
+
+def test_complete_gives_the_statistics_of_a_column_as_sizes_and_signs():
+    frame = pd.DataFrame({"y": [-2.0, 0.0, 2.0, 4.0] * 5, "word": ["a"] * 20})
+    asked = {"groups": [], "statistics": ["y", "absent"], "min_cell": 5}
+    found = OPS["complete"](frame, asked)["statistics"]
+    assert set(found) == {"y"}
+    assert found["y"]["min"] == {"abs": 2.0, "negative": True}
+    assert found["y"]["max"] == {"abs": 4.0, "negative": False}
+    assert found["y"]["mean"] == {"abs": 1.0, "negative": False}
+    assert found["y"]["p1"] == {"abs": 2.0, "negative": True}
+    assert OPS["complete"](frame, {**asked, "min_cell": 11})["statistics"] == {"y": None}
+    assert "statistics" not in OPS["complete"](frame, {"groups": []})
+
+
+def test_complete_counts_the_levels_it_is_given_and_those_it_was_not():
+    frame = pd.DataFrame({"g": ["A"] * 50 + ["B"] * 30 + ["C"] * 20 + ["rare"] * 6})
+    asked = {"groups": [], "level_rows": {"g": ["A", "C", "B", "gone"]}, "min_cell": 5}
+    found = OPS["complete"](frame, asked)["level_rows"]["g"]
+    assert found == {"counts": {"A": 50, "C": 20, "B": 30, "gone": 0}, "unlisted": 1}
+
+
+def test_a_level_count_never_gives_a_small_level_back_by_subtraction():
+    frame = pd.DataFrame({"g": ["A"] * 50 + ["B"] * 30 + ["C"] * 3})
+    asked = {"groups": [], "level_rows": {"g": ["A", "B", "C"]}, "min_cell": 5}
+    counts = OPS["complete"](frame, asked)["level_rows"]["g"]["counts"]
+    assert counts == {"A": 50, "B": None, "C": None}
+    frame = pd.DataFrame({"g": ["A"] * 50 + ["B"] * 30 + ["C"] * 3 + ["D"] * 3})
+    asked = {"groups": [], "level_rows": {"g": ["A", "B", "C", "D"]}, "min_cell": 5}
+    counts = OPS["complete"](frame, asked)["level_rows"]["g"]["counts"]
+    assert counts == {"A": 50, "B": 30, "C": None, "D": None}  # the hidden rows reach the floor
+
+
+def test_a_level_of_a_date_column_is_found_by_the_date_it_reads():
+    cells = ["2021/03"] * 20 + ["2021/04"] * 10 + ["2021/05"] * 6
+    frame = pd.DataFrame({"d": pd.to_datetime(pd.Series(cells), errors="coerce")})
+    asked = {"groups": [], "level_rows": {"d": ["2021/03", "2021/04", "word"]}, "min_cell": 5}
+    found = OPS["complete"](frame, asked)["level_rows"]["d"]
+    assert found == {"counts": {"2021/03": 20, "2021/04": 10, "word": 0}, "unlisted": 1}
+
+
+def test_a_level_of_a_true_false_column_is_found_by_its_word():
+    frame = pd.DataFrame({"b": [True] * 20 + [False] * 10})
+    asked = {"groups": [], "level_rows": {"b": ["True", "False", "gone"]}, "min_cell": 5}
+    found = OPS["complete"](frame, asked)["level_rows"]["b"]
+    assert found == {"counts": {"True": 20, "False": 10, "gone": 0}, "unlisted": 0}
+
+
+def test_a_level_given_as_text_finds_the_number_a_column_holds():
+    frame = pd.DataFrame({"n": [1.0] * 20 + [2.0] * 10 + [9.0] * 6})
+    asked = {"groups": [], "level_rows": {"n": ["1", "2.0", "word"]}, "min_cell": 5}
+    found = OPS["complete"](frame, asked)["level_rows"]["n"]
+    assert found == {"counts": {"1": 20, "2.0": 10, "word": 0}, "unlisted": 1}
+
+
+def test_a_declared_missing_code_is_no_level_and_no_number():
+    frame = pd.DataFrame({"n": ["1"] * 20 + ["2"] * 10 + ["-9"] * 6})
+    asked = {
+        "groups": [],
+        "level_rows": {"n": ["1", "2"]},
+        "statistics": ["n"],
+        "missing_codes": {"n": ["-9"]},
+        "min_cell": 5,
+    }
+    found = OPS["complete"](frame, asked)
+    assert found["level_rows"]["n"] == {"counts": {"1": 20, "2": 10}, "unlisted": 0}
+    assert found["statistics"]["n"]["min"] == {"abs": 1.0, "negative": False}
+
+
+def test_a_declared_missing_code_changes_no_part_of_the_split():
+    frame = pd.DataFrame({"y": ["9"] * 10 + ["1"] * 30})
+    split = {"seed_sha256": "0" * 64, "fractions": {"confirmation": 1.0}}
+    asked = {"groups": [["y"]], "split": split}
+    plain = OPS["complete"](frame, asked)
+    found = OPS["complete"](frame, {**asked, "missing_codes": {"y": ["9"]}})
+    assert found["complete"] == [30] and plain["complete"] == [40]
+    assert found["mask_digest"] == plain["mask_digest"] and found["parts"] == plain["parts"]
+
+
 def test_a_recipe_that_cannot_apply_answers_with_its_reason_and_no_value(raw):
     bad = TableRecipe(steps=[{**CUT, "check_id": "nope"}], checks=[RANGE])
     call = TableCall(op="hash", args={})
@@ -474,6 +594,26 @@ def test_a_word_that_many_text_rows_hold_is_reported_as_missing_and_a_number_col
     found = {(w["column"], w["levels"][0]): w["counts"]["n_rows"] for w in words["token_words"]}
     assert found == {("sleep_disorder", "None"): 600, ("region", "NA"): 300}
     assert all(w["kind"] == "token_as_missing" for w in words["token_words"])
+
+
+def test_a_word_may_be_an_answer_only_where_something_in_its_column_says_so():
+    size = 1000
+    table = pd.DataFrame(
+        {
+            "plain": ["NA"] * 300 + ["yes"] * (size - 300),
+            "label": ["None"] * 300 + ["Insomnia"] * (size - 300),
+            "blanks": ["NA"] * 300 + [""] * 100 + ["yes"] * (size - 400),
+            "continent": ["NA"] * 300 + ["EU"] * 350 + ["AS"] * 350,
+        }
+    )
+    ask = TableAsk(filename="t.csv", calls=[TableCall(op="quality", args={"min_cell": 5})])
+    (words,) = answer(table, ask)
+    assert {w["column"]: w["may_be_answer"] for w in words["token_words"]} == {
+        "plain": False,  # the file writes an empty cell this way and nothing says otherwise
+        "label": True,
+        "blanks": True,
+        "continent": True,
+    }
 
 
 def test_a_kept_word_stays_a_level_and_the_other_tokens_stay_missing():

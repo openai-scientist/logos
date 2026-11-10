@@ -6,6 +6,7 @@ import pytest
 from logos_tables.masks import (
     TOKEN_ATTR,
     as_missing,
+    column_cells,
     number_text,
     occurs,
     settled_mask,
@@ -20,6 +21,23 @@ class _Settings:
 
 def _table(fmt: str = "csv", user_missing: dict[str, list[str]] | None = None):
     return SimpleNamespace(source=SimpleNamespace(format=fmt), user_missing=user_missing or {})
+
+
+@pytest.mark.parametrize("cell", ["inf", "-inf", "Infinity"])
+def test_a_number_column_stays_numeric_when_a_text_file_holds_an_infinite_cell(cell):
+    cells = column_cells(pd.Series(["1.5", "2.5", cell, "3.5"]), "x", _table(), _Settings())
+    assert (cells.vtype, cells.n_valid, cells.text_codes) == ("numeric", 3, False)
+    assert cells.numbers.tolist() == [1.5, 2.5, 3.5]
+
+
+def test_a_word_beside_numbers_is_still_text_when_infinite_cells_are_set_aside():
+    column = pd.Series(["1.5", "2.5", "inf", "unknown"])
+    assert column_cells(column, "x", _table(), _Settings()).vtype == "string"
+
+
+def test_a_column_of_only_infinite_cells_has_no_valid_cell():
+    cells = column_cells(pd.Series(["inf", "-inf"]), "x", _table(), _Settings())
+    assert cells.n_valid == 0
 
 
 @pytest.mark.parametrize(("value", "text"), [(7.0, "7"), (-99.0, "-99"), (2.5, "2.5")])
@@ -44,6 +62,17 @@ def test_a_cell_of_spaces_or_a_token_with_spaces_is_missing_as_the_profile_reads
     assert out["x"].isna().tolist() == [True, True, True, False, False]
     assert out["n"].isna().sum() == 0
     assert out.attrs[TOKEN_ATTR] == {"x": {"NA": 2}}
+
+
+def test_the_token_counts_are_shared_by_the_frames_made_from_the_table():
+    # pandas copies the attributes of a frame at every operation; on a wide survey a copy of the
+    # counts of every column was a third of the time of a whole screening
+    frame = pd.DataFrame({"x": ["NA", "yes", "no"], "y": ["None", "a", "b"]})
+    out = as_missing(frame)
+    counts = out.attrs[TOKEN_ATTR]
+    assert out.copy().attrs[TOKEN_ATTR] is counts
+    assert out["x"].isna().attrs[TOKEN_ATTR] is counts
+    assert counts == {"x": {"NA": 1}, "y": {"None": 1}}  # positive control: the counts are there
 
 
 def test_a_word_kept_as_an_answer_stays_however_the_file_spaces_it():

@@ -206,10 +206,10 @@ def split_labels(
     frame: pd.DataFrame | None = None,
     outcomes: Sequence[str] = (),
 ) -> np.ndarray:
-    """A part label per row. The exploration rows are those of ``exploration_mask``. With
-    ``units`` (the unit column of every row) each unit is drawn once and keeps all its rows in one
-    part. With ``frame`` (the table) rows that are copies of each other are drawn once too, and
-    the values of ``outcomes`` take no part in telling a copy."""
+    """A part label per row. With no ``outcomes``, the exploration rows are those of
+    ``exploration_mask``. With ``units`` (the unit column of every row) each unit is drawn once and
+    keeps all its rows in one part. With ``frame`` (the table) rows that are copies of each other
+    are drawn once too, and the values of ``outcomes`` take no part in telling a copy."""
     seed = split_seed(seed_sha256)
     if units is None and frame is None:
         return _part_draw(n_rows, seed, fractions)

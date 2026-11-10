@@ -15,6 +15,10 @@ MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/
 #: ``DataFrame.attrs`` key of the tokens ``as_missing`` made missing, and the anomaly they raise.
 TOKEN_ATTR = "missing_tokens"
 TOKEN_ANOMALY = "token_as_missing"
+#: ``DataFrame.attrs`` key of the tokens that may be answers in a column, not its empty cells.
+TOKEN_DOUBT_ATTR = "missing_token_doubts"
+#: A token that names an answer as easily as it names none: a sleep disorder called "None".
+_ANSWER_WORDS = frozenset({"None"})
 NUMERIC_COLUMN_SHARE = (
     0.95  # share of a column's other cells that parse as numbers: a number column
 )
@@ -50,10 +54,32 @@ def _trimmed(cells: pd.Series) -> pd.Series:
     return cells.astype("string").str.strip()
 
 
-def _token_counts(frame: pd.DataFrame, keep: Mapping[str, Collection[str]]) -> dict[str, Any]:
-    """Per text column, the rows that hold each token of ``MISSING_TOKENS`` that is not kept. A
-    column is numeric, and left out, when ``NUMERIC_COLUMN_SHARE`` of its other cells parse."""
+class _SharedCounts(dict[str, Any]):
+    """Counts nobody changes after they are made. pandas deep-copies the attributes of a frame at
+    every operation, so each frame made from the table shares this one instead."""
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> _SharedCounts:
+        return self
+
+
+def _may_be_answer(word: str, cells: pd.Series, rest: pd.Series) -> bool:
+    """Whether a token may be an answer in this column: it names an answer as easily as none, or
+    the column also holds empty cells, so the token is not how this file writes an empty cell, or
+    ``NA`` stands among two-letter codes, where it reads as a code (North America)."""
+    if word in _ANSWER_WORDS or cells.isna().any() or cells.eq("").any():
+        return True
+    codes = rest.str.fullmatch("[A-Z]{2}").fillna(False).astype(bool)
+    return word == "NA" and bool(codes.mean() >= NUMERIC_COLUMN_SHARE)
+
+
+def _token_counts(
+    frame: pd.DataFrame, keep: Mapping[str, Collection[str]]
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """Per text column, the rows that hold each token of ``MISSING_TOKENS`` that is not kept, and
+    the tokens that may be answers there. A column is numeric, and left out, when
+    ``NUMERIC_COLUMN_SHARE`` of its other cells parse."""
     found: dict[str, Any] = {}
+    doubts: dict[str, list[str]] = {}
     for column in frame.columns:
         if not _is_text(frame[column]):
             continue
@@ -69,7 +95,8 @@ def _token_counts(frame: pd.DataFrame, keep: Mapping[str, Collection[str]]) -> d
         ):
             continue
         found[str(column)] = {str(w): int(n) for w, n in counts.items()}
-    return found
+        doubts[str(column)] = [str(w) for w in counts.index if _may_be_answer(str(w), cells, rest)]
+    return found, doubts
 
 
 def as_missing(
@@ -92,7 +119,12 @@ def as_missing(
             kept = _trimmed(frame[column]).isin(list(words)).fillna(False).astype(bool)
             cells[column] &= ~kept
     out = frame.mask(cells)
-    out.attrs = {**frame.attrs, TOKEN_ATTR: _token_counts(frame, keep)}
+    found, doubts = _token_counts(frame, keep)
+    out.attrs = {
+        **frame.attrs,
+        TOKEN_ATTR: _SharedCounts(found),
+        TOKEN_DOUBT_ATTR: _SharedCounts(doubts),
+    }
     return out
 
 
@@ -160,7 +192,15 @@ def _text_cells(
     if _plainly_text(valid, settings.numeric_share):
         numbers = pd.Series(np.nan, index=valid.index)
     else:
-        numbers = _finite(pd.to_numeric(valid, errors="coerce"))
+        read = pd.to_numeric(valid, errors="coerce")
+        numbers = _finite(read)
+        # an infinite cell counts as a native column counts it: a missing value, not a word
+        infinite = read.notna() & numbers.isna()
+        valid, numbers = valid[~infinite], numbers[~infinite]
+        if valid.empty:
+            return Cells(
+                "numeric", 0, numbers=numbers, user_codes=user_codes, missing_source=source
+            )
     parsed = numbers.notna()
     share = float(parsed.mean())
     if parsed.all():
