@@ -82,7 +82,7 @@ name = "Feature layering"
 type = "layers"
 layers = [
     "management.research | management.monitoring",
-    "management.datasets",
+    "management.datasets | management.runners",
     "management.connections",
     "management.projects",
     "management.integrations",
@@ -115,6 +115,7 @@ source_modules = [
     "management.notifications",
     "management.projects",
     "management.research",
+    "management.runners",
 ]
 forbidden_modules = [
     "management.*.router",

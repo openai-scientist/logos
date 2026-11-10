@@ -85,6 +85,9 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         column_names=version.column_names,
         source_type=version.source_type,
         source=version.source_details,
+        storage=version.storage,
+        disclosure=version.disclosure,
+        runner_id=str(version.runner_id) if version.runner_id else None,
         created_by_user_id=str(version.created_by_user_id),
         created_at=version.created_at,
     )

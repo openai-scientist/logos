@@ -19,10 +19,11 @@ CONTRACT = Path(__file__).resolve().parents[1] / "contract"
 def _models(parent: type[c.ContractModel]) -> dict[str, type[c.ContractModel]]:
     result = {}
     for model in parent.__subclasses__():
-        # Artifact bodies (`logos_contract.artifacts`) are stage-to-stage files, not Platform wire
-        # models; importing them elsewhere must not add them here.
+        # Artifact bodies (`logos_contract.artifacts`) and hand-off objects
+        # (`logos_contract.handoff`) are stage-to-stage files, not Platform wire models; importing
+        # them elsewhere must not add them here.
         if model.__module__.startswith("logos_contract.") and not model.__module__.startswith(
-            "logos_contract.artifacts"
+            ("logos_contract.artifacts", "logos_contract.handoff")
         ):
             result[model.__name__] = model
         result.update(_models(model))
@@ -59,6 +60,17 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "primary": True,
     }
     anchor = {"artifact_id": "a1", "locator": "item:H1/falsification_criteria"}
+    envelope_result = {"value": 0.4, "p_value": 0.01}
+    envelope_entry = {
+        "lock_id": "lock",
+        "spec_hash": "0" * 64,
+        "entry_id": "H1-main",
+        "kind": "confirmatory",
+        "job_id": "j1",
+        "finished_at": "2026-10-14T00:00:00.000000Z",
+        "result": envelope_result,
+        "result_sha256": c.result_sha256(envelope_result),
+    }
     finding = {
         "finding_id": "F1-1",
         "anchor": anchor,
@@ -371,11 +383,60 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "JobRequest": job_request,
         "Bundle": bundle,
         "Plant": {"direction": 1, "seed": 7},
+        "ExploreAsk": {},
+        "TableCall": {"op": "complete", "args": {"groups": [["score", "group"]]}},
+        "TableRecipe": {
+            "steps": [
+                {
+                    "kind": "set_invalid_missing",
+                    "column": "score",
+                    "cites": "check:score_range",
+                    "check_id": "score_range",
+                }
+            ],
+            "checks": [
+                {
+                    "id": "score_range",
+                    "kind": "range",
+                    "columns": ["score"],
+                    "params": {"min": 0, "max": 10},
+                    "source_mark": "codebook",
+                }
+            ],
+        },
+        "TableAsk": {
+            "filename": "data.csv",
+            "calls": [{"op": "complete", "args": {"groups": [["score", "group"]]}}],
+        },
+        "Pattern": {
+            "pattern_id": "p1",
+            "outcome": "score",
+            "exposure": "group",
+            "family": "mean_difference",
+            "estimate": estimate,
+            "p_adjusted": 0.01,
+        },
         "CalibrationCheck": calibration["checks"][0],
         "Calibration": calibration,
         "BundleDigest": bundle_digest,
         "BundleSeal": {"bundles": [bundle_digest], "calibrations": [calibration]},
         "BundleSealed": {"bundle_seal_ids": ["bs1"]},
+        "EnvelopeEntry": envelope_entry,
+        "EnvelopeReceipt": {"entry_id": "H1-main", "received_at": "2026-10-14T00:00:01.000000Z"},
+        "UnsealRequest": {
+            "lock_id": "lock",
+            "spec_hash": "0" * 64,
+            "entry_ids": ["H1-main"],
+            "approved_by": "auto",
+            "contract_status": {"confirmatory": "green"},
+        },
+        "UnsealResult": {
+            "lock_id": "lock",
+            "unsealed_at": "2026-10-14T00:00:02.000000Z",
+            "last_confirmatory_at": "2026-10-14T00:00:01.000000Z",
+            "approved_by": "auto",
+            "entries": [envelope_entry],
+        },
         "DatasetImport": {
             "source": "zenodo",
             "record_id": "1234567",
@@ -386,6 +447,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "license": "CC-BY-4.0",
             "citation": "Author (2024). Workplace survey 2024. Zenodo.",
             "source_url": "https://zenodo.org/records/1234567",
+        },
+        "ExtraSource": {
+            "artifact_id": "a2",
+            "role": "validation",
+            "filename": "survey_2026.csv",
+            "licence": "ODbL-1.0",
         },
         "JobState": {"job_id": "j1", "state": "finished", "result": job_result},
         "Seal": {
@@ -507,6 +574,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "Inputs": {"artifacts": [ref]},
         "ReviewPolicy": {"max_auto_revisions": 2},
+        "ActionType": {"name": "experiment_design.lock_plan", "group": "pinned", "floor": None},
+        "PermissionPolicy": {
+            "presets": {"hypothesis": "milestones", "experiment_design": "co_work"},
+            "overrides": {"hypothesis.accept_protocol": "must_ask"},
+            "presence": "present",
+        },
         "RunCreateRequest": request,
         "RunResumeRequest": {"models": models, "integrations": {}, "token_budget": 8000000},
         "RunCreateResponse": {"engine_run_id": "e1", "phase": "drafting", "created": True},

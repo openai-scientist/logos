@@ -15,7 +15,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import iter_file, put_json
 from management.projects.removal import delete_project_rows
 from management.research.case import load
-from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.jobs.models import ResearchBundleSeal, ResearchSeal, RunnerJob
 from management.research.models import ResearchRun, RunArtifact
 from tests.helpers.research import open_pipeline
 
@@ -521,3 +521,176 @@ async def test_jobs_dataset_is_never_served_to_a_running_dry_run(queue):
     assert refused.status_code == 409
     assert refused.json()["code"] == "JOB_HAS_NO_DATASET"
     assert CONTENT not in refused.content
+
+
+CODE = "print('analysis')"
+CODE_SHA = hashlib.sha256(CODE.encode()).hexdigest()
+BUNDLE = {"experiment_id": "E1", "code": CODE, "sha256": CODE_SHA}
+CALIBRATION = {
+    "experiment_id": "E1",
+    "passed": True,
+    "checks": [
+        {"name": "planted", "passed": True, "estimate": 0.5, "p_value": 0.01},
+    ],
+}
+
+
+def bundle_seal_path(stage):
+    return f"/api/v1/internal/engines/{stage.engine_key}/runs/{stage.id}/bundle-seal"
+
+
+def bundle_seal_body(sha=CODE_SHA, calibration=CALIBRATION):
+    return {
+        "bundles": [{"experiment_id": "E1", "sha256": sha}],
+        "calibrations": [calibration],
+    }
+
+
+async def test_bundle_seal_stores_one_row_per_bundle_and_is_idempotent(queue):
+    harness, db, stage, _ = queue
+    async with harness.client() as client:
+        sealed = await client.post(
+            bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY
+        )
+        again = await client.post(
+            bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY
+        )
+    assert sealed.status_code == 201, sealed.text
+    assert again.json() == sealed.json()
+    (row,) = (await db.scalars(select(ResearchBundleSeal))).all()
+    assert sealed.json() == {"bundle_seal_ids": [str(row.id)]}
+    assert (row.seal_id, row.stage_run_id, row.experiment_id, row.sha256) == (
+        UUID(SEAL_ID),
+        stage.id,
+        "E1",
+        CODE_SHA,
+    )
+    assert row.calibration["passed"] is True
+
+
+async def test_bundle_seal_refuses_a_run_without_a_plan_seal(queue):
+    harness, db, stage, _ = queue
+    await db.execute(ResearchSeal.__table__.delete())
+    await db.commit()
+    async with harness.client() as client:
+        refused = await client.post(
+            bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY
+        )
+    assert refused.status_code == 409 and refused.json()["code"] == "BUNDLE_NO_SEAL"
+
+
+async def test_bundle_seal_refuses_once_an_execute_job_exists(queue):
+    harness, _, stage, version = queue
+    async with harness.client() as client:
+        assert (await submit(client, stage, version)).status_code == 201
+        refused = await client.post(
+            bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY
+        )
+    assert refused.status_code == 409 and refused.json()["code"] == "BUNDLE_AFTER_EXECUTE"
+
+
+async def test_bundle_seal_refuses_a_bundle_without_a_passing_calibration(queue):
+    harness, db, stage, _ = queue
+    failing = CALIBRATION | {"passed": False}
+    async with harness.client() as client:
+        for body in (
+            bundle_seal_body(calibration=failing),
+            bundle_seal_body(calibration=CALIBRATION | {"experiment_id": "E2"}),
+        ):
+            refused = await client.post(bundle_seal_path(stage), json=body, headers=ENGINE_KEY)
+            assert refused.status_code == 422
+            assert refused.json()["code"] == "BUNDLE_CALIBRATION_FAILED"
+    assert await db.scalar(select(func.count(ResearchBundleSeal.id))) == 0
+
+
+async def test_bundle_seal_cannot_change_a_sealed_bundle(queue):
+    harness, _, stage, _ = queue
+    async with harness.client() as client:
+        await client.post(bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY)
+        refused = await client.post(
+            bundle_seal_path(stage), json=bundle_seal_body(sha="9" * 64), headers=ENGINE_KEY
+        )
+    assert refused.status_code == 409 and refused.json()["code"] == "BUNDLE_ALREADY_SEALED"
+
+
+async def test_jobs_execute_takes_only_sealed_bundles(queue):
+    harness, db, stage, version = queue
+    other = {"experiment_id": "E1", "code": "x = 1", "sha256": hashlib.sha256(b"x = 1").hexdigest()}
+    async with harness.client() as client:
+        unsealed = await submit(client, stage, version, bundles=[BUNDLE])
+        await client.post(bundle_seal_path(stage), json=bundle_seal_body(), headers=ENGINE_KEY)
+        changed = await submit(client, stage, version, bundles=[other])
+        accepted = await submit(client, stage, version, bundles=[BUNDLE])
+    for refused in (unsealed, changed):
+        assert refused.status_code == 409 and refused.json()["code"] == "BUNDLE_NOT_SEALED"
+    assert accepted.status_code == 201, accepted.text
+    job = await db.get(RunnerJob, UUID(accepted.json()["job_id"]))
+    assert JobRequest.model_validate(job.request).bundles[0].sha256 == CODE_SHA
+
+
+async def test_jobs_agent_trial_needs_no_seal_and_never_gets_the_dataset(queue):
+    harness, db, stage, version = queue
+    await settle_dataset_block(db, version)
+    body = dry_run_body(
+        version, kind="agent_trial", bundles=[BUNDLE], plant={"direction": 1, "seed": 3}
+    )
+    async with harness.client() as client:
+        sent = await client.post(jobs_path(stage), json=body, headers=ENGINE_KEY)
+        assert sent.status_code == 201, sent.text
+        job_id = sent.json()["job_id"]
+        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
+        assert claimed.json()["job_id"] == job_id
+        refused = await client.get(runner_path(job_id, "dataset"), headers=RUNNER_KEY)
+    stored = JobRequest.model_validate((await db.get(RunnerJob, UUID(job_id))).request)
+    assert stored.snapshot_sha256 == DRY_SNAPSHOT and stored.seal_id is None
+    assert refused.status_code == 409 and refused.json()["code"] == "JOB_HAS_NO_DATASET"
+    assert CONTENT not in refused.content
+
+
+async def test_an_explore_job_needs_the_runs_dataset_and_no_seal_and_a_runner_claims_it(queue):
+    harness, db, stage, version = queue
+    body = {
+        "kind": "explore",
+        "dataset_version_id": str(version.id),
+        "snapshot_sha256": SHA,
+        "card": REQUEST["card"],
+        "explore": {"max_pairs": 5},
+    }
+    async with harness.client() as client:
+        other = await client.post(
+            jobs_path(stage),
+            json=body | {"dataset_version_id": str(uuid4())},
+            headers=ENGINE_KEY,
+        )
+        sent = await client.post(jobs_path(stage), json=body, headers=ENGINE_KEY)
+        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
+    assert other.status_code == 409 and other.json()["code"] == "JOB_DATASET_MISMATCH"
+    assert sent.status_code == 201, sent.text
+    assert claimed.status_code == 200 and claimed.json()["job_id"] == sent.json()["job_id"]
+    stored = JobRequest.model_validate(claimed.json()["request"])
+    assert stored.kind == "explore" and stored.seal_id is None
+    assert stored.disclosure == version.disclosure
+
+
+async def test_a_table_job_needs_the_runs_dataset_and_no_seal_and_a_runner_claims_it(queue):
+    harness, db, stage, version = queue
+    body = {
+        "kind": "table",
+        "dataset_version_id": str(version.id),
+        "snapshot_sha256": SHA,
+        "table": {"filename": "d.csv", "calls": [{"op": "hash"}]},
+    }
+    async with harness.client() as client:
+        other = await client.post(
+            jobs_path(stage),
+            json=body | {"dataset_version_id": str(uuid4())},
+            headers=ENGINE_KEY,
+        )
+        sent = await client.post(jobs_path(stage), json=body, headers=ENGINE_KEY)
+        claimed = await client.post(CLAIM, headers=RUNNER_KEY)
+    assert other.status_code == 409 and other.json()["code"] == "JOB_DATASET_MISMATCH"
+    assert sent.status_code == 201, sent.text
+    assert claimed.status_code == 200 and claimed.json()["job_id"] == sent.json()["job_id"]
+    stored = JobRequest.model_validate(claimed.json()["request"])
+    assert stored.kind == "table" and stored.seal_id is None
+    assert stored.table.calls[0].op == "hash"

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
-from management.datasets.dataset_ingest import media_type_for
+from management.datasets.dataset_ingest import dataset_is_local, media_type_for
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers, safe_filename
@@ -214,6 +214,8 @@ async def download_dataset(engine_key: str, version_id: UUID, request: Request, 
         is None
     ):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    if version.storage == "local":
+        raise dataset_is_local()
     store = request.app.state.file_store
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")

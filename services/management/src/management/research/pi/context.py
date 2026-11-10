@@ -2,6 +2,7 @@
 
 from logos_contract import (
     CONTRACT_VERSION,
+    EVIDENCE_RECORDS,
     PIPELINE_RECOMMENDATION,
     REVIEW_FINDINGS,
     AllowedAction,
@@ -142,7 +143,11 @@ async def artifact_catalogue(db, app_state, run, stage_run, kind=None) -> list[C
         if (
             kind != "close"
             and stage.id != current_id
-            and not (artifact.is_primary or artifact.schema_id == REVIEW_FINDINGS)
+            and not (
+                artifact.is_primary
+                or artifact.schema_id == REVIEW_FINDINGS
+                or artifact.schema_id == EVIDENCE_RECORDS
+            )
         ):
             continue
         catalogue.append(
@@ -294,6 +299,7 @@ async def build_request(
         settings=OversightSettings(
             llm_timeout_seconds=platform.oversight_llm_timeout_seconds,
             contact_email=platform.oversight_contact_email,
+            evalue_alpha=platform.oversight_evalue_alpha,
         ),
         callback_url=result_url(app_state, consultation_id),
     )

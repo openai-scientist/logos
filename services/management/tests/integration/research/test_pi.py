@@ -38,6 +38,12 @@ async def test_consultation_carries_the_oversight_settings_from_platform_setting
     async with pi_env(tmp_path, "auto") as env:
         settings = env.pi.of_kind("charter")[0].settings
         assert settings.llm_timeout_seconds == 180 and settings.contact_email is None
+        assert settings.evalue_alpha == 0.05
+
+
+async def test_consultation_carries_an_admin_edited_ledger_level(tmp_path):
+    async with pi_env(tmp_path, "auto", oversight_evalue_alpha=0.1) as env:
+        assert env.pi.of_kind("charter")[0].settings.evalue_alpha == 0.1
 
 
 async def test_charter_auto_starts_first_stage(tmp_path):

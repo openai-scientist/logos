@@ -22,7 +22,7 @@ from management.projects.models import (
     ProjectSetting,
     SpendingAlert,
 )
-from management.research.jobs.models import ResearchSeal, RunnerJob
+from management.research.jobs.models import ResearchBundleSeal, ResearchSeal, RunnerJob
 from management.research.models import (
     CostEntry,
     PiConsultation,
@@ -35,6 +35,7 @@ from management.research.models import (
     StageDecision,
     StageRun,
 )
+from management.runners.models import Runner
 
 
 async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
@@ -70,6 +71,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
             RunnerJob.stage_run_id.in_(stages), RunnerJob.replay_of_job_id.is_not(None)
         ),
         delete(RunnerJob).where(RunnerJob.stage_run_id.in_(stages)),
+        delete(ResearchBundleSeal).where(ResearchBundleSeal.stage_run_id.in_(stages)),
         delete(StageRun).where(StageRun.id.in_(stages)),
         delete(Notification).where(
             (Notification.project_id == project_id) | Notification.run_id.in_(runs)
@@ -80,6 +82,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(ResearchContext).where(ResearchContext.project_id == project_id),
         delete(DatasetVersion).where(DatasetVersion.dataset_id.in_(datasets)),
         delete(Dataset).where(Dataset.project_id == project_id),
+        delete(Runner).where(Runner.project_id == project_id),
         delete(DataConnection).where(DataConnection.project_id == project_id),
         delete(GoogleConnectionGrant).where(GoogleConnectionGrant.project_id == project_id),
         delete(IntegrationDelivery).where(IntegrationDelivery.integration_id.in_(integrations)),

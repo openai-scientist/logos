@@ -70,6 +70,7 @@ from management.projects.router.spending import router as project_spending_route
 from management.research.engines.registry import build_engine_registry
 from management.research.features import config_features
 from management.research.jobs.dataset_import import router as dataset_import_router
+from management.research.jobs.engine_routes import bundle_router as engine_bundle_router
 from management.research.jobs.engine_routes import router as engine_jobs_router
 from management.research.jobs.runner_routes import router as runner_jobs_router
 from management.research.pi.client import build_pi_client
@@ -86,6 +87,7 @@ from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
 from management.research.router.system import router as system_router
 from management.research.run_event_stream import RunEventHub
+from management.runners.router import router as runners_router
 
 logger = logging.getLogger("management.http")
 
@@ -109,6 +111,7 @@ v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(integrations_router)
 v1_router.include_router(datasets_router)
+v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(runs_router)
 v1_router.include_router(run_artifacts_router)
@@ -122,6 +125,7 @@ v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(engine_jobs_router)
+v1_router.include_router(engine_bundle_router)
 v1_router.include_router(dataset_import_router)
 v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)
