@@ -76,9 +76,15 @@ def _event(
         return
 
 
-async def call(ctx: Any, spec: CallSpec, *, system: str, **kwargs: Any) -> AgentResult[Any] | None:
+async def call(
+    ctx: Any, spec: CallSpec, *, system: str, whole: bool = False, **kwargs: Any
+) -> AgentResult[Any] | None:
     """The declared call ``spec``; ``None`` when no model answers, no answer passes its rules or it
-    runs out of time. ``kwargs`` are those of ``run_call`` (role, task, finish, repairs...)."""
+    runs out of time. ``kwargs`` are those of ``run_call`` (role, task, finish, repairs...).
+
+    ``whole`` is for a call whose caller keeps the valid part of a rejected try or must end on a
+    failed model: it returns the result even when no answer passed, ``None`` only when time ran
+    out, and a provider outage propagates as it does from ``run_call``."""
     started = time.monotonic()
     result: AgentResult[Any] | None = None
     timeout = False
@@ -88,13 +94,19 @@ async def call(ctx: Any, spec: CallSpec, *, system: str, **kwargs: Any) -> Agent
     except TimeoutError:
         timeout = True
     except (ProviderError, ServiceUnavailable):
-        result = None
+        _event(ctx, spec, None, int((time.monotonic() - started) * 1000), False)
+        if whole:
+            raise
+        return None
     _event(ctx, spec, result, int((time.monotonic() - started) * 1000), timeout)
+    if whole:
+        return result
     return result if result is not None and result.output is not None else None
 
 
 def call_blocking(
-    ctx: Any, spec: CallSpec, *, system: str, **kwargs: Any
+    ctx: Any, spec: CallSpec, *, system: str, whole: bool = False, **kwargs: Any
 ) -> AgentResult[Any] | None:
     """``call`` for a sync step (run in a worker thread); never call it from async code."""
-    return _blocking(ctx, call(ctx, spec, system=system, **kwargs))  # type: ignore[arg-type]
+    running = call(ctx, spec, system=system, whole=whole, **kwargs)
+    return _blocking(ctx, running)  # type: ignore[arg-type]

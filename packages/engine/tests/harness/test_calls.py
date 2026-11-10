@@ -74,3 +74,24 @@ async def test_a_call_that_runs_out_of_time_gives_none_and_the_event_says_timeou
     (event,) = _events(host)
     assert event["timeout"] is True and event["fallback"] is True
     await asyncio.sleep(0.6)  # the worker thread of the cancelled call ends
+
+
+async def test_a_whole_call_returns_a_rejected_result_with_its_trace():
+    long = step(("finish", {"word": "toolong"}))
+    host = Host(ScriptLLM([long, long, long]), MemoryLogStore())
+    result = await call(
+        host, SPEC, role="stage", system="s", task="t", finish=_finish(), repairs=1, whole=True
+    )
+    assert result is not None and result.output is None and result.trace.rejections
+    (event,) = _events(host)
+    assert event["fallback"] is True
+
+
+async def test_a_whole_call_returns_the_failed_model_as_run_call_does():
+    host = Host(ScriptLLM([ServiceUnavailable("down")]), MemoryLogStore())
+    result = await call(
+        host, SPEC, role="stage", system="s", task="t", finish=_finish(), whole=True
+    )
+    assert result is not None and result.output is None and result.stopped == "error"
+    (event,) = _events(host)
+    assert event["fallback"] is True
