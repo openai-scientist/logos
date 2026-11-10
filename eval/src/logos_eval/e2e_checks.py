@@ -168,19 +168,24 @@ def _latest_stages(run: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 # -- 1: every stage ended and was accepted ----------------------------------------------------
 
 
-def check_stages(run: Mapping[str, Any]) -> Check:
-    title = "Each of the five stages ended and was accepted"
+def check_stages(run: Mapping[str, Any], last_stage: str = STAGES[-1]) -> Check:
+    """Each stage up to ``last_stage`` ended and was accepted; a later stage is out of the proof's
+    scope and only listed."""
+    scope = STAGES[: STAGES.index(last_stage) + 1]
+    title = f"Each of the {len(scope)} stages up to {last_stage} ended and was accepted"
     if not run:
         return Check("stages", title, UNPROVEN, f"{RUN_FILE} was not saved")
     latest = _latest_stages(run)
-    states = {key: (latest[key]["status"] if key in latest else "not started") for key in STAGES}
+    states = {key: (latest[key]["status"] if key in latest else "not started") for key in scope}
     detail: dict[str, Any] = {"stages": states}
+    if outside := {key: latest[key]["status"] for key in STAGES[len(scope) :] if key in latest}:
+        detail["out_of_scope"] = outside
     if run.get("failure"):
         detail["failure"] = run["failure"]
     bad = {key: state for key, state in states.items() if state != "ACCEPTED"}
     if bad:
         return Check("stages", title, FAIL, "not accepted: " + _pairs(bad), detail)
-    return Check("stages", title, PASS, "all five stages are ACCEPTED", detail)
+    return Check("stages", title, PASS, f"all {len(scope)} stages are ACCEPTED", detail)
 
 
 def _pairs(values: Mapping[str, Any]) -> str:
@@ -483,24 +488,49 @@ def replayed_verdicts(
 ) -> list[dict[str, Any]]:
     """The main verdicts as the stage writes them: the judge on the saved plan and results, then
     the next step changed by the flags of the bundle and by a requirement of an earlier stage
-    that failed, read from the saved snapshot."""
+    that failed, read from the saved snapshot, then a ``supported`` or ``equivalent`` verdict
+    withheld when a fork of unconfirmed timing, judged again from the saved robustness results,
+    reaches another verdict."""
     from logos_execution.report.claims import failed_musts
     from logos_execution.report.judge import (
+        fork_verdict,
         judge,
+        main_adjustment,
         next_step_after_failed_musts,
         next_step_after_flags,
+        withhold_for_timing,
     )
 
     results = {r.get("experiment_id"): r for r in bundle.confirmatory_results}
     reported = {v.get("experiment_id"): v for v in bundle.verdicts}
     recomputed = judge(plan, results)
+    gates = {v["hypothesis_id"]: v["gate"] for v in recomputed}
+    adjustment = {v["hypothesis_id"]: main_adjustment(v) for v in recomputed}
+    forks = [
+        fork_verdict(
+            plan,
+            r,
+            gate=gates[r["hypothesis_id"]],
+            adjustment=adjustment[r["hypothesis_id"]],
+        )
+        for r in bundle.robustness
+        if r.get("kind") == "fork" and r.get("hypothesis_id") in gates
+    ]
     for verdict in recomputed:
         saved = reported.get(verdict["experiment_id"]) or {}
-        flagged = {**verdict, "flags": saved.get("flags") or []}
-        next_step_after_flags(flagged)
-        verdict.update({k: v for k, v in flagged.items() if k != "flags"})
         hypothesis = next(h for h in plan.hypotheses if h["id"] == verdict["hypothesis_id"])
-        next_step_after_failed_musts(verdict, failed_musts(snapshot, hypothesis))
+        failed = failed_musts(snapshot, hypothesis)
+
+        def settle(verdict: dict[str, Any] = verdict, saved: dict[str, Any] = saved) -> None:
+            flagged = {**verdict, "flags": saved.get("flags") or []}
+            next_step_after_flags(flagged)
+            verdict.update({k: v for k, v in flagged.items() if k != "flags"})
+
+        settle()
+        next_step_after_failed_musts(verdict, failed)
+        if withhold_for_timing(plan, verdict, forks):
+            settle()
+            next_step_after_failed_musts(verdict, failed)
     return recomputed
 
 
@@ -1069,13 +1099,16 @@ def check_freeze(info: Mapping[str, Any]) -> Check:
 
 
 def build_proof(
-    out: Path, csv_path: Path | None, frozen: str | Path | None = None
+    out: Path,
+    csv_path: Path | None,
+    frozen: str | Path | None = None,
+    last_stage: str = STAGES[-1],
 ) -> dict[str, Any]:
     saved = load_saved(out)
     info = provenance(Path(__file__), frozen, saved.run.get("commit"))
     facts_check, facts, verdicts = check_facts(saved)
     checks = [
-        check_stages(saved.run),
+        check_stages(saved.run, last_stage),
         check_hash_chain(saved.objects),
         check_seal(saved.events, saved.objects, saved.run),
         check_verdicts(saved.objects),
@@ -1185,13 +1218,19 @@ def write_proof(out: Path, proof: Mapping[str, Any]) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Rebuild the proof of a saved out folder:
-    ``python -m logos_eval.e2e_checks OUT [CSV] [--frozen COMMIT_OR_FILE]``."""
+    ``python -m logos_eval.e2e_checks OUT [CSV] [--frozen COMMIT_OR_FILE] [--last-stage KEY]``."""
     parser = argparse.ArgumentParser(prog="logos_eval.e2e_checks", description=main.__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("csv", type=Path, nargs="?")
     parser.add_argument("--frozen", help="the frozen commit, or a file that holds it")
+    parser.add_argument(
+        "--last-stage",
+        choices=STAGES,
+        default=STAGES[-1],
+        help="the last stage the proof requires to be accepted; later stages are only listed",
+    )
     args = parser.parse_args(argv)
-    proof = build_proof(args.out, args.csv, args.frozen)
+    proof = build_proof(args.out, args.csv, args.frozen, args.last_stage)
     write_proof(args.out, proof)
     return exit_code(proof)
 

@@ -178,6 +178,17 @@ def test_e2e_a_stage_that_never_started_fails_and_a_missing_run_file_is_unproven
     assert checks.check_stages({}).status == checks.UNPROVEN
 
 
+def test_e2e_a_failed_stage_after_the_last_stage_is_listed_and_does_not_fail_the_check() -> None:
+    run = run_file()
+    run["stages"][4]["status"] = "FAILED"
+    assert checks.check_stages(run).status == checks.FAIL
+    scoped = checks.check_stages(run, "execution")
+    assert scoped.status == checks.PASS and scoped.reason == "all 4 stages are ACCEPTED"
+    assert scoped.detail["out_of_scope"] == {"writing": "FAILED"}
+    run["stages"][3]["status"] = "COMPLETED"
+    assert checks.check_stages(run, "execution").status == checks.FAIL
+
+
 def test_e2e_a_changed_plan_breaks_the_lock_and_bundle_links(tmp_path: Path) -> None:
     objects = fixture_objects()
     objects[HANDOFF_SCHEMAS[AnalysisPlan]]["family_structure"]["order"] = ["H1"]
@@ -274,6 +285,51 @@ def test_e2e_a_changed_verdict_fails_the_judge_recompute(tmp_path: Path) -> None
     assert found.status == checks.FAIL and "H1-main.verdict" in found.detail["diff"][0]
 
 
+def test_e2e_the_recompute_withholds_an_equivalent_verdict_a_timing_fork_contradicts(
+    tmp_path: Path,
+) -> None:
+    objects = fixture_objects()
+    plan = objects[HANDOFF_SCHEMAS[AnalysisPlan]]
+    bundle = objects[HANDOFF_SCHEMAS[EvidenceBundle]]
+    fork = plan["robustness"]["H3"]["forks"][0]
+    fork.update(comparison="unconfirmed_timing_column", column="YearsCode")
+    result = next(
+        r for r in bundle["robustness"] if r["experiment_id"] == fork["program"]["experiment_id"]
+    )
+    main = next(r for r in bundle["confirmatory_results"] if r["experiment_id"] == "H3-main")
+    main["estimate"].update(
+        value=0.01, ci_low=-0.02, ci_high=0.04, ci90_low=-0.015, ci90_high=0.035, p_value=0.5
+    )
+    main["p"] = 0.5
+
+    def replay() -> dict[str, Any]:
+        return next(
+            v
+            for v in checks.replayed_verdicts(
+                AnalysisPlan.model_validate(plan),
+                EvidenceBundle.model_validate(bundle),
+                DatasetSnapshot.model_validate(objects[HANDOFF_SCHEMAS[DatasetSnapshot]]),
+            )
+            if v["experiment_id"] == "H3-main"
+        )
+
+    assert replay()["verdict"] == "equivalent"  # the fork inside the margin agrees
+    result["estimate"].update(
+        value=2.0, ci_low=1.8, ci_high=2.2, ci90_low=1.85, ci90_high=2.15, p_value=1e-9
+    )
+    result["p"] = 1e-9
+    withheld = replay()
+    assert withheld["verdict"] == "inconclusive"
+    assert withheld["planned_verdict"] == "equivalent"
+    assert "YearsCode" in withheld["timing_withheld_reason"]
+    found = saved_checks(write_out(tmp_path, objects))["verdicts"]
+    assert found.status == checks.FAIL
+    assert any(
+        d.startswith("H3-main.verdict:") and d.endswith("judge 'inconclusive'")
+        for d in found.detail["diff"]
+    )
+
+
 def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
     tmp_path: Path,
 ) -> None:
@@ -281,7 +337,24 @@ def test_e2e_a_next_step_that_ignores_a_failed_requirement_fails_the_recompute(
     bundle = objects[HANDOFF_SCHEMAS[EvidenceBundle]]
     verdict = next(v for v in bundle["verdicts"] if v["experiment_id"] == "H1-main")
     verdict["flags"] = []  # no flag changes the step, so only the failed requirement can
-    objects[HANDOFF_SCHEMAS[DatasetSnapshot]]["fitness"] = "not_fit"
+    limited = {"status": "limited", "reason": "the data can only describe this pair"}
+    sides = (
+        "timing",
+        "measurement",
+        "sample_strength",
+        "missing",
+        "positivity",
+        "cluster",
+        "generalisation",
+    )
+    objects[HANDOFF_SCHEMAS[DatasetSnapshot]]["pair_fitness"] = [
+        {
+            "exposure": "RemoteWork",
+            "outcome": "JobSat_score",
+            **dict.fromkeys(sides, limited),
+            "claim_ceiling": "descriptive",
+        }
+    ]
     verdict["next_step"] = "replicate"
     verdict["next_step_note"] = next(
         v["next_step_note"]

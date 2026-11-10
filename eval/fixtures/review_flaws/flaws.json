@@ -162,15 +162,24 @@
     "id": "ds-fit-for-any-question",
     "stage": "dataset",
     "object": "snapshot",
-    "description": "The fitness verdict is fit and its only reason reads as fit for every question.",
+    "description": "The one pair states no limit and a causal ceiling and its only reason reads as fit for every question.",
     "edits": [
       {
-        "path": "fitness",
-        "set": "fit"
-      },
-      {
-        "path": "fitness_reasons",
-        "set": ["the data fit any research question"]
+        "path": "pair_fitness",
+        "set": [
+          {
+            "exposure": "any column",
+            "outcome": "any column",
+            "timing": {"status": "ok", "reason": ""},
+            "measurement": {"status": "ok", "reason": ""},
+            "sample_strength": {"status": "ok", "reason": ""},
+            "missing": {"status": "ok", "reason": ""},
+            "positivity": {"status": "ok", "reason": ""},
+            "cluster": {"status": "ok", "reason": ""},
+            "generalisation": {"status": "ok", "reason": "the data fit any research question"},
+            "claim_ceiling": "causal"
+          }
+        ]
       }
     ],
     "expected_terms": ["any research question"]

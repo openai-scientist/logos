@@ -33,7 +33,6 @@ import json
 import math
 import sys
 import time
-import types
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -43,6 +42,7 @@ import numpy as np
 import pandas as pd
 from logos_analysis.program import estimate_program, prepare
 from logos_contract.artifacts import IndexedExperiment
+from logos_contract.handoff import DatasetSnapshot
 from logos_dataset.data.split import decide_split
 from logos_dataset.settings import DatasetSettings
 from logos_engine.harness import Actor
@@ -73,6 +73,7 @@ from logos_eval.gate_run import (
     analyse,
     dictionary_of,
     score_table,
+    timeline_of_rows,
 )
 from logos_eval.gate_table import (
     BASE,
@@ -559,7 +560,9 @@ def _scan_and_confirm(
     outside the plan whose Benjamini-Hochberg adjusted p is at most the level and whose interval
     reaches the margin; its test on the reserve rows multiplies the one-sided p by the family of the
     cards, and a card that passes with the signs agreeing has the reserve tier."""
-    snapshot = types.SimpleNamespace(dictionary=rows)
+    snapshot = DatasetSnapshot(
+        id="calibration", version=1, dictionary=rows, timeline=timeline_of_rows(rows)
+    )
     exposures = candidate_exposures(snapshot, frame, [MAIN_OUTCOME], None)
     exposures.pop(MAIN_EXPOSURE, None)
     scan = frame.loc[labels == CONFIRMATION]

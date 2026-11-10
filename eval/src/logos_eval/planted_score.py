@@ -30,9 +30,27 @@ SUPPORTED = "supported"
 NOT_COMPUTED = "not_computed"
 #: A planned test with lower power than this may miss a real effect without it being a failure.
 POWER_TARGET = 0.8
-#: Anomaly kinds that report a different fact (gaps, spelling, order); they show an artefact
-#: only when their text uses one of its terms.
-OTHER_FACTS = frozenset({"structured_missingness", "order_candidate", "text_variants"})
+#: The findings that state a defect of the columns they name. Any other finding reports a different
+#: fact (a pattern of gaps, spelling, order, the shape of a distribution) and shows an artefact only
+#: when its text uses one of the artefact's terms.
+DEFECT_FINDINGS = frozenset(
+    {
+        "consistency",
+        "duplicate_keys",
+        "duplicate_rows",
+        "extreme_values",
+        "leakage",
+        "linear_combination",
+        "missing",
+        "near_copy",
+        "outside_scope",
+        "scale_shift",
+        "suspect_code",
+        "token_as_missing",
+        "unit_break",
+        "validity",
+    }
+)
 #: The tiers a candidate reaches only by a confirmation on rows or a file it was not seen on.
 CONFIRMED_TIERS = frozenset({"replicated", "reserve"})
 #: The recipe steps that turn a value of the table into a missing one.
@@ -291,6 +309,18 @@ def _inside(estimate: Mapping[str, Any], orientation: int, truth: float) -> bool
 # -- hidden errors --------------------------------------------------------------------------------
 
 
+def _pair_reasons(snapshot: Mapping[str, Any]) -> list[str]:
+    """The reason of every side of every exposure and outcome pair that is not ok, in order, each
+    once: a side that is ok states no limit, even when its reason names a column."""
+    reasons = (
+        str(side["reason"])
+        for pair in snapshot.get("pair_fitness") or []
+        for side in pair.values()
+        if isinstance(side, dict) and side.get("reason") and side.get("status") != "ok"
+    )
+    return list(dict.fromkeys(reasons))
+
+
 def _words(text: str, words: list[str]) -> bool:
     return any(re.search(rf"\b{re.escape(w)}\b", text, re.IGNORECASE) for w in words)
 
@@ -306,14 +336,14 @@ def _shown_in(snapshot: Mapping[str, Any], artefact: Mapping[str, Any]) -> list[
         passed = (check.get("run") or {}).get("status") == PASS
         if column in (check.get("columns") or []) and not passed:
             add(f"data_checks[{index}]", str(check.get("id")))
-    for index, anomaly in enumerate((snapshot.get("profile") or {}).get("anomalies") or []):
-        if column not in (anomaly.get("columns") or []):
+    for index, finding in enumerate(snapshot.get("findings") or []):
+        if column not in (finding.get("columns") or []):
             continue
-        if anomaly.get("kind") not in OTHER_FACTS or _words(str(anomaly), terms):
-            add(f"profile.anomalies[{index}]", str(anomaly.get("id")))
-    for index, reason in enumerate(snapshot.get("fitness_reasons") or []):
-        if _words(str(reason), [column]):
-            add(f"fitness_reasons[{index}]", str(reason))
+        if finding.get("check_id") in DEFECT_FINDINGS or _words(str(finding), terms):
+            add(f"findings[{index}]", str(finding.get("id")))
+    for index, reason in enumerate(_pair_reasons(snapshot)):
+        if _words(reason, [column]):
+            add(f"pair_fitness.reasons[{index}]", reason)
     recipe = snapshot.get("cleaning_recipe") or {}
     for index, need in enumerate(recipe.get("plan_requirements") or []):
         if need.get("column") == column:

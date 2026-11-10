@@ -44,11 +44,11 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_contract.handoff import DatasetSnapshot
 from logos_engine.harness import Workspace
 from logos_execution.data.screen import candidate_exposures, coded
 from logos_execution.settings import ExecutionSettings
@@ -196,10 +196,12 @@ def rank_pairs(table: Prepared, mask: np.ndarray) -> list[dict[str, Any]]:
     }
     needed = list(dict.fromkeys([*outcomes, *exposures, *(c for a in adjust.values() for c in a)]))
     part = frame.loc[mask, needed].copy()
-    listing = SimpleNamespace(
-        dictionary=[{"column": e, "role": "exposure", "time_axis": "concurrent"} for e in exposures]
+    listing = DatasetSnapshot(
+        id="exposure-listing",
+        version=1,
+        dictionary=[{"column": e, "role": "exposure"} for e in exposures],
     )
-    found = candidate_exposures(listing, part, outcomes, None)  # type: ignore[arg-type]  # reads the dictionary only
+    found = candidate_exposures(listing, part, outcomes, None)
     for exposure in exposures:
         if exposure in found:
             part[exposure] = coded(part[exposure], found[exposure])

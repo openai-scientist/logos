@@ -496,6 +496,35 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
         e2e.decide({**other, "default_option_id": "missing"})
 
 
+def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_answer() -> None:
+    options = [
+        {
+            "option_id": "approve",
+            "label": f"{e2e.NO_VALUE_IN_MIND}: use the one the agent proposes",
+        },
+        {"option_id": "reject", "label": "I have a value, but I cannot give it as one number"},
+        {"option_id": "other", "label": "None of these: type the answer"},
+    ]
+    for words in (
+        "the smallest effect worth acting on",
+        "the smallest change in y worth acting on",
+    ):
+        margin = {
+            "kind": "question",
+            "options": options,
+            "default_option_id": "other",
+            "prompt": f"Decision: For H1: what is {words}?",
+        }
+        assert e2e.decide(margin)[0] == {"action": "answer", "option_id": "approve"}
+    timing = {
+        "kind": "question",
+        "options": [{"option_id": "approve", "label": "Yes"}, {"option_id": "other", "label": "x"}],
+        "default_option_id": "other",
+        "prompt": "Could adherence_pct have changed recovery_score?",
+    }
+    assert e2e.decide(timing)[0]["option_id"] == "other"  # other sealed questions keep the default
+
+
 def _pinned(words: str) -> dict[str, Any]:
     return {
         "kind": "question",

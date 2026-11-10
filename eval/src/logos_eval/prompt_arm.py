@@ -297,16 +297,16 @@ def build_objects(answer: Mapping[str, Any], state: ArmRun, frame: pd.DataFrame)
                 "estimate": {"metric": run.metric, **(run.estimate or {})},
             }
         )
-    anomalies = []
+    findings = []
     for entry in answer.get("data_problems") or []:
         named = [c for c in _strings((entry or {}).get("columns")) if c in columns]
         if not isinstance(entry, dict) or not named:
             state.issues.append("a data problem names no column of the table")
             continue
-        anomalies.append(
+        findings.append(
             {
-                "id": f"P{len(anomalies) + 1}",
-                "kind": str(entry.get("kind") or "other"),
+                "id": f"P{len(findings) + 1}",
+                "check_id": str(entry.get("kind") or "other"),
                 "columns": named,
                 "text": str(entry.get("text") or ""),
             }
@@ -315,9 +315,11 @@ def build_objects(answer: Mapping[str, Any], state: ArmRun, frame: pd.DataFrame)
         HANDOFF_SCHEMAS[AnalysisPlan]: {"hypotheses": hypotheses},
         HANDOFF_SCHEMAS[EvidenceBundle]: {"verdicts": verdicts, "confirmatory_results": results},
         HANDOFF_SCHEMAS[DatasetSnapshot]: {
-            "profile": {"anomalies": anomalies},
+            "findings": findings,
             "data_checks": [],
-            "fitness_reasons": _strings(answer.get("limitations")),
+            "pair_fitness": [
+                {"limitation": {"reason": text}} for text in _strings(answer.get("limitations"))
+            ],
         },
     }
 

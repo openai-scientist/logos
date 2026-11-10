@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from logos_contract.handoff_dataset import NO_TIMELINE, Timeline
 from logos_engine import BudgetExhausted, StageCapReached
 from logos_engine.harness import bound_workspace, object_guard
 
@@ -48,6 +49,7 @@ from logos_engine.harness import bound_workspace, object_guard
 # exactly as the guard does
 from logos_engine.harness.guard import _normal, _shown, flatten
 from logos_engine.harness.review import REVIEWERS_FAILED, Verification, review_words
+from logos_experiment_design.review import exposure_time_status
 
 from logos_eval.env import bench_model
 from logos_eval.quote_support import build_host
@@ -234,10 +236,11 @@ def base_object(spec: StageSpec, directory: Path) -> dict[str, Any]:
         return _hypothesis_object(directory)
     module = importlib.import_module(spec.module)
     stored = _read(directory, spec.objects[0])
-    if "anomalies" in module._ORDER:
-        stored = {**stored, "anomalies": stored["profile"]["anomalies"]}
     try:
-        shown = {key: stored[key] for key in module._ORDER}
+        # the dataset stage's reviewer also reads working objects that the snapshot does not publish
+        shown = {
+            key: stored[key] for key in module._ORDER if spec.key != "dataset" or key in stored
+        }
     except KeyError as exc:
         raise FlawError(f"{spec.objects[0]} has no {exc.args[0]!r}") from exc
     if spec.key == "experiment-design":
@@ -251,13 +254,11 @@ def base_object(spec: StageSpec, directory: Path) -> dict[str, Any]:
 
 
 def _time_zero(plan: Mapping[str, Any], directory: Path) -> dict[str, Any]:
-    """The ``time_zero`` part of the plan the reviewer is shown, from the plan and the dictionary of
-    the dataset snapshot: for each causal claim, the time zero its protocol states and the time
-    axis of its exposure."""
-    axes = {
-        row["column"]: row.get("time_axis")
-        for row in _read(directory, "dataset.snapshot.v1.json")["dictionary"]
-    }
+    """The ``time_zero`` part of the plan the reviewer is shown, from the plan and the timeline of
+    the dataset snapshot: for each causal claim, the time zero its protocol states and how far the
+    place of its exposure is settled."""
+    stated = _read(directory, "dataset.snapshot.v1.json").get("timeline")
+    timeline = Timeline.model_validate(stated) if stated else NO_TIMELINE
     found: dict[str, Any] = {}
     for h in plan["hypotheses"]:
         if h["claim_type"] != "causal":
@@ -266,7 +267,9 @@ def _time_zero(plan: Mapping[str, Any], directory: Path) -> dict[str, Any]:
         found[h["id"]] = {
             "stated": (h["protocol"] or {}).get("time_zero", ""),
             "exposure": exposure,
-            "exposure_time_axis": axes.get(exposure),
+            "exposure_time_status": exposure_time_status(
+                timeline, exposure, (h.get("program") or {}).get("outcome") or []
+            ),
         }
     return found
 
@@ -282,10 +285,12 @@ def bench_records(spec: StageSpec, directory: Path) -> dict[str, Any]:
         return {"cards": {c["card_id"]: c for c in cards}}
     if spec.key in ("dataset", "experiment-design"):
         snapshot = _read(directory, "dataset.snapshot.v1.json")
-        found: dict[str, Any] = {"profile": snapshot["profile"]}
-        if spec.key == "experiment-design":
-            found["dictionary"] = {row["column"]: row for row in snapshot["dictionary"]}
-        return found
+        if spec.key == "dataset":
+            return {"profile": snapshot.get("profile") or {}}
+        return {
+            "findings": snapshot.get("findings") or [],
+            "dictionary": {row["column"]: row for row in snapshot["dictionary"]},
+        }
     return {}
 
 

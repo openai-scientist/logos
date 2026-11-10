@@ -113,16 +113,16 @@ def test_the_null_world_has_no_masked_effect_and_the_reverse_marker_follows_the_
 def test_the_scenarios_label_as_the_bars_file_says():
     frame, _ = generate(9000, 300, variant=TIMING)
     clean = timing_dictionary(frame, TIMING_EXPOSURES)
-    axis = {r["column"]: r["time_axis"] for r in clean}
+    axis = {r["column"]: r["tier"] for r in clean}
     # an exposure may have changed these: the mediators are concurrent, not after the outcome
     assert axis["therapy_gain"] == axis["discharge_pain"] == "concurrent"
     assert axis["late_visits"] == axis["recovery_6m"] == axis["followup_score"] == "after"
     assert axis["baseline_severity"] == "before" and axis[MASKED_DOSE] == "concurrent"
-    relative = {r["column"]: r["time_axis"] for r in outcome_relative(clean, 1)}
+    relative = {r["column"]: r["tier"] for r in outcome_relative(clean, 1)}
     assert relative["therapy_gain"] == relative["discharge_pain"] == "before"
     assert relative["rehab_sessions"] == "before" and relative["late_visits"] == "after"
-    unlabelled = {r["column"]: r["time_axis"] for r in mostly_unlabelled(clean, 1)}
-    concurrent = {r["column"]: r["time_axis"] for r in mostly_concurrent(clean, 1)}
+    unlabelled = {r["column"]: r["tier"] for r in mostly_unlabelled(clean, 1)}
+    concurrent = {r["column"]: r["tier"] for r in mostly_concurrent(clean, 1)}
     kept = [c for c, a in unlabelled.items() if a == "before"]
     assert kept == [c for c, a in concurrent.items() if a == "before"] and len(kept) == 1
     assert {a for c, a in concurrent.items() if c not in kept} == {"concurrent"}

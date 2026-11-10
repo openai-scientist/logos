@@ -36,6 +36,7 @@ from logos_contract.artifacts import (
     claim_key,
 )
 from logos_contract.handoff import AnalysisPlan
+from logos_contract.handoff_dataset import NEAR_COPY
 from logos_engine.harness import Actor, Workspace
 from logos_execution.report.judge import (
     fork_verdict,
@@ -67,7 +68,8 @@ from logos_eval.verdict_limit import adjustment_legs, apply_adjustment_limit
 FRACTIONS = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
 #: The share of columns whose time axis a dictionary error flips.
 FLIP_SHARE = 0.10
-TIME_AXES = ("before", "concurrent", "after", "unknown")
+#: The tiers a generated timeline orders, earliest first; ``unknown`` places no column.
+TIERS = ("before", "concurrent", "after", "unknown")
 DIRECTION = "!= 0"
 SUPPORTED = "supported"
 _BEFORE = ("site", "age_years", "sex", "baseline_severity", "prior_admissions", "income_k")
@@ -113,7 +115,7 @@ def dictionary_of(
                 "type": "numeric" if numeric else "string",
                 "measure": "scale" if numeric else "nominal",
                 "role": role,
-                "time_axis": axis,
+                "tier": axis,
                 "missing_values": [],
             }
         )
@@ -126,60 +128,76 @@ def timing_dictionary(
     outcomes: tuple[str, ...] = (NUMERIC_OUTCOME, BINARY_OUTCOME),
     before: tuple[str, ...] = _BEFORE,
 ) -> list[dict[str, Any]]:
-    """The dictionary of the table with the time axis as the dataset stage asks it: could any
+    """The dictionary of the table with each tier as the dataset stage asks it: could any
     exposure have changed this column? An exposure and a mediator (which an exposure changes) are
     ``concurrent``, the background is ``before`` and what the outcome causes or what is measured
     after it is ``after``."""
     return [
-        {**row, "time_axis": "concurrent"} if row["column"] in _MEDIATORS else row
+        {**row, "tier": "concurrent"} if row["column"] in _MEDIATORS else row
         for row in dictionary_of(frame, exposures, outcomes, before)
     ]
 
 
-def flip_time_axis(
+def flip_tiers(
     rows: list[dict[str, Any]], seed: int, share: float = FLIP_SHARE
 ) -> list[dict[str, Any]]:
-    """The dictionary with the time axis of each column wrong with probability ``share``: a
-    flipped column gets one of the three other values. The same seed flips the same columns."""
+    """The dictionary with the tier of each column wrong with probability ``share``: a flipped
+    column gets one of the three other values. The same seed flips the same columns."""
     rng = np.random.default_rng([seed, 7])
     out = []
     for row in rows:
         wrong = rng.random() < share
-        others = [axis for axis in TIME_AXES if axis != row["time_axis"]]
-        axis = others[int(rng.integers(len(others)))] if wrong else row["time_axis"]
-        out.append({**row, "time_axis": axis})
+        others = [tier for tier in TIERS if tier != row["tier"]]
+        tier = others[int(rng.integers(len(others)))] if wrong else row["tier"]
+        out.append({**row, "tier": tier})
     return out
 
 
 def _kept_before(rows: list[dict[str, Any]], seed: int) -> str:
     """The one truly ``before`` column that a mostly unlabelled dictionary keeps, picked by the
     seed."""
-    before = [r["column"] for r in rows if r["time_axis"] == "before"]
+    before = [r["column"] for r in rows if r["tier"] == "before"]
     return before[int(np.random.default_rng([seed, 11]).integers(len(before)))]
 
 
 def mostly_unlabelled(rows: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
-    """The dictionary with every time axis ``unknown`` except one column that is truly ``before``,
+    """The dictionary with every tier ``unknown`` except one column that is truly ``before``,
     which the seed picks: a dictionary whose agent could not date most columns."""
     kept = _kept_before(rows, seed)
-    return [{**r, "time_axis": "before" if r["column"] == kept else "unknown"} for r in rows]
+    return [{**r, "tier": "before" if r["column"] == kept else "unknown"} for r in rows]
 
 
 def mostly_concurrent(rows: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
-    """The dictionary with every time axis ``concurrent`` except the one truly ``before`` column
-    that ``mostly_unlabelled`` keeps: a model that took a one-time survey to be measured at once."""
+    """The dictionary with every tier ``concurrent`` except the one truly ``before`` column that
+    ``mostly_unlabelled`` keeps: a model that took a one-time survey to be measured at once."""
     kept = _kept_before(rows, seed)
-    return [{**r, "time_axis": "before" if r["column"] == kept else "concurrent"} for r in rows]
+    return [{**r, "tier": "before" if r["column"] == kept else "concurrent"} for r in rows]
 
 
 def outcome_relative(rows: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
-    """The dictionary with the time axis true relative to the outcome, as the dataset stage asks:
+    """The dictionary with the tier true relative to the outcome, as the dataset stage asks:
     an exposure and a mediator are measured ``before`` the outcome, a column measured after the
     outcome is ``after``. The background, the outcomes and the key keep their clean label."""
     return [
-        {**r, "time_axis": "before"} if r["role"] == "exposure" or r["column"] in _MEDIATORS else r
+        {**r, "tier": "before"} if r["role"] == "exposure" or r["column"] in _MEDIATORS else r
         for r in rows
     ]
+
+
+def timeline_of_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The rows' tiers as a confirmed timeline: the generated labels are what the bench takes as
+    settled, and ``unknown`` places no column. An exposure stays ``concurrent``: a scenario changes
+    what the dictionary says of the other columns, and those are dated against the exposure."""
+    tiers = {r["column"]: "concurrent" if r.get("role") == "exposure" else r["tier"] for r in rows}
+    return {
+        "tiers": [t for t in TIERS if t != "unknown"],
+        "columns": {
+            column: {"value": tier, "source": "codebook", "status": "confirmed"}
+            if tier != "unknown"
+            else {"source": "code", "status": "unknown"}
+            for column, tier in tiers.items()
+        },
+    }
 
 
 def _digest(name: str) -> str:
@@ -192,18 +210,26 @@ def _workspace(
     ws = Workspace(_Host())  # type: ignore[arg-type]  # the host only has to take a write
     numeric = [r["column"] for r in rows if r["type"] == "numeric"]
     keys = [r["column"] for r in rows if r["role"] == "key"]
-    anomalies = [
-        {"id": f"near_copy:{a}+{b}", "kind": "near_copy", "columns": [a, b]}
+    findings = [
+        {
+            "id": f"{NEAR_COPY}:{a}+{b}",
+            "check_id": NEAR_COPY,
+            "category": "plausibility",
+            "columns": [a, b],
+        }
         for a, b in near_copies(frame, numeric, keys, len(numeric))["pairs"]
     ]
-    put(ws, "variables", rows, Actor.code)
+    published = [{k: v for k, v in r.items() if k != "tier"} for r in rows]
+    put(ws, "variables", published, Actor.code)
+    put(ws, "findings", findings, Actor.code)
     put(
         ws,
         "snapshot",
         {
-            "dictionary": rows,
+            "dictionary": published,
             "sources": [{"role": "primary", "sha256": digest}],
-            "profile": {"anomalies": anomalies},
+            "timeline": timeline_of_rows(rows),
+            "findings": findings,
         },
         Actor.code,
     )

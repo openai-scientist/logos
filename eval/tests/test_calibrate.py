@@ -2,6 +2,10 @@
 
 import math
 
+import numpy as np
+import pandas as pd
+from logos_execution.settings import ExecutionSettings
+
 from logos_eval import calibrate as c
 
 
@@ -19,6 +23,26 @@ def _vif_line(null, supported, flagged, kind=None):
         ],
         "flagged": {"5": flagged[0], "10": flagged[1], "20": flagged[2]},
     }
+
+
+def test_the_scan_leaves_out_a_column_the_tiers_place_after_the_outcome(monkeypatch):
+    columns = {
+        c.MAIN_OUTCOME: "after",
+        c.MAIN_EXPOSURE: "concurrent",
+        "early": "before",
+        "late": "after",
+    }
+    frame = pd.DataFrame({name: np.arange(40.0) * (i + 1) for i, name in enumerate(columns)})
+    rows = [{"column": name, "tier": tier} for name, tier in columns.items()]
+    fitted = []
+
+    def no_fit(_frame, exposure, **_kwargs):
+        fitted.append(exposure)
+
+    monkeypatch.setattr(c, "fit_pair", no_fit)
+    labels = np.full(len(frame), c.CONFIRMATION)
+    assert c._scan_and_confirm(frame, rows, labels, [], ExecutionSettings()) == {"cards": []}
+    assert fitted == ["early"]  # a column before the outcome is screened, the later one is not
 
 
 def test_the_g1_limit_is_the_level_plus_two_standard_errors():

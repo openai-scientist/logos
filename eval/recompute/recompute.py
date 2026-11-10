@@ -401,6 +401,12 @@ class Release:
         self.kind: dict[str, str] = {}
         self.shown: dict[str, list[str]] = {}
         self.merged: dict[str, bool] = {}
+        #: the columns of numbers whose measure is ordinal: one number when only a covariate
+        self.ordinal = {
+            c["name"]
+            for c in args["columns"]
+            if c["kind"] == "numeric" and (measures or {}).get(c["name"]) == "ordinal"
+        }
         read = frame
         if args.get("rows"):
             # the release read only the named parts of the split, chosen before the population
@@ -445,12 +451,13 @@ class Release:
             self.shown[name] = shown
             self.merged[name] = bool((~counts.index.isin(shown)).any())
 
-    def column(self, frame: pd.DataFrame, name: str) -> pd.Series:
-        """The column as the analysis reads it: floats for a numeric column; for a categorical
-        one, text where every level the release hides is the merged group."""
+    def column(self, frame: pd.DataFrame, name: str, *, covariate: bool = False) -> pd.Series:
+        """The column as the analysis reads it: floats for a numeric column, and for an ordinal
+        column of numbers that is only a ``covariate``; for a categorical one, text where every
+        level the release hides is the merged group."""
         if name not in self.kind:
             raise Unproven(f"the release does not describe the column {name}")
-        if self.kind[name] == "numeric":
+        if self.kind[name] == "numeric" or (covariate and name in self.ordinal):
             numbers = pd.to_numeric(_cells(frame[name]), errors="coerce").astype(float)
             return numbers.mask(~np.isfinite(numbers))
         text = _cells(frame[name])
@@ -530,7 +537,13 @@ def analysed_frame(
     needed = {n for n in names if n not in produced} | {
         n for t in transforms for n in t["variables"] if n not in produced
     }
-    cols = {n: release.column(kept, n) for n in sorted(needed)}
+    roles = {
+        *program["outcome"],
+        *program["exposure"],
+        *(n for t in transforms for n in t["variables"]),
+    }
+    adjusting = set(program["covariates"]) - roles
+    cols = {n: release.column(kept, n, covariate=n in adjusting) for n in sorted(needed)}
     binarized: set[str] = set()
     for t in transforms:
         if any(n not in cols for n in t["variables"]):
@@ -1028,7 +1041,8 @@ def _findings(plan: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
         "part); one without it read every row of the table.",
         "The plan does not state how a whole-number column of a short range with a nominal or "
         "ordinal measure enters a model. The release calls it numeric; the analysis reads it as "
-        "a category, one dummy column for each level but the first. This script applies the same "
+        "a category, one dummy column for each level but the first, except an ordinal column "
+        "that is only a covariate, which enters as one number. This script applies the same "
         f"rule, a range under {CODED_RANGE}, to the values of the rows the release read.",
     ]
     families = {e.get("family") for e in entries}

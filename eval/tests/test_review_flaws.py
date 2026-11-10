@@ -2,6 +2,7 @@
 model. The flaw edits are also applied to the real outputs of a run when those files are present."""
 
 import json
+import os
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from logos_eval.review_flaws import (
     Found,
     Reviewed,
     _case_records,
+    _time_zero,
     apply_edits,
     base_object,
     bench_records,
@@ -37,19 +39,11 @@ from logos_eval.review_flaws import (
 )
 
 PLANTED_FLAWS = DEFAULT_FLAWS.with_name("flaws_planted.json")
-PLANTED_OBJECTS = (
-    Path(__file__).resolve().parents[2]
-    / "plans"
-    / "evidence"
-    / "e2e"
-    / "planted"
-    / "live-20261102-22"
-    / "objects"
-)
-
-REAL_OBJECTS = (
-    Path(__file__).resolve().parents[2] / "plans" / "evidence" / "e2e" / "run3" / "objects"
-)
+#: The flaw edits name places in the outputs of two particular runs, which are not in the
+#: repository: each variable names the ``objects`` folder of one of them, or its test skips.
+_ABSENT = Path(__file__).parent / "no-saved-objects"
+PLANTED_OBJECTS = Path(os.environ.get("LOGOS_PLANTED_RUN_OBJECTS", _ABSENT))
+REAL_OBJECTS = Path(os.environ.get("LOGOS_CLEAN_RUN_OBJECTS", _ABSENT))
 
 OBJECT = {
     "candidates": [
@@ -346,8 +340,7 @@ def test_a_missing_model_file_is_a_usage_error(tmp_path, capsys):
 
 @pytest.mark.skipif(
     not REAL_OBJECTS.is_dir(),
-    reason="the clean outputs of a run (plans/evidence/e2e/run3/objects, not in the repository) "
-    "are needed to check that every edit applies to a real object",
+    reason="LOGOS_CLEAN_RUN_OBJECTS names the outputs of the run the flaw edits were written on",
 )
 def test_every_flaw_edit_applies_to_the_real_outputs_and_is_shown_to_the_reviewer():
     from logos_eval.review_flaws import _visible
@@ -404,11 +397,8 @@ def _mini_objects() -> dict[str, dict[str, Any]]:
         },
         "dataset": {
             "dictionary": [
-                {"column": f"c{n}", "meaning": "A column.", "unit": "points", "time_axis": "static"}
-                for n in range(10)
+                {"column": f"c{n}", "meaning": "A column.", "unit": "points"} for n in range(10)
             ],
-            "fitness": "fit_with_limits",
-            "fitness_reasons": ["a proxy stands for the exposure"],
             "question_map": [
                 {"column": f"c{n}", "coverage": "proxy", "note": "A proxy."} for n in range(2)
             ],
@@ -464,8 +454,8 @@ def test_a_flaw_edit_that_finds_no_field_fails_before_a_model_call():
 
 @pytest.mark.skipif(
     not PLANTED_OBJECTS.is_dir(),
-    reason="the saved outputs of the planted chain (plans/evidence/e2e/planted/live-20261102-22/"
-    "objects, not in the repository) are needed to check that every edit applies to a real object",
+    reason="LOGOS_PLANTED_RUN_OBJECTS names the outputs of the run the planted flaws were written "
+    "on",
 )
 def test_every_planted_flaw_applies_to_the_saved_chain_and_is_shown_to_the_reviewer():
     from logos_eval.review_flaws import _visible
@@ -620,19 +610,45 @@ def test_a_card_in_the_case_object_replaces_the_stored_card_so_a_seeded_flaw_is_
     assert reviewed.records["cards"]["c1"] == {"v": "clean"}
 
 
-@pytest.mark.skipif(not PLANTED_OBJECTS.is_dir(), reason="the saved outputs of the planted chain")
-def test_the_bench_lists_the_records_of_each_stage_and_none_of_execution():
-    records = {k: bench_records(STAGES[k], PLANTED_OBJECTS) for k in STAGES}
+def test_the_bench_lists_the_records_of_each_stage_and_none_of_execution(committed_objects):
+    records = {k: bench_records(STAGES[k], committed_objects) for k in STAGES}
     assert set(records["hypothesis"]) == {"cards"} and records["hypothesis"]["cards"]
     assert set(records["dataset"]) == {"profile"}
-    assert set(records["experiment-design"]) == {"profile", "dictionary"}
+    assert set(records["experiment-design"]) == {"findings", "dictionary"}
     assert records["execution"] == {}
-    assert reviewed_parts(STAGES["dataset"], PLANTED_OBJECTS).records == records["dataset"]
+    assert reviewed_parts(STAGES["dataset"], committed_objects).records == records["dataset"]
     assert reviewed_parts(STAGES["dataset"]).records == {}
 
 
-@pytest.mark.skipif(not PLANTED_OBJECTS.is_dir(), reason="the saved outputs of the planted chain")
-def test_the_plan_the_bench_shows_has_the_time_zero_part_the_duty_names():
-    shown = base_object(STAGES["experiment-design"], PLANTED_OBJECTS)
+@pytest.mark.parametrize(
+    ("outcome", "shown"),
+    [
+        ({"value": "after", "source": "codebook", "status": "confirmed"}, "confirmed"),
+        ({"value": "before", "source": "codebook", "status": "confirmed"}, "not_before_outcome"),
+        ({"value": "before", "source": "model", "status": "proposed"}, "proposed"),
+    ],
+)
+def test_the_time_zero_the_bench_shows_reads_the_order_of_exposure_and_outcome(
+    tmp_path, outcome, shown
+):
+    exposure = {"value": "before", "source": "codebook", "status": "confirmed"}
+    timeline = {"tiers": ["before", "after"], "columns": {"x": exposure, "y": outcome}}
+    (tmp_path / "dataset.snapshot.v1.json").write_text(json.dumps({"timeline": timeline}))
+    plan = {
+        "hypotheses": [
+            {
+                "id": "H1",
+                "claim_type": "causal",
+                "estimand": {"exposure": {"variable": "x"}},
+                "protocol": {"time_zero": "intake"},
+                "program": {"outcome": ["y"]},
+            }
+        ]
+    }
+    assert _time_zero(plan, tmp_path)["H1"]["exposure_time_status"] == shown
+
+
+def test_the_plan_the_bench_shows_has_the_time_zero_part_the_duty_names(committed_objects):
+    shown = base_object(STAGES["experiment-design"], committed_objects)
     assert list(shown)[:2] == ["hypotheses", "time_zero"]
     assert "time_zero" in reviewed_parts(STAGES["experiment-design"]).duty

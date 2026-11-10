@@ -32,7 +32,7 @@ from logos_eval.gate_run import (
     SUPPORTED,
     analyse,
     dictionary_of,
-    flip_time_axis,
+    flip_tiers,
     mostly_unlabelled,
     score_table,
 )
@@ -57,7 +57,7 @@ def _log(text: str) -> None:
 #: Each scenario's dictionary, from the clean one and the seed.
 _READ_AS = {
     CLEAN: lambda clean, seed: clean,
-    WRONG_10: flip_time_axis,
+    WRONG_10: flip_tiers,
     MOSTLY_UNLABELLED: mostly_unlabelled,
 }
 
@@ -188,7 +188,7 @@ def judge_gates(tables: list[dict[str, Any]], required: int) -> dict[str, Any]:
             },
             {
                 "id": "G3",
-                "bar": f"with 10% of time_axis wrong: G2 falls by at most {100 * FALL_MAX:.0f} "
+                "bar": f"with 10% of the tiers wrong: G2 falls by at most {100 * FALL_MAX:.0f} "
                 f"points and G1 at most {_pct(G1_MAX)}",
                 "value": f"G2 {_cell(g2_flip)}, a fall of "
                 f"{'n/a' if fall is None else f'{100 * fall:.1f} points'}; G1 {_cell(g1_flip)}",

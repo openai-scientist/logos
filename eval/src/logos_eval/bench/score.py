@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from logos_eval.bench.answer import Answer, Sign, load_answer, sign_of
+from logos_eval.bench.answer import Answer, Sign, sign_of
 from logos_eval.scoring import identity_keys
 
 CORRECT = "correct"
@@ -316,10 +316,6 @@ def score_planted(answer: Answer | None, truth_path: Path) -> Result:
         ends = answer.ci_low, answer.ci_high
         result.detail["effect_inside_interval"] = ends[0] <= truth["effect"] <= ends[1]
     return result
-
-
-def score_planted_file(answer_path: Path, truth_path: Path) -> Result:
-    return score_planted(load_answer(answer_path), truth_path)
 
 
 # -- pairs --------------------------------------------------------------------------------------

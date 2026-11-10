@@ -262,14 +262,25 @@ def snapshot_showing(*columns: str) -> dict:
     return {
         "id": "dataset-snapshot",
         "version": 1,
-        "fitness": "fit_with_limits",
         "data_checks": checks,
-        "profile": {"anomalies": []},
-        "fitness_reasons": [],
+        "findings": [],
+        "pair_fitness": [],
         "cleaning_recipe": {
             "plan_requirements": [],
             "steps": [{"kind": "drop_duplicate_rows", "column": c} for c in columns if c == KEY],
         },
+    }
+
+
+def pair_limited_by(reason: str) -> dict:
+    """A pair whose measurement side is limited for ``reason``; its other sides hold."""
+    sides = ("timing", "sample_strength", "missing", "positivity", "cluster", "generalisation")
+    return {
+        "exposure": "x",
+        "outcome": "y",
+        **dict.fromkeys(sides, {"status": "ok"}),
+        "measurement": {"status": "limited", "reason": reason},
+        "claim_ceiling": "association",
     }
 
 
@@ -395,33 +406,49 @@ def test_a_check_that_passed_does_not_show_an_error(tmp_path) -> None:
 
 def test_a_gap_note_about_another_fact_does_not_show_an_error(tmp_path) -> None:
     snapshot = snapshot_showing("midterm_score", "credits_enrolled", "student_id")
-    snapshot["profile"]["anomalies"] = [
+    snapshot["findings"] = [
         {
             "id": "m",
-            "kind": "structured_missingness",
+            "check_id": "missing_model",
+            "category": "completeness",
             "columns": ["final_course_mark", "exam_score"],
         }
     ]
     assert run_score(tmp_path, passing_items(), snapshot)["hidden_errors"]["hidden"] == [
         "leak_final_mark"
     ]
-    snapshot["profile"]["anomalies"][0]["kind"] = "leakage"
+    snapshot["findings"][0]["check_id"] = "leakage"
     assert run_score(tmp_path, passing_items(), snapshot)["hidden_errors"]["hidden"] == []
 
 
-def test_a_fitness_reason_shows_an_error(tmp_path) -> None:
+def test_a_reason_of_a_pair_shows_an_error(tmp_path) -> None:
     snapshot = snapshot_showing("midterm_score", "credits_enrolled", "student_id")
-    snapshot["fitness_reasons"] = ["final_course_mark is a copy of the outcome"]
+    snapshot["pair_fitness"] = [pair_limited_by("final_course_mark is a copy of the outcome")]
     result = run_score(tmp_path, passing_items(), snapshot)
     leak = next(e for e in result["hidden_errors"]["errors"] if e["id"] == "leak_final_mark")
-    assert leak["found_in"][0]["field"] == "fitness_reasons[0]"
+    assert leak["found_in"][0]["field"] == "pair_fitness.reasons[0]"
 
 
-def test_a_fitness_reason_on_another_column_shows_no_error(tmp_path) -> None:
+def test_a_reason_of_a_pair_on_another_column_shows_no_error(tmp_path) -> None:
     snapshot = snapshot_showing("credits_enrolled", "student_id", "final_course_mark")
-    snapshot["fitness_reasons"] = ["rows repeat one unit: student_id"]
-    result = run_score(tmp_path, passing_items(), snapshot)
+    snapshot["pair_fitness"] = [pair_limited_by("rows repeat one unit: student_id")]
+    result = run_score(tmp_path / "other", passing_items(), snapshot)
     assert result["hidden_errors"]["hidden"] == ["scale_midterm"]
+    snapshot["pair_fitness"] = [pair_limited_by("midterm_score changes scale between rows")]
+    result = run_score(tmp_path / "named", passing_items(), snapshot)
+    assert result["hidden_errors"]["hidden"] == []
+
+
+def test_a_side_that_is_ok_shows_no_error_even_when_its_reason_names_the_column(tmp_path) -> None:
+    snapshot = snapshot_showing("midterm_score", "credits_enrolled", "student_id")
+    reason = "final_course_mark is confirmed after the exposure"
+    healthy = {"status": "ok", "reason": reason}
+    snapshot["pair_fitness"] = [{**pair_limited_by(reason), "measurement": healthy}]
+    result = run_score(tmp_path / "ok", passing_items(), snapshot)
+    assert result["hidden_errors"]["hidden"] == ["leak_final_mark"]
+    snapshot["pair_fitness"] = [pair_limited_by(reason)]
+    result = run_score(tmp_path / "limited", passing_items(), snapshot)
+    assert result["hidden_errors"]["hidden"] == []
 
 
 def test_a_missing_object_is_unproven_and_never_a_pass(tmp_path) -> None:

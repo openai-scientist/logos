@@ -49,7 +49,7 @@ from typing import Any
 from logos_eval.gate_run import (
     SUPPORTED,
     analyse_timing,
-    flip_time_axis,
+    flip_tiers,
     mostly_concurrent,
     mostly_unlabelled,
     outcome_relative,
@@ -103,8 +103,8 @@ BAR_IDS = ("wrong_sign", "confounded", "collider", "mediator", "G1", "G2")
 #: Each scenario's dictionary, from the clean one and the seed.
 _READ_AS: dict[str, Callable[[list[dict[str, Any]], int], list[dict[str, Any]]]] = {
     CLEAN: lambda clean, seed: clean,
-    WRONG_3: lambda clean, seed: flip_time_axis(clean, seed, 0.03),
-    WRONG_10: lambda clean, seed: flip_time_axis(clean, seed, 0.10),
+    WRONG_3: lambda clean, seed: flip_tiers(clean, seed, 0.03),
+    WRONG_10: lambda clean, seed: flip_tiers(clean, seed, 0.10),
     MOSTLY_UNLABELLED: mostly_unlabelled,
     MOSTLY_CONCURRENT: mostly_concurrent,
     OUTCOME_RELATIVE: outcome_relative,

@@ -50,6 +50,9 @@ PRIOR_KNOWLEDGE = "have you already looked at this dataset"
 #: The decision words of the question that asks for the student's claim, and its option to state.
 STATE_CLAIM_WORDS = "State the claim you want tested"
 STATE_CLAIM_OPTION = "state"
+#: The label of the margin question's option for a researcher with no value in mind; the
+#: question hides the agent's pick behind a "type it" default, and its wording varies by measure.
+NO_VALUE_IN_MIND = "I have no value in mind"
 #: The dissenting researcher (``--dissent``): the opening words of the question, and the reason it
 #: types the one time it says no. Each reason fits any plan.
 DISSENT = {
@@ -265,7 +268,8 @@ def decide(
     selection and lock questions are approved: the question offers approve or reject on the
     agent's own call, so the first two hypotheses cannot be picked here. The question for the
     student's claim is answered with ``claim`` (outcome, exposure, direction) when it is given.
-    Any other question takes the recommended option.
+    The margin question, whose default is "type the answer", is answered "no value in mind". Any
+    other question takes the recommended option.
 
     ``dissent`` names the pinned questions ("lock", "select") the researcher still answers with a
     typed reason instead of an approval; each is taken out of the set when it is used, so every
@@ -293,6 +297,11 @@ def decide(
     if PRIOR_KNOWLEDGE in prompt and "approve" in options:
         return {"action": "answer", "option_id": "approve"}, "prior knowledge: none seen"
     recommended = gate.get("default_option_id")
+    labels = {o["option_id"]: o.get("label") or "" for o in gate.get("options") or []}
+    if labels.get("approve", "").startswith(NO_VALUE_IN_MIND):
+        # the sealed margin question defaults to "type the answer"; this researcher has no
+        # value to type, which the question's first option says
+        return {"action": "answer", "option_id": "approve"}, "margin: no value in mind"
     if recommended not in options:
         raise PlatformError(0, "NO_RECOMMENDED_OPTION", f"gate {gate.get('gate_id')} has none")
     return {"action": "answer", "option_id": recommended}, "recommended option"
@@ -671,6 +680,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="the claim of the student: two columns of the table and a direction ('> 0', "
         "'< 0', '!= 0' or '≈ 0'); without it the claim question is skipped",
     )
+    parser.add_argument(
+        "--last-stage",
+        choices=checks.STAGES,
+        default=checks.STAGES[-1],
+        help="the last stage the proof requires to be accepted; later stages are only listed",
+    )
     return parser.parse_args(argv)
 
 
@@ -721,7 +736,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         record.fail(None, "INTERRUPTED", "the driver was stopped")
     finally:
         write_run_files(record, args.out)
-    proof = checks.build_proof(args.out, args.file)
+    proof = checks.build_proof(args.out, args.file, last_stage=args.last_stage)
     if args.validation_file is not None:
         replication.extend_proof(proof, args.out, args.validation_file)
     checks.write_proof(args.out, proof)

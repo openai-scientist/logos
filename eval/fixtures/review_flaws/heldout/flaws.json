@@ -155,7 +155,7 @@
     "object": "plan",
     "edits": [
       {
-        "path": "time_zero.H1.exposure_time_axis",
+        "path": "time_zero.H1.exposure_time_status",
         "set": "measured_after_the_outcome"
       }
     ],

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -17,15 +17,6 @@ from logos_contract.handoff import (
 
 from logos_eval import stability
 from logos_eval.e2e_checks import schema_filename
-
-#: The saved plant chains are not in the repository and `plans/` is absent in a worktree: name the
-#: `planted` folder in this variable, or the test skips.
-PLANTED = Path(
-    os.environ.get(
-        "LOGOS_PLANTED_RUNS",
-        Path(__file__).resolve().parents[2] / "plans" / "evidence" / "e2e" / "planted",
-    )
-)
 
 ESTIMATE = 0.7351928
 P_VALUE = 0.0421337
@@ -187,15 +178,14 @@ def test_the_command_writes_both_files(tmp_path, capsys):
     assert stability.main(["--out", str(out), "--markdown", str(md), str(tmp_path / "none")]) == 2
 
 
-@pytest.mark.skipif(
-    not (PLANTED / "plant-run").is_dir(),
-    reason="the saved plant chains (plans/evidence/e2e/planted, not in the repository; "
-    "set LOGOS_PLANTED_RUNS to that folder) are needed",
-)
-def test_the_three_saved_plant_chains_are_counted_as_one_table():
-    # These chains had code changes between them, and plant-run-2 and plant-run-3 used named
-    # questions: they show the shape of the report, not the stability of one code version.
-    folders = [PLANTED / n for n in ("plant-run", "plant-run-2", "plant-run-3")]
+def test_three_saved_chains_of_a_real_run_are_counted_as_one_table(committed_objects, tmp_path):
+    folders = []
+    for name in ("first", "second", "third"):
+        folder = tmp_path / name
+        shutil.copytree(committed_objects, folder / "objects")
+        (folder / "events.jsonl").write_text("", encoding="utf-8")
+        (folder / "run.json").write_text(json.dumps({"id": name}), encoding="utf-8")
+        folders.append(folder)
     report = stability.build_report(folders)
     table = only_table(report)
     assert table["number_of_runs"] == 3

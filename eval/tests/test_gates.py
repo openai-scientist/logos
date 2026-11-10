@@ -11,9 +11,11 @@ from logos_eval.gate_run import (
     SUPPORTED,
     analyse,
     dictionary_of,
-    flip_time_axis,
+    flip_tiers,
     mostly_unlabelled,
+    outcome_relative,
     score_table,
+    timeline_of_rows,
 )
 from logos_eval.gate_table import EXPOSURES, generate
 from logos_eval.gates import (
@@ -31,7 +33,7 @@ from logos_eval.gates import (
 def read(seed: int, null: bool, flipped: bool = False) -> list[dict]:
     frame, truth = generate(seed, 8000, null=null)
     rows = dictionary_of(frame, EXPOSURES)
-    rows = flip_time_axis(rows, seed) if flipped else rows
+    rows = flip_tiers(rows, seed) if flipped else rows
     return score_table(analyse(frame, rows, f"gate:{seed}:{null}"), truth)
 
 
@@ -69,12 +71,12 @@ def test_the_same_table_and_name_give_the_same_choices():
     assert [r["covariates"] for r in first] == [r["covariates"] for r in again]
 
 
-def test_a_flipped_dictionary_changes_about_a_tenth_of_the_time_axis_values():
+def test_a_flipped_dictionary_changes_about_a_tenth_of_the_tiers():
     frame, _ = generate(PLANTED_SEED0, 500)
     rows = dictionary_of(frame, EXPOSURES)
-    flipped = flip_time_axis(rows, 1)
-    assert flipped == flip_time_axis(rows, 1)
-    changed = sum(a["time_axis"] != b["time_axis"] for a, b in zip(rows, flipped, strict=True))
+    flipped = flip_tiers(rows, 1)
+    assert flipped == flip_tiers(rows, 1)
+    changed = sum(a["tier"] != b["tier"] for a, b in zip(rows, flipped, strict=True))
     assert 0 < changed < len(rows) / 2
 
 
@@ -101,14 +103,33 @@ def test_a_gate_fails_when_the_bar_is_missed_and_has_no_result_below_the_full_si
 def test_mostly_unlabelled_keeps_one_true_before_column_chosen_by_the_seed() -> None:
     frame, _ = generate(PLANTED_SEED0, 300)
     clean = dictionary_of(frame, EXPOSURES)
-    before = {r["column"] for r in clean if r["time_axis"] == "before"}
+    before = {r["column"] for r in clean if r["tier"] == "before"}
     kept = []
     for seed in range(20):
         rows = mostly_unlabelled(clean, seed)
-        (one,) = [r["column"] for r in rows if r["time_axis"] != "unknown"]
+        (one,) = [r["column"] for r in rows if r["tier"] != "unknown"]
         assert one in before and rows == mostly_unlabelled(clean, seed)
         kept.append(one)
     assert len(set(kept)) > 1
+
+
+def test_a_scenario_changes_the_other_columns_and_keeps_the_exposures_concurrent() -> None:
+    frame, _ = generate(PLANTED_SEED0, 300)
+    clean = dictionary_of(frame, EXPOSURES)
+    for rows in (
+        mostly_unlabelled(clean, 0),
+        outcome_relative(clean, 0),
+        flip_tiers(clean, 0, share=1.0),
+    ):
+        columns = timeline_of_rows(rows)["columns"]
+        assert {columns[e]["value"] for e in EXPOSURES} == {"concurrent"}
+
+
+def test_a_mostly_unlabelled_dictionary_adjusts_for_the_one_column_it_dates() -> None:
+    frame, _ = generate(PLANTED_SEED0, 2000)
+    rows = mostly_unlabelled(dictionary_of(frame, EXPOSURES), 0)
+    (kept,) = [r["column"] for r in rows if r["tier"] != "unknown"]
+    assert any(kept in r["covariates"] for r in analyse(frame, rows, "kept"))
 
 
 def test_a_scenario_reports_its_gates_and_the_mediator_counts_on_small_tables() -> None:
