@@ -16,6 +16,8 @@ dependencies = [
     "logos-hypothesis",
     "logos-experiment-design",
     "logos-execution",
+    "logos-paper",
+    "logos-runner",
     "logos-analysis",
     "pandas>=2.2",
     "pyyaml>=6",
@@ -47,3 +49,5 @@ logos-analysis = { workspace = true }
 logos-experiment-design = { workspace = true }
 logos-execution = { workspace = true }
 logos-hypothesis = { workspace = true }
+logos-paper = { workspace = true }
+logos-runner = { workspace = true }

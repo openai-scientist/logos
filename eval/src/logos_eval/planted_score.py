@@ -335,6 +335,25 @@ def _columns_used(plan: Mapping[str, Any]) -> set[str]:
     return used
 
 
+def _readers(plan: Mapping[str, Any], column: str) -> list[Mapping[str, Any]]:
+    """The programs of the plan that read ``column``, directly or through a transform."""
+    found = []
+    for hypothesis in plan.get("hypotheses") or []:
+        program = hypothesis["program"]
+        names = [
+            *(program.get("exposure") or []),
+            *(program.get("outcome") or []),
+            *(program.get("covariates") or []),
+        ]
+        if column in _resolve(program, names):
+            found.append(program)
+    return found
+
+
+def _filters_on_context(program: Mapping[str, Any], context: list[str]) -> bool:
+    return any(item.get("variable") in context for item in program.get("population") or [])
+
+
 def _treatment(
     artefact: Mapping[str, Any], snapshot: Mapping[str, Any], plan: Mapping[str, Any] | None
 ) -> str:
@@ -347,6 +366,10 @@ def _treatment(
         return "handled"
     if plan is None:
         return "visible"
+    context = artefact.get("context")
+    readers = _readers(plan, column) if context else []
+    if readers and all(_filters_on_context(program, context) for program in readers):
+        return "handled"
     if artefact["kind"] == "duplicated_block" or column in _columns_used(plan):
         return "visible_unhandled"
     return "not_used"

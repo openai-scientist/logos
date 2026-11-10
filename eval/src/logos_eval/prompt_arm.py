@@ -12,22 +12,33 @@ failed, or whose column is not in the table, is dropped and the reason is record
 in the answer is copied by code from the run; the model writes no number. Every verdict is the
 model's own: no code judges it. A limit ends the run on the answer given so far; a run that
 never gave a final answer saves an empty one.
+
+    python -m logos_eval.prompt_arm --table T.csv --problem "..." --out DIR [--tokens N]
+
+The command takes the stage model of ``deploy/.env`` as the driver ``logos_eval.e2e`` does, and
+analyses in the Docker sandbox of the runner. ``DIR`` is then ready for
+``python -m logos_eval.planted score``.
 """
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import json
 import re
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from logos_analysis.sandbox import Limits, Sandbox, SandboxError
+from logos_analysis.sandbox import DockerSandbox, Limits, Sandbox, SandboxError
+from logos_contract import ModelConfig
 from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, DatasetSnapshot, EvidenceBundle
 
-from logos_eval.e2e_checks import OBJECTS_DIR, RUN_FILE, schema_filename
+from logos_eval.e2e_checks import OBJECTS_DIR, RUN_FILE, git_head, schema_filename
+from logos_eval.env import EnvError, load_run_env
 
 SYSTEM_PROMPT = Path(__file__).resolve().parents[2] / "fixtures" / "prompt_arm" / "system.md"
 ARM = "prompt_and_llm"
@@ -84,6 +95,8 @@ class ArmRun:
     turns: int
     runs: list[Run] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    #: The git commit when the run started; the scorer checks it against the frozen commit.
+    commit: str | None = None
 
 
 # -- what the model is shown ----------------------------------------------------------------------
@@ -171,9 +184,11 @@ async def run_arm(
     *,
     sandbox: Sandbox,
     limits: ArmLimits,
+    problem: str | None = None,
 ) -> ArmRun:
     """Let ``model`` analyse ``frame`` and save the objects ``planted_score.score`` reads in
-    ``out``. The scorer is not called here."""
+    ``out``. The model gets the same research ``problem`` as the pipeline when one is given. The
+    scorer is not called here."""
     if frame.empty:
         raise ArmError("the table has no rows")
     parquet = frame.to_parquet()
@@ -181,12 +196,13 @@ async def run_arm(
         {"role": "system", "content": SYSTEM_PROMPT.read_text(encoding="utf-8")},
         {
             "role": "user",
-            "content": "The table profile:\n"
+            "content": (f"The research problem:\n{problem}\n\n" if problem else "")
+            + "The table profile:\n"
             + json.dumps(profile(frame))
             + f"\nTokens left: {limits.tokens}. Begin.",
         },
     ]
-    state = ArmRun(ended="turns", tokens=0, turns=0)
+    state = ArmRun(ended="turns", tokens=0, turns=0, commit=git_head())
     answer: dict[str, Any] | None = None
     while state.turns < limits.turns:
         if state.tokens >= limits.tokens:
@@ -314,6 +330,7 @@ def _save(out: Path, objects: Mapping[str, Any], state: ArmRun) -> None:
         (folder / schema_filename(schema_id)).write_text(text, encoding="utf-8")
     run = {
         "arm": ARM,
+        "commit": state.commit,
         "ended": state.ended,
         "tokens": state.tokens,
         "turns": state.turns,
@@ -324,3 +341,94 @@ def _save(out: Path, objects: Mapping[str, Any], state: ArmRun) -> None:
         ],
     }
     (out / RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
+
+
+# -- the command ----------------------------------------------------------------------------------
+
+
+def gateway_model(config: ModelConfig) -> Model:
+    """The model of the arm on the gateway the pipeline uses. The key stays in memory."""
+    from logos_contract import ModelRole
+    from logos_engine import UsageMeter
+    from logos_hypothesis.llm.factory import client_factory
+    from logos_hypothesis.settings import HypothesisSettings
+
+    llm = client_factory()(ModelRole.stage, config, UsageMeter(), HypothesisSettings())
+
+    async def call(messages: Sequence[Message]) -> Reply:
+        reply = await asyncio.to_thread(llm.complete, [dict(m) for m in messages], [])
+        if reply.attempts:  # every try counts, as it does for the pipeline
+            tokens = sum(int(a.get("tokens") or 0) for a in reply.attempts)
+        elif reply.usage is not None:
+            tokens = reply.usage.input_tokens + reply.usage.output_tokens
+        else:
+            tokens = llm.max_tokens  # nothing reported: charged the ceiling, never under
+        return Reply(reply.content, tokens)
+
+    return call
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="logos_eval.prompt_arm", description=__doc__.split("\n\n")[0]
+    )
+    parser.add_argument("--table", type=Path, required=True, help="the table to analyse (CSV)")
+    parser.add_argument("--problem", required=True, help="the research question, as text")
+    parser.add_argument("--out", type=Path, required=True, help="folder for the saved output")
+    parser.add_argument(
+        "--tokens", type=int, default=2_000_000, help="token budget; give the pipeline's budget"
+    )
+    parser.add_argument("--turns", type=int, default=40, help="most model replies")
+    parser.add_argument(
+        "--seconds-per-analysis", type=float, default=120.0, help="time limit of one analysis"
+    )
+    return parser.parse_args(argv)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    model: Model | None = None,
+    sandbox: Sandbox | None = None,
+) -> int:
+    """Run the arm on a table. ``model`` and ``sandbox`` default to the stage model of
+    ``deploy/.env`` and the Docker sandbox."""
+    args = parse_args(argv)
+    if not args.table.is_file():
+        print(f"no such file: {args.table}", file=sys.stderr)
+        return 2
+    try:
+        frame = pd.read_csv(args.table)
+    except (OSError, ValueError) as exc:
+        print(f"prompt_arm: cannot read the table: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    try:
+        if model is None:
+            config = ModelConfig.model_validate(load_run_env().stage.as_request())
+            model = gateway_model(config)
+        limits = ArmLimits(args.tokens, args.turns, args.seconds_per_analysis)
+        state = asyncio.run(
+            run_arm(
+                model,
+                frame,
+                args.out,
+                sandbox=sandbox or DockerSandbox(),
+                limits=limits,
+                problem=args.problem,
+            )
+        )
+    except (EnvError, ArmError) as exc:
+        print(f"prompt_arm: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - an unusable model entry or a provider failure; its text may hold the key
+        print(f"prompt_arm: the model could not be used: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    print(
+        f"ended {state.ended}: {state.turns} turns, {state.tokens} tokens, {len(state.runs)} "
+        f"analyses, {len(state.issues)} issues; saved in {args.out}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

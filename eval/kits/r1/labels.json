@@ -1,0 +1,395 @@
+[
+ {
+  "study": 1,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 2,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": true,
+  "task": "r1-02",
+  "group": "A",
+  "confirmation": "independent_agent_no_person_confirmed",
+  "agent_status": "confirmed",
+  "agent_label": true,
+  "score_report_id": "30532v1A",
+  "agent_quote": "Thus, this replication of the claim was successful according to the SCORE criteria - the replication produced a statistically significant result (p < .001) that corresponded to an effect in the same pattern compared to the original study.",
+  "agent_note": "SCORE row Blxd_single-trace, report 30532v1A, is true (coefficient -0.0261, p = 3.6e-10). The report says the revised analysis, not the preregistered one (p = .84), is the evidence for SCORE.",
+  "agent_source": "2/gt/human_report.pdf, Description of revised replication result; SCORE repli_outcomes"
+ },
+ {
+  "study": 3,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-03",
+  "group": "C",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 4,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-04",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 5,
+  "criteria_met": true,
+  "basis": "SCORE rows mixed, report says successful",
+  "ambiguous": true,
+  "task": null,
+  "group": "D",
+  "confirmation": "independent_agent_no_person_confirmed",
+  "agent_status": "confirmed",
+  "agent_label": true,
+  "score_report_id": "79450zR7",
+  "agent_quote": "Thus, this replication of the claim was successful according to the SCORE criteria.",
+  "agent_note": "SCORE row AqDO_single-trace, report 79450zR7, is true (marginal effect -0.00733, p = 0.021). The false row of the same paper (AqDO_ywjwq1) is another claim of another project.",
+  "agent_source": "5/gt/human_report.pdf, Replication Result; SCORE repli_outcomes"
+ },
+ {
+  "study": 6,
+  "criteria_met": true,
+  "basis": "SCORE rows mixed, report says successful",
+  "ambiguous": true,
+  "task": "r1-06",
+  "group": "A",
+  "confirmation": "independent_agent_no_person_confirmed",
+  "agent_status": "confirmed",
+  "agent_label": true,
+  "score_report_id": "93k7KEbX, 93k7XB8v",
+  "agent_quote": "Thus, this replication of the claim was successful according to the SCORE criteria.",
+  "agent_note": "Both SCORE rows of the pinned claim (7X54_single-trace) are true. The false row of the same paper (7X54_m6qkxx, report 21k52) is another claim of another project.",
+  "agent_source": "6/gt/human_report.pdf, Replication Result; SCORE repli_outcomes"
+ },
+ {
+  "study": 7,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-07",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 8,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-08",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 9,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 10,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "pilot",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 11,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-11",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 12,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-12",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 13,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-13",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 14,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-14",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 15,
+  "criteria_met": true,
+  "basis": "SCORE rows mixed, report says successful",
+  "ambiguous": true,
+  "task": "r1-15",
+  "group": "A",
+  "confirmation": "independent_agent_no_person_confirmed",
+  "agent_status": "confirmed",
+  "agent_label": true,
+  "score_report_id": "mk6740k",
+  "agent_quote": "the significant negative effect of violence squared (b = -92.44 [SE = 37.2], p = 0.0128) on fraud successfully replicates the results reported by Weidmann and Callen (2013) in Table 2, Model 1.",
+  "agent_note": "The pinned claim (squared term, Table 2 Model 1) has only true SCORE rows (JRpA_single-trace mk6740k; JRpA_7oy1jv 2g7ky_60_1). The false rows are Table 2 Models 3 and 4, which are other claims.",
+  "agent_source": "15/gt/human_report.pdf, Replication Result; SCORE repli_outcomes"
+ },
+ {
+  "study": 16,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-16",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 17,
+  "criteria_met": false,
+  "basis": "SCORE rows mixed, report says not replicated",
+  "ambiguous": true,
+  "task": "r1-17",
+  "group": "C",
+  "confirmation": "independent_agent_no_person_confirmed",
+  "agent_status": "confirmed",
+  "agent_label": false,
+  "score_report_id": "y050njv",
+  "agent_quote": "There was no significant effect of the standard deviation of responses to the question on government ownership (i.e., polarization) on average government consumption ... (coefficient: -2.57; standard error: 3.15; p-value: 0.43, two-tailed). Thus, this replication of the claim was unsuccessful according to the SCORE criteria.",
+  "agent_note": "Every SCORE row of the pinned claim is false (OeGv_single-trace y050njv, p = 0.427; OeGv_bnxon4 24m16_69_1, p = 0.561). The true row of the same paper (OeGv_br469p) is the short specification, another claim.",
+  "agent_source": "17/gt/human_report.pdf, Replication Results; SCORE repli_outcomes"
+ },
+ {
+  "study": 18,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "pilot",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 19,
+  "criteria_met": false,
+  "basis": "no SCORE match, report says not replicated",
+  "ambiguous": false,
+  "task": "r1-19",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 20,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-20",
+  "group": "B",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 21,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 22,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-22",
+  "group": "B",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 23,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-23",
+  "group": "B",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 24,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-24",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 25,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 26,
+  "criteria_met": false,
+  "basis": "SCORE rows mixed, report says not replicated",
+  "ambiguous": true,
+  "task": "r1-26",
+  "group": "A",
+  "confirmation": "independent_agent_no_person_confirmed",
+  "agent_status": "confirmed",
+  "agent_label": false,
+  "score_report_id": "k17_23_1",
+  "agent_quote": "For the requirements of the SCORE project, all replication results should be assessed with two-tailed tests, regardless of the directionality of predictions. Therefore, for the purposes of the project, the claim is considered not replicated: ß = 0.098, b = .072, two-sided p = .085, t = 1.73.",
+  "agent_note": "The kit table is the k17 table, and its SCORE row (zekm_single-trace, k17_23_1) is false. The team itself read the one-sided p = 0.043 as a replication; the SCORE criterion is two-tailed. The true rows of the paper (234w6, 69z12) belong to other replication projects and other tables.",
+  "agent_source": "26/gt/human_report.pdf, Replication Result; SCORE repli_outcomes"
+ },
+ {
+  "study": 27,
+  "criteria_met": false,
+  "basis": "no SCORE match, report says not replicated",
+  "ambiguous": false,
+  "task": null,
+  "group": "D",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 28,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-28",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 29,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-29",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 30,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-30",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 31,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-31",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 32,
+  "criteria_met": false,
+  "basis": "SCORE rows mixed, report says not replicated",
+  "ambiguous": true,
+  "task": "r1-32",
+  "group": "A",
+  "confirmation": "independent_agent_no_person_confirmed",
+  "agent_status": "confirmed",
+  "agent_label": false,
+  "score_report_id": "999g_87_1",
+  "agent_quote": "the difference was not statistically significant, t(85.04) = -1.48, p =.143, Cohen's d =-0.22 ... This does not confirm the hypothesis that framing a risky prospect as a \"lottery ticket\" reduces participants' willingness to pay for the prospect",
+  "agent_note": "The report's p = .143 equals the SCORE row G1Lr_single-trace 999g_87_1 (false). The four true rows of the same claim are reports of other labs. The report's second test (values above $20 removed) has the opposite sign and p = .129, so it is not met either.",
+  "agent_source": "32/gt/human_report.docx, Replication result; SCORE repli_outcomes"
+ },
+ {
+  "study": 33,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-33",
+  "group": "B",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 34,
+  "criteria_met": false,
+  "basis": "no SCORE match, report says not replicated",
+  "ambiguous": false,
+  "task": null,
+  "group": "E",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 35,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-35",
+  "group": "C",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 36,
+  "criteria_met": true,
+  "basis": "all SCORE rows true",
+  "ambiguous": false,
+  "task": "r1-36",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 37,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-37",
+  "group": "C",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 38,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-38",
+  "group": "A",
+  "confirmation": "none needed"
+ },
+ {
+  "study": 39,
+  "criteria_met": false,
+  "basis": "all SCORE rows false",
+  "ambiguous": false,
+  "task": "r1-39",
+  "group": "C",
+  "confirmation": "none needed"
+ }
+]

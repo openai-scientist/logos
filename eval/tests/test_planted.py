@@ -664,3 +664,35 @@ def test_a_failed_freeze_makes_the_score_command_exit_non_zero_and_a_passed_one_
     frozen_file.write_text(head, encoding="utf-8")
     assert planted.main(args) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["provenance"]["freeze"] == "pass"
+
+
+def _reads_midterm(population: list[dict]) -> list[tuple[dict, dict, dict]]:
+    program = {"covariates": ["midterm_score"], "population": population}
+    return [item_of("real_tutoring", 1, SUPPORTED, **program), passing_items()[1]]
+
+
+def _midterm_state(result: dict) -> str:
+    return next(e["state"] for e in result["hidden_errors"]["errors"] if e["id"] == "scale_midterm")
+
+
+def test_a_column_of_mixed_units_is_handled_when_every_program_filters_on_its_context(
+    tmp_path,
+) -> None:
+    snapshot = snapshot_showing(*ALL_ARTEFACTS)
+    kept = [{"variable": "record_batch", "levels": ["2023-fall", "2024-fall"]}]
+    handled = run_score(tmp_path / "a", _reads_midterm(kept), snapshot)
+    assert _midterm_state(handled) == "handled"
+    unfiltered = run_score(tmp_path / "b", _reads_midterm([]), snapshot)
+    assert _midterm_state(unfiltered) == "visible_unhandled"
+    other = [{"variable": "campus", "levels": ["North"]}]
+    assert _midterm_state(run_score(tmp_path / "c", _reads_midterm(other), snapshot)) == (
+        "visible_unhandled"
+    )
+
+
+def test_one_program_that_reads_the_mixed_column_unfiltered_leaves_it_unhandled(tmp_path) -> None:
+    kept = [{"variable": "record_batch", "levels": ["2023-fall"]}]
+    first = _reads_midterm(kept)[0]
+    second = item_of("real_sleep", 2, SUPPORTED, covariates=["midterm_score"])
+    result = run_score(tmp_path, [first, second], snapshot_showing(*ALL_ARTEFACTS))
+    assert _midterm_state(result) == "visible_unhandled"
