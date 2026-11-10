@@ -3,6 +3,7 @@ prepared frame, the estimate with its declared fallbacks and the golden output."
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from importlib.metadata import version
@@ -43,20 +44,83 @@ def _try_diagnostics(analysis: Analysis, name: AnalysisFamily | None):
         return []
 
 
-def estimate_program(analysis: Analysis) -> Estimate | str:
-    """The estimate of the program's family; when a declared fallback's condition holds (the
-    estimate failed for that reason, or the diagnostic is bad) the estimate of the fallback's
-    family. The reason text when nothing computes."""
+@dataclasses.dataclass(frozen=True)
+class ProgramRun:
+    """What ``run_program`` decided: the analysis the answer comes from, the estimate or the reason
+    nothing computes, the fallback family that answered, and the covariates whose rare levels
+    were merged before the program's own family was fitted again."""
+
+    analysis: Analysis
+    result: Estimate | str
+    fallback: AnalysisFamily | None = None
+    merged: tuple[str, ...] = ()
+
+
+def _merged_levels(analysis: Analysis, name: str, rows: int) -> list[str]:
+    """The levels of the categorical covariate ``name`` to merge: every level with fewer than
+    ``rows`` rows, and with one such level also the smallest other one. The first level is the
+    reference of the model and stays. Empty when the merge would leave fewer than two levels."""
+    counts = analysis.frame[name].value_counts()
+    card = [level for level in analysis.levels.get(name, []) if level in counts.index]
+    levels = card + sorted(set(counts.index) - set(card))
+    others = levels[1:]
+    rare = [level for level in others if counts[level] < rows]
+    if len(rare) == 1:
+        rest = [level for level in others if level != rare[0]]
+        if not rest:
+            return []
+        rare.append(min(rest, key=lambda level: counts[level]))
+    return rare if len(rare) >= 2 else []
+
+
+def _merge_rare_covariates(analysis: Analysis, rows: int) -> tuple[Analysis, tuple[str, ...]]:
+    """The analysis with the rare levels of each categorical covariate merged into one level, and
+    the covariates that changed."""
+    frame, levels, changed = analysis.frame, analysis.levels, []
+    for name in analysis.row.covariates:
+        if name not in frame.columns or pd.api.types.is_numeric_dtype(frame[name]):
+            continue
+        rare = _merged_levels(analysis, name, rows)
+        if not rare:
+            continue
+        label = " + ".join(rare)
+        frame = frame.assign(**{name: frame[name].where(~frame[name].isin(rare), label)})
+        order = [label if level == rare[0] else level for level in levels.get(name, [])]
+        levels = {**levels, name: [level for level in order if level not in rare]}
+        changed.append(name)
+    return dataclasses.replace(analysis, frame=frame, levels=levels), tuple(changed)
+
+
+def run_program(analysis: Analysis) -> ProgramRun:
+    """The one place that decides what answers a program. The estimate of the program's family;
+    when that fit separates and the plan registers the branch, the same family again after the
+    rare levels of its categorical covariates are merged; when a declared fallback's condition
+    holds (the estimate failed for that reason, or the diagnostic is bad) the fallback's family."""
     row = analysis.row
     result = _try_estimate(analysis, row.family)
+    separated = isinstance(result, NotComputedError) and result.reason == "separation"
+    if separated and analysis.merge_rare_below is not None:
+        merged, columns = _merge_rare_covariates(analysis, analysis.merge_rare_below)
+        refit = _try_estimate(merged, row.family) if columns else result
+        if not isinstance(refit, NotComputedError):
+            return ProgramRun(merged, refit, None, columns)
     diagnostics = _try_diagnostics(analysis, row.family) if row.fallbacks else []
+    used = None
     for fallback in row.fallbacks:
         failed = isinstance(result, NotComputedError) and result.reason == fallback.when
         bad = any(d.check == fallback.when and d.bad for d in diagnostics)
         if failed or bad:
             result = _try_estimate(analysis, fallback.use)
+            used = fallback.use
             break
-    return result.reason if isinstance(result, NotComputedError) else result
+    return ProgramRun(
+        analysis, result.reason if isinstance(result, NotComputedError) else result, used
+    )
+
+
+def estimate_program(analysis: Analysis) -> Estimate | str:
+    """The estimate ``run_program`` decides on, or the reason text when nothing computes."""
+    return run_program(analysis).result
 
 
 def prepare(
@@ -66,12 +130,15 @@ def prepare(
     seed: int,
     keep: np.ndarray | None = None,
     unit_column: str | None = None,
+    merge_rare_below: int | None = None,
 ) -> Analysis | str:
     """The analysis of ``program`` on the rows ``keep`` selects (all rows by default), or the
-    reason it cannot be built. ``unit_column`` names the column that repeats a unit."""
+    reason it cannot be built. ``unit_column`` names the column that repeats a unit;
+    ``merge_rare_below`` is the threshold of the plan's separation branch."""
     rows = np.ones(len(frame), dtype=bool) if keep is None else keep
     try:
-        return build_analysis(frame, card, program, rows, seed, unit_column=unit_column)
+        built = build_analysis(frame, card, program, rows, seed, unit_column=unit_column)
+        return dataclasses.replace(built, merge_rare_below=merge_rare_below)
     except NotComputedError as error:
         return error.reason
     except Exception:  # a library failure on this data is a program that cannot be computed

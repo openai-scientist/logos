@@ -21,6 +21,7 @@ from statsmodels.regression.linear_model import OLS
 from statsmodels.stats.diagnostic import het_breuschpagan
 from statsmodels.tools.sm_exceptions import PerfectSeparationError
 
+from logos_analysis.registry.contract import having
 from logos_analysis.registry.core import CI_LEVEL, Analysis, NotComputedError, family
 
 _HETEROSCEDASTICITY_P = 0.05
@@ -36,14 +37,9 @@ _EXPOSURE = "exposure"
 _CR1 = {"use_correction": True, "df_correction": True}
 #: Fewer units than this make a cluster-robust interval unreliable (Cameron and Miller 2015).
 FEW_CLUSTERS = 30
-#: The families that cluster their standard errors by a repeated unit.
-CLUSTER_FAMILIES = frozenset(
-    {
-        AnalysisFamily.linear_regression,
-        AnalysisFamily.logistic_regression,
-        AnalysisFamily.mean_difference,
-    }
-)
+#: The families that cluster their standard errors by a repeated unit: the contract families
+#: that cluster, plus mean_difference.
+CLUSTER_FAMILIES = having(lambda c: c.clusters) | {AnalysisFamily.mean_difference}
 #: The name of the clustered method: the CR1 factor G / (G - 1) * (n - 1) / (n - k).
 CLUSTER_METHOD = "cluster_cr1"
 

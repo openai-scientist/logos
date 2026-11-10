@@ -1,7 +1,8 @@
 """Prepare the complete-case frame of one analysis row from the table and the data card.
 
-Numeric (scale) columns become float with the card's missing codes set to NaN by number, so
-``-99`` also matches the cell ``-99.0``. Categorical columns stay text, named as the card names
+Numeric (scale or count) columns become float with the card's missing codes set to NaN by number, so
+``-99`` also matches the cell ``-99.0``. An ordinal column of numbers that only adjusts the
+model (a covariate) is a number too. Categorical columns stay text, named as the card names
 their levels. The row's population filters select among the rows the analysis keeps, its closed
 transforms run on the rows that remain, then the rows with a missing cell in any of the row's
 variables are dropped. Under a survey design those rows leave the analysis but not the design: the
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import DataCard, IndexedExperiment, RowFilter, Transform, Variable
-from logos_contract.jobs import NotComputed
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
 
@@ -80,16 +81,22 @@ def _is_numeric(series: pd.Series) -> bool:
 
 
 def _code_numbers(codes: list[str]) -> list[float]:
+    """The finite numbers among the codes. A code ``nan`` is a word: taken as a number it would
+    match every cell of a text column that is not a number."""
     numbers = []
     for code in codes:
         try:
-            numbers.append(float(code))
+            number = float(code)
         except ValueError:
             continue
+        if np.isfinite(number):
+            numbers.append(number)
     return numbers
 
 
-def _missing_codes(variable: Variable) -> list[str]:
+def missing_codes(variable: Variable) -> list[str]:
+    """The codes the card declares as missing for a variable: its user-missing codes and the
+    values its labels mark as missing."""
     return [*variable.missing_values, *(v.value for v in variable.values if v.missing)]
 
 
@@ -169,7 +176,7 @@ def _numeric_column(series: pd.Series, variable: Variable) -> pd.Series:
         text = _texts(series)
         blank = text.isna() | (text == "")
         numbers = pd.to_numeric(text, errors="coerce").astype(float)
-    wanted = _code_numbers(_missing_codes(variable))
+    wanted = _code_numbers(missing_codes(variable))
     if wanted:
         numbers = numbers.mask(numbers.isin(wanted))
     numbers = numbers.mask(~np.isfinite(numbers))
@@ -213,7 +220,7 @@ def _categorical_column(
     text = _texts(series)
     blank = text.isna() | (text == "")
     text = text.mask(blank)
-    codes = _missing_codes(variable)
+    codes = missing_codes(variable)
     if codes:
         coded = text.isin(codes)
         numbers = _code_numbers(codes)
@@ -370,6 +377,22 @@ def row_variables(row: IndexedExperiment) -> list[str]:
     return list(dict.fromkeys([*row.outcome, *row.exposure, *row.covariates]))
 
 
+def _counted_covariates(row: IndexedExperiment, variables: dict[str, Variable]) -> set[str]:
+    """The covariates that enter the model as one number: an ordinal column of numbers that is
+    neither the exposure nor the outcome and that no transform reads. One dummy column per
+    whole number would give a rare top level its own coefficient, which separates a logistic fit,
+    and the twin, whose card lists only the released range of the column, would not show it."""
+    roles = {*row.outcome, *row.exposure, *(n for t in row.transforms for n in t.variables)}
+    return {
+        name
+        for name in row.covariates
+        if name not in roles
+        and name in variables
+        and variables[name].type == "numeric"
+        and variables[name].measure == "ordinal"
+    }
+
+
 def build_analysis(
     table: pd.DataFrame,
     card: DataCard,
@@ -406,13 +429,14 @@ def build_analysis(
         if steps is not None:
             steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
     columns = _Columns({}, {})
+    counted = _counted_covariates(row, variables)
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
             raise NotComputedError("missing_variable")
         variable = variables[name]
         if variable.type == "date":
             raise NotComputedError("unsupported")
-        if variable.measure == "scale":
+        if variable.measure in NUMERIC_MEASURES or name in counted:
             columns.series[name] = _numeric_column(kept[name], variable)
         else:
             columns.series[name] = _categorical_column(kept[name], variable)
@@ -486,7 +510,7 @@ def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variab
     if variable.type == "date":
         raise NotComputedError("unsupported")
     if condition.levels:
-        if variable.measure == "scale":
+        if variable.measure in NUMERIC_MEASURES:
             text = _texts(_numeric_column(kept[name], variable))
             return text.isin({_short(x) for x in condition.levels})
         # A plan's population names real levels, and the release behind the card may have
@@ -521,13 +545,13 @@ def _design_columns(
             raise NotComputedError("missing_variable")
         variable = variables[name]
         if slot == "weight":
-            if variable.measure != "scale":
+            if variable.measure not in NUMERIC_MEASURES:
                 raise NotComputedError("design_invalid")
             columns[slot] = _numeric_column(kept[name], variable)
             continue
         text = _texts(kept[name])
         text = text.mask(text == "")
-        codes = _missing_codes(variable)
+        codes = missing_codes(variable)
         if codes:
             text = text.mask(text.isin(codes))
         columns[slot] = text
@@ -565,7 +589,3 @@ def _with_binary_defaults(row: IndexedExperiment, binarized: set[str]) -> Indexe
     if row.event_level is None and row.outcome and row.outcome[0] in binarized:
         update["event_level"] = BINARY_LEVELS[1]
     return row.model_copy(update=update) if update else row
-
-
-def not_computed_reason(error: Exception) -> NotComputed:
-    return error.reason if isinstance(error, NotComputedError) else "error"

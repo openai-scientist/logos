@@ -116,6 +116,16 @@ def test_a_variable_the_card_lacks_is_missing(frame, card):
     assert caught.value.reason == "missing_variable"
 
 
+def test_a_declared_nan_code_removes_only_the_cells_that_hold_it(frame, card):
+    plain = build_analysis(frame, card, experiment(), keep_all(), 1)
+    marked = frame.assign(group=["nan", *frame["group"].iloc[1:]])
+    coded = card.model_copy(deep=True)
+    coded.variables[0].missing_values = ["nan"]
+    analysis = build_analysis(marked, coded, experiment(), keep_all(), 1)
+    assert set(analysis.frame.index) == set(plain.frame.index) - {0}
+    assert set(analysis.frame["group"]) == {"a", "b"}
+
+
 def test_binarize_makes_zero_one_levels_with_defaults(frame, card):
     binarize = Transform(kind="binarize", variables=["age"], levels=["40"], into="old")
     row = experiment(
@@ -392,8 +402,59 @@ def test_a_rated_number_outside_the_released_range_is_a_score_not_a_dropped_row(
     kept = out.index.isin(range(5))
     assert kept.sum() == 5 - int(frame.loc[:4, "y"].isin(["-99", "-99.0"]).sum())
     assert set(out.loc[kept, "age_score"]) <= {0.0, 4.0}
-    plain = build_analysis(frame, rated, experiment(covariates=["age"]), keep_all(), 1)
+    plain = build_analysis(frame, rated, experiment(outcome=["age"]), keep_all(), 1)
     assert list(plain.levels["age"]) == ["0", "1", "2", "3", "4"]
+    adjusted = build_analysis(frame, rated, experiment(covariates=["age"]), keep_all(), 1)
+    assert "age" not in adjusted.levels
+    assert set(adjusted.frame["age"]) == {0.0, 1.0, 2.0, 3.0, 4.0}
+
+
+def test_an_ordinal_number_covariate_with_a_rare_level_adjusts_a_logistic_fit_as_one_number():
+    rng = np.random.default_rng(3)
+    n = 3000
+    cups = rng.choice(7, n).astype(float)
+    cups[:6] = 9.0  # a rare top level whose rows hold no event
+    x = rng.normal(0, 1, n)
+    event = np.where(rng.random(n) < 1 / (1 + np.exp(1.5 - 0.4 * x)), "Yes", "No")
+    event[:6] = "No"
+    table = pd.DataFrame({"x": x, "cups": cups, "event": event})
+    keep = np.ones(n, dtype=bool)
+
+    def column(name, position, kind, measure, values=()):
+        return Variable(
+            name=name,
+            position=position,
+            type=kind,
+            measure=measure,
+            measure_source="code",
+            values=[ValueLabel(value=v) for v in values],
+            summary=Summary(n_valid=n, n_missing=0),
+        )
+
+    variables = [
+        column("x", 0, "numeric", "scale"),
+        column("cups", 1, "numeric", "ordinal"),
+        column("event", 2, "string", "nominal", ["No", "Yes"]),
+    ]
+    ordinal = make_card("0" * 64, n_rows=n).model_copy(update={"variables": variables})
+    row = experiment(
+        family="logistic_regression",
+        outcome=["event"],
+        exposure=["x"],
+        covariates=["cups"],
+        reference_level=None,
+        event_level="Yes",
+        rows="all",
+    )
+    analysis = build_analysis(table, ordinal, row, keep, seed=1)
+    assert analysis.frame["cups"].dtype == float
+    assert not isinstance(estimate_program(analysis), str)
+    # positive control: the same column read as codes gives the rare level its own dummy and
+    # the fit separates
+    nominal = ordinal.model_copy(deep=True)
+    next(v for v in nominal.variables if v.name == "cups").measure = "nominal"
+    coded = build_analysis(table, nominal, row, keep, seed=1)
+    assert estimate_program(coded) == "separation"
 
 
 def test_a_nominal_numeric_coded_column_is_not_a_rating(frame, card):

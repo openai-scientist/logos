@@ -44,7 +44,9 @@ class Analysis:
     column. ``seed`` drives any resampling. ``design`` is the survey design of the card, or None
     for a simple random sample. ``units`` numbers the repeated unit of each row of ``frame`` (0 up
     to the units - 1) and ``unit_column`` names its column; both are None when the analysis names
-    no unit or no unit has two rows among the rows used."""
+    no unit or no unit has two rows among the rows used. ``merge_rare_below`` is the rows under
+    which a level of a categorical covariate is merged when the fit separates; None when the
+    plan registers no such branch."""
 
     row: IndexedExperiment
     frame: pd.DataFrame
@@ -53,6 +55,7 @@ class Analysis:
     design: Design | None = None
     units: np.ndarray | None = None
     unit_column: str | None = None
+    merge_rare_below: int | None = None
 
 
 Estimator = Callable[[Analysis], Estimate]
