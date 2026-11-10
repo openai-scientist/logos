@@ -21,6 +21,7 @@ from logos_hypothesis.evidence.models import (
     Peco,
     Protocol,
 )
+from logos_hypothesis.gaps import SELECTED
 from logos_hypothesis.handoff import build_hypotheses, build_hypothesis_set
 from logos_hypothesis.hypotheses import (
     GUARDS,
@@ -34,6 +35,7 @@ from logos_hypothesis.hypotheses import (
 )
 from logos_hypothesis.student_claim import (
     KEY,
+    QUESTION_PARTS,
     SKIP,
     STATE,
     ask_claim,
@@ -85,7 +87,12 @@ APPRAISALS = [
         card_id="c1", design=Design.cohort, risk_of_bias="low", population_match=True, reason="x"
     )
 ]
-CLAIM = {"outcome": "JobSat", "exposure": "RemoteWork", "direction": "> 0"}
+QUESTION = {
+    "topic": "work setting and job satisfaction",
+    "question": "Do remote workers like their job more?",
+    "why": "Many firms are choosing a work setting this year.",
+}
+CLAIM = {**QUESTION, "outcome": "JobSat", "exposure": "RemoteWork", "direction": "> 0"}
 
 
 class _Host:
@@ -206,7 +213,7 @@ def test_a_claim_with_columns_of_the_dictionary_is_kept():
 
 def test_an_unknown_column_is_refused_and_after_three_answers_the_run_goes_on_with_no_claim():
     ws = workspace()
-    wrong = researcher(STATE, outcome="JobSat", exposure="NoSuchColumn", direction="> 0")
+    wrong = researcher(STATE, **{**CLAIM, "exposure": "NoSuchColumn"})
     ctx = _Asking([wrong, wrong, wrong])
     ask_claim(ctx, ws)  # type: ignore[arg-type]
     assert len(ctx.asked) == 3 and "'NoSuchColumn' is not a column" in ctx.asked[1]
@@ -223,11 +230,29 @@ def test_a_refused_answer_can_be_corrected_in_the_next_one():
 
 def test_the_refusals_name_what_is_wrong():
     names = {"JobSat": {}, "Age": {}}
-    assert (
-        claim_refusal({"outcome": "JobSat", "exposure": "Age", "direction": "> 0"}, names) is None
-    )
-    assert "missing" in claim_refusal({"outcome": "JobSat", "direction": "> 0"}, names)
-    assert "direction" in claim_refusal({"outcome": "JobSat", "exposure": "Age"}, names)
+    full = {**QUESTION, "outcome": "JobSat", "exposure": "Age", "direction": "> 0"}
+    assert claim_refusal(full, names) is None
+    assert "exposure column is missing" in claim_refusal({**full, "exposure": None}, names)
+    assert "direction" in claim_refusal({**full, "direction": "up"}, names)
+
+
+def test_a_question_with_one_empty_part_is_refused_and_a_full_one_is_stored_trimmed():
+    names = {"JobSat": {}, "Age": {}}
+    for part in QUESTION_PARTS:
+        for empty in ("", "   ", None):
+            reason = claim_refusal({**CLAIM, part: empty}, names)
+            assert reason == f"the {part} of the question is missing"
+    ws = workspace()
+    padded = {**CLAIM, "why": "  It shapes hiring.  "}
+    ctx = _Asking([researcher(STATE, **{**padded, "topic": ""}), researcher(STATE, **padded)])
+    ask_claim(ctx, ws)  # type: ignore[arg-type]
+    assert "the topic of the question is missing" in ctx.asked[1]
+    assert ws.get(KEY) == {"status": "stated", **CLAIM, "why": "It shapes hiring."}
+
+
+def test_the_question_asks_for_the_three_parts_before_the_columns():
+    text = question({"RemoteWork": {}})
+    assert "topic (what the study is about)" in text and "why (why it matters)" in text
 
 
 def test_a_skip_and_an_away_researcher_go_on_with_no_claim():
@@ -355,3 +380,73 @@ def test_the_hand_off_carries_the_origin_student():
     assert entry.origin is Origin.student and entry.primary and entry.id == "H1"
     artifact = build_hypotheses(ws).hypotheses
     assert [h.origin for h in artifact] == ["student", "literature"]
+
+
+# -- the floors follow the cells the researcher chose, and the stage hands over its best set -------
+
+
+def one_chosen_cell() -> Workspace:
+    """The researcher chose one gap: the cell of the claim the student stated."""
+    ws = workspace()
+    stated(ws)
+    cells = [{"exposure": "remote", "outcome": "satisfaction"}]
+    ws.put(SELECTED, {"cells": cells}, Actor.code)
+    return ws
+
+
+def test_one_chosen_cell_that_holds_the_claim_of_the_student_is_a_green_set_of_one():
+    ws = one_chosen_cell()
+    assert check_hypotheses(ws).ok
+    select(ws, ["H1"], "H1")
+    assert check_selected_set(ws).ok
+    result = build_hypothesis_set(ws)
+    assert result is not None and [h.id for h in result.hypotheses] == ["H1"]
+    assert result.hypotheses[0].primary
+    assert not any("handed over" in gap for gap in selection_gaps(ws))
+
+
+def test_two_chosen_cells_still_ask_for_two_hypotheses():
+    ws = workspace()
+    stated(ws)
+    cells = [
+        {"exposure": "remote", "outcome": "satisfaction"},
+        {"exposure": "size", "outcome": "satisfaction"},
+    ]
+    ws.put(SELECTED, {"cells": cells}, Actor.code)
+    assert "propose at least 2" in check_hypotheses(ws).reason
+    ws.put("selected_set", {"ids": ["H1"], "primary": "H1", "dropped": []}, Actor.agent)
+    assert "select at least 2" in check_selected_set(ws).reason
+
+
+def test_a_selection_that_fails_a_floor_at_the_end_still_hands_over_the_student_claim():
+    ws = two_claims()
+    ws.put("selected_set", {"ids": ["H2"], "primary": "H2", "dropped": []}, Actor.agent)
+    assert not check_selected_set(ws).ok
+    result = build_hypothesis_set(ws)
+    assert result is not None
+    assert [h.id for h in result.hypotheses] == ["H1", "H2"]
+    assert [h.id for h in result.hypotheses if h.primary] == ["H1"], "the student's claim leads"
+    gaps = [g for g in selection_gaps(ws) if "handed over" in g]
+    assert len(gaps) == 1 and "is the claim the student stated" in gaps[0]
+
+
+def test_without_a_stored_selection_the_set_holds_every_hypothesis():
+    ws = two_claims()
+    result = build_hypothesis_set(ws)
+    assert result is not None and [h.id for h in result.hypotheses] == ["H1", "H2"]
+    assert any("no set of hypotheses is selected" in g for g in selection_gaps(ws))
+
+
+def test_the_stored_primary_leads_when_no_claim_is_the_student_s():
+    ws = workspace()
+    agent_claim(ws)
+    ws.put("selected_set", {"ids": ["H1", "H9"], "primary": "H1", "dropped": []}, Actor.agent)
+    result = build_hypothesis_set(ws)
+    assert result is not None and [h.id for h in result.hypotheses] == ["H1"]
+    assert result.hypotheses[0].primary
+
+
+def test_no_hypothesis_gives_no_set_and_no_gap():
+    ws = workspace()
+    assert build_hypothesis_set(ws) is None
+    assert not any("handed over" in g for g in selection_gaps(ws))

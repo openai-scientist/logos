@@ -2,8 +2,23 @@ import asyncio
 from typing import Any
 
 import pytest
-from logos_engine.harness import Actor, Workspace, bound_workspace
+from logos_contract.actions import PermissionPolicy, Presence, Preset
+from logos_engine.budget import TokenBudget
+from logos_engine.harness import (
+    ActionPipeline,
+    Actor,
+    ContractItem,
+    HarnessSpec,
+    InboxKind,
+    ItemState,
+    Workspace,
+    bound_workspace,
+    work,
+)
+from logos_engine.harness.journal import HarnessState, Journal
+from logos_engine.testing import ProbeCtx, tool_reply
 
+from logos_hypothesis.engine import CONTRACT, OUTCOMES
 from logos_hypothesis.evidence.models import ExclusionReason, Prisma
 from logos_hypothesis.evidence.search import (
     build_prisma,
@@ -12,6 +27,7 @@ from logos_hypothesis.evidence.search import (
     check_stopping,
     failed_sources,
     refuse_early_give_up,
+    search_limit,
     search_tools,
 )
 from logos_hypothesis.literature.models import Paper, SearchReport, SourceStats
@@ -21,9 +37,10 @@ PROTOCOL = {"version": 1, "locked": True, "year_min": 2010, "search_strings": ["
 
 
 class Ctx:
-    def __init__(self) -> None:
+    def __init__(self, spent: int = 0) -> None:
         self.settings = HypothesisSettings(literature_max_results_per_query=7)
         self.writes: dict[str, Any] = {}
+        self.budget = TokenBudget(1000, name="stage", used=spent)
 
     def write(self, name: str, value: Any) -> None:
         self.writes[name] = value
@@ -43,8 +60,8 @@ def _paper(title: str, doi: str = "") -> Paper:
     return Paper(paper_id="", title=title, doi=doi, abstract="abstract", year=2020)
 
 
-def _setup(reports: list[SearchReport], protocol: dict[str, Any] | None = PROTOCOL):
-    ctx = Ctx()
+def _setup(reports: list[SearchReport], protocol: dict[str, Any] | None = PROTOCOL, spent: int = 0):
+    ctx = Ctx(spent)
     ws = Workspace(ctx)  # type: ignore[arg-type]
     if protocol is not None:
         ws.put("protocol", protocol, Actor.agent)
@@ -140,7 +157,10 @@ def _screen(record_id: str, include: bool, reason: ExclusionReason | None = None
 
 
 def test_build_prisma_counts_from_the_stored_objects() -> None:
-    log = [{"source": "openalex", "hits": 4}, {"source": "arxiv", "hits": 3}]
+    log = [
+        {"round": 1, "query": "q", "source": "openalex", "hits": 4},
+        {"round": 1, "query": "q", "source": "arxiv", "hits": 3},
+    ]
     records = [{"record_id": f"r{i}"} for i in range(5)]
     screening = [
         _screen("r0", True),
@@ -161,7 +181,8 @@ def test_build_prisma_counts_from_the_stored_objects() -> None:
 
 
 def test_duplicates_removed_never_goes_below_zero() -> None:
-    assert build_prisma([{"source": "openalex", "hits": 1}], [{}, {}], []).duplicates_removed == 0
+    log = [{"round": 1, "query": "q", "source": "openalex", "hits": 1}]
+    assert build_prisma(log, [{}, {}], []).duplicates_removed == 0
 
 
 def _good() -> Prisma:
@@ -197,8 +218,8 @@ def test_check_prisma_catches_each_broken_sum(
     assert word in problems[0]
 
 
-def _stopping_ws(screening: list[dict[str, Any]]) -> Workspace:
-    ws = Workspace(Ctx())  # type: ignore[arg-type]
+def _stopping_ws(screening: list[dict[str, Any]], spent: int = 0) -> Workspace:
+    ws = Workspace(Ctx(spent))  # type: ignore[arg-type]
     ws.put("search_log", [{"round": 1, "hits": 3}, {"round": 2, "hits": 3}], Actor.agent)
     ws.put(
         "records",
@@ -332,6 +353,117 @@ def test_a_round_past_the_limit_is_refused_without_a_search() -> None:
     assert len(literature.calls) == limit
 
 
+def test_a_round_after_the_first_is_refused_once_the_stage_spent_its_search_share() -> None:
+    """The stage spent 450 of 1000 tokens, over the 40 percent a search round may start at: round
+    1 still runs, round 2 does not, and the same stage with 350 spent runs both."""
+    empty = SearchReport(papers=[], per_query={"q one": {"openalex": 0}})
+    strings = ["q one", "q two", "q three"]
+    protocol = {**PROTOCOL, "search_strings": strings}
+    ws, literature, call = _setup([empty] * 3, protocol, spent=450)
+    assert "error" not in call(queries=["q one"])
+    refused = call(queries=["q two"])
+    assert "more than 40% of its tokens" in refused["error"] and "cannot_repair" in refused["error"]
+    assert len(literature.calls) == 1
+    _, literature, call = _setup([empty] * 3, protocol, spent=350)
+    assert "error" not in call(queries=["q one"]) and "error" not in call(queries=["q two"])
+    assert len(literature.calls) == 2
+
+
+def test_stopping_names_the_token_share_as_the_gap_and_allows_the_give_up() -> None:
+    """Three eligible papers in the last round ask for another round. A stage past its search
+    share cannot run one: the rule names that limit and ``cannot_repair`` is no longer refused.
+    Under the share the rule still asks for a round and refuses the give-up."""
+    screening = [_screen(r, True) for r in "abcd"]
+    spent = _stopping_ws(screening, spent=450)
+    result = check_stopping(spent, 2, max_rounds=3, budget_share=0.4)
+    assert result.reason == (
+        "the search is not saturated: the last round added 3 eligible papers; the stage spent "
+        "more than 40% of its tokens, so no round runs"
+    )
+    assert refuse_early_give_up(spent, 3, 0.4) == ""
+    fresh = _stopping_ws(screening, spent=350)
+    asks = check_stopping(fresh, 2, max_rounds=3, budget_share=0.4)
+    assert "(1 of 3 rounds left)" in asks.reason
+    assert refuse_early_give_up(fresh, 3, 0.4).startswith("1 of 3 search rounds are still free")
+
+
+def _stopping_item() -> ContractItem:
+    return next(item for item in CONTRACT if item.key == "stopping")
+
+
+async def _repair_stopping(max_rounds: int, spent: int) -> tuple[Any, ActionPipeline, Journal]:
+    """The stopping item of the stage, alone in a contract, after its repair: the last round of
+    two added three eligible papers, so the rule asks for another round, and the agent says it
+    cannot run one. The stage spent ``spent`` of its 100000 tokens."""
+    ctx = ProbeCtx(
+        "hypothesis",
+        [tool_reply(("cannot_repair", {"item": "stopping", "reason": "no round can run"}))]
+        + [tool_reply(("finish", {"note": "done"}))],
+    )
+    ctx.budget.charge(spent)
+    ws = Workspace(ctx)  # type: ignore[arg-type]
+    limits = {"saturation_k": 2, "min_screened": 0, "max_search_rounds": max_rounds}
+    ws.put("limits", {**limits, "search_budget_share": 0.4}, Actor.code)
+    ws.put("search_log", [{"round": 1, "hits": 3}, {"round": 2, "hits": 3}], Actor.agent)
+    ws.put(
+        "records",
+        [{"record_id": r, "found_in_round": 1 if r == "a" else 2} for r in "abcd"],
+        Actor.agent,
+    )
+    ws.put("screening", [_screen(r, True) for r in "abcd"], Actor.agent)
+    spec = HarnessSpec(
+        engine_key="hypothesis",
+        version="1",
+        contract=[_stopping_item()],
+        prelude=[],
+        tools=[],
+        actions={},
+        guards=[],
+        reviewers=[],
+        system_prompt="Repair the stopping rule.",
+        handoff=("report.json", "hypothesis.report/v1"),
+        build_handoff=lambda _ws: {},
+        outcomes=OUTCOMES,
+    )
+    policy = PermissionPolicy(presets={"hypothesis": Preset.co_work}, presence=Presence.present)
+    pipeline = ActionPipeline(ctx, ws, policy, "hypothesis", [], lambda: None)
+    journal = Journal(ctx, HarnessState(), persist=False)  # type: ignore[arg-type]
+    status = await work(ctx, spec, ws, pipeline, journal)  # type: ignore[arg-type]
+    return status["stopping"], pipeline, journal
+
+
+@pytest.mark.parametrize(
+    ("max_rounds", "spent", "limit"),
+    [
+        (2, 0, "the search ran its limit of 2 rounds"),
+        (3, 45_000, "the stage spent more than 40% of its tokens, so no round runs"),
+    ],
+)
+async def test_a_stopping_rule_a_search_limit_keeps_unmet_ends_as_a_gap_with_no_question(
+    max_rounds: int, spent: int, limit: str
+) -> None:
+    item, pipeline, journal = await _repair_stopping(max_rounds, spent)
+    assert item.state is ItemState.red and limit in item.reason
+    assert not [i for i in pipeline.inbox() if i.kind is InboxKind.needs_you]
+    assert journal.state.limited == {"stopping": limit}
+    assert pipeline.entries()[-1].actor is Actor.code and limit in pipeline.entries()[-1].reason
+
+
+async def test_a_stopping_rule_with_a_round_still_free_goes_to_the_researcher() -> None:
+    item, pipeline, journal = await _repair_stopping(3, 0)
+    assert item.state is ItemState.needs_you
+    assert [i.object_ref for i in pipeline.inbox() if i.kind is InboxKind.needs_you] == ["stopping"]
+    assert journal.state.limited == {}
+
+
+def test_the_search_limit_is_empty_while_a_round_can_run() -> None:
+    screening = [_screen(r, True) for r in "abcd"]
+    assert search_limit(_stopping_ws(screening), 3, 0.4) == ""
+    assert search_limit(_stopping_ws(screening), 2, 0.4) == "the search ran its limit of 2 rounds"
+    # before any round the first one runs whatever the stage spent
+    assert search_limit(Workspace(Ctx(spent=450)), 3, 0.4) == ""  # type: ignore[arg-type]
+
+
 # -- provider errors ------------------------------------------------------------------------------
 
 
@@ -405,6 +537,7 @@ def test_a_round_whose_queries_all_ran_before_is_refused_and_a_new_string_is_not
     refused = call(queries=["q one"])
     assert "already ran" in refused["error"] and len(literature.calls) == 1
     assert "error" not in call(queries=["q one", "q two"])
+    assert literature.calls[1]["queries"] == ["q two"]  # the query that ran is not sent again
 
 
 def _rate_limited() -> SearchReport:
@@ -508,3 +641,43 @@ def test_records_read_on_a_title_alone_do_not_count_toward_the_floor() -> None:
     result = check_stopping(_stopping_ws(screening), 2, min_screened=4)
     assert not result.ok and "2 records are screened" in result.reason
     assert check_stopping(_stopping_ws(screening), 2, min_screened=2).ok
+
+
+def test_a_round_stores_each_querys_records_in_the_sources_rank_order() -> None:
+    alpha, beta, gamma = _paper("Alpha study", "10.1/a"), _paper("Beta study"), _paper("Gamma")
+    report = SearchReport(
+        papers=[alpha, beta, gamma],
+        per_query={"q one": {"openalex": 2, "arxiv": 2}, "q two": {"openalex": 1}},
+        # arxiv's first hit is the same work as openalex's second, matched by its title
+        ranked={
+            "q one": {
+                "openalex": [alpha, beta],
+                "arxiv": [_paper("BETA study!"), gamma],
+            },
+            "q two": {"openalex": [gamma]},
+        },
+    )
+    ws, _, call = _setup([report])
+    call(queries=["q one", "q two"])
+    ids = {r["title"]: r["record_id"] for r in ws.get("records")}
+    # first hits of every source, then second hits, each record once
+    assert ws.get("search_ranks") == {
+        "q one": [ids["Alpha study"], ids["Beta study"], ids["Gamma"]],
+        "q two": [ids["Gamma"]],
+    }
+
+
+def test_the_multi_source_search_keeps_each_sources_rank_order() -> None:
+    from logos_hypothesis.literature.search import MultiSourceSearch
+
+    class Source:
+        def __init__(self, name: str, titles: list[str]) -> None:
+            self.name, self.titles = name, titles
+
+        async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+            return [_paper(t) for t in self.titles]
+
+    search = MultiSourceSearch([Source("a", ["Two", "One"]), Source("b", ["Three"])])
+    report = asyncio.run(search.search(["q"], limit=5))
+    assert [p.title for p in report.ranked["q"]["a"]] == ["Two", "One"]
+    assert [p.title for p in report.ranked["q"]["b"]] == ["Three"]

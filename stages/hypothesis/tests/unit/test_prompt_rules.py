@@ -7,6 +7,7 @@ import pytest
 from logos_hypothesis import rules
 from logos_hypothesis.engine import SYSTEM_PROMPT
 from logos_hypothesis.evidence import appraisal, cards, screening, support
+from logos_hypothesis.gap_choice import ANATOMY_SYSTEM
 from logos_hypothesis.hypotheses import PRIOR_ART_SYSTEM
 
 CASES = [
@@ -16,6 +17,7 @@ CASES = [
     ("screening", screening.FIRST_SYSTEM, rules.SCREENING),
     ("quote support", support.SYSTEM, rules.SUPPORT),
     ("prior art", PRIOR_ART_SYSTEM, rules.PRIOR_ART),
+    ("gap anatomy", ANATOMY_SYSTEM, rules.GAP_ANATOMY),
 ]
 
 
@@ -200,3 +202,9 @@ def test_the_prompt_leaves_the_covariates_to_code():
     prompt = _squash(SYSTEM_PROMPT)
     assert "names no covariates: code chooses them in the design stage" in prompt
     assert "Choose covariates by this principle" not in prompt
+
+
+def test_the_prompt_names_one_strategy_for_missed_records():
+    prompt = _squash(SYSTEM_PROMPT)
+    assert "To reach records it says are missed, add a new term on a concept of a cell" in prompt
+    assert "a new source" not in prompt

@@ -27,6 +27,16 @@ class ExclusionReason(StrEnum):
     retracted = "retracted"
 
 
+class NotScreenedReason(StrEnum):
+    """Why code left a found record out of the screening. Each is a gap of the review."""
+
+    #: The round already screened ``max_screened_per_round`` records: the top hits of every
+    #: query came first.
+    round_cap = "round_cap"
+    #: The stage had spent ``search_budget_share`` of its tokens, so screening stopped.
+    budget = "budget"
+
+
 class GapType(StrEnum):
     no_studies = "no_studies"
     conflicting = "conflicting"
@@ -34,6 +44,17 @@ class GapType(StrEnum):
     not_in_this_population = "not_in_this_population"
     abstract_only = "abstract_only"
     high_risk_of_bias = "high_risk_of_bias"
+    #: Set by code: the cell has cards but no effect number, or only a dichotomised one.
+    magnitude_shape = "magnitude_shape"
+    #: Tagged by a model on a gap it explains, with a stored card of the cell: the concept is
+    #: measured in different ways or weakly.
+    measurement = "measurement"
+    #: Tagged by a model, with a stored card of the cell: the average effect is known, not how it
+    #: differs between groups.
+    heterogeneity = "heterogeneity"
+    #: Tagged by a model, with a stored card of the cell: no mechanism, or a theory not tried in
+    #: this setting.
+    theory = "theory"
 
 
 class Design(StrEnum):
@@ -68,6 +89,9 @@ class Concept(_Record):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     label: str
     columns: list[str] = Field(default_factory=list)
+    #: Other words the literature uses for the concept (at most two). Code composes the search
+    #: strings of the protocol from the label and these terms.
+    terms: list[str] = Field(default_factory=list, max_length=2)
 
 
 class Peco(_Record):
@@ -88,6 +112,7 @@ class Protocol(_Record):
     inclusion: list[str] = Field(min_length=1)
     exclusion: list[str] = Field(min_length=1)
     sources: list[str] = Field(min_length=1)
+    #: Composed by code from the labels and terms of the concepts; never written by the agent.
     search_strings: list[str] = Field(min_length=1)
     year_min: int = 0
     #: Why this version differs from the one before; empty on the first version, required for an
@@ -113,6 +138,9 @@ class SearchEntry(_Record):
     limit: int = Field(0, ge=0)
     #: Why the source failed for this query; empty when it answered (a true zero has no error).
     error: str = ""
+    #: The records the source returned for the query, found before or in this round; left out
+    #: when empty, so an entry stored before the field existed reads the same.
+    record_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
 
 
 class Record(_Record):
@@ -128,6 +156,66 @@ class Record(_Record):
     found_in_round: int = Field(ge=1)
 
 
+#: What the capture-recapture estimate assumes, printed with every estimate.
+CAPTURE_ASSUMPTION = (
+    "Chapman's capture-recapture estimate assumes that the two sources search independently. "
+    "Literature sources index the same journals and favour the same papers, so they do not: the "
+    "estimate is a lower bound of the eligible records the search missed."
+)
+
+
+class CaptureEstimate(_Record):
+    """Chapman's form of the Lincoln-Petersen estimate over two sources: the eligible records
+    each found, the ones both found, and the eligible records neither found. ``total`` and
+    ``missed`` are None when the estimate is not defined, and ``undefined`` says why."""
+
+    sources: list[str] = Field(default_factory=list)
+    first: int = Field(0, ge=0)
+    second: int = Field(0, ge=0)
+    both: int = Field(0, ge=0)
+    #: Eligible records either source found.
+    found: int = Field(0, ge=0)
+    total: float | None = None
+    missed: float | None = None
+    undefined: str = ""
+    assumption: str = CAPTURE_ASSUMPTION
+
+
+class SourceOverlap(_Record):
+    """Eligible records that both sources of a pair returned."""
+
+    sources: list[str] = Field(min_length=2, max_length=2)
+    both: int = Field(ge=0)
+
+
+class Coverage(_Record):
+    """What the search reached, counted by code from the search log and the screening. Only a
+    screened, included record is eligible; a found record with no screening is counted in
+    ``unscreened``, never as eligible."""
+
+    hits_by_source: dict[str, int] = Field(default_factory=dict)
+    eligible_by_source: dict[str, int] = Field(default_factory=dict)
+    overlap: list[SourceOverlap] = Field(default_factory=list)
+    estimate: CaptureEstimate = Field(default_factory=CaptureEstimate)
+    #: Found records that are not screened (left out by code, or not screened yet).
+    unscreened: int = Field(0, ge=0)
+
+
+class CellCoverage(Coverage):
+    """The coverage of the search strings of one exposure x outcome cell."""
+
+    exposure: str
+    outcome: str
+
+
+class RoundCoverage(Coverage):
+    """The coverage of the search up to and including one round, over every search string, with
+    the coverage of each cell."""
+
+    round: int = Field(ge=1)
+    cells: list[CellCoverage] = Field(default_factory=list)
+
+
 class Prisma(_Record):
     """The PRISMA 2020 flow; ``check_prisma`` proves the counts add up."""
 
@@ -139,9 +227,26 @@ class Prisma(_Record):
     excluded_by_reason: dict[ExclusionReason, int] = Field(default_factory=dict)
     #: ``identified`` split by the source that returned the records (before deduplication).
     identified_by_source: dict[str, int] = Field(default_factory=dict)
+    #: Unique records that code left out of the screening, with the reason: the PRISMA 2020 box
+    #: of records removed before screening. Once screening is done, the unique records are the
+    #: screened plus the not screened ones.
+    not_screened: int = Field(0, ge=0)
+    not_screened_by_reason: dict[NotScreenedReason, int] = Field(default_factory=dict)
+    #: The coverage of the search after each round; left out when empty, so a flow stored
+    #: before the field existed reads the same.
+    coverage: list[RoundCoverage] = Field(
+        default_factory=list, exclude_if=lambda rounds: not rounds
+    )
 
 
 # -- screening ------------------------------------------------------------------------------------
+
+
+class NotScreened(_Record):
+    """A found record that code left out of the screening, and why."""
+
+    record_id: str
+    reason: NotScreenedReason
 
 
 class ScreeningDecision(_Record):

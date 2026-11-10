@@ -1,5 +1,8 @@
 """The review protocol: the question, the criteria and the search strings.
 
+The agent names the concepts (a label and up to two other terms each); code composes the search
+strings from them: every exposure term with every outcome term of each cell, in a fixed order.
+
 Each edit is a new version. Locking is the acceptance of the protocol; search and screening read
 only a locked version. An edit after screening is an amendment, and every version stays in the
 record. The records are screened again only when the amendment changes the eligibility criteria;
@@ -46,6 +49,58 @@ def cells_to_search(
     ]
 
 
+def _terms(concept: Concept) -> list[str]:
+    """The label and the other terms of a concept, without repeats (case and spacing ignored)."""
+    seen: set[str] = set()
+    terms: list[str] = []
+    for raw in [concept.label, *concept.terms]:
+        term = " ".join(raw.split())
+        if term and term.lower() not in seen:
+            seen.add(term.lower())
+            terms.append(term)
+    return terms
+
+
+def compose_queries(
+    exposures: list[Concept], outcomes: list[Concept], with_dataset: bool
+) -> list[str]:
+    """The search strings of a protocol, composed from its concepts: for each cell, in the order
+    of the concepts, every exposure term followed by every outcome term. A dataset whose concepts
+    list no testable cell searches every pair instead. The same concepts give the same list."""
+    cells = cells_to_search(exposures, outcomes, with_dataset) or cells_to_search(
+        exposures, outcomes, False
+    )
+    queries: list[str] = []
+    seen: set[str] = set()
+    for exposure, outcome in cells:
+        for e_term in _terms(exposure):
+            for o_term in _terms(outcome):
+                query = f"{e_term} {o_term}"
+                if query.lower() not in seen:
+                    seen.add(query.lower())
+                    queries.append(query)
+    return queries
+
+
+def query_cells(protocols: list[dict[str, Any]]) -> dict[str, list[tuple[str, str]]]:
+    """The cells each search string was composed for, over every protocol version: the string
+    in lower case -> the (exposure key, outcome key) pairs, in the order of the versions and their
+    concepts. A string that two cells compose belongs to both."""
+    cells: dict[str, list[tuple[str, str]]] = {}
+    for protocol in protocols:
+        exposures = [Concept.model_validate(c) for c in protocol.get("exposures") or []]
+        outcomes = [Concept.model_validate(c) for c in protocol.get("outcomes") or []]
+        for exposure in exposures:
+            for outcome in outcomes:
+                cell = (exposure.key, outcome.key)
+                for e_term in _terms(exposure):
+                    for o_term in _terms(outcome):
+                        found = cells.setdefault(f"{e_term} {o_term}".lower(), [])
+                        if cell not in found:
+                            found.append(cell)
+    return cells
+
+
 class WriteProtocolArgs(BaseModel):
     question: str
     peco: Peco
@@ -54,7 +109,6 @@ class WriteProtocolArgs(BaseModel):
     inclusion: list[str] = Field(min_length=1)
     exclusion: list[str] = Field(min_length=1)
     sources: list[str] = Field(min_length=1)
-    search_strings: list[str] = Field(min_length=1)
     year_min: int = 0
     amendment_reason: str = Field(
         "",
@@ -105,16 +159,6 @@ def _refusal(ws: Workspace, ctx: RunContext, args: WriteProtocolArgs) -> str | N
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
-    missing = [
-        f"{e.label} x {o.label}"
-        for e, o in cells_to_search(args.exposures, args.outcomes, snapshot is not None)
-        if not any(names_cell(q, e, o) for q in args.search_strings)
-    ]
-    if missing:
-        return (
-            "every exposure x outcome cell needs a search string that holds the label of its "
-            "exposure and the label of its outcome; no string names: " + "; ".join(missing)
-        )
     allowed = set(ctx.settings.literature_sources)
     bad = sorted({s for s in args.sources if s not in allowed})
     if bad:
@@ -129,9 +173,15 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
         return {"error": reason}
     previous = ws.get("protocol")
     version = (previous["version"] if previous else 0) + 1
-    protocol = Protocol(**dict(args), version=version, locked=False)
+    queries = compose_queries(args.exposures, args.outcomes, ws.get("snapshot") is not None)
+    protocol = Protocol(**dict(args), search_strings=queries, version=version, locked=False)
     ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)
-    result: dict[str, Any] = {"ok": True, "version": version, "locked": False}
+    result: dict[str, Any] = {
+        "ok": True,
+        "version": version,
+        "locked": False,
+        "search_strings": queries,
+    }
     if ws.get("screening"):
         result["note"] = (
             "an amendment: lock it, then screen the new records; a change of the eligibility "
@@ -162,9 +212,10 @@ def protocol_tools() -> list[HarnessTool]:
     write = Tool(
         "write_protocol",
         "Write the review protocol as a new version: question, PECO, exposure and outcome "
-        "concepts (with dataset columns when a dataset is given), inclusion and exclusion "
-        "criteria, sources and search strings. After screening it is an amendment: once it is "
-        "locked, new search strings or sources keep the screening done so far, and a change of "
+        "concepts (a label, up to two other terms, and dataset columns when a dataset is given), "
+        "inclusion and exclusion criteria and sources. Code composes the search strings from the "
+        "labels and terms of the concepts and returns them. After screening it is an amendment: "
+        "once it is locked, new terms or sources keep the screening done so far, and a change of "
         "the eligibility criteria screens every record again.",
         WriteProtocolArgs,
         _write_protocol,

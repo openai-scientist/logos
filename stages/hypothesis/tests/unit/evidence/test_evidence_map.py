@@ -13,7 +13,9 @@ from logos_hypothesis.evidence.evidence_map import (
     cell_sentence,
     check_map,
     contribution_type,
+    literature_summary,
     map_tools,
+    measure_family,
     prior_effect_range,
 )
 from logos_hypothesis.evidence.models import (
@@ -138,13 +140,19 @@ def test_build_map_counts_one_direction_per_card_and_picks_strongest_design():
 def test_build_map_marks_each_gap_type():
     m = build_map(PROTOCOL, CARDS, APPRAISALS, None)
     assert cell_of(m, "size", "hours").gaps == [GapType.no_studies]
-    assert cell_of(m, "remote", "satisfaction").gaps == [GapType.conflicting]
+    # no card of these fixtures gives an effect number, so every cell with a card has the gap of
+    # size and shape
+    assert cell_of(m, "remote", "satisfaction").gaps == [
+        GapType.conflicting,
+        GapType.magnitude_shape,
+    ]
     assert cell_of(m, "remote", "hours").gaps == [
         GapType.only_cross_sectional,
         GapType.not_in_this_population,
         GapType.abstract_only,
+        GapType.magnitude_shape,
     ]
-    assert cell_of(m, "size", "satisfaction").gaps == []
+    assert cell_of(m, "size", "satisfaction").gaps == [GapType.magnitude_shape]
 
 
 def test_build_map_testable_is_none_without_a_snapshot():
@@ -224,7 +232,7 @@ def test_build_map_tool_stores_the_map_and_reports_counts_and_gaps():
     assert (first["exposure"], first["study_count"], first["gaps"]) == (
         "remote",
         2,
-        ["conflicting"],
+        ["conflicting", "magnitude_shape"],
     )
     assert "pooled_priors" not in result
     assert ws.get("evidence_map") == build_map(PROTOCOL, CARDS, APPRAISALS, None).model_dump(
@@ -481,6 +489,63 @@ def test_the_prior_effect_range_is_the_numbers_the_cited_cards_quote_in_one_meas
         "high": 0.30,
         "card_ids": ["c1", "c2"],
     }
+
+
+def _directed(card_id: str, direction: str, exposure: str = "remote") -> dict[str, Any]:
+    effect = {
+        "exposure": exposure,
+        "outcome": "satisfaction",
+        "measure": "p-value",
+        "value": 0.03,
+        "direction": direction,
+        "quote": "p",
+    }
+    return {"card_id": card_id, "effects": [effect]}
+
+
+def test_a_cell_with_seven_positive_two_null_and_one_negative_card_counts_them_with_the_interval():
+    cards = [
+        *(_directed(f"p{i}", "positive") for i in range(7)),
+        *(_directed(f"n{i}", "null") for i in range(2)),
+        _directed("neg", "negative"),
+        _directed("other", "positive", exposure="size"),
+    ]
+    found = literature_summary(cards, "remote", "satisfaction", "> 0")
+    assert found["counts"] == {"positive": 7, "negative": 1, "null": 2, "unclear": 0}
+    assert len(found["card_ids"]) == 10
+    assert found["share_in_planned_direction"] == pytest.approx(0.7)
+    # Wilson 95% interval of 7 of 10
+    assert found["interval"] == pytest.approx([0.3968, 0.8922], abs=1e-3)
+    assert literature_summary(cards, "remote", "satisfaction", "< 0")["counts"]["negative"] == 1
+
+
+def test_a_disagreeing_card_is_unclear_and_an_unread_prediction_has_no_share():
+    disagreeing = {
+        "card_id": "d",
+        "effects": [*_directed("d", "positive")["effects"], *_directed("d", "null")["effects"]],
+    }
+    found = literature_summary(
+        [disagreeing, _directed("m", "mixed")], "remote", "satisfaction", None
+    )
+    assert found["counts"]["unclear"] == 2
+    assert found["share_in_planned_direction"] is None and found["interval"] is None
+
+
+def test_a_p_value_card_gives_a_direction_but_no_size_and_an_odds_ratio_card_gives_one():
+    p_only = [_directed("c1", "positive")]
+    assert literature_summary(p_only, "remote", "satisfaction", "> 0")["counts"]["positive"] == 1
+    assert prior_effect_range(p_only, ["c1"], "remote", "satisfaction") is None
+    odds = _numbered("c2", 1.8, "Odds ratio")
+    found = prior_effect_range([*p_only, odds], ["c1", "c2"], "remote", "satisfaction")
+    assert found == {"measure": "odds ratio", "low": 1.8, "high": 1.8, "card_ids": ["c2"]}
+
+
+def test_a_measure_outside_the_allow_list_is_unclear_and_never_guessed():
+    assert measure_family("Pearson r") == "correlation"
+    assert measure_family("Cohen's d") == "standardized mean difference"
+    assert measure_family("hazard-ratio") == "hazard ratio"
+    for text in ("t statistic", "p-value", "share of respondents", "mean difference"):
+        assert measure_family(text) == "unclear"
 
 
 def test_the_prior_effect_range_is_none_without_a_quoted_number_for_the_pair():

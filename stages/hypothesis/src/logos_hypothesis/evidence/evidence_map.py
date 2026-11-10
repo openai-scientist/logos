@@ -4,10 +4,12 @@ count and every number is computed from the cards and appraisals."""
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.artifacts.evidence import CERTAINTY
 from logos_contract.handoff import ContributionType
 from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
@@ -73,12 +75,32 @@ def _conflicting(directions: dict[str, int], minority_share: float) -> bool:
     return minority > 0 and minority / cards >= minority_share
 
 
+#: Words of a measure that say the exposure was cut into groups, so the number gives no size or
+#: shape along the exposure.
+_DICHOTOMISED = re.compile(
+    r"dichotom|binary|median split|above|below|cut ?off|tertile|quartile|quintile"
+    r"|\b(?:high|low)\s*(?:vs\.?|versus)\s*(?:high|low)\b"
+)
+
+
+def _has_magnitude(cards: list[Card], exposure: str, outcome: str) -> bool:
+    """Whether a card of the cell reports an effect number that is not from a dichotomised
+    exposure."""
+    return any(
+        e.value is not None and not _DICHOTOMISED.search(e.measure.lower())
+        for card in cards
+        for e in card.effects
+        if (e.exposure, e.outcome) == (exposure, outcome)
+    )
+
+
 def _gaps(
     cards: list[Card],
     appraisals: list[Appraisal],
     directions: dict[str, int],
     minority_share: float,
     unplaced: bool,
+    pair: tuple[str, str],
 ) -> list[GapType]:
     if not cards:
         # A card with no effect may belong to this cell, so the cell is empty only without one.
@@ -94,10 +116,13 @@ def _gaps(
         gaps.append(GapType.high_risk_of_bias)
     if all(c.scope == "abstract" for c in cards):
         gaps.append(GapType.abstract_only)
+    if not _has_magnitude(cards, *pair):
+        gaps.append(GapType.magnitude_shape)
     return gaps
 
 
-_LEVELS = ("very_low", "low", "moderate", "high")
+#: The certainty words from the least to the most certain.
+_LEVELS = tuple(reversed(CERTAINTY))
 #: Fewer studies than this make the estimate imprecise.
 MIN_STUDIES_FOR_PRECISION = 3
 #: A share of the appraised cards at or above this downgrades for risk of bias or for a population
@@ -210,6 +235,7 @@ def build_map(
                 directions,
                 conflict_minority_share,
                 bool(unplaced),
+                (exposure.key, outcome.key),
             )
             mismatch = _mismatch_share(cell_appraisals)
             certainty, reasons = certainty_floor(
@@ -274,6 +300,49 @@ def cell_sentence(cell: MapCell) -> str:
     return f"{text}; {cell.risk_of_bias.get('high', 0)} of {appraised} appraised cards high risk"
 
 
+#: The measures whose sizes can be put side by side, with every spelling the cards use. A measure
+#: not listed (a p-value, a test statistic, a share of respondents, a raw mean difference) is
+#: "unclear": its direction counts, its number never enters a size figure.
+_MEASURE_SPELLINGS: dict[str, tuple[str, ...]] = {
+    "correlation": (
+        "correlation",
+        "correlation coefficient",
+        "pearson correlation",
+        "pearson correlation coefficient",
+        "pearson r",
+        "pearson's r",
+        "spearman correlation",
+        "spearman rho",
+        "spearman's rho",
+        "r",
+    ),
+    "standardized mean difference": (
+        "standardized mean difference",
+        "standardised mean difference",
+        "smd",
+        "cohen d",
+        "cohen's d",
+        "cohens d",
+        "hedges g",
+        "hedges' g",
+        "d",
+    ),
+    "odds ratio": ("odds ratio", "adjusted odds ratio", "or", "aor"),
+    "risk ratio": ("risk ratio", "relative risk", "adjusted risk ratio", "rr"),
+    "hazard ratio": ("hazard ratio", "adjusted hazard ratio", "hr", "ahr"),
+}
+_MEASURE_OF = {
+    spelling: family for family, names in _MEASURE_SPELLINGS.items() for spelling in names
+}
+UNCLEAR = "unclear"
+
+
+def measure_family(measure: str) -> str:
+    """The comparable measure a card's free-text measure names, or "unclear" when no fixed
+    spelling matches. Nothing is guessed."""
+    return _MEASURE_OF.get(" ".join(str(measure).lower().replace("-", " ").split()), UNCLEAR)
+
+
 def prior_effect_range(
     cards: list[dict[str, Any]],
     card_ids: list[str],
@@ -282,10 +351,12 @@ def prior_effect_range(
     supported: set[tuple[str, int]] | None = None,
 ) -> dict[str, Any] | None:
     """The published effects of the cell in the cards a hypothesis cites, as one range, or None
-    when no cited card reports a number for the pair. Effects of different measures cannot be
-    compared, so the range is that of the measure most cards use (the first by name on a tie).
-    Every number is one a card quotes; none comes from model text. With ``supported`` (the card id
-    and 1-based number of each effect whose quote supports the claim), only those effects count."""
+    when no cited card reports a number for the pair in a measure that can be compared. Effects
+    of different measures cannot be compared, so the range is that of the measure family most
+    cards use (the first by name on a tie); an effect whose measure is not in the allow-list adds
+    no number. Every number is one a card quotes; none comes from model text. With ``supported``
+    (the card id and 1-based number of each effect whose quote supports the claim), only those
+    effects count."""
     values: dict[str, list[tuple[float, str]]] = {}
     for card in sorted(cards, key=lambda c: c["card_id"]):
         if card["card_id"] not in card_ids:
@@ -295,8 +366,9 @@ def prior_effect_range(
             if supported is not None and (card["card_id"], number) not in supported:
                 continue
             if pair and effect.get("value") is not None:
-                measure = " ".join(str(effect["measure"]).lower().split())
-                values.setdefault(measure, []).append((effect["value"], card["card_id"]))
+                measure = measure_family(effect["measure"])
+                if measure != UNCLEAR:
+                    values.setdefault(measure, []).append((effect["value"], card["card_id"]))
     if not values:
         return None
     measure = min(values, key=lambda m: (-len({c for _, c in values[m]}), m))
@@ -306,6 +378,65 @@ def prior_effect_range(
         "low": min(v for v, _ in found),
         "high": max(v for v, _ in found),
         "card_ids": sorted({c for _, c in found}),
+    }
+
+
+_WILSON_Z = 1.959964  # 95%
+
+
+def _wilson(successes: int, total: int) -> tuple[float, float]:
+    """The 95% Wilson score interval of a share. It keeps its coverage for the few cards a cell
+    holds and never leaves [0, 1], where the Wald interval fails."""
+    p = successes / total
+    z2 = _WILSON_Z**2
+    centre = (p + z2 / (2 * total)) / (1 + z2 / total)
+    half = _WILSON_Z * ((p * (1 - p) / total + z2 / (4 * total**2)) ** 0.5) / (1 + z2 / total)
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+#: The card directions a prediction counts as "in the planned direction".
+_PLANNED: dict[str, tuple[str, ...]] = {
+    "> 0": ("positive",),
+    "< 0": ("negative",),
+    "!= 0": ("positive", "negative"),
+    "≈ 0": ("null",),
+}
+
+
+def literature_summary(
+    cards: list[dict[str, Any]], exposure: str, outcome: str, prediction: str | None
+) -> dict[str, Any]:
+    """The direction of every card of the cell, counted by code (vote counting by direction of
+    effect, with no regard to significance). A card whose effects for the pair disagree is
+    "unclear". The share in the planned direction is over every card of the cell, unclear ones
+    included, with its Wilson interval; both are None when the prediction is not one of the four.
+    Size figures are those of ``prior_effect_range`` and are not repeated here."""
+    counts = {"positive": 0, "negative": 0, "null": 0, UNCLEAR: 0}
+    members: list[str] = []
+    for card in sorted(cards, key=lambda c: c["card_id"]):
+        found = {
+            e["direction"]
+            for e in card.get("effects") or []
+            if (e["exposure"], e["outcome"]) == (exposure, outcome)
+        }
+        if not found:
+            continue
+        members.append(card["card_id"])
+        direction = found.pop() if len(found) == 1 else UNCLEAR
+        counts[direction if direction in counts else UNCLEAR] += 1
+    planned = _PLANNED.get(prediction or "")
+    share = interval = None
+    if planned and members:
+        agreeing = sum(counts[d] for d in planned)
+        share = agreeing / len(members)
+        interval = [round(v, 4) for v in _wilson(agreeing, len(members))]
+    return {
+        "card_ids": members,
+        "counts": counts,
+        "prediction": prediction,
+        "share_in_planned_direction": share,
+        "interval": interval,
+        "interval_method": "wilson 95%",
     }
 
 

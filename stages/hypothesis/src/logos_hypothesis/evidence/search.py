@@ -14,7 +14,14 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence.models import ExclusionReason, Prisma, Record, SearchEntry
+from logos_hypothesis.evidence.capture import search_coverage
+from logos_hypothesis.evidence.models import (
+    ExclusionReason,
+    NotScreenedReason,
+    Prisma,
+    Record,
+    SearchEntry,
+)
 from logos_hypothesis.literature.models import (
     LiteraturePort,
     Paper,
@@ -36,8 +43,13 @@ def build_prisma(
     search_log: list[dict[str, Any]],
     records: list[dict[str, Any]],
     screening: list[dict[str, Any]],
+    not_screened: list[dict[str, Any]] | None = None,
+    protocols: list[dict[str, Any]] | None = None,
 ) -> Prisma:
-    """The PRISMA counts of the run, all taken from the stored objects."""
+    """The PRISMA counts of the run, all taken from the stored objects, with the coverage of the
+    search after each round. ``not_screened`` holds the records code left out of the screening,
+    each with its reason; ``protocols`` (every version) tells which cell a search string is of."""
+    left_out = not_screened or []
     identified = sum(entry["hits"] for entry in search_log)
     by_source: dict[str, int] = {}
     for entry in search_log:
@@ -51,6 +63,9 @@ def build_prisma(
         included=len(screening) - len(excluded),
         excluded_by_reason=dict(Counter(s["reason"] for s in excluded if s.get("reason"))),
         identified_by_source=by_source,
+        not_screened=len(left_out),
+        not_screened_by_reason=dict(Counter(NotScreenedReason(n["reason"]) for n in left_out)),
+        coverage=search_coverage(search_log, screening, protocols),
     )
 
 
@@ -91,8 +106,16 @@ def check_prisma(prisma: Prisma, record_count: int) -> list[str]:
             f"identified {prisma.identified} minus duplicates removed "
             f"{prisma.duplicates_removed} is not the {record_count} records"
         )
-    if prisma.screened > record_count:
-        problems.append(f"screened {prisma.screened} is more than the {record_count} records")
+    if prisma.screened + prisma.not_screened > record_count:
+        left_out = f" plus not screened {prisma.not_screened}" if prisma.not_screened else ""
+        problems.append(
+            f"screened {prisma.screened}{left_out} is more than the {record_count} records"
+        )
+    if sum(prisma.not_screened_by_reason.values()) != prisma.not_screened:
+        problems.append(
+            f"the reasons for not screening add to {sum(prisma.not_screened_by_reason.values())}, "
+            f"not to not screened {prisma.not_screened}"
+        )
     if prisma.screened - prisma.excluded != prisma.included:
         problems.append(
             f"screened {prisma.screened} minus excluded {prisma.excluded} "
@@ -108,14 +131,18 @@ def check_prisma(prisma: Prisma, record_count: int) -> list[str]:
 
 def _prisma_from(ws: Workspace) -> Prisma:
     return build_prisma(
-        ws.get("search_log") or [], ws.get("records") or [], ws.get("screening") or []
+        ws.get("search_log") or [],
+        ws.get("records") or [],
+        ws.get("screening") or [],
+        ws.get("not_screened") or [],
+        ws.versions("protocol"),
     )
 
 
 def first_search_call(ws: Workspace) -> tuple[str, RunSearchArgs] | None:
     """The first round, when the protocol is locked and no round has run: every search string of
-    the protocol, as the tool takes only those. Later rounds add strings, which is a choice of the
-    agent."""
+    the protocol, as the tool takes only those. Later rounds run the strings that new terms of the
+    concepts add, which is a choice of the agent."""
     protocol = ws.get("protocol")
     if ws.get("search_log") or protocol is None or not protocol.get("locked"):
         return None
@@ -143,20 +170,45 @@ def check_search_log(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
+def over_search_budget(ctx: Any, share: float) -> bool:
+    """True when the stage has spent more than ``share`` of its token cap: no further search
+    round starts, because the steps after the search need the rest."""
+    budget = ctx.budget
+    return budget.used > share * budget.limit
+
+
+def search_limit(ws: Workspace, max_rounds: int | None, budget_share: float | None = None) -> str:
+    """The limit that keeps any further search round from running, in plain words; empty while a
+    round can still run. The search stops after ``max_rounds`` rounds, and a round after the
+    first does not start once the stage has spent more than ``budget_share`` of its tokens."""
+    rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
+    if max_rounds is not None and rounds_run >= max_rounds:
+        return f"the search ran its limit of {max_rounds} rounds"
+    if rounds_run and budget_share is not None and over_search_budget(ws.ctx, budget_share):
+        return f"the stage spent more than {budget_share:.0%} of its tokens, so no round runs"
+    return ""
+
+
 def check_stopping(
-    ws: Workspace, k: int, min_screened: int = 0, max_rounds: int | None = None
+    ws: Workspace,
+    k: int,
+    min_screened: int = 0,
+    max_rounds: int | None = None,
+    budget_share: float | None = None,
 ) -> CheckResult:
     """Green when at least ``min_screened`` records are screened, at least two rounds were
     answered, and the last answered round added fewer than ``k`` records that were screened in.
     A round in which no source answered does not count: it found nothing, and its empty result
-    is not a sign that the search is complete. After ``max_rounds`` rounds no round can run, and
-    an unmet rule says so: it is a gap of the review."""
+    is not a sign that the search is complete. After ``max_rounds`` rounds, or once the stage has
+    spent ``budget_share`` of its tokens, no round can run, and an unmet rule says so: it is a gap
+    of the review."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
     rounds_run = max(entry["round"] for entry in log)
-    capped = max_rounds is not None and rounds_run >= max_rounds
-    limit = f"; the search ran its limit of {max_rounds} rounds" if capped else ""
+    reached = search_limit(ws, max_rounds, budget_share)
+    capped = bool(reached)
+    limit = f"; {reached}" if reached else ""
     answered = sorted({entry["round"] for entry in log if not entry.get("error")})
     if not answered:
         return CheckResult(
@@ -166,14 +218,22 @@ def check_stopping(
         )
     last = answered[-1]
     screened = {s["record_id"]: s["include"] for s in ws.get("screening") or []}
-    added = [r["record_id"] for r in ws.get("records") or [] if r["found_in_round"] == last]
+    # The rule reads the screened records: one code left out of the screening (beyond the round
+    # cap, or after the budget stop) is a gap of the review, not a record still to screen.
+    left_out = {n["record_id"] for n in ws.get("not_screened") or []}
+    added = [
+        r["record_id"]
+        for r in ws.get("records") or []
+        if r["found_in_round"] == last and r["record_id"] not in left_out
+    ]
     if any(record_id not in screened for record_id in added):
         return CheckResult(False, f"screen the records of round {last} first")
     if not any(screened.values()):
         return CheckResult(
             False,
             "no record is eligible yet, so the search has not found the evidence; amend the "
-            "protocol (broader search strings or criteria), lock it, search and screen again",
+            "protocol (more terms for the concepts, or broader criteria), lock it, search and "
+            "screen again",
         )
     read = sum(1 for s in ws.get("screening") or [] if not s.get("title_only"))
     if read < min_screened:
@@ -184,8 +244,8 @@ def check_stopping(
             + (
                 limit
                 if capped
-                else "; amend the protocol with new search strings or sources, lock it, search "
-                "and screen"
+                else "; amend the protocol with new terms for a concept or new sources, lock it, "
+                "search and screen"
             ),
         )
     if len(answered) < 2:
@@ -196,7 +256,8 @@ def check_stopping(
                 limit
                 if capped
                 else "; a second round needs a search string that has not run: amend the "
-                "protocol with one, lock it, search with it and screen the new records"
+                "protocol with a new term for a concept, lock it, search with it and screen the "
+                "new records"
             ),
         )
     eligible = sum(1 for record_id in added if screened[record_id])
@@ -215,21 +276,24 @@ def check_stopping(
     return CheckResult(
         False,
         f"the last round added {eligible} eligible papers and the round limit is not reached"
-        f"{left}; a round needs a search string that has not run: amend the protocol with one, "
-        "lock it, search with it and screen the new records",
+        f"{left}; a round needs a search string that has not run: amend the protocol with a new "
+        "term for a concept, lock it, search with it and screen the new records",
     )
 
 
-def refuse_early_give_up(ws: Workspace, max_rounds: int | None) -> str:
+def refuse_early_give_up(
+    ws: Workspace, max_rounds: int | None, budget_share: float | None = None
+) -> str:
     """The refusal of ``cannot_repair`` on the stopping rule while a round is free: the rule is
-    unmet for a reason the search can still change. Empty at the round limit."""
-    rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
-    if max_rounds is None or rounds_run >= max_rounds:
+    unmet for a reason the search can still change. Empty at the round limit and once the stage
+    has spent the share of its tokens that the search may use."""
+    if max_rounds is None or search_limit(ws, max_rounds, budget_share):
         return ""
+    rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
     return (
         f"{max_rounds - rounds_run} of {max_rounds} search rounds are still free, so the stopping "
         "rule is not a gap of the review yet. Read its reason in contract_status, amend the "
-        "protocol with a search string that has not run, lock it, search with it and screen the "
+        "protocol with a new term for a concept, lock it, search with it and screen the "
         "new records. Agreement between screeners is another item; it does not close this one."
     )
 
@@ -268,6 +332,43 @@ def _new_records(
     return added
 
 
+def query_ranks(report: SearchReport, records: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """For each query, the ids of the records it found in the sources' rank order: the first hit
+    of every source, then the second of every source, and so on, each record once."""
+    by_key = {key: r["record_id"] for r in records for key in _keys(r["doi"], r["title"])}
+    ranks: dict[str, list[str]] = {}
+    for query, by_source in report.ranked.items():
+        lists = list(by_source.values())
+        order: list[str] = []
+        for depth in range(max((len(papers) for papers in lists), default=0)):
+            for papers in lists:
+                if depth >= len(papers):
+                    continue
+                hit = papers[depth]
+                found = next((by_key[k] for k in _keys(hit.doi, hit.title) if k in by_key), None)
+                if found is not None and found not in order:
+                    order.append(found)
+        ranks[query] = order
+    return ranks
+
+
+def found_ids(
+    report: SearchReport, records: list[dict[str, Any]]
+) -> dict[tuple[str, str], list[str]]:
+    """For each query and source, the ids of the stored records the source returned for it, in
+    its rank order, each once: the captures that the coverage of the search counts."""
+    by_key = {key: r["record_id"] for r in records for key in _keys(r["doi"], r["title"])}
+    found: dict[tuple[str, str], list[str]] = {}
+    for query, by_source in report.ranked.items():
+        for source, papers in by_source.items():
+            ids = (
+                next((by_key[k] for k in _keys(p.doi, p.title) if k in by_key), None)
+                for p in papers
+            )
+            found[(query, source)] = list(dict.fromkeys(i for i in ids if i is not None))
+    return found
+
+
 def _flag_retracted(
     papers: list[Paper], records: list[dict[str, Any]], screening: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -289,11 +390,15 @@ def _flag_retracted(
 
 
 def _entries(
-    report: SearchReport, round_number: int, today: str, limit: int
+    report: SearchReport,
+    round_number: int,
+    today: str,
+    limit: int,
+    found: dict[tuple[str, str], list[str]],
 ) -> list[dict[str, Any]]:
-    """One log entry per query and source with its returned hits and its error. A provider error
-    names its query in front (``'query': reason``); one that names none is kept on its own entry
-    so no failure is lost."""
+    """One log entry per query and source with its returned hits, the records they are and its
+    error. A provider error names its query in front (``'query': reason``); one that names none is
+    kept on its own entry so no failure is lost."""
     unmatched = {(name, err) for name, stats in report.per_source.items() for err in stats.errors}
     entries: list[SearchEntry] = []
     for query, by_source in report.per_query.items():
@@ -314,6 +419,7 @@ def _entries(
                     hits=hits,
                     limit=limit,
                     error="; ".join(mine),
+                    record_ids=found.get((query, source), []),
                 )
             )
     entries.extend(
@@ -356,8 +462,8 @@ def _run_search(
         if log and all(q in ran for q in args.queries):
             return {
                 "error": "every one of these queries already ran in an earlier round; a round "
-                "that repeats strings finds nothing new. Write a protocol version with a new "
-                "search string for a cell of the evidence map, lock it, then search with it"
+                "that repeats strings finds nothing new. Write a protocol version with a new term "
+                "for a concept of the evidence map, lock it, then search with it"
             }
         cap = ctx.settings.max_search_rounds
         if round_number > cap:
@@ -365,18 +471,32 @@ def _run_search(
                 "error": f"the search has run its limit of {cap} rounds; the stopping item stays "
                 "a gap of the review, so call cannot_repair on it"
             }
+        share = ctx.settings.search_budget_share
+        if round_number > 1 and over_search_budget(ctx, share):
+            return {
+                "error": f"the stage has spent more than {share:.0%} of its tokens, so no further "
+                "search round starts: the steps after the search need the rest. The stopping item "
+                "stays a gap of the review, so call cannot_repair on it"
+            }
+        # A query that a source answered in an earlier round is not asked again: its records are
+        # stored. Each (query, source) pair is sent once per run unless its first answer failed.
+        fresh = [q for q in dict.fromkeys(args.queries) if q not in ran]
         report = await literature(ctx).search(
-            list(args.queries),
+            fresh,
             limit=ctx.settings.literature_max_results_per_query,
             year_min=protocol["year_min"],
         )
         today = datetime.now(UTC).date().isoformat()
         limit = ctx.settings.literature_max_results_per_query
-        entries = _entries(report, round_number, today, limit)
         added = _new_records(report.papers, records, round_number)
         marked, screening = _flag_retracted(report.papers, records, ws.get("screening") or [])
+        stored = [*marked, *(r.model_dump(mode="json") for r in added)]
+        entries = _entries(report, round_number, today, limit, found_ids(report, stored))
         ws.put("search_log", [*log, *entries], Actor.agent)
-        ws.put("records", [*marked, *(r.model_dump(mode="json") for r in added)], Actor.agent)
+        ws.put("records", stored, Actor.agent)
+        # The rank of each record in each query: screening reaches the top hits of every query.
+        ranks = {**(ws.get("search_ranks") or {}), **query_ranks(report, stored)}
+        ws.put("search_ranks", ranks, Actor.code)
         if screening != (ws.get("screening") or []):
             ws.put("screening", screening, Actor.code)
         ws.put("prisma", _prisma_from(ws).model_dump(mode="json"), Actor.agent)

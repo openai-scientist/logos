@@ -38,7 +38,7 @@ from logos_hypothesis.handoff import (
     build_hypothesis_set,
     build_literature_base,
 )
-from logos_hypothesis.hypotheses import ProposeArgs, record_hypothesis
+from logos_hypothesis.hypotheses import ProposeArgs, check_selected_set, record_hypothesis
 
 PROTOCOL = Protocol(
     version=2,
@@ -362,9 +362,29 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
         and first.origin.value == "literature"
     )
     assert other.origin.value == "user" and other.contribution_type.value == "user_defined"
+    summary = first.literature_summary
+    assert summary is not None and summary["prediction"] == "> 0"
+    assert sum(summary["counts"].values()) == len(summary["card_ids"])
     base = build_literature_base(ws)
     assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(SNAPSHOT)),
                              base.id: content_hash(base)}  # fmt: skip
+
+
+def test_an_entry_carries_the_prior_art_counted_from_its_cards_and_appraisals():
+    ws = with_hypotheses(workspace())
+    appraisals = ws.get("appraisals")
+    ws.put("appraisals", [{**appraisals[0], "population_match": False}, appraisals[1]], Actor.code)
+    result = build_hypothesis_set(selected(ws, ["H1", "H2"], "H2"))
+    assert result is not None
+    first, other = result.hypotheses
+    assert first.prior_art_summary == {
+        "studies": 2,
+        "population_differs": 1,
+        "measures": ["correlation"],
+        "designs": ["cohort"],
+    }
+    assert other.prior_art_summary is None
+    assert "prior_art_summary" not in other.model_dump(mode="json")
 
 
 def test_an_entry_of_the_set_keeps_the_id_of_the_stored_hypothesis():
@@ -376,12 +396,15 @@ def test_an_entry_of_the_set_keeps_the_id_of_the_stored_hypothesis():
     assert [h.id for h in result.hypotheses] == ["H2", "H4"]
 
 
-@pytest.mark.parametrize("ids", [None, ["H1"], ["H1", "H9"]])
-def test_no_set_is_built_without_a_valid_selection(ids):
+@pytest.mark.parametrize(
+    ("ids", "held"), [(None, ["H1", "H2"]), (["H1"], ["H1"]), (["H1", "H9"], ["H1"])]
+)
+def test_without_a_valid_selection_the_set_holds_the_stored_ids_that_exist(ids, held):
     ws = with_hypotheses(workspace())
     if ids is not None:
         ws.put("selected_set", {"ids": ids, "primary": ids[0]}, Actor.agent)
-    assert build_hypothesis_set(ws) is None
+    result = build_hypothesis_set(ws)
+    assert result is not None and [h.id for h in result.hypotheses] == held
 
 
 def test_an_entry_of_the_set_has_no_accounting_of_the_other_columns():
@@ -402,7 +425,7 @@ def test_what_the_selection_did_not_study_travels_in_the_set_and_an_empty_one_is
     }
     ws = with_hypotheses(workspace(snapshot))
     ws.put("selected_set", {"ids": ["H1", "H2"], "primary": "H1"}, Actor.agent)
-    assert build_hypothesis_set(ws) is None, "Age is a target with no hypothesis and no reason"
+    assert not check_selected_set(ws).ok, "Age is a target with no hypothesis and no reason"
     left = [{"target": "Age", "reason": "no card links it to an outcome"}]
     ws.put("selected_set", {"ids": ["H1", "H2"], "primary": "H1", "not_studied": left}, Actor.agent)
     result = build_hypothesis_set(ws)

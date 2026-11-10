@@ -21,7 +21,7 @@ LISTED_ROLES = (*EXPOSURE_ROLES, "key", "outcome", None)
 FULL_LIST_NOTE = "The full list is in the published record."
 
 
-def _near_copies(snapshot: dict[str, Any], outcomes: Collection[str]) -> dict[str, str]:
+def near_copies(snapshot: dict[str, Any], outcomes: Collection[str]) -> dict[str, str]:
     """The columns that a ``near_copy`` anomaly of the profile pairs with an outcome, each with the
     outcome it copies."""
     found: dict[str, str] = {}
@@ -47,7 +47,7 @@ def build(
         | {str(r["column"]) for r in rows if r.get("role") == "outcome" and "column" in r}
         | {c for h in selected for c in h["variables"]["outcome"]}
     )
-    copies = _near_copies(snapshot, outcome_columns)
+    copies = near_copies(snapshot, outcome_columns)
     flagged = leaking(snapshot)
     found = []
     for row in rows:

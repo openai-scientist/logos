@@ -29,6 +29,10 @@ class MethodCard(NamedTuple):
     standard: str
     source: str  # DOI or URL
     requirements: tuple[Requirement, ...]
+    roadmap: str = ""  # the step of ROADMAP the contract item serves
+    #: Who reads the step's output: "module:function", "wire:<schema id>.<field>" that a later stage
+    #: reads, or "report:<section>" of a student report.
+    consumers: tuple[str, ...] = ()
 
 
 class Boundary(NamedTuple):
@@ -46,6 +50,26 @@ STATUSES = ("check", "guidance", "different", "missing")
 #: against evidence in the workspace. judge: only a reviewer reads it, and a finding is not a
 #: rejection.
 CONTROLS = ("derive", "bound", "check", "judge")
+
+#: The steps of the Causal Roadmap, in its order. Petersen and van der Laan 2014, "Causal models and
+#: learning from data" (Epidemiology 25(3):418-426, doi:10.1097/EDE.0000000000000078): specify the
+#: knowledge of the system as a causal model, the observed data and their link to it, and the target
+#: causal quantity; assess identifiability; commit to a statistical model and estimand; estimate;
+#: interpret. Dang et al. 2023, "A causal roadmap for generating high-quality real-world evidence"
+#: (J Clin Transl Sci 7, doi:10.1017/cts.2023.635): causal question, causal model and causal
+#: estimand; observed data; identifiability; statistical estimand; statistical model and estimator;
+#: sensitivity analysis. Their seventh step, comparing whole analytic designs, has no card here: a
+#: run plans one design. Each method card names the one step its contract item serves.
+ROADMAP = (
+    "question_and_causal_model",
+    "causal_estimand",
+    "observed_data",
+    "identifiability",
+    "statistical_estimand",
+    "estimation",
+    "sensitivity_analysis",
+    "interpretation",
+)
 
 
 ENGINE = (
@@ -65,8 +89,17 @@ ENGINE = (
     Rule("A source that answers HTTP 429 is an external gap", "evidence.search:failed_sources"),
     Rule("A round whose queries all ran before is refused.", "evidence.search:_run_search"),
     Rule(
-        "Every exposure x outcome cell needs a search string that holds the label",
-        "evidence.protocol:_refusal",
+        "once such a call is ready (the protocol is locked, a round has run, the cards are "
+        "written), finish: code makes it next, not you.",
+        "evidence.search:first_search_call",
+    ),
+    Rule(
+        "You do not write search strings: code composes them from the concepts.",
+        "evidence.protocol:compose_queries",
+    ),
+    Rule(
+        "A query that ran before is not sent again.",
+        "evidence.search:_run_search",
     ),
     Rule(
         (
@@ -79,7 +112,39 @@ ENGINE = (
     Rule("has every record screened by two screeners", "evidence.screening:check_screening"),
     Rule("read on its title alone and never included", "evidence.screening:_screen"),
     Rule("After max_search_rounds rounds no round runs", "evidence.search:_run_search"),
+    Rule("once the stage has spent search_budget_share of its", "evidence.search:_run_search"),
     Rule("The PRISMA counts come from code.", "evidence.search:build_prisma"),
+    Rule(
+        "Only a screened, included record is eligible; found records not screened are counted "
+        "apart.",
+        "evidence.capture:search_coverage",
+    ),
+    Rule(
+        "Over the two sources with most eligible records code estimates the eligible records "
+        "neither found (Chapman's capture-recapture estimate); the estimate is not defined when "
+        "the two share no eligible record",
+        "evidence.capture:estimate",
+    ),
+    Rule(
+        "That is an amendment: it needs amendment_reason",
+        "evidence.protocol:_refusal",
+    ),
+    Rule(
+        "Code picks the records a round screens: at most max_screened_per_round",
+        "evidence.screening:round_room",
+    ),
+    Rule("in turn from the queries in their source rank order", "evidence.screening:round_robin"),
+    Rule(
+        "Screening stops once the stage has spent search_budget_share of its tokens, the first "
+        "round too; what is screened stays.",
+        "evidence.screening:_screen",
+    ),
+    Rule(
+        "A record left out is counted in PRISMA as not screened with its reason",
+        "evidence.search:build_prisma",
+    ),
+    Rule("the stopping rule reads only the screened records", "evidence.search:check_stopping"),
+    Rule("Do not ask to screen a record left out", "evidence.screening:_screen"),
     Rule(
         "Each quote is copied from the abstract and each number is in its quote.",
         "evidence.cards:card_problems",
@@ -95,7 +160,35 @@ ENGINE = (
         "evidence.evidence_map:certainty_floor",
     ),
     Rule(
-        "sits on one cell of the evidence map, and every card it cites is in that cell",
+        "on a cell of the evidence map, cites only cards in that cell; off the map, only stored "
+        "cards",
+        "hypotheses:hypothesis_problems",
+    ),
+    Rule(
+        "question: an exposure column the question_map names as an exposure, an outcome column "
+        "it names as an outcome, or a column the researcher typed about the selection",
+        "hypotheses:basis_problems",
+    ),
+    Rule(
+        "theory: a mechanism sentence, and a falsification text that names an exposure column "
+        "and an outcome column of the hypothesis",
+        "hypotheses:basis_problems",
+    ),
+    Rule(
+        "A question or theory hypothesis may name a pair that is not a cell of the map",
+        "hypotheses:_draft",
+    ),
+    Rule(
+        "gets a map label from code (supported_prior, contested, no_prior, unmapped)",
+        "hypotheses:map_label",
+    ),
+    Rule(
+        "the outcome column is not a key, no exposure or outcome column is a date,",
+        "column_logic:table_refusals",
+    ),
+    Rule(
+        "the exposure is not a near copy of the outcome (a near_copy anomaly of the profile); "
+        "code refuses it",
         "hypotheses:hypothesis_problems",
     ),
     Rule(
@@ -154,8 +247,25 @@ ENGINE = (
         "hypotheses:_set_problems",
     ),
     Rule(
+        "the student gave a topic, a question and why it matters (each part non-empty",
+        "student_claim:claim_refusal",
+    ),
+    Rule(
         "Code stores that claim as the first hypothesis with origin student, writing every field",
         "student_claim:student_hypothesis",
+    ),
+    Rule(
+        "A hypothesis with basis gap sits on a cell of the chosen gaps; code refuses it on any "
+        "other cell",
+        "gaps:outside_refusal",
+    ),
+    Rule(
+        "code refuses a hypothesis with basis gap off the chosen gaps",
+        "gaps:outside_refusal",
+    ),
+    Rule(
+        "sentences 1 and 2 cite a stored card or record id",
+        "gaps:anatomy_problems",
     ),
     Rule(
         "Code selects the claim of the student whatever ids you give, never lets it into dropped",
@@ -250,6 +360,14 @@ PRIOR_ART = (
     Rule("paper_id is the id of one paper of the task", "hypotheses:_prior_art"),
 )
 
+GAP_ANATOMY = (
+    Rule("a list of exactly six strings", "gaps:anatomy_problems"),
+    Rule("Both must cite the id of a stored card or search record", "gaps:anatomy_problems"),
+    Rule("name only columns of the data card of the task", "gaps:anatomy_problems"),
+    Rule("Use the words positive, negative and null.", "gaps:anatomy_problems"),
+    Rule("Every tag cites a card.", "gaps:tag_problems"),
+)
+
 # Levels. The Cochrane rapid review guidance (Garritty 2024) words every item as a
 # recommendation, most with "should"; that is its own level and it is "should" here. PRISMA 2020,
 # PRISMA-S and PECO state their items as plain instructions ("Specify", "Present") with no
@@ -272,8 +390,15 @@ _COCHRANE = "Cochrane rapid review methods (Garritty 2024), adapted"
 _COCHRANE_SOURCE = "https://doi.org/10.1136/bmj-2023-076335"
 _PRISMA = "PRISMA 2020 (Page 2021), adapted"
 _PRISMA_SOURCE = "https://doi.org/10.1371/journal.pmed.1003583"
+# The SAFE procedure (full text from PubMed Central) was read for its stopping rules; the
+# heuristics of ASReview users (a fixed number of records, a time budget, a run of irrelevant
+# records) were read from its community discussion of how to stop screening.
+_SAFE = "SAFE stopping heuristic for prioritised screening (Boetje and van de Schoot 2024), adapted"
+_SAFE_SOURCE = "https://doi.org/10.1186/s13643-024-02502-7"
 _PRISMA_S = "PRISMA-S (Rethlefsen 2021), adapted"
 _PRISMA_S_SOURCE = "https://doi.org/10.1186/s13643-020-01542-z"
+_ROBINSON = "Framework to identify research gaps from systematic reviews (Robinson 2011), adapted"
+_ROBINSON_SOURCE = "https://doi.org/10.1016/j.jclinepi.2011.06.009"
 _PECO = "PECO framework (Morgan 2018), adapted"
 _PECO_SOURCE = "https://pmc.ncbi.nlm.nih.gov/articles/PMC6908441/"
 
@@ -328,6 +453,11 @@ METHOD_CARDS = (
                 "evidence.protocol:_write_protocol",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.evidence.cards:_extract",
+            "logos_hypothesis.handoff:_protocol",
+        ),
     ),
     # PRISMA 2020 items 24a to 24c, on registration, access and amendments.
     MethodCard(
@@ -356,6 +486,8 @@ METHOD_CARDS = (
                 "evidence.protocol:_refusal",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=("logos_hypothesis.handoff:build_literature_base",),
     ),
     # PECO is a framework for forming a question. The summary read names the four elements.
     MethodCard(
@@ -378,6 +510,8 @@ METHOD_CARDS = (
                 "evidence.protocol:_refusal",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=("logos_hypothesis.gaps:candidates", "logos_hypothesis.coverage:universe"),
     ),
     # PRISMA-S items 1, 8, 9, 13, 15 and 16 on the search.
     MethodCard(
@@ -436,6 +570,11 @@ METHOD_CARDS = (
                 "literature base does not say so",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.evidence.screening:_flow",
+            "logos_hypothesis.handoff:build_literature_base",
+        ),
     ),
     # PRISMA 2020 item 16a on the flow of records.
     MethodCard(
@@ -459,6 +598,11 @@ METHOD_CARDS = (
                 "sought and not retrieved are absent",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.evidence.search:_prisma_from",
+            "logos_hypothesis.story:build_story",
+        ),
     ),
     # Garritty 2024 recommendations 4 to 7, on the search.
     MethodCard(
@@ -477,7 +621,8 @@ METHOD_CARDS = (
                 "Involve an information specialist to develop the search strategy.",
                 "should",
                 "missing",
-                "the agent writes the search strings and no role stands in for a specialist",
+                "the agent names the concepts and their terms, code composes the search strings "
+                "from them, and no role stands in for a specialist",
             ),
             Requirement(
                 "Peer review the primary search strategy (PRESS), or at least double check it "
@@ -494,6 +639,8 @@ METHOD_CARDS = (
                 "no assessment is recorded; the search covers the enabled literature indexes only",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=("logos_hypothesis.handoff:review_restrictions",),
     ),
     # The stopping rule (saturation, minimum screened, round limit) is the stage's own design and
     # none of these standards asks for it, so it has no requirement. Garritty 2024
@@ -504,8 +651,8 @@ METHOD_CARDS = (
         _COCHRANE_SOURCE,
         (
             Requirement(
-                "A search that ended on a restriction (the round limit, or fewer records "
-                "screened than the minimum) is flagged as not complete.",
+                "A search that ended on a restriction (the round limit, the token share, or "
+                "fewer records screened than the minimum) is flagged as not complete.",
                 "should",
                 "check",
                 "evidence.search:check_stopping",
@@ -523,6 +670,11 @@ METHOD_CARDS = (
                 "the restrictions are listed in fixed words; nothing says how they could bias "
                 "the findings",
             ),
+        ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.handoff:review_restrictions",
+            "logos_hypothesis.evidence.search:check_stopping",
         ),
     ),
     # Garritty 2024 recommendations 8 and 9 on screening; the two numbers (20 percent, kappa 0.8)
@@ -562,6 +714,11 @@ METHOD_CARDS = (
                 "the target kappa, every other record of that call; the agreement with its 2x2 "
                 "counts is published as a restriction",
             ),
+        ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.evidence.screening:agreement_restrictions",
+            "logos_hypothesis.handoff:build_literature_base",
         ),
     ),
     # PRISMA 2020 items 5, 8 and 16b, applied to a screening of abstracts.
@@ -604,6 +761,55 @@ METHOD_CARDS = (
                 "the published screening holds record ids, and the literature base has no list "
                 "of records with their titles",
             ),
+            Requirement(
+                "Report the records removed before screening, with the reason, in the flow.",
+                "must",
+                "check",
+                "evidence.search:build_prisma",
+            ),
+        ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.evidence.cards:_included_ids",
+            "logos_hypothesis.evidence.search:_prisma_from",
+        ),
+    ),
+    # SAFE (Boetje and van de Schoot 2024) on when prioritised screening may stop. Its numbers
+    # (a tenth of the records, fifty irrelevant records in a row) are examples in the paper.
+    MethodCard(
+        "screening",
+        _SAFE,
+        _SAFE_SOURCE,
+        (
+            Requirement(
+                "Fix the stopping rule before screening starts, and screen the records most "
+                "likely to be relevant first.",
+                "should",
+                "check",
+                "evidence.screening:round_room",
+            ),
+            Requirement(
+                "Report how many records were screened, how many were not, and why screening "
+                "stopped.",
+                "should",
+                "check",
+                "evidence.screening:not_screened_gaps",
+            ),
+            Requirement(
+                "Stop only when several heuristics agree: a minimum share screened, a run of "
+                "irrelevant records, and a search for missed records with a second model.",
+                "should",
+                "different",
+                "a round stops on a fixed number of records (max_screened_per_round), taken in "
+                "turn from the queries in their source rank order, or on the token share "
+                "(search_budget_share); no recall is estimated, so the records left out are "
+                "counted in the PRISMA flow and published as a gap of the review",
+            ),
+        ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.evidence.search:check_stopping",
+            "logos_hypothesis.story:build_story",
         ),
     ),
     # Garritty 2024 recommendations 10 to 12 on data extraction.
@@ -640,6 +846,11 @@ METHOD_CARDS = (
                 "card; nothing checks that an effect was missed",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.evidence.appraisal:_appraise",
+            "logos_hypothesis.hypotheses:_draft",
+        ),
     ),
     # PRISMA 2020 item 17.
     MethodCard(
@@ -654,6 +865,11 @@ METHOD_CARDS = (
                 "check",
                 "evidence.cards:check_cards",
             ),
+        ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "logos_hypothesis.handoff:cards_with_support",
+            "logos_hypothesis.gaps:known_ids",
         ),
     ),
     # Garritty 2024 recommendations 14 to 16 and the text before recommendation 14.
@@ -688,6 +904,8 @@ METHOD_CARDS = (
                 "one model call rates each card; no second call or reviewer checks the rating",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=("logos_hypothesis.evidence.evidence_map:_from_workspace",),
     ),
     # PRISMA 2020 items 11 and 18.
     MethodCard(
@@ -709,6 +927,8 @@ METHOD_CARDS = (
                 "count and the model are not recorded",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=("logos_hypothesis.handoff:build_literature_base",),
     ),
     # Garritty 2024 recommendations 17, 18, 21 and 22.
     MethodCard(
@@ -739,6 +959,8 @@ METHOD_CARDS = (
                 "text, so it is not a GRADE rating",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=("logos_hypothesis.hypotheses:map_label", "logos_hypothesis.story:build_story"),
     ),
     # PRISMA 2020 items 5 and 23b.
     MethodCard(
@@ -768,6 +990,8 @@ METHOD_CARDS = (
                 "other population); it does not discuss them",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=("logos_hypothesis.gaps:candidates", "logos_hypothesis.student_claim:claim_call"),
     ),
     # PECO applied to a hypothesis: the draft estimand names the population, the exposure
     # contrast (exposure against comparator), the outcome and the summary measure.
@@ -785,6 +1009,37 @@ METHOD_CARDS = (
                 "hypotheses:hypothesis_problems",
             ),
         ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "wire:hypothesis.set/v1.hypotheses",
+            "logos_experiment_design.prelude:prelude_inputs",
+            "logos_experiment_design.plan:_hypothesis",
+        ),
+    ),
+    # Robinson 2011: a gap is described with the evidence behind it and the reason it exists.
+    MethodCard(
+        "selected_gaps",
+        _ROBINSON,
+        _ROBINSON_SOURCE,
+        (
+            Requirement(
+                "Identify each gap with the studies behind it and say why the evidence falls "
+                "short: the sentences on what is known and why the gap exists cite a stored card "
+                "or record.",
+                "should",
+                "check",
+                "gaps:anatomy_problems",
+            ),
+            Requirement(
+                "Prioritise the gaps with the knowledge user.",
+                "should",
+                "different",
+                "code ranks the gaps and the researcher picks one to three; an away researcher "
+                "or an auto run gets the top gap, recorded as unconfirmed",
+            ),
+        ),
+        roadmap="question_and_causal_model",
+        consumers=("logos_hypothesis.gaps:chosen_cells", "logos_hypothesis.coverage:resolve"),
     ),
     # Garritty 2024 recommendation 1, applied to the choice of hypotheses.
     MethodCard(
@@ -800,6 +1055,11 @@ METHOD_CARDS = (
                 "of the contract; the stage itself checks only the shape of the set, not that "
                 "the researcher chose it",
             ),
+        ),
+        roadmap="question_and_causal_model",
+        consumers=(
+            "wire:hypothesis.set/v1.hypotheses",
+            "logos_hypothesis.handoff:build_hypothesis_set",
         ),
     ),
 )
@@ -856,6 +1116,10 @@ BOUNDARIES = (
     # Only effects of the cited cards whose quote the claim check answered supports; None when
     # none did or the check did not run.
     Boundary("hypotheses.prior_effect_range", "derive", "hypotheses:record_hypothesis"),
+    Boundary("hypotheses.prior_art_summary", "derive", "handoff:prior_art_summary"),
+    # Counted by code over every card of the cell when the set is built; the agent writes none of
+    # it, and a card's direction is the one its effects carry.
+    Boundary("hypotheses.literature_summary", "derive", "handoff:_entry"),
     # Never set: the entry keeps the default.
     Boundary("hypotheses.sesoi_suggestion", "derive", "handoff:_entry"),
     # Text, the unit and a two-value zone must be present. The Skeptic looks for a zone that no
@@ -876,4 +1140,13 @@ BOUNDARIES = (
     Boundary("hypotheses.evidence_trail", "check", "hypotheses:hypothesis_problems"),
     # Never set: the entry keeps the default.
     Boundary("hypotheses.draft_power", "derive", "handoff:_entry"),
+    # A closed set chosen by the agent. Code checks it: gap sits on a chosen gap, question reads a
+    # column the question names, theory states a mechanism and names its columns in the
+    # falsification.
+    Boundary("hypotheses.basis", "check", "hypotheses:basis_problems"),
+    # Computed by code from the cell of the map; a label only.
+    Boundary("hypotheses.map_label", "derive", "hypotheses:map_label"),
+    # Free text; code requires it for a theory hypothesis, and only the Skeptic reads the words.
+    Boundary("hypotheses.mechanism", "bound", "hypotheses:basis_problems"),
+    Boundary("hypotheses.mechanism", "judge", "the Skeptic: testability"),
 )

@@ -15,12 +15,15 @@ from typing import Any, Literal
 
 from logos_engine.harness import Workspace, short_text
 
+from logos_hypothesis import gaps
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
 
 #: Dictionary roles of a column that could be an exposure. A key, an outcome and any other role
 #: (a filter, free text) never is.
 EXPOSURE_ROLES = ("exposure", "covariate")
+#: The reason of a cell that the researcher left out when they chose gaps.
+NOT_CHOSEN = "the researcher did not choose this gap"
 #: Most targets one refusal names, so the agent reads a short list.
 SHOWN = 12
 #: Most characters of the targets that share one reason in the question.
@@ -37,6 +40,8 @@ class Target:
     proposed: bool
     #: A selected hypothesis studies it.
     selected: bool
+    #: The exposure and outcome keys of a cell.
+    pair: tuple[str, str] | None = None
 
 
 def _norm(text: str) -> str:
@@ -71,6 +76,7 @@ def universe(ws: Workspace, selected_ids: Collection[str]) -> list[Target]:
                 aliases=(f"{exposure.key} x {outcome.key}",),
                 proposed=any((h["exposure"], h["outcome"]) == pair for h in hypotheses),
                 selected=any((h["exposure"], h["outcome"]) == pair for h in chosen),
+                pair=pair,
             )
         )
     in_concepts = {c for k in (*protocol.exposures, *protocol.outcomes) for c in k.columns}
@@ -126,6 +132,12 @@ def resolve(
                 resolved.setdefault(
                     target.name, {"target": target.name, "reason": str(entry.get("reason") or "")}
                 )
+    kept = gaps.chosen_cells(ws)
+    for target in targets:
+        # the researcher's choice of gaps accounts for each cell it leaves out
+        unchosen = target.pair is not None and not target.proposed
+        if kept is not None and unchosen and target.pair not in kept:
+            resolved.setdefault(target.name, {"target": target.name, "reason": NOT_CHOSEN})
     return list(resolved.values()), unknown
 
 

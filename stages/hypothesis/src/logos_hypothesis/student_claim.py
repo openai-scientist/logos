@@ -1,8 +1,10 @@
-"""The claim a student states before the review: an outcome column, an exposure column and a
-direction, all from the dictionary. The question is asked once, before the agent drafts; it never
-blocks (a skip, an away researcher and an auto run go on with no claim). Code, not a model, turns
-the answer into the first hypothesis, with origin student. No step drops it; a check it fails is a
-known gap on its record, shown in the selection question."""
+"""The claim a student states before the review: a topic, a question and why it matters, in the
+student's own words, and an outcome column, an exposure column and a direction, all from the
+dictionary. The question is asked once, before the agent drafts and so before the review proposes
+anything; it never blocks (a skip, an away researcher and an auto run go on with no claim). Code
+checks the three words-parts by structure only (each is non-empty), never by meaning. Code, not a
+model, turns the answer into the first hypothesis, with origin student. No step drops it; a check
+it fails is a known gap on its record, shown in the selection question."""
 
 from __future__ import annotations
 
@@ -43,6 +45,9 @@ _WHY = (
     "A claim stated before the review is fixed in advance. You may skip it; the run never waits "
     "for a claim."
 )
+#: The three parts of the question in the student's words: the topic, the question and why it
+#: matters. The answer is free text, so code checks only that each part is there.
+QUESTION_PARTS = ("topic", "question", "why")
 #: The most column names the question lists; the rest are counted.
 _SHOWN_COLUMNS = 60
 RECORD_TOOL = "record_student_claim"
@@ -58,16 +63,21 @@ def question(dictionary: dict[str, dict[str, Any]], refusal: str = "") -> str:
     content = (
         (f"Your last answer was refused: {refusal}. " if refusal else "")
         + f"The dataset has {len(names)} columns: {shown}. To state a claim, choose State a "
-        "claim and send three answers: outcome (a column), exposure (a column) and direction "
+        "claim and send six answers: topic (what the study is about), question (what you want "
+        "to know), why (why it matters), outcome (a column), exposure (a column) and direction "
         f"({directions})."
     )
     return render(CHECKPOINTS[STATE_CLAIM.name], content)
 
 
 def claim_refusal(claim: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> str | None:
-    """Why an answer is not a claim, or None. Only a column that is not in the dictionary and a
-    direction the hypothesis record does not know are refused; the checks of a hypothesis judge
-    the rest."""
+    """Why an answer is not a claim, or None. Only an empty part of the question, a column that is
+    not in the dictionary and a direction the hypothesis record does not know are refused; the
+    checks of a hypothesis judge the rest."""
+    for part in QUESTION_PARTS:
+        text = claim.get(part)
+        if not isinstance(text, str) or not text.strip():
+            return f"the {part} of the question is missing"
     for part in ("outcome", "exposure"):
         column = claim.get(part)
         if not isinstance(column, str) or not column.strip():
@@ -101,7 +111,13 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
         if answer.by != "researcher" or answer.option_id != STATE:
             ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
             return
-        claim = {k: answer.params.get(k) for k in ("outcome", "exposure", "direction")}
+        claim = {
+            k: answer.params.get(k) for k in (*QUESTION_PARTS, "outcome", "exposure", "direction")
+        }
+        claim = {
+            k: v.strip() if k in QUESTION_PARTS and isinstance(v, str) else v
+            for k, v in claim.items()
+        }
         if (refusal := claim_refusal(claim, dictionary)) is None:
             ws.put(KEY, {"status": "stated", **claim}, Actor.user)
             return

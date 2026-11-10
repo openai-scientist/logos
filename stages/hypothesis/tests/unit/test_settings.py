@@ -10,6 +10,7 @@ def test_defaults_are_the_deployed_values() -> None:
     s = HypothesisSettings()
     assert (s.saturation_k, s.min_screened, s.max_search_rounds) == (2, 20, 3)
     assert (s.screening_dual_limit, s.screening_kappa_target, s.screening_batch) == (300, 0.8, 10)
+    assert (s.max_screened_per_round, s.screening_concurrency) == (200, 4)
     assert s.literature_sources == ["openalex", "crossref", "semantic_scholar", "arxiv"]
     assert s.literature_cache is True
 

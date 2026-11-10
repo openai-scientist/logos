@@ -38,6 +38,13 @@ class HypothesisSettings(BaseModel):
     min_screened: int = Field(20, ge=0)
     #: Most search rounds of one review; an unmet stopping rule after them is a gap.
     max_search_rounds: int = Field(3, ge=1)
+    #: A search round after the first starts only while the stage has spent at most this share of
+    #: its token cap, and screening, the first round's too, starts no new batch past it: what is
+    #: screened stays and the other records are counted as not screened. The cards, the map and
+    #: the hypotheses still need the rest. Past it the stopping rule is a gap of the review. The
+    #: default is a starting value until it is calibrated: a live round cost about a fifth of a
+    #: two-million token cap, and the steps after the search about two fifths.
+    search_budget_share: float = Field(0.4, gt=0, le=1)
     #: A review with at most this many records has every record screened by two screeners; a
     #: larger one has every fifth record screened by two, and by all when the agreement is low.
     screening_dual_limit: int = Field(300, ge=0)
@@ -48,6 +55,14 @@ class HypothesisSettings(BaseModel):
     screening_kappa_target: float = Field(0.8, ge=-1, le=1)
     #: Records per screening call.
     screening_batch: int = Field(10, ge=1)
+    #: Most records one search round screens. Code picks them in turn from the queries of the
+    #: round, each in its sources' rank order, so every exposure x outcome pair gets its top
+    #: hits; the others are counted in the PRISMA flow as not screened and are a gap of the
+    #: review. A wide question composes hundreds of queries and thousands of records, which one
+    #: stage cannot screen.
+    max_screened_per_round: int = Field(200, ge=1)
+    #: Screening calls (a batch with its second and third screener) that run at the same time.
+    screening_concurrency: int = Field(4, ge=1)
     #: One call of the review model per card asks whether each effect quote supports what the
     #: card says; the answer is a known risk beside the card, never a reason to drop it.
     check_quote_support: bool = True
@@ -57,6 +72,7 @@ class HypothesisSettings(BaseModel):
 
     # -- hypotheses
     #: The pool holds at least this many hypotheses on distinct exposure-outcome pairs, and so
-    #: does the selected set; the floor is lower when the dictionary offers fewer testable
-    #: pairs. An unmet floor is a gap, never a failed run.
+    #: does the selected set; the floor is lower when the gaps the researcher chose offer fewer
+    #: testable pairs, and never below one hypothesis. An unmet floor is a gap, never a failed
+    #: run: the stage hands over its best set and records the failed checks.
     hypotheses_min: int = Field(4, ge=2)

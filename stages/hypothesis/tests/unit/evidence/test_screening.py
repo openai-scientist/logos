@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from typing import Any
 
 import pytest
@@ -300,6 +301,8 @@ async def test_the_batch_size_splits_the_first_screener_calls():
         [answer(("r1", True, 0.9, None), ("r2", True, 0.9, None)), answer(("r3", True, 0.9, None))],
         [answer(("r1", True, 0.9, None), ("r2", True, 0.9, None)), answer(("r3", True, 0.9, None))],
         screening_batch=2,
+        # one batch at a time: the scripted replies answer in the order of the calls
+        screening_concurrency=1,
     )
     ws = workspace(ctx, [record("r1"), record("r2"), record("r3")])
     await run(ctx, ws)
@@ -389,6 +392,17 @@ async def test_after_an_amendment_of_the_criteria_every_record_is_screened_again
     ]
     assert check_screening(ws).ok
     assert ws.get("prisma")["screened"] == 2 and ws.get("prisma")["included"] == 1
+
+
+async def test_an_amendment_the_screener_never_sees_keeps_every_screening():
+    ctx = Ctx([answer(("r1", True, 0.95, None))], [answer(("r1", True, 0.95, None))])
+    ws = workspace(ctx, [record("r1")])
+    await run(ctx, ws)
+    first = protocol()
+    renamed = [{**first["outcomes"][0], "label": "another name for the outcome"}]
+    ws.put("protocol", {**first, "version": 2, "outcomes": renamed}, Actor.agent)
+    assert check_screening(ws).ok
+    assert "already has a screening" in (await run(ctx, ws))["error"]
 
 
 async def test_the_tool_refuses_a_missing_or_unlocked_protocol():
@@ -749,3 +763,153 @@ def test_kappa_of_a_small_table():
     # 9, 1, 2, 8; n = 20: po 0.85; first yes 10/20; second yes 11/20;
     # pe = 0.5 * 0.55 + 0.5 * 0.45 = 0.5; kappa = 0.35 / 0.5 = 0.7
     assert cohen_kappa(_table(9, 1, 2, 8)) == pytest.approx(0.7)
+
+
+async def test_a_failed_batch_keeps_the_finished_batch_and_a_later_call_screens_the_rest():
+    ctx = Ctx(
+        [
+            answer(("r1", True, 0.9, None), ("r2", False, 0.1, "wrong_design")),
+            answer(("r3", False, 0.1, None)),  # an exclusion without a reason, every try
+        ],
+        [answer(("r1", True, 0.9, None), ("r2", False, 0.1, "wrong_design"))],
+        screening_batch=2,
+        # one batch at a time: the scripted replies answer in the order of the calls
+        screening_concurrency=1,
+    )
+    ws = workspace(ctx, [record("r1"), record("r2"), record("r3")])
+    result = await run(ctx, ws)
+    assert "first screener" in result["error"]
+    assert result["screened"] == 2 and result["left"] == 1
+    assert [s["record_id"] for s in ws.get("screening")] == ["r1", "r2"]
+    assert ws.get("kappa") == 1.0
+    assert ws.get("prisma")["screened"] == 2
+    ctx.llms["stage"].replies = [answer(("r3", True, 0.9, None))]
+    ctx.llms["stage"].calls = 0
+    ctx.llms["review"].replies = [answer(("r3", True, 0.9, None))]
+    ctx.llms["review"].calls = 0
+    later = await run(ctx, ws)
+    assert [r["record_id"] for r in ctx.llms["stage"].tasks[-1]["records"]] == ["r3"]
+    assert later["screened"] == 1 and len(ws.get("screening")) == 3
+
+
+# -- the round cap, the budget stop and concurrent batches ----------------------------------------
+
+
+class AnsweringLLM:
+    """A screener that includes every record it is shown. It counts the calls in flight at once,
+    and each call reports ``usage`` tokens."""
+
+    max_tokens = 1
+
+    def __init__(self, usage: tuple[int, int] = (10, 5), pause: float = 0.0):
+        self.usage = usage
+        self.pause = pause
+        self.shown: list[list[str]] = []
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self._lock = threading.Lock()
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
+        ids = [r["record_id"] for r in json.loads(messages[1]["content"])["records"]]
+        with self._lock:
+            self.shown.append(ids)
+            self.in_flight += 1
+            self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        time.sleep(self.pause)
+        with self._lock:
+            self.in_flight -= 1
+        decisions = [{"record_id": i, "include": True, "score": 0.9, "reason": None} for i in ids]
+        return tool_reply(("finish", {"decisions": decisions}), usage=self.usage)
+
+
+def answering_ctx(llm: AnsweringLLM, review: AnsweringLLM | None = None, **settings: Any) -> Ctx:
+    ctx = Ctx([], **settings)
+    ctx.llms = {"stage": llm, "review": review or llm}
+    return ctx
+
+
+def ranked_review(queries: int, per_query: int) -> tuple[list[dict], dict[str, list[str]]]:
+    """Records stored query by query, and the rank of each record in its query."""
+    ranks = {f"q{q}": [f"q{q}-r{n}" for n in range(per_query)] for q in range(queries)}
+    return [record(i) for ids in ranks.values() for i in ids], ranks
+
+
+def log_of(ranks: dict[str, list[str]]) -> list[dict]:
+    return [
+        {"round": 1, "query": q, "source": "openalex", "date": "2026-11-06", "hits": len(ids)}
+        for q, ids in ranks.items()
+    ]
+
+
+async def test_a_round_of_a_thousand_records_screens_the_cap_and_reaches_every_query():
+    from logos_hypothesis.evidence.screening import screen_call
+    from logos_hypothesis.evidence.search import check_prisma, check_stopping
+
+    llm = AnsweringLLM()
+    ctx = answering_ctx(llm, max_screened_per_round=200)
+    records, ranks = ranked_review(50, 20)
+    ws = workspace(ctx, records)
+    ws.put("search_ranks", ranks, Actor.code)
+    ws.put("search_log", log_of(ranks), Actor.code)
+    got = await run(ctx, ws)
+    screened = {s["record_id"] for s in ws.get("screening")}
+    # the top four hits of each of the fifty queries, not the first two hundred stored records
+    assert screened == {f"q{q}-r{n}" for q in range(50) for n in range(4)}
+    assert got["screened"] == 200 and got["not_screened_beyond_round_cap"] == 800
+    prisma = ws.get("prisma")
+    assert prisma["identified"] == 1000 and prisma["screened"] == 200
+    assert prisma["not_screened"] == 800 and prisma["not_screened_by_reason"] == {"round_cap": 800}
+    assert prisma["identified"] == (
+        prisma["duplicates_removed"] + prisma["screened"] + prisma["not_screened"]
+    )
+    from logos_hypothesis.evidence.models import Prisma
+
+    assert check_prisma(Prisma.model_validate(prisma), len(records)) == []
+    assert check_screening(ws).ok and screen_call(ws) is None
+    assert "already has a screening" in (await run(ctx, ws))["error"]
+    assert "screen the records" not in check_stopping(ws, 2).reason
+    [line] = [x for x in agreement_restrictions(ws) if x.startswith("Not screened")]
+    assert "800 of the 1000" in line and "round cap of 200" in line
+
+
+async def test_a_record_left_out_or_beyond_the_room_of_its_round_is_refused_by_id():
+    ctx = answering_ctx(AnsweringLLM(), max_screened_per_round=2)
+    records, ranks = ranked_review(1, 4)
+    ws = workspace(ctx, records)
+    ws.put("search_ranks", ranks, Actor.code)
+    refused = await run(ctx, ws, ["q0-r0", "q0-r1", "q0-r2"])
+    assert "may screen 2 more records" in refused["error"] and ws.get("screening") is None
+    await run(ctx, ws)
+    assert "left out of the screening" in (await run(ctx, ws, ["q0-r3"]))["error"]
+
+
+async def test_a_budget_stop_keeps_the_screened_records_and_the_stage_goes_on_to_cards():
+    from logos_hypothesis.evidence.cards import extract_call
+    from logos_hypothesis.evidence.screening import screen_call
+
+    # The first screener's first call spends half the stage's tokens, more than its 40% share.
+    first, second = AnsweringLLM(usage=(500_000, 0)), AnsweringLLM()
+    ctx = answering_ctx(first, second, screening_concurrency=1, search_budget_share=0.4)
+    records = [record(f"r{n}") for n in range(30)]
+    ws = workspace(ctx, records)
+    got = await run(ctx, ws)
+    assert len(first.shown) == 1  # the second and third batch never started
+    assert [s["record_id"] for s in ws.get("screening")] == [f"r{n}" for n in range(10)]
+    assert got["screened"] == 10 and "screening stopped" in got["stopped"]
+    prisma = ws.get("prisma")
+    assert prisma["not_screened"] == 20 and prisma["not_screened_by_reason"] == {"budget": 20}
+    assert check_screening(ws).ok and screen_call(ws) is None
+    assert extract_call(ws) is not None  # the included records go on to their cards
+    [line] = [x for x in agreement_restrictions(ws) if x.startswith("Not screened")]
+    assert "20 because the stage had spent its search share" in line
+
+
+async def test_screening_batches_run_at_once_up_to_the_concurrency_setting():
+    for concurrency in (4, 1):
+        llm = AnsweringLLM(pause=0.05)
+        ctx = answering_ctx(llm, screening_batch=2, screening_concurrency=concurrency)
+        ws = workspace(ctx, [record(f"r{n}") for n in range(16)])
+        got = await run(ctx, ws)
+        assert got["screened"] == 16
+        assert llm.most_in_flight == concurrency
+        assert [s["record_id"] for s in ws.get("screening")] == [f"r{n}" for n in range(16)]

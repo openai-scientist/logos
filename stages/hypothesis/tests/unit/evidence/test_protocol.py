@@ -2,6 +2,7 @@ from typing import Any
 
 import pytest
 from logos_engine.harness import Actor, Workspace, bound_workspace
+from pydantic import ValidationError
 
 from logos_hypothesis.evidence.protocol import check_protocol, protocol_tools
 from logos_hypothesis.settings import HypothesisSettings
@@ -32,7 +33,6 @@ def _args(**changes: Any) -> dict[str, Any]:
         "inclusion": ["empirical study"],
         "exclusion": ["opinion piece"],
         "sources": ["openalex"],
-        "search_strings": ["AI use and Job satisfaction among developers"],
     }
     return base | changes
 
@@ -100,21 +100,62 @@ def test_columns_without_a_dataset_are_refused() -> None:
     assert run.call("write_protocol", **plain)["version"] == 1
 
 
-def test_every_cell_needs_a_search_string_that_names_its_exposure_and_its_outcome() -> None:
+def test_the_search_strings_are_composed_from_the_concepts_in_a_fixed_order() -> None:
     run = Run()
-    two_cells = _args(
+    args = _args(
+        exposures=[
+            {"key": "ai_use", "label": "AI use", "columns": ["AIUsage"], "terms": ["copilot"]}
+        ],
         outcomes=[
-            {"key": "job_sat", "label": "Job satisfaction", "columns": ["JobSat"]},
+            {
+                "key": "job_sat",
+                "label": "Job satisfaction",
+                "columns": ["JobSat"],
+                "terms": ["morale"],
+            },
             {"key": "pay", "label": "Pay", "columns": ["JobSat"]},
+        ],
+    )
+    expected = [
+        "AI use Job satisfaction",
+        "AI use morale",
+        "copilot Job satisfaction",
+        "copilot morale",
+        "AI use Pay",
+        "copilot Pay",
+    ]
+    first = run.call("write_protocol", **args)
+    assert first["search_strings"] == expected
+    assert run.ws.get("protocol")["search_strings"] == expected
+    assert run.call("write_protocol", **args)["search_strings"] == expected
+
+
+def test_a_search_string_written_by_the_agent_is_ignored() -> None:
+    run = Run()
+    result = run.call("write_protocol", **_args(search_strings=["anything else"]))
+    assert result["search_strings"] == ["AI use Job satisfaction"]
+
+
+def test_repeated_terms_make_one_string() -> None:
+    run = Run()
+    args = _args(
+        exposures=[
+            {"key": "ai_use", "label": "AI use", "columns": ["AIUsage"], "terms": ["ai  USE"]}
         ]
     )
-    refused = run.call("write_protocol", **two_cells)["error"]
-    assert "AI use x Pay" in refused and "Job satisfaction" not in refused
-    fixed = two_cells | {"search_strings": [*_args()["search_strings"], "ai use and PAY"]}
-    assert run.call("write_protocol", **fixed)["version"] == 1
+    assert run.call("write_protocol", **args)["search_strings"] == ["AI use Job satisfaction"]
 
 
-def test_with_a_dataset_only_the_cells_whose_concepts_list_columns_need_a_string() -> None:
+def test_more_than_two_terms_for_a_concept_are_refused() -> None:
+    run = Run()
+    many = _args(
+        exposures=[{"key": "ai_use", "label": "AI use", "terms": ["a", "b", "c"]}],
+    )
+    with pytest.raises(ValidationError):
+        run.call("write_protocol", **many)
+
+
+def test_with_a_dataset_only_the_cells_whose_concepts_list_columns_are_searched() -> None:
     run = Run()
     untestable = _args(
         outcomes=[
@@ -122,7 +163,16 @@ def test_with_a_dataset_only_the_cells_whose_concepts_list_columns_need_a_string
             {"key": "pay", "label": "Pay", "columns": []},
         ]
     )
-    assert run.call("write_protocol", **untestable)["version"] == 1
+    assert run.call("write_protocol", **untestable)["search_strings"] == ["AI use Job satisfaction"]
+
+
+def test_a_dataset_with_no_testable_cell_searches_every_pair() -> None:
+    run = Run()
+    none_listed = _args(
+        exposures=[{"key": "ai_use", "label": "AI use"}],
+        outcomes=[{"key": "pay", "label": "Pay"}],
+    )
+    assert run.call("write_protocol", **none_listed)["search_strings"] == ["AI use Pay"]
 
 
 def test_repeated_concept_key_across_exposures_and_outcomes_is_refused() -> None:

@@ -123,6 +123,7 @@ class MultiSourceSearch:
                     provider, query, limit, year_min, before, report
                 )
                 counts[provider.name] = len(papers)
+                report.ranked.setdefault(query, {})[provider.name] = papers
                 collected.extend(papers)
         report.raw_count = len(collected)
         titled = [p for p in collected if p.title.strip()]

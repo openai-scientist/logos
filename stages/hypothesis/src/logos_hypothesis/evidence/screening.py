@@ -8,10 +8,21 @@ when kappa is below the target of the settings. When the two disagree a third sc
 Code computes Cohen's kappa over the pairs and publishes it with the target and the 2x2 counts, so
 the reader sees how far the screeners agreed. A record with no abstract is looked up by DOI in the
 other sources; one still without an abstract is read on its title alone, is never included, and is
-kept as not read in full."""
+kept as not read in full.
+
+Code picks the records a search round screens: at most ``max_screened_per_round``, taken in turn
+from the queries, each in its sources' rank order, so every exposure x outcome pair gets its top
+hits. Screening stops by code once the stage has spent ``search_budget_share`` of its tokens; what
+is screened stays. Every record left out is counted in the PRISMA flow as not screened, with its
+reason, and is a gap of the review. Published stopping rules for prioritised screening (the SAFE
+procedure, Boetje and van de Schoot 2024, and the heuristics ASReview users apply: a fixed number
+of records, a time budget, a run of irrelevant records) stop on a rule fixed before screening and
+report how many records were screened and how many were not; SAFE warns that one heuristic alone
+can miss relevant records, so the count left out is published, never hidden."""
 
 from __future__ import annotations
 
+import asyncio
 import math
 from collections.abc import Callable
 from typing import Any
@@ -33,13 +44,15 @@ from logos_hypothesis.literature.models import LiteraturePort
 
 from .models import (
     ExclusionReason,
+    NotScreened,
+    NotScreenedReason,
     Protocol,
     Record,
     Screener,
     Screening,
     ScreeningDecision,
 )
-from .search import build_prisma
+from .search import build_prisma, over_search_budget
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
 
@@ -206,13 +219,14 @@ def _shown(decision: ScreeningDecision) -> dict[str, Any]:
     }
 
 
-# An amendment of these fields alone changes where the review searches or why it changed, not what
-# is eligible.
-_SEARCH_FIELDS = {"version", "locked", "sources", "search_strings", "amendment_reason"}
+# The fields that decide whether a record is eligible: what the screener is shown, and the
+# earliest year. An amendment of any other field (where to search, the concepts that name the
+# cells, why it changed) leaves every screening valid.
+_ELIGIBILITY_FIELDS = {"question", "peco", "inclusion", "exclusion", "year_min"}
 
 
 def _criteria(protocol: Protocol) -> dict[str, Any]:
-    return protocol.model_dump(mode="json", exclude=_SEARCH_FIELDS)
+    return protocol.model_dump(mode="json", include=_ELIGIBILITY_FIELDS)
 
 
 def valid_versions(ws: Workspace, protocol: Protocol) -> set[int]:
@@ -252,6 +266,55 @@ def _abstracts_by_doi(records: list[Record], papers: list[Any]) -> dict[str, str
     return {r.record_id: by_doi[r.doi.lower()] for r in records if r.doi.lower() in by_doi}
 
 
+def round_robin(ranks: dict[str, list[str]], pool: list[str]) -> list[str]:
+    """``pool`` in the order a round screens it: the first hit of every query that is in the pool,
+    then the second hit of every query, and so on, each record once. A record no query ranks
+    comes last, in its stored order."""
+    wanted = set(pool)
+    lists = [[i for i in ids if i in wanted] for ids in ranks.values()]
+    order: list[str] = []
+    seen: set[str] = set()
+    for depth in range(max((len(ids) for ids in lists), default=0)):
+        for ids in lists:
+            if depth < len(ids) and ids[depth] not in seen:
+                seen.add(ids[depth])
+                order.append(ids[depth])
+    return [*order, *(i for i in pool if i not in seen)]
+
+
+def _left_out(ws: Workspace) -> dict[str, NotScreenedReason]:
+    return {
+        n.record_id: n.reason
+        for n in (NotScreened.model_validate(raw) for raw in ws.get("not_screened") or [])
+    }
+
+
+def _leave_out(ws: Workspace, ids: list[str], reason: NotScreenedReason) -> None:
+    if not ids:
+        return
+    added = [NotScreened(record_id=i, reason=reason).model_dump(mode="json") for i in ids]
+    ws.put("not_screened", [*(ws.get("not_screened") or []), *added], Actor.code)
+
+
+def round_room(
+    records: list[Record],
+    screened: list[Screening],
+    left_out: set[str],
+    ranks: dict[str, list[str]],
+    cap: int,
+) -> dict[int, tuple[list[str], list[str]]]:
+    """For each search round, the records it has never screened, split into those it may still
+    screen (the room left under ``cap``, in round-robin order) and those beyond the cap."""
+    ever = {s.record_id for s in screened}
+    rooms: dict[int, tuple[list[str], list[str]]] = {}
+    for number in sorted({r.found_in_round for r in records}):
+        mine = [r for r in records if r.found_in_round == number and r.record_id not in left_out]
+        room = max(cap - sum(1 for r in mine if r.record_id in ever), 0)
+        order = round_robin(ranks, [r.record_id for r in mine if r.record_id not in ever])
+        rooms[number] = (order[:room], order[room:])
+    return rooms
+
+
 async def _screen(
     ctx: Any, args: ScreenArgs, literature: Callable[[Any], LiteraturePort]
 ) -> dict[str, Any]:
@@ -268,6 +331,11 @@ async def _screen(
     valid = valid_versions(ws, protocol)
     done = {s.record_id for s in screened if s.protocol_version in valid}
     known = {r.record_id for r in records}
+    left_out = _left_out(ws)
+    cap = ctx.settings.max_screened_per_round
+    ws.put("max_screened_per_round", cap, Actor.code)
+    rooms = round_room(records, screened, set(left_out), ws.get("search_ranks") or {}, cap)
+    round_of = {r.record_id: r.found_in_round for r in records}
 
     if args.record_ids:
         unknown = [i for i in args.record_ids if i not in known]
@@ -276,10 +344,38 @@ async def _screen(
         again = [i for i in args.record_ids if i in done]
         if again:
             return {"error": f"Record(s) already screened: {', '.join(again)}."}
+        out = [i for i in args.record_ids if i in left_out]
+        if out:
+            return {
+                "error": f"Record(s) left out of the screening by code: {', '.join(out)}. They "
+                "are counted as not screened, a gap of the review."
+            }
+        ever = {s.record_id for s in screened}
+        for number, (room, _) in rooms.items():
+            fresh = [i for i in dict.fromkeys(args.record_ids) if round_of[i] == number]
+            fresh = [i for i in fresh if i not in ever]
+            if len(fresh) > len(room):
+                return {
+                    "error": f"Round {number} may screen {len(room)} more records (at most {cap} "
+                    f"a round) and {len(fresh)} were asked. Call screen with no record ids: code "
+                    "picks the top hits of every query."
+                }
         wanted = set(args.record_ids)
         todo = [r for r in records if r.record_id in wanted]
     else:
-        todo = [r for r in records if r.record_id not in done]
+        beyond = [i for _, (_, over) in sorted(rooms.items()) for i in over]
+        _leave_out(ws, beyond, NotScreenedReason.round_cap)
+        # A record screened against older criteria is screened again; it already holds a place
+        # under its round's cap.
+        ever = {s.record_id for s in screened}
+        stale = [r for r in records if r.record_id in ever and r.record_id not in done]
+        order = [i for _, (room, _) in sorted(rooms.items()) for i in room]
+        by_id = {r.record_id: r for r in records}
+        todo = [*(r for r in stale if r.record_id not in left_out), *(by_id[i] for i in order)]
+        if beyond and not todo:
+            # Nothing is left to screen; the records beyond the cap still count in the flow.
+            ws.put("prisma", _flow(ws), Actor.code)
+            return {"screened": 0, "not_screened_beyond_round_cap": len(beyond)}
     if not todo:
         return {"error": "Every record already has a screening."}
 
@@ -321,97 +417,169 @@ async def _screen(
     judged = [r for r in live if r.abstract.strip()]
     titled = [r for r in live if not r.abstract.strip()]
 
-    for stem, group in (("screen-first", judged), ("screen-title", titled)):
-        for n, batch in enumerate(_batches(group, size), start=1):
-            got = await _decide(ctx, f"{stem}-{n}", "stage", FIRST_SYSTEM, protocol, batch, "first")
-            if isinstance(got, str):
-                return {"error": got}
-            for d in got:
-                decisions[d.record_id] = [d]
-
     by_id = {r.record_id: r for r in judged}
+    title_ids = {r.record_id for r in titled}
     target = ctx.settings.screening_kappa_target
     limit = ctx.settings.screening_dual_limit
+    share = ctx.settings.search_budget_share
     ws.put("screening_kappa_target", target, Actor.code)
     ws.put("screening_dual_limit", limit, Actor.code)
     # A small review has every record screened twice; a large one every fifth, picked by position,
     # so the share is exact and no hash decides it.
     checked = {r.record_id for r in (judged if len(records) <= limit else judged[::DUAL_EVERY])}
+    redone = {r.record_id for r in todo}
+    position = {r.record_id: n for n, r in enumerate(todo)}
+    kept = [s for s in screened if s.record_id not in redone]
+    added: list[Screening] = []
+    kappa: float | None = None
+    escalated = False
 
-    async def second_screen(records: list[Record]) -> str | None:
-        for n, batch in enumerate(_batches(records, size), start=1):
-            got = await _decide(
-                ctx, f"screen-second-{n}", "review", SECOND_SYSTEM, protocol, batch, "second"
+    def store(batch: list[Record]) -> None:
+        """Store the screenings of a finished batch with the kappa and PRISMA counts over every
+        screening stored so far. A new screening of a record replaces the one made against an
+        older protocol version; the older one stays in the workspace history."""
+        nonlocal kappa
+        for record in batch:
+            ds = decisions[record.record_id]
+            last = ds[-1]
+            unread = record.record_id in title_ids
+            added.append(
+                Screening(
+                    protocol_version=protocol.version,
+                    record_id=record.record_id,
+                    decisions=ds,
+                    title_only=unread,
+                    include=last.include and not unread,
+                    reason=ExclusionReason.no_abstract if unread and last.include else last.reason,
+                )
             )
-            if isinstance(got, str):
-                return got
-            for d in got:
-                decisions[d.record_id].append(d)
+        # Batches finish in any order; the stored order is the order code picked them in.
+        added.sort(key=lambda s: position[s.record_id])
+        everything = [*kept, *added]
+        kappa = _kappa_of(everything)
+        stored = [s.model_dump(mode="json") for s in everything]
+        ws.put("screening", stored, Actor.agent)
+        ws.put("kappa", kappa, Actor.agent)
+        ws.put("prisma", _flow(ws), Actor.agent)
+
+    def ended(reason: str) -> dict[str, Any]:
+        return {
+            "error": f"{reason}. {len(added)} of {len(todo)} records are screened and stored; "
+            f"{len(todo) - len(added)} are left: call screen again to screen them.",
+            "screened": len(added),
+            "left": len(todo) - len(added),
+        }
+
+    async def second_screen(batch: list[Record], name: str) -> str | None:
+        if not batch:
+            return None
+        got = await _decide(ctx, name, "review", SECOND_SYSTEM, protocol, batch, "second")
+        if isinstance(got, str):
+            return got
+        for d in got:
+            decisions[d.record_id].append(d)
         return None
 
-    failure = await second_screen([r for r in judged if r.record_id in checked])
-    if failure:
-        return {"error": failure}
-    # Low agreement: the guidance asks for dual screening until the agreement is good, so the
-    # second screener decides every other record of this call too.
-    redone = {r.record_id for r in todo}
-    kept = [s.decisions for s in screened if s.record_id not in redone]
-    agreement = cohen_kappa(_pairs([*kept, *decisions.values()]))
-    escalated = False
-    if agreement is not None and agreement < target:
-        rest = [r for r in judged if r.record_id not in checked]
-        failure = await second_screen(rest)
-        if failure:
-            return {"error": failure}
-        checked |= {r.record_id for r in rest}
-        escalated = bool(rest)
-
-    for record_id in sorted(checked, key=list(by_id).index):
-        first, second = decisions[record_id][:2]
-        if first.include == second.include:
-            continue
-        earlier = {record_id: [_shown(first), _shown(second)]}
-        got = await _decide(
-            ctx,
-            f"screen-third-{record_id}",
-            "review",
-            THIRD_SYSTEM,
-            protocol,
-            [by_id[record_id]],
-            "third",
-            earlier,
-        )
+    async def screen_batch(stem: str, n: int, batch: list[Record]) -> str | None:
+        """The decisions on one batch: the first screener, the second on the sampled records
+        (on every record of the batch when the agreement so far is low) and the third on a
+        disagreement. The plain reason when a screener gave no valid answer."""
+        nonlocal escalated
+        got = await _decide(ctx, f"{stem}-{n}", "stage", FIRST_SYSTEM, protocol, batch, "first")
         if isinstance(got, str):
-            return {"error": got}
-        decisions[record_id].append(got[0])
-
-    title_ids = {r.record_id for r in titled}
-    added = []
-    for record in todo:
-        ds = decisions[record.record_id]
-        last = ds[-1]
-        unread = record.record_id in title_ids
-        added.append(
-            Screening(
-                protocol_version=protocol.version,
-                record_id=record.record_id,
-                decisions=ds,
-                title_only=unread,
-                include=last.include and not unread,
-                reason=ExclusionReason.no_abstract if unread and last.include else last.reason,
-            )
+            return got
+        for d in got:
+            decisions[d.record_id] = [d]
+        if stem != "screen-first":
+            return None
+        failure = await second_screen(
+            [r for r in batch if r.record_id in checked], f"screen-second-{n}"
         )
-    # A new screening of a record replaces the one made against an older protocol version; the
-    # older one stays in the workspace history.
-    renewed = {s.record_id for s in added}
-    everything = [*(s for s in screened if s.record_id not in renewed), *added]
-    kappa = _kappa_of(everything)
-    stored = [s.model_dump(mode="json") for s in everything]
-    ws.put("screening", stored, Actor.agent)
-    ws.put("kappa", kappa, Actor.agent)
-    log, records_raw = ws.get("search_log") or [], ws.get("records") or []
-    ws.put("prisma", build_prisma(log, records_raw, stored).model_dump(mode="json"), Actor.agent)
-    return {
+        if failure:
+            return failure
+        # Low agreement: the guidance asks for dual screening until the agreement is good, so the
+        # second screener decides every other record of the batch too.
+        so_far = [s.decisions for s in [*kept, *added]]
+        pairs = _pairs([*so_far, *(decisions[r.record_id] for r in batch)])
+        agreement = cohen_kappa(pairs)
+        if agreement is not None and agreement < target:
+            rest = [r for r in batch if r.record_id not in checked]
+            failure = await second_screen(rest, f"screen-second-{n}-rest")
+            if failure:
+                return failure
+            checked.update(r.record_id for r in rest)
+            escalated = escalated or bool(rest)
+        for record in batch:
+            if record.record_id not in checked:
+                continue
+            first, second = decisions[record.record_id][:2]
+            if first.include == second.include:
+                continue
+            earlier = {record.record_id: [_shown(first), _shown(second)]}
+            third = await _decide(
+                ctx,
+                f"screen-third-{record.record_id}",
+                "review",
+                THIRD_SYSTEM,
+                protocol,
+                [by_id[record.record_id]],
+                "third",
+                earlier,
+            )
+            if isinstance(third, str):
+                return third
+            decisions[record.record_id].append(third[0])
+        return None
+
+    retracted = [r for r in todo if r.is_retracted]
+    if retracted:
+        store(retracted)
+
+    # Batches run at once up to the concurrency of the settings. A batch starts only while the
+    # stage has spent at most the search's share of its tokens, so a large round cannot use the
+    # tokens the cards, the map and the hypotheses need.
+    gate = asyncio.Semaphore(ctx.settings.screening_concurrency)
+    failures: list[str] = []
+    over_budget = False
+
+    async def worker(stem: str, n: int, batch: list[Record]) -> None:
+        nonlocal over_budget
+        async with gate:
+            if failures or over_budget:
+                return
+            if over_search_budget(ctx, share):
+                over_budget = True
+                return
+            failure = await screen_batch(stem, n, batch)
+            if failure:
+                failures.append(failure)
+                return
+            store(batch)
+
+    jobs = [
+        asyncio.ensure_future(worker(stem, n, batch))
+        for stem, group in (("screen-first", judged), ("screen-title", titled))
+        for n, batch in enumerate(_batches(group, size), start=1)
+    ]
+    try:
+        await asyncio.gather(*jobs)
+    except BaseException:
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        raise
+    if failures:
+        return ended(failures[0])
+
+    stopped: list[str] = []
+    if over_budget:
+        finished = {s.record_id for s in added}
+        stopped = [r.record_id for r in todo if r.record_id not in finished]
+        _leave_out(ws, stopped, NotScreenedReason.budget)
+        store([])
+
+    left = _left_out(ws)
+    result: dict[str, Any] = {
         "screened": len(added),
         "included": sum(s.include for s in added),
         "excluded": sum(not s.include for s in added),
@@ -421,7 +589,27 @@ async def _screen(
         "kappa": kappa,
         "kappa_target": target,
         "dual_screened_all": escalated or len(records) <= limit,
+        "not_screened_beyond_round_cap": sum(
+            1 for r in left.values() if r is NotScreenedReason.round_cap
+        ),
     }
+    if stopped:
+        result["stopped"] = (
+            f"the stage spent more than {share:.0%} of its tokens, so screening stopped: "
+            f"{len(added)} records are screened and kept, {len(stopped)} are counted as not "
+            "screened, a gap of the review. Go on to the cards with the screened records."
+        )
+    return result
+
+
+def _flow(ws: Workspace) -> dict[str, Any]:
+    return build_prisma(
+        ws.get("search_log") or [],
+        ws.get("records") or [],
+        ws.get("screening") or [],
+        ws.get("not_screened") or [],
+        ws.versions("protocol"),
+    ).model_dump(mode="json")
 
 
 def screening_tools(literature: Callable[[Any], LiteraturePort]) -> list[HarnessTool]:
@@ -450,6 +638,7 @@ def screen_call(ws: Workspace) -> tuple[str, ScreenArgs] | None:
         return None
     valid = valid_versions(ws, protocol)
     done = {s["record_id"] for s in ws.get("screening") or [] if s["protocol_version"] in valid}
+    done |= set(_left_out(ws))
     todo = [r for r in ws.get("records") or [] if r["record_id"] not in done]
     return ("screen", ScreenArgs()) if todo else None
 
@@ -458,7 +647,9 @@ def check_screening(ws: Workspace) -> CheckResult:
     records = [Record.model_validate(r) for r in ws.get("records") or []]
     screenings = [Screening.model_validate(s) for s in ws.get("screening") or []]
     by_id = {s.record_id: s for s in screenings}
-    missing = [r.record_id for r in records if r.record_id not in by_id]
+    # A record code left out of the screening is counted as not screened: a gap, not a miss.
+    covered = {*by_id, *_left_out(ws)}
+    missing = [r.record_id for r in records if r.record_id not in covered]
     if missing:
         return CheckResult(False, f"these records have no screening: {', '.join(missing)}")
     raw = ws.get("protocol")
@@ -537,4 +728,32 @@ def agreement_restrictions(ws: Workspace) -> list[str]:
             + "; ".join(titles.get(i, i) for i in unread)
             + "."
         )
-    return lines
+    return [*lines, *not_screened_gaps(ws)]
+
+
+def not_screened_gaps(ws: Workspace) -> list[str]:
+    """The records code left out of the screening, as a gap of the review in words written by
+    code; empty when every record found was screened."""
+    reasons = list(_left_out(ws).values())
+    if not reasons:
+        return []
+    cap = ws.get("max_screened_per_round")
+    over_cap = reasons.count(NotScreenedReason.round_cap)
+    over_budget = reasons.count(NotScreenedReason.budget)
+    parts = []
+    if over_cap:
+        parts.append(
+            f"{over_cap} beyond the round cap of {cap} screened records a search round (the top "
+            "hits of every query were screened first)"
+        )
+    if over_budget:
+        parts.append(
+            f"{over_budget} because the stage had spent its search share of tokens, so screening "
+            "stopped and kept what it had screened"
+        )
+    total = len(ws.get("records") or [])
+    return [
+        f"Not screened: {len(reasons)} of the {total} unique records found were never screened, "
+        + " and ".join(parts)
+        + "; the stopping rule and the evidence map read only the screened records."
+    ]

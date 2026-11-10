@@ -83,6 +83,24 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         risk="A claim with no supporting paper fails the checks that need one. It is kept and "
         "the gap is shown.",
     ),
+    "hypothesis.select_gaps": Checkpoint(
+        decides="Choose which gaps in the literature the hypotheses will address.",
+        why="Hypotheses are proposed only for the gaps you choose, so this choice sets what the "
+        "study can say.",
+        if_approved="The gaps you name are kept, and each one is explained in six sentences. A "
+        "claim you stated always has its own gap.",
+        risk="A gap that looks open only because the search was narrow can lead to a study that "
+        "repeats known work.",
+        otherwise="Take the top-ranked gap, and the run records that you did not confirm it.",
+    ),
+    "hypothesis.record_gaps": Checkpoint(
+        decides="Store the gaps you chose and explain each one.",
+        why="The explanation of a gap shows what is known, what is missing and what a result "
+        "would mean, so a claim can be traced back to it.",
+        if_approved="Code stores your choice. A model writes the explanation, and code checks "
+        "its citations, its columns and its results.",
+        risk="An explanation that fails a check is kept and shown as a known gap of the stage.",
+    ),
     "hypothesis.propose": Checkpoint(
         decides="Propose a hypothesis on one cell of the evidence map.",
         why="A hypothesis is a claim that your data can test. It must rest on the cards.",
