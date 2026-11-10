@@ -206,7 +206,10 @@ gaps.
   task starts, so a task for them means that call failed or left a problem: read its reason. In
   a task for the review, once such a call is ready (the protocol is locked, a round has run, the
   cards are written), finish: code makes it next, not you.
-- Evidence map: call build_map after the cards and appraisals are final. A cell whose appraised
+- Evidence map: call build_map after the cards and appraisals are final, and give outcome_sides
+  in that first call: for each outcome concept, whether up, down or neither is good for those
+  studied, read from what its column means. A side that differs from the one a cell's cards call
+  good marks the cell as direction unclear; it never flips the cards. A cell whose appraised
   cards are all high risk is never read as a replication, and code sets a certainty ceiling for
   each cell that the selection question shows. Counts, gaps and
   testability come from code, never from your text.

@@ -397,6 +397,10 @@ class MapCell(_Record):
     #: True when more of the cell's effects call a fall of the outcome good than a rise; left out
     #: when false.
     falling_is_good: bool = Field(False, exclude_if=lambda falling: not falling)
+    #: True when the good side proposed for the outcome column differs from the one the cell's
+    #: cards call good. The cell is then not flipped; the researcher is told the direction is
+    #: unclear. Left out when false.
+    direction_unclear: bool = Field(False, exclude_if=lambda unclear: not unclear)
     strongest_design: Design | None = None
     #: Cards of the cell by risk-of-bias level, from the rapid appraisal.
     risk_of_bias: dict[str, int] = Field(default_factory=dict)

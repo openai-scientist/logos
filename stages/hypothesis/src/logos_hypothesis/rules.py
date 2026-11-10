@@ -120,6 +120,7 @@ ENGINE = (
     Rule("column belongs to at most one concept.", "evidence.protocol:_refusal"),
     Rule("appraise every card.", "evidence.appraisal:check_appraisal"),
     Rule("Counts, gaps and testability come from code", "evidence.evidence_map:build_map"),
+    Rule("give outcome_sides", "evidence.evidence_map:_side_problem"),
     Rule(
         "A cell whose appraised cards are all high risk is never read as a replication",
         "evidence.evidence_map:contribution_type",

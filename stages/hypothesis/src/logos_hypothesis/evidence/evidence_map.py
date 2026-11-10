@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import CERTAINTY
@@ -14,7 +15,7 @@ from logos_contract.handoff import ContributionType
 from logos_contract.handoff_dataset import DESCRIPTIVE
 from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence.appraisal import check_appraisal
 from logos_hypothesis.evidence.cards import check_cards
@@ -67,15 +68,30 @@ def _column_directions(cards: list[Card], exposure: str, outcome: str) -> dict[s
     return by_column
 
 
-def _falling_is_good(cards: list[Card], exposure: str, outcome: str) -> bool:
-    """Whether more of the cell's effects call a fall of the outcome good than a rise."""
+def _card_side(cards: list[Card], exposure: str, outcome: str) -> str | None:
+    """The side the cell's effects call good for the outcome: ``down`` or ``up`` when more effects
+    say so than the other, else None."""
     goods = Counter(
         e.outcome_good
         for card in cards
         for e in card.effects
         if (e.exposure, e.outcome) == (exposure, outcome)
     )
-    return goods["down"] > goods["up"]
+    if goods["down"] > goods["up"]:
+        return "down"
+    return "up" if goods["up"] > goods["down"] else None
+
+
+def _read_sides(
+    cards: list[Card], exposure: str, outcome: str, proposed: str | None
+) -> tuple[bool, bool]:
+    """``(falling_is_good, direction_unclear)`` of a cell. The cards' side is used when no side was
+    proposed for the outcome or the proposal agrees; when they differ the cell is not flipped and is
+    marked unclear. A proposal alone, with no card side to meet it, changes nothing."""
+    side = _card_side(cards, exposure, outcome)
+    if proposed is not None and side is not None and proposed != side:
+        return False, True
+    return side == "down", False
 
 
 def _testable(
@@ -320,6 +336,7 @@ def build_map(
     snapshot: dict | None,
     conflict_minority_share: float = HypothesisSettings().conflict_minority_share,
     search_log: list[dict[str, Any]] | None = None,
+    outcome_sides: Mapping[str, str] | None = None,
 ) -> EvidenceMap:
     appraisal_of = {a.card_id: a for a in appraisals}
     no_effect = [c for c in cards if not c.effects]
@@ -363,6 +380,9 @@ def build_map(
                 may_belong,
                 (exposure.key, outcome.key),
             )
+            falling, unclear = _read_sides(
+                members, exposure.key, outcome.key, (outcome_sides or {}).get(outcome.key)
+            )
             mismatch = _mismatch_share(cell_appraisals)
             certainty, reasons = certainty_ceiling(
                 strongest,
@@ -379,7 +399,8 @@ def build_map(
                     card_ids=[c.card_id for c in members],
                     study_count=len(members),
                     directions=directions,
-                    falling_is_good=_falling_is_good(members, exposure.key, outcome.key),
+                    falling_is_good=falling,
+                    direction_unclear=unclear,
                     strongest_design=strongest,
                     risk_of_bias=dict(Counter(a.risk_of_bias for a in cell_appraisals)),
                     population_mismatch_share=mismatch,
@@ -665,15 +686,39 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
         ws.get("snapshot"),
         share,
         ws.get("search_log"),
+        ws.get("outcome_sides"),
     )
 
 
-class _NoArgs(BaseModel):
-    pass
+class OutcomeSide(BaseModel):
+    outcome: str  # a key of an outcome concept of the protocol
+    #: Which way of the outcome column is good for those studied.
+    good: Literal["up", "down", "neither"]
 
 
-def _build_map_tool(ctx: Any, args: _NoArgs) -> dict[str, Any]:
+class BuildMapArgs(BaseModel):
+    #: The good side of each outcome concept, written once from the dictionary meaning of the
+    #: column. It is a proposal: the cards' own side is used when they agree with it.
+    outcome_sides: list[OutcomeSide] = Field(default_factory=list)
+
+
+#: The arguments of a build that proposes no side, as the map was built before the sides existed.
+_NoArgs = BuildMapArgs
+
+
+def _side_problem(ws: Workspace, args: BuildMapArgs) -> str | None:
+    known = {o["key"] for o in (ws.get("protocol") or {}).get("outcomes") or []}
+    if unknown := sorted({s.outcome for s in args.outcome_sides} - known):
+        return f"these are not outcome concepts of the protocol: {', '.join(unknown)}"
+    return None
+
+
+def _build_map_tool(ctx: Any, args: BuildMapArgs) -> dict[str, Any]:
     ws = current_workspace()
+    if problem := _side_problem(ws, args):
+        return {"error": problem}
+    if args.outcome_sides:
+        ws.put("outcome_sides", {s.outcome: s.good for s in args.outcome_sides}, Actor.agent)
     ws.put(
         "map_rules",
         {"conflict_minority_share": ctx.settings.conflict_minority_share},
@@ -709,8 +754,9 @@ def map_tools() -> list[HarnessTool]:
                 "build_map",
                 "Build the evidence map from the protocol, cards and appraisals. Counts, gaps, "
                 "risk-of-bias counts and population mismatch come from code; call it again after "
-                "the cards change.",
-                _NoArgs,
+                "the cards change. Give outcome_sides once: for each outcome concept, whether up, "
+                "down or neither is good for those studied; the sides stay proposals.",
+                BuildMapArgs,
                 _build_map_tool,
             ),
             BUILD_MAP.name,
@@ -718,12 +764,12 @@ def map_tools() -> list[HarnessTool]:
     ]
 
 
-def build_map_call(ws: Workspace) -> tuple[str, _NoArgs] | None:
+def build_map_call(ws: Workspace) -> tuple[str, BuildMapArgs] | None:
     """The build of the map, when the cards and the appraisals are final and the stored map is
     missing or differs from them."""
     if not (check_cards(ws).ok and check_appraisal(ws).ok):
         return None
-    return None if check_map(ws).ok else ("build_map", _NoArgs())
+    return None if check_map(ws).ok else ("build_map", BuildMapArgs())
 
 
 def check_map(ws: Workspace) -> CheckResult:
