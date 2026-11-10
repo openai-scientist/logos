@@ -33,12 +33,18 @@ ignore = [
     "**/.gitignore",
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
     "eval/cases/**",       # scored-bench inputs, read only by `python -m logos_eval` against real models
+    "eval/freeze/**",      # the hash record of a bench's input tables; no test reads it
+    "services/runner/sandbox/**",  # the sandbox image; the images job builds it
     "plans/**",            # local, gitignored working notes
 ]
 
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
 [data_deps]
 "services/management/contract/**" = ["management:tests/unit/research/contracts", "logos-experiment-design:tests/contract"]
+"eval/fixtures/**" = ["logos-eval:tests", "logos-eval:tests/kits", "logos-eval:tests/rival", "logos-eval:tests/suite_v"]
+"eval/fixtures/so2025/**" = ["logos-contract:tests", "logos-analysis:tests", "logos-hypothesis:tests/flow", "logos-execution:tests/data"]
+"eval/kits/**" = ["logos-eval:tests", "logos-eval:tests/kits"]
+"eval/recompute/**" = ["logos-eval:tests"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are

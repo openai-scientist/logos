@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIRST = "11a2e868"
+FIRST = "b79f111b"
 ENCODING = "packages/analysis/src/logos_analysis/frame.py"
 RECOMPUTE = "eval/recompute/recompute.py"
 _MARK = "@"

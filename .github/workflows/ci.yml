@@ -1,13 +1,12 @@
 name: CI
 
+# One workflow, six jobs: checks, plan, test (one per project the plan selects), images, bench and
+# gate. Every pull request into dev or main runs it; a push to dev or main runs every test.
 on:
   pull_request:
+    branches: [dev, main]
   push:
-    branches: [main, 'release/**']
-    tags: ['**']
-  merge_group:
-  release:
-    types: [published]
+    branches: [dev, main]
   schedule:
     - cron: '21 2 * * *'
   workflow_dispatch:
@@ -15,71 +14,107 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same PR/branch replaces its running CI; main always runs to the end
-# because Deploy waits on it.
+# A newer push to the same pull request or branch replaces its running CI; main always runs to
+# the end because Deploy waits on it.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   checks:
-    name: import rules, lint, contract
+    name: checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out every commit
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0  # the encoding check reads the commits since the first one it covers
-      - uses: astral-sh/setup-uv@v6
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
           python-version: '3.12'
-      - uses: go-task/setup-task@v1
-      - run: uv sync --locked --all-packages
-      - run: uv run lint-imports
-      - run: cd services/management && uv run lint-imports
-      - run: uv run ruff check services stages packages eval scripts
+      - name: Set up Task
+        uses: go-task/setup-task@v1
+      - name: Install the workspace
+        run: uv sync --locked --all-packages
+      - name: Import rules
+        run: uv run lint-imports && (cd services/management && uv run lint-imports)
+      - name: Lint
+        run: uv run ruff check services stages packages eval scripts
+      - name: Format of the Platform
+        working-directory: services/management
+        run: uv run ruff format --check src alembic tests scripts
       - name: Every file of the repository is in the test lane map
         run: python scripts/lanes.py doctor
       - name: Code text cites nothing outside the repository
         run: python scripts/check_text.py
       - name: No commit changes both the table encoding and the independent recompute
         run: python scripts/check_encoding_commits.py
-      - run: cd services/management && uv run ruff format --check src alembic tests scripts
-      - run: task verify:contract
+      - name: Every wheel carries the data files of its package
+        run: python scripts/check_wheels.py
+      - name: The exported contract matches the code
+        run: task verify:contract
 
   plan:
-    # Pull requests test what the branch can break (the feature tier: the import graph of the
-    # diff against the base, slow tests too). Everything else (main, merge queue, tags, the
-    # nightly schedule, a manual run) tests every project. Map: scripts/lanes.toml.
-    name: test plan
+    # A pull request tests what the branch can break (the feature tier: the import graph of the
+    # diff against the base, slow tests too); every other run tests every project. The recovery
+    # bench runs when a pull request or a push changes the registry, the judge or the bench, and
+    # on a manual run. Map: scripts/lanes.toml.
+    name: plan
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      any: ${{ steps.plan.outputs.any }}
+      matrix: ${{ steps.tests.outputs.matrix }}
+      any: ${{ steps.tests.outputs.any }}
+      bench: ${{ steps.bench.outputs.bench }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out every commit
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - id: plan
+      - name: Select the tests
+        id: tests
         env:
+          EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
+          if [ "$EVENT" = pull_request ]; then
             select="--base origin/$BASE --tier feature"
           else
             select="--full --tier critical"
           fi
           python scripts/lanes.py plan $select --output plan.json --github
-      - uses: actions/upload-artifact@v4
+      - name: Decide whether the recovery bench runs
+        id: bench
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) changed=$(git diff --name-only "origin/$BASE...HEAD") ;;
+            push) changed=$(git diff --name-only "$BEFORE" HEAD 2>/dev/null) || changed=everything ;;
+            workflow_dispatch) changed=everything ;;
+            *) changed= ;;
+          esac
+          watched='^(packages/analysis/src/logos_analysis/registry/|stages/execution/src/logos_execution/report/judge\.py$|stages/execution/tests/bench/)'
+          if [ "$changed" = everything ] || printf '%s\n' "$changed" | grep -qE "$watched"; then
+            echo bench=true >> "$GITHUB_OUTPUT"
+          else
+            echo bench=false >> "$GITHUB_OUTPUT"
+          fi
+      - name: Keep the plan for the test jobs
+        uses: actions/upload-artifact@v4
         with:
           name: test-plan
           path: plan.json
 
   test:
-    name: tests / ${{ matrix.project }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }}
+    name: test (${{ matrix.project }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
     needs: plan
     if: needs.plan.outputs.any == 'true'
     runs-on: ubuntu-latest
@@ -108,15 +143,22 @@ jobs:
       FIREBASE_PROJECT_ID: ai-research-platform-4ceb9
       SESSION_SIGNING_SECRET: ci-only-session-signing-secret-change-me
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # the tooling tests read the history since the first commit the encoding check covers
+          fetch-depth: ${{ matrix.project == 'tooling' && 0 || 1 }}
+      - name: Fetch the plan
+        uses: actions/download-artifact@v4
         with:
           name: test-plan
-      - uses: astral-sh/setup-uv@v6
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
           python-version: '3.12'
-      - run: uv sync --locked --all-packages
+      - name: Install the workspace
+        run: uv sync --locked --all-packages
       - name: Migrations apply on a clean database
         if: matrix.project == 'management' && (matrix.shard || 1) == 1
         working-directory: services/management
@@ -132,63 +174,71 @@ jobs:
         run: uv run python scripts/lanes.py run --plan plan.json --project ${{ matrix.project }} -n auto -- $SPLIT_ARGS
 
   images:
-    name: image / ${{ matrix.dockerfile }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        dockerfile:
-          - services/management/Dockerfile
-          - services/oversight/Dockerfile
-          - stages/hypothesis/Dockerfile
-          - stages/experiment-design/Dockerfile
-          - stages/dataset/Dockerfile
-          - stages/execution/Dockerfile
-          - stages/writing/Dockerfile
-          - services/runner/Dockerfile
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker build --file ${{ matrix.dockerfile }} --tag logos-ci:test .
-
-  wheel:
-    name: hypothesis wheel carries its prompts
+    name: images
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-        with:
-          python-version: '3.12'
-      - run: uv build --package logos-hypothesis --wheel --out-dir dist
-      - name: Audit wheel contents
+      - name: Check out
+        uses: actions/checkout@v4
+      - name: Build every image
         run: |
-          python - <<'PY'
-          import glob
-          import zipfile
+          set -e
+          for dockerfile in \
+            services/management/Dockerfile \
+            services/oversight/Dockerfile \
+            services/runner/Dockerfile \
+            services/runner/sandbox/Dockerfile \
+            stages/dataset/Dockerfile \
+            stages/hypothesis/Dockerfile \
+            stages/experiment-design/Dockerfile \
+            stages/execution/Dockerfile \
+            stages/writing/Dockerfile
+          do
+            echo "::group::$dockerfile"
+            docker build --file "$dockerfile" --tag logos-ci:test .
+            docker system prune --all --force > /dev/null  # the runner's disk holds one image at a time
+            echo "::endgroup::"
+          done
 
-          wheels = glob.glob("dist/*.whl")
-          assert len(wheels) == 1, wheels
-          names = zipfile.ZipFile(wheels[0]).namelist()
-          forbidden = ("tests/", "runs/", ".github/")
-          bad = [n for n in names if n.startswith(forbidden) or ".env" in n.split("/")[-1]]
-          assert not bad, f"unexpected files in wheel: {bad}"
-          required = [
-              "logos_hypothesis/prompts/stages.yaml",
-              "logos_hypothesis/prompts/hypothesis_roles.yaml",
-          ]
-          missing = [r for r in required if r not in names]
-          assert not missing, f"prompt assets missing from wheel: {missing}"
-          print("wheel audit ok:", len(names), "files")
-          PY
+  bench:
+    # The recovery bench of the registry and the judge rules: simulated data, no model.
+    name: bench
+    needs: plan
+    if: needs.plan.outputs.bench == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - name: Set up Task
+        uses: go-task/setup-task@v1
+      - name: Install the workspace
+        run: uv sync --locked --all-packages
+      - name: Recovery bench
+        run: task bench:recovery
+      - name: Keep the bench report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-report
+          path: .cache/bench/recovery.json
+          if-no-files-found: ignore
 
   gate:
+    # The one check to require. A job skipped because the plan selected nothing passes; a failed
+    # or cancelled job (the plan included) does not.
+    name: gate
     if: always()
-    # The one required check. A test job skipped because the plan selected nothing passes;
-    # a failed or cancelled job (the plan included) does not.
-    needs: [checks, plan, test, images, wheel]
+    needs: [checks, plan, test, images, bench]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Require every job to succeed or be skipped
+      - name: Check out
+        uses: actions/checkout@v4
+      - name: Every job succeeded or was skipped
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python scripts/lanes.py gate "$NEEDS"

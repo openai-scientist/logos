@@ -68,7 +68,8 @@ def walk(base: Path) -> Iterator[Path]:
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for name in sorted(filenames):
-            yield Path(dirpath) / name
+            if name != ".git":  # the pointer file of a git worktree
+                yield Path(dirpath) / name
 
 
 def rel(path: Path) -> str:

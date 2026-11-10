@@ -84,11 +84,19 @@ passes with a note to run a wider tier. In feature and critical, collecting no t
 
 ## CI
 
-`.github/workflows/ci.yml` has one `test plan` job. On a pull request it plans the feature tier
-against the base branch; on every other event it plans critical. The test matrix runs one job
-per selected project from that saved plan (`lanes.py run --plan plan.json --project P`). The
-`gate` job is the one required check: a test job skipped because nothing was selected passes,
-a failed or cancelled job does not.
+`.github/workflows/ci.yml` is the one CI workflow. It runs on a pull request into `dev` or
+`main`, on a push to them, nightly and by hand, with six jobs:
+
+| Job | What it does |
+|---|---|
+| `checks` | import rules, ruff, the lane map (`lanes.py doctor`), `check_text.py`, `check_encoding_commits.py`, `check_wheels.py`, `task verify:contract` |
+| `plan` | the feature tier against the base branch on a pull request, critical on every other event; whether the recovery bench runs |
+| `test (<project>)` | one job per selected project from the saved plan (`lanes.py run --plan plan.json --project P`) |
+| `images` | builds every Dockerfile, the runner's sandbox included, one after the other |
+| `bench` | `task bench:recovery`, when the change touches the registry, `report/judge.py` or the bench, and on a manual run |
+| `gate` | passes when every job succeeded or was skipped; the one check to require |
+
+`.github/workflows/deploy.yml` runs after CI passes on `main`: it pushes the images and redeploys.
 
 ## Analysis, runner, execution and tables
 
@@ -128,7 +136,7 @@ task bench:recovery
 Env: `LOGOS_BENCH_NULL_SEEDS` (default 1000, the `null` scenario) and `LOGOS_BENCH_SEEDS` (default
 200, every other scenario). The test writes `.cache/bench/recovery.json` (per family and scenario:
 counts, rates, each gate's p-value) and prints the gate table. Run it after a change to
-`packages/analysis/src/logos_analysis/registry/` or to `report/judge.py`; `.github/workflows/bench.yml`
+`packages/analysis/src/logos_analysis/registry/` or to `report/judge.py`; the `bench` job of CI
 runs it on a pull request or push that touches those paths or the bench.
 
 | Gate | Data | Passes when |
