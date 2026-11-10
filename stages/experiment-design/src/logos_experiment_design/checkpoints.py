@@ -1,0 +1,203 @@
+"""The words of each question the researcher meets in the experiment design stage."""
+
+from logos_engine.harness import Checkpoint
+
+CHECKPOINTS: dict[str, Checkpoint] = {
+    "experiment_design.define_estimand": Checkpoint(
+        idea=(
+            "A study answers one exact question: whom it compares with whom, in which group and "
+            "on which outcome. Saying it before you choose a method keeps the result tied to "
+            "your theory (Lundberg, Johnson and Stewart, 2021)."
+        ),
+        decides="Say exactly whom each hypothesis compares with whom, and in which group.",
+        why="The comparison is the precise question the analysis answers: who is compared, on "
+        "what outcome, in which group, and on which scale the effect is reported.",
+        if_approved="The comparisons are saved. Programs, the rules for a decision and the lock "
+        "are built on them.",
+        risk="If a comparison does not match the question you care about, the plan can be sound "
+        "and still answer a different question.",
+    ),
+    "experiment_design.ask_comparison": Checkpoint(
+        decides="Say, for each hypothesis, whom you want to compare with whom.",
+        why="Only you know which comparison answers your question. Code turns your answer into "
+        "the exact question the analysis answers.",
+        if_approved="Your answer is saved. If you do not know, the agent's own proposal stays.",
+        risk="If you do not know, the proposal of the agent decides whom is compared with whom.",
+    ),
+    "experiment_design.set_protocol": Checkpoint(
+        decides="Write the study protocol of one hypothesis.",
+        why="The protocol states the design of the study before any result is seen. A causal "
+        "claim also states the trial it imitates.",
+        if_approved="The protocol is saved with the plan.",
+        risk="A protocol that leaves out a bias, such as a variable measured after the outcome, "
+        "can make a result look more causal than it is.",
+    ),
+    "experiment_design.set_dag": Checkpoint(
+        decides="Draw the causal diagram of a causal hypothesis and name what to adjust for.",
+        why="The diagram says which variables must be held fixed to separate the effect from "
+        "other causes.",
+        if_approved="The diagram and the adjustment set are saved. The analysis must then adjust "
+        "for exactly that set.",
+        risk="A missing arrow or a wrong adjustment set leaves a bias in the result, and the "
+        "analysis cannot see it.",
+    ),
+    "experiment_design.show_levels": Checkpoint(
+        decides="Show the category labels of some columns, with counts.",
+        why="A program must name a category, such as a reference group, and the data dictionary "
+        "does not list them.",
+        if_approved="The data host releases the labels and counts of the rows outside the "
+        "confirmation part. Categories held by few rows are merged and not shown.",
+        risk="Labels and counts leave the data host. They can hint at who is in a small group.",
+    ),
+    "experiment_design.variable_rows": Checkpoint(
+        decides="Look up the dictionary rows of some columns.",
+        why="The meaning, type and unit of a column guide how a program uses it.",
+        if_approved="The rows are read from the data dictionary. Nothing is changed.",
+        risk="None beyond the cost of reading; no data row is shown.",
+    ),
+    "experiment_design.set_program": Checkpoint(
+        decides="Choose the statistical method that analyses one hypothesis.",
+        why="The method, its covariates and its filters decide what number the analysis reports "
+        "and what it means.",
+        if_approved="The method is saved. Code takes the exposure and outcome from the estimand "
+        "and fills in the rest.",
+        risk="A method that does not fit the data gives a number that looks sound but is not.",
+    ),
+    "experiment_design.set_aside": Checkpoint(
+        decides="Leave a hypothesis out of the plan because its program cannot run.",
+        why="The program of this hypothesis did not compute on the stand-in data, even after a "
+        "repair. Without this step it would stop the lock of every other hypothesis.",
+        if_approved="The hypothesis is recorded as set aside, with the reason, and the plan goes "
+        "on with the others. If it was the primary, the first hypothesis left becomes the "
+        "primary and the lock question says so.",
+        risk="A hypothesis you wanted to test is not in the plan. Reply no and type what to "
+        "change if you would rather change its program or the question.",
+    ),
+    "experiment_design.set_decision_rule": Checkpoint(
+        idea=(
+            "A study can ask whether an effect is large enough to matter, not only whether it "
+            "is not zero. A result that is too small to matter can be called equivalent to no "
+            "effect (Lakens, 2017)."
+        ),
+        decides="Set the rule that turns a result into a verdict for one hypothesis.",
+        why="The rule rests on the smallest effect that would matter. Fixing it now, before any "
+        "result, stops the verdict from being bent to fit the data.",
+        if_approved="The rule is saved. The verdict later comes from this rule alone.",
+        risk="A size that is too small calls trivial effects important, and one that is too "
+        "large calls real effects unimportant.",
+    ),
+    "experiment_design.set_robustness": Checkpoint(
+        decides="Choose how a result will be stress-tested.",
+        why="A result that holds only under one setting is fragile. Variants and a control "
+        "column show how far it holds.",
+        if_approved="The variants, the control and the missing-data note are saved with the plan.",
+        risk="A weak set of tests can make a fragile result look robust.",
+    ),
+    "experiment_design.set_external_validation": Checkpoint(
+        decides="Pair the variables of a hypothesis with the columns of the validation source.",
+        why="A second source can check whether the result also holds elsewhere, but only if the "
+        "columns measure the same things.",
+        if_approved="The pairing is saved. The validation runs after the main result.",
+        risk="A pair that measures different things makes the validation mean little.",
+    ),
+    "experiment_design.run_diagnosis": Checkpoint(
+        decides="Test whether each program can find an effect of the planted size.",
+        why="A program that cannot recover a known effect, or that flags effects that are not "
+        "there, should be fixed before the plan is locked.",
+        if_approved="Code runs the programs on a stand-in built only from released summaries, "
+        "not from your rows. It can take minutes.",
+        risk="A stand-in is only an approximation of your data, so a good diagnosis does not "
+        "guarantee a good result.",
+    ),
+    "experiment_design.record_forecasts": Checkpoint(
+        decides="Record a model forecast of each hypothesis before the lock.",
+        why="Each forecast is how likely the model thinks it is that the data will support a "
+        "hypothesis. It is written down before any result so that it can be scored later.",
+        if_approved="The forecasts are saved with the lock. They change no verdict and no step.",
+        risk="None beyond a forecast that turns out wrong. The model has seen no result, and the "
+        "forecast decides nothing.",
+    ),
+    "experiment_design.confirm_timing": Checkpoint(
+        idea=(
+            "A column that the exposure changed is part of its effect, not a confounder. "
+            "Adjusting for it hides that effect (Hernan and Robins, 2020)."
+        ),
+        decides="Say, for a few columns, whether the exposure could have changed them.",
+        why="The data cannot tell a column that came first from one the exposure changed. Only "
+        "you, the data file or a codebook can say which came first.",
+        if_approved="The plan records your answer for each column. A column the exposure could "
+        "have changed leaves the adjustment; one that came first joins it.",
+        risk="If you do not know, code keeps its default, adds a comparison for that column and "
+        "the plan says the timing is not confirmed. No verdict is limited by that.",
+    ),
+    "experiment_design.record_prior_knowledge": Checkpoint(
+        idea=(
+            "Making up or tuning a hypothesis after seeing the results is called HARKing. It "
+            "makes a chance result look planned (Kerr, 1998). Saying what you have seen lets "
+            "a reader judge this."
+        ),
+        decides="Say what you have already seen of this data.",
+        why="What you saw before the plan can bear on the analysis. Reviewers of the study need to "
+        "know it, and only you can say it.",
+        if_approved="You are asked once, in your own words. Your reply is written in the plan and "
+        "in the preregistration.",
+        risk="If you leave it out, the plan says the prior knowledge is not recorded, and a reader "
+        "cannot rule out that the analysis followed what you had seen.",
+    ),
+    "experiment_design.lock_covariates": Checkpoint(
+        decides="Pin the set of variables each analysis adjusts for.",
+        why="The set is fixed before the plan is tried on shuffled data, so that no later look at "
+        "the data can steer which variables are adjusted for.",
+        if_approved="The sets are saved. A later change to a set blocks the lock until the sets "
+        "are pinned again.",
+        risk="A set that misses a variable that matters stays in every result.",
+    ),
+    "experiment_design.rehearse": Checkpoint(
+        decides="Try each analysis on stand-in data in which the exposure is shuffled.",
+        why="With the exposure shuffled no real relation is left, so the run shows whether the "
+        "analysis works on a table of this shape and whether it finds effects that are not there.",
+        if_approved="Code runs each analysis many times on the stand-in. It gives counts and "
+        "problems, never an estimate of your question.",
+        risk="A stand-in is only an approximation of your data.",
+    ),
+    "experiment_design.choose_model_form": Checkpoint(
+        decides="Choose the statistical method of one hypothesis from a short list of methods "
+        "that estimate the same effect.",
+        why="The method is chosen after the shuffled rehearsal, from methods that answer the same "
+        "question, so the choice does not depend on any real result.",
+        if_approved="The choice is saved. The program must use that method.",
+        risk="A method that fits the data worse than another one on the list can blur the result.",
+    ),
+    "experiment_design.record_student_forecasts": Checkpoint(
+        decides="Say how likely you think it is that the data will support each hypothesis.",
+        why="A guess written down before any result can be compared with the result later. The "
+        "gap between your guess and the result is worth a sentence in the discussion.",
+        if_approved="You are asked once for each hypothesis. Your guesses are saved with the lock "
+        "next to the forecast of the model. They change no verdict and no step.",
+        risk="None beyond a guess that turns out wrong. You can skip, and then only the forecast "
+        "of the model is kept.",
+    ),
+    "experiment_design.record_premortem": Checkpoint(
+        decides="Say what could explain a result that is the opposite of the prediction.",
+        why="A reason named before the results are seen can be checked fairly against them "
+        "later. Only you know what you would expect to be behind a surprise.",
+        if_approved="You are asked once, in your own words, one reason on each line. Each reason "
+        "is written in the plan. After the results are open, code sets each one against them.",
+        risk="If you leave it out, the plan carries no reasons of yours. The results are then "
+        "read without them, and nothing else changes.",
+    ),
+    "experiment_design.lock_plan": Checkpoint(
+        idea=(
+            "Preregistration means fixing the plan and the analysis before the results are "
+            "known. It separates what you planned from what you found (Nosek et al., 2018)."
+        ),
+        decides="Lock the whole analysis plan.",
+        why="Once locked, the plan is fixed before any result is seen. This is what makes the "
+        "later verdicts honest.",
+        if_approved="The plan, the programs and the expected outputs are pinned. A later change "
+        "is a recorded departure from the plan.",
+        risk="A flaw in the plan stays in every result. Read the plan before you lock it.",
+        otherwise="Nothing is locked. Answer no and type what to change; the agent revises the "
+        "plan and asks again.",
+    ),
+}

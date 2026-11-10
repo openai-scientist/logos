@@ -4,10 +4,9 @@ import hashlib
 import json
 from collections.abc import Callable
 
-from logos_experiment_design.contracts import CalculationRequest, CalculationResult
 from logos_experiment_design.science import detectable, power, stats
+from logos_experiment_design.science.models import CalculationRequest, CalculationResult
 
-LEGACY_CALCULATORS = frozenset({"independent_pooled_t", "cluster_equal_size_t"})
 CALCULATORS: dict[str, Callable[[CalculationRequest], CalculationResult]] = {
     "independent_pooled_t": power.calculate,
     "cluster_equal_size_t": power.calculate,
@@ -19,6 +18,7 @@ CALCULATORS: dict[str, Callable[[CalculationRequest], CalculationResult]] = {
     "cliffs_delta": stats.calculate,
     "bootstrap_ci": stats.calculate,
     "mde_two_groups": detectable.calculate,
+    "power_two_groups": detectable.calculate,
     "correlation_mde": detectable.calculate,
 }
 
