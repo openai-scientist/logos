@@ -29,6 +29,7 @@ from logos_dataset.derived import pair_fitness_of, sensitivity_requests, timelin
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.fitness import signal_not_fit
+from logos_dataset.tools.public import search_gaps
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
     PRIMARY,
@@ -93,7 +94,8 @@ def _card(ws: Workspace) -> DataCard:
         row = rows.get(v.name)
         if row is None:
             continue
-        v.role = _CARD_ROLE.get(row.get("role"), "none" if row.get("role") == "key" else v.role)
+        # the dictionary owns the role: a model's role on the card counts for nothing
+        v.role = _CARD_ROLE.get(row.get("role"), "none")
         if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
             v.description = row["meaning"]
     placed = snapshot.timeline.columns if snapshot.timeline else {}
@@ -104,6 +106,7 @@ def _card(ws: Workspace) -> DataCard:
         if rows[column].get("role") != "key"
     ]
     gaps += validation_licence_gaps(ws)
+    gaps += search_gaps(ws)
     requirements = snapshot.cleaning_recipe.get("plan_requirements") or []
     gaps += [f"plan: {p['what']}: {p['reason']}" for p in requirements]
     gaps += [

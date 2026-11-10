@@ -237,6 +237,14 @@ def _unstated(
     return None
 
 
+_SAYS_UNIQUE = re.compile(r"\b(?:unique|distinct|no duplicates?|only once|appears? once)\b")
+
+
+def states_unique(quote: str) -> bool:
+    """Whether a passage says that values occur once: no bound or level stands for that."""
+    return _SAYS_UNIQUE.search(_flat(quote)) is not None
+
+
 def _states(flat_quote: str, words: str) -> bool:
     """Whether ``words`` stand in the compared text of a quote as whole words."""
     return re.search(rf"(?<!\w){re.escape(_flat(words))}(?!\w)", flat_quote) is not None

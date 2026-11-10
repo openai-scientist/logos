@@ -75,9 +75,10 @@ NOTES = {
     ),
 }
 UNSAMPLED = ("self_selected", "unknown")
+#: Whole licence names: "mit" inside "permission" or "ogl" inside "google" is no licence.
 _OPEN = re.compile(
-    r"(cc0|cc-zero|public-domain|pddl|cc-by|odc-by|odbl|open-government|ogl|etalab|nlod|"
-    r"dl-de-by|mit|apache)"
+    r"(?<![a-z0-9])(cc0|cc-zero|public-domain|pddl|cc-by|odc-by|odbl|open-government|ogl|etalab|"
+    r"nlod|dl-de-by|mit|apache)(?![a-z])"
 )
 _CLOSED = re.compile(r"(^|-)(nc|nd)(-|$)|noncommercial|non-commercial|no-?deriv")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
@@ -111,6 +112,29 @@ def gap_labels(ws: Any) -> list[str]:
     """Labels of the requirements of the question map that no column covers."""
     rows = question_rows(ws)
     return list(dict.fromkeys(r["requirement"] for r in rows if r.get("coverage") == "gap"))
+
+
+def searched_gaps(ws: Any) -> set[str]:
+    """The gap requirements a coverage_gap search covered and that search did not fail."""
+    return {g for s in searches(ws, "coverage_gap") if s.get("error") is None for g in s["gaps"]}
+
+
+def search_gaps(ws: Any) -> list[str]:
+    """The card's gaps of the public data search: each failed search, and each gap requirement no
+    search covered."""
+    failed = [
+        f"public data search {s['id']} ({s['reason']}) failed: {s['error']}"
+        for s in searches(ws)
+        if s.get("error")
+    ]
+    if not limits_of(ws).discover:
+        return failed
+    done = searched_gaps(ws)
+    return failed + [
+        f"public data search: no search found datasets for the gap {gap}"
+        for gap in gap_labels(ws)
+        if gap not in done
+    ]
 
 
 def latest_search(ws: Any) -> dict[str, Any] | None:
