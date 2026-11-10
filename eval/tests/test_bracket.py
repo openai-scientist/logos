@@ -44,17 +44,19 @@ from logos_eval.gate_table import (
     generate,
 )
 
-# The sha256 of the CSV of the base generator at 500 rows, taken before the variants existed.
+# The sha256 of the CSV of the base generator at 500 rows, taken before the variants existed. The
+# CSV ends its lines with "\n" on every system, so the digest does not depend on the machine.
 BASE_DIGESTS = {
-    (3000, False): "27c0b71ba6f8c9596067b81777ac374075e2e96e97ba0e4bc6ae2cd0ba7744a7",
-    (4000, True): "e3e5f8650ee6a7a2c6bb221c60e1db85be4df962fd2fc03337fa52afa327b865",
+    (3000, False): "71012df6bc2fa84b3a6d2e1dd78d96f391b4793fcad8956e6af31146c67d71b5",
+    (4000, True): "e960b5cbc697c87098a7dc74b61e9e8de6d95d5c116f4d055042708092370360",
 }
 
 
 def test_the_base_generator_output_is_unchanged_for_a_seed():
     for (seed, null), digest in BASE_DIGESTS.items():
         frame, _ = generate(seed, 500, null=null)
-        assert hashlib.sha256(frame.to_csv(index=False).encode()).hexdigest() == digest
+        text = frame.to_csv(index=False, lineterminator="\n")
+        assert hashlib.sha256(text.encode()).hexdigest() == digest
 
 
 def test_the_bracket_variant_is_the_same_table_as_before_the_timing_variant_existed():

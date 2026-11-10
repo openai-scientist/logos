@@ -47,19 +47,21 @@ from logos_eval.selection_bench import (
     stability_line,
 )
 
-# The sha256 of the CSV at 500 rows, taken before the ``strong`` variant existed.
+# The sha256 of the CSV at 500 rows, taken before the ``strong`` variant existed. The CSV ends its
+# lines with "\n" on every system, so the digest does not depend on the machine.
 OLDER_DIGESTS = {
-    (BRACKET, 12000, False): "82f45a026c0b4e067d34a10c00d44140fb5b1dbea39d6dc66ae358d2751ddcf2",
-    (BRACKET, 13000, True): "f2af7bb27a3d2342fbe6cf30338da146ff7364fbe4ea61f78721e2c46fb2578e",
-    (TIMING, 12000, False): "0a8f986a568145376962b7bfbc95b2a5d2e2122550ee37d4491ccebe644d9e3a",
-    (TIMING, 13000, True): "ff782bb042714aa0347a4b5cca4c3fadeac332fcf169797a1f79aec97af08478",
+    (BRACKET, 12000, False): "66e8e2ff63bf3ed3fcfae10116691e11eb2d9c08ac5516bc017b184455a5dc50",
+    (BRACKET, 13000, True): "f5a84f772d88c94590f6ac584220e6b94eca5bb2085565d652a26b4e01551275",
+    (TIMING, 12000, False): "f01bb961dfe7e490d5c0273ba263ed401bb12ba5417fff0084641f2262a4bf6d",
+    (TIMING, 13000, True): "354c1c53fa5d38dc6b01eaf548cbf24e48e5fdcd0e53ec63689f9e78e3f6c113",
 }
 
 
 def test_the_older_variants_are_the_same_tables_after_the_strong_variant_exists():
     for (variant, seed, null), digest in OLDER_DIGESTS.items():
         frame, _ = generate(seed, 500, null=null, variant=variant)
-        assert hashlib.sha256(frame.to_csv(index=False).encode()).hexdigest() == digest
+        text = frame.to_csv(index=False, lineterminator="\n")
+        assert hashlib.sha256(text.encode()).hexdigest() == digest
 
 
 def test_the_strong_variant_adds_correlated_pairs_that_the_case_mix_explains():
