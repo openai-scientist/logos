@@ -334,9 +334,13 @@ class Answer(BaseModel):
 # (question, options shown, recommended id, why, the answer) -> writes one decision log line.
 AnswerLog = Callable[[str, list[AskOption], str, str, Answer], None]
 
-OTHER_OPTION = AskOption(id="other", label="None of these: type the answer")
-# (gate prompt, options with ``other``, default option id, header) -> the researcher's answer. Bound by the
-# runner, together with a call that closes the gate once the answer is stored.
+OTHER_OPTION = AskOption(
+    id="other",
+    label="None of these: type the answer",
+    description="Write your own answer in your own words.",
+)
+# (gate prompt, options with ``other``, default option id, header) -> the researcher's answer.
+# Bound by the runner, together with a call that closes the gate once the answer is stored.
 Asker = Callable[[str, list[AskOption], str, str], Awaitable[GateAnswer]]
 
 

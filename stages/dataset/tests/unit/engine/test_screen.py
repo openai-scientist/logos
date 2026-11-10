@@ -910,3 +910,17 @@ def test_the_screening_of_a_question_reads_the_outcome_among_the_exploration_row
 def test_the_screening_has_no_split_to_read_while_none_is_stored(tmp_path):
     _, ws = _prepared(tmp_path, _table())
     assert screen._exploration_split(ws, ["y"]) is None
+
+
+def test_the_data_card_opens_with_the_findings_that_matter_most(tmp_path):
+    from logos_dataset.handoff import build_data_card_markdown
+
+    _, ws = _prepared(tmp_path, _table())
+    with bound_workspace(ws):
+        text = build_data_card_markdown(ws)
+    found = _snapshot(ws)["findings"]
+    assert found and "## What to know first" in text
+    opening = text.split("## What to know first", 1)[1].split("\n## ", 1)[0]
+    listed = [line for line in opening.splitlines() if line.startswith("- ")]
+    assert 1 <= len(listed) <= 5  # the setting top_findings, 5 by default
+    assert all(any(f["id"] in line for f in found) for line in listed)  # each traces to a finding

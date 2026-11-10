@@ -16,7 +16,7 @@ from logos_engine.harness.checkpoint import frame
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
 
-from logos_dataset import population
+from logos_dataset import framing, population
 from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.tools.common import refuse
 from logos_dataset.tools.question import record_population
@@ -27,6 +27,11 @@ _WHY = (
     "The result speaks for the people you choose. The run never waits for the answer: without "
     "one it takes the first option and says that you did not confirm it."
 )
+
+
+HEADER = "Audience"
+_ABOUT_THEM = "The result speaks only for the rows with this label; every row stays in the table."
+_ABOUT_ALL = "No limit on who the result speaks for is recorded."
 
 
 class AskPopulationArgs(BaseModel):
@@ -58,8 +63,8 @@ async def _ask_population(ctx: RunContext, args: AskPopulationArgs) -> dict[str,
     if offered is None:
         return refuse("no column lists a label of the question that you have not been asked about")
     options = [
-        *(AskOption(id=o["id"], label=o["label"]) for o in offered),
-        AskOption(id=population.EVERYONE, label=population.EVERYONE_LABEL),
+        *(AskOption(id=o["id"], label=o["label"], description=_ABOUT_THEM) for o in offered),
+        AskOption(id=population.EVERYONE, label=population.EVERYONE_LABEL, description=_ABOUT_ALL),
     ]
     first = offered[0]
     chosen, by = first["id"], "code"
@@ -73,10 +78,11 @@ async def _ask_population(ctx: RunContext, args: AskPopulationArgs) -> dict[str,
     else:
         answer = await ctx.ask_async(
             _text(ws, first),
-            options,
+            framing.recommended_first(options, first["id"]),
             first["id"],
             _WHY,
             counted=False,
+            header=HEADER,
         )
         if answer.by == "researcher" and answer.option_id in {o.id for o in options}:
             chosen, by = answer.option_id, "researcher"

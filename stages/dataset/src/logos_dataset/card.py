@@ -14,7 +14,7 @@ from logos_tables.profiling import is_merged, merged_value, repeated_units
 from logos_tables.recipe import DROP_DUPLICATES, kept_words
 from logos_tables.split import coarsest_unit, make_split
 
-from logos_dataset import audit, methods, record
+from logos_dataset import audit, impact, methods, record
 
 if TYPE_CHECKING:
     from logos_tables.reading import Loaded
@@ -424,6 +424,7 @@ def render_markdown(
     snapshot: DatasetSnapshot | None = None,
     meaning_sources: Mapping[str, int] | None = None,
     provenance: Mapping[str, Any] | None = None,
+    key_points: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row.
 
@@ -435,6 +436,8 @@ def render_markdown(
     lines = [f"# {_cell(card.title)}"]
     if card.description:
         lines += ["", card.description.strip()]
+    if key_points:
+        lines += ["", "## What to know first", "", *impact.lines(key_points)]
     lines += _first_page(card, fitness, accepted_by, attributes, snapshot)
     if attributes is not None:
         lines += ["", "## Source attributes", "", *_attribute_lines(attributes)]

@@ -28,7 +28,7 @@ from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
 from logos_tables.split import split_seed
 
-from logos_dataset import record
+from logos_dataset import impact, record
 from logos_dataset.brief import render_brief
 from logos_dataset.card import render_markdown, without_small_changes
 from logos_dataset.derived import (
@@ -276,6 +276,9 @@ def build_data_card_markdown(ws: Workspace) -> str:
         attributes=_attributes_of(snapshot),
         snapshot=snapshot,
         provenance=ws.get("provenance"),
+        key_points=impact.key_points(
+            snapshot.findings, record.question_columns(snapshot), limits_of(ws).top_findings
+        ),
         meaning_sources=Counter(
             (row.get("source_marks") or {}).get("meaning", "code") for row in dictionary_of(ws)
         ),
