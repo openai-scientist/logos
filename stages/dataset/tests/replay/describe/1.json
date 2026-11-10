@@ -20,65 +20,6 @@
           "parameters": {
             "type": "object",
             "properties": {
-              "open_questions": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "variables": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "the variables the question is about"
-                    },
-                    "question": {
-                      "type": "string"
-                    },
-                    "options": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "label": {
-                            "type": "string"
-                          },
-                          "effect": {
-                            "type": "string",
-                            "enum": [
-                              "missing",
-                              "blank_is_zero",
-                              "keep",
-                              "note"
-                            ]
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "label",
-                          "effect"
-                        ]
-                      }
-                    },
-                    "recommended": {
-                      "type": "string"
-                    },
-                    "why": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "variables",
-                    "question",
-                    "options",
-                    "recommended",
-                    "why"
-                  ]
-                }
-              },
               "variables": {
                 "type": "array",
                 "items": {

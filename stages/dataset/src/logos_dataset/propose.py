@@ -1,22 +1,20 @@
 """``propose``: research questions written in exact variable names of the data card.
 
-Code rejects only broken provenance or shape (unknown name, outcome among predictors, bad id or
-family). Anything else about the content becomes a ``concerns`` list on the question. Code counts
-the complete cases; a model never writes a number.
+Code rejects only broken provenance or shape (unknown name, bad id or text). Anything else about
+the content becomes a ``concerns`` list on the question. Code counts the complete cases; a model
+never writes a number.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from io import BytesIO
 from typing import Any
 
-import numpy as np
-import pandas as pd
-from logos_contract.artifacts import AccessRecord, DataCard, Question
+from logos_contract.artifacts import DataCard, Question
 from logos_contract.case import ResearchCase
-from logos_engine import Finish, RunContext, StepError, StepResult, run_call_blocking
+from logos_engine import Finish, RunContext, StepError, run_call_blocking
+from logos_tables.profiling import is_merged
 from pydantic import BaseModel, Field
 
 from logos_dataset.ask import (
@@ -29,27 +27,11 @@ from logos_dataset.ask import (
     repair_problems,
     strings,
 )
-from logos_dataset.case import objective_of, read_case
-from logos_dataset.jsonsafe import to_jsonable
-from logos_dataset.profiling import is_merged, settled_mask, valid_mask
-from logos_dataset.prompts import load, render, with_lead_feedback
-from logos_dataset.reading import Loaded
-from logos_dataset.steps.describe import CARD
-from logos_dataset.steps.explore import EXPLORE, propose_text
-from logos_dataset.steps.explore import STEP as EXPLORE_STEP
-from logos_dataset.steps.ingest import INGEST, TABLE
+from logos_dataset.case import objective_of
+from logos_dataset.prompts import load, render
 
-STEP = "propose"
-QUESTIONS = "questions.json"
-FEEDBACK = "feedback.json"  # written by the gate after this step; read by the rerun
-CHOICE = "choice.json"  # written by the gate: the chosen question and the typed text
-FAMILIES = ("difference", "association", "prediction")
 MIN_TEXT = 12
-LEVELS = (2, 10)
 _LEVELS_SHOWN = 12
-_ACCESS = AccessRecord(
-    actor="code", what="complete-case counts of proposed questions", rows="all"
-).model_dump(mode="json")
 
 
 def _json(value: Any) -> str:
@@ -79,15 +61,6 @@ def variable_view(v: Any) -> dict[str, Any]:
 # -- checks: traceability and shape ------------------------------------------------------
 
 
-def _name_list(question: dict[str, Any], key: str, required: bool) -> tuple[list[str], str | None]:
-    value = question.get(key) if required else question.get(key, [])
-    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-        return [], f"{key} must be a list of variable names"
-    if required and not value:
-        return [], f"{key} must name at least one variable"
-    return value, None
-
-
 def check_question(card: DataCard, question: Any, seen_ids: set[str]) -> list[str]:
     """Why a question breaks provenance or shape; ``[]`` when it is traceable."""
     if not isinstance(question, dict):
@@ -101,52 +74,23 @@ def check_question(card: DataCard, question: Any, seen_ids: set[str]) -> list[st
     text = question.get("text")
     if not isinstance(text, str) or len(text.strip()) < MIN_TEXT:
         errors.append(f"text must have at least {MIN_TEXT} characters")
-    if question.get("family") not in FAMILIES:
-        errors.append(f"family must be one of {list(FAMILIES)}")
-    lists = {}
-    for key, required in (("outcome", True), ("predictors", True), ("covariates", False)):
-        lists[key], problem = _name_list(question, key, required)
-        if problem:
-            errors.append(problem)
-    every = dict.fromkeys(n for names in lists.values() for n in names)
-    if unknown := [n for n in every if not card.variable(n)]:
+    names = question.get("variables")
+    if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
+        errors.append("variables must be a list of variable names")
+    elif not names:
+        errors.append("variables must name at least one variable")
+    elif unknown := [n for n in dict.fromkeys(names) if not card.variable(n)]:
         errors.append(f"not variables of the data card: {unknown}")
-    if both := sorted(set(lists["outcome"]) & set(lists["predictors"])):
-        errors.append(f"outcome and predictors share {both}")
     return errors
-
-
-def family_concerns(card: DataCard, question: Question) -> list[str]:
-    """Family fit by measurement level: the same rules the prompt states. Content, not rejection."""
-    if question.family != "difference":
-        return []
-    found = []
-    for name in question.outcome:
-        v = card.variable(name)
-        if v and v.measure == "nominal":
-            found.append(
-                f"{name} is nominal; a difference question needs a scale or ordinal outcome"
-            )
-    for name in question.predictors:
-        v = card.variable(name)
-        if v is None:
-            continue
-        levels = len([x for x in v.values if not x.missing and not is_merged(x.value)])
-        if v.measure == "scale" or not LEVELS[0] <= levels <= LEVELS[1]:
-            found.append(
-                f"{name} is {v.measure} with {levels} listed levels; a difference question needs "
-                f"a nominal or ordinal predictor with {LEVELS[0]} to {LEVELS[1]} listed levels"
-            )
-    return found
 
 
 def concerns(card: DataCard, question: Question) -> list[str]:
     found = []
     for name in question.variables:
-        found.extend(card.concerns(name, as_outcome=name in question.outcome))
+        found.extend(card.concerns(name))
     if not (question.rationale or "").strip():
         found.append("no rationale says how the question serves the researcher's intent")
-    return list(dict.fromkeys([*found, *family_concerns(card, question)]))
+    return list(dict.fromkeys(found))
 
 
 # -- model call --------------------------------------------------------------------------
@@ -157,7 +101,7 @@ def plain_text(card: DataCard, text: str) -> str:
 
     Live: a question read "How strongly are YearsCode and WorkExp associated?"; the hypothesis
     stage searched the literature for the column names and found nothing on topic. Names stay
-    in outcome, predictors and covariates. A concept that several variables share (16
+    in ``variables``. A concept that several variables share (16
     ``JobSatPoints_*`` are all "job satisfaction factors") would make them one; those names stay.
     One pass, so an inserted concept is never rewritten again."""
     counts: dict[str, int] = {}
@@ -174,8 +118,9 @@ def plain_text(card: DataCard, text: str) -> str:
 
 def _build(card: DataCard, raw: dict[str, Any]) -> dict[str, Any]:
     item = {k: x for k, x in raw.items() if k not in ("n_complete", "source", "concerns")}
-    item["covariates"] = raw.get("covariates") or []
-    item["text"] = plain_text(card, raw["text"].strip())
+    plain = plain_text(card, raw["text"].strip())
+    # a concept shorter than its name must not push the text under the chosen-question minimum
+    item["text"] = plain if len(plain) >= MIN_TEXT else raw["text"].strip()
     item["matches_objective"] = bool(raw.get("matches_objective"))
     return item
 
@@ -188,20 +133,13 @@ QUESTIONS_SCHEMA = obj(
                 {
                     "id": {"type": "string"},
                     "text": {"type": "string"},
-                    "family": {
-                        "type": "string",
-                        "enum": ["difference", "association", "prediction"],
-                    },
-                    "outcome": strings("exact variable names"),
-                    "predictors": strings("exact variable names"),
-                    "covariates": strings("exact variable names"),
+                    "variables": strings("exact variable names"),
                     "rationale": {"type": "string"},
                     "matches_objective": {"type": "boolean"},
                 },
-                ["id", "text", "family", "outcome", "predictors"],
+                ["id", "text", "variables"],
             ),
         },
-        "unmeasured": strings("concepts of the objective no variable measures"),
     },
     ["questions"],
 )
@@ -212,7 +150,6 @@ class QuestionsAnswer(BaseModel):
 
     reply: dict[str, Any]
     questions: list[dict[str, Any]] = Field(default_factory=list)
-    unmeasured: list[str] = Field(default_factory=list)
 
 
 def _same_text(text: str) -> str:
@@ -264,9 +201,7 @@ def _questions_check(card: DataCard, repair: str):
             keep(trace, {q["id"]: q for q in accepted})
             return None, repair_problems(repair, invalid)
         questions = _merge_earlier(accepted, list(kept(trace).values()))
-        return QuestionsAnswer(
-            reply=args, questions=questions, unmeasured=_strings(args.get("unmeasured"))
-        ), []
+        return QuestionsAnswer(reply=args, questions=questions), []
 
     return validate
 
@@ -285,9 +220,8 @@ def ask_questions(
     card: DataCard,
     case: ResearchCase,
     notes: str,
-    exploration: str = "none",
-) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
-    """Valid questions (still in the model's order), the unmeasured concepts and a log."""
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Valid questions (still in the model's order) and a log."""
     template = load("propose")
     objective = objective_of(case)
     max_questions = ctx.settings.max_questions
@@ -299,7 +233,6 @@ def ask_questions(
         intent_text=case.intent.text,
         context=_context_text(case),
         notes=notes or "none",
-        exploration=exploration,
         variables=_json([variable_view(v) for v in card.variables]),
     )
     result = run_call_blocking(
@@ -331,62 +264,21 @@ def ask_questions(
     answer = result.output
     if answer is None:
         log["errors"].append(result.reason)
-        return earlier[:max_questions], [], log
+        return earlier[:max_questions], log
     log["replies"].append(answer.reply)
-    return answer.questions[:max_questions], answer.unmeasured, log
-
-
-def _strings(value: Any) -> list[str]:
-    return (
-        [x.strip() for x in value if isinstance(x, str) and x.strip()]
-        if isinstance(value, list)
-        else []
-    )
+    return answer.questions[:max_questions], log
 
 
 # -- code: counts and order --------------------------------------------------------------
 
 
-def complete_cases(ctx: RunContext, card: DataCard, questions: list[Question]) -> list[int]:
-    """Rows valid on every variable of each question, over all rows."""
-    frame = pd.read_parquet(BytesIO(ctx.read_bytes("ingest", TABLE)))
-    loaded = Loaded.from_report(frame, ctx.read_json("ingest", INGEST))
-    index = {v.name: i for i, v in enumerate(card.variables)}
-    masks: dict[str, np.ndarray] = {}  # each column is parsed once per step
-    counts = []
-    for question in questions:
-        everyone = np.ones(len(frame), dtype=bool)
-        for name in question.variables:
-            if name not in masks:
-                column = frame.iloc[:, index[name]]
-                masks[name] = settled_mask(
-                    column, card.variable(name), valid_mask(column, name, loaded, ctx.settings)
-                ).to_numpy()
-            everyone &= masks[name]
-        counts.append(int(everyone.sum()))
-    return counts
-
-
-def run(ctx: RunContext) -> StepResult:
-    card = DataCard.model_validate(ctx.read_json("describe", CARD))
-    case = read_case(ctx)
-    objective = objective_of(case)
-    notes = ""
-    if ctx.exists(STEP, FEEDBACK):
-        doc = ctx.read_json(STEP, FEEDBACK)
-        notes = str(doc.get("text") or "") if doc.get("attempt") == ctx.attempt - 1 else ""
-    exploration = "none"
-    if ctx.exists(EXPLORE_STEP, EXPLORE):
-        exploration = propose_text(ctx.read_json(EXPLORE_STEP, EXPLORE))
-    accepted, unmeasured, log = ask_questions(
-        ctx, card, case, with_lead_feedback(notes, ctx), exploration
-    )
-    if not accepted:
-        raise StepError(
-            "VALIDATION_ERROR", "No research question could be written in variables of this dataset"
-        )
+def rank_questions(
+    card: DataCard, accepted: list[dict[str, Any]], counts: list[int], objective: str | None
+) -> list[dict[str, Any]]:
+    """The accepted questions with their complete-case counts and concerns, best first and
+    numbered Q1, Q2, ... A question that matches the researcher's objective comes first."""
     questions = [Question.model_validate(q) for q in accepted]
-    for question, n in zip(questions, complete_cases(ctx, card, questions), strict=True):
+    for question, n in zip(questions, counts, strict=True):
         question.n_complete = n
     rows = [
         {
@@ -409,16 +301,4 @@ def run(ctx: RunContext) -> StepResult:
             **({"matches_objective": row["matches"]} if objective is not None else {}),
         )
         final.append(Question.model_validate(body).model_dump(mode="json"))
-    return StepResult(
-        outputs={
-            QUESTIONS: to_jsonable(
-                {
-                    "objective": objective,
-                    "questions": final,
-                    "unmeasured": unmeasured if objective is not None else [],
-                    "access": [_ACCESS],
-                    "log": log,
-                }
-            )
-        }
-    )
+    return final

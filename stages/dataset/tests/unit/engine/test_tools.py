@@ -1,0 +1,426 @@
+"""The tools and guards: every refusal leaves the workspace as it was and names what to fix."""
+
+from __future__ import annotations
+
+import pytest
+from logos_contract.actions import ActionGroup, ActionType, Level
+from logos_engine.harness import bound_workspace
+
+from logos_dataset import derived
+from logos_dataset.guards import join_guard, outcome_guard
+from logos_dataset.tools.fitness import fitness_tools
+from logos_dataset.tools.question import DEFINE_OUTCOME
+from logos_dataset.tools.sources import JOIN_PUBLIC_DATA
+from logos_dataset.workspace import dictionary_of, put
+from tests.support import call, mapped, meanings, prepared
+
+
+@pytest.fixture
+def state(tmp_path):
+    return prepared(tmp_path)
+
+
+def refused(result, fragment: str) -> None:
+    assert "error" in result and fragment in result["error"], result
+
+
+def row(ws, column: str) -> dict:
+    return next(r for r in dictionary_of(ws) if r["column"] == column)
+
+
+# -- dictionary ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "fragment"),
+    [
+        ({"column": "Nope", "meaning": "x"}, "not in the dictionary"),
+        ({"column": "Pay"}, "at least one field"),
+        ({"column": "Pay", "min": 1}, "rule_source"),
+        ({"column": "Pay", "min": 1, "rule_source": "codebook"}, "no codebook"),
+        ({"column": "Pay", "min": 9, "max": 1, "rule_source": "model"}, "min is above max"),
+    ],
+)
+def test_set_dictionary_row_refusals(state, args, fragment):
+    ctx, ws = state
+    before = dictionary_of(ws)
+    refused(call(ctx, ws, "set_dictionary_row", **args), fragment)
+    assert dictionary_of(ws) == before
+
+
+def test_a_rule_runs_its_check_and_marks_the_row(state):
+    ctx, ws = state
+    result = call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, rule_source="file")
+    assert result["ok"] and result["checks"]
+    assert row(ws, "Pay")["min"] == 1000 and row(ws, "Pay")["source_mark"] == "file"
+
+
+def test_a_new_meaning_unconfirms_the_key(state):
+    ctx, ws = state
+    call(ctx, ws, "confirm_key_meaning", column="ResponseId")
+    assert row(ws, "ResponseId")["key_confirmed"]
+    call(ctx, ws, "set_dictionary_row", column="ResponseId", meaning="the respondent number")
+    assert not row(ws, "ResponseId")["key_confirmed"]
+
+
+def test_row_numbering_is_refused_as_a_key_across_sources(state):
+    ctx, ws = state
+    refused(
+        call(
+            ctx,
+            ws,
+            "set_dictionary_row",
+            column="ResponseId",
+            role="key",
+            key_scope="across_sources",
+        ),
+        "row numbering",
+    )
+
+
+def test_a_question_column_is_not_cut(state):
+    ctx, ws = state
+    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="Pay",
+        cites="check:range:Pay",
+        check_id="range:Pay",
+    )
+    refused(call(ctx, ws, "set_dictionary_row", column="Pay", role="outcome"), "never cut")
+
+
+def test_confirm_key_meaning_is_for_keys_and_signed_by_the_researcher(state):
+    ctx, ws = state
+    refused(call(ctx, ws, "confirm_key_meaning", column="Pay"), "not a key")
+    assert call(ctx, ws, "confirm_key_meaning", column="ResponseId")["ok"]
+    assert row(ws, "ResponseId")["source_marks"]["meaning"] == "researcher"
+
+
+def test_source_attributes_refuse_a_codebook_that_was_not_read(state):
+    ctx, ws = state
+    args = {"measurement": "instrument", "design": "panel", "sampling": "census"}
+    refused(call(ctx, ws, "set_source_attributes", source="codebook", **args), "no codebook")
+    assert call(ctx, ws, "set_source_attributes", source="file", **args)["ok"]
+
+
+# -- checks and recipe --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "fragment"),
+    [
+        ({"kind": "range", "columns": ["Nope"], "params": {"min": 1}}, "not in the primary"),
+        ({"kind": "range", "columns": ["Pay", "JobSat"], "params": {"min": 1}}, "exactly one"),
+        ({"kind": "not_greater", "columns": ["Pay"]}, "2 column"),
+        ({"kind": "range", "columns": ["Pay"]}, "min and/or max"),
+        ({"kind": "levels", "columns": ["Pay"]}, "allowed"),
+        ({"kind": "not_missing", "columns": ["Pay"], "source_mark": "codebook"}, "no codebook"),
+    ],
+)
+def test_propose_check_refusals(state, args, fragment):
+    ctx, ws = state
+    refused(call(ctx, ws, "propose_check", **{"source_mark": "model", **args}), fragment)
+
+
+def test_a_check_runs_once_and_its_id_is_taken(state):
+    ctx, ws = state
+    args = {"kind": "not_greater", "columns": ["YearsCode", "WorkExp"], "source_mark": "model"}
+    first = call(ctx, ws, "propose_check", id="order", **args)
+    assert first["ok"] and first["status"]
+    refused(call(ctx, ws, "propose_check", id="order", **args), "exists")
+
+
+def test_a_small_failing_count_is_hidden_from_the_agent(tmp_path):
+    ctx, ws = prepared(tmp_path, settings={"min_cell": 10})
+    result = call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["Pay"],
+        params={"max": 1_000_000},
+        source_mark="model",
+    )
+    assert result["ok"] and result["above"] is None and result["failing"] is None
+    assert ws.get("data_checks")["runs"]["range:Pay"]["failing"] == 6
+
+
+def test_a_plan_choice_step_is_recorded_as_a_requirement_not_applied(state):
+    ctx, ws = state
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["Pay"],
+        params={"max": 1_000_000},
+        source_mark="model",
+    )
+    result = call(
+        ctx, ws, "write_recipe_step", kind="select_rows", column="Pay", cites="check:range:Pay"
+    )
+    refused(result, "recorded as a plan requirement")
+    assert ws.get("plan_requirements")[0]["anomaly_id"] == "check:range:Pay"
+    assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def test_recipe_step_refusals(state):
+    ctx, ws = state
+    refused(
+        call(ctx, ws, "write_recipe_step", kind="cast", column="Nope", cites="x"), "not a column"
+    )
+    refused(
+        call(
+            ctx, ws, "write_recipe_step", kind="normalise_text", column="Education", cites="nothing"
+        ),
+        "does not exist",
+    )
+
+
+def test_a_recipe_step_replays_to_the_same_hash(state):
+    ctx, ws = state
+    result = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="normalise_text",
+        column="Education",
+        cites="text:Education",
+    )
+    assert result["ok"] and result["replay_hash_equal"]
+    recipe = ws.get("cleaning_recipe")
+    assert recipe["hash"] == recipe["replayed_hash"] and len(recipe["steps"]) == 1
+
+
+# -- question map and outcome -------------------------------------------------------------------
+
+
+def test_map_question_refusals(state):
+    ctx, ws = state
+    gap_with_column = [{"label": "a", "kind": "exposure", "columns": ["Pay"], "coverage": "gap"}]
+    refused(
+        call(
+            ctx,
+            ws,
+            "map_question",
+            question="How does remote work relate to pay?",
+            requirements=gap_with_column,
+        ),
+        "gap has no column",
+    )
+    uncovered = [{"label": "a", "kind": "exposure", "columns": [], "coverage": "exact"}]
+    refused(
+        call(
+            ctx,
+            ws,
+            "map_question",
+            question="How does remote work relate to pay?",
+            requirements=uncovered,
+        ),
+        "name the columns",
+    )
+    unknown = [{"label": "a", "kind": "exposure", "columns": ["Nope"], "coverage": "exact"}]
+    refused(
+        call(
+            ctx,
+            ws,
+            "map_question",
+            question="How does remote work relate to pay?",
+            requirements=unknown,
+        ),
+        "not in the dictionary",
+    )
+    twice = [
+        {"label": "a", "kind": "exposure", "columns": ["Pay"], "coverage": "exact"},
+        {"label": "a", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"},
+    ]
+    refused(
+        call(
+            ctx,
+            ws,
+            "map_question",
+            question="How does remote work relate to pay?",
+            requirements=twice,
+        ),
+        "distinct",
+    )
+
+
+def test_map_question_sets_roles_of_unassigned_columns_only(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    assert row(ws, "RemoteWork")["role"] == "exposure" and row(ws, "JobSat")["role"] == "outcome"
+    assert row(ws, "ResponseId")["role"] == "key"
+
+
+def test_define_outcome_guard_and_tool(state):
+    ctx, ws = state
+    action = ActionType(name=DEFINE_OUTCOME, group=ActionGroup.content_judgment)
+    with bound_workspace(ws):
+        assert "not in the dictionary" in outcome_guard(
+            action, {"column": "Nope", "question_id": None}
+        )
+        assert outcome_guard(action, {"column": "JobSat", "question_id": "Q1"}) == (
+            "this run has its own question; leave question_id empty"
+        )
+        assert outcome_guard(action, {"column": "JobSat", "question_id": None}) is None
+        other = ActionType(name="dataset.other", group=ActionGroup.content_judgment)
+        assert outcome_guard(other, {"column": "Nope"}) is None
+    meanings(ws)
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question="How does remote work relate to pay?",
+        requirements=[
+            {"label": "e", "kind": "exposure", "columns": ["RemoteWork"], "coverage": "exact"},
+            {"label": "o", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"},
+        ],
+    )
+    refused(call(ctx, ws, "define_outcome", column="Pay"), "not an outcome column")
+    result = call(ctx, ws, "define_outcome", column="JobSat")
+    assert result["ok"] and ws.get("outcome")["column"] == "JobSat"
+    assert ws.get("leakage")["outcome"] == "JobSat"
+
+
+def test_a_column_that_repeats_the_outcome_is_flagged_as_leakage(tmp_path):
+    from tests.fixtures import pair
+
+    frame = pair.primary_frame()
+    frame["Twin"] = frame["JobSat"]
+    ctx, ws = prepared(tmp_path, primary=frame.to_csv(index=False).encode())
+    meanings(ws)
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question="How does remote work relate to pay?",
+        requirements=[
+            {"label": "e", "kind": "exposure", "columns": ["RemoteWork"], "coverage": "exact"},
+            {"label": "o", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"},
+        ],
+    )
+    result = call(ctx, ws, "define_outcome", column="JobSat")
+    assert "Twin" in str(result["leakage_flags"])
+
+
+def test_propose_questions_refuses_when_the_run_has_its_own(state):
+    ctx, ws = state
+    refused(call(ctx, ws, "propose_questions"), "its own question")
+
+
+# -- joins --------------------------------------------------------------------------------------
+
+
+def test_join_guard_refuses_unknown_sources_and_validation_sources(state):
+    ctx, ws = state
+    action = ActionType(name=JOIN_PUBLIC_DATA, group=ActionGroup.content_judgment)
+    with bound_workspace(ws):
+        assert "unknown source" in join_guard(action, {"left": "primary", "right": "x", "key": "k"})
+        assert "different sources" in join_guard(
+            action, {"left": "primary", "right": "primary", "key": "ResponseId"}
+        )
+        reason = join_guard(action, {"left": "primary", "right": "validation", "key": "ResponseId"})
+        assert reason
+        other = ActionType(name="dataset.other", group=ActionGroup.content_judgment)
+        assert join_guard(other, {}) is None
+    refused(call(ctx, ws, "propose_join", left="primary", right="validation", key="ResponseId"), "")
+    assert ws.get("table_model")["joins"] == []
+
+
+# -- harmonisation ------------------------------------------------------------------------------
+
+
+def test_harmonise_pair_records_overlap_a_value_map_and_an_absence(state):
+    ctx, ws = state
+    done = call(
+        ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="WorkSetting"
+    )
+    assert done["ok"]
+    absent = call(
+        ctx,
+        ws,
+        "harmonise_pair",
+        primary_column="Pay",
+        validation_column=None,
+        note="not asked in 2026",
+    )
+    assert absent["ok"]
+    stored = ws.get("harmonisation")
+    assert {p["primary_column"] for p in stored["pairs"]} >= {"RemoteWork"}
+    assert any(a["column"] == "Pay" for a in stored["absent"])
+
+
+def test_harmonisation_lists_the_validation_columns_so_renamed_ones_can_be_paired(state):
+    _, ws = state
+    stored = ws.get("harmonisation")
+    assert "WorkSetting" in stored["validation_columns"]
+    assert "WorkSetting" not in stored["same_name"]
+
+
+def test_harmonise_pair_refuses_unknown_columns(state):
+    ctx, ws = state
+    refused(
+        call(ctx, ws, "harmonise_pair", primary_column="Nope", validation_column="WorkSetting"), ""
+    )
+    refused(call(ctx, ws, "harmonise_pair", primary_column="Pay", validation_column="Nope"), "")
+
+
+# -- fitness ------------------------------------------------------------------------------------
+
+
+def test_accept_fitness_waits_for_its_inputs(state):
+    ctx, ws = state
+    refused(call(ctx, ws, "accept_fitness"), "needs the question map")
+
+
+def test_accept_fitness_level_follows_the_verdict(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="instrument",
+        design="panel",
+        sampling="census",
+        source="model",
+    )
+    (held,) = fitness_tools()
+    with bound_workspace(ws):
+        computed = derived.verdict(ws)
+        expected = {"fit": None, "fit_with_limits": Level.do_then_review, "not_fit": Level.must_ask}
+        assert held.hint(None) == expected[computed[0].value]
+
+
+def test_the_hint_is_none_before_the_verdict_exists(state):
+    ctx, ws = state
+    (held,) = fitness_tools()
+    with bound_workspace(ws):
+        assert held.hint(None) is None
+
+
+def test_a_pair_below_the_overlap_floor_returns_the_validation_labels(state):
+    ctx, ws = state
+    put(ws, "limits", {**ws.get("limits"), "min_cell": 1})
+    done = call(ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="JobSat")
+    assert done["overlap"] == 0.0 and done["validation_levels"]
+    assert all(isinstance(label, str) for label in done["validation_levels"])
+    good = call(
+        ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="WorkSetting"
+    )
+    assert "validation_levels" not in good
+
+
+def test_no_bound_is_refused_for_a_question_variable(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    refused(
+        call(ctx, ws, "record_no_rule", kind="no_bound", columns=["JobSat"], reason="subjective"),
+        "plausible range",
+    )
+    assert not ws.get("check_waivers")

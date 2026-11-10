@@ -1,0 +1,516 @@
+"""The contract checks: each one green on a state that meets it and red, with a reason, on a state
+that breaks it."""
+
+from __future__ import annotations
+
+import copy
+
+import pandas as pd
+import pytest
+
+from logos_dataset import derived, handoff, items
+from logos_dataset.workspace import PRIMARY, put, put_anomalies
+from tests.support import call, mapped, meanings, prepared, with_row
+
+
+@pytest.fixture
+def state(tmp_path):
+    return prepared(tmp_path)
+
+
+def red(check, ws) -> str:
+    result = check(ws)
+    assert not result.ok and not result.not_applicable
+    return result.reason
+
+
+# -- sources, table model, profile --------------------------------------------------------------
+
+
+def test_sources_are_green_with_a_hash_a_role_and_a_licence(state):
+    assert items.check_sources(state[1]).ok
+
+
+def test_a_validation_source_without_a_licence_is_red(state):
+    _, ws = state
+    sources = [{**s, "licence": None} if s["id"] != PRIMARY else s for s in ws.get("sources")]
+    put(ws, "sources", sources)
+    assert "validation" in red(items.check_sources, ws)
+
+
+def test_two_primary_sources_are_red(state):
+    _, ws = state
+    put(ws, "sources", [{**s, "role": "primary"} for s in ws.get("sources")])
+    assert "exactly one primary" in red(items.check_sources, ws)
+
+
+def test_a_source_without_a_file_hash_is_red(state):
+    _, ws = state
+    put(ws, "sources", [{**s, "sha256": ""} for s in ws.get("sources")])
+    assert "no file hash" in red(items.check_sources, ws)
+
+
+def test_the_table_model_names_every_source_and_the_candidate_keys(state):
+    _, ws = state
+    assert items.check_table_model(ws).ok
+    model = ws.get("table_model")
+    keys = {(k["source_id"], k["column"]): k for k in model["keys"]}
+    assert keys[("primary", "ResponseId")]["row_sequence"] is True
+    put(ws, "table_model", {**model, "tables": model["tables"][:1]})
+    assert "validation" in red(items.check_table_model, ws)
+
+
+def test_a_join_without_its_match_rate_is_red(state):
+    _, ws = state
+    model = ws.get("table_model")
+    put(ws, "table_model", {**model, "joins": [{"left": "primary", "right": "x", "key": "k"}]})
+    assert "cardinality" in red(items.check_table_model, ws)
+
+
+def test_the_quality_profile_has_four_dimensions_for_every_column(state):
+    _, ws = state
+    assert items.check_profile_quality(ws).ok
+    quality = copy.deepcopy(ws.get("profile"))
+    del quality[PRIMARY]["columns"]["Pay"]["completeness"]
+    put(ws, "profile", quality)
+    assert "Pay" in red(items.check_profile_quality, ws)
+
+
+# -- dictionary ---------------------------------------------------------------------------------
+
+
+def test_a_dictionary_without_meanings_is_red_and_names_them(state):
+    assert "no meaning for" in red(items.check_dictionary, state[1])
+
+
+def test_a_model_meaning_of_a_key_needs_the_researcher(state):
+    _, ws = state
+    meanings(ws)
+    assert "has not confirmed it" in red(items.check_dictionary, ws)
+    with_row(ws, "ResponseId", key_confirmed=True)
+    assert items.check_dictionary(ws).ok
+
+
+def test_an_exposure_needs_a_time_axis_and_unknown_is_allowed(state):
+    _, ws = state
+    meanings(ws)
+    with_row(ws, "ResponseId", key_confirmed=True)
+    with_row(ws, "RemoteWork", role="exposure")
+    assert "time axis" in red(items.check_dictionary, ws)
+    marks = {"meaning": "model", "type": "code", "role": "model", "time_axis": "model"}
+    with_row(ws, "RemoteWork", time_axis="unknown", source_marks=marks)
+    assert items.check_dictionary(ws).ok
+
+
+def test_a_rule_without_a_source_mark_is_red(state):
+    _, ws = state
+    meanings(ws)
+    with_row(ws, "ResponseId", key_confirmed=True)
+    with_row(ws, "Pay", min=1000)
+    assert "a rule has no source mark" in red(items.check_dictionary, ws)
+
+
+def test_row_numbering_is_not_a_key_across_sources(state):
+    _, ws = state
+    meanings(ws)
+    with_row(ws, "ResponseId", key_confirmed=True, key_scope="across_sources")
+    assert "row numbering" in red(items.check_dictionary, ws)
+
+
+# -- cleaning recipe ----------------------------------------------------------------------------
+
+
+def test_an_empty_recipe_is_green(state):
+    assert items.check_cleaning_recipe(state[1]).ok
+
+
+def test_a_step_that_cites_no_anomaly_is_red(state):
+    _, ws = state
+    recipe = ws.get("cleaning_recipe")
+    steps = [{"kind": "normalise_text", "column": "Education", "cites": "nothing", "codes": []}]
+    put(ws, "cleaning_recipe", {**recipe, "steps": steps, "steps_digest": derived.digest(steps)})
+    assert "does not exist" in red(items.check_cleaning_recipe, ws)
+
+
+def test_a_replay_that_gives_another_hash_is_red(state):
+    _, ws = state
+    put(ws, "cleaning_recipe", {**ws.get("cleaning_recipe"), "replayed_hash": "other"})
+    assert "replay" in red(items.check_cleaning_recipe, ws)
+
+
+def test_a_recipe_changed_after_its_replay_is_red(state):
+    _, ws = state
+    steps = [{"kind": "normalise_text", "column": "Education", "cites": "text:Education"}]
+    put(ws, "cleaning_recipe", {**ws.get("cleaning_recipe"), "steps": steps})
+    assert "changed after its replay" in red(items.check_cleaning_recipe, ws)
+
+
+def test_a_validity_anomaly_needs_a_step_or_a_plan_requirement(state):
+    ctx, ws = state
+    meanings(ws)
+    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    assert "check:range:Pay" in red(items.check_cleaning_recipe, ws)
+    call(ctx, ws, "write_recipe_step", kind="select_rows", column="Pay", cites="check:range:Pay")
+    assert items.check_cleaning_recipe(ws).ok
+
+
+def test_a_validity_anomaly_of_a_question_variable_says_how_to_write_its_plan_requirement(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    args = {"kind": "range", "columns": ["JobSat"], "params": {"min": 1, "max": 5}}
+    call(ctx, ws, "propose_check", source_mark="model", **args)
+    reason = red(items.check_cleaning_recipe, ws)
+    assert "a plan requirement must answer" in reason and "check:range:JobSat" in reason
+    assert "write_recipe_step, kind set_invalid_missing" in reason
+    found = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="JobSat",
+        cites="check:range:JobSat",
+        check_id="range:JobSat",
+    )
+    assert "recorded as a plan requirement" in found["error"]
+    assert "check:range:JobSat" not in (items.check_cleaning_recipe(ws).reason or "")
+
+
+def test_a_step_that_a_later_role_turns_into_a_cut_of_a_question_variable_is_red(state):
+    ctx, ws = state
+    meanings(ws)
+    call(ctx, ws, "set_dictionary_row", column="Pay", min=1000, max=1_000_000, rule_source="model")
+    result = call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="set_invalid_missing",
+        column="Pay",
+        cites="check:range:Pay",
+        check_id="range:Pay",
+    )
+    assert result["ok"] is True
+    with_row(ws, "Pay", role="outcome")
+    assert "is refused" in red(items.check_cleaning_recipe, ws)
+
+
+# -- question map, split ------------------------------------------------------------------------
+
+
+def test_an_empty_question_map_is_red_and_the_split_waits(state):
+    _, ws = state
+    assert "empty" in red(items.check_question_map, ws)
+    assert items.check_split(ws).not_applicable
+
+
+def test_a_mapped_question_with_an_outcome_is_green_with_a_split(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    assert items.check_question_map(ws).ok and items.check_split(ws).ok
+    split = ws.get("split")
+    assert split["kind"] == "two_way" and split["n_rows"] == 600
+    assert sum(split["parts"].values()) == 600
+
+
+def test_without_a_defined_outcome_the_map_is_red(state):
+    ctx, ws = state
+    meanings(ws)
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question="How does the work setting relate to job satisfaction?",
+        requirements=[
+            {
+                "label": "exposure",
+                "kind": "exposure",
+                "columns": ["RemoteWork"],
+                "coverage": "exact",
+            },
+            {"label": "outcome", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"},
+        ],
+    )
+    assert "outcome is not defined" in red(items.check_question_map, ws)
+
+
+def test_a_map_without_an_exposure_is_red(state):
+    ctx, ws = state
+    meanings(ws)
+    call(
+        ctx,
+        ws,
+        "map_question",
+        question="What is the level of job satisfaction?",
+        requirements=[
+            {"label": "outcome", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"}
+        ],
+    )
+    put(ws, "outcome", {"column": "JobSat", "question_id": None, "concerns": []})
+    assert "no exposure requirement" in red(items.check_question_map, ws)
+
+
+def test_a_run_that_explores_needs_a_proposed_question(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    mapped(ctx, ws)
+    assert "no proposed question" in red(items.check_question_map, ws)
+    put(ws, "questions", {"questions": [{"id": "Q1", "text": "x" * 20, "variables": ["JobSat"]}]})
+    put(ws, "outcome", {"column": "JobSat", "question_id": "Q1", "concerns": []})
+    assert items.check_question_map(ws).ok
+
+
+def test_the_split_is_red_when_the_question_columns_change(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    put(ws, "question_map", [r for r in ws.get("question_map") if r["column"] != "RemoteWork"])
+    assert "out of date" in red(items.check_split, ws)
+    derived.refresh_split(ctx, ws)
+    assert items.check_split(ws).ok
+
+
+def test_the_split_follows_the_recipe(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    before = ws.get("split")["inputs"]["recipe"]
+    call(
+        ctx,
+        ws,
+        "write_recipe_step",
+        kind="normalise_text",
+        column="Education",
+        cites="text:Education",
+    )
+    assert ws.get("split")["inputs"]["recipe"] != before and items.check_split(ws).ok
+
+
+# -- data checks, fitness, disclosure, harmonisation --------------------------------------------
+
+
+def test_every_question_column_needs_a_check_and_the_outcome_needs_leakage_flags(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    assert "RemoteWork, JobSat" in red(items.check_data_checks, ws)
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="levels",
+        columns=["RemoteWork"],
+        params={"allowed": ["Remote"]},
+        source_mark="model",
+    )
+    call(ctx, ws, "propose_check", kind="not_missing", columns=["JobSat"], source_mark="model")
+    assert "leakage flags" in red(items.check_data_checks, ws)
+    put(ws, "leakage", {"outcome": "JobSat", "flags": []})
+    assert "JobSat" in red(items.check_data_checks, ws)
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["JobSat"],
+        params={"min": 1, "max": 10},
+        source_mark="model",
+    )
+    assert items.check_data_checks(ws).ok
+
+
+def numeric_question(ws) -> None:
+    """Pay and WorkExp are numeric covariates with one unit; JobSat has its range."""
+    for column in ("Pay", "WorkExp"):
+        with_row(ws, column, type="numeric", role="covariate", unit="Years")
+    with_row(ws, "Pay", unit="years")
+
+
+def unexamined(ws) -> str:
+    return " | ".join(p for p in items._unexamined(ws, ws.get("data_checks")["checks"]) if p)
+
+
+def test_a_numeric_question_column_needs_a_two_sided_range_or_a_recorded_reason(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    numeric_question(ws)
+    assert "JobSat, WorkExp, Pay" in unexamined(ws)
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["Pay"],
+        params={"min": 0},
+        source_mark="model",
+    )
+    assert "Pay" in unexamined(ws)  # one side is not a range
+    assert "error" in call(ctx, ws, "record_no_rule", kind="no_bound", columns=["Pay"], reason=" ")
+    done = call(ctx, ws, "record_no_rule", kind="no_bound", columns=["Pay"], reason="open scale")
+    assert done["ok"]
+    assert "JobSat, WorkExp" in unexamined(ws) and "WorkExp, Pay" not in unexamined(ws)
+
+
+def test_no_unit_entries_and_order_candidates_appear_in_the_snapshot(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    numeric_question(ws)
+    for column in ("Pay", "WorkExp"):
+        call(
+            ctx,
+            ws,
+            "propose_check",
+            kind="range",
+            columns=[column],
+            params={"min": 0, "max": 99},
+            source_mark="model",
+        )
+    put(ws, "leakage", {"outcome": "JobSat", "flags": []})
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["JobSat"],
+        params={"min": 1, "max": 10},
+        source_mark="model",
+    )
+    call(ctx, ws, "propose_check", kind="not_missing", columns=["RemoteWork"], source_mark="model")
+    assert items.check_data_checks(ws).ok
+    call(ctx, ws, "record_no_rule", kind="no_unit", columns=["Pay"], reason="r")
+    put_anomalies(
+        ws,
+        [
+            {
+                "id": "order:WorkExp+Pay",
+                "kind": "order_candidate",
+                "columns": ["WorkExp", "Pay"],
+                "counts": {"failing": 3, "rows_checked": 40},
+            }
+        ],
+    )
+    shown = handoff.build_snapshot(ws).profile["anomalies"]
+    assert [(a["id"], a["counts"]["failing"]) for a in shown if a["kind"] == "order_candidate"] == [
+        ("order:WorkExp+Pay", None)
+    ]
+    snapshot = handoff.build_snapshot(ws).data_checks
+    assert any(c["kind"] == "no_unit" and c["reason"] == "r" for c in snapshot)
+
+
+def test_a_check_without_a_source_mark_is_red(state):
+    _, ws = state
+    entry = {"id": "c", "kind": "not_missing", "columns": ["Pay"], "params": {}, "source_mark": ""}
+    put(
+        ws,
+        "data_checks",
+        {"checks": [{**entry, "origin": "proposed"}], "runs": {"c": {"failing": 0}}},
+    )
+    assert "no source mark" in red(items.check_data_checks, ws)
+
+
+def test_fitness_waits_for_its_inputs_then_must_be_accepted_and_current(state):
+    ctx, ws = state
+    assert "waits for" in red(items.check_fitness, ws)
+    mapped(ctx, ws)
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="instrument",
+        design="panel",
+        sampling="census",
+        source="model",
+    )
+    assert "not accepted" in red(items.check_fitness, ws)
+    call(ctx, ws, "accept_fitness")
+    assert items.check_fitness(ws).ok and ws.get("fitness")["verdict"] == "fit"
+    call(
+        ctx,
+        ws,
+        "set_source_attributes",
+        measurement="self_report",
+        design="panel",
+        sampling="census",
+        source="model",
+    )
+    assert "out of date" in red(items.check_fitness, ws)
+
+
+def test_a_small_count_in_the_card_is_a_disclosure_violation(state):
+    _, ws = state
+    assert items.check_disclosure(ws).ok
+    card = copy.deepcopy(ws.get("data_card"))
+    card["variables"][0]["values"] = [{"value": "x", "count": 3}]
+    put(ws, "data_card", card)
+    assert "variables[0].values[0].count" in red(items.check_disclosure, ws)
+
+
+def test_harmonisation_does_not_apply_without_a_validation_source(tmp_path):
+    _, ws = prepared(tmp_path, validation=False)
+    assert items.check_harmonisation(ws).not_applicable
+
+
+def test_every_question_column_needs_a_pair_or_a_recorded_absence(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    assert "RemoteWork, JobSat" in red(items.check_harmonisation, ws)
+    call(ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="WorkSetting")
+    call(ctx, ws, "harmonise_pair", primary_column="JobSat", validation_column="JobSat")
+    assert items.check_harmonisation(ws).ok
+
+
+def test_a_pair_whose_levels_barely_overlap_is_red(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    call(ctx, ws, "harmonise_pair", primary_column="RemoteWork", validation_column="Education")
+    call(ctx, ws, "harmonise_pair", primary_column="JobSat", validation_column="JobSat")
+    assert "overlap" in red(items.check_harmonisation, ws)
+
+
+def test_order_candidates_follow_the_units_of_the_dictionary(state, monkeypatch):
+    ctx, ws = state
+    base = list(range(1, 41))
+    frame = pd.DataFrame(
+        {
+            "WorkExp": base,
+            "Pay": [x - 1 if x <= 5 else x + 1 for x in base],  # 5 of 40 rows below WorkExp
+            "JobSat": [(x * 17) % 41 for x in base],
+        }
+    )
+    monkeypatch.setattr(derived.tables, "read_table", lambda _ctx, _id: frame)
+    for column in frame.columns:
+        with_row(ws, column, type="numeric", role="other", unit="years")
+    derived.refresh_order_candidates(ctx, ws)
+    found = [a for a in ws.get("anomalies") if a["kind"] == "order_candidate"]
+    assert [(a["id"], a["columns"], a["counts"]["failing"]) for a in found] == [
+        ("order:WorkExp+Pay", ["WorkExp", "Pay"], 5)
+    ]
+    with_row(ws, "Pay", unit="USD")
+    derived.refresh_order_candidates(ctx, ws)
+    assert not [a for a in ws.get("anomalies") if a["kind"] == "order_candidate"]
+
+
+def test_a_no_bound_entry_for_a_question_variable_does_not_count(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    with_row(ws, "JobSat", type="numeric")
+    put(ws, "check_waivers", [{"kind": "no_bound", "columns": ["JobSat"], "reason": "subjective"}])
+    assert "JobSat" in items._unexamined(ws, ws.get("data_checks")["checks"])[0]
+
+
+def test_a_numeric_column_needs_a_unit_with_a_mark_or_a_recorded_reason(state):
+    ctx, ws = state
+    meanings(ws)
+    with_row(ws, "ResponseId", key_confirmed=True)
+    assert items.check_dictionary(ws).ok
+    with_row(ws, "Pay", unit="")
+    assert "Pay" in red(items.check_dictionary, ws)
+    with_row(ws, "Pay", unit="USD", source_marks={**row_marks(ws, "Pay"), "unit": "model"})
+    assert items.check_dictionary(ws).ok
+    with_row(ws, "WorkExp", unit=None)
+    assert "WorkExp" in red(items.check_dictionary, ws)
+    assert "error" in call(
+        ctx, ws, "record_no_rule", kind="no_unit", columns=["WorkExp"], reason=""
+    )
+    assert call(ctx, ws, "record_no_rule", kind="no_unit", columns=["WorkExp"], reason="a count")[
+        "ok"
+    ]
+    assert items.check_dictionary(ws).ok
+
+
+def row_marks(ws, column):
+    return next(r for r in ws.get("dictionary") if r["column"] == column)["source_marks"]

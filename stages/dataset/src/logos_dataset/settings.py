@@ -1,6 +1,8 @@
 """Run settings of the dataset engine. The Platform sends them with each run (admin API)."""
 
-from pydantic import BaseModel, Field
+from typing import Self
+
+from pydantic import BaseModel, Field, model_validator
 
 
 class DatasetSettings(BaseModel):
@@ -11,12 +13,42 @@ class DatasetSettings(BaseModel):
     numeric_share: float = Field(0.98, gt=0, le=1)  # share of cells that must parse
     ordinal_max_levels: int = Field(11, ge=2)  # integer columns up to this many levels are ordinal
     exploration_fraction: float = Field(0.3, gt=0, lt=1)  # rows kept for exploration
+    # rows kept as a reserve when the confirmation part stays large enough (split decision)
+    reserve_fraction: float = Field(0.2, ge=0, lt=1)
+    # complete rows below this leave no split: the confirmation part would be a limitation
+    split_min_rows: int = Field(200, ge=1)
+    split_effect_size: float = Field(0.2, gt=0)  # standardised effect the confirmation part detects
+    split_alpha: float = Field(0.05, gt=0, lt=1)  # two-sided level of that power calculation
+    split_power: float = Field(0.8, gt=0, lt=1)  # power of that calculation
+    # a column is structured-missing when its missing share reaches the first value in one level
+    # of another column and the second value or less in another level
+    missing_pattern_high: float = Field(0.8, gt=0, le=1)
+    missing_pattern_low: float = Field(0.2, ge=0, lt=1)
+    # a pair of numeric columns with one unit is a consistency candidate when the rarer order holds
+    # for more than none and at most this share of the rows where both are present
+    order_violation_max: float = Field(0.15, gt=0, lt=0.5)
+    # association with the outcome from which a column is flagged as a leakage suspect
+    leakage_threshold: float = Field(0.95, gt=0, le=1)
+    # least share of a primary column's levels a validation column must also have
+    harmonise_min_overlap: float = Field(0.5, ge=0, le=1)
     retry_base_delay: float = Field(2.0, ge=0)  # model client backoff base, seconds
     describe_batch: int = Field(40, ge=1)  # variables described per model call
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
     max_questions: int = Field(3, ge=1, le=3)
-    explore: bool = False  # experimental: a Data Formulator analyst explores the exploration rows
-    explore_questions: int = Field(3, ge=1, le=3)  # fixed questions put to it (see steps/explore)
-    explore_max_tokens: int = Field(200_000, ge=1)  # model tokens all explore calls may use
-    explore_max_iterations: int = Field(4, ge=1)  # tool rounds of one analyst run
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)  # largest data file read from a zip
+    # a local runner may take this long to answer a job; the job then counts as failed
+    local_job_timeout_seconds: int = Field(1800, ge=1)
+    # the run may search public repositories: for a dataset when it has none, for the gaps of its
+    # question map, and for a probability sample beside a self-selected one
+    discover: bool = True
+    discover_per_source: int = Field(10, ge=1)  # hits asked of each repository per search
+    discover_max_shown: int = Field(8, ge=1)  # candidates kept per search
+    discover_passes: int = Field(2, ge=1)  # searches per reason in one run
+    # largest public file offered as open and imported without an upload
+    discover_max_bytes: int = Field(200_000_000, ge=1)
+
+    @model_validator(mode="after")
+    def _parts_fit(self) -> Self:
+        if self.exploration_fraction + self.reserve_fraction >= 1:
+            raise ValueError("exploration_fraction and reserve_fraction must leave rows to confirm")
+        return self

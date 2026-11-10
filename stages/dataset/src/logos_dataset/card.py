@@ -5,13 +5,13 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-from logos_contract.artifacts import AccessRecord, DataCard, Split, Variable
-
-from logos_dataset.profiling import is_merged
+from logos_contract.artifacts import AccessRecord, DataCard, Disclosure, Split, Variable
+from logos_tables.profiling import is_merged
+from logos_tables.split import make_split
 
 if TYPE_CHECKING:
-    from logos_dataset.reading import Loaded
+    from logos_tables.reading import Loaded
+
     from logos_dataset.settings import DatasetSettings
 
 SOURCE_MARKS = {"file": "ᶠ", "codebook": "ᶜᵇ", "code": "ᶜ", "llm": "ᵐ", "researcher": "ʳ"}
@@ -21,38 +21,24 @@ SCALE_EXTREMES_CAVEAT = "min and max of scale variables are single values of one
 _COLUMNS = "# | Name | Label | Type | Measure | Role | Values | Missing | Valid | Flags"
 
 
-def exploration_mask(n_rows: int, split: Split) -> np.ndarray:
-    """True for the exploration rows. The same seed and size give the same rows in any step."""
-    return np.random.default_rng(split.seed).random(n_rows) < split.exploration_fraction
-
-
-def make_split(sha256: str, n_rows: int, settings: DatasetSettings) -> Split:
-    seed = int(sha256[:8], 16)
-    draft = Split(
-        seed=seed,
-        exploration_fraction=settings.exploration_fraction,
-        n_exploration=0,
-        n_confirmation=0,
-    )
-    n_exploration = int(exploration_mask(n_rows, draft).sum())
-    return draft.model_copy(
-        update={"n_exploration": n_exploration, "n_confirmation": n_rows - n_exploration}
-    )
-
-
 def build_card(
     loaded: Loaded,
     variables: list[Variable],
     settings: DatasetSettings,
     params: dict[str, Any],
     gaps: list[str],
+    n_rows: int,
+    split: Split | None = None,
+    disclosure: Disclosure | None = None,
 ) -> DataCard:
-    """Validate the card with the contract model; raises ``ValidationError`` when it is wrong."""
+    """Validate the card with the contract model; raises ``ValidationError`` when it is wrong.
+
+    ``split`` is the ready split of the table; without it the card splits ``n_rows`` rows.
+    ``disclosure`` is the level a local runner applied; a Platform file has none."""
     dataset = params.get("dataset") or {}
     source = loaded.source
     if dataset.get("dataset_version_id"):
         source = source.model_copy(update={"dataset_version_id": dataset["dataset_version_id"]})
-    n_rows = len(loaded.frame)
     return DataCard(
         title=dataset.get("name") or PurePosixPath(source.filename).stem,
         description=dataset.get("description") or None,
@@ -62,9 +48,10 @@ def build_card(
         source=source,
         variables=variables,
         access=[AccessRecord(actor="code", what="univariate profile of every column", rows="all")],
-        split=make_split(source.sha256, n_rows, settings),
+        split=split or make_split(source.sha256, n_rows, settings),
         caveats=[SCALE_EXTREMES_CAVEAT],
         gaps=gaps,
+        disclosure=disclosure,
     )
 
 
@@ -103,6 +90,14 @@ def _number(value: float | None) -> str:
     return "" if value is None else f"{value:.6g}"
 
 
+def _design_line(card: DataCard) -> str:
+    design = card.design
+    if design is None or not (design.weight or design.cluster or design.strata):
+        return "Survey design: none recorded; analyses assume a simple random sample."
+    slots = [(k, getattr(design, k)) for k in ("weight", "cluster", "strata")]
+    return "Survey design: " + ", ".join(f"{k} {name}" for k, name in slots if name)
+
+
 def render_markdown(card: DataCard) -> str:
     """The card as text a researcher reads. Aggregates only; never a data row."""
     source = card.source
@@ -122,6 +117,7 @@ def render_markdown(card: DataCard) -> str:
     if card.description:
         lines += [card.description.strip(), ""]
     lines += [f"- {fact}" for fact in facts]
+    lines += [f"- {_design_line(card)}"]
     lines += ["", "## Access before the plan", ""]
     lines += [
         f"- {a.actor} saw {'no' if a.rows == 'none' else a.rows} rows: {a.what}"

@@ -17,6 +17,7 @@ DESCRIBE = (
     Rule("description: at most 300 characters.", "describe.field_errors: description length"),
     Rule("concept: at most 60 characters.", "describe.field_errors: concept length"),
     Rule("label: only for a variable that has no label.", "describe.apply_model: keeps a label"),
+    Rule("unit: at most 40 characters.", "describe.field_errors: unit length"),
     Rule(
         "Propose measure ordinal only for a text variable that is nominal, single, "
         "and has no many_levels flag.",
@@ -28,25 +29,6 @@ DESCRIBE = (
     ),
     Rule("role: input, target or none.", "describe.field_errors: role value"),
     Rule("Do not change a field listed in locked", "describe.apply_model: skips locked fields"),
-    Rule("open_questions: at most 3 entries.", "describe.new_questions: truncates"),
-    Rule(
-        "Each open question has 2 or 3 options with different ids, and recommended is the id "
-        "of one of them.",
-        "describe.check_open_question: option count, ids, recommended",
-    ),
-    Rule(
-        "effect is one of missing, blank_is_zero, keep, note.",
-        "describe.check_open_question: effect",
-    ),
-    Rule(
-        "Effect missing and effect blank_is_zero need exactly one variable.",
-        "describe.check_open_question: one variable",
-    ),
-    Rule(
-        "Do not ask what the card already answers, or what is listed under Settled with the "
-        "researcher.",
-        "describe.new_questions: settled, content",
-    ),
 )
 
 DESCRIBE_DATASET = (
@@ -59,11 +41,8 @@ PROPOSE = (
     Rule("ids are Q1, Q2, ... each used once.", "propose.check_question: unique ids"),
     Rule("Each text has at least 12 characters.", "propose.check_question: text length"),
     Rule(
-        "family is one of difference, association, prediction.",
-        "propose.check_question: family",
-    ),
-    Rule(
-        "Use exact variable names from the list in outcome, predictors and covariates.",
+        "Use exact variable names from the list in variables: every variable the question is "
+        "about.",
         "propose.check_question: known names",
     ),
     Rule(
@@ -71,16 +50,8 @@ PROPOSE = (
         "propose.plain_text: a name in text becomes its concept",
     ),
     Rule(
-        "Outcome and predictors must be different variables.",
-        "propose.check_question: outcome and predictors disjoint",
-    ),
-    Rule(
         "Never use identifier, free-text or possible-PII variables.",
         "propose.concerns: card.concerns, content",
-    ),
-    Rule(
-        "A multi-response variable may be a predictor or covariate, never the outcome.",
-        "propose.concerns: card.concerns as_outcome, content",
     ),
     Rule(
         "In rationale, say how the question serves the researcher's intent.",
@@ -88,11 +59,56 @@ PROPOSE = (
     ),
     Rule(
         "Prefer variables with few missing values.",
-        "propose.run: order by matches, concerns, n_complete",
+        "propose.rank_questions: order by matches, concerns, n_complete",
+    ),
+)
+
+
+# The engine prompt: ``check`` is ``module:function`` under ``logos_dataset``.
+ENGINE = (
+    Rule(
+        "A count between 1 and min_cell minus 1 is never shown.", "tools.common:small_counts_hidden"
+    ),
+    Rule("A source that is not the primary has a licence", "items:check_sources"),
+    Rule("An exposure or covariate has a time axis", "items:check_dictionary"),
+    Rule(
+        "Every numeric column except a key has a unit with a source mark", "items:check_dictionary"
     ),
     Rule(
-        "A difference question needs a scale or ordinal outcome and a nominal or ordinal "
-        "predictor with 2 to 10 listed levels.",
-        "propose.family_concerns: content",
+        "A column that only numbers the rows (1..N) is not a key across sources.",
+        "tools.dictionary:_refusal",
     ),
+    Rule(
+        "Use the mark codebook only when a codebook was read for the dataset.",
+        "tools.common:has_codebook",
+    ),
+    Rule("Every question column is covered by at least one check.", "items:check_data_checks"),
+    Rule(
+        "Every numeric exposure, outcome or covariate has a range check with min and max",
+        "items:check_data_checks",
+    ),
+    Rule(
+        "A question variable (exposure or outcome) needs a plausible range",
+        "tools.cleaning:_record_no_rule",
+    ),
+    Rule(
+        "never sets a value of a question variable (exposure or outcome) to missing",
+        "data.recipe:recipe_refusal",
+    ),
+    Rule(
+        "Every validity anomaly has a recipe step or a plan requirement.",
+        "items:check_cleaning_recipe",
+    ),
+    Rule("A gap has no column.", "tools.question:_map_refusal"),
+    Rule(
+        "The map has at least one exposure and one outcome requirement.", "items:check_question_map"
+    ),
+    Rule("a validation source is never joined", "tools.sources:join_refusal"),
+    Rule(
+        "A join on row numbering or on a key a table lacks is refused.",
+        "tools.sources:join_refusal",
+    ),
+    Rule("Every question column has a pair or a recorded absence", "items:check_harmonisation"),
+    Rule("is at least harmonise_min_overlap", "items:check_harmonisation"),
+    Rule("A verdict of not_fit goes to the researcher.", "tools.fitness:_hint"),
 )

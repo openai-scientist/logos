@@ -1,10 +1,10 @@
 import numpy as np
 import pandas as pd
 import pytest
+from logos_tables.profiling import profile, repeat_gaps
 
-from logos_dataset.card import exploration_mask, make_split
-from logos_dataset.profiling import profile, repeat_gaps
 from logos_dataset.reading import Loaded, read_dataset
+from tests.support import source_frame
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ def test_email_is_possible_pii_and_lists_nothing(so):
 
 def test_pii_is_found_in_values_even_when_the_name_is_innocent(settings):
     frame = pd.DataFrame({"contact": [f"p{i}@mail.org" for i in range(30)]})
-    loaded = Loaded(frame=frame, source=_source())
+    loaded = Loaded(frame=frame, source=source_frame())
     assert "possible_pii" in profile(frame, loaded, settings)[0].flags
 
 
@@ -102,40 +102,30 @@ def test_sav_metadata_wins_and_user_missing_comes_from_the_file(sav_file, settin
 
 def test_high_missing_flag(settings):
     frame = pd.DataFrame({"q": ["a"] * 4 + [""] * 6})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert "high_missing" in v.flags and v.summary.n_missing == 6
 
 
 def test_date_column(settings):
     frame = pd.DataFrame({"when": [f"2024-01-{d:02d}" for d in range(1, 29)]})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert v.type == "date" and "date" in v.flags and v.measure == "scale"
     assert v.summary.mean is None
 
 
 def test_repeating_id_column_adds_a_gap(settings):
     frame = pd.DataFrame({"user_id": ["a", "b"] * 10, "x": ["1", "2"] * 10})
-    variables = profile(frame, Loaded(frame=frame, source=_source()), settings)
+    variables = profile(frame, Loaded(frame=frame, source=source_frame()), settings)
     assert repeat_gaps(variables) == [
         "user_id repeats: rows may not be independent (long or panel format); "
         "this version treats rows as independent"
     ]
 
 
-def test_split_is_reproducible_and_matches_the_counts(settings):
-    sha = "ab" * 32
-    split = make_split(sha, 1000, settings)
-    mask = exploration_mask(1000, split)
-    assert split.seed == int("abababab", 16)
-    assert mask.sum() == split.n_exploration and split.n_exploration + split.n_confirmation == 1000
-    assert np.array_equal(mask, exploration_mask(1000, split))
-    assert 200 < split.n_exploration < 400
-
-
 def test_ordinal_values_follow_the_scale_not_the_frequency(settings):
     # 3 is the most frequent level, 1 the least: the scale order is 1, 2, 3, then the missing code
     frame = pd.DataFrame({"q": ["3"] * 8 + ["2"] * 6 + ["1"] * 5 + ["NA"] * 6})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert v.measure == "ordinal"
     assert [x.value for x in v.values] == ["1", "2", "3", "NA"]
     assert v.values[-1].missing
@@ -143,22 +133,22 @@ def test_ordinal_values_follow_the_scale_not_the_frequency(settings):
 
 def test_nominal_values_stay_most_frequent_first(settings):
     frame = pd.DataFrame({"q": ["b"] * 8 + ["a"] * 6 + ["c"] * 5})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert [x.value for x in v.values] == ["b", "a", "c"]
 
 
 def test_near_unique_is_for_text_only(settings):
     numbers = pd.DataFrame({"x": [f"{i}.5" for i in range(100)]})
-    v = profile(numbers, Loaded(frame=numbers, source=_source()), settings)[0]
+    v = profile(numbers, Loaded(frame=numbers, source=source_frame()), settings)[0]
     assert v.type == "numeric" and "near_unique" not in v.flags
     words = pd.DataFrame({"x": [f"word{i}" for i in range(100)]})
-    v = profile(words, Loaded(frame=words, source=_source()), settings)[0]
+    v = profile(words, Loaded(frame=words, source=source_frame()), settings)[0]
     assert v.type == "string" and "near_unique" in v.flags
 
 
 def test_pii_variable_lists_no_value_and_no_text_extreme(settings):
     frame = pd.DataFrame({"first_name": ["Ann", "Bob", "Cy", "Di"] * 10})
-    v = profile(frame, Loaded(frame=frame, source=_source()), settings)[0]
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
     assert "possible_pii" in v.flags and v.values == [] and v.values_source is None
     assert (v.summary.min, v.summary.max, v.summary.median) == (None, None, None)
     assert v.summary.n_valid == 40 and v.summary.n_distinct == 4
@@ -169,14 +159,14 @@ def test_a_numeric_pii_column_keeps_no_statistic_and_no_digit_in_the_card(settin
 
     phones = [5_551_230_000 + 37 * i for i in range(40)]
     frame = pd.DataFrame({"phone": phones, "age": list(range(20, 60))})
-    loaded = Loaded(frame=frame, source=_source())
+    loaded = Loaded(frame=frame, source=source_frame())
     variables = profile(frame, loaded, settings)
     v = variables[0]
     assert "possible_pii" in v.flags and v.values == []
     assert (v.summary.min, v.summary.max, v.summary.mean, v.summary.median) == (None,) * 4
     assert (v.summary.p25, v.summary.p75, v.summary.sd) == (None,) * 3
     assert v.summary.n_valid == 40 and v.summary.n_missing == 0
-    card = build_card(loaded, variables, settings, {}, [])
+    card = build_card(loaded, variables, settings, {}, [], len(loaded.frame))
     for text in (card.model_dump_json(), render_markdown(card)):
         for phone in phones:
             assert str(phone)[:7] not in text  # no run of the source digits
@@ -201,14 +191,8 @@ def test_an_identifier_name_is_a_whole_token(settings, name, identifier):
     assert (v.kind == "identifier") is identifier
 
 
-def _source():
-    from logos_contract.artifacts import DataSource
-
-    return DataSource(filename="t.csv", format="csv", sha256="0" * 64)
-
-
 def _profile_one(frame, settings, **loaded_fields):
-    loaded = Loaded(frame=frame, source=_source(), **loaded_fields)
+    loaded = Loaded(frame=frame, source=source_frame(), **loaded_fields)
     return profile(frame, loaded, settings)[0]
 
 
@@ -228,10 +212,10 @@ def test_no_sentence_reaches_the_card_files_or_the_prompt(settings):
 
     sentences = [f"Distinct private sentence {i} about someone" for i in range(40)]
     frame = pd.DataFrame({"comment": sentences, "q": ["a", "b"] * 20})
-    loaded = Loaded(frame=frame, source=_source())
-    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [])
+    loaded = Loaded(frame=frame, source=source_frame())
+    card = build_card(loaded, profile(frame, loaded, settings), settings, {}, [], len(loaded.frame))
     card = DataCard.model_validate_json(card.model_dump_json())
-    from logos_dataset.steps import describe
+    from logos_dataset import describe
 
     texts = [
         card.model_dump_json(),
@@ -287,6 +271,92 @@ def test_the_card_says_min_and_max_are_single_rows(so_csv, settings):
     from logos_dataset.card import SCALE_EXTREMES_CAVEAT, build_card, render_markdown
 
     loaded = read_dataset(so_csv, "so.csv")
-    card = build_card(loaded, profile(loaded.frame, loaded, settings), settings, {}, [])
+    card = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
     assert card.caveats == [SCALE_EXTREMES_CAVEAT]
     assert render_markdown(card).count(SCALE_EXTREMES_CAVEAT) == 1
+
+
+def _ages(extra):
+    ages = np.random.default_rng(7).normal(45, 12, 3000).round(0).clip(18, 80)
+    return pd.DataFrame({"age": [f"{a:.1f}" for a in ages] + extra})
+
+
+def test_flags_a_nine_series_extreme_outside_the_fence(settings):
+    v = _profile_one(_ages(["-99.0"] * 90), settings)
+    assert "possible_missing_code" in v.flags
+
+
+def test_does_not_flag_a_plausible_ninety_nine(settings):
+    frame = pd.DataFrame({"age": [f"{20 + i % 80}.0" for i in range(3000)]})
+    assert "possible_missing_code" not in _profile_one(frame, settings).flags
+
+
+def _flags(frame, settings, name):
+    loaded = Loaded(frame=frame, source=source_frame())
+    return next(v for v in profile(frame, loaded, settings) if v.name == name).flags
+
+
+def _survey_frame():
+    n = 200
+    return pd.DataFrame(
+        {
+            "age": [f"{20 + i % 50}" for i in range(n)],
+            "income": [f"{1000 + 37 * i}.5" for i in range(n)],
+            "pweight": [f"{1 + (i % 7) / 4}" for i in range(n)],
+            "psu": [f"p{i % 40}" for i in range(n)],
+            "stratum": [f"s{i % 5}" for i in range(n)],
+        }
+    )
+
+
+def test_the_design_flags_fire_on_their_named_columns(settings):
+    frame = _survey_frame()
+    assert "possible_weight" in _flags(frame, settings, "pweight")
+    assert "possible_cluster" in _flags(frame, settings, "psu")
+    assert "possible_strata" in _flags(frame, settings, "stratum")
+    for name in ("age", "income"):
+        flags = _flags(frame, settings, name)
+        assert not {"possible_weight", "possible_cluster", "possible_strata"} & set(flags)
+
+
+def test_a_weight_with_a_zero_or_text_is_not_flagged(settings):
+    frame = _survey_frame()
+    frame.loc[0, "pweight"] = "0"
+    assert "possible_weight" not in _flags(frame, settings, "pweight")
+    frame["wt"] = ["heavy"] * len(frame)
+    assert "possible_weight" not in _flags(frame, settings, "wt")
+
+
+def test_a_cluster_needs_two_to_half_the_rows_distinct(settings):
+    frame = _survey_frame()
+    frame["school_a"] = "only"
+    frame["school_b"] = [f"s{i}" for i in range(len(frame))]
+    assert "possible_cluster" not in _flags(frame, settings, "school_a")
+    assert "possible_cluster" not in _flags(frame, settings, "school_b")
+
+
+def test_strata_over_a_hundred_levels_is_not_flagged(settings):
+    frame = pd.DataFrame({"strata": [f"s{i % 150}" for i in range(600)]})
+    assert "possible_strata" not in _flags(frame, settings, "strata")
+
+
+def test_the_card_markdown_states_the_survey_design_or_its_absence(so_csv, settings):
+    from logos_contract.artifacts import SurveyDesign
+
+    from logos_dataset.card import build_card, render_markdown
+
+    loaded = read_dataset(so_csv, "so.csv")
+    card = build_card(
+        loaded, profile(loaded.frame, loaded, settings), settings, {}, [], len(loaded.frame)
+    )
+    assert (
+        "Survey design: none recorded; analyses assume a simple random sample."
+        in render_markdown(card)
+    )
+    names = [v.name for v in card.variables]
+    card = card.model_copy(update={"design": SurveyDesign(weight=names[0], cluster=names[1])})
+    text = render_markdown(card)
+    assert f"Survey design: weight {names[0]}, cluster {names[1]}" in text
+    assert "none recorded" not in text

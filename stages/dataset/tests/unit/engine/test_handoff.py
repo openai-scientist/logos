@@ -1,0 +1,137 @@
+"""The prelude's refusals and what the review step publishes."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+from logos_contract import PLATFORM_DATASET
+from logos_contract.artifacts import DatasetBrief
+from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_engine import StepError
+from logos_engine.harness import bound_workspace
+from logos_engine.store import encode
+
+from logos_dataset import handoff
+from logos_dataset.prelude import prelude_sources
+from logos_dataset.workspace import put
+from tests.support import StubCtx, call, mapped, prepared
+
+
+def test_a_run_with_no_dataset_starts_with_no_source_and_hands_off_nothing():
+    from logos_engine.harness import Workspace
+
+    from logos_dataset.settings import DatasetSettings
+
+    ctx = StubCtx(DatasetSettings(), {}, [])
+    ws = Workspace(ctx)  # type: ignore[arg-type]
+    prelude_sources(ctx, ws)  # type: ignore[arg-type]
+    assert ws.get("sources") == [] and ws.get("data_card") is None
+    with pytest.raises(StepError, match="Upload a dataset, then start a new run"):
+        handoff.build_data_card(ws)
+    put(ws, "public_data", {"searches": [{"id": "S1"}]})
+    with pytest.raises(StepError, match="listed in candidates.md"):
+        handoff.build_data_card(ws)
+
+
+def test_an_extra_source_that_was_not_sent_is_a_clear_error(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    ctx.inputs = [i for i in ctx.inputs if i.ref.artifact_id == "in-primary"]
+    with pytest.raises(StepError, match="were not sent as inputs"):
+        prelude_sources(ctx, ws)  # type: ignore[arg-type]
+
+
+def test_the_prelude_stores_one_table_per_source(tmp_path):
+    ctx, _ = prepared(tmp_path)
+    assert sorted(n for n in ctx.files if n.startswith("tables.")) == [
+        "tables.primary.parquet",
+        "tables.validation.parquet",
+    ]
+    assert {i.ref.schema_id for i in ctx.inputs} == {PLATFORM_DATASET}
+
+
+def test_the_card_takes_roles_and_meanings_from_the_dictionary(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    card = {v["name"]: v for v in handoff.build_data_card(ws)["variables"]}
+    assert card["RemoteWork"]["role"] == "input" and card["JobSat"]["role"] == "target"
+    assert card["ResponseId"]["role"] == "none"
+    assert card["RemoteWork"]["description"]
+
+
+def test_the_card_gaps_carry_plan_requirements_and_leakage(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    put(ws, "plan_requirements", [{"what": "select_rows on Pay", "reason": "a plan choice"}])
+    put(ws, "leakage", {"outcome": "JobSat", "flags": [{"column": "Twin", "flag": "predicts"}]})
+    gaps = handoff.build_data_card(ws)["gaps"]
+    assert "plan: select_rows on Pay: a plan choice" in gaps and "Twin: predicts" in gaps
+
+
+def test_the_snapshot_validates_and_hides_small_counts(tmp_path):
+    ctx, ws = prepared(tmp_path, settings={"min_cell": 10})
+    mapped(ctx, ws)
+    call(
+        ctx,
+        ws,
+        "propose_check",
+        kind="range",
+        columns=["Pay"],
+        params={"max": 1_000_000},
+        source_mark="model",
+    )
+    snapshot = handoff.build_snapshot(ws)
+    assert DatasetSnapshot.model_validate(snapshot.model_dump(mode="json"))
+    run = next(c for c in snapshot.model_dump(mode="json")["data_checks"] if c["id"] == "range:Pay")
+    assert run["run"]["failing"] is None and run["run"]["above"] is None
+    assert snapshot.fitness in set(Fitness)
+
+
+def test_a_run_with_its_own_question_has_no_brief(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    assert handoff.build_brief(ws) is None and handoff.build_brief_markdown(ws) is None
+
+
+def test_the_brief_of_an_exploring_run_names_the_exact_card_bytes(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    mapped(ctx, ws)
+    questions = [
+        {
+            "id": "Q1",
+            "text": "How does the work setting relate to job satisfaction?",
+            "variables": ["RemoteWork", "JobSat"],
+        },
+        {
+            "id": "Q2",
+            "text": "How does experience relate to pay in the survey?",
+            "variables": ["WorkExp", "Pay"],
+        },
+    ]
+    put(ws, "questions", {"questions": questions, "access": []})
+    put(ws, "outcome", {"column": "JobSat", "question_id": "Q1", "concerns": []})
+    brief = handoff.build_brief(ws)
+    assert brief is not None
+    assert DatasetBrief.model_validate(brief).chosen.question_id == "Q1"
+    card_bytes = encode(handoff.build_data_card(ws))
+    assert brief["data_card_sha256"] == hashlib.sha256(card_bytes).hexdigest()
+    assert json.loads(card_bytes)["variables"]
+    assert "Q1" in handoff.build_brief_markdown(ws)
+    # a changed card gives another sha: the brief is bound to the bytes, not to the run
+    put(ws, "plan_requirements", [{"what": "w", "reason": "r"}])
+    assert handoff.build_brief(ws)["data_card_sha256"] != brief["data_card_sha256"]
+
+
+def test_a_chosen_question_that_is_not_proposed_gives_no_brief(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    mapped(ctx, ws)
+    put(ws, "questions", {"questions": [], "access": []})
+    put(ws, "outcome", {"column": "JobSat", "question_id": "Q9", "concerns": []})
+    assert handoff.build_brief(ws) is None
+
+
+def test_binding_is_not_needed_to_build_the_card(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    with bound_workspace(ws):
+        assert handoff.build_data_card(ws)["variables"]

@@ -1,37 +1,133 @@
-"""The dataset engine: read the researcher's table, publish an SPSS-style data card and a brief.
+"""The dataset engine: turn the researcher's sources into a dataset snapshot whose fitness for the
+question is computed, on the common stage harness. Read this file to know the whole flow.
 
-    ingest -> profile -> describe -> explore -> propose -> brief
-                            |                      |
-                      (describe)              (propose)   back edges, at most 2 passes each
+    sources -> table model -> profile and quality -> dictionary -> data checks -> cleaning recipe
+                                                          |
+                  question map -> outcome -> split -> fitness -> snapshot and data card
 
-``ingest`` reads the file and its labels; ``profile`` computes every number with code;
-``describe`` lets a model fill what code could not settle (it sees the card, never a data row);
-``explore`` lets a Data Formulator analyst explore the exploration rows only (optional);
-``propose`` writes research questions in exact variable names; ``brief`` ties the objective to
-one question. Gates (``light`` mode only; ``auto`` opens none):
+Code runs the prelude (``prelude.py``): it reads each source once, profiles every column and
+finds the anomalies it can find without a model. A table stays where it is: every computation over
+it runs in the engine for a file on the Platform, or as a job on the researcher's runner for a
+file on their machine (``tables.ask``). A run with no dataset starts with only the case: the agent
+searches public repositories and imports an open dataset, which is then read like any source.
 
-    data_card_review   after describe   artifact_review   approve, or comment and describe reruns
-    question_choice    after propose    question          pick a question, or send back a note
-
-Read this file to know what the engine does; the work of each step is in ``steps/``.
+An agent repairs one contract item at a time with the tools of ``tools/``; every item is a check
+on the workspace (``items.py``), and the run ends when none is red or the budget is spent. What
+is still open is published as a gap. ``handoff.py`` builds the published files: the data card
+(primary: the runner and the later stages read it), its Markdown, the dataset snapshot, and, when
+the run explores the dataset and a question is chosen, the brief with its Markdown; and, when the
+run searched public data, the candidates or the data suggestions.
 """
+
+from __future__ import annotations
 
 from importlib import metadata
 
-from logos_contract import PLATFORM_DATASET, GateKind, InteractionMode, Phase
-from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD
-from logos_engine import EngineSpec, GateSpec, Step
+from logos_contract import PLATFORM_DATASET
+from logos_engine import EngineSpec
+from logos_engine.harness import ContractItem, HarnessSpec, to_engine_spec
 
-from logos_dataset import gates
+from logos_dataset import handoff, items, names
+from logos_dataset.guards import GUARDS
+from logos_dataset.prelude import PRELUDE
 from logos_dataset.settings import DatasetSettings
-from logos_dataset.steps import brief, describe, explore, ingest, profile, propose
+from logos_dataset.tools import ACTIONS, dataset_tools
+from logos_dataset.tools.public import SHOWN
 
-ENGINE_KEY = "dataset"
-DATA_CARD_MARKDOWN = "dataset.data_card_markdown/v1"
-BRIEF_MARKDOWN = "dataset.brief_markdown/v1"
-EXPLORE_REPORT = "dataset.explore_report/v1"
-MAX_REVISIONS = 2  # passes through each back edge
-LIGHT = frozenset({InteractionMode.light})
+ENGINE_KEY = names.ENGINE_KEY
+
+SYSTEM_PROMPT = """\
+You turn the researcher's data sources into a dataset snapshot that says what the data can and
+cannot answer. You repair one contract item at a time with your tools; code checks every item
+and tells you what is missing. You never see a data row: you see names, labels, types, value
+counts and the aggregates your tools return. Numbers, checks, counts, the split, the leakage
+flags and the fitness verdict come from code, never from your text.
+
+Read the objects "intent" (the research question or the aim), "limits" (thresholds), "dictionary",
+"anomalies" and "table_model" with read_object before you change anything. A count between 1 and
+min_cell minus 1 is never shown.
+
+- Sources: code records the hash, the licence and the role of each source. A source that is not
+  the primary has a licence; you cannot repair a missing one.
+- Dictionary: every column of the primary table has a meaning, a type and a role (key, exposure,
+  outcome, covariate, filter or other) and a source mark for each attribute. Start with
+  describe_columns, then set what it got wrong with set_dictionary_row. An exposure or covariate
+  has a time axis (before, concurrent, after or unknown) relative to the outcome; say unknown when
+  you cannot tell. A model-written meaning of a key column is confirmed by the researcher with
+  confirm_key_meaning. A column that only numbers the rows (1..N) is not a key across sources.
+  Every numeric column except a key has a unit with a source mark, or a no_unit entry with a
+  reason (record_no_rule); describe_columns asks the model for the units.
+- Rules: a valid range, valid levels or uniqueness comes with a source mark (file, codebook or
+  model). Use the mark codebook only when a codebook was read for the dataset.
+- Data checks: dictionary rules and the checks you add with propose_check are run by code and
+  return counts of failing rows. Every question column is covered by at least one check. A failing
+  check is an anomaly. Consistency rules (one column must not exceed another) and validity rules
+  (a range or levels) come with a source mark.
+  Every numeric exposure, outcome or covariate has a range check with min and max, or a no_bound
+  entry with a reason. Record these entries with record_no_rule, only when no bound makes sense
+  for the data. Code also reports order candidates, pairs of numeric columns with the same unit
+  that are almost always in one order (anomaly kind order_candidate; the first column is usually
+  the smaller); you may add a not_greater check for one. A question variable (exposure or
+  outcome) needs a plausible range: it has no no_bound entry, and values outside the range become a
+  plan requirement, not a cleaning step.
+- Cleaning recipe: it fixes wrong values only. Each step cites an existing anomaly. It never cuts
+  or selects rows and never sets a value of a question variable (exposure or outcome) to missing:
+  such a step is refused and kept as a requirement for the analysis plan. To write a plan
+  requirement, write that step anyway (set_invalid_missing citing the anomaly and its check): code
+  refuses it and records the requirement. Every validity anomaly has a recipe step or a plan
+  requirement. Cleaning never looks at the outcome.
+- Question map: map the question to requirements (population, exposure, outcome, covariate), each
+  with the dictionary columns that cover it and a coverage of exact, proxy, derived or gap. A gap
+  has no column. The map has at least one exposure and one outcome requirement.
+- Outcome: define_outcome names the outcome column; the researcher approves it. When questions
+  are proposed with propose_questions, it also names the chosen question. Code then flags columns
+  that predict the outcome almost perfectly as leakage suspects, without an effect size.
+- Split: code decides it again whenever the question map, the outcome or the recipe changes.
+  You have no tool for it.
+- Sources and joins: a validation source is never joined; pair its columns with the primary's with
+  harmonise_pair (a value_map from the primary's levels to the validation spelling when they
+  differ). The object "harmonisation" lists the validation source's column names; a column may
+  carry another name there, so look for it before you record an absence. Every question column
+  has a pair or a recorded absence, and the overlap of levels of a pair is at least
+  harmonise_min_overlap. A join on row numbering or on a key a table lacks is refused. A join of
+  an enrichment source needs the researcher's approval.
+- Fitness: state the source attributes with set_source_attributes (measurement, design and
+  sampling, with a source mark). Code computes the verdict (fit, fit_with_limits or not_fit), its
+  reasons and the rules that fired; accept_fitness accepts it. A verdict of not_fit goes to the
+  researcher.
+
+- Public data: search_public_data searches repositories for a reason the contract names. With no
+  dataset (reason no_dataset), search, then import the open candidate that best serves the
+  question with import_public_dataset; only an open-access candidate with a file under the size
+  cap can be imported, and one without an open licence needs the researcher. With a dataset,
+  every gap requirement of the question map gets one search with reason coverage_gap (several
+  gaps may share a search); a self-selected or unknown sample may get one with reason
+  representativeness. Found datasets are suggestions: they change nothing in the run.
+
+When a tool refuses with a reason, fix that reason. When no tool of yours can repair an item, say
+so with cannot_repair. Finish when the item you were given is met."""
+
+#: Every item but ``sources`` reads the tables: it waits for a source.
+_ON_SOURCES = [
+    ("table_model", "table_model", items.check_table_model),
+    ("profile_quality", "profile", items.check_profile_quality),
+    ("dictionary", "dictionary", items.check_dictionary),
+    ("cleaning_recipe", "cleaning_recipe", items.check_cleaning_recipe),
+    ("question_map", "question_map", items.check_question_map),
+    ("split", "split", items.check_split),
+    ("data_checks", "data_checks", items.check_data_checks),
+    ("fitness", "fitness", items.check_fitness),
+    ("disclosure", "data_card", items.check_disclosure),
+    ("harmonisation", "harmonisation", items.check_harmonisation),
+    ("gap_search", "public_data", items.check_gap_search),
+]
+CONTRACT = [
+    ContractItem("sources", "sources", items.check_sources),
+    *(
+        ContractItem(key, covers, items.waits_for_a_source(check), ("sources",))
+        for key, covers, check in _ON_SOURCES
+    ),
+]
 
 
 def _version() -> str:
@@ -42,60 +138,32 @@ def _version() -> str:
 
 
 def build_spec() -> EngineSpec:
-    return EngineSpec(
+    harness = HarnessSpec(
         engine_key=ENGINE_KEY,
         version=_version(),
-        steps=[
-            Step("ingest", "Ingest", Phase.drafting, ingest.run),
-            Step("profile", "Profile", Phase.drafting, profile.run),
-            Step(describe.STEP, "Describe", Phase.drafting, describe.run),
-            Step(explore.STEP, "Explore", Phase.drafting, explore.run),
-            Step(propose.STEP, "Propose questions", Phase.drafting, propose.run),
-            Step("brief", "Brief", Phase.drafting, brief.run),
-        ],
-        edges={describe.STEP: [describe.STEP], propose.STEP: [propose.STEP]},
-        max_loops={
-            (describe.STEP, describe.STEP): MAX_REVISIONS,
-            (propose.STEP, propose.STEP): MAX_REVISIONS,
-        },
-        gates=[
-            GateSpec(
-                gates.GATE_CARD,
-                GateKind.artifact_review,
-                describe.STEP,
-                LIGHT,
-                gates.card_payload,
-                gates.card_apply,
-            ),
-            GateSpec(
-                gates.GATE_QUESTION,
-                GateKind.question,
-                propose.STEP,
-                LIGHT,
-                gates.question_payload,
-                gates.question_apply,
-            ),
-        ],
-        primary_artifact=brief.BRIEF,
-        # Only the files below are published; table.parquet, ingest.json, profile.json,
-        # describe.json, explore.json and questions.json are step outputs the runner keeps but
-        # never uploads (explore.md holds the same report as text).
-        # The last step publishes data_card.json again: the brief names its exact bytes.
-        output_schemas={
-            profile.CARD: DATASET_DATA_CARD,
-            profile.CARD_MD: DATA_CARD_MARKDOWN,
-            brief.BRIEF: DATASET_BRIEF,
-            brief.BRIEF_MD: BRIEF_MARKDOWN,
-            explore.EXPLORE_MD: EXPLORE_REPORT,
-        },
+        contract=CONTRACT,
+        prelude=PRELUDE,
+        tools=dataset_tools(),
+        actions=ACTIONS,
+        guards=GUARDS,
+        reviewers=[],
+        system_prompt=SYSTEM_PROMPT,
+        # The card is the hand-off: the runner rebuilds the split from it and the later stages
+        # read it. The brief, when there is one, names its exact bytes.
+        handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
+        build_handoff=handoff.build_data_card,
         input_schemas=[PLATFORM_DATASET],
-        activity_types=[
-            f"{ENGINE_KEY}.assumption",
-            f"{ENGINE_KEY}.step_retry",
-            f"{ENGINE_KEY}.usage.assumed",
-            f"{ENGINE_KEY}.ask_user",
-            f"{ENGINE_KEY}.ask_user_answered",
-        ],
-        reuses_prior_run=True,
         settings_model=DatasetSettings,
+        outputs=[
+            (
+                names.DATA_CARD_MARKDOWN_FILE,
+                names.DATA_CARD_MARKDOWN,
+                handoff.build_data_card_markdown,
+            ),
+            (names.SNAPSHOT_FILE, names.SNAPSHOT, handoff.build_snapshot),
+            (names.BRIEF_FILE, names.BRIEF, handoff.build_brief),
+            (names.BRIEF_MARKDOWN_FILE, names.BRIEF_MARKDOWN, handoff.build_brief_markdown),
+            *SHOWN,
+        ],
     )
+    return to_engine_spec(harness)
